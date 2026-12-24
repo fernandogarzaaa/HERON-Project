@@ -123,11 +123,17 @@ struct ChatView: View {
                 ErrorCardView(card: error, model: model).frame(maxWidth: Spacing.chatColumn)
             }
             if !chat.attachments.isEmpty || chat.readingAttachments > 0 { attachmentChips }
+            if chat.filesWaitForTheReply {
+                Text("Files can't be added to a reply. Send this message when Heron is done.")
+                    .font(HeronFont.sub).foregroundStyle(theme.ink2)
+                    .frame(maxWidth: Spacing.chatColumn, alignment: .leading)
+            }
             if let error = chat.attachmentError {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(HeronFont.sub).foregroundStyle(theme.danger)
                     .frame(maxWidth: Spacing.chatColumn, alignment: .leading)
             }
+            if !chat.waiting.isEmpty { WaitingList(chat: chat) }
             HStack(alignment: .bottom, spacing: Spacing.s2) {
                 attachMenu
                 if chat.team == nil { agentChip }
@@ -141,6 +147,15 @@ struct ChatView: View {
                         .buttonStyle(.plain).foregroundStyle(chat.isStopping ? theme.ink3 : theme.accent)
                         .disabled(chat.isStopping)
                         .accessibilityLabel(chat.isStopping ? "Stopping Heron" : "Stop Heron").help(chat.isStopping ? "Stopping…" : "Stop (Esc)")
+                }
+                if chat.addsToReply && chat.canSend {
+                    Button("After this reply") { Task { await chat.send(when: .next) } }
+                        .buttonStyle(HButtonStyle(.secondary))
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .help("Heron answers this once the reply is done (⌘Return)")
+                    Button { Task { await chat.send() } } label: { Image(systemName: "arrow.up.circle.fill").font(.title2) }
+                        .buttonStyle(.plain).foregroundStyle(theme.accent)
+                        .accessibilityLabel("Send now").help("Heron reads this at its next step (Return)")
                 }
                 if !chat.isRunning || chat.team != nil {
                     Button { Task { await chat.send() } } label: { Image(systemName: "arrow.up.circle.fill").font(.title2) }
@@ -285,6 +300,51 @@ struct ChatView: View {
         .accessibilityLabel("Agent")
         .accessibilityValue(chat.selectedAgentName)
     }
+}
+
+// MARK: Waiting messages
+
+/// Above the box: what the owner sent while Heron was replying, until Heron reads it.
+private struct WaitingList: View {
+    let chat: ChatStore
+    @Environment(\.heronTheme) private var theme
+
+    var body: some View {
+        RowGroup {
+            ForEach(Array(chat.waiting.enumerated()), id: \.element.id) { index, message in
+                if index > 0 { RowDivider() }
+                row(message)
+            }
+        }
+        .frame(maxWidth: Spacing.chatColumn)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Messages waiting for Heron")
+    }
+
+    private func row(_ message: WaitingMessage) -> some View {
+        HStack(spacing: Spacing.s3) {
+            Image(systemName: message.held ? "pause.circle" : "clock").foregroundStyle(theme.ink3)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(message.text).foregroundStyle(theme.ink).lineLimit(2).help(message.text)
+                Text(ChatStore.note(on: message)).font(HeronFont.sub).foregroundStyle(theme.ink2)
+            }
+            Spacer(minLength: Spacing.s2)
+            if message.held { Button("Send") { release(message, .now) }.buttonStyle(HButtonStyle(.secondary)) }
+            Menu {
+                if !message.held {
+                    if message.when == .next { Button("Read at the next step") { release(message, .now) } }
+                    if message.when == .now { Button("Answer after this reply") { release(message, .next) } }
+                }
+                Button("Edit") { Task { await chat.editWaiting(message) } }
+                Button("Remove", role: .destructive) { Task { await chat.removeWaiting(message) } }
+            } label: { Image(systemName: "ellipsis") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .accessibilityLabel("Change this message")
+        }
+        .padding(.horizontal, Spacing.s3).padding(.vertical, Spacing.s2)
+    }
+
+    private func release(_ message: WaitingMessage, _ when: WaitingMessage.When) { Task { await chat.release(message, when: when) } }
 }
 
 // MARK: Messages

@@ -472,7 +472,7 @@ public final class ActivityStore {
         let reloads: Bool = switch event.kind {
         case .toolEnd, .approval, .approvalResolved, .approvalParked, .done, .cancelled, .runEnd, .resync:
             true
-        case .session, .text, .toolStart, .usage, .model, .notice, .notification, .presence, .speak, .lookRequest, .agentVoice, .teamSaid, .learned, .verdict, .error, .feedbackTick, .contextPressure, .sessionHandoff, .teamTurn, .teamMessage, .teamTasks, .browserWaiting:
+        case .session, .text, .toolStart, .usage, .model, .notice, .notification, .presence, .speak, .lookRequest, .agentVoice, .teamSaid, .learned, .verdict, .error, .feedbackTick, .contextPressure, .sessionHandoff, .teamTurn, .teamMessage, .teamTasks, .browserWaiting, .waiting, .messageTaken:
             false
         }
         if reloads { generation += 1 }

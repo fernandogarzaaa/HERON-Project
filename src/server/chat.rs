@@ -1,6 +1,7 @@
 //! Conversations, the streaming chat turn, ask, cancel, undo, and run history.
 
 use super::*;
+use crate::store::waiting::{Waiting, When, MAX_WAITING};
 
 // ---------- sessions ----------
 
@@ -97,7 +98,7 @@ pub(super) async fn get_session(State(st): super::S, Path(id): Path<String>) -> 
     let origin = st.app.store.session_origin(&id).unwrap_or_else(|| "user".into());
     // Reasoning stays in the sealed transcript for the next model call. Clients see the answer only.
     let messages: Vec<Value> = messages.iter().map(crate::llm::Message::client_json).collect();
-    Ok(Json(json!({"id": id, "title": st.app.store.session_title(&id), "messages": messages, "busy": busy, "interrupted": interrupted, "origin": origin, "team": crate::team::is_team(&st.app.store, &id)})))
+    Ok(Json(json!({"id": id, "title": st.app.store.session_title(&id), "messages": messages, "busy": busy, "waiting": st.app.store.waiting(&id)?, "interrupted": interrupted, "origin": origin, "team": crate::team::is_team(&st.app.store, &id)})))
 }
 
 pub(super) async fn delete_session(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
@@ -187,6 +188,11 @@ pub(super) struct ChatBody {
     /// The composer picker. It beats an `@Name` at the start of the message.
     #[serde(default)]
     agent: Option<String>,
+    /// When to read the message if Heron is still working in this conversation: `now` (at its next
+    /// step) or `next` (after this reply). Without it, a busy conversation refuses the message. A
+    /// message with `attachments` never waits: only its words could be kept.
+    #[serde(default)]
+    while_busy: Option<When>,
     /// Pictures, recordings and documents shared with the message: `{name, data, text}`, `data` in
     /// base64 ([`crate::senses::parse`]).
     #[serde(default)]
@@ -223,33 +229,154 @@ pub(super) async fn chat(State(st): super::S, Json(body): Json<ChatBody>) -> std
             super::ApiError(StatusCode::BAD_REQUEST, msg)
         }
     })?;
+    let while_busy = body.while_busy.filter(|_| shared.is_empty());
+    if let Some(when) = while_busy {
+        if let Some(kept) = keep_waiting(&st, &route.session_id, &route.text, when)? {
+            return Ok(kept);
+        }
+    }
     if st.running.lock().unwrap().contains_key(&route.session_id) {
         return Ok(session_busy());
     }
     let mut session = Session::load(&st.app.store, &route.session_id).map_err(|e| super::ApiError(StatusCode::NOT_FOUND, e.to_string()))?;
     session.shared = shared;
-    Ok(launch_run(&st, session, route.text, false, None))
+    let answer = launch_run(&st, session, route.text.clone(), false, None);
+    // Another message got in first, after the check above.
+    if let (StatusCode::CONFLICT, Some(when)) = (answer.status(), while_busy) {
+        if let Some(kept) = keep_waiting(&st, &route.session_id, &route.text, when)? {
+            return Ok(kept);
+        }
+    }
+    Ok(answer)
+}
+
+// ---------- messages sent while Heron is working ----------
+
+/// Tell every client what is waiting in a conversation now.
+fn publish_waiting(st: &super::ServerState, sid: &str, run_id: &str) {
+    if let Ok(waiting) = st.app.store.waiting(sid) {
+        st.app.events.publish(sid, run_id, json!({"type": "waiting", "waiting": waiting}));
+    }
+}
+
+/// Keep a message for the reply in progress, or for after it. None when nothing is in progress, so
+/// the message can start a run of its own.
+fn keep_waiting(st: &super::ServerState, sid: &str, text: &str, when: When) -> std::result::Result<Option<Response>, super::ApiError> {
+    // Under this lock a run cannot end in between: it looks for waiting messages after it has left
+    // `running`, so it finds this one.
+    let running = st.running.lock().unwrap();
+    let run_id = match running.get(sid) {
+        Some((run_id, _)) => run_id.clone(),
+        // The last reply is done and about to take the next message. This one goes behind it.
+        None if st.app.store.waiting(sid)?.iter().any(|w| !w.held) => String::new(),
+        None => return Ok(None),
+    };
+    let Some(kept) = st.app.store.add_waiting(sid, text, when)? else {
+        return Err(super::ApiError(StatusCode::TOO_MANY_REQUESTS, format!("{MAX_WAITING} messages are already waiting in this conversation.")));
+    };
+    publish_waiting(st, sid, &run_id);
+    Ok(Some((StatusCode::ACCEPTED, Json(json!({"session_id": sid, "waiting": kept}))).into_response()))
+}
+
+/// Hold what is waiting in a conversation, because the reply it waited for did not end well.
+fn hold_waiting(st: &super::ServerState, sid: &str, run_id: &str) {
+    match st.app.store.hold_waiting(sid) {
+        Ok(true) => publish_waiting(st, sid, run_id),
+        Ok(false) => {}
+        Err(e) => eprintln!("could not hold the waiting messages: {e:#}"),
+    }
+}
+
+/// Start a run with one waiting message, picked by `take`. None when the conversation is busy or
+/// there is nothing to start.
+fn start_waiting(st: &Arc<super::ServerState>, sid: &str, take: impl FnOnce(&crate::store::Store) -> anyhow::Result<Option<Waiting>>) -> anyhow::Result<Option<String>> {
+    let mut running = st.running.lock().unwrap();
+    if running.contains_key(sid) {
+        return Ok(None);
+    }
+    // Read before the message is taken, so a conversation that cannot be read loses nothing.
+    let session = Session::load(&st.app.store, sid)?;
+    let Some(next) = take(&st.app.store)? else { return Ok(None) };
+    // Ahead of everything the run says, so a client shows the message above its answer.
+    let taken = json!({"type": "message_taken", "id": next.id, "text": next.text});
+    let run_id = begin(st, &mut running, session, next.text, Turn::Typed, Some(taken));
+    publish_waiting(st, sid, &run_id);
+    Ok(Some(run_id))
+}
+
+/// After a run has ended: answer the next message that is waiting, if any.
+fn go_on(st: &Arc<super::ServerState>, sid: &str) {
+    let started = if crate::risk_notice::blocks(&st.app.store) { Err(anyhow::anyhow!("the risk notice is not accepted")) } else { start_waiting(st, sid, |store| store.take_waiting_next(sid)) };
+    if let Err(e) = started {
+        eprintln!("the next waiting message was not sent: {e:#}");
+        hold_waiting(st, sid, "");
+    }
+}
+
+fn not_waiting() -> super::ApiError {
+    super::ApiError(StatusCode::NOT_FOUND, "That message is no longer waiting.".into())
+}
+
+pub(super) async fn list_waiting(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
+    Ok(Json(json!({"waiting": st.app.store.waiting(&id)?})))
+}
+
+pub(super) async fn remove_waiting(State(st): super::S, Path((id, message)): Path<(String, String)>) -> super::ApiResult {
+    // The whole message comes back, so a client can put it in the composer to change it.
+    let removed = st.app.store.take_waiting(&id, &message)?.ok_or_else(not_waiting)?;
+    publish_waiting(&st, &id, "");
+    Ok(Json(json!({"removed": removed})))
+}
+
+#[derive(Deserialize)]
+pub(super) struct ReleaseBody {
+    when: When,
+}
+
+/// Send a waiting message: at once when the conversation is idle, else at `when`.
+pub(super) async fn send_waiting(State(st): super::S, Path((id, message)): Path<(String, String)>, Json(b): Json<ReleaseBody>) -> super::ApiResult {
+    if crate::risk_notice::blocks(&st.app.store) {
+        return Err(super::ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
+    }
+    if let Some(run_id) = start_waiting(&st, &id, |store| store.take_waiting(&id, &message))? {
+        return Ok(Json(json!({"run_id": run_id})));
+    }
+    // Released under the lock, for the reason in `keep_waiting`.
+    let running = st.running.lock().unwrap();
+    let run_id = running.get(&id).map(|(run_id, _)| run_id.clone());
+    if run_id.is_none() || !st.app.store.release_waiting(&id, &message, b.when)? {
+        return Err(not_waiting());
+    }
+    publish_waiting(&st, &id, run_id.as_deref().unwrap_or_default());
+    Ok(Json(json!({"run_id": Value::Null})))
+}
+
+/// Start one conversation's run under the `running` lock, and register it there.
+pub(super) fn begin(st: &Arc<super::ServerState>, running: &mut HashMap<String, (String, tokio::task::JoinHandle<()>)>, session: Session, message: String, turn: Turn, first: Option<Value>) -> String {
+    let sid = session.id.clone();
+    let run_id = crate::events::new_run_id();
+    if let Some(first) = first {
+        st.app.events.publish(&sid, &run_id, first);
+    }
+    st.app.publish_run_start(&sid, &run_id);
+    // Boxed, because a run can start the one after it.
+    let run: futures_util::future::BoxFuture<'static, ()> = Box::pin(run_chat(st.clone(), session, message, run_id.clone(), turn));
+    running.insert(sid, (run_id.clone(), tokio::spawn(run)));
+    run_id
 }
 
 /// Start one conversation run and stream its events, as `/chat` does. `first` is published on the
 /// run before anything else (the utterance route's verdict). Busy conversations get 409.
 pub(super) fn launch_run(st: &Arc<super::ServerState>, session: Session, message: String, spoken: bool, first: Option<Value>) -> Response {
-    let sid = session.id.clone();
-    let run_id = crate::events::new_run_id();
     // Subscribed before the run's first event, so this response sees all of them.
     let events = st.app.events.subscribe(None);
-    {
+    let run_id = {
         let mut running = st.running.lock().unwrap();
-        if running.contains_key(&sid) {
+        if running.contains_key(&session.id) {
             return session_busy();
         }
-        if let Some(first) = first {
-            st.app.events.publish(&sid, &run_id, first);
-        }
-        st.app.publish_run_start(&sid, &run_id);
-        let handle = tokio::spawn(run_chat(st.clone(), session, message, run_id.clone(), if spoken { Turn::Spoken } else { Turn::Typed }));
-        running.insert(sid, (run_id.clone(), handle));
-    }
+        begin(st, &mut running, session, message, if spoken { Turn::Spoken } else { Turn::Typed }, first)
+    };
     // Dropping this response, or its falling behind, ends only the response: the run goes on, and a
     // client picks it up again from `/api/events`.
     let stream = run_view(events, run_id).map(|item| Ok::<_, std::convert::Infallible>(sse(&item)));
@@ -319,6 +446,7 @@ pub(super) async fn run_chat(st: Arc<super::ServerState>, session: Session, mess
         if let Some(offer) = offer {
             offer.finish();
         }
+        go_on(&st, &sid);
         return;
     }
     let at = *stage.lock().unwrap_or_else(|e| e.into_inner());
@@ -338,6 +466,7 @@ pub(super) async fn run_chat(st: Arc<super::ServerState>, session: Session, mess
         let err = anyhow::anyhow!("Heron hit an internal error while replying. Try again, or start a new conversation.");
         st.app.publish_outcome(&sid, &run_id, Err(&err));
     }
+    hold_waiting(&st, &sid, &run_id);
     if at != RunStage::Ended {
         st.app.publish_run_end(&sid, &run_id);
     }
@@ -357,6 +486,7 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
         agent.policy = st.app.self_started_policy();
         agent.token_limit = Some(crate::team::MAX_TOKENS);
     }
+    agent.takes_messages = true;
     // The frame ends before the outcome is published, so a protected-file notice reaches the stream.
     let sink = st.app.sink_for(&sid, &run_id);
     let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.folder_for(&sid).unwrap_or_else(|_| st.app.workspace.clone()), st.app.store.clone(), sink.clone());
@@ -370,6 +500,9 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     *stage.lock().unwrap_or_else(|e| e.into_inner()) = RunStage::Freed;
     if outcome.is_ok() {
         st.app.persist_rules();
+    } else {
+        // What broke this reply would likely break the next one too.
+        hold_waiting(&st, &sid, &run_id);
     }
     st.app.publish_outcome(&sid, &run_id, outcome.as_deref());
     // Nothing is learned from a spoken turn: its words are not the owner's typing, whatever the verdict.
@@ -452,6 +585,8 @@ pub(super) async fn cancel(State(st): super::S, Json(b): Json<SessionBody>) -> s
     let (entry, cleared) = {
         let mut running = st.running.lock().unwrap();
         let entry = running.remove(&b.session_id);
+        // Stop means stop: nothing that was waiting starts on its own after this.
+        hold_waiting(&st, &b.session_id, entry.as_ref().map(|(run_id, _)| run_id.as_str()).unwrap_or_default());
         // Stopped before its approvals are dropped, so a refused approval cannot wake the run for one
         // more step.
         if let Some((run_id, handle)) = &entry {
@@ -577,6 +712,8 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
     Router::new()
         .route("/sessions", get(list_sessions).post(new_session))
         .route("/sessions/{id}", get(get_session).post(update_session).delete(delete_session))
+        .route("/sessions/{id}/waiting", get(list_waiting))
+        .route("/sessions/{id}/waiting/{message}", post(send_waiting).delete(remove_waiting))
         .route("/chat", post(chat).layer(axum::extract::DefaultBodyLimit::max(crate::senses::MAX_BODY_BYTES)))
         .route("/ask", post(ask))
         .route("/approve", post(approve))

@@ -130,7 +130,7 @@ public enum CoreWire {
     public static func session(_ data: Data) throws -> SessionDetail {
         struct Call: Decodable { struct Fn: Decodable { var name: String; var arguments: String? }; var id: String; var function: Fn }
         struct Raw: Decodable { var role: String; var content: String?; var toolCalls: [Call]?; var toolCallId: String? }
-        struct DTO: Decodable { var id: String; var title: String; var messages: [Raw]; var busy: Bool; var interrupted: Bool; var tainted: Bool?; var origin: String?; var team: Bool? }
+        struct DTO: Decodable { var id: String; var title: String; var messages: [Raw]; var busy: Bool; var interrupted: Bool; var tainted: Bool?; var origin: String?; var team: Bool?; var waiting: [WaitingMessage]? }
         let d = try decode(DTO.self, data)
         let isTeam = d.team ?? false
 
@@ -168,7 +168,7 @@ public enum CoreWire {
                 break
             }
         }
-        return SessionDetail(id: d.id, title: d.title, messages: out, busy: d.busy, interrupted: d.interrupted, tainted: d.tainted ?? false, origin: d.origin ?? SessionSummary.typedOrigin, isTeam: isTeam)
+        return SessionDetail(id: d.id, title: d.title, messages: out, busy: d.busy, interrupted: d.interrupted, tainted: d.tainted ?? false, origin: d.origin ?? SessionSummary.typedOrigin, isTeam: isTeam, waiting: d.waiting ?? [])
     }
 
     /// "write file · plan.md": the tool's name in words and its first argument, since the transcript has no summary.
@@ -853,6 +853,8 @@ public enum CoreWire {
         case "error":
             return make(.error(message: o["message"] as? String ?? "", code: o["code"] as? String, provider: o["provider"] as? String, version: o["version"] as? String, login: o["login"] as? String, hint: o["hint"] as? String))
         case "run_end": return make(.runEnd)
+        case "waiting": return make(.waiting(try decode([WaitingMessage].self, try JSONSerialization.data(withJSONObject: o["waiting"] as? [Any] ?? []))))
+        case "message_taken": return make(.messageTaken(id: try str("id"), text: try str("text")))
         case "team_turn": return make(.teamTurn(bot: try str("bot")))
         case "team_message": return make(.teamMessage(try str("text")))
         case "team_said": return make(.teamSaid(bot: try str("bot"), speaker: try str("speaker"), text: try str("text")))

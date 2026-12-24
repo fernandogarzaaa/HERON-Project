@@ -54,6 +54,10 @@ public struct CoreEvent: Sendable, Equatable {
         /// and `hint`, how to sign in, in words), `risk_notice_not_accepted`, `workspace_refused`, or nil.
         case error(message: String, code: String?, provider: String?, version: String?, login: String? = nil, hint: String? = nil)
         case runEnd
+        /// The messages that wait in a conversation now, oldest first.
+        case waiting([WaitingMessage])
+        /// Heron read a waiting message at this point: in the reply under way, or at the start of a new one.
+        case messageTaken(id: String, text: String)
         /// In a team chat: another bot takes its turn. Its text follows.
         case teamTurn(bot: String)
         /// The owner wrote in a team chat while the team was at work.

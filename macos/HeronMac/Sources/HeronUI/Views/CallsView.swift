@@ -50,7 +50,7 @@ struct CallsView: View {
             Button("Join the call") { Task { await store.join() } }
                 .buttonStyle(HButtonStyle(.primary)).disabled(!store.canJoin)
         }
-        .callCard(theme)
+        .callCard()
     }
 }
 
@@ -63,11 +63,7 @@ private struct CallProblem: View {
 }
 
 private extension View {
-    func callCard(_ theme: HeronTheme) -> some View {
-        padding(Spacing.s4)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(theme.raised))
-    }
+    func callCard() -> some View { frame(maxWidth: .infinity, alignment: .leading).heronCard() }
 }
 
 /// What was said, other people's words marked as outside content.
@@ -125,7 +121,7 @@ private struct LiveCallCard: View {
             }
             if let problem = store.problems[call.id] { CallProblem(text: problem) }
         }
-        .callCard(theme)
+        .callCard()
     }
 }
 
@@ -163,7 +159,7 @@ private struct PastCallCard: View {
             }
             if let problem = store.problems[call.id] { CallProblem(text: problem) }
         }
-        .callCard(theme)
+        .callCard()
     }
 
     private var suggestions: some View {
@@ -206,7 +202,7 @@ private struct MeetingServerSection: View {
                 Button("Connect") { Task { await store.connect() } }
                     .buttonStyle(HButtonStyle(.primary)).disabled(store.isChecking)
             }
-            .callCard(theme)
+            .callCard()
         }
     }
 

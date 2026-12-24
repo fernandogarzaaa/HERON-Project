@@ -4,7 +4,7 @@
 //! conversation of origin `proactive`, tainted before its first turn, under the normal approval
 //! sheet: any write or send inside it asks first. No card does anything else on approval.
 
-use super::{bad, run_chat, ApiError, ApiResult, ServerState, S};
+use super::{bad, ApiError, ApiResult, ServerState, S};
 use super::chat::Turn;
 use crate::agent::{Origin, Session};
 use crate::proactive::{evidence::Source, rules, Kind};
@@ -32,16 +32,11 @@ pub(super) fn start_run(st: &Arc<ServerState>, session: Session, message: String
 }
 
 pub(super) fn start_run_as(st: &Arc<ServerState>, session: Session, message: String, turn: Turn) -> Option<String> {
-    let sid = session.id.clone();
-    let run_id = crate::events::new_run_id();
     let mut running = st.running.lock().unwrap();
-    if running.contains_key(&sid) {
+    if running.contains_key(&session.id) {
         return None;
     }
-    st.app.publish_run_start(&sid, &run_id);
-    let handle = tokio::spawn(run_chat(st.clone(), session, message, run_id.clone(), turn));
-    running.insert(sid, (run_id.clone(), handle));
-    Some(run_id)
+    Some(super::chat::begin(st, &mut running, session, message, turn, None))
 }
 
 fn gone() -> ApiError {

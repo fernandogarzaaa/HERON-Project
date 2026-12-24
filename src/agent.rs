@@ -25,6 +25,8 @@ pub enum Event {
     ToolEnd { id: String, name: String, ok: bool, preview: String },
     /// Out-of-band information for the user (compaction, sub-agent activity, ...).
     Notice(String),
+    /// A message the owner sent during this reply was read at this point.
+    MessageTaken { id: String, text: String },
     Usage(Usage),
     /// Which model is handling this request and why (only when there is more than one to choose from).
     Model { name: String, why: String },
@@ -363,6 +365,9 @@ pub struct Agent {
     pub token_limit: Option<u64>,
     /// This job's model. When set, routing does not swap it for another.
     pub model_pin: Option<String>,
+    /// Read messages the owner sends during the reply at its next step. Only a surface that lists
+    /// what is waiting turns this on.
+    pub takes_messages: bool,
 }
 
 const DELEGATE: &str = "delegate";
@@ -1024,6 +1029,13 @@ impl Agent {
                 if step > 0 && used >= limit {
                     sink(Event::Notice("token allowance used up — wrapping up".into()));
                     break;
+                }
+            }
+            // What the owner added since the last step. The first step has nothing to add to.
+            if step > 0 && self.takes_messages && self.depth == 0 && session.persist {
+                for said in self.store.take_waiting_now(&session.id).unwrap_or_default() {
+                    self.push(session, Message::user(said.text.clone()));
+                    sink(Event::MessageTaken { id: said.id, text: said.text });
                 }
             }
             self.compact_if_needed(session, sink).await;
@@ -1750,6 +1762,7 @@ pub(crate) mod tests {
             depth: 0,
             token_limit: None,
             model_pin: None,
+            takes_messages: false,
         };
         (agent, llm)
     }

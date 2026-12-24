@@ -25,7 +25,6 @@ mod providers;
 mod watchers;
 mod vm;
 
-use chat::run_chat;
 #[cfg(test)]
 pub(crate) use settings::save_settings;
 use crate::agent::Session;
@@ -86,6 +85,10 @@ pub struct ServerState {
 }
 impl ServerState {
     fn new(app: Arc<App>, token: String, loopback_only: bool, oauth_http: crate::oauth::ProviderHttp) -> Arc<ServerState> {
+        // Whatever a message was waiting for ended with the last core. The owner decides about it.
+        if let Err(e) = app.store.hold_all_waiting() {
+            eprintln!("could not hold the waiting messages: {e:#}");
+        }
         Arc::new(ServerState { app, token, loopback_only, approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default(), installs: crate::install::Installs::real(), logins: Default::default(), skill_checks: Default::default(), shared: Default::default() })
     }
 
