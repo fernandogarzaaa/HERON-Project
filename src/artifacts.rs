@@ -134,7 +134,7 @@ impl Tracker {
             let first = text.trim_start_matches([' ', '\u{a0}', '\u{3000}']);
             let formula = first.starts_with(['=', '+', '-', '@', '\t', '\r', '\n', '＝', '＋', '－', '＠']) && first.parse::<f64>().is_err();
             let text = if formula { format!("'{text}") } else { text.to_string() };
-            if text.contains([',', '"', '\n', '\r']) { format!("\"{}\"", text.replace('"', "\"\"")) } else { text }
+            if text.contains([',', ';', '\t', '"', '\n', '\r']) { format!("\"{}\"", text.replace('"', "\"\"")) } else { text }
         }
         let mut out = self.columns.iter().map(|c| field(&c.name)).collect::<Vec<_>>().join(",");
         for row in &self.rows {
@@ -347,7 +347,7 @@ pub fn restore(store: &Store, id: i64, base: i64, version: i64) -> Result<Option
     let Some((title, content)) = store.artifact_content(id, Some(version))? else { return Ok(None) };
     let Some(a) = store.artifact(id)? else { return Ok(None) };
     let c = check(Kind::parse(&a.kind)?, &title, &content)?;
-    store.update_artifact(id, base, &Draft { title: &c.title, content: &c.content, preview: &c.preview, outside: false, secret: false, by_owner: true, run_id: "" })
+    store.update_artifact(id, base, &Draft { title: &c.title, content: &c.content, preview: &c.preview, outside: false, secret: false, by_owner: true, run_id: crate::store::artifacts::RESTORED })
 }
 
 /// A file made from an artifact, in one of the formats its kind has.
@@ -451,14 +451,16 @@ fn detail(what: &str, a: &Value) -> String {
     out
 }
 
-/// The card for a change: which version, what changes line by line, then the whole new content.
+/// The card for a change: which version, what changes line by line, then the whole new content. A long card is
+/// cut at its end, so the change comes first.
 fn update_detail(a: &Value, ctx: &ToolCtx) -> String {
-    let whole = detail(&format!("Change artifact #{}", text_of(a, "id")), a);
+    let what = format!("Change artifact #{}", text_of(a, "id"));
     let now = opt_i64(a, "id").and_then(|id| ctx.store.artifact_content(id, None).ok().flatten());
-    let (Some((_, before)), Ok(after)) = (now, content_arg(a)) else { return whole };
+    let (Some((_, before)), Ok(after)) = (now, content_arg(a)) else { return detail(&what, a) };
     let lines = |t: &str| Tracker::parse(t).map(|t| t.csv()).unwrap_or_else(|_| t.to_string());
     let d = crate::run_diff::compare("artifact", Some(lines(&before).as_bytes()), Some(lines(&after).as_bytes()));
-    format!("{whole}\n\nWhat changes ({} added, {} removed):\n{}", d.added, d.removed, d.note.unwrap_or_else(|| d.lines.join("\n")))
+    let change = format!("{what}\n\nWhat changes ({} added, {} removed):\n{}", d.added, d.removed, d.note.unwrap_or_else(|| d.lines.join("\n")));
+    detail(&format!("{change}\n\nAll of it:"), a)
 }
 
 /// A change to what the owner wrote last asks the way a change to one of their files does.
@@ -630,6 +632,7 @@ mod tests {
         assert_eq!(update_risk(&change, &c), Effect::WorkspaceWrite);
         let card = update_detail(&change, &c);
         assert!(card.contains("version: 2") && card.contains("-mine") && card.contains("+three") && card.contains("1 added, 1 removed"), "{card}");
+        assert!(card.find("-mine").unwrap() < card.find("one\nthree").unwrap(), "a long card is cut at its end: {card}");
     }
 
     #[test]
@@ -642,6 +645,8 @@ mod tests {
         assert_eq!(t.csv(), "Item,Done,Cost\r\nPaint,true,12.5\r\n'=HYPERLINK(1),false,\r\n");
         let odd = Tracker { columns: t.columns.clone(), rows: vec![vec!["a \"b\", c".into(), "-5".into(), "-cmd".into()]] };
         assert!(odd.csv().ends_with("\"a \"\"b\"\", c\",-5,'-cmd\r\n"), "{}", odd.csv());
+        let split = Tracker { columns: t.columns.clone(), rows: vec![vec!["a;=cmd".into(), "b\t=cmd".into(), String::new()]] };
+        assert!(split.csv().ends_with("\"a;=cmd\",\"b\t=cmd\",\r\n"), "{}", split.csv());
         for bad in ["nope", "{}", r#"{"columns":[]}"#, r#"{"columns":[""]}"#, r#"{"columns":[{"name":"a","type":"file"}]}"#, r#"{"columns":[{"name":"a","type":"choice"}]}"#, r#"{"columns":["a"],"rows":[["1","2"]]}"#, r#"{"columns":["a"],"rows":[[{}]]}"#, r#"{"columns":["a"],"rows":"x"}"#] {
             assert!(Tracker::parse(bad).is_err(), "{bad}");
         }
@@ -711,6 +716,10 @@ mod tests {
             s.update_artifact(id, v, &Draft { by_owner: true, ..d("tick") }).unwrap();
         }
         assert_eq!(s.artifact_versions(id).unwrap().iter().take(3).map(|v| v.version).collect::<Vec<_>>(), [last + 8, last + 4, last]);
+        // Putting one back keeps the edit before it, and a later edit keeps the one put back.
+        restore(&s, id, last + 8, last + 4).unwrap().unwrap();
+        s.update_artifact(id, last + 9, &Draft { by_owner: true, ..d("after") }).unwrap();
+        assert_eq!(s.artifact_versions(id).unwrap().iter().take(4).map(|v| v.version).collect::<Vec<_>>(), [last + 10, last + 9, last + 8, last + 4]);
         for _ in 0..crate::store::artifacts::MAX_PER_RUN {
             s.create_artifact("document", "s", None, &Draft { run_id: "busy", ..d("x") }).unwrap();
         }

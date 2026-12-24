@@ -44,6 +44,8 @@ final class ArtifactWebView: WKWebView {
 
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)
+        // No Services.
+        menu.allowsContextMenuPlugIns = false
         menu.items = menu.items.filter { $0.identifier?.rawValue == "WKMenuItemIdentifierCopy" }
     }
 }

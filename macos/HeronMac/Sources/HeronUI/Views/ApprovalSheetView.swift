@@ -42,7 +42,7 @@ public enum ApprovalCopy {
         }
         if r.tool == "create_artifact" || r.tool == "update_artifact" {
             return [Impact(symbol: "square.on.square", text: "Heron keeps it under Artifacts. No file is changed."),
-                    Impact(symbol: "arrow.uturn.backward", text: r.tool == "create_artifact" ? "You can delete it afterwards." : "The version before it is kept, and you can restore it.")]
+                    Impact(symbol: "arrow.uturn.backward", text: r.tool == "create_artifact" ? "You can delete it afterwards." : "The version from before this run is kept, and you can restore it.")]
         }
         switch r.risk {
         case "write", "state":

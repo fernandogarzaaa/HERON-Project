@@ -27,7 +27,7 @@ The browser app and the phone do not show artifacts yet.
 
 A bot changes only the version it has read. If you changed it since, the bot has to read it again. The last 30 versions
 by bots and the last 30 by you are kept apart, so a bot can't push yours out. What one run saves counts as one version,
-and so do your own changes within ten minutes.
+and so do your own changes within ten minutes. A version you restore always stands alone.
 
 ## Pages, links and outside content
 
