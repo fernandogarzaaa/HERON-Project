@@ -13,7 +13,6 @@ public struct AvatarFigure: View {
     let mood: AvatarMood
     let framing: AvatarFraming
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var scheme
 
     public init(look: AgentLook, mood: AvatarMood = .idle, framing: AvatarFraming = .portrait) {
         self.look = look
@@ -22,7 +21,7 @@ public struct AvatarFigure: View {
     }
 
     public var body: some View {
-        FigureHost(look: look, mood: mood, framing: framing, night: scheme == .dark, still: reduceMotion)
+        FigureHost(look: look, mood: mood, framing: framing, still: reduceMotion)
             .accessibilityHidden(true)
     }
 }
@@ -31,11 +30,10 @@ private struct FigureHost {
     let look: AgentLook
     let mood: AvatarMood
     let framing: AvatarFraming
-    let night: Bool
     let still: Bool
 
-    @MainActor func make() -> FigureCanvas { FigureCanvas(look: look, mood: mood, framing: framing, night: night, still: still) }
-    @MainActor func apply(to view: FigureCanvas) { view.show(look: look, mood: mood, framing: framing, night: night, still: still) }
+    @MainActor func make() -> FigureCanvas { FigureCanvas(look: look, mood: mood, framing: framing, still: still) }
+    @MainActor func apply(to view: FigureCanvas) { view.show(look: look, mood: mood, framing: framing, still: still) }
 }
 
 #if canImport(AppKit)
@@ -63,8 +61,8 @@ final class FigureCanvas: PlatformView {
     private var link: CADisplayLink?
     private var last: CFTimeInterval = 0
 
-    init(look: AgentLook, mood: AvatarMood, framing: AvatarFraming, night: Bool, still: Bool) {
-        stage = AvatarStage(look: look, mood: mood, framing: framing, night: night)
+    init(look: AgentLook, mood: AvatarMood, framing: AvatarFraming, still: Bool) {
+        stage = AvatarStage(look: look, mood: mood, framing: framing)
         self.framing = framing
         self.still = still
         super.init(frame: .zero)
@@ -84,8 +82,8 @@ final class FigureCanvas: PlatformView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("FigureCanvas is made in code") }
 
-    func show(look: AgentLook, mood: AvatarMood, framing: AvatarFraming, night: Bool, still: Bool) {
-        if stage.show(look: look, mood: mood, night: night) { stale = true }
+    func show(look: AgentLook, mood: AvatarMood, framing: AvatarFraming, still: Bool) {
+        if stage.show(look: look, mood: mood) { stale = true }
         if framing != self.framing {
             self.framing = framing
             stage.frame(framing)

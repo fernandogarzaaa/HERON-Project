@@ -20,7 +20,7 @@ struct AgentPortrait: View {
     @Environment(\.heronTheme) private var theme
 
     var body: some View {
-        if let face = AvatarPicture.image(look: look, pixels: Int(size * 2), night: theme.isDark) {
+        if let face = AvatarPicture.image(look: look, pixels: Int(size * 2)) {
             Image(decorative: face, scale: 2)
                 .resizable().interpolation(.high)
                 .frame(width: size, height: size)

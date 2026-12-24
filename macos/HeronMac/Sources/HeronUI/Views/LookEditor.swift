@@ -233,7 +233,7 @@ struct HeronLookSection: View {
 
     @ViewBuilder private var figure: some View {
         if snapshotMode {
-            if let picture = AvatarPicture.image(look: trying ?? saved, framing: .full, pixels: 420, night: theme.isDark) {
+            if let picture = AvatarPicture.image(look: trying ?? saved, framing: .full, pixels: 420) {
                 Image(decorative: picture, scale: 2)
             }
         } else {

@@ -89,7 +89,7 @@ public struct AvatarView: View {
 
     /// nil where nothing can be drawn in 3D. The rings are shown then.
     private var figurePicture: CGImage? {
-        AvatarPicture.image(look: faces.heron, mood: mood, pixels: Int(size * 2), night: theme.isDark)
+        AvatarPicture.image(look: faces.heron, mood: mood, pixels: Int(size * 2))
     }
 
     /// The character in a round frame. The frame has the colour of the state, so the state reads at a glance.

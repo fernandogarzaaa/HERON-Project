@@ -59,9 +59,9 @@ final class HeronAvatarTests: XCTestCase {
     }
 
     func test_aStillFigureIsInItsPoseAtOnceAndACheerPasses() async throws {
-        let stage = AvatarStage(look: AgentLook(), mood: .idle, framing: .full, night: false)
-        XCTAssertFalse(stage.show(look: AgentLook(), mood: .idle, night: false), "nothing new is nothing to draw")
-        XCTAssertTrue(stage.show(look: AgentLook(), mood: .done, night: false))
+        let stage = AvatarStage(look: AgentLook(), mood: .idle, framing: .full)
+        XCTAssertFalse(stage.show(look: AgentLook(), mood: .idle), "nothing new is nothing to draw")
+        XCTAssertTrue(stage.show(look: AgentLook(), mood: .done))
         for _ in 0..<30 { stage.step(1 / 30, still: false) }
         XCTAssertEqual(AvatarMood.done.pose, .cheer)
         XCTAssertEqual(AvatarMood.waiting.pose, .wave)
@@ -160,8 +160,8 @@ final class HeronAvatarTests: XCTestCase {
         guard let path = ProcessInfo.processInfo.environment["HERON_PROOF_DIR"], !path.isEmpty else { throw XCTSkip("HERON_PROOF_DIR is not set") }
         let dir = URL(fileURLWithPath: path, isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        func save(_ look: AgentLook, _ mood: AvatarMood, _ framing: AvatarFraming, _ name: String, night: Bool = false) throws {
-            let picture = try XCTUnwrap(AvatarPicture.image(look: look, mood: mood, framing: framing, pixels: 512, night: night))
+        func save(_ look: AgentLook, _ mood: AvatarMood, _ framing: AvatarFraming, _ name: String) throws {
+            let picture = try XCTUnwrap(AvatarPicture.image(look: look, mood: mood, framing: framing, pixels: 512))
             let url = dir.appendingPathComponent(name + ".png") as CFURL
             let file = try XCTUnwrap(CGImageDestinationCreateWithURL(url, UTType.png.identifier as CFString, 1, nil))
             CGImageDestinationAddImage(file, picture, nil)
@@ -169,7 +169,7 @@ final class HeronAvatarTests: XCTestCase {
         }
         for mood in AvatarMood.allCases {
             try save(AgentLook(), mood, .portrait, "heron-\(mood.rawValue)")
-            try save(AgentLook(), mood, .full, "heron-\(mood.rawValue)-full", night: true)
+            try save(AgentLook(), mood, .full, "heron-\(mood.rawValue)-full")
         }
         for body in AgentLook.bodies {
             var l = AgentLook()
