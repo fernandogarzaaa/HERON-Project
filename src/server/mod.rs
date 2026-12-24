@@ -23,6 +23,7 @@ mod channels;
 mod organism;
 mod evolution;
 mod inherit;
+mod license;
 mod providers;
 mod watchers;
 mod vm;
@@ -123,14 +124,28 @@ impl ApiError {
 }
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.0, Json(json!({"error": self.1}))).into_response()
+        let mut body = json!({"error": self.1});
+        if self.0 == StatusCode::PAYMENT_REQUIRED {
+            body["code"] = json!("license_needed");
+        }
+        (self.0, Json(body)).into_response()
     }
 }
 
 impl<E: Into<anyhow::Error>> From<E> for ApiError {
     fn from(e: E) -> Self {
-        ApiError(StatusCode::BAD_REQUEST, format!("{:#}", e.into()))
+        let e = e.into();
+        let status = if e.downcast_ref::<crate::license::LicenseNeeded>().is_some() { StatusCode::PAYMENT_REQUIRED } else { StatusCode::BAD_REQUEST };
+        ApiError(status, format!("{e:#}"))
     }
+}
+
+/// Asked by every route that starts new AI work, before anything is written.
+fn may_start(store: &crate::store::Store) -> std::result::Result<(), ApiError> {
+    if crate::risk_notice::blocks(store) {
+        return Err(ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
+    }
+    Ok(crate::license::check(store)?)
 }
 
 fn bad(msg: &str) -> ApiError {
@@ -188,6 +203,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(connectors::routes())
         .merge(apps_api::routes())
         .merge(plugins_api::routes())
+        .merge(license::routes())
         .merge(voice::routes())
         .merge(approvals::routes())
         .merge(channels::routes())

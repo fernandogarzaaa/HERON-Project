@@ -209,6 +209,7 @@ fi
 plutil -lint "$APP/Contents/Info.plist"
 cp packaging/icons/icon.icns "$APP/Contents/Resources/icon.icns"
 cp LICENSE LICENSE-APACHE THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
+python3 packaging/rust-licenses.py "$APP/Contents/Resources/RUST-LICENSES.txt" aarch64-apple-darwin x86_64-apple-darwin
 # App Intents metadata ("Ask Heron" in Siri and Shortcuts). Xcode's own extract step does not see
 # AskHeronIntent: swiftbuild runs it on HeronCore and HeronUI, which have no intents, and writes nothing.
 # The compiler still leaves AskHeronIntent.swiftconstvalues under .build. The folder name is not stable:

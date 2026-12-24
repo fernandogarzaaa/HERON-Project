@@ -214,9 +214,7 @@ pub(super) async fn chat(State(st): super::S, Json(body): Json<ChatBody>) -> std
         message = crate::senses::default_words(&shared).into();
     }
     // Checked before anything starts: once the SSE response begins, its status can no longer change.
-    if crate::risk_notice::blocks(&st.app.store) {
-        return Err(super::ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
-    }
+    super::may_start(&st.app.store)?;
     if let Some(id) = body.session_id.as_deref().filter(|id| crate::team::is_team(&st.app.store, id)) {
         return super::team::message(&st, id, &message, shared);
     }
@@ -336,9 +334,7 @@ pub(super) struct ReleaseBody {
 
 /// Send a waiting message: at once when the conversation is idle, else at `when`.
 pub(super) async fn send_waiting(State(st): super::S, Path((id, message)): Path<(String, String)>, Json(b): Json<ReleaseBody>) -> super::ApiResult {
-    if crate::risk_notice::blocks(&st.app.store) {
-        return Err(super::ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
-    }
+    super::may_start(&st.app.store)?;
     if let Some(run_id) = start_waiting(&st, &id, |store| store.take_waiting(&id, &message))? {
         return Ok(Json(json!({"run_id": run_id})));
     }
@@ -539,9 +535,7 @@ pub(super) async fn ask(State(st): super::S, peer: Option<axum::Extension<Connec
     if message.is_empty() {
         return Err(super::bad("Say what you want Heron to do."));
     }
-    if crate::risk_notice::blocks(&st.app.store) {
-        return Err(super::ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
-    }
+    super::may_start(&st.app.store)?;
     st.app.reload_rules();
     let title = crate::util::preview(&message, 60);
     let mut session = crate::agent::Session::create_with_origin(&st.app.store, &title, if remote { crate::agent::Origin::Phone } else { crate::agent::Origin::User })?;

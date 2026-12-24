@@ -58,6 +58,7 @@ private struct GeneralTab: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s5) {
+            LicenseSection(store: model.license)
             group("Working folder") {
                 HStack {
                     Text(model.settings.settings?.workspace ?? model.state?.workspace ?? "~/Work").font(HeronFont.mono).foregroundStyle(theme.ink)
@@ -105,6 +106,7 @@ private struct GeneralTab: View {
             }
         }
         .task { await model.settings.refreshLaunchAtLogin() }
+        .task { await model.license.load() }
     }
 
     private func chooseFolder() {

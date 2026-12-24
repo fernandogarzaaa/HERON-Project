@@ -68,6 +68,14 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         return data
     }
 
+    /// The core asks the shop, which can take a while on a slow network.
+    public func license(_ request: LicenseRequest) async throws -> Data {
+        let wire = request.wire
+        let (data, response) = try await transport(try urlRequest(wire.method, wire.path, query: [], body: wire.body, timeout: 90))
+        guard (200..<300).contains(response.statusCode) else { throw Self.error(status: response.statusCode, body: data) }
+        return data
+    }
+
     public func office(_ request: OfficeRequest) async throws -> Data {
         let wire = request.wire
         let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
@@ -165,6 +173,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         case 409:
             if code == "session_busy" { return .sessionBusy }
             return conflict ?? .failed(message ?? "That changed while you were working. Reload and try again.")
+        case 402: return .licenseNeeded(message ?? "Heron waits until it is bought.")
         case 428: return .riskNoticeNotAccepted
         case 404: return .notFound
         default: return .failed(message ?? "The core answered \(status).")

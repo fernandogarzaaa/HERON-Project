@@ -18,6 +18,8 @@ public protocol CoreClientProtocol: Sendable {
     func copies(_ request: CopyRequest) async throws -> Data
     /// Connected apps and plugins (`/api/apps`, `/api/plugins`).
     func plugins(_ request: PluginsRequest) async throws -> Data
+    /// Whether Heron is bought, and the key (`/api/license`).
+    func license(_ request: LicenseRequest) async throws -> Data
     /// What the endpoint line said. `backgroundOwner == false` shows the "another Heron" banner.
     var endpoint: CoreEndpoint { get }
 
@@ -335,5 +337,9 @@ public extension CoreClientProtocol {
 
     func copies(_ request: CopyRequest) async throws -> Data {
         throw CoreError.failed("This client does not support project copies.")
+    }
+
+    func license(_ request: LicenseRequest) async throws -> Data {
+        throw CoreError.failed("This client does not know about licenses.")
     }
 }

@@ -2422,6 +2422,39 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn until_heron_is_bought_only_new_ai_work_waits() {
+        let h = harness(scripted(vec![Message::assistant("Hello.")]), true, |_| {}).await;
+        let license = h.json("GET", "/license", Value::Null).await;
+        assert_eq!((license["state"].as_str(), license["works"].as_bool()), (Some("not_sold"), Some(true)));
+        let events = h.chat(json!({"message": "hi"})).await.all().await;
+        let sid = events[0]["id"].as_str().unwrap().to_string();
+
+        h.app.store.kv_set("test_shop", "http://127.0.0.1:1").unwrap();
+        let license = h.json("GET", "/license", Value::Null).await;
+        assert_eq!((license["state"].as_str(), license["works"].as_bool()), (Some("to_buy"), Some(false)));
+        for (path, body) in [
+            ("/chat", json!({"message": "more", "session_id": sid})),
+            ("/ask", json!({"message": "more"})),
+            ("/teams", json!({"goal": "build it", "members": []})),
+        ] {
+            let refused = h.send("POST", path, body).await;
+            assert_eq!(refused.status, 402, "{path}");
+            let said = refused.json().await;
+            assert_eq!(said["code"], "license_needed");
+            assert!(said["error"].as_str().unwrap().contains("$50"), "{said}");
+        }
+        // Everything already here stays open.
+        assert_eq!(h.send("GET", &format!("/sessions/{sid}"), Value::Null).await.status, 200);
+        assert_eq!(h.send("GET", "/memories", Value::Null).await.status, 200);
+        assert_eq!(h.send("GET", "/settings", Value::Null).await.status, 200);
+        assert_eq!(h.send("DELETE", &format!("/sessions/{sid}"), Value::Null).await.status / 100, 2);
+        // The shop is out of reach: a sentence, not a technical cause.
+        let failed = h.send("POST", "/license/activate", json!({"key": "HERON-1"})).await;
+        assert_eq!(failed.status, 400);
+        assert_eq!(failed.json().await["error"], "The shop can't be reached. Check your connection and try again.");
+    }
+
+    #[tokio::test]
     async fn chat_returns_428_before_the_notice_is_accepted() {
         let h = harness(scripted(vec![Message::assistant("Hello.")]), false, |_| {}).await;
         if crate::risk_notice::required() {
