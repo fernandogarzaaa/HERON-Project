@@ -371,6 +371,12 @@ pub struct LiveField {
     /// Where the field's form sends, when it names an address.
     #[serde(default)]
     pub form_action: String,
+    /// The form, or a button that sends it, asks for its fields in the page's address.
+    #[serde(default)]
+    pub in_address: bool,
+    /// How many password fields the page shows.
+    #[serde(default)]
+    pub passwords: u32,
 }
 
 /// Why a fill was refused before the vault was read.
@@ -426,6 +432,14 @@ pub fn admit(entry: Option<&LoginEntry>, site: &Origin, live: &LiveField, field:
         let to = url::Url::parse(action).map_err(|_| Refusal::FormElsewhere)?;
         if to.scheme() != "https" || Origin::of(&to).map_err(|_| Refusal::FormElsewhere)? != *site {
             return Err(Refusal::FormElsewhere);
+        }
+    }
+    if matches!(field, LoginField::Password) {
+        if live.in_address {
+            return Err(Refusal::Field("This form would put the password in the page's address, so Heron doesn't use it. The owner can sign in themselves (browser_handoff)."));
+        }
+        if live.passwords > 1 {
+            return Err(Refusal::Field("This page shows more than one password field, so it isn't a plain sign-in. The owner can fill it in themselves (browser_handoff)."));
         }
     }
     fill_allowed(&live.kind, &live.auto, field).map_err(Refusal::Field)
@@ -518,12 +532,12 @@ impl Fingerprints {
             return; // too short to search for without redacting ordinary words
         }
         let fp = (len, self.hash(secret.expose()));
-        if !self.seen.contains(&fp) {
-            if self.seen.len() >= 32 {
-                self.seen.remove(0);
-            }
-            self.seen.push(fp);
+        // One that is used again counts as new, so the ones still in use are never the first to go.
+        self.seen.retain(|s| *s != fp);
+        if self.seen.len() >= 64 {
+            self.seen.remove(0);
         }
+        self.seen.push(fp);
     }
 
     /// Replace any remembered secret in `text`.
@@ -637,7 +651,7 @@ mod tests {
     }
 
     fn live(page: &str) -> LiveField {
-        LiveField { page: page.into(), frame: page.into(), top: true, ancestors: 0, kind: "password field".into(), auto: "current-password".into(), form_action: String::new() }
+        LiveField { page: page.into(), frame: page.into(), top: true, ancestors: 0, kind: "password field".into(), auto: "current-password".into(), form_action: String::new(), ..Default::default() }
     }
 
     #[test]
@@ -706,6 +720,14 @@ mod tests {
             assert!(!err.contains(CANARY));
         }
         assert_eq!(vault.reads(), 0, "no refused fill may read the vault");
+        for (page, why) in [
+            (LiveField { in_address: true, ..live("https://github.com/login") }, "address"),
+            (LiveField { passwords: 2, ..live("https://github.com/login") }, "more than one"),
+            (LiveField { auto: "section-a New-Password".into(), ..live("https://github.com/login") }, "new password"),
+        ] {
+            let err = admit(Some(&good), &site, &page, LoginField::Password).unwrap_err().to_string();
+            assert!(err.contains(why), "{err}");
+        }
         let ok = LiveField { form_action: "https://github.com/session".into(), ..live("https://github.com/login") };
         let secret = unlock(Some(&good), &site, &ok, LoginField::Password, &vault).ok().unwrap();
         assert_eq!(secret.expose(), CANARY);

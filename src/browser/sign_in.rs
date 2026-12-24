@@ -17,7 +17,8 @@ const SCRIPT: &str = include_str!("sign_in.js");
 /// How long the second page of a sign-in may take to show its password field.
 const SECOND_PAGE: Duration = Duration::from_secs(15);
 /// Shorter secrets cannot be told apart from ordinary words, so a page that shows one back could not be cleaned.
-const SHORTEST: usize = 4;
+pub(super) const SHORTEST: usize = 4;
+pub(super) const TOO_SHORT: &str = "That saved password is too short for Heron to keep out of the conversation, so it was not used. The owner can sign in themselves (browser_handoff).";
 
 #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
 struct Step {
@@ -95,7 +96,7 @@ pub(super) async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
             }
             let login = tokio::task::spawn_blocking(move || vault(&cfg).read(&entry)).await.map_err(|_| anyhow!("the login lookup stopped. Nothing was typed."))?.map_err(|e| anyhow!(e))?;
             if login.password.expose().chars().count() < SHORTEST {
-                bail!("That saved password is too short for Heron to keep out of the conversation, so it was not used. The owner can sign in themselves (browser_handoff).");
+                bail!(TOO_SHORT);
             }
             {
                 let mut typed = typed_secrets().lock().unwrap_or_else(|e| e.into_inner());

@@ -93,6 +93,9 @@ async function heronSignIn(step, site, username, password) {
   }
   const kept = () => (!page.user || !username || page.user.value === username) && (!page.secret || page.secret.value === password);
   if (!kept()) { if (page.secret) setValue(page.secret, ''); return stop('ignored'); }
+  // A form that names no method would put its fields in the address if the page's script did not take over.
+  const sendInBody = () => { if (now.form && !now.form.hasAttribute('method')) now.form.setAttribute('method', 'post'); };
+  sendInBody();
   // Some pages switch the button on a moment after the last field is filled in.
   for (let i = 0; i < 20 && now.button && now.button.disabled; i++) {
     await new Promise(done => setTimeout(done, 100));
@@ -100,8 +103,7 @@ async function heronSignIn(step, site, username, password) {
     if (now.state === 'refused' || !same(page, now) || !kept()) { if (page.secret) setValue(page.secret, ''); return stop(now.why || 'changed'); }
   }
   if (!now.button || now.button.disabled) return { state: 'filled', why: '' };
-  // A form that names no method would put its fields in the address if the page's script did not take over.
-  if (!now.form.hasAttribute('method')) now.form.setAttribute('method', 'post');
+  sendInBody();
   HTMLElement.prototype.click.call(now.button);
   return { state: 'pressed', why: '' };
 }

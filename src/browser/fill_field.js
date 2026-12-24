@@ -9,7 +9,12 @@ function heronFillField(id, admitted, text) {
   const form = el.form || null;
   // Where the form, or any button that sends it, would send. The first one on another site is reported.
   let action = '';
+  // Whether the form, or any button that sends it, asks for its fields in the address.
+  let inAddress = false;
   if (form) {
+    const presses = [...document.querySelectorAll('button, input')].filter(b => b.form === form && ['submit', 'image'].includes(b.type));
+    inAddress = [form.getAttribute('method'), ...presses.map(b => b.getAttribute('formmethod'))]
+      .some(how => how && how.trim() && how.trim().toLowerCase() !== 'post');
     const senders = [...document.querySelectorAll('button[formaction], input[formaction]')].filter(b => b.form === form).map(b => b.getAttribute('formaction'));
     for (const raw of [form.getAttribute('action') || '', ...senders]) {
       if (!raw.trim()) continue;
@@ -19,13 +24,20 @@ function heronFillField(id, admitted, text) {
       if (to.origin !== location.origin) { action = to.href; break; }
     }
   }
+  const passwords = [...document.querySelectorAll('input[type=password]')].filter(p => {
+    const r = p.getBoundingClientRect();
+    return !p.disabled && r.width > 0 && r.height > 0 && p.checkVisibility({ opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true });
+  }).length;
   const live = JSON.stringify({
     page: location.href, frame: doc.location ? doc.location.href : '', top: window === window.top && doc === document,
     ancestors: location.ancestorOrigins ? location.ancestorOrigins.length : 0, kind, auto: el.getAttribute('autocomplete') || '', form_action: action,
+    in_address: inAddress, passwords,
   });
   if (admitted === null) return live;
   if (live !== admitted) return 'moved';
   el.setAttribute('data-heron-filled', '1');
+  // A form that names no method would put a password in the address if the page's script did not take over.
+  if (form && !form.hasAttribute('method') && (el.type === 'password' || /current-password/i.test(el.getAttribute('autocomplete') || ''))) form.setAttribute('method', 'post');
   el.scrollIntoView({ block: 'center' });
   el.focus();
   if (tag === 'input' || tag === 'textarea') {

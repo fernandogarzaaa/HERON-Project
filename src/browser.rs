@@ -945,7 +945,7 @@ pub fn tools() -> Vec<FnTool> {
         },
         FnTool {
             name: "browser_fill_login",
-            description: "Fill one username or password field with a login the owner saved for this site, when browser_sign_in did not fit the page. Pass the field number from browser_read, the saved login id and the site (both are listed under the page when a login is set up for it). Heron checks that the page is still on that https site, then reads the secret from the Keychain or 1Password on this computer and types it. Do not pass the secret. Card fields are refused. Heron asks at this computer before typing.",
+            description: "Fill one username or password field with a login the owner saved for this site. Only for a sign-in form with an unusual layout, such as one that also asks for a company code. Not for a form browser_sign_in refused because of where or how it sends, and not for signing up or changing a password. Pass the field number from browser_read, the saved login id and the site (both are listed under the page when a login is set up for it). Heron checks that the page is still on that https site, then reads the secret from the Keychain or 1Password on this computer and types it. Do not pass the secret. Card fields are refused. Heron asks at this computer before typing.",
             parameters: schema(
                 json!({"id": {"type": "integer"}, "login": {"type": "string", "description": "The saved login id, such as work-github. Not a vault item and not the secret."}, "site": {"type": "string", "description": "The https site the login is for, such as https://github.com."}, "field": {"type": "string", "enum": ["username", "password"]}}),
                 &["id", "login", "site"],
@@ -1117,6 +1117,9 @@ async fn fill_login(args: &Value, ctx: &ToolCtx) -> Result<String> {
             .await
             .map_err(|_| anyhow!("the login lookup stopped. Nothing was typed."))?
             .map_err(|e| anyhow!(e))?;
+            if field == crate::login_fill::LoginField::Password && secret.expose().chars().count() < sign_in::SHORTEST {
+                bail!("{}", sign_in::TOO_SHORT);
+            }
             typed_secrets().lock().unwrap_or_else(|e| e.into_inner()).remember(&secret);
             // 4. Type, in one step with a check that the page is still what was admitted in step 2.
             let typed = type_secret(b, id, &raw, &secret, limit).await;

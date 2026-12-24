@@ -34,8 +34,8 @@ the site and the account. One yes covers one sign-in.
 ## How they are kept
 
 Each login is encrypted in `~/.heron/passwords.json`. The key is only in the macOS
-Keychain. The AI model gets the name of a login and the site, never the username or
-the password, and passwords are not written to chats or logs.
+Keychain. Heron gives the AI model the name of a login and the site, not the username
+or the password, and passwords are not written to chats or logs.
 
 If the Keychain key is lost, the saved logins can't be opened. That happens when you
 restore a backup of Heron without the Keychain or move to another Mac. Keep your

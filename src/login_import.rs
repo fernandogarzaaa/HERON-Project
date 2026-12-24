@@ -7,8 +7,8 @@
 //! Notes, one-time codes and cards in an export are not read into the vault.
 
 use crate::config::Config;
-use crate::login_broker::{LoginRef, Origin};
-use crate::login_vault::{self, NewLogin};
+use crate::login_broker::Origin;
+use crate::login_vault::{self, NewLogin, NewPassword};
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
@@ -430,7 +430,7 @@ pub struct Preview {
 
 enum Plan {
     Add(NewLogin),
-    Replace(LoginRef, Text),
+    Replace(NewPassword),
 }
 
 /// A parsed export waiting for the owner's choice.
@@ -474,7 +474,7 @@ pub fn preview(cfg: &Config, bytes: &[u8]) -> Result<Preview> {
                 if let Some(before) = seen.get(&key) {
                     let same = match &plans[*before] {
                         Some(Plan::Add(l)) => *l.password == *found.password,
-                        Some(Plan::Replace(_, p)) => **p == *found.password,
+                        Some(Plan::Replace(p)) => *p.password == *found.password,
                         None => known.iter().any(|k| k.site == *site && *k.username == *found.username && k.same_password(&found.password)),
                     };
                     if same {
@@ -485,7 +485,7 @@ pub fn preview(cfg: &Config, bytes: &[u8]) -> Result<Preview> {
                     seen.insert(key, plans.len());
                     match known.iter().find(|k| k.site == *site && *k.username == *found.username) {
                         Some(k) if k.same_password(&found.password) => (RowState::Saved, "", None, title),
-                        Some(k) => (RowState::Changed, "", Some(Plan::Replace(k.id.clone(), found.password.clone())), title),
+                        Some(k) => (RowState::Changed, "", Some(Plan::Replace(NewPassword { id: k.id.clone(), site: site.clone(), username: found.username.clone(), password: found.password.clone() })), title),
                         None => (RowState::New, "", Some(Plan::Add(NewLogin { label: title.clone(), named: false, site: site.clone(), username: found.username.clone(), password: found.password.clone() })), title),
                     }
                 }
@@ -561,7 +561,7 @@ pub fn commit(cfg: &Config, id: &str, rows: &[usize]) -> Result<Saved> {
     for row in rows {
         match plans.get_mut(*row).and_then(Option::take) {
             Some(Plan::Add(login)) => new.push(login),
-            Some(Plan::Replace(id, password)) => passwords.push((id, password)),
+            Some(Plan::Replace(password)) => passwords.push(password),
             None => {}
         }
     }
@@ -686,6 +686,21 @@ mod tests {
         assert!(bomb.len() < 100_000 && read(&bomb).err().unwrap().to_string().contains("too large"));
     }
 
+    #[tokio::test]
+    async fn the_file_tools_do_not_show_an_export_with_a_plain_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::tools::ToolCtx { workspace: dunce::canonicalize(dir.path()).unwrap(), ..crate::permissions::test_ctx(false) };
+        std::fs::write(ctx.workspace.join("export.csv"), "name,url,username,password\nShop,https://shop.example,ada,s3cret-9\n").unwrap();
+        std::fs::write(ctx.workspace.join("prices.csv"), "name,price\nShop,3\n").unwrap();
+        let tools = crate::tools::fs::tools();
+        let tool = |name: &str| tools.iter().find(|t| t.name == name).unwrap().run;
+        let err = tool("read_file")(&serde_json::json!({"path": "export.csv"}), &ctx).await.unwrap_err().to_string();
+        assert!(err.contains("Passwords page") && !err.contains("s3cret"), "{err}");
+        assert!(tool("read_file")(&serde_json::json!({"path": "prices.csv"}), &ctx).await.unwrap().contains("Shop,3"));
+        let found = tool("search_files")(&serde_json::json!({"pattern": "Shop"}), &ctx).await.unwrap();
+        assert!(found.contains("prices.csv") && !found.contains("s3cret"), "{found}");
+    }
+
     #[test]
     fn addresses_become_https_sites_or_a_reason() {
         for (raw, site) in [("https://GitHub.com/login?x=1", "https://github.com"), ("http://example.com/a", "https://example.com"), ("example.com/login", "https://example.com"), ("https://example.com:8443", "https://example.com:8443"), ("https://ada:pw@example.com", "https://example.com"), ("https://192.168.1.1", "https://192.168.1.1")] {
@@ -711,6 +726,12 @@ mod tests {
         let known = login_vault::known(&cfg).unwrap();
         assert_eq!(known.len(), 2, "the row that was not ticked is not saved");
         assert!(known.iter().any(|k| k.site.host() == "b.example" && k.same_password("newer-pass")));
+        // A login that moved to another site after the file was read does not get that file's password.
+        let late = preview(&cfg, &file("B,https://b.example,ada,late-pass,\n")).unwrap();
+        let b = known.iter().find(|k| k.site.host() == "b.example").unwrap().id.clone();
+        login_vault::change(&cfg, &b, login_vault::Change { label: None, site: Some(site_of("moved.example").unwrap()), username: None, password: Some(Text::new("moved-pass".into())) }).unwrap();
+        assert!(commit(&cfg, &late.id, &[0]).unwrap_err().to_string().contains("changed meanwhile"));
+        assert!(login_vault::known(&cfg).unwrap().iter().any(|k| k.site.host() == "moved.example" && k.same_password("moved-pass")));
         // One waiting import at a time, and none after cancelling.
         let old = preview(&cfg, &file("X,https://x.example,ada,p-pass,\n")).unwrap();
         let new = preview(&cfg, &file("Y,https://y.example,ada,p-pass,\n")).unwrap();

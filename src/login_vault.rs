@@ -347,8 +347,16 @@ pub fn available(cfg: &Config) -> bool {
     (cfg!(any(target_os = "macos", windows)) || cfg.test_vault_enrolled()) && cfg.vault_available()
 }
 
+/// Another password for a saved login, for the site and username it was read for.
+pub struct NewPassword {
+    pub id: LoginRef,
+    pub site: Origin,
+    pub username: Zeroizing<String>,
+    pub password: Zeroizing<String>,
+}
+
 /// Add logins, and give known ones a new password, in one write. All of it is saved or none of it.
-pub fn save_all(cfg: &Config, new: Vec<NewLogin>, passwords: Vec<(LoginRef, Zeroizing<String>)>) -> Result<Vec<LoginRef>> {
+pub fn save_all(cfg: &Config, new: Vec<NewLogin>, passwords: Vec<NewPassword>) -> Result<Vec<LoginRef>> {
     let _one = change_lock();
     if !available(cfg) {
         bail!("Heron's password vault needs the macOS Keychain or Windows Credential Manager, which this computer doesn't have.");
@@ -362,9 +370,12 @@ pub fn save_all(cfg: &Config, new: Vec<NewLogin>, passwords: Vec<(LoginRef, Zero
     }
     let mut taken: std::collections::HashSet<String> = Registry::load(&cfg.home)?.logins.iter().map(|e| e.id.as_str().to_string()).collect();
     let key = key_for(cfg, &file)?;
-    for (id, password) in &passwords {
+    for NewPassword { id, site, username, password } in &passwords {
         let entry = file.logins.iter_mut().find(|s| &s.id == id).ok_or_else(|| anyhow!("One of those logins was removed meanwhile. Import the file again."))?;
         let inside = entry.open(&key)?;
+        if entry.site != *site || *inside.username != **username {
+            bail!("One of those logins was changed meanwhile. Import the file again.");
+        }
         check_secret(&inside.username, password)?;
         entry.close(&key, &inside.username, password)?;
     }

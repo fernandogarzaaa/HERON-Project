@@ -156,13 +156,14 @@ final class PasswordsStoreTests: XCTestCase {
     func test_theApprovalNamesTheSiteAndTellsAccountsApart() async {
         let store = makeStore()
         let request = signIn("shop-example")
-        XCTAssertNil(store.account(for: request), "nothing is known before the list is loaded")
+        XCTAssertNil(store.accountLine(for: request), "nothing is known before the list is loaded")
         await store.load()
         XCTAssertEqual(ApprovalCopy.title(request), "Sign in to shop.example?")
         XCTAssertEqual(ApprovalCopy.primaryTitle(request), "Sign in")
         XCTAssertEqual(store.account(for: request), "ada.work@example.com", "two accounts there start alike, so it is shown in full")
         XCTAssertEqual(store.account(for: signIn("bank-example")), "ada…@example.com")
-        XCTAssertNil(store.account(for: signIn("gone")))
+        XCTAssertEqual(store.accountLine(for: signIn("bank-example")), "As ada…@example.com")
+        XCTAssertEqual(store.accountLine(for: signIn("gone")), "Heron can't tell which account this login is for.")
     }
 
     func test_passwordsIsAPageWithoutAShortcut() {

@@ -241,6 +241,12 @@ public final class PasswordsStore {
 
     // MARK: The approval
 
+    /// The line that names the account of a sign-in. It also says when Heron doesn't know it.
+    public func accountLine(for request: ApprovalRequest) -> String? {
+        guard hasLoaded, PasswordsCopy.signIn(request) != nil else { return nil }
+        return account(for: request).map { "As \($0)" } ?? "Heron can't tell which account this login is for."
+    }
+
     /// Which account a sign-in uses, for the approval on this Mac. The core never sends the username with the request.
     public func account(for request: ApprovalRequest) -> String? {
         guard let asked = PasswordsCopy.signIn(request), let login = ours.first(where: { $0.id == asked.login }),

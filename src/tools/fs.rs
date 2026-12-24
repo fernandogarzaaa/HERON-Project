@@ -654,6 +654,9 @@ async fn read_file(args: &Value, ctx: &ToolCtx) -> Result<String> {
     if bytes.iter().take(8192).any(|b| *b == 0) {
         bail!("{} appears to be a binary file ({} bytes)", path.display(), bytes.len());
     }
+    if crate::login_import::looks_like_export(&path.to_string_lossy(), &bytes) {
+        bail!("{} holds saved passwords, so it is not read into the conversation. The owner can import it on the Passwords page in the Heron app.", path.display());
+    }
     let text = String::from_utf8_lossy(&bytes);
     let offset = opt_i64(args, "offset").unwrap_or(1).max(1) as usize;
     let limit = opt_i64(args, "limit").unwrap_or(2000).clamp(1, 10_000) as usize;
@@ -882,8 +885,13 @@ async fn search_files(args: &Value, ctx: &ToolCtx) -> Result<String> {
                 continue;
             }
             let text = String::from_utf8_lossy(&bytes);
+            let mut checked = false;
             for (i, line) in text.lines().enumerate() {
                 if re.is_match(line) {
+                    if !checked && crate::login_import::looks_like_export(&rel.to_string_lossy(), &bytes) {
+                        break; // saved passwords
+                    }
+                    checked = true;
                     out.push_str(&format!("{}:{}: {}\n", rel.display(), i + 1, preview(line, 240)));
                     hits += 1;
                     if hits >= max {

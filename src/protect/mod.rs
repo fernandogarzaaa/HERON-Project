@@ -63,7 +63,7 @@ pub const HOME_PATHS: &[&str] = &[
 const HOME_DIRECTORIES: &[&str] = &["Library/LaunchAgents", ".config/git"];
 
 /// Heron's files, in each Heron home folder. The folder itself stays writable.
-pub const HERON_FILES: &[&str] = &["config.toml", "heron.db", "heron.db-wal", "heron.db-shm", "secrets.json"];
+pub const HERON_FILES: &[&str] = &["config.toml", "heron.db", "heron.db-wal", "heron.db-shm", "secrets.json", "passwords.json", "logins.json"];
 
 /// Claude Code's user configuration under `~/.claude` that runs or steers later sessions.
 pub const CLAUDE_HOME_ITEMS: &[&str] =

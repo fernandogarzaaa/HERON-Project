@@ -182,10 +182,10 @@ public struct ApprovalSheetView: View {
                     Text(line.text).foregroundStyle(theme.ink)
                 }
             }
-            if let account = passwords?.account(for: request) {
+            if let account = passwords?.accountLine(for: request) {
                 HStack(alignment: .firstTextBaseline, spacing: Spacing.s2) {
                     Image(systemName: "person.crop.circle").foregroundStyle(theme.ink2).frame(width: 18)
-                    Text("As \(account)").foregroundStyle(theme.ink)
+                    Text(account).foregroundStyle(theme.ink)
                 }
                 .accessibilityElement(children: .combine)
             }
