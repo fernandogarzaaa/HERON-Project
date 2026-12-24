@@ -1,5 +1,6 @@
 import SwiftUI
 import SceneKit
+import HeronAvatar
 import HeronCore
 
 /// The office on the page. Drag to look round, scroll or pinch to come closer, click an agent to choose it.

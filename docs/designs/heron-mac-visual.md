@@ -25,7 +25,7 @@ Three ideas set it apart from other assistant apps:
 |---|---|
 | Approvals as a sheet plus a feed outside the chat thread, with scoped grants: once, this conversation, always for a folder | Navigation: a sidebar |
 | The standard Settings scene, with sandbox status, grants and providers | Themes: Shore, Dusk, Graphite |
-| The avatar's state table (`idle`, `thinking`, `speaking`, `awaitingApproval`, `error`) | `avatarStyle`: `ripple`, `heron`, `monogram`, `image` |
+| The avatar's state table (`idle`, `thinking`, `speaking`, `awaitingApproval`, `error`) | `avatarStyle`: `figure`, `ripple`, `heron`, `monogram`, `image` |
 | No quick-entry panel in v1 (on the Q8 list) | `accentColor`: `slate`, `system`, `lagoon`, `reed`, `rose` |
 | No SwiftPM resource bundles: avatars are drawn in SwiftUI, icons are SF Symbols | The "Prep my day" prompt |
 | The risk notice text comes from `/api/risk-notice` and is never rewritten | The menu bar extra's contents |
@@ -224,11 +224,11 @@ The core already serves both routes (the Slint app calls them from `src/bin/desk
 
 ### `avatarStyle`
 
-`avatarStyle` is one of `"ripple"` (default), `"heron"`, `"monogram"`, `"image"`.
+`avatarStyle` is one of `"figure"` (the 3D character, default since December 2026), `"ripple"`, `"heron"`, `"monogram"`, `"image"`.
 
 | Value | Drawing | Notes |
 |---|---|---|
-| `ripple` | Three concentric rings and a core, like a ripple on still water | Default. Reads at 16 pt in the menu bar. |
+| `ripple` | Three concentric rings and a core, like a ripple on still water | The default until December 2026. Reads at 16 pt in the menu bar. |
 | `heron` | A heron's head and neck in one stroke, on an accent disc | The brand mark. |
 | `monogram` | The first letter of the agent's name, in New York, on an accent disc | Changes when the name changes. |
 | `image` | `~/Library/Application Support/Heron/avatar.png`, clipped to a circle | State shows as a coloured ring and a badge, since the picture can't animate. If the file is missing, fall back to `ripple`. |

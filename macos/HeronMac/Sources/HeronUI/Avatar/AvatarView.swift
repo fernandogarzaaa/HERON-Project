@@ -1,9 +1,11 @@
 import SwiftUI
 import AppKit
+import HeronAvatar
+import HeronCore
 
-/// The agent's avatar: `ripple`, `heron`, `monogram` or `image`, drawn with SwiftUI shapes (no image
-/// assets). State shows through colour, a badge and motion; Reduce Motion stops the loops and leaves
-/// colour and badge.
+/// The agent's avatar: `figure` (the 3D character, in the look the owner chose), `ripple`, `heron`, `monogram` or
+/// `image`, all drawn from code (no image assets). State shows through colour, a badge and motion; Reduce Motion stops
+/// the loops and leaves colour and badge.
 public struct AvatarView: View {
     let style: AvatarStyle
     let state: AvatarState
@@ -15,6 +17,7 @@ public struct AvatarView: View {
     @Environment(\.heronTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.heronSnapshotMode) private var snapshotMode
+    @Environment(\.agentFaces) private var faces
 
     public init(style: AvatarStyle = .ripple, state: AvatarState, name: String = "Heron", size: CGFloat = 32, image: NSImage? = nil) {
         self.style = style
@@ -56,7 +59,9 @@ public struct AvatarView: View {
     }
 
     @ViewBuilder private var avatar: some View {
-        if look.animates {
+        if style == .figure, let picture = figurePicture {
+            figure(picture)
+        } else if look.animates {
             TimelineView(.animation) { context in
                 canvas(t: context.date.timeIntervalSinceReferenceDate)
             }
@@ -65,9 +70,48 @@ public struct AvatarView: View {
         }
     }
 
+    // MARK: The 3D character
+
+    /// Small ones, and ones with nothing going on, are still pictures. The character moves only while Heron does something.
+    static func moves(_ state: AvatarState, size: CGFloat, still: Bool) -> Bool {
+        !still && size >= 36 && [.thinking, .speaking, .awaitingApproval].contains(state)
+    }
+
+    private var mood: AvatarMood {
+        switch state {
+        case .idle: .idle
+        case .thinking: .thinking
+        case .speaking: .speaking
+        case .awaitingApproval: .waiting
+        case .error: .error
+        }
+    }
+
+    /// nil where nothing can be drawn in 3D. The rings are shown then.
+    private var figurePicture: CGImage? {
+        AvatarPicture.image(look: faces.heron, mood: mood, pixels: Int(size * 2), night: theme.isDark)
+    }
+
+    /// The character in a round frame. The frame has the colour of the state, so the state reads at a glance.
+    private func figure(_ picture: CGImage) -> some View {
+        let line = max(1.5, size * 0.05)
+        return Group {
+            if Self.moves(state, size: size, still: reduceMotion || snapshotMode) {
+                AvatarFigure(look: faces.heron, mood: mood)
+            } else {
+                Image(decorative: picture, scale: 2).resizable().interpolation(.high)
+            }
+        }
+        .frame(width: size - line * 2, height: size - line * 2)
+        .background(Circle().fill(theme.raised))
+        .clipShape(Circle())
+        .padding(line)
+        .overlay(Circle().strokeBorder(toneColor.opacity(state == .idle ? 0.45 : 1), lineWidth: line))
+    }
+
     @ViewBuilder private func canvas(t: Double) -> some View {
         switch style {
-        case .ripple:
+        case .ripple, .figure:
             Canvas { ctx, sz in drawRipple(&ctx, sz, t: t) }
         case .heron:
             Canvas { ctx, sz in drawDisc(&ctx, sz, t: t) { c, r, center in drawHeron(&c, r, center) } }

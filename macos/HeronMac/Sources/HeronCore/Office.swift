@@ -1,69 +1,83 @@
 import Foundation
+// The looks and the characters. Whoever imports HeronCore has them too.
+@_exported import HeronAvatar
 
-/// The office: `GET /api/office`, and an agent's look, which is part of its record on `/api/agents`.
+/// The office (`GET /api/office`) and everyone's looks (`/api/looks`).
 public enum OfficeRequest: Sendable, Equatable {
     case now
+    case looks
+    /// Asks the owner's model to turn words into a look, starting from the one being tried on, or from the saved one.
+    /// Saves nothing.
+    case describe(agent: String, words: String, from: AgentLook? = nil)
     /// Saves a look. nil puts back the agent's first one.
     case wear(agent: String, AgentLook?)
 
     var wire: (method: String, path: String, body: IntelligenceJSON?) {
         switch self {
         case .now: return ("GET", "/office", nil)
-        case let .wear(agent, look):
-            let id = agent.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
-            return ("POST", "/agents/" + id, .object(["look": look?.json ?? .null]))
+        case .looks: return ("GET", "/looks", nil)
+        case let .describe(agent, words, base):
+            var body: [String: IntelligenceJSON] = ["words": .string(words)]
+            if let base { body["look"] = base.json }
+            return ("POST", Self.path(agent) + "/describe", .object(body))
+        case let .wear(agent, look): return ("POST", Self.path(agent), .object(["look": look?.json ?? .null]))
         }
+    }
+
+    private static func path(_ agent: String) -> String {
+        "/looks/" + (agent.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")
+    }
+
+    /// A model may need a while to answer.
+    var timeout: TimeInterval? {
+        if case .describe = self { return 180 }
+        return nil
     }
 }
 
-/// How an agent looks: one choice from each list. The lists are the core's (`src/looks.rs`).
-public struct AgentLook: Sendable, Equatable, Hashable, Decodable {
-    public var body = "heron"
-    public var color = "slate"
-    public var outfit = "clay"
-    public var skin = "s2"
-    public var hat = "none"
-    public var glasses = "none"
-    public var desk = "plant"
+extension AgentLook {
+    var json: IntelligenceJSON {
+        .object(["body": .string(body), "color": .string(color), "outfit": .string(outfit), "skin": .string(skin), "hair": .string(hair),
+                 "hat": .string(hat), "glasses": .string(glasses), "face": .string(face), "wear": .string(wear), "mark": .string(mark),
+                 "build": .string(build), "desk": .string(desk)])
+    }
+}
 
-    public init() {}
+/// `GET /api/looks`: Heron first, then the saved agents. One of them alone is the answer to saving a look.
+public struct AgentLooks: Sendable, Equatable, Decodable {
+    public struct Row: Sendable, Equatable, Identifiable, Decodable {
+        public var id: String
+        public var name: String
+        public var look: AgentLook
 
-    private enum Key: String, CodingKey { case body, color, outfit, skin, hat, glasses, desk }
+        public init(id: String, name: String, look: AgentLook) {
+            self.id = id
+            self.name = name
+            self.look = look
+        }
+    }
+
+    public var looks: [Row]
+    public init(looks: [Row] = []) { self.looks = looks }
+}
+
+/// A look made from the owner's words. Nothing is saved yet.
+public struct DescribedLook: Sendable, Equatable, Decodable {
+    public var look: AgentLook
+    /// What could not be drawn as asked, in words. Empty when everything could.
+    public var note: String
+
+    private enum CodingKeys: String, CodingKey { case look, note }
+
+    public init(look: AgentLook, note: String = "") {
+        self.look = look
+        self.note = note
+    }
 
     public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: Key.self)
-        body = try c.decodeIfPresent(String.self, forKey: .body) ?? body
-        color = try c.decodeIfPresent(String.self, forKey: .color) ?? color
-        outfit = try c.decodeIfPresent(String.self, forKey: .outfit) ?? outfit
-        skin = try c.decodeIfPresent(String.self, forKey: .skin) ?? skin
-        hat = try c.decodeIfPresent(String.self, forKey: .hat) ?? hat
-        glasses = try c.decodeIfPresent(String.self, forKey: .glasses) ?? glasses
-        desk = try c.decodeIfPresent(String.self, forKey: .desk) ?? desk
-    }
-
-    var json: IntelligenceJSON {
-        .object(["body": .string(body), "color": .string(color), "outfit": .string(outfit), "skin": .string(skin),
-                 "hat": .string(hat), "glasses": .string(glasses), "desk": .string(desk)])
-    }
-
-    public static let bodies = ["heron", "robot", "cat", "person"]
-    public static let colors = ["slate", "sky", "lagoon", "reed", "rose", "clay", "cream", "night"]
-    public static let skins = ["s1", "s2", "s3", "s4", "s5"]
-    public static let hats = ["none", "cap", "beanie", "headphones", "party", "flower", "tophat"]
-    public static let glassesKinds = ["none", "round", "shades"]
-    public static let desks = ["plant", "lamp", "mug", "books", "duck"]
-
-    /// "Surprise me".
-    public static func random() -> AgentLook {
-        var look = AgentLook()
-        look.body = bodies.randomElement() ?? look.body
-        look.color = colors.randomElement() ?? look.color
-        look.outfit = colors.filter { $0 != look.color }.randomElement() ?? look.outfit
-        look.skin = skins.randomElement() ?? look.skin
-        look.hat = hats.randomElement() ?? look.hat
-        look.glasses = glassesKinds.randomElement() ?? look.glasses
-        look.desk = desks.randomElement() ?? look.desk
-        return look
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        look = try c.decode(AgentLook.self, forKey: .look)
+        note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
     }
 }
 
