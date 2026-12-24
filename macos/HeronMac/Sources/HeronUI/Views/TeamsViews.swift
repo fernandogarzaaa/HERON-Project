@@ -163,6 +163,8 @@ struct TeamsSection: View {
 /// The subscription logins and API keys that agents and teams run on.
 struct ModelAccountsSection: View {
     @Bindable var store: TeamsStore
+    /// Heron had no model, and uses the account just connected.
+    let mainModelChanged: () async -> Void
     @State private var pendingRemoval: ModelAccount?
     @Environment(\.heronTheme) private var theme
 
@@ -179,6 +181,7 @@ struct ModelAccountsSection: View {
                     }
                 }
             }
+            if !store.keyPresets.isEmpty { keyForm }
             if !store.accounts.clis.isEmpty || !store.accounts.presets.isEmpty { addForm }
         }
         .confirmationDialog("Remove \(pendingRemoval?.name ?? "this account")?",
@@ -246,6 +249,35 @@ struct ModelAccountsSection: View {
         }
         .buttonStyle(HButtonStyle(.secondary))
         .foregroundStyle(theme.ink)
+    }
+
+    private var keyForm: some View {
+        VStack(alignment: .leading, spacing: Spacing.s2) {
+            Text("Connect with an API key").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
+            Text("Paste a key. Heron checks it, picks a good model and tells you when it works.")
+                .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: Spacing.s3) {
+                Picker("Provider", selection: $store.keyProvider) {
+                    ForEach(store.keyPresets) { Text($0.name).tag($0.id) }
+                }
+                .fixedSize()
+                if let page = store.keyPresets.first(where: { $0.id == store.keyProvider }).flatMap({ URL(string: $0.keyPage) }) { Link("Get a key", destination: page) }
+            }
+            SecureField("API key", text: $store.key).textFieldStyle(.roundedBorder).accessibilityLabel("API key to connect")
+            if !store.keyModels.isEmpty {
+                Picker("Model", selection: $store.keyModel) { ForEach(store.keyModels, id: \.self) { Text($0).tag($0) } }.fixedSize()
+            }
+            if let error = store.keyError {
+                Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+            }
+            if let note = store.keyNote { Text(note).font(HeronFont.callout).foregroundStyle(theme.ink2) }
+            Button(store.isConnectingKey ? "Checking the key…" : "Connect") {
+                Task { if await store.connectKey() { await mainModelChanged() } }
+            }
+            .buttonStyle(HButtonStyle(.primary)).disabled(store.key.isEmpty || store.isConnectingKey)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .heronCard()
     }
 
     private var addForm: some View {

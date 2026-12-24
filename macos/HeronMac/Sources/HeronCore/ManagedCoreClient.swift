@@ -249,6 +249,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
     public func usage() async throws -> UsageReport { try await current().usage() }
     public func setAxiom(_ enabled: Bool) async throws -> UsageReport { try await current().setAxiom(enabled) }
+    public func setSpending(_ change: SpendingChange) async throws -> UsageReport { try await current().setSpending(change) }
     public func toolchain() async throws -> ToolchainStatus { try await current().toolchain() }
     public func trustToolchain(since: Int?) async throws -> ToolchainStatus { try await current().trustToolchain(since: since) }
     public func setSandbox(egress: String, hosts: [String], denyPorts: [Int], maxRepeats: Int) async throws {
