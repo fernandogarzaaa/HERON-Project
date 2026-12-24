@@ -11,6 +11,9 @@ use serde::{Deserialize, Serialize};
 pub const SECOND_LOOK: i64 = 120;
 const MAX_HISTORY: usize = 60;
 const DAY: i64 = 86_400;
+/// Runs of a watch's job in a day. The page's owner decides how often it changes, and each run can
+/// cost the user money.
+pub const RUNS_A_DAY: usize = 10;
 
 /// Where a watch's [`State`] is kept (kv).
 pub fn key(schedule: i64) -> String {
@@ -54,6 +57,8 @@ pub struct State {
     /// The job it should have started, which waits for the owner to press "Check now".
     pub owed: Option<String>,
     pub history: Vec<(i64, f64)>,
+    /// When its job ran in the last day.
+    pub runs: Vec<i64>,
 }
 
 /// It happened.
@@ -205,6 +210,16 @@ impl State {
         let tell = self.fails >= 3 && !self.told_problem;
         self.told_problem |= tell;
         tell
+    }
+
+    /// Whether the job may run once more today, and if so, count it.
+    pub fn may_run(&mut self, now: i64) -> bool {
+        self.runs.retain(|at| (now - DAY..=now).contains(at));
+        let may = self.runs.len() < RUNS_A_DAY;
+        if may {
+            self.runs.push(now);
+        }
+        may
     }
 
     /// What the last agreed look showed, for the list.

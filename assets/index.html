@@ -1917,7 +1917,7 @@ function renderWatches(items) {
   if (!items.length) blank(list, 'No pages watched. Heron can tell you when a price drops, tickets go on sale or a page changes.');
   for (const s of items) { const p = s.page;
     const state = p.finished ? `It happened ${fmtTime(p.hit_at)}, and this watch is done` : !s.enabled ? 'Paused' : p.looking_again ? 'Something changed. Heron is looking again to be sure' : p.checked_at ? `Checked ${fmtTime(p.checked_at)}, ${p.how_often}` : `Not checked yet, ${p.how_often}`;
-    const li = row(s.name, `${s.name === s.trigger ? '' : s.trigger + '. '}${p.tells_only ? 'Heron tells you' : 'Then: ' + s.prompt}${p.once && !p.finished ? ', one time only' : ''}. ${state}${p.shows ? `. Now ${p.shows}` : ''}${p.hit_at && !p.finished ? `. Last happened ${fmtTime(p.hit_at)}` : ''}.`, async () => { await api('/schedules/' + s.id, { method: 'DELETE' }); loadReminders(); });
+    const li = row(s.name, `${s.name === s.trigger ? '' : s.trigger + '. '}${p.tells_only ? 'Heron tells you' : 'Then: ' + (s.outline || s.prompt)}${p.once && !p.finished ? ', one time only' : ''}. ${state}${p.shows ? `. Now ${p.shows}` : ''}${p.hit_at && !p.finished ? `. Last happened ${fmtTime(p.hit_at)}` : ''}.`, async () => { await api('/schedules/' + s.id, { method: 'DELETE' }); loadReminders(); });
     const body = $('.body', li); if (p.history.length > 1) body.append(priceLine(p.history, p.shows));
     if (p.problem && s.enabled) { const bad = el('span', 'meta', `Heron could not check it: ${p.problem}. It tries again by itself.`); bad.style.color = 'var(--danger)'; body.append(bad); }
     const tools = el('div', 'row'); tools.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px';

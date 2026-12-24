@@ -2,7 +2,7 @@
 //! watched and how looks are compared is `crate::page_watch`.
 
 use super::{App, RunStatus};
-use crate::page_watch::state::{key, Hit, State, SECOND_LOOK};
+use crate::page_watch::state::{key, Hit, State, RUNS_A_DAY, SECOND_LOOK};
 use crate::page_watch::{quote, Page, Watch};
 use crate::store::Schedule;
 use anyhow::{bail, Result};
@@ -11,6 +11,8 @@ use std::time::Duration;
 
 /// How often the loop looks for watches that are due.
 const TICK: Duration = Duration::from_secs(30);
+/// How long reading one downloaded page may take. The other watches wait for it.
+const READING: Duration = Duration::from_secs(10);
 /// Between the two looks of "Check now", while the owner waits.
 const QUICK_SECOND_LOOK: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 5 });
 
@@ -83,7 +85,7 @@ impl App {
     pub(crate) fn page_state(&self, job: &Schedule) -> State {
         let state: Option<State> = self.store.kv_get(&key(job.id)).and_then(|v| serde_json::from_str(&v).ok());
         match state.filter(|s| s.trigger == job.cron) {
-            Some(s) if s.finished && job.enabled => State { history: s.history, pick: s.pick, ..State::new(&job.cron) },
+            Some(s) if s.finished && job.enabled => State { history: s.history, pick: s.pick, runs: s.runs, ..State::new(&job.cron) },
             Some(s) => s,
             None => State::new(&job.cron),
         }
@@ -149,6 +151,18 @@ impl App {
         Ok(())
     }
 
+    /// Whether a watch may start its job by itself once more today. If not, the news waits for the
+    /// owner. A run that can't be counted is not made.
+    fn page_job_may_run(&self, id: i64, news: &str) -> bool {
+        let _one = COMPARING.lock().unwrap_or_else(|e| e.into_inner());
+        // Loaded again: a one-time watch is off by now.
+        let Some(job) = self.store.get_schedule(id) else { return false };
+        let mut state = self.page_state(&job);
+        let may = state.may_run(crate::util::now_ts());
+        state.owed = (!may).then(|| news.to_string());
+        self.save_page_state(id, &state).is_ok() && may
+    }
+
     /// Do what the owner set up: tell them, or run their job. The page only supplies what is told.
     async fn page_hit(&self, job: &Schedule, hit: Hit, attended: bool) {
         let url = Watch::of(&job.cron).map(|w| w.url).unwrap_or_default();
@@ -156,8 +170,12 @@ impl App {
             [] => String::new(),
             lines => format!("\n\n{what}:\n{}{}", lines.iter().take(5).map(|l| format!("- \"{}\"", quote(l))).collect::<Vec<_>>().join("\n"), if lines.len() > 5 { format!("\n- and {} more", lines.len() - 5) } else { String::new() }),
         };
-        let news = format!("{}\n{url}{}{}", hit.what, list("New on the page", &hit.added), list("No longer there", &hit.removed));
-        if !tells_only(job) {
+        let mut news = format!("{}\n{url}{}{}", hit.what, list("New on the page", &hit.added), list("No longer there", &hit.removed));
+        let held_back = !tells_only(job) && !attended && !self.page_job_may_run(job.id, &news);
+        if held_back {
+            news.push_str(&format!("\n\nHeron already ran this watch's job {RUNS_A_DAY} times in a day, so this time it only tells you. To run it anyway, press \"Run it now\" at the watch."));
+        }
+        if !tells_only(job) && !held_back {
             let status = self.run_job(job, None, Some(news.clone()), attended).await;
             if status == RunStatus::Ok {
                 return;
@@ -196,10 +214,11 @@ impl App {
             None if e.to_string().starts_with("request failed") => Failed("the site did not answer".into(), 0),
             None => Failed(format!("{e:#}"), 0),
         })?;
-        match tokio::task::spawn_blocking(move || crate::page_watch::read(&ctype, &body)).await {
-            Ok(Ok(page)) => Ok((page, landed)),
-            Ok(Err(e)) => Err(Failed(format!("{e:#}"), 0)),
-            Err(_) => Err(Failed("the page could not be read".into(), 0)),
+        match tokio::time::timeout(READING, tokio::task::spawn_blocking(move || crate::page_watch::read(&ctype, &body))).await {
+            Ok(Ok(Ok(page))) => Ok((page, landed)),
+            Ok(Ok(Err(e))) => Err(Failed(format!("{e:#}"), 0)),
+            Err(_) => Err(Failed("the page takes too long to read".into(), 0)),
+            Ok(Err(_)) => Err(Failed("the page could not be read".into(), 0)),
         }
     }
 
@@ -348,6 +367,29 @@ mod tests {
         let waiting = app.store.pending_approvals().unwrap();
         assert_eq!((waiting.len(), waiting[0].tool.as_str(), waiting[0].tainted), (1, "write_file", true));
         assert!(app.store.get_schedule(id).unwrap().enabled, "a watch for changes goes on");
+    }
+
+    #[tokio::test]
+    async fn a_page_that_keeps_changing_cannot_run_the_job_all_day() {
+        let (_dir, app, llm) = app((0..RUNS_A_DAY + 1).map(|_| Message::assistant("Noted.")).collect(), |_| {}).await;
+        let url = "https://busy.example/";
+        let id = add(&app, &format!("when {url} changes"), "Sum up what is new", "");
+        serve(url, Ok(LAMP));
+        look(&app, id).await;
+        for n in 0..RUNS_A_DAY + 2 {
+            serve(url, Ok(&format!("{LAMP}<p>News item {}</p>", "x".repeat(n + 1))));
+            assert_eq!(look(&app, id).await + look(&app, id).await, 1);
+        }
+        let ran = || llm.requests.lock().unwrap().len();
+        assert_eq!(ran(), RUNS_A_DAY);
+        assert_eq!(app.store.inbox(true, 50).unwrap().iter().filter(|m| m.body.contains("only tells you")).count(), 2, "the news is still told");
+        // The owner can run it anyway.
+        assert_eq!(app.page_summary(&app.store.get_schedule(id).unwrap()).unwrap()["owed"], true);
+        app.run_now(id).await.unwrap();
+        assert_eq!(ran(), RUNS_A_DAY + 1);
+        // A day later it runs by itself again.
+        let mut state = app.page_state(&app.store.get_schedule(id).unwrap());
+        assert!(!state.may_run(crate::util::now_ts()) && state.may_run(crate::util::now_ts() + 86_401));
     }
 
     #[tokio::test]

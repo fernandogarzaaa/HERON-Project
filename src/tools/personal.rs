@@ -227,14 +227,6 @@ async fn task_update(args: &Value, ctx: &ToolCtx) -> Result<String> {
     Ok(if ok { format!("updated task #{id}") } else { format!("no task #{id}") })
 }
 
-pub(crate) fn room_for_a_watch(store: &crate::store::Store) -> Result<()> {
-    let on = store.triggers()?.iter().filter(|s| s.cron.starts_with(crate::page_watch::PREFIX)).count();
-    if on >= crate::page_watch::MAX_WATCHES {
-        bail!("Heron already watches {on} pages, which is the most it does at once. Remove one first.");
-    }
-    Ok(())
-}
-
 async fn schedule_add(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let when_text = arg_str(args, "when")?;
     let prompt = arg_str(args, "prompt")?;
@@ -242,9 +234,8 @@ async fn schedule_add(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let quiet = crate::tools::opt_bool(args, "only_if_needed");
     // Jobs created by the agent never carry extra permissions: only the user can grant those (in the app).
     if let Some(trigger) = crate::schedule::parse_trigger(when_text) {
+        crate::page_watch::may_add(&ctx.store, &trigger).await?;
         if let Some(watch) = crate::page_watch::Watch::of(&trigger) {
-            crate::permissions::check_url(&watch.url).await?;
-            room_for_a_watch(&ctx.store)?;
             let id = ctx.store.add_trigger(&name, &trigger, prompt, "")?;
             ctx.store.set_schedule_quiet(id, quiet)?;
             return Ok(format!(
@@ -335,7 +326,10 @@ async fn save_automation(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let (name, when_text, workflow, opts) = automation_from(args)?;
     // Like any job the agent creates, it starts with no extra permissions; the user grants those in the app.
     let (id, runs) = match crate::schedule::parse_trigger(&when_text) {
-        Some(trigger) => (ctx.store.add_trigger(&name, &trigger, "automation", "")?, crate::schedule::describe_trigger(&trigger)),
+        Some(trigger) => {
+            crate::page_watch::may_add(&ctx.store, &trigger).await?;
+            (ctx.store.add_trigger(&name, &trigger, "automation", "")?, crate::schedule::describe_trigger(&trigger))
+        }
         None => {
             let when = parse_when(&when_text, chrono::Local::now())?;
             (ctx.store.add_schedule(&name, &when.cron, "automation", when.next_run, "")?, format!("next at {}", fmt_ts(when.next_run)))

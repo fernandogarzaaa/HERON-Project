@@ -156,7 +156,7 @@ struct PageWatchRow: View {
 
     static func plan(_ s: ScheduleItem, _ page: PageWatch) -> String {
         let when = s.name == s.trigger ? "" : "\(s.trigger). "
-        return when + (page.tellsOnly ? "Heron tells you" : "Then: \(s.prompt)") + (page.once && !page.finished ? ", one time only" : "")
+        return when + (page.tellsOnly ? "Heron tells you" : s.hasSteps ? "Then Heron runs its saved steps" : "Then: \(s.prompt)") + (page.once && !page.finished ? ", one time only" : "")
     }
 
     static func status(_ s: ScheduleItem, _ page: PageWatch, now: Date = Date()) -> String {

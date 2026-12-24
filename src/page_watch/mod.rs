@@ -231,6 +231,32 @@ pub fn parse_phrase(phrase: &str) -> Option<Watch> {
     Some(watch)
 }
 
+/// Whether a trigger's page may be watched: a public web address. Other triggers pass.
+pub async fn check_address(trigger: &str) -> Result<()> {
+    if let Some(watch) = Watch::of(trigger) {
+        crate::permissions::check_url(&watch.url).await?;
+    }
+    Ok(())
+}
+
+/// Whether one more watch may be on.
+pub fn room(store: &crate::store::Store) -> Result<()> {
+    let on = store.triggers()?.iter().filter(|s| s.cron.starts_with(PREFIX)).count();
+    if on >= MAX_WATCHES {
+        bail!("Heron already watches {on} pages, which is the most it does at once. Remove one first.");
+    }
+    Ok(())
+}
+
+/// The checks every way of adding a trigger that is on goes through.
+pub async fn may_add(store: &crate::store::Store, trigger: &str) -> Result<()> {
+    if trigger.starts_with(PREFIX) {
+        check_address(trigger).await?;
+        room(store)?;
+    }
+    Ok(())
+}
+
 /// What one look at a page found.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Page {
@@ -336,6 +362,20 @@ mod tests {
 
     fn at_most(amount: f64, currency: &str, below: bool) -> When {
         When::PriceAtMost { amount, currency: currency.into(), below }
+    }
+
+    #[tokio::test]
+    async fn every_new_watch_needs_a_public_address_and_room() {
+        let store = crate::store::Store::in_memory().unwrap();
+        let trigger = |phrase: &str| crate::schedule::parse_trigger(phrase).unwrap();
+        let shop = trigger("when https://shop.example/ changes");
+        assert!(may_add(&store, &trigger("when http://127.0.0.1/ changes")).await.is_err());
+        for _ in 0..MAX_WATCHES {
+            may_add(&store, &shop).await.unwrap();
+            store.add_trigger("w", &shop, "", "").unwrap();
+        }
+        assert!(may_add(&store, &shop).await.unwrap_err().to_string().contains("Remove one first"));
+        assert!(may_add(&store, &trigger("when notes/*.md changes")).await.is_ok(), "other triggers are not counted");
     }
 
     #[test]

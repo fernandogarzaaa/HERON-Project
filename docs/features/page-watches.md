@@ -32,6 +32,9 @@ A web page is outside content. It can make the condition you set come true, and 
 says never chooses what Heron does. Because the job has read the page, every step that changes or sends
 something waits for your approval, whatever the watch or your other settings allow.
 
+A watch runs its job at most ten times a day by itself. After that Heron only tells you, and **Run it
+now** at the watch runs the job anyway.
+
 If Heron itself wants to watch an address you did not give it, it asks first.
 
 ## Limits

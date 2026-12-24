@@ -75,10 +75,7 @@ pub(super) async fn add_schedule(State(st): super::S, Json(b): Json<Value>) -> s
             if trigger.starts_with("@email") && st.app.cfg().sources.email.is_none() {
                 return Err(super::bad("Connect your email first (under Getting to know you), then Heron can react to new messages."));
             }
-            if let Some(watch) = crate::page_watch::Watch::of(&trigger) {
-                crate::permissions::check_url(&watch.url).await?;
-                crate::tools::personal::room_for_a_watch(&st.app.store).map_err(|e| super::bad(&e.to_string()))?;
-            }
+            crate::page_watch::may_add(&st.app.store, &trigger).await.map_err(|e| super::bad(&e.to_string()))?;
             st.app.store.add_trigger(&name, &trigger, prompt, allow)?
         }
         None => {
@@ -127,8 +124,7 @@ pub(super) async fn add_page_watch(State(st): super::S, Json(b): Json<Value>) ->
         when,
     };
     let trigger = watch.trigger().map_err(|e| super::bad(&e.to_string()))?;
-    crate::permissions::check_url(&watch.url).await.map_err(|e| super::bad(&e.to_string()))?;
-    crate::tools::personal::room_for_a_watch(&st.app.store).map_err(|e| super::bad(&e.to_string()))?;
+    crate::page_watch::may_add(&st.app.store, &trigger).await.map_err(|e| super::bad(&e.to_string()))?;
     let allow = grants_for(if s("may").is_empty() { "read" } else { s("may") }).ok_or_else(|| super::bad("Unknown permission level for this watch."))?;
     let name = if s("name").is_empty() { crate::util::preview(&watch.describe(), 80) } else { crate::util::preview(s("name"), 80) };
     let id = st.app.store.add_trigger(&name, &trigger, s("prompt"), allow)?;
@@ -144,7 +140,7 @@ pub(super) async fn add_page_watch(State(st): super::S, Json(b): Json<Value>) ->
 pub(super) async fn update_schedule(State(st): super::S, Path(id): Path<i64>, Json(b): Json<Value>) -> super::ApiResult {
     if let Some(enabled) = b.get("enabled").and_then(|v| v.as_bool()) {
         if enabled && st.app.store.get_schedule(id).is_some_and(|s| !s.enabled && s.cron.starts_with(crate::page_watch::PREFIX)) {
-            crate::tools::personal::room_for_a_watch(&st.app.store).map_err(|e| super::bad(&e.to_string()))?;
+            crate::page_watch::room(&st.app.store).map_err(|e| super::bad(&e.to_string()))?;
         }
         if !st.app.store.set_schedule_enabled(id, enabled)? {
             return Err(super::ApiError(StatusCode::NOT_FOUND, "That job no longer exists.".into()));
