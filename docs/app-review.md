@@ -12,6 +12,8 @@ October 16, 2026. Read them again when that date on Apple's page changes.
 - [ ] 2.1 A video of pairing with a Mac and of a yes with Face ID is linked in the notes for the reviewer. The demo can't show these two.
 - [ ] 2.1 The notes for the reviewer below match the build, and the contact's phone number and email are right.
 - [ ] 2.3 The description, pictures and keywords show only what this build does.
+- [ ] 2.5.1 The description names the calendar, reminders, contacts and location, and says that each is optional.
+- [ ] 5.1.1 On a real iPhone: each of the five under "What Heron can reach" was refused once and the app went on working, and a job at a place started with the app closed.
 - [ ] 2.3 Heron is free on the Mac and the iPhone. The price is set to free, and no text, picture or linked page names a price.
 - [ ] 5.1.1 The privacy answers in App Store Connect match PrivacyInfo.xcprivacy and docs/privacy.html.
 - [ ] 2.3.6 The age questions are answered as below, and the age is set to 16+ or higher.
@@ -43,6 +45,14 @@ October 16, 2026. Read them again when that date on Apple's page changes.
 >
 > Permissions: the camera scans the pairing code. The microphone and speech recognition are used on calls, and
 > speech is recognized on the phone. Face ID confirms approvals. Notifications are optional.
+>
+> Calendar, reminders, contacts and location are optional and off. Each is asked for when it is first needed. All can
+> be tried in the demo, where what is read stays on the phone. Talk to Heron and write:
+> "What is on my calendar?", "Show my reminders", "What is near me?", "Who is Anna?" (this opens the contact picker, and
+> the app has no access to the rest), and "When I arrive at the office, tell me what is open".
+> The last one makes a job that starts at a place. Only this uses location in the background, by region monitoring:
+> the app is told on arriving or leaving, starts the user's own job, and keeps no record of where the user was.
+> Settings, "What Heron can reach", shows and switches off all five.
 
 ## Answers for App Store Connect
 

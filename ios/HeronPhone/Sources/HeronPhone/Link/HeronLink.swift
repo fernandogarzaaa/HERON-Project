@@ -32,6 +32,8 @@ public protocol HeronLink: Sendable {
     func notify(at address: PushAddress?) async throws
     /// The app goes out of sight: let go of what costs something to keep.
     func rest() async
+    /// Answer what an agent asked of this phone.
+    func report(_ answer: PhoneAnswer) async throws
     /// Everything that happens on the computer from now on, or after `since`. It ends with an error
     /// when the computer can't be reached any more.
     func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error>
@@ -39,6 +41,7 @@ public protocol HeronLink: Sendable {
 
 public extension HeronLink {
     func rest() async {}
+    func report(_ answer: PhoneAnswer) async throws {}
 }
 
 public enum LinkError: LocalizedError, Equatable {
@@ -259,6 +262,8 @@ public actor ComputerLink: HeronLink {
     public func allow(_ card: ApprovalCard, signature: Data) async throws {
         _ = try await call("/approvals/yes", body: JSONEncoder().encode(["nonce": card.nonce, "signature": signature.base64EncodedString()]))
     }
+
+    public func report(_ answer: PhoneAnswer) async throws { _ = try await call("/phone/answer", body: JSONEncoder().encode(answer)) }
 
     public func finished() async throws -> Finished { try await get(Finished.self, "/jobs/finished") }
 

@@ -244,6 +244,7 @@ public struct Need: Decodable, Equatable, Identifiable, Sendable {
     public func title(who: String) -> String {
         switch tool {
         case "shell": "\(who) wants to run a command"
+        case "phone_add": "\(who) wants to add something on this iPhone"
         case "write_file", "edit_file": "\(who) wants to change a file"
         case "schedule_add", "save_automation": "\(who) wants to do this later by itself"
         case "web_fetch", "web_search", "browser": "\(who) wants to open a web page"
@@ -270,6 +271,8 @@ public struct HeronEvent: Decodable, Equatable, Sendable {
     public var agentId: String?
     public var ok: Bool?
     public var approving: Approving?
+    /// What an agent asks of this phone.
+    public var ask: PhoneAsk?
 
     public init(_ type: String, seq: Int? = nil, session: String? = nil, text: String? = nil, name: String? = nil, summary: String? = nil) {
         (self.type, self.seq, sessionId, self.text, self.name, self.summary) = (type, seq, session, text, name, summary)

@@ -2281,6 +2281,9 @@ pub(crate) mod tests {
             ("read_meeting", json!({"id": "m"}), LocalRead),
             ("save_meeting_notes", json!({"id": "m", "notes": "n"}), LocalStateWrite),
             ("join_call", json!({"link": "https://meet.google.com/abc-defg-hij"}), ExternalWrite),
+            ("phone_look", json!({"what": "calendar"}), LocalRead),
+            ("phone_add", json!({"kind": "reminder", "title": "Buy milk"}), ExternalWrite),
+            ("phone_place_job", json!({"place": "Office", "when": "leaving", "job": "x"}), LocalRead),
             ("request_evolution", json!({"capability": "export a calendar", "why": "there is no ics tool"}), LocalStateWrite),
         ];
         // Built in on a Mac only (src/tools/mail_draft.rs).
