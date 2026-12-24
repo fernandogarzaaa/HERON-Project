@@ -389,6 +389,9 @@ pub(super) fn begin(st: &Arc<super::ServerState>, running: &mut HashMap<String, 
         st.app.events.publish(&sid, &run_id, first);
     }
     st.app.publish_run_start(&sid, &run_id);
+    if turn == Turn::Spoken {
+        st.spoken.lock().unwrap().insert(run_id.clone());
+    }
     // Boxed, because a run can start the one after it.
     let run: futures_util::future::BoxFuture<'static, ()> = Box::pin(run_chat(st.clone(), session, message, run_id.clone(), turn));
     running.insert(sid, (run_id.clone(), tokio::spawn(run)));
@@ -658,11 +661,15 @@ pub(super) async fn cancel(State(st): super::S, Json(b): Json<SessionBody>) -> s
     Ok(Json(json!({"ok": true, "cancelled": cancelled})))
 }
 
-/// Stop a conversation's run and wait until it has. False when none was going. With `keep_said`,
-/// what it had written of its answer is saved, so the next turn knows what was already said.
-pub(super) async fn stop_run(st: &Arc<super::ServerState>, sid: &str, keep_said: bool) -> bool {
+/// Stop a conversation's run and wait until it has. False when none was going. `for_a_call`, only
+/// the answer to something said out loud is stopped, never typed work, and what it had written is
+/// saved, so the next turn knows what was already said.
+pub(super) async fn stop_run(st: &Arc<super::ServerState>, sid: &str, for_a_call: bool) -> bool {
     let (entry, cleared) = {
         let mut running = st.running.lock().unwrap();
+        if for_a_call && !running.get(sid).is_some_and(|(run_id, _)| st.spoken.lock().unwrap().contains(run_id)) {
+            return false;
+        }
         let entry = running.remove(sid);
         // Stop means stop: nothing that was waiting starts on its own after this.
         hold_waiting(st, sid, entry.as_ref().map(|(run_id, _)| run_id.as_str()).unwrap_or_default());
@@ -685,6 +692,7 @@ pub(super) async fn stop_run(st: &Arc<super::ServerState>, sid: &str, keep_said:
     let Some((run_id, handle)) = entry else {
         return false;
     };
+    st.spoken.lock().unwrap().remove(&run_id);
     // The task may be in the middle of a step on another thread. Once it has stopped it publishes
     // nothing more, so waiting for that keeps `run_end` the run's last event. The run has left
     // `running`, so its end is published by a task of its own: a client that drops this request
@@ -701,7 +709,7 @@ pub(super) async fn stop_run(st: &Arc<super::ServerState>, sid: &str, keep_said:
         for (id, p) in late {
             st.app.events.publish(&p.session_id, &p.run_id, json!({"type": "approval_resolved", "id": id, "decision": "cancelled"}));
         }
-        if keep_said {
+        if for_a_call {
             let said = st.app.events.unfinished_text(&run_id);
             let saved = said.trim().is_empty() || st.app.store.load_messages(&sid).is_ok_and(|m| m.last().is_some_and(|m| m.role == "assistant" && m.text() == said));
             if !saved {

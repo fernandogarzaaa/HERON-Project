@@ -1430,6 +1430,23 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func voices() async throws -> VoiceListing { with { $0.voiceListing } }
 
+    /// Sets what `GET /api/voices/packs` answers, one after the other; the last one stays (a test hook).
+    public func setVoicePacks(_ answers: [VoicePackListing]) { with { $0.voicePacks = answers } }
+    /// What was asked to be downloaded, and how often a download was cancelled (a test hook).
+    public var voiceWants: [VoiceWant] { with { $0.voiceWants } }
+    public var voiceCancels: Int { with { $0.voiceCancels } }
+
+    public func voicePacks() async throws -> VoicePackListing {
+        with { d in d.voicePacks.count > 1 ? d.voicePacks.removeFirst() : d.voicePacks[0] }
+    }
+
+    public func downloadVoices(_ want: VoiceWant) async throws -> VoicePackListing {
+        with { $0.voiceWants.append(want) }
+        return try await voicePacks()
+    }
+
+    public func cancelVoiceDownload() async throws { with { $0.voiceCancels += 1 } }
+
     public func speak(text: String, agent: String?, voice: AgentVoice?) async throws -> AsyncThrowingStream<Data, Error> {
         let speech = with { d -> PreviewSpeech in
             d.speakRequests.append(PreviewSpeakRequest(text: text, agent: agent, voice: voice))

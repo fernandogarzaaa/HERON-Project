@@ -1544,6 +1544,21 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn a_call_leaves_typed_work_in_its_conversation_alone() {
+        let llm = Arc::new(TalksOn(ScriptedLlm::new(vec![Message::assistant("Hello.")]), Default::default()));
+        let h = harness(llm.clone(), true, |_| {}).await;
+        let sid = Session::create_talk(&h.app.store, "").unwrap().id;
+        let mut typed = h.send("POST", "/chat", json!({"message": "Tidy the notes", "session_id": sid})).await.events();
+        typed.until("text").await;
+        let mut said = utterance("talk", "How is the garden?", None);
+        said["call"] = json!(true);
+        said["session_id"] = json!(sid);
+        assert_eq!(h.send("POST", "/voice/utterance", said).await.status, 409);
+        assert!(h.app.runs.contains(&sid), "the typed work goes on");
+        assert_eq!(h.json("POST", "/cancel", json!({"session_id": sid})).await["cancelled"], json!(true));
+    }
+
+    #[tokio::test]
     async fn everyone_can_see_who_is_speaking() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         h.json("POST", "/agents", json!({"name": "Mango"})).await;
@@ -2117,6 +2132,22 @@ use super::voice::MAX_SPEAK_CHARS;
         assert!(energy > 0.01, "the audio was silent: {energy}");
         // A second request in the same process reuses the one session.
         assert_eq!(h.send("GET", "/voice/speak?text=Again.", Value::Null).await.status, 200);
+    }
+
+    #[tokio::test]
+    async fn voice_packs_are_listed_and_a_download_names_what_it_wants() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let packs = h.json("GET", "/voices/packs", Value::Null).await;
+        assert_eq!((packs["packs"].as_array().unwrap().len(), packs["job"].clone()), (9, Value::Null));
+        assert_eq!(packs["packs"][1]["title"], "British English");
+        for body in [json!({}), json!({"pack": "all", "voice_id": "af_sky"})] {
+            assert_eq!(h.send("POST", "/voices/packs", body).await.status, 400);
+        }
+        assert_eq!(h.send("DELETE", "/voices/packs", Value::Null).await.status, 404, "nothing is downloading");
+        if !crate::voices::engine_linked("kokoro") {
+            assert_eq!(packs["available"], false);
+            assert_eq!(h.send("POST", "/voices/packs", json!({"pack": "all"})).await.status, 409);
+        }
     }
 
     #[tokio::test]

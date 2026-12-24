@@ -65,6 +65,12 @@ pub fn cast(n: usize, taken: &[AgentVoice]) -> AgentVoice {
     AgentVoice { engine: KOKORO.into(), voice_id: id.into() }
 }
 
+/// Every voice [`cast`] can give.
+#[cfg(test)]
+pub(crate) fn cast_ids() -> &'static [&'static str] {
+    CAST
+}
+
 fn cast_id(n: usize, taken: impl Fn(&str) -> bool) -> &'static str {
     let free: Vec<&str> = CAST.iter().copied().filter(|id| !taken(id)).collect();
     let from = if free.is_empty() { CAST } else { &free };

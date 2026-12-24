@@ -38,7 +38,7 @@ Mac must be awake with Heron open.
 
 The phone is told when Heron waits for your answer, when a job you gave from the phone is done, and what Heron would also notify you about at the Mac. A question answered at the Mac within 15 seconds is not sent. During quiet hours (`quiet_hours`) ordinary news arrives without a sound; questions and urgent news still sound.
 
-Apple takes notifications only from the holder of the app's push key, so they go through a relay. Heron seals each one with a key that only your phone has: the relay and Apple see that something was sent, when, and how long it was, and not what it says. Name the relay with `push_relay` under `[server]`. Nothing is sent without one, and there is no public one yet.
+Apple takes notifications only from the holder of the app's push key, so they go through a relay. Heron seals each one with a key that only your phone has: the relay and Apple see that something was sent, when, and how long it was, and not what it says. Heron's own relay is `heron-relay.heronpro.workers.dev`. Name another with `push_relay` under `[server]`, or set it to `""` to send nothing. Nothing goes there until you allow notifications on a paired phone.
 
 ## What a phone may do
 

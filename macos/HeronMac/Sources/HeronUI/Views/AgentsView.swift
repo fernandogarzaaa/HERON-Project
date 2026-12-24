@@ -162,7 +162,8 @@ struct AgentsView: View {
             VoicePickers(voice: Bindable(store).draftVoice,
                          options: VoiceOptions(listing: model.settings.voiceListing),
                          onPreview: previewAction,
-                         isSpeaking: model.audio.isSpeaking)
+                         isSpeaking: model.audio.isSpeaking,
+                         packs: model.settings.voicePacks)
             HStack(spacing: Spacing.s2) {
                 Button("Save") { Task { await store.saveEdit(desktop: desktop) } }.buttonStyle(HButtonStyle(.primary))
                 Button("Cancel") { store.cancelEdit() }.buttonStyle(HButtonStyle(.secondary))

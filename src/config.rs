@@ -518,8 +518,8 @@ pub struct ServerConfig {
     /// a server. The Mac finds its own addresses.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub phone_host: Option<String>,
-    /// The relay that hands sealed notifications to Apple (`packaging/push-relay`). Without one, phones
-    /// get none.
+    /// The relay that hands sealed notifications to Apple . Heron's own when this is not set;
+    /// an empty text sends none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub push_relay: Option<String>,
 }
@@ -2059,7 +2059,7 @@ port = 7878
 # certificate fingerprint to type into the phone with the address, port and token.
 # allow_plain_http = false           # true only on a network that encrypts by itself, such as Tailscale
 # phone_host = "heron.example.com"   # where your phone reaches a Heron on a server; your Mac needs none
-# push_relay = "https://..."          # sends notifications to your phone, sealed so only it can read them
+# push_relay = "https://..."          # your own relay for notifications to your phone; "" sends none
 
 # AXIOM, the built-in token saver, for every model provider. On by default. See docs/axiom.md.
 # [axiom]

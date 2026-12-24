@@ -200,6 +200,9 @@ public final class SettingsStore {
     /// Settings › Model: installing a CLI that is not on this Mac.
     @ObservationIgnored public private(set) var installer: InstallStore!
 
+    /// Settings › Voice: the voices that can be downloaded.
+    @ObservationIgnored public private(set) var voicePacks: VoicePackStore!
+
     public init(client: any CoreClientProtocol, localCalendar: any LocalCalendarAccess = SystemCalendarAccess(),
                 localMail: any LocalMailAccess = SystemMailAccess(),
                 sleep: (@Sendable (Duration) async throws -> Void)? = nil) {
@@ -208,6 +211,7 @@ public final class SettingsStore {
         self.localMail = localMail
         self.sleep = sleep
         self.installer = InstallStore(client: client, sleep: sleep, onChange: { [weak self] in await self?.reloadProviders() })
+        self.voicePacks = VoicePackStore(client: client, sleep: sleep, onChange: { [weak self] in await self?.loadVoice() })
     }
 
     // MARK: Conversation expiry

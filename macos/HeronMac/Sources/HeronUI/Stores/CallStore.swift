@@ -26,6 +26,14 @@ public final class CallStore: AvatarVoice {
     /// Why the call can't go on as it should, in words.
     public private(set) var problem: String?
 
+    /// Why the last call ended by itself, until the owner has read it.
+    public private(set) var endedNote: String?
+
+    /// A call nobody speaks on for this long hangs up.
+    static let quietSeconds: TimeInterval = 300
+    @ObservationIgnored private var lastSound = Date.distantPast
+    @ObservationIgnored private var quietCheck: Task<Void, Never>?
+
     @ObservationIgnored private let voice: VoiceStore
     @ObservationIgnored private let audio: AudioOut
     @ObservationIgnored private let client: any CoreClientProtocol
@@ -73,6 +81,15 @@ public final class CallStore: AvatarVoice {
         isOn = true
         isMinimized = false
         startedAt = now()
+        lastSound = now()
+        endedNote = nil
+        quietCheck = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(10))
+                guard !Task.isCancelled else { return }
+                self?.hangUpIfQuiet()
+            }
+        }
         audio.enqueue("Hi, it's \(name). I'm listening.", agent: agent)
     }
 
@@ -83,6 +100,24 @@ public final class CallStore: AvatarVoice {
         audio.stop()
     }
 
+    /// The owner is not at the screen, so nobody should be listening for them.
+    func screenLocked() {
+        guard isOn else { return }
+        hangUp()
+        endedNote = "Your call ended when the screen locked."
+    }
+
+    /// Ends a call that was forgotten. An answer that is being worked on or read out is not silence.
+    func hangUpIfQuiet() {
+        guard isOn else { return }
+        if audio.isSpeaking || run != nil { lastSound = now() }
+        guard now().timeIntervalSince(lastSound) >= Self.quietSeconds else { return }
+        hangUp()
+        endedNote = "Your call ended because nobody spoke for five minutes."
+    }
+
+    public func dismissEndedNote() { endedNote = nil }
+
     public func setMuted(_ on: Bool) {
         voice.setMuted(on)
         hearing = ""
@@ -91,6 +126,8 @@ public final class CallStore: AvatarVoice {
     /// The microphone closed, for whatever reason: the call is over.
     func closed() {
         isOn = false
+        quietCheck?.cancel()
+        quietCheck = nil
         startedAt = nil
         hearing = ""
         lastHeard = ""
@@ -106,6 +143,7 @@ public final class CallStore: AvatarVoice {
     /// The phrase under way grew. Real words over the agent's voice silence it at once, before the phrase is finished.
     func hears(_ words: String) {
         guard isOn else { return }
+        if !words.isEmpty { lastSound = now() }
         hearing = words
         guard audio.isSpeaking, isCuttingIn(words) else { return }
         cutIn = hasAnswered
@@ -116,6 +154,7 @@ public final class CallStore: AvatarVoice {
     /// A "yes" right after it spoke is.
     func takes(_ phrase: HeardPhrase, name: String) -> Bool {
         guard isOn else { return false }
+        lastSound = now()
         hearing = ""
         if CallWords.hangsUp(phrase.words, agent: name) {
             hangUp()
