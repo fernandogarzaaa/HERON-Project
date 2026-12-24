@@ -7,7 +7,7 @@ One small Cloudflare Worker with two jobs that need a fixed place on the interne
 - **Notify** (`push.js`): hands notifications to Apple, which takes them only from the holder of the app's
   push key. That key cannot ship inside a Mac app.
 
-It runs at `https://heron-relay.heronpro.workers.dev`. Anyone may run their own.
+It runs at `https://heron-relay.heronpro.workers.dev`.
 
 ## What it can see
 

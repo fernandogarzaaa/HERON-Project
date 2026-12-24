@@ -105,6 +105,11 @@ pub(crate) fn ct_eq(a: &str, b: &str) -> bool {
     diff == 0
 }
 
+/// Two spellings of one issuer: servers disagree with themselves about a trailing slash.
+pub(crate) fn same_issuer(a: &str, b: &str) -> bool {
+    !a.trim().is_empty() && ct_eq(a.trim().trim_end_matches('/'), b.trim().trim_end_matches('/'))
+}
+
 fn random_token() -> String {
     let mut raw = Vec::with_capacity(VERIFIER_LEN);
     for _ in 0..4 {
@@ -222,7 +227,7 @@ pub(crate) fn validate(
         iss.map(str::trim).filter(|s| !s.is_empty()),
     ) {
         (true, None) => bail!("the authorization response did not name its issuer"),
-        (_, Some(got)) if !ct_eq(got, &pending.issuer) => {
+        (_, Some(got)) if !same_issuer(got, &pending.issuer) => {
             bail!("the authorization response named an unexpected issuer")
         }
         _ => {}
@@ -372,6 +377,11 @@ pub(crate) fn store(cfg: &Config, server: &str, token: &TokenSet) -> Result<()> 
     }
     cfg.store_vault_only_secret(&secret_name(server), &sealed)?;
     Ok(())
+}
+
+/// Remove a server's token from the vault. Removing one that is not there is fine.
+pub(crate) fn forget(cfg: &Config, server: &str) -> Result<()> {
+    cfg.delete_vault_only_secret(&secret_name(server))
 }
 
 /// The stored token, or `None` when this server has none. An unsealed value is refused.

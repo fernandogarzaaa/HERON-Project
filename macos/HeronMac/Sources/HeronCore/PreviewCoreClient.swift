@@ -55,6 +55,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public let endpoint: CoreEndpoint
 
     private let intelligenceState = PreviewIntelligence()
+    let pluginsState = PreviewPlugins()
     private let lock = NSLock()
     private var data: PreviewData
     private let now: Date

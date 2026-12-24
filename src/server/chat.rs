@@ -489,6 +489,9 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
         agent.policy = st.app.self_started_policy();
         agent.token_limit = Some(crate::team::MAX_TOKENS);
     }
+    // Connected apps' look-ups run without asking only in a turn the owner typed (`AppRules::may_look`).
+    let unasked = crate::mcp::unasked_key(&sid);
+    let _ = if turn == Turn::Typed { st.app.store.kv_delete(&unasked) } else { st.app.store.kv_set(&unasked, "1") };
     agent.takes_messages = true;
     // The frame ends before the outcome is published, so a protected-file notice reaches the stream.
     let sink = st.app.sink_for(&sid, &run_id);
