@@ -115,8 +115,9 @@ check_gate: G7 <passed|FAILED> (<passes> of <runs> runs)
 
 ## 7. Tag
 
-- [ ] Rehearse the signed Mac build and try it on a Mac first
-  ([apple-signing.md](apple-signing.md#rehearse-before-a-release)).
+- [ ] Run `cargo audit` ([RustSec](https://rustsec.org)) on `Cargo.lock`, and fix or record every advisory.
+- [ ] Build the signed Mac app from the merged version-bump commit, try it, and upload it to the draft release
+  ([apple-signing.md](apple-signing.md#release-the-mac-app)). The tag publishes nothing without it.
 - [ ] On `main`, at the merged version-bump commit:
 
   ```sh
@@ -124,8 +125,8 @@ check_gate: G7 <passed|FAILED> (<passes> of <runs> runs)
   git push origin v1.0.0-preview.1
   ```
 
-  The tag starts `.github/workflows/release.yml`, which builds, signs and notarizes the
-  DMG and publishes a prerelease titled "Research preview".
+  The tag starts `.github/workflows/release.yml`, which checks the signed Mac
+  app from the draft, builds the Windows and Linux files, and publishes a prerelease titled "Research preview".
 - [ ] When the workflow finishes, download `Heron-macos-universal.dmg` on a clean Mac and
   follow [Getting started on a Mac](getting-started-mac.md) once, end to end.
 - [ ] Add the task-gate tables (step 5) and the Keychain note (step 2) to the release

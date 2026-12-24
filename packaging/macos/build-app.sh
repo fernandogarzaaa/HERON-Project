@@ -282,6 +282,18 @@ sign_sparkle() {
   codesign "$@" "$v/Updater.app"
   codesign "$@" "$fw"
 }
+# A Developer ID signature needs Apple's timestamp server, and on a very busy Mac codesign can fail once with
+# errSecInternalComponent and work a moment later. Try again before giving up a long build.
+codesign() {
+  local try
+  case " $* " in *" --timestamp "*) ;; *) command codesign "$@"; return ;; esac
+  for try in 1 2 3 4; do
+    if command codesign "$@"; then return 0; fi
+    echo "codesign failed (try $try of 4)" >&2
+    [ "$try" = 4 ] || sleep $((try * 10))
+  done
+  return 1
+}
 case "$MODE" in
   unsigned)
     # Ad-hoc, so the app runs on Apple silicon. The virtualization entitlement has to be on this

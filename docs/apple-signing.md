@@ -10,36 +10,47 @@ How Heron gets signed with the owner's Apple Developer account.
 Neither ID may change after its first signed release. On the Mac, saved permissions follow the ID and the
 team that signed the app. On the App Store, an ID can't be changed at all.
 
+The Mac app is signed on the owner's Mac, not on GitHub. Apple's certificate, its private key and the App Store
+Connect key never leave that Mac. Never paste them into a chat or an issue, and never commit them.
+
 ## Set up once
 
-Only the account holder can make a Developer ID certificate. Never paste a key, a password or a
-certificate file into a chat or an issue.
+Only the account holder can make a Developer ID certificate.
 
 1. Make the request file: `packaging/macos/developer-id.sh request`.
 2. At [Apple's new certificate page](https://developer.apple.com/account/resources/certificates/add), choose
    **Developer ID Application**, then **G2 Sub-CA** if it asks. Upload the request file from step 1 and
    download the certificate.
-3. Run `packaging/macos/developer-id.sh finish ~/Downloads/developerID_application.cer`.
+3. Run `packaging/macos/developer-id.sh finish ~/Downloads/developerID_application.cer`. It checks the
+   certificate and puts it in a keychain of its own in `~/.heron-signing`.
 4. In [App Store Connect, Users and Access, Integrations](https://appstoreconnect.apple.com/access/integrations/api),
-   make a **Team Key** with the **Developer** role. Apple lets you download it once.
-5. Run `packaging/macos/developer-id.sh notary ~/Downloads/AuthKey_XXXXXXXXXX.p8`. It asks for the issuer ID,
-   which is shown above the list of keys.
+   make a **Team Key** with the **Developer** role. Apple lets you download it once. Note the issuer ID above
+   the list of keys.
 
-The script checks each file before it saves anything. The private keys stay in `~/.heron-signing` and in the
-repository's encrypted Actions secrets: `MACOS_CERT_P12`, `MACOS_CERT_PASSWORD`, `MACOS_CODESIGN_IDENTITY`,
-`ASC_KEY_P8`, `ASC_KEY_ID` and `ASC_ISSUER_ID`. Back up `~/.heron-signing` somewhere private.
+Back up `~/.heron-signing` and the key file somewhere private.
 
-## Rehearse before a release
+## Release the Mac app
 
-On GitHub, open Actions, Release, **Run workflow**. That builds the Mac app as a release would, has Apple
-notarize it, and keeps it as the `macos` artifact of the run. It publishes nothing. The button appears once
-the workflow is on `main`.
+Do this after the version bump is merged, before pushing the tag.
 
-Try that app before pushing a `v*` tag. It is the first build with Apple's hardened runtime, so check the
-microphone, camera, screen reading, Calendar, Mail, a saved login and the virtual machine.
+1. In a clean checkout of the commit you will tag, run
+   `packaging/macos/developer-id.sh build ~/Downloads/AuthKey_XXXXXXXXXX.p8 ISSUER_ID`. It builds, signs, has Apple
+   notarize the app and the DMG, and records the commit in `dist/macos-build.txt`.
+2. Try `dist/Heron-macos-universal.dmg`. Check the microphone, camera, screen reading, Calendar, Mail, a saved
+   login and the virtual machine, because the hardened runtime can block any of them. To keep your own data out
+   of it, copy the app to the Desktop and run
+   `open -n --env HERON_HOME="$HOME/HeronTest" ~/Desktop/Heron.app`. Without that it uses `~/.heron` and runs your
+   scheduled jobs.
+3. Run `packaging/macos/developer-id.sh upload`. It puts the files in a draft release, which only people who can
+   edit the repository see.
+4. Push the `v*` tag at the same commit. `.github/workflows/release.yml` takes the Mac files from the draft, checks
+   the commit, the signature, the team and Apple's notarization, adds the Windows and Linux files, and publishes.
 
-Apple can hold the first submissions of a new account for a day or two. The build stops waiting after 90
-minutes (`NOTARY_TIMEOUT`) and says so. Run it again later.
+With no draft, or a Mac app from another commit, the release stops and publishes nothing. Fix the draft and
+re-run the workflow.
+
+Apple can hold a submission for a day or two, mostly for a new account. The build stops waiting after 90 minutes
+(`NOTARY_TIMEOUT`) and says so. Run it again later.
 
 ## What changes for people who have Heron
 

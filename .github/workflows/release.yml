@@ -1,12 +1,12 @@
 name: Release
 # A release is a pushed v* tag. (The one-time release/v0.3.0-publish trigger that
 # minted v0.3.0 from main was removed once that release was published.)
-# Run by hand ("Run workflow") it is a rehearsal: it builds the Mac app as a release would, signed and
-# notarized, and keeps it as a workflow artifact. It publishes nothing (docs/apple-signing.md).
+# The Mac app is not built here. The owner builds, signs and notarizes it on their own Mac and puts it in a
+# draft release first (packaging/macos/developer-id.sh, docs/apple-signing.md), so Apple's certificate and
+# key are never on GitHub. Without that draft the release stops at once: no unsigned Mac app is published.
 on:
   push:
     tags: ["v*"]
-  workflow_dispatch:
 permissions:
   contents: read
 
@@ -24,10 +24,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            tag=rehearsal
-            target="$GITHUB_SHA"
-          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             tag="$GITHUB_REF_NAME"
             target="$GITHUB_SHA"
           else
@@ -39,8 +36,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ steps.resolve.outputs.target }}
+          fetch-depth: 0
+      - name: Require a commit that is on main
+        env:
+          RELEASE_TARGET: ${{ steps.resolve.outputs.target }}
+        shell: bash
+        run: |
+          git merge-base --is-ancestor "$RELEASE_TARGET" origin/main \
+            || { echo "::error::$RELEASE_TARGET is not on main. Merge it first, then tag it."; exit 1; }
       - name: Validate package, lockfile and changelog versions
-        if: github.event_name == 'push'
         env:
           RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
         shell: bash
@@ -51,7 +55,6 @@ jobs:
           grep -Fq "## $version " CHANGELOG.md || { echo "No changelog entry for $version"; exit 1; }
           awk '/^name = "heron"$/{found=1; next} found && /^version = /{print; exit}' Cargo.lock | grep -Fxq "version = \"$version\"" || { echo "Cargo.lock package version differs"; exit 1; }
       - name: Refuse an existing published release
-        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
@@ -62,13 +65,47 @@ jobs:
             exit 1
           fi
 
-  macos:
+  # Fetches the Mac app the owner uploaded, and checks that it was built from this tag's commit.
+  mac-files:
     needs: source
+    runs-on: ubuntu-latest
+    # Draft releases are only visible with write access. This job runs nothing from the repository.
+    permissions:
+      contents: write
+    steps:
+      - name: Fetch the signed Mac app from the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.source.outputs.tag }}
+          RELEASE_TARGET: ${{ needs.source.outputs.target }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft || true)
+          if [[ "$draft" != true ]]; then
+            echo "::error::There is no draft release $RELEASE_TAG with the signed Mac app. On the Mac, run packaging/macos/developer-id.sh build and upload (docs/apple-signing.md), then re-run this workflow."
+            exit 1
+          fi
+          mkdir mac && cd mac
+          gh release download "$RELEASE_TAG" -p Heron-macos-universal.dmg -p Heron-macos-universal.zip -p macos-build.txt
+          grep -Fxq "commit $RELEASE_TARGET" macos-build.txt || { echo "::error::The Mac app was built from another commit than $RELEASE_TARGET:"; cat macos-build.txt; exit 1; }
+          grep -Fxq "version ${RELEASE_TAG#v}" macos-build.txt || { echo "::error::The Mac app has another version than $RELEASE_TAG:"; cat macos-build.txt; exit 1; }
+          for file in Heron-macos-universal.dmg Heron-macos-universal.zip; do
+            [[ "$(sha256sum "$file")" == "$(grep -F "  $file" macos-build.txt)" ]] || { echo "::error::$file is not the file that was built"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: |
+            mac/Heron-macos-universal.dmg
+            mac/Heron-macos-universal.zip
+          if-no-files-found: error
+
+  macos:
+    needs: [source, mac-files]
     runs-on: macos-latest
     outputs:
-      # signed is true only for a notarized Developer ID build; mode is developer-id, self-signed or unsigned.
-      signed: ${{ steps.mode.outputs.signed }}
-      mode: ${{ steps.mode.outputs.mode }}
       # Sparkle (docs/designs/sparkle-updater.md). Both are empty when the update was not signed.
       sparkle_signature: ${{ steps.sparkle.outputs.signature }}
       sparkle_public_key: ${{ steps.sparkle.outputs.public_key }}
@@ -76,123 +113,28 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.source.outputs.target }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos
+          path: dist
+      - name: Verify the Developer ID signature and Apple's notarization
+        env:
+          RELEASE_TAG: ${{ needs.source.outputs.tag }}
+        run: bash packaging/macos/verify-release.sh dist "${RELEASE_TAG#v}"
       - run: rustup update stable && rustup default stable
       - run: cargo test --locked
         env:
           HERON_REQUIRE_SEATBELT: "1"
-      - name: Choose signed or unsigned build
-        id: mode
-        env:
-          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
-          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          # A certificate plus the App Store Connect key is a Developer ID build (signed and notarized).
-          # A certificate alone is the self-signed identity (docs/self-signed-signing.md): signed, not notarized.
-          if [[ -n "$MACOS_CERT_P12" && -n "$ASC_KEY_P8" && -n "$ASC_KEY_ID" && -n "$ASC_ISSUER_ID" ]]; then
-            echo "mode=developer-id" >> "$GITHUB_OUTPUT"
-            echo "signed=true" >> "$GITHUB_OUTPUT"
-          elif [[ -n "$MACOS_CERT_P12" ]]; then
-            echo "::notice::No App Store Connect secrets, so this macOS build is signed with the self-signed certificate and not notarized."
-            echo "mode=self-signed" >> "$GITHUB_OUTPUT"
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::MACOS_CERT_P12 is empty, so this macOS build is unsigned (ad-hoc) and not notarized."
-            echo "mode=unsigned" >> "$GITHUB_OUTPUT"
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Import the signing certificate
-        if: steps.mode.outputs.mode != 'unsigned'
-        env:
-          KEYCHAIN_PATH: ${{ runner.temp }}/heron-signing.keychain-db
-          ASC_KEY_PATH: ${{ runner.temp }}/AuthKey.p8
-          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
-          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
-          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          keychain_password=$(uuidgen)
-          cert="$RUNNER_TEMP/developer-id.p12"
-          printf '%s' "$MACOS_CERT_P12" | base64 --decode > "$cert"
-          security create-keychain -p "$keychain_password" "$KEYCHAIN_PATH"
-          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
-          security unlock-keychain -p "$keychain_password" "$KEYCHAIN_PATH"
-          security import "$cert" -P "$MACOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$KEYCHAIN_PATH"
-          existing=$(security list-keychains -d user | tr -d '"')
-          # shellcheck disable=SC2086
-          security list-keychains -d user -s "$KEYCHAIN_PATH" $existing
-          rm -f "$cert"
-          # The App Store Connect key that notarytool reads through ASC_KEY_PATH (Developer ID builds only).
-          if [[ -n "$ASC_KEY_P8" ]]; then
-            printf '%s' "$ASC_KEY_P8" | base64 --decode > "$ASC_KEY_PATH"
-          fi
-      - name: Build the app, signed and notarized
-        if: steps.mode.outputs.mode == 'developer-id'
-        env:
-          ASC_KEY_PATH: ${{ runner.temp }}/AuthKey.p8
-          CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          # Optional override of packaging/macos/sparkle-public-ed-key.txt.
-          SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
-        run: bash packaging/macos/build-app.sh --sign
-      - name: Build the app, self-signed
-        if: steps.mode.outputs.mode == 'self-signed'
-        env:
-          CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
-          SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
-        run: bash packaging/macos/build-app.sh --self-signed
-      - name: Build the app, unsigned
-        if: steps.mode.outputs.mode == 'unsigned'
-        env:
-          SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
-        run: bash packaging/macos/build-app.sh --unsigned
-      - name: Delete the signing keychain and the App Store Connect key
-        if: always()
-        env:
-          KEYCHAIN_PATH: ${{ runner.temp }}/heron-signing.keychain-db
-          ASC_KEY_PATH: ${{ runner.temp }}/AuthKey.p8
-        shell: bash
-        run: |
-          security delete-keychain "$KEYCHAIN_PATH" || true
-          rm -f "$ASC_KEY_PATH" "$RUNNER_TEMP/developer-id.p12"
-      - name: Verify the macOS app signature
-        run: codesign --verify --deep --strict dist/Heron.app
-      - name: Show the designated requirement
-        if: steps.mode.outputs.mode == 'self-signed'
-        run: |
-          req=$(codesign -d -r- dist/Heron.app 2>&1)
-          echo "$req"
-          grep -q 'certificate leaf' <<<"$req"
-      - name: Verify the notarization tickets
-        if: steps.mode.outputs.signed == 'true'
-        run: |
-          xcrun stapler validate dist/Heron.app
-          xcrun stapler validate dist/Heron-macos-universal.dmg
       # Signs the update zip with Sparkle's EdDSA key. With no SPARKLE_ED_PRIVATE_KEY it warns and the
       # release publishes without an auto-update, so a missing secret never fails a release.
       - name: Sign the Sparkle update
-        if: github.event_name == 'push'
         id: sparkle
         env:
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
         run: bash packaging/macos/sparkle-sign.sh dist/Heron-macos-universal.zip dist/Heron.app
-      - uses: actions/upload-artifact@v4
-        with:
-          name: macos
-          path: |
-            dist/Heron-macos-universal.dmg
-            dist/Heron-macos-universal.zip
-          if-no-files-found: error
 
   windows:
     needs: source
-    if: github.event_name == 'push'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -218,7 +160,6 @@ jobs:
 
   linux:
     needs: source
-    if: github.event_name == 'push'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -238,8 +179,6 @@ jobs:
 
   publish:
     needs: [source, macos, windows, linux]
-    # Never from a rehearsal, whatever branch or tag it was started on.
-    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -297,24 +236,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.source.outputs.tag }}
           RELEASE_TARGET: ${{ needs.source.outputs.target }}
-          MACOS_SIGNED: ${{ needs.macos.outputs.signed }}
-          MACOS_MODE: ${{ needs.macos.outputs.mode }}
         shell: bash
         run: |
           set -euo pipefail
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            echo "Refusing to overwrite existing release $RELEASE_TAG"
+          if [[ "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" != true ]]; then
+            echo "Refusing to overwrite published release $RELEASE_TAG"
             exit 1
           fi
           notes=$(mktemp)
           awk -v header="## ${RELEASE_TAG#v} " '/^## / { showing = (index($0, header) == 1) } showing { print }' CHANGELOG.md > "$notes"
           test -s "$notes" || { echo "Missing release notes"; exit 1; }
-          if [[ "$MACOS_MODE" == "self-signed" ]]; then
-            printf '\n**Note:** the macOS app in this release is signed with Heron'"'"'s self-signed certificate and not notarized. Open it with right-click, then Open (on macOS 15 and later: open it once, then System Settings › Privacy & Security › Open Anyway). Later updates keep the same identity, so Keychain and privacy permissions carry over.\n' >> "$notes"
-          elif [[ "$MACOS_SIGNED" != "true" ]]; then
-            printf '\n**Note:** the macOS app in this release is unsigned and not notarized. Open it with right-click, then Open (on macOS 15 and later: open it once, then System Settings › Privacy & Security › Open Anyway).\n' >> "$notes"
-          fi
-          gh release create "$RELEASE_TAG" release-files/* --target "$RELEASE_TARGET" --title "Heron $RELEASE_TAG (Research preview)" --notes-file "$notes" --prerelease
+          # --clobber: the Mac files in the draft are replaced by the copies this run verified.
+          gh release upload "$RELEASE_TAG" release-files/* --clobber
+          gh release edit "$RELEASE_TAG" --draft=false --target "$RELEASE_TARGET" --title "Heron $RELEASE_TAG (Research preview)" --notes-file "$notes" --prerelease
       # After the release exists, so the feed never points at a file that is not published yet.
       # The appcast branch holds only appcast.xml; each release adds one commit. [skip ci]: no workflow
       # runs on it anyway, but a push there should never start one.
