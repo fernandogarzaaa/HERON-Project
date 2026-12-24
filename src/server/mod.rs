@@ -12,6 +12,7 @@ mod copies;
 mod look_after;
 mod memory;
 mod approvals;
+mod phone_push;
 mod phones;
 mod voice;
 mod settings;
@@ -293,6 +294,7 @@ pub async fn start_endpoint(app: Arc<App>, bind: &str, port: u16) -> Result<Star
     }
     let (router, state) = build(app.clone(), token.clone(), addr.ip().is_loopback(), crate::oauth::ProviderHttp::Live, crate::install::Installs::real());
     phones::resume(&state).await;
+    phone_push::start(&state)?;
     tokio::spawn(inherit::watch(state));
     let task = match tls {
         Some(tls) => {

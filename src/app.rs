@@ -1376,20 +1376,19 @@ impl App {
     }
 
     /// Best-effort desktop notification: `notify_command` if configured, else a `notification` event
-    /// on the bus when a native app is attached, else nothing beyond the Inbox entry. The event
+    /// on the bus, which a native app shows and which paired phones are told about. The event
     /// carries what the notice is about and its priority ([`crate::alerts::priority_of`]); quiet
     /// hours are not checked here.
     pub(crate) fn notify(&self, cfg: &Config, title: &str, body: &str, kind: crate::brief::NoticeKind, priority: crate::alerts::Priority) {
         match self.delivery(cfg) {
             Delivery::Command => notify_with_command(&cfg.agent.notify_command, title, body),
-            Delivery::NativeApp => {
+            Delivery::NativeApp | Delivery::InboxOnly => {
                 self.events.publish(
                     "",
                     "",
                     serde_json::json!({"type": "notification", "title": title, "body": notification_body(body), "kind": kind.as_str(), "priority": priority.as_str()}),
                 );
             }
-            Delivery::InboxOnly => {}
         }
     }
 

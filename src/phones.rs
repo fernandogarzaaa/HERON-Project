@@ -30,6 +30,23 @@ pub struct Phone {
     key_hash: String,
     pub added: i64,
     pub last_seen: i64,
+    /// Where it takes notifications, once it said so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push: Option<PushTo>,
+}
+
+/// How to notify a phone: its address at the relay, and the key only it can open the message with.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct PushTo {
+    pub address: String,
+    /// 32 bytes in base64.
+    pub key: String,
+}
+
+impl std::fmt::Debug for PushTo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PushTo(…)")
+    }
 }
 
 fn hash(secret: &str) -> String {
@@ -79,7 +96,7 @@ fn change<T>(store: &Store, edit: impl FnOnce(&mut Vec<Phone>) -> Result<T>) -> 
 pub fn add(store: &Store, name: &str) -> Result<(Phone, String)> {
     let key = crate::server::new_token();
     let now = crate::util::now_ts();
-    let phone = Phone { id: uuid::Uuid::new_v4().simple().to_string(), name: clean_name(name), key_hash: hash(&key), added: now, last_seen: now };
+    let phone = Phone { id: uuid::Uuid::new_v4().simple().to_string(), name: clean_name(name), key_hash: hash(&key), added: now, last_seen: now, push: None };
     let saved = phone.clone();
     change(store, move |phones| {
         if phones.len() >= MAX_PHONES {
@@ -110,6 +127,24 @@ pub fn by_key(store: &Store, key: &str) -> Option<Phone> {
         }
     }
     found
+}
+
+/// Save how to notify a phone, or that it takes no notifications.
+pub fn set_push(store: &Store, id: &str, push: Option<PushTo>) -> Result<()> {
+    change(store, |phones| {
+        phones.iter_mut().find(|p| p.id == id).ok_or_else(|| anyhow::anyhow!("that phone is no longer paired"))?.push = push;
+        Ok(())
+    })
+}
+
+/// The relay says this address is no longer good. One the phone gave since then stays.
+pub fn forget_push(store: &Store, id: &str, address: &str) -> Result<()> {
+    change(store, |phones| {
+        for p in phones.iter_mut().filter(|p| p.id == id && p.push.as_ref().is_some_and(|to| to.address == address)) {
+            p.push = None;
+        }
+        Ok(())
+    })
 }
 
 /// Note that a phone was here just now.

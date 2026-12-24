@@ -504,6 +504,7 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
         agent.policy = st.app.channel_policy(crate::link::ROOM);
     }
     if turn == Turn::Phone {
+        st.phones.note_run(&run_id);
         agent.policy = st.app.channel_policy(crate::permissions::PHONE_CALL);
         // A conversation begun at the Mac keeps the Mac's own standing in the egress and desktop
         // checks, so a phone's message in it is held at ask, whatever ceiling is saved.

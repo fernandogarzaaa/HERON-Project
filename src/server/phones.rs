@@ -30,11 +30,45 @@ pub(super) struct Door {
     problem: Mutex<Option<String>>,
     /// The ids of phones as they are removed, so their open replies end at once.
     gone: tokio::sync::broadcast::Sender<String>,
+    /// The latest runs a phone asked for, and the latest approvals phones were told about.
+    asked: Mutex<Latest>,
+    told: Mutex<Latest>,
+}
+
+/// The last few ids noted.
+#[derive(Default)]
+struct Latest(std::collections::VecDeque<String>);
+
+impl Latest {
+    fn add(&mut self, id: &str) {
+        if self.0.len() >= 200 {
+            self.0.pop_front();
+        }
+        self.0.push_back(id.to_string());
+    }
+}
+
+impl Door {
+    pub(super) fn note_run(&self, run_id: &str) {
+        self.asked.lock().unwrap_or_else(|e| e.into_inner()).add(run_id);
+    }
+
+    pub(super) fn asked_from_phone(&self, run_id: &str) -> bool {
+        self.asked.lock().unwrap_or_else(|e| e.into_inner()).0.iter().any(|id| id == run_id)
+    }
+
+    pub(super) fn told(&self, approval: &str) {
+        self.told.lock().unwrap_or_else(|e| e.into_inner()).add(approval);
+    }
+
+    pub(super) fn was_told(&self, approval: &str) -> bool {
+        self.told.lock().unwrap_or_else(|e| e.into_inner()).0.iter().any(|id| id == approval)
+    }
 }
 
 impl Default for Door {
     fn default() -> Self {
-        Door { open: Default::default(), problem: Default::default(), gone: tokio::sync::broadcast::channel(16).0 }
+        Door { open: Default::default(), problem: Default::default(), gone: tokio::sync::broadcast::channel(16).0, asked: Default::default(), told: Default::default() }
     }
 }
 
@@ -138,7 +172,7 @@ fn ids(st: &super::ServerState) -> Vec<String> {
 }
 
 fn phone_json(p: &Phone) -> Value {
-    json!({"id": p.id, "name": p.name, "added": p.added, "last_seen": p.last_seen})
+    json!({"id": p.id, "name": p.name, "added": p.added, "last_seen": p.last_seen, "notified": p.push.is_some()})
 }
 
 // ---------- at the Mac ----------
@@ -204,6 +238,7 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
 fn router(st: Arc<super::ServerState>) -> Router {
     let paired = Router::new()
         .route("/phone", get(hello))
+        .route("/phone/push", post(take_push).delete(no_push))
         .route("/today", get(super::watchers::get_today))
         .route("/office", get(super::office::get_office))
         .route("/sessions", get(super::chat::list_sessions))
@@ -267,7 +302,23 @@ async fn pair(State(st): super::S, Json(b): Json<PairBody>) -> super::ApiResult 
 
 /// Who the phone reached, and every address it may use next time.
 async fn hello(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>) -> super::ApiResult {
-    Ok(Json(json!({"computer": phones::computer_name(), "version": env!("CARGO_PKG_VERSION"), "hosts": hosts(&st), "phone": phone_json(&phone), "ready": !crate::risk_notice::blocks(&st.app.store)})))
+    Ok(Json(json!({"computer": phones::computer_name(), "version": env!("CARGO_PKG_VERSION"), "hosts": hosts(&st), "phone": phone_json(&phone), "ready": !crate::risk_notice::blocks(&st.app.store), "push_relay": super::phone_push::relay(&st.app.cfg()).map(String::from)})))
+}
+
+/// Where this phone takes notifications: its address at the relay, and the key to seal them with.
+async fn take_push(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>, Json(to): Json<phones::PushTo>) -> super::ApiResult {
+    use base64::Engine;
+    let key = base64::engine::general_purpose::STANDARD.decode(&to.key).map(|k| k.len());
+    if key != Ok(32) || to.address.is_empty() || to.address.len() > 4096 {
+        return Err(super::bad("That is not an address and a 32-byte key."));
+    }
+    phones::set_push(&st.app.store, &phone.id, Some(to))?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn no_push(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>) -> super::ApiResult {
+    phones::set_push(&st.app.store, &phone.id, None)?;
+    Ok(Json(json!({"ok": true})))
 }
 
 async fn chat(State(st): super::S, Json(body): Json<super::chat::ChatBody>) -> std::result::Result<Response, super::ApiError> {
@@ -533,6 +584,79 @@ mod tests {
         assert!(is_open(false).await, "no phone and no code: the door closes");
         phones::start_code(store, crate::util::now_ts()).unwrap();
         assert!(is_open(true).await, "a code made elsewhere opens it");
+    }
+
+    /// A relay that notes what it is sent and answers `status`.
+    async fn relay(status: u16) -> (String, Arc<Mutex<Vec<Value>>>) {
+        let got = Arc::new(Mutex::new(vec![]));
+        let kept = got.clone();
+        let app = Router::new().route("/v1/push", post(move |Json(b): Json<Value>| async move {
+            kept.lock().unwrap().push(b);
+            StatusCode::from_u16(status).unwrap()
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        (url, got)
+    }
+
+    async fn wait_for(what: &str, done: impl Fn() -> bool) {
+        for _ in 0..100 {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("{what}");
+    }
+
+    fn push_to() -> Value {
+        use base64::Engine;
+        json!({"address": "phone-at-relay", "key": base64::engine::general_purpose::STANDARD.encode([7u8; 32])})
+    }
+
+    #[tokio::test]
+    async fn the_phone_is_told_when_heron_waits_and_when_its_job_is_done() {
+        let (url, got) = relay(200).await;
+        let mac = mac(vec![write("a.txt"), Message::assistant("Secret words.")], |c| c.server.push_relay = Some(url)).await;
+        let phone = mac.pair().await;
+        super::super::phone_push::start(&mac.st).unwrap();
+        assert!(phone.json("GET", "/phone", Value::Null).await["push_relay"].as_str().unwrap().starts_with("http://127.0.0.1"));
+        assert_eq!(phone.send("POST", "/phone/push", json!({"address": "a", "key": "short"})).await.status(), 400);
+        phone.json("POST", "/phone/push", push_to()).await;
+
+        // At the Mac: nothing to tell.
+        mac.st.app.publish_outcome("s", "run-at-the-mac", Ok("x"));
+        let _open = phone.send("POST", "/chat", json!({"message": "write a"})).await;
+        wait_for("told about the question", || got.lock().unwrap().len() == 1).await;
+        let id = phone.json("GET", "/approvals/live", Value::Null).await[0]["id"].clone();
+        phone.json("POST", "/approve", json!({"id": id, "decision": "once"})).await;
+        wait_for("told about the end", || got.lock().unwrap().len() == 2).await;
+        let sent = got.lock().unwrap().clone();
+        assert!(!json!(sent).to_string().contains("Secret") && !json!(sent).to_string().contains("a.txt"), "only sealed: {sent:?}");
+        assert_eq!(sent[0]["collapse"], sent[1]["collapse"], "the end replaces the question");
+        assert_eq!((sent[0]["address"].as_str(), sent[0]["urgent"].as_bool()), (Some("phone-at-relay"), Some(true)));
+
+        phone.json("DELETE", "/phone/push", Value::Null).await;
+        mac.st.app.events.publish("", "", json!({"type": "notification", "title": "t", "body": "b", "priority": "normal"}));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(got.lock().unwrap().len(), 2, "a phone that said no is left alone");
+    }
+
+    #[tokio::test]
+    async fn an_answer_at_the_mac_in_time_tells_no_phone_and_a_gone_address_is_forgotten() {
+        let (url, got) = relay(410).await;
+        let mac = mac(vec![write("a.txt"), Message::assistant("Done.")], |c| c.server.push_relay = Some(url)).await;
+        let phone = mac.pair().await;
+        super::super::phone_push::start(&mac.st).unwrap();
+        phone.json("POST", "/phone/push", push_to()).await;
+        let sid = mac.st.app.store.create_session("At the Mac", "user").unwrap();
+        let (_, answers) = phone.chat(json!({"message": "write a", "session_id": sid}), "once").await;
+        assert_eq!(answers.len(), 1);
+        wait_for("the end is told", || !got.lock().unwrap().is_empty()).await;
+        wait_for("the address is forgotten", || phones::list(&mac.st.app.store).unwrap()[0].push.is_none()).await;
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert_eq!(got.lock().unwrap().len(), 1, "the question was answered at once");
     }
 
     /// At the Mac everything is allowed here; a phone's message still asks, and is marked as a phone's.
