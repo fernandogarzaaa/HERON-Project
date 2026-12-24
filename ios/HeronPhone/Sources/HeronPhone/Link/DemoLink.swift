@@ -1,5 +1,6 @@
 import Foundation
 import HeronAvatar
+import HeronPlaces
 
 /// A made-up computer, to try the app without one. Nothing leaves the phone.
 public actor DemoLink: HeronLink {
@@ -29,6 +30,8 @@ public actor DemoLink: HeronLink {
     /// What works in each conversation, and on what.
     private var working = ["demo-pictures": ("willow", "site/pictures.md"), "demo-dark": ("reed", "Comparing colours"), "demo-mail": ("mango", "Reading 12 emails")]
     private var clothes: [String: AgentLook]
+    private var team = [("heron", "Heron"), ("willow", "Willow"), ("mango", "Mango"), ("reed", "Reed")]
+    private var home = HeronPlace()
     private var listeners: [UUID: AsyncThrowingStream<HeronEvent, Error>.Continuation] = [:]
 
     public init() {
@@ -50,7 +53,7 @@ public actor DemoLink: HeronLink {
     }
 
     public func workers() -> [Worker] {
-        [("heron", "Heron"), ("willow", "Willow"), ("mango", "Mango"), ("reed", "Reed")].map { id, name in
+        team.map { id, name in
             let job = working.first { $0.value.0 == id }
             let waits = asks.contains { $0.sessionId == job?.key }
             return Worker(id: id, name: name, state: waits ? .waiting : job == nil ? .idle : .working, saved: true, sessionId: job?.key, tool: nil, detail: job?.value.1)
@@ -73,6 +76,35 @@ public actor DemoLink: HeronLink {
         var made = AgentLook.random()
         made.body = look.body
         return Fitting(look: made, note: "The demo has no AI, so this look is a surprise.")
+    }
+
+    public func place() -> HeronPlace { home }
+    public func settle(in place: HeronPlace) { home = place }
+
+    public func imagine(_ words: String, from place: HeronPlace) -> ImaginedPlace {
+        var made = place.moved(to: PlaceBook.sceneOrder.filter { $0 != place.scene }.randomElement() ?? place.scene)
+        made.things = Array(PlaceBook.thingOrder.shuffled().prefix(2))
+        return ImaginedPlace(place: made, note: "The demo has no AI, so this place is a surprise.")
+    }
+
+    public func starters() -> [Starter] {
+        [Starter(id: "planner", title: "Calm planner", personality: "Calm and organized.", expertise: ["planning"]),
+         Starter(id: "researcher", title: "Curious researcher", personality: "Curious and exact.", expertise: ["finding sources"]),
+         Starter(id: "writer", title: "Warm writer", personality: "Warm, with a light sense of humour.", expertise: ["writing"])]
+    }
+
+    public func drawUp(_ words: String, from draft: BotDraft?) -> DrawnBot {
+        var made = draft ?? BotDraft(name: "Robin", title: "New teammate", personality: "Friendly and to the point.")
+        made.look = .random()
+        return DrawnBot(draft: made, note: "The demo has no AI, so this one is a surprise.")
+    }
+
+    public func add(_ bot: BotDraft) throws -> String {
+        guard !team.contains(where: { $0.1.caseInsensitiveCompare(bot.name) == .orderedSame }) else { throw LinkError.refused("Someone on the team already has that name.") }
+        let id = "bot-\(team.count)"
+        team.append((id, bot.name))
+        clothes[id] = bot.look
+        return id
     }
 
     public func offer(_ key: SigningKey) {}

@@ -1,5 +1,6 @@
 import Foundation
 import HeronAvatar
+import HeronPlaces
 
 /// Everything the phone asks of a computer.
 public protocol HeronLink: Sendable {
@@ -21,6 +22,17 @@ public protocol HeronLink: Sendable {
     func looks() async throws -> [String: AgentLook]
     func wear(_ look: AgentLook, agent: String) async throws
     func describe(_ words: String, agent: String, from look: AgentLook) async throws -> Fitting
+    /// Where everyone lives, as the computer keeps it.
+    func place() async throws -> HeronPlace
+    func settle(in place: HeronPlace) async throws
+    /// A place made from the owner's words, to try. Nothing is saved.
+    func imagine(_ words: String, from place: HeronPlace) async throws -> ImaginedPlace
+    /// Ready-made helpers to start a new bot from.
+    func starters() async throws -> [Starter]
+    /// A new bot drawn up from the owner's words, or a draft changed by them. Nothing is saved.
+    func drawUp(_ words: String, from draft: BotDraft?) async throws -> DrawnBot
+    /// Add the bot, and return its id. It always asks first: what it may do is not the phone's to say.
+    func add(_ bot: BotDraft) async throws -> String
     /// A sentence in the agent's own voice: 16-bit little-endian samples, mono, 24,000 a second. Nil when the computer can't speak it.
     func speak(_ text: String, agent: String) async throws -> Data?
     /// Say something to an agent on a call. The first event says who took it, the rest is the answer.
@@ -273,11 +285,27 @@ public actor ComputerLink: HeronLink {
     private struct Wish: Encodable { var words: String; var look: [String: String] }
 
     public func describe(_ words: String, agent: String, from look: AgentLook) async throws -> Fitting {
-        var request = Self.request(try await address(), "/looks/\(agent)/describe", key: computer.key, body: try JSONEncoder().encode(Wish(words: words, look: look.fields)))
-        // A model thinks about it.
-        request.timeoutInterval = 130
-        return try Wire.decode(Fitting.self, try await Self.fetch(request, session))
+        try await think(Fitting.self, "/looks/\(agent)/describe", Wish(words: words, look: look.fields))
     }
+
+    /// Ask for something a model thinks about first.
+    private func think<T: Decodable>(_ type: T.Type, _ path: String, _ wish: some Encodable) async throws -> T {
+        var request = Self.request(try await address(), path, key: computer.key, body: try JSONEncoder().encode(wish))
+        request.timeoutInterval = 130
+        return try Wire.decode(type, try await Self.fetch(request, session))
+    }
+
+    private struct Home: Codable { var place: HeronPlace }
+    private struct PlaceWish: Encodable { var words: String; var place: HeronPlace }
+    private struct BotWish: Encodable { var words: String; var draft: BotDraft? }
+    private struct Added: Decodable { var id: String }
+
+    public func place() async throws -> HeronPlace { try await get(Home.self, "/place").place }
+    public func settle(in place: HeronPlace) async throws { _ = try await call("/place", body: JSONEncoder().encode(Home(place: place))) }
+    public func imagine(_ words: String, from place: HeronPlace) async throws -> ImaginedPlace { try await think(ImaginedPlace.self, "/place/describe", PlaceWish(words: words, place: place)) }
+    public func starters() async throws -> [Starter] { try await get([Starter].self, "/team/starters") }
+    public func drawUp(_ words: String, from draft: BotDraft?) async throws -> DrawnBot { try await think(DrawnBot.self, "/team/bots/describe", BotWish(words: words, draft: draft)) }
+    public func add(_ bot: BotDraft) async throws -> String { try Wire.decode(Added.self, try await call("/team/bots", body: JSONEncoder().encode(bot))).id }
 
     public func speak(_ text: String, agent: String) async throws -> Data? {
         let query = [URLQueryItem(name: "text", value: text), URLQueryItem(name: "agent_id", value: agent)]

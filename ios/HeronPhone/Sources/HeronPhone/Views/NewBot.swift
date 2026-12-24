@@ -1,0 +1,86 @@
+#if os(iOS)
+import HeronAvatar
+import SwiftUI
+
+/// Add someone to the team: say who is needed or start from a ready-made helper, change what isn't right, and add it.
+struct NewBot: View {
+    let model: PhoneModel
+    let hire: (BotDraft) -> Void
+    @State private var draft: BotDraft?
+    @State private var starters: [Starter] = []
+
+    /// A name and a face for each ready-made helper. One this app doesn't know gets a face by chance.
+    private static let faces: [String: (name: String, look: AgentLook)] = {
+        func look(_ body: String, _ color: String, _ outfit: String, _ edit: (inout AgentLook) -> Void) -> AgentLook {
+            var look = AgentLook()
+            (look.body, look.color, look.outfit, look.wear) = (body, color, outfit, "none")
+            edit(&look)
+            return look
+        }
+        return [
+            "planner": ("Juniper", look("owl", "#8a5f43", "reed") { ($0.glasses, $0.wear) = ("round", "bowtie") }),
+            "builder": ("Bolt", look("dragon", "lagoon", "clay") { ($0.mark, $0.wear) = ("bolt", "scarf") }),
+            "reviewer": ("Sage", look("rabbit", "cream", "slate") { ($0.glasses, $0.wear) = ("monocle", "tie") }),
+            "researcher": ("Scout", look("dog", "cream", "lagoon") { $0.wear = "backpack" }),
+            "writer": ("Quill", look("cat", "night", "rose") { ($0.wear, $0.mark) = ("scarf", "heart") }),
+        ]
+    }()
+
+    private func begin(_ starter: Starter) {
+        let face = Self.faces[starter.id] ?? (starter.title, .random()), taken = Set(model.workers.map { $0.name.lowercased() })
+        let name = ([face.name] + (2..<100).map { "\(face.name) \($0)" }).first { !taken.contains($0.lowercased()) } ?? face.name
+        draft = BotDraft(name: name, title: starter.title, personality: starter.personality, expertise: starter.expertise, look: face.look, starter: starter.id)
+    }
+
+    private func make(_ words: String) async -> String? {
+        guard var made = await model.drawUp(words, from: draft) else { return nil }
+        made.draft.starter = draft?.starter
+        draft = made.draft
+        return made.note ?? ""
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let shown = draft { card(shown) } else {
+                PanelHead("Who do you need?", "Say it in your own words, or start from one of these.")
+                DescribeBox(hint: "A pirate cat for my bills", label: "Make this teammate", make: make)
+                PanelRow {
+                    ForEach(starters) { one in
+                        Tile(name: one.title, isOn: false, size: CGSize(width: 96, height: 112)) { begin(one) } picture: { AvatarStill(look: Self.faces[one.id]?.look ?? AgentLook(), framing: .full, pixels: 300) }
+                    }
+                }
+            }
+        }
+        .task { starters = await model.starters() }
+    }
+
+    @ViewBuilder
+    private func card(_ shown: BotDraft) -> some View {
+        PanelHead("Your new teammate", "Change anything you like.")
+        HStack(alignment: .top, spacing: 14) {
+            Button { draft?.look = .random() } label: {
+                AvatarStill(look: shown.look, framing: .full, pixels: 420).frame(width: 108, height: 126).background(Look.raised, in: .rect(cornerRadius: 22))
+                    .overlay(alignment: .bottomTrailing) { Image(systemName: "dice").font(.footnote.weight(.semibold)).padding(8).background(Look.window, in: .circle).padding(5) }
+            }
+            .buttonStyle(.plain).accessibilityLabel("Another look")
+            VStack(alignment: .leading, spacing: 6) {
+                TextField("Name", text: Binding { draft?.name ?? "" } set: { draft?.name = String($0.prefix(24)) }).font(.system(.title2, design: .serif, weight: .semibold)).submitLabel(.done).autocorrectionDisabled()
+                Divider()
+                if !shown.title.isEmpty { Text(shown.title).fontWeight(.semibold) }
+                Text(shown.personality).font(.subheadline).foregroundStyle(Look.ink2)
+            }
+        }
+        DescribeBox(hint: "Make it blue, call it Max", label: "Change this teammate", make: make)
+        Text("It asks you before anything risky, like the others. Only your computer can give it more freedom.").font(.footnote).foregroundStyle(Look.ink2)
+        HStack(spacing: 10) {
+            Button("Start over") { draft = nil }.buttonStyle(WideButton(quiet: true))
+            Button("Add to the team") {
+                var bot = shown
+                bot.name = shown.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                hire(bot)
+            }
+            .buttonStyle(WideButton()).disabled(shown.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.status != .awake)
+        }
+    }
+}
+#endif
