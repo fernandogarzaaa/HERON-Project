@@ -16,9 +16,10 @@ final class QuickStoreTests: XCTestCase {
         var canPutBack = true
         var written: [String] = []
         var reads = 0
+        var excluded: [String] = []
         var asks = 0
         init(_ reading: QuickReading) { self.reading = reading }
-        func read() async -> QuickReading { reads += 1; return reading }
+        func read(excluded: [String]) async -> QuickReading { reads += 1; self.excluded = excluded; return reading }
         func replace(with text: String) async -> QuickReplacement { written.append(text); return replacement }
         func putBack() async -> Bool { canPutBack }
         func requestAccess() { asks += 1 }
@@ -31,6 +32,7 @@ final class QuickStoreTests: XCTestCase {
         if accepted { try await client.acceptRiskNotice(version: 3) }
         let source = Source(reading)
         let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam", quickSource: source)
+        await model.watch.load()
         return (model, model.quick, client, source)
     }
 
@@ -107,6 +109,53 @@ final class QuickStoreTests: XCTestCase {
         source.replacement = .refused
         await quick.replaceSelection()
         XCTAssertEqual(quick.replaced, .refused)
+    }
+
+    func testTheOwnersExcludedAppsAreLeftAloneAndNothingIsReadBeforeTheyAreKnown() async throws {
+        let (model, quick, _, source) = try await make()
+        await model.watch.setExcluded(["com.apple.Notes"])
+        await quick.open()
+        XCTAssertEqual(source.excluded, ["com.apple.Notes"])
+
+        let unread = Source(.selected(Self.mail))
+        let fresh = AppModel(client: PreviewCoreClient(endpoint: CoreEndpoint(port: 1, token: "t", backgroundOwner: true, version: "test")),
+                             preferences: DisplayPreferences(defaults: TestDefaults.make()), quickSource: unread)
+        await fresh.quick.open()
+        XCTAssertEqual(unread.reads, 0)
+        XCTAssertNil(fresh.quick.selection)
+        XCTAssertTrue(fresh.quick.isShown)
+    }
+
+    func testOpeningAgainWhileAQuestionIsOnItsWayKeepsIt() async throws {
+        let (model, quick, client, source) = try await make()
+        await quick.open()
+        source.reading = .selected(QuickSelection(app: "Notes", text: "Something else", canReplace: true)!)
+        client.runBeforeSendReturns { @MainActor _ in
+            quick.close()
+            await quick.open()
+            quick.startOver()
+            XCTAssertFalse(quick.hasAnswer)
+        }
+        await run(model, client) { await quick.ask(.improve) }
+        XCTAssertEqual(source.reads, 1)
+        XCTAssertEqual(quick.asked, "Improve")
+        XCTAssertEqual(quick.selection, Self.mail)
+        XCTAssertTrue(quick.canReplace)
+    }
+
+    func testAnAnswerToSomethingAskedElsewhereDoesNotReplaceTheText() async throws {
+        let (model, quick, client, source) = try await make()
+        await quick.open()
+        await run(model, client) { await quick.ask(.improve) }
+        XCTAssertTrue(quick.canReplace)
+        let session = quick.chat.currentSessionID
+        await run(model, client) {
+            _ = try? await client.sendMessage(sessionID: session, message: "What is on today?", title: nil, agent: nil, attachments: [])
+        }
+        XCTAssertTrue(quick.hasAnswer)
+        XCTAssertFalse(quick.canReplace)
+        await quick.replaceSelection()
+        XCTAssertEqual(source.written, [])
     }
 
     func testAnExplanationNeverReplacesTheText() async throws {

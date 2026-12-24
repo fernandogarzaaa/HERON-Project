@@ -110,7 +110,7 @@ struct QuickCard: View {
     private var noTextLine: String? {
         switch quick.reading {
         case .noAccess: "To see the text you select, Heron needs Accessibility access. It reads only what you have selected, and only when you press the shortcut. You can also copy the text and use that."
-        case .hidden: "A password field or a password app is in use, so Heron read nothing."
+        case .hidden: "This is a password field, or an app Heron leaves alone, so it read nothing."
         case .nothing, .selected: nil
         }
     }
@@ -215,6 +215,9 @@ struct QuickCard: View {
                     quick.close()
                 }.buttonStyle(HButtonStyle(.secondary))
                 Button("New question") { quick.startOver(); isTyping = true }.buttonStyle(HButtonStyle(.secondary))
+            }
+            if quick.addsLines {
+                Text("The answer has several lines and your text had one, so copy it instead.").font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
             if let line = replacedLine { Text(line).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true) }
         }

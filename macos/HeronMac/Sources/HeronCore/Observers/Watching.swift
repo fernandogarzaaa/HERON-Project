@@ -128,14 +128,23 @@ public protocol WatchProbe: Sendable {
 public enum WatchExclusions {
     public static let bundles: Set<String> = [
         "com.1password.1password", "com.agilebits.onepassword7", "com.bitwarden.desktop", "com.lastpass.lastpass",
-        "com.apple.keychainaccess", "com.apple.passwords", "com.apple.systempreferences",
+        "com.apple.keychainaccess", "com.apple.passwords", "com.apple.systempreferences", "com.dashlane.dashlanephonefinal",
+        "org.keepassxc.keepassxc", "com.nordsec.nordpass", "me.proton.pass.electron", "in.sinew.enpass-desktop.app",
     ]
+    /// Password apps by name, for the ones with several bundle ids.
+    static let names = ["1password", "bitwarden", "lastpass", "dashlane", "nordpass", "proton pass", "keepass", "strongbox", "enpass", "keeper password", "roboform"]
     static let titles = ["private browsing", "incognito", "inprivate", "bank", "health", "patient", "pharmacy", "1password", "bitwarden", "lastpass", "paypal"]
 
     public static func excludes(_ window: FrontWindow, extra: [String]) -> Bool {
-        let bundle = window.bundle.lowercased(), title = window.title.lowercased()
+        let title = window.title.lowercased()
+        return excludes(app: window.app, bundle: window.bundle, extra: extra) || titles.contains { title.contains($0) }
+    }
+
+    /// The app alone, whatever its window. `extra` is the owner's own list.
+    public static func excludes(app: String, bundle: String, extra: [String]) -> Bool {
+        let app = app.lowercased(), bundle = bundle.lowercased()
         return bundles.contains(bundle) || extra.contains { $0.lowercased() == bundle } || bundle.contains("bank")
-            || window.app.lowercased().contains("bank") || titles.contains { title.contains($0) }
+            || app.contains("bank") || names.contains { app.contains($0) }
     }
 }
 

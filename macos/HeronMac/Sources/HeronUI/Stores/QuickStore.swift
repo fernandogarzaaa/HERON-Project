@@ -94,6 +94,14 @@ public final class QuickStore {
     public private(set) var clipboardError: String?
     public private(set) var shortcutError: String?
     @ObservationIgnored private var isOpening = false
+    /// A question is on its way to the core.
+    public private(set) var isSending = false
+    /// The run and the message that asked for a new version of the selected text. Only their answer can take its place:
+    /// the conversation may go on in the main window.
+    @ObservationIgnored private var rewrite: (run: String, message: String)?
+
+    /// The apps the owner excluded. Nil while that isn't known, and then nothing is read.
+    @ObservationIgnored var excluded: () -> [String]? = { nil }
 
     /// The app target shows and hides the panel, and registers the keys. `register` answers whether macOS took them.
     @ObservationIgnored public var onShown: ((Bool) -> Void)?
@@ -132,10 +140,11 @@ public final class QuickStore {
         guard !isShown, !isOpening else { return }
         isOpening = true
         defer { isOpening = false }
-        // An answer still being written, or a request waiting for the owner, is shown again and not thrown away.
-        if !chat.isRunning, chat.liveApproval == nil {
+        // A question on its way, an answer still being written, or a request waiting for the owner is shown again and
+        // not thrown away.
+        if !isSending, !chat.isRunning, chat.liveApproval == nil {
             startOver()
-            reading = await source?.read() ?? .nothing
+            if let source, let excluded = excluded() { reading = await source.read(excluded: excluded) }
             if case .selected(let found) = reading { selection = found }
         }
         isShown = true
@@ -157,12 +166,14 @@ public final class QuickStore {
 
     /// Clears the panel for a new question. A reply under way goes on in its own conversation.
     public func startOver() {
+        guard !isSending else { return }
         chat.startNewConversation()
         chat.clearRiskNoticeRequest()
         reading = .nothing
         selection = nil
         asked = nil
         lastAction = nil
+        rewrite = nil
         replaced = .no
         copied = false
         clipboardError = nil
@@ -200,10 +211,10 @@ public final class QuickStore {
 
     // MARK: Asking
 
-    public var canAsk: Bool { chat.canSend }
+    public var canAsk: Bool { chat.canSend && !isSending }
 
     public func ask(_ action: QuickAction) async {
-        guard selection != nil, asked == nil else { return }
+        guard selection != nil, asked == nil, !isSending else { return }
         await send(action.prompt, showing: action.title, action: action)
     }
 
@@ -217,7 +228,9 @@ public final class QuickStore {
     private func send(_ words: String, showing shown: String, action: QuickAction?) async {
         let first = asked == nil
         let typed = chat.composer
-        let before = (asked, lastAction)
+        let before = (asked, lastAction, rewrite)
+        isSending = true
+        rewrite = nil
         chat.clearRiskNoticeRequest()
         asked = shown
         lastAction = action
@@ -228,13 +241,15 @@ public final class QuickStore {
             chat.share([SharedItem(kind: .document, name: "Text from \(selection.app)", text: selection.text)])
         }
         await chat.send(title: first ? title(shown) : nil)
+        isSending = false
         if chat.composerError != nil || chat.needsRiskNotice {
             // Nothing was sent. The panel goes back to where it was, with what the owner typed.
-            (asked, lastAction) = before
+            (asked, lastAction, rewrite) = before
             chat.composer = typed
             chat.share([])
             return
         }
+        if action?.rewrites == true, let run = chat.currentRunID, let message = lastQuestion { rewrite = (run, message) }
         await onSent?()
     }
 
@@ -246,10 +261,11 @@ public final class QuickStore {
 
     // MARK: The answer
 
-    public var answer: String { chat.messages.last { $0.role == .assistant }?.text ?? "" }
+    /// Cleaned, so what the owner reads is what Copy and Replace put elsewhere.
+    public var answer: String { QuickRules.cleaned(chat.messages.last { $0.role == .assistant }?.text ?? "") }
     public var answerError: ChatErrorCard? { chat.composerError ?? (asked == nil ? nil : chat.messages.last { $0.role == .assistant }?.error) }
     /// There is a whole answer to copy or use.
-    public var hasAnswer: Bool { asked != nil && !chat.isRunning && answerError == nil && !answer.isEmpty }
+    public var hasAnswer: Bool { asked != nil && !isSending && !chat.isRunning && answerError == nil && !answer.isEmpty }
     public var needsSetup: Bool { chat.needsRiskNotice }
 
     /// The face the panel shows: this conversation's, not what Heron does elsewhere.
@@ -272,15 +288,28 @@ public final class QuickStore {
         pasteboard.setString(selection.text, forType: .string)
     }
 
+    private var lastQuestion: String? { chat.messages.last { $0.role == .user }?.id }
+
+    /// The answer on screen is the new version of the selected text, not of something asked later or elsewhere.
+    private var isRewrite: Bool {
+        guard hasAnswer, let rewrite else { return false }
+        return rewrite.run == chat.currentRunID && rewrite.message == lastQuestion
+    }
+
+    /// It could be replaced, but the answer has line breaks and the selected text had none.
+    public var addsLines: Bool {
+        guard isRewrite, let selection, selection.canReplace else { return false }
+        return QuickRules.addsLines(answer, over: selection.text)
+    }
+
     public var canReplace: Bool {
-        hasAnswer && !isReplacing && (replaced == .no || replaced == .putBack) && lastAction?.rewrites == true && selection?.canReplace == true
+        isRewrite && !isReplacing && (replaced == .no || replaced == .putBack) && selection?.canReplace == true && !addsLines
     }
 
     /// Puts the answer where the selected text is. Only ever from a click: Heron never does this by itself.
     public func replaceSelection() async {
         guard canReplace, let source else { return }
-        let text = QuickRules.cleaned(answer)
-        guard !text.isEmpty else { return }
+        let text = answer
         isReplacing = true
         defer { isReplacing = false }
         switch await source.replace(with: text) {

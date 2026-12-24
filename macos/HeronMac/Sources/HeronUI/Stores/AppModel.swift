@@ -209,6 +209,12 @@ public final class AppModel {
         watch.onSwitched = { [weak self] in Task { await self?.offers.load() } }
         watch.isHeronPaused = { [weak self] in self?.paused ?? false }
         chat.startInCopy = { [weak self] words in try await self?.copies.startIfAsked(for: words) }
+        quick.excluded = { [weak self] in
+            guard let watch = self?.watch else { return nil }
+            // Not loaded yet, or the core didn't answer: known by the next press.
+            if watch.settings == nil { Task { await watch.load() } }
+            return watch.settings?.exclude
+        }
         quick.onSent = { [weak self] in await self?.chat.loadSessions() }
         chat.onOtherApproval = { [weak self] event in self?.addToFeed(event) }
         organism.onFollow = { [weak self] session in Task { await self?.chat.open(id: session) } }

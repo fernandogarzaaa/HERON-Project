@@ -8,6 +8,7 @@ import HeronCore
 actor SystemQuickSource: QuickSource {
     private struct Target {
         let element: AXUIElement
+        let app: String
         let bundle: String
         let text: String
         let range: CFRange?
@@ -18,11 +19,12 @@ actor SystemQuickSource: QuickSource {
 
     nonisolated func requestAccess() { _ = SystemDesktop.trusted(prompt: true) }
 
-    func read() async -> QuickReading {
+    func read(excluded: [String]) async -> QuickReading {
         target = nil
         guard let app = NSWorkspace.shared.frontmostApplication, let bundle = app.bundleIdentifier,
               bundle != Bundle.main.bundleIdentifier else { return .nothing }
-        guard QuickRules.mayRead(bundle: bundle), !IsSecureEventInputEnabled() else { return .hidden }
+        let name = app.localizedName ?? bundle
+        guard QuickRules.mayRead(app: name, bundle: bundle, excluded: excluded), !IsSecureEventInputEnabled() else { return .hidden }
         guard SystemDesktop.trusted(prompt: false) else { return .noAccess }
         let root = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(root, 0.4)
@@ -39,15 +41,16 @@ actor SystemQuickSource: QuickSource {
         guard let text = Self.selectedText(focused) else { return .nothing }
         var settable = DarwinBoolean(false)
         let range = Self.range(focused)
-        let canReplace = range != nil && QuickRules.mayReplace(bundle: bundle)
+        let canReplace = range != nil && QuickRules.mayReplace(app: name, bundle: bundle)
             && AXUIElementIsAttributeSettable(focused, "AXSelectedText" as CFString, &settable) == .success && settable.boolValue
-        guard let selection = QuickSelection(app: app.localizedName ?? bundle, text: text, canReplace: canReplace) else { return .nothing }
-        target = Target(element: focused, bundle: bundle, text: text, range: range)
+        guard let selection = QuickSelection(app: name, text: text, canReplace: canReplace) else { return .nothing }
+        target = Target(element: focused, app: name, bundle: bundle, text: text, range: range)
         return .selected(selection)
     }
 
     func replace(with text: String) async -> QuickReplacement {
-        guard let target, let range = target.range, QuickRules.mayReplace(bundle: target.bundle), !IsSecureEventInputEnabled(),
+        guard let target, let range = target.range, QuickRules.mayReplace(app: target.app, bundle: target.bundle),
+              !QuickRules.addsLines(text, over: target.text), !IsSecureEventInputEnabled(),
               let now = Self.range(target.element), now.location == range.location, now.length == range.length,
               Self.string(target.element, "AXSelectedText") == target.text,
               AXUIElementSetAttributeValue(target.element, "AXSelectedText" as CFString, text as CFString) == .success else { return .refused }
