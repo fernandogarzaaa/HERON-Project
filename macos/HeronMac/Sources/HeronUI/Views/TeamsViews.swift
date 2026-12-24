@@ -103,6 +103,8 @@ struct TeamsSection: View {
                     .disabled(candidate.blocked != nil)
             }
             rolePickers
+            CopyChoice(isOn: Bindable(store).startsInCopy, folder: Bindable(store).copyFolder, workspace: model.state?.workspace ?? "~/Work",
+                       note: "Choose any folder of a git project. All the bots share the copy, and the project stays as it is until you bring the changes in.")
             if let error = store.teamError { problem(error) }
             Button("Start the team") {
                 Task { if let chat = await store.start() { await model.openTeam(chat) } }
