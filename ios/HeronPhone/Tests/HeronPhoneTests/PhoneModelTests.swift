@@ -99,5 +99,6 @@ private final class RemovedLink: HeronLink {
     func answer(_ need: Need, allow: Bool) async throws { throw no }
     func send(_ text: String, session: String?, agent: String?) async throws -> String { throw no }
     func stop(_ session: String) async throws { throw no }
+    func notify(at address: PushAddress?) async throws { throw no }
     func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error> { AsyncThrowingStream { $0.finish(throwing: no) } }
 }
