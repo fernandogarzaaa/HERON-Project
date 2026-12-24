@@ -1393,17 +1393,6 @@ impl Agent {
                 not_a_call(name, &call.id, sink);
                 return Done::clean(text, Settled::Failed);
             };
-            // A call that leaves out a field the tool cannot work without is refused here, before
-            // the permission check, so the owner is never asked to approve something that cannot
-            // run. A connected app's tools are left to the app, which wrote their descriptions.
-            if !tool.outside_description() && !name.starts_with("mcp__") {
-                let schema = tool.parameters();
-                let missing = crate::slips::missing_fields(&schema, &args);
-                if !missing.is_empty() {
-                    not_a_call(name, &call.id, sink);
-                    return Done::clean(crate::slips::missing_text(name, &missing, &schema), Settled::Failed);
-                }
-            }
 
             // "Look at this" is refused before any card when the turn is not the owner's, the owner
             // is not at the desk, or the model cannot see images.
@@ -1424,6 +1413,19 @@ impl Agent {
             let args_hash = crate::journal::args_hash(&args);
             let gate = if risk.mutates() { crate::journal::pending_ask_again(&ctx.store, &ctx.cfg.home, &ctx.session_id, name, &args_hash) } else { None };
             let verdict = self.policy.decide_narrowed(&Call { tool: name, summary: &summary, effect: risk, read_target: target.as_deref() }, ctx, narrowing.as_ref());
+            // A call that leaves out a field the tool cannot work without is stopped here, before
+            // anyone is asked, so the owner never gets a card for something that cannot run. A call
+            // the rules deny is still denied as such. A connected app's tools are left to the app.
+            if !matches!(verdict, Verdict::Deny(_)) && !tool.outside_description() && !name.starts_with("mcp__") {
+                let schema = tool.parameters();
+                let missing = crate::slips::missing_fields(&schema, &args);
+                if !missing.is_empty() {
+                    let text = crate::slips::missing_text(name, &missing, &schema);
+                    self.audit(&ctx.session_id, name, &audit_args, "not-run", &text, tainted);
+                    not_a_call(name, &call.id, sink);
+                    return Done::clean(text, Settled::Failed);
+                }
+            }
             let deny = |decision: &str, reason: &str, shown: String| {
                 self.audit(&ctx.session_id, name, &audit_args, decision, reason, tainted);
                 note_network(&ctx.store, &ctx.session_id, &args, &summary, risk, false, 0);
