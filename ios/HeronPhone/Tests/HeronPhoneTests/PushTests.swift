@@ -39,7 +39,7 @@ final class PushTests: XCTestCase {
 
     func testOnlyThePairedComputersKeyOpensANotification() throws {
         let note = try XCTUnwrap(PushNote.open(box, keys: ["other": Data(repeating: 1, count: 32), "mac-1": key]))
-        XCTAssertEqual(note, PushNote(kind: .needs, title: "Willow needs your answer", body: "npm install sharp", session: "s1", level: "time-sensitive", computer: "mac-1"))
+        XCTAssertEqual([note.kind.rawValue, note.title, note.body, note.session, note.level, note.computer], ["needs", "Willow needs your answer", "npm install sharp", "s1", "time-sensitive", "mac-1"])
         XCTAssertNil(PushNote.open(box, keys: ["mac-1": Data(repeating: 1, count: 32)]))
         XCTAssertNil(PushNote.open(box, keys: ["mac-2": key]), "one computer can't speak for another")
         XCTAssertNil(PushNote.open("bm90IGEgYm94", keys: ["mac-1": key]))
