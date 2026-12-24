@@ -30,7 +30,7 @@ enum CharacterSurface {
         "wool": Kind(map: "knit", normal: "knitNormal", bump: 1.1, rough: 0.95, twoSided: true),
         "scales": Kind(normal: "scalesNormal", bump: 0.8, rough: 0.42, coat: 0.35), "legs": Kind(normal: "platesNormal", bump: 0.55, rough: 0.55, coat: 0.2),
         "horn": Kind(rough: 0.42, coat: 0.15), "shell": Kind(rough: 0.3, coat: 0.8), "wet": Kind(rough: 0.28, coat: 0.9), "metal": Kind(rough: 0.32, metal: 0.9),
-        "eye": Kind(map: "iris", rough: 0.12, coat: 1), "glass": Kind(opacity: 0.12, lit: false), "mouth": Kind(rough: 0.5, coat: 0.15), "dark": Kind(rough: 0.08, coat: 1),
+        "eye": Kind(map: "iris", rough: 0.12, coat: 1), "glass": Kind(opacity: 0.12, lit: false), "mouth": Kind(rough: 1), "dark": Kind(rough: 0.08, coat: 1),
         "straw": Kind(normal: "weave", bump: 0.9, rough: 0.8, twoSided: true), "glow": Kind(lit: false),
     ]
 
