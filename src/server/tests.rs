@@ -1095,6 +1095,31 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn a_follow_up_starts_only_on_the_owners_press_and_only_once() {
+        use crate::followups::{self, tests::a_promise, Side};
+        let h = harness(scripted(vec![Message::assistant("Here is a first draft.")]), true, |_| {}).await;
+        let store = &h.app.store;
+        let (mine, theirs) = (a_promise(Side::Mine, "write the price list", crate::util::now_ts()), a_promise(Side::Theirs, "book the room", 1_700_000_000));
+        followups::add(store, vec![mine.clone(), theirs.clone()]).unwrap();
+        let list = h.json("GET", "/follow-ups", Value::Null).await;
+        assert_eq!((list["open"].as_array().unwrap().len(), &list["mail"], &list["can_read_mail"], &list["wait_days"]), (2, &json!(false), &json!(false), &json!(3)));
+        assert_eq!((&list["open"][0]["is_due"], &list["open"][1]["is_due"]), (&json!(false), &json!(true)));
+        assert_eq!(h.send("POST", &format!("/follow-ups/{}/start", theirs.id), json!({})).await.status, 400, "only the owner's own");
+        assert_eq!(h.send("POST", "/follow-ups/nope/start", json!({})).await.status, 404);
+        assert_eq!(h.send("POST", &format!("/follow-ups/{}/close", theirs.id), json!({"state": "answered"})).await.status, 400);
+        let first = h.json("POST", &format!("/follow-ups/{}/start", mine.id), json!({})).await;
+        let again = h.json("POST", &format!("/follow-ups/{}/start", mine.id), json!({})).await;
+        assert_eq!((&first["session_id"], &again["run_id"]), (&again["session_id"], &Value::Null));
+        let sid = first["session_id"].as_str().unwrap();
+        assert_eq!(store.kv_get(&format!("tainted:{sid}")).as_deref(), Some("1"), "a promise is outside content");
+        assert_eq!(store.session_origin(sid).as_deref(), Some("proactive"));
+        assert_eq!(h.json("POST", &format!("/follow-ups/{}/close", theirs.id), json!({"state": "done"})).await["state"], "done");
+        assert_eq!(h.send("POST", "/follow-ups", json!({"wait_days": 0})).await.status, 400);
+        assert_eq!(h.json("POST", "/follow-ups", json!({"mail": true, "wait_days": 7})).await["wait_days"], 7);
+        assert_eq!(h.json("POST", "/follow-ups/me", json!({"name": "Sam", "me": true})).await["me"], json!(["Sam"]));
+    }
+
+    #[tokio::test]
     async fn calls_never_give_the_meeting_servers_key_back() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let empty = h.json("GET", "/calls", Value::Null).await;

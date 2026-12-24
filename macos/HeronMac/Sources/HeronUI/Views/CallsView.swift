@@ -23,12 +23,13 @@ struct CallsView: View {
                 if store.past.isEmpty {
                     Text("No calls yet. Notes and suggested tasks appear here after each one.").foregroundStyle(theme.ink3)
                 }
-                ForEach(store.past) { PastCallCard(store: store, call: $0) }
+                ForEach(store.past) { PastCallCard(store: store, followUps: model.followUps, call: $0) }
                 if store.list.server.hasKey { MeetingServerSection(store: store) }
             }
         }
         .task {
             await model.agents.load()
+            await model.followUps.load()
             await store.follow()
         }
     }
@@ -127,6 +128,7 @@ private struct LiveCallCard: View {
 
 private struct PastCallCard: View {
     @Bindable var store: CallsStore
+    let followUps: FollowUpsStore
     let call: AgentCall
     @State private var showsLines = false
     @Environment(\.heronTheme) private var theme
@@ -144,6 +146,7 @@ private struct PastCallCard: View {
                 Text(call.notes).foregroundStyle(theme.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
             if !call.suggestions.isEmpty { suggestions }
+            if !promises.isEmpty { promised }
             if call.meetingId != nil {
                 DisclosureGroup("What was said", isExpanded: $showsLines) {
                     if let lines = store.transcripts[call.id] { CallLines(lines: lines) }
@@ -160,6 +163,19 @@ private struct PastCallCard: View {
             if let problem = store.problems[call.id] { CallProblem(text: problem) }
         }
         .callCard()
+    }
+
+    private var promises: [FollowUp] { followUps.from(call: call.id) }
+
+    private var promised: some View {
+        VStack(alignment: .leading, spacing: Spacing.s2) {
+            Text("Who promised what").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
+            ForEach(promises) { item in
+                (Text((item.isMine ? "You" : item.who) + ": ").fontWeight(.semibold) + Text(item.what + (item.dueText.map { ", by \($0)" } ?? "")))
+                    .foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
+            }
+            Text("Follow-ups has these, with a nudge or a start.").font(HeronFont.callout).foregroundStyle(theme.ink3)
+        }
     }
 
     private var suggestions: some View {

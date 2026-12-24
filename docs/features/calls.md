@@ -60,6 +60,9 @@ may have to let it in from the lobby.
 It speaks with its own voice where Heron can make one, and writes in the call's chat
 otherwise. It never uses a copy of your voice in a call.
 
+After the call, the notes say who promised what. The same promises are on the
+[Follow-ups](follow-ups.md) page, where Heron can draft a nudge or start on yours.
+
 ## What the others see and can do
 
 - Its name always ends in "(AI, listening)". You cannot turn that off.

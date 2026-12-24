@@ -3,9 +3,15 @@ import Observation
 import HeronCore
 
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
-    case today, chat, inbox, memory, tasks, schedules, activity, agents, office, sessions, runs, evolution, calls, plugins
+    case today, chat, inbox, memory, tasks, schedules, followUps, activity, agents, office, sessions, runs, evolution, calls, plugins
     public var id: String { rawValue }
-    public var title: String { self == .sessions ? "AI sessions" : rawValue.capitalized }
+    public var title: String {
+        switch self {
+        case .sessions: "AI sessions"
+        case .followUps: "Follow-ups"
+        default: rawValue.capitalized
+        }
+    }
     public var symbol: String {
         switch self {
         case .today: "sun.max"
@@ -14,6 +20,7 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         case .memory: "brain"
         case .tasks: "checklist"
         case .schedules: "clock"
+        case .followUps: "arrow.left.arrow.right"
         case .activity: "list.bullet.rectangle"
         case .agents: "person.2"
         case .office: "building.2"
@@ -25,10 +32,10 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         }
     }
     /// The sidebar's two groups, in the order of `allCases`, so the ⌘ digits still count down the sidebar.
-    public static let everyday: [Destination] = [.today, .chat, .inbox, .memory, .tasks, .schedules]
+    public static let everyday: [Destination] = [.today, .chat, .inbox, .memory, .tasks, .schedules, .followUps]
     public static let behindTheScenes: [Destination] = allCases.filter { !everyday.contains($0) }
     /// Pages reached from the sidebar and the Go menu only.
-    private static let unnumbered: Set<Destination> = [.office, .sessions, .evolution, .calls, .plugins]
+    private static let unnumbered: Set<Destination> = [.followUps, .office, .sessions, .evolution, .calls, .plugins]
     /// ⌘1 to ⌘9 for nine of the pages.
     public var shortcutDigit: Int? {
         guard !Self.unnumbered.contains(self) else { return nil }
@@ -78,6 +85,8 @@ public final class AppModel {
     public let teams: TeamsStore
     /// Agents in video calls.
     public let calls: CallsStore
+    /// Who owes what, from calls and mail.
+    public let followUps: FollowUpsStore
     public let office: OfficeStore
     /// Sessions other AI tools left unfinished on this Mac.
     public let inherit: InheritStore
@@ -180,6 +189,7 @@ public final class AppModel {
         agents = AgentsStore(client: client)
         teams = TeamsStore(client: client)
         calls = CallsStore(client: client)
+        followUps = FollowUpsStore(client: client)
         office = OfficeStore(client: client)
         inherit = InheritStore(client: client)
         copies = CopiesStore(client: client)
@@ -618,6 +628,7 @@ public final class AppModel {
         case .memory: await memory.load()
         case .tasks: await tasks.load()
         case .schedules: await schedules.load()
+        case .followUps: await followUps.load()
         case .activity: await activity.load()
         case .agents:
             await agents.load()
@@ -629,7 +640,9 @@ public final class AppModel {
         case .sessions: await inherit.load()
         case .runs: await runs.load()
         case .evolution: await evolution.load()
-        case .calls: await calls.load()
+        case .calls:
+            await calls.load()
+            await followUps.load()
         case .plugins: await plugins.load()
         }
     }
@@ -650,6 +663,13 @@ public final class AppModel {
     public func openConversation(_ id: String) async {
         selection = .chat
         await chat.open(id: id)
+    }
+
+    /// Follow-ups › Start on it: works on it in a new conversation, or opens the one that already does.
+    public func startFollowUp(_ item: FollowUp) async {
+        guard let id = await followUps.start(item) else { return }
+        await openConversation(id)
+        await sortLiveApprovals()
     }
 
     /// Opens a chat that has been working on its own (a team's, one in a copy), with what it may be waiting on: that event came before this chat was open.

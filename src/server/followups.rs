@@ -109,7 +109,17 @@ async fn start(State(st): super::S, Path(id): Path<String>) -> super::ApiResult 
     let item = followups::run::evidence(&f);
     let session = super::cards::outside_session(store, &followups::run::card_title(&f))?;
     let sid = session.id.clone();
-    followups::started(store, &id, &sid).map_err(failed)?;
+    // Two presses at once: the first one's conversation is the one that works on it.
+    let claimed = followups::change(store, &id, |now| {
+        if now.session == f.session {
+            now.session = sid.clone();
+        }
+    })
+    .map_err(failed)?;
+    if claimed.session != sid {
+        store.delete_session(&sid)?;
+        return Ok(Json(json!({"session_id": claimed.session, "run_id": Value::Null})));
+    }
     if let Some(card) = card {
         store.answer_card(card.id, "approved", None, Some(&sid))?;
     }

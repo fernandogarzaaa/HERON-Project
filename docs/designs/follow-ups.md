@@ -8,9 +8,9 @@ Two asks, one list. **Follow-up tracker**: who owes you a reply, with the nudge 
 A **Follow-ups** page with two groups.
 
 - **Waiting on others**: mail you sent that expects an answer, and what people said they would do.
-  Each has *Draft a nudge*, *Later* and *Done*.
+  Each has *Draft a nudge*, *In a week* and *Done*.
 - **You promised**: what you said you would do, in a call or in mail you sent. Each has *Start on it*,
-  *Later* and *Done*.
+  *In a week* and *Done*.
 
 Every row shows the exact words it came from, so a wrong one is easy to spot. A past call on the
 Calls page shows the same rows for that call, by person.
@@ -49,3 +49,4 @@ keeps the quote and the subject, never the whole mail. Disconnecting a mail acco
 ## Not in the first version
 
 Sending the nudge from Heron, chat apps as a source, and sent mail from the Mac's Mail app.
+Heron looks at the newest 25 sent mails of each account on a pass, so a very busy day with Heron closed can leave some out.

@@ -71,6 +71,7 @@ nav button[aria-current="page"]{font-weight:600}
 nav [data-view="chat"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 5h16v11H9l-5 4z'/%3E%3C/svg%3E")}
 nav [data-view="agents"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='9' cy='8' r='3.2'/%3E%3Cpath d='M3 19a6 6 0 0 1 12 0M16 5.2a3.2 3.2 0 0 1 0 5.8M17.5 13.6A6 6 0 0 1 21 19'/%3E%3C/svg%3E")}
 nav [data-view="calls"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='6' width='12' height='12' rx='2'/%3E%3Cpath d='M15 11l6-3.5v9L15 13'/%3E%3C/svg%3E")}
+nav [data-view="followups"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 8h13l-3.5-3.5M20 16H7l3.5 3.5'/%3E%3C/svg%3E")}
 nav [data-view="office"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 20V5a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v15M14 9h5a1 1 0 0 1 1 1v10M2.5 20h19M8 8h2M8 12h2M8 16h2M17 13h.01M17 16.5h.01'/%3E%3C/svg%3E")}
 nav [data-view="onboarding"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Ccircle cx='12' cy='10' r='3'/%3E%3Cpath d='M6.5 18a6 6 0 0 1 11 0'/%3E%3C/svg%3E")}
 nav [data-view="awareness"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E")}
@@ -251,6 +252,10 @@ td select{padding:4px 8px;border:1px solid var(--line);border-radius:6px;backgro
 .heard .own{color:var(--slate)}
 .src .inline{margin-bottom:0}
 .src pre.cmd{margin:8px 0;padding:9px 11px;background:var(--paper);border:1px solid var(--line);border-radius:6px;font:13px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;user-select:all}
+.src .said{margin:8px 0;padding:2px 0 2px 12px;border-left:2px solid var(--outside);color:var(--ink2);overflow-wrap:anywhere}
+.src .st.due{color:var(--talon-ink);font-weight:500}
+.src .nudge{margin-top:12px}
+.src .row+.row,.src .list+.btn{margin-top:10px}
 .src summary{cursor:pointer;font-weight:500}
 .src details{margin:12px 0 0}
 .list li:has(>.btn){align-items:center}
@@ -561,6 +566,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     <button data-view="chat" aria-current="page">Conversation <span class="count" id="wait-n" hidden></span></button>
     <button data-view="agents">Agents</button>
     <button data-view="calls">Calls</button>
+    <button data-view="followups">Follow-ups</button>
     <button data-view="office">Office</button>
     <button data-view="onboarding">Getting to know you</button>
     <button data-view="awareness">Awareness <span class="count" id="offers-n" hidden></span></button>
@@ -628,6 +634,23 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
       <button class="btn">Add account</button>
       <div class="fail" id="m-err" role="alert" hidden></div>
     </form>
+  </div></section>
+
+  <section class="view page" id="v-followups" hidden><div class="col">
+    <h2>Follow-ups</h2>
+    <p>Who owes you an answer, and what you said you would do. Heron finds these in the calls your agents join and, if you turn it on, in your mail. It never sends anything itself.</p>
+    <h3 class="part">Waiting on others</h3>
+    <div id="fu-theirs"></div>
+    <h3 class="part">You promised</h3>
+    <div id="fu-mine"></div>
+    <details id="fu-old" hidden><summary>Closed lately</summary><ul class="list" id="fu-closed"></ul></details>
+    <h3 class="part">Mail</h3>
+    <div class="src">
+      <label class="pick"><input type="checkbox" id="fu-mail"><div>Look for follow-ups in my mail<span>Heron reads the mail you sent, and mail from people you wrote to, up to 14 days back. The text goes to your AI model, which picks out questions and promises. Heron keeps the sentence and the subject, not the mail.</span></div></label>
+      <label class="field"><span>Remind me when nobody has answered for</span><select id="fu-wait"></select></label>
+      <p class="st" id="fu-note" role="status"></p>
+      <div class="fail" id="fu-err" role="alert" hidden></div>
+    </div>
   </div></section>
 
   <section class="view page" id="v-calls" hidden><div class="col">
@@ -1447,7 +1470,7 @@ $('#undo').onclick = () => undoLast(false);
 $('#modes').onclick = async e => { const m = e.target.dataset.mode; if (!m) return; if (m === 'yolo' && !confirm('Unrestricted means Heron changes files and runs commands without asking. Continue?')) return; await api('/mode', { method: 'POST', body: { mode: m } }); refreshState(); };
 
 // ----- views -----
-const loaders = { agents: loadAgents, office: loadOffice, calls: loadCalls, onboarding: loadOnboarding, awareness: loadAwareness, memory: loadMemory, tasks: loadTasks, reminders: loadReminders, activity: loadActivity, settings: loadSettings, plugins: loadPlugins, usage: loadUsage };
+const loaders = { agents: loadAgents, office: loadOffice, calls: loadCalls, followups: loadFollowUps, onboarding: loadOnboarding, awareness: loadAwareness, memory: loadMemory, tasks: loadTasks, reminders: loadReminders, activity: loadActivity, settings: loadSettings, plugins: loadPlugins, usage: loadUsage };
 function show(name) {
   if (name !== 'office') closeOffice();
   document.querySelectorAll('.view').forEach(v => v.hidden = v.id !== 'v-' + name);
@@ -1610,12 +1633,13 @@ const cl = { cards: new Map(), past: '', timer: null, address: '' };
 const phases = { joining: 'On its way in', listening: 'In the call, listening', leaving: 'Leaving', finishing: 'Writing the notes' };
 async function loadCalls(again) {
   clearTimeout(cl.timer);
-  const [d, a] = await Promise.all([api('/calls'), again ? null : api('/agents')]);
+  const [d, a, fu] = await Promise.all([api('/calls'), again ? null : api('/agents'), api('/follow-ups').catch(() => null)]);
+  if (fu) { cl.promises = {}; for (const f of [...fu.open, ...fu.closed]) if (f.call) (cl.promises[f.call] ||= []).push(f); }
   if (a) { const sel = $('#c-agent'), was = sel.value; sel.replaceChildren(...a.map(x => option(x.id, x.name, was))); }
   const live = d.calls.filter(c => !['done', 'failed'].includes(c.phase));
   for (const [id, card] of cl.cards) if (!live.some(c => c.id === id)) { card.box.remove(); cl.cards.delete(id); }
   for (const c of live) showCall(c);
-  const past = d.calls.filter(c => ['done', 'failed'].includes(c.phase)), mark = JSON.stringify(past);
+  const past = d.calls.filter(c => ['done', 'failed'].includes(c.phase)), mark = JSON.stringify([past, cl.promises]);
   if (mark !== cl.past) { cl.past = mark; const box = $('#c-past'); box.replaceChildren(...past.map(pastCall)); if (!past.length) box.append(el('p', 'blank', 'No calls yet. Notes and suggested tasks appear here after each one.')); }
   if (d.server.address !== cl.address) { cl.address = d.server.address; $('#c-address').value = d.server.address; }
   // The server comes first until there is one, and last after that. Moving it only on a change keeps the focus.
@@ -1649,6 +1673,12 @@ function pastCall(c) {
   box.append(el('h4', '', `${c.agent_name} · ${c.place}`), el('p', 'st', `${fmtTime(c.started_at)}${c.phase === 'failed' ? '. It did not take part.' : ''}${c.note ? ' ' + c.note : ''}`));
   if (c.notes) box.append(el('p', 'notes', c.notes));
   if (c.suggestions.length) { const ul = el('ul', 'list'); ul.style.paddingLeft = 0; c.suggestions.forEach((s, i) => { const li = el('li'); li.append(el('div', 'body', s.text)); if (s.task != null) li.append(el('span', 'meta', 'On your list')); else { const b = act(el('button', 'btn quiet', 'Add task'), 'tasks/' + i); b.setAttribute('aria-label', `Add task: ${s.text}`); li.append(b); } ul.append(li); }); box.append(el('b', '', 'Suggested tasks'), ul); }
+  if (c.meeting_id && cl.promises?.[c.id]) {
+    const ul = el('ul', 'list'); ul.style.paddingLeft = 0;
+    for (const f of cl.promises[c.id]) { const li = el('li'), body = el('div', 'body'); body.append(el('b', '', (f.side === 'mine' ? 'You' : f.who) + ': '), f.what); li.append(body); if (f.due) li.append(el('span', 'meta', 'by ' + fuDay(f.due))); ul.append(li); }
+    const go = el('button', 'btn quiet', 'Open Follow-ups'); go.onclick = () => show('followups');
+    box.append(el('b', '', 'Who promised what'), ul, go);
+  }
   if (c.meeting_id) {
     const d = el('details'), ul = el('ul', 'heard'); d.append(el('summary', '', 'What was said'), ul); d.ontoggle = async () => { if (!d.open || ul.childElementCount) return; try { ul.replaceChildren(...(await api('/calls/' + c.id)).lines.map(heard)); } catch (er) { say(err, er.message); } }; box.append(d);
     if (!c.notes) box.append(act(el('button', 'btn quiet', 'Write the notes again'), 'notes'));
@@ -1667,6 +1697,49 @@ $('#c-server').onsubmit = async e => { e.preventDefault(); const err = $('#c-ser
     const r = await api('/calls/server/check', { method: 'POST', body: {} }); $('#c-key').value = ''; cl.checked = true; say(st, r.ready ? `Connected to ${r.server.address}. It answers.` : 'Not connected.'); say(err, r.note);
   } catch (er) { say(st, 'Not connected.'); say(err, er.message); }
   loadCalls().catch(() => {}); };
+
+// ----- follow-ups -----
+const fu = { typed: new Map(), data: null };
+const fuDay = d => new Date(d + 'T12:00:00').toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+async function loadFollowUps() { drawFollowUps(await api('/follow-ups')); }
+function drawFollowUps(d) {
+  fu.data = d;
+  for (const [side, box, none] of [['theirs', '#fu-theirs', 'Nobody owes you anything Heron knows of.'], ['mine', '#fu-mine', 'Nothing open. If something you said in a call is under the other list, press “That was me” there.']]) {
+    const rows = d.open.filter(f => f.side === side).sort((a, b) => b.is_due - a.is_due || a.at - b.at);
+    $(box).replaceChildren(...rows.map(followUp)); if (!rows.length) $(box).append(el('p', 'blank', none));
+  }
+  $('#fu-old').hidden = !d.closed.length;
+  $('#fu-closed').replaceChildren(...d.closed.map(f => { const li = el('li'), b = el('div', 'body', `${f.side === 'mine' ? 'You' : f.who}: ${f.what}`); b.append(el('span', 'meta', f.state === 'answered' ? 'They wrote back' : 'Done')); li.append(b); return li; }));
+  $('#fu-mail').checked = d.mail; $('#fu-mail').disabled = !d.mail && !d.can_read_mail;
+  $('#fu-wait').replaceChildren(...[...new Set([1, 2, 3, 5, 7, 14, d.wait_days])].sort((a, b) => a - b).map(n => option(String(n), n === 1 ? '1 day' : `${n} days`, String(d.wait_days))));
+  say($('#fu-note'), !d.can_read_mail ? 'Connect Google, Microsoft or a mailbox under “Getting to know you” first.' : !d.mail ? '' : d.note || (d.looked_at ? `Last looked ${fmtTime(d.looked_at)}.` : 'Heron looks for the first time within a few minutes.'));
+}
+function followUp(f) {
+  const box = el('div', 'src'), err = el('div', 'fail'), row = el('div', 'row'), mine = f.side === 'mine', id = '/follow-ups/' + f.id;
+  err.hidden = true; err.setAttribute('role', 'alert'); box.setAttribute('role', 'group'); box.setAttribute('aria-label', f.what);
+  const button = (name, quiet, fn, waits) => { const b = el('button', 'btn' + (quiet ? ' quiet' : ''), name); b.type = 'button'; b.onclick = async () => { b.disabled = true; if (waits) b.textContent = waits; say(err, ''); try { await fn(); } catch (e) { say(err, e.message); b.disabled = false; b.textContent = name; } }; return b; };
+  const change = async (path, body) => { await api(id + path, { method: 'POST', body }); await loadFollowUps(); };
+  box.append(el('h4', '', mine ? f.what[0].toUpperCase() + f.what.slice(1) : `${f.who}: ${f.what}`));
+  const when = `${f.place}, ${fmtTime(f.at)}`, due = f.due ? `Due ${fuDay(f.due)}. ` : f.is_due && !mine ? 'No answer yet. ' : '';
+  box.append(el('p', 'st' + (f.is_due ? ' due' : ''), due + (mine && f.address ? `To ${f.who}. ` : '') + when + (f.quiet_until ? `. Quiet until ${fmtTime(f.quiet_until)}` : '')));
+  box.append(el('p', 'said', `“${f.quote}”`));
+  if (mine) row.append(f.session_id ? button('Open the conversation', false, () => openSession(f.session_id)) : button('Start on it', false, async () => { const r = await api(id + '/start', { method: 'POST', body: {} }); await openSession(r.session_id); }, 'Starting…'));
+  else if (!f.draft) row.append(button('Draft a nudge', false, () => change('/draft', {}), 'Writing…'));
+  row.append(button('Done', true, () => change('/close', { state: 'done' })), button('In a week', true, () => change('/later', { days: 7 })), button(f.kind === 'reply' ? 'No answer needed' : 'Not a promise', true, () => change('/close', { state: 'dropped' })));
+  if (f.call) row.append(button(mine ? 'That wasn’t me' : 'That was me', true, async () => drawFollowUps(await api('/follow-ups/me', { method: 'POST', body: { name: f.who, me: !mine } }))));
+  if (!mine && f.draft) {
+    const l = el('label', 'field nudge'), t = el('textarea'), send = el('div', 'row'); t.rows = 5; t.value = fu.typed.get(f.id) ?? f.draft; t.oninput = () => fu.typed.set(f.id, t.value);
+    l.append(el('span', '', `A nudge for ${f.who}. Change it as you like; you send it.`), t);
+    const copy = button('Copy', !!f.address, async () => { try { await navigator.clipboard.writeText(t.value); copy.textContent = 'Copied'; } catch (e) { t.select(); } copy.disabled = false; });
+    if (f.address) send.append(button('Open in Mail', false, async () => { const a = el('a'); a.href = `mailto:${encodeURIComponent(f.address).replace('%40', '@')}?subject=${encodeURIComponent(/^re:/i.test(f.place) ? f.place : 'Re: ' + f.place)}&body=${encodeURIComponent(t.value)}`; a.click(); await loadFollowUps(); }));
+    send.append(copy, button('I sent it', true, () => change('/later', { days: fu.data.wait_days })), button('Write another', true, async () => { fu.typed.delete(f.id); await change('/draft', {}); }, 'Writing…'));
+    box.append(l, send);
+  }
+  box.append(row, err); return box;
+}
+const saveFollowUps = async body => { say($('#fu-err'), ''); try { drawFollowUps(await api('/follow-ups', { method: 'POST', body })); } catch (e) { say($('#fu-err'), e.message); loadFollowUps().catch(() => {}); } };
+$('#fu-mail').onchange = e => saveFollowUps({ mail: e.target.checked });
+$('#fu-wait').onchange = e => saveFollowUps({ wait_days: Number(e.target.value) });
 
 // ----- onboarding -----
 const SOURCES = {
