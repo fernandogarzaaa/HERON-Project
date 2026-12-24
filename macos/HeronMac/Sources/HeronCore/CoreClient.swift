@@ -55,7 +55,10 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func copies(_ request: CopyRequest) async throws -> Data {
         let wire = request.wire
         let (data, response) = try await transport(try urlRequest(wire.method, wire.path, query: wire.query, body: wire.body, timeout: 600))
-        guard (200..<300).contains(response.statusCode) else { throw CopyRefusal(body: data) ?? Self.error(status: response.statusCode, body: data) }
+        guard (200..<300).contains(response.statusCode) else {
+            if let refusal = CopyRefusal(body: data) { throw refusal }
+            throw Self.error(status: response.statusCode, body: data)
+        }
         return data
     }
 

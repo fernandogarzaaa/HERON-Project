@@ -67,13 +67,13 @@ public final class CopiesStore {
             message = ""
             forget()
         }
-        guard let copy = copy(of: session) else { return }
-        if message.isEmpty { message = copy.title }
+        guard let shown = copy(of: session) else { return }
+        if message.isEmpty { message = shown.title }
         // An action reads the changes itself when it is done.
         guard work == nil else { return }
         work = .looking
         defer { work = nil }
-        do { try await read(copy.sessionId) } catch { self.error = describe(error) }
+        do { try await read(shown.sessionId) } catch { self.error = describe(error) }
     }
 
     /// After a reply: the list says who works and who waits, and the open copy has new changes.

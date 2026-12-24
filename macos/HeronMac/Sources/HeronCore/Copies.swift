@@ -136,10 +136,15 @@ public struct PublishedCopy: Sendable, Equatable, Decodable {
     public var note: String?
 }
 
+// A protocol extension cannot hold types, so the answers' shapes are here.
+private struct CopyList: Decodable { var copies: [ProjectCopy] }
+private struct SavedCopy: Decodable { var commit: String? }
+private struct UpdatedCopy: Decodable { var conflicts: [String] }
+private struct BroughtInCopy: Decodable { var branch: String }
+
 public extension CoreClientProtocol {
     func projectCopies() async throws -> [ProjectCopy] {
-        struct Body: Decodable { var copies: [ProjectCopy] }
-        return try CoreWire.decode(Body.self, try await copies(.list)).copies
+        try CoreWire.decode(CopyList.self, try await copies(.list)).copies
     }
     /// A new conversation with its own copy.
     func startCopy(folder: String?, name: String) async throws -> ProjectCopy {
@@ -150,18 +155,15 @@ public extension CoreClientProtocol {
     }
     /// False when there was nothing new to save.
     func saveCopy(id: String, tree: String, message: String) async throws -> Bool {
-        struct Body: Decodable { var commit: String? }
-        return try CoreWire.decode(Body.self, try await copies(.save(id: id, tree: tree, message: message))).commit != nil
+        try CoreWire.decode(SavedCopy.self, try await copies(.save(id: id, tree: tree, message: message))).commit != nil
     }
     /// The files that now carry conflict marks.
     func updateCopy(id: String) async throws -> [String] {
-        struct Body: Decodable { var conflicts: [String] }
-        return try CoreWire.decode(Body.self, try await copies(.update(id: id))).conflicts
+        try CoreWire.decode(UpdatedCopy.self, try await copies(.update(id: id))).conflicts
     }
     /// The project's branch that has the changes now.
     func bringInCopy(id: String, tree: String, message: String) async throws -> String {
-        struct Body: Decodable { var branch: String }
-        return try CoreWire.decode(Body.self, try await copies(.bringIn(id: id, tree: tree, message: message))).branch
+        try CoreWire.decode(BroughtInCopy.self, try await copies(.bringIn(id: id, tree: tree, message: message))).branch
     }
     func publishCopy(id: String, tree: String, title: String) async throws -> PublishedCopy {
         try CoreWire.decode(PublishedCopy.self, try await copies(.publish(id: id, tree: tree, title: title)))
