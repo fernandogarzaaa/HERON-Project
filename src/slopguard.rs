@@ -138,13 +138,17 @@ impl CheckResult {
 /// redirections and their targets are dropped, so none of them is taken for a package name.
 /// Each inner list is one simple command.
 fn simple_commands(command: &str) -> Vec<Vec<String>> {
+    split_commands(command, cfg!(windows))
+}
+
+fn split_commands(command: &str, powershell: bool) -> Vec<Vec<String>> {
     let mut commands = vec![Vec::new()];
     let mut word = String::new();
     let mut in_word = false;
     let mut skip_next = false;
     let mut chars = command.chars().peekable();
     // Windows paths use backslashes, and PowerShell's escape is the backtick.
-    let backslash_escapes = !cfg!(windows);
+    let backslash_escapes = !powershell;
     let end_word = |word: &mut String, in_word: &mut bool, skip_next: &mut bool, commands: &mut Vec<Vec<String>>| {
         if std::mem::take(in_word) {
             let done = std::mem::take(word);
@@ -175,6 +179,11 @@ fn simple_commands(command: &str) -> Vec<Vec<String>> {
                     word.push(n);
                 }
             },
+            // PowerShell's way to go on with the command on the next line.
+            '`' if powershell && matches!(chars.peek(), Some('\n' | '\r')) => {
+                chars.next_if_eq(&'\r');
+                chars.next_if_eq(&'\n');
+            }
             '#' if !in_word => while chars.next_if(|n| *n != '\n').is_some() {},
             '>' | '<' => {
                 // `2>` and `&>`: the descriptor belongs to the redirection, not to the command.
@@ -926,10 +935,18 @@ mod tests {
             ("cd app && npm install express && npm test", &["express"]),
             ("CI=1 sudo -n npm i x; env A=b npm i y", &["x", "y"]),
             ("echo $(npm i inner) `npm i ticks`", &["inner", "ticks"]),
-            ("npm i a \\\n  b", &["a", "b"]),
         ] {
             assert_eq!(names(command), want, "{command}");
         }
+    }
+
+    #[test]
+    fn a_command_goes_on_over_a_line_break_as_its_shell_says() {
+        let whole = [["npm", "i", "a", "b"]];
+        assert_eq!(split_commands("npm i a \\\n  b", false), whole);
+        assert_eq!(split_commands("npm i a `\n  b", true), whole);
+        assert_eq!(split_commands("npm i a `\r\n  b", true), whole);
+        assert_eq!(split_commands(r"cd C:\app; npm i a", true), [vec!["cd", r"C:\app"], vec!["npm", "i", "a"]]);
     }
 
     #[test]

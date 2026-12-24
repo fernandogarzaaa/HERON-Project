@@ -156,17 +156,24 @@ struct Page {
 impl Drop for Page {
     fn drop(&mut self) {
         let _ = self.child.start_kill();
-        let folder = std::mem::take(&mut self.folder);
-        // The browser needs a moment to let go of its files.
-        std::thread::spawn(move || {
-            for _ in 0..20 {
-                if std::fs::remove_dir_all(&folder).is_ok() || !folder.exists() {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(250));
-            }
-        });
+        remove_for_good(std::mem::take(&mut self.folder));
     }
+}
+
+/// Deletes a closed browser's folder. Its helper processes outlive the browser for a moment and can
+/// put the folder back, so it counts as deleted once it has stayed away for a second.
+fn remove_for_good(folder: PathBuf) {
+    std::thread::spawn(move || {
+        let mut gone = 0;
+        for _ in 0..40 {
+            let _ = std::fs::remove_dir_all(&folder);
+            std::thread::sleep(Duration::from_millis(250));
+            gone = if folder.exists() { 0 } else { gone + 1 };
+            if gone == 4 {
+                return;
+            }
+        }
+    });
 }
 
 impl Page {
@@ -178,7 +185,7 @@ impl Page {
         let (conn, child) = match started {
             Ok(started) => started,
             Err(e) => {
-                let _ = std::fs::remove_dir_all(&folder);
+                remove_for_good(folder);
                 return Err(e);
             }
         };
