@@ -88,7 +88,11 @@ struct LakeHome: View {
         }
         .onChange(of: model.catches, initial: true) { next() }
         .onChange(of: typing) { next() }
-        .onChange(of: page) { next() }
+        .onChange(of: call.agent) { aim() }
+        .onChange(of: page) {
+            world?.isCovered = page != nil
+            next()
+        }
         .onChange(of: model.needs) { checkPanel() }
         .onChange(of: model.chosen) { (panel, said) = (nil, nil) }
         .onChange(of: model.reply) { _, reply in
@@ -333,7 +337,9 @@ struct LakeHome: View {
                     let at = world?.spot(bot.id, up: 1.72) ?? .zero
                     mark(bot).position(x: min(max(at.x, 84), max(84, size.width - 84)), y: at.y - 16)
                 }
-                if !model.needs(of: "heron").isEmpty, let at = world?.spot("heron", up: 2.25) { waits("Heron", "heron").position(x: at.x, y: at.y - 16) }
+                if let at = world?.spot("heron", up: 2.25) {
+                    Group { if model.needs(of: "heron").isEmpty { mark("Heron", "heron", nil) } else { waits("Heron", "heron") } }.position(x: at.x, y: at.y - 16)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -343,17 +349,19 @@ struct LakeHome: View {
 
     @ViewBuilder
     private func mark(_ bot: Worker) -> some View {
-        if !model.needs(of: bot.id).isEmpty { waits(bot.name, bot.id) } else {
-            Button { tapped(bot.id) } label: {
-                Text(bot.isBusy ? bot.detail ?? "Working" : bot.name)
-                    .font(.footnote.weight(.semibold)).lineLimit(1).frame(maxWidth: 130)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 10).padding(.vertical, 7)
-                    .background(Look.window, in: .capsule)
-                    .frame(minHeight: 44).contentShape(.rect)
-            }
-            .accessibilityLabel(bot.isBusy ? "\(bot.name): \(bot.detail ?? "Working")" : bot.name)
+        if !model.needs(of: bot.id).isEmpty { waits(bot.name, bot.id) } else { mark(bot.name, bot.id, bot.isBusy ? bot.detail ?? "Working" : nil) }
+    }
+
+    private func mark(_ name: String, _ id: String, _ work: String?) -> some View {
+        Button { tapped(id) } label: {
+            Text(work ?? name)
+                .font(.footnote.weight(.semibold)).lineLimit(1).frame(maxWidth: 130)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 10).padding(.vertical, 7)
+                .background(Look.window, in: .capsule)
+                .frame(minHeight: 44).contentShape(.rect)
         }
+        .accessibilityLabel(work.map { "\(name): \($0)" } ?? name).accessibilityHint("Shows what you can do with \(name)")
     }
 
     private func waits(_ name: String, _ id: String) -> some View {

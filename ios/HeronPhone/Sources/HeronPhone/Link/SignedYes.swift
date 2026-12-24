@@ -185,6 +185,8 @@ public struct EnclaveSigner: Signer {
             case .biometryLockout, .biometryNotEnrolled, .biometryNotAvailable, .passcodeNotSet: throw Problem.noFace
             default: throw Problem.lost
             }
+        } catch let problem as NSError where problem.domain == NSOSStatusErrorDomain && problem.code == Int(errSecUserCanceled) {
+            return nil
         } catch { throw Problem.lost }
     }
 }

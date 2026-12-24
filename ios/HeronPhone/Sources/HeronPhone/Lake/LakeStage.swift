@@ -122,7 +122,7 @@ final class LakeCanvas: UIView {
     }
 
     @objc private func tick(_ link: CADisplayLink) {
-        if world.still, !world.isStale { return }
+        if world.still || world.isCovered, !world.isStale { return }
         // The scene is locked while it is drawn. Whoever changes it then waits, and everything on the screen with them.
         guard let screen, !screen.isBusy, bounds.width > 0 else { return }
         let passed = last == 0 ? 1.0 / 60 : link.timestamp - last

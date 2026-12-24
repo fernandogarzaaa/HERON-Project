@@ -103,7 +103,10 @@ final class CallSound: @unchecked Sendable {
         if let hear {
             // First, because it decides the formats that the rest is connected with.
             cancels = (try? engine.inputNode.setVoiceProcessingEnabled(true)) != nil
-            engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: engine.inputNode.outputFormat(forBus: 0)) { buffer, _ in hear(buffer) }
+            // There is no microphone for a moment while headphones leave, and a tap on nothing would end the app.
+            let format = engine.inputNode.outputFormat(forBus: 0)
+            guard format.sampleRate > 0, format.channelCount > 0 else { throw CocoaError(.featureUnsupported) }
+            engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in hear(buffer) }
         }
         engine.attach(player)
         engine.connect(player, to: engine.mainMixerNode, format: Self.format)

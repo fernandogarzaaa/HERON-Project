@@ -90,6 +90,8 @@ final class LakeWorld {
     var still = false
     /// Something changed that must be drawn, also when everything stands still.
     var isStale = true
+    /// A page is over the lake, so nobody would see it move.
+    var isCovered = false
     /// Gets someone new ready for the graphics chip before they are seen, so nothing stops when they are.
     var warm: ((SCNNode) -> Void)?
     /// Whose legs the gold ring is around.
