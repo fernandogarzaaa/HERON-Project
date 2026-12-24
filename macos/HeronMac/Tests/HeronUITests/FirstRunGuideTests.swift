@@ -81,7 +81,8 @@ final class FirstRunGuideTests: XCTestCase {
                 Data(#"{"accounts":[],"presets":[{"id":"openai","name":"OpenAI","provider":"http","base_url":"https://api.openai.com/v1","key_page":"https://platform.openai.com/api-keys","key_starts":["sk-proj-"]}],"clis":[]}"#.utf8)
             case .connectKey("sk-proj-1", provider: "openai", model: ""):
                 Data(#"{"account":{"id":"n","name":"ChatGPT","provider":"http","provider_name":"OpenAI","model":"two","has_key":true,"cli":false},"models":["two"],"main":\#(main)}"#.utf8)
-            default: throw CoreError.failed("That does not look like an API key.")
+            case .connectKey: throw CoreError.failed("That does not look like an API key.")
+            default: nil
             }
         }
     }
