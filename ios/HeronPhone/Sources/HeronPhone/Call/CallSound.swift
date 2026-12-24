@@ -145,12 +145,20 @@ final class CallSound: @unchecked Sendable {
 
 /// The phone's own voice as samples, for when the computer can't speak.
 enum PhoneVoice {
+    /// The best voice on this phone for its language. The one iOS picks by itself is the smallest, and sounds like a machine.
+    private static var best: AVSpeechSynthesisVoice? {
+        let code = AVSpeechSynthesisVoice.currentLanguageCode()
+        let usual = AVSpeechSynthesisVoice(language: code)
+        let better = AVSpeechSynthesisVoice.speechVoices().filter { $0.language == code && $0.quality.rawValue > usual?.quality.rawValue ?? 0 && $0.voiceTraits.isEmpty }
+        return better.max { $0.quality.rawValue < $1.quality.rawValue } ?? usual
+    }
+
     static func render(_ text: String) async throws -> [Float] {
         let collector = SpeechCollector()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { done in
                 collector.begin(done)
-                DispatchQueue.main.async { collector.speak(text, with: AVSpeechSynthesizer()) }
+                DispatchQueue.main.async { collector.speak(text, with: AVSpeechSynthesizer(), voice: best) }
             }
         } onCancel: { collector.cancel() }
     }
