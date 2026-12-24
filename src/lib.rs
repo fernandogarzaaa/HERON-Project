@@ -67,6 +67,7 @@ pub mod permissions;
 pub mod phones;
 pub mod plugins;
 pub mod pocket;
+pub mod recap;
 pub mod recipes;
 pub mod persona;
 pub mod profile_card;

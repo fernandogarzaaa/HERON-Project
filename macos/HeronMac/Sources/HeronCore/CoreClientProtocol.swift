@@ -12,6 +12,8 @@ public protocol CoreClientProtocol: Sendable {
     func calls(_ request: CallRequest) async throws -> Data
     /// The agents' office and their looks.
     func office(_ request: OfficeRequest) async throws -> Data
+    /// What happened while the owner was away, and the year in numbers.
+    func recap(_ request: RecapRequest) async throws -> Data
     /// Sessions other AI tools keep on this Mac (`InheritRequest` names the routes).
     func inherit(_ request: InheritRequest) async throws -> Data
     /// Conversations with their own copy of a project (`CopyRequest` names the routes). Throws `CopyRefusal` when the core refuses.
@@ -325,6 +327,10 @@ public extension CoreClientProtocol {
 
     func office(_ request: OfficeRequest) async throws -> Data {
         throw CoreError.failed("This client does not have an office.")
+    }
+
+    func recap(_ request: RecapRequest) async throws -> Data {
+        throw CoreError.failed("This client keeps no recap.")
     }
 
     func teams(_ request: TeamRequest) async throws -> Data {

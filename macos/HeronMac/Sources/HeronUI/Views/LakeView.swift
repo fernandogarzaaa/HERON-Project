@@ -188,6 +188,8 @@ struct LakePainter {
     let lookedAt: Date?
     let caughtAt: Date?
     let legRing: Color
+    /// False where a 3D character stands in the water instead.
+    var showsHeron = true
 
     private var t: Double { still ? 0 : now.timeIntervalSinceReferenceDate }
     private var sky: LakeSky { LakeSky.at(hour: hour) }
@@ -204,7 +206,7 @@ struct LakePainter {
         drawHills(ctx)
         drawWater(ctx)
         drawRings(ctx)
-        drawHeron(ctx)
+        if showsHeron { drawHeron(ctx) }
         drawReeds(ctx, x: 812, count: 9, offset: 0)
         drawReeds(ctx, x: 20, count: 6, offset: 3)
     }
@@ -272,10 +274,7 @@ struct LakePainter {
     private func drawWater(_ ctx: GraphicsContext) {
         ctx.fill(Path(CGRect(x: 0, y: LakeGeometry.waterline, width: 900, height: 72)),
                  with: gradient(palette.waterTop, palette.waterLow, from: LakeGeometry.waterline, to: 220))
-        var mirror = ctx
-        mirror.translateBy(x: LakeGeometry.feet.x, y: LakeGeometry.feet.y)
-        mirror.scaleBy(x: 1, y: -0.42)
-        mirror.fill(bodyPath, with: .color(palette.dark.opacity(0.2)))
+        if showsHeron { drawReflection(ctx) }
         // Glints drift along the surface, the near ones more slowly.
         let lines: [(y: Double, offset: Double, opacity: Double)] = [(158, 0, 0.5), (170, 60, 0.35), (186, 20, 0.28), (204, 110, 0.2)]
         for (i, line) in lines.enumerated() {
@@ -292,11 +291,18 @@ struct LakePainter {
         }
     }
 
+    private func drawReflection(_ ctx: GraphicsContext) {
+        var mirror = ctx
+        mirror.translateBy(x: LakeGeometry.feet.x, y: LakeGeometry.feet.y)
+        mirror.scaleBy(x: 1, y: -0.42)
+        mirror.fill(bodyPath, with: .color(palette.dark.opacity(0.2)))
+    }
+
     private func drawRings(_ ctx: GraphicsContext) {
         guard !still else { return }
         for r in rings { ring(ctx, r.center, r.width, age: now.timeIntervalSince(r.start), color: .white) }
         // Rings also spread from the heron's legs now and then.
-        ring(ctx, CGPoint(x: 659, y: 172), 44, age: t.truncatingRemainder(dividingBy: 2.6), color: legRing)
+        if showsHeron { ring(ctx, CGPoint(x: 659, y: 172), 44, age: t.truncatingRemainder(dividingBy: 2.6), color: legRing) }
     }
 
     private func ring(_ ctx: GraphicsContext, _ c: CGPoint, _ width: Double, age: Double, color: Color) {

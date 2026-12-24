@@ -126,6 +126,7 @@ mod persona_api;
 mod apps_api;
 mod plugins_api;
 mod recipes_api;
+mod recap;
 type S = State<Arc<ServerState>>;
 type ApiResult = std::result::Result<Json<Value>, ApiError>;
 pub struct ApiError(StatusCode, String);
@@ -197,6 +198,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(looks::routes())
         .merge(office::routes())
         .merge(schedules::routes())
+        .merge(recap::routes())
         .merge(watchers::routes())
         .merge(observe::routes())
         .merge(connectors::routes())

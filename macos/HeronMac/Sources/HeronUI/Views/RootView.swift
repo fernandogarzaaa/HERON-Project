@@ -101,7 +101,12 @@ struct MainView: View {
         .overlay {
             if showsCall { CallView(model: model).transition(.opacity) }
         }
+        .overlay {
+            if model.recap.isOpen { RecapView(model: model).transition(.opacity) }
+        }
         .animation(reduceMotion ? Motion.crossfade : Motion.std, value: showsCall)
+        .animation(reduceMotion ? Motion.crossfade : Motion.std, value: model.recap.isOpen)
+        .modifier(RecapPresence(model: model))
         .sheet(item: Binding(get: { model.chat.liveApproval }, set: { _ in })) { request in
             ApprovalSheetView(request: request, avatarStyle: model.preferences.avatarStyle, agentName: model.agentName) { decision in
                 Task { await model.chat.answer(decision) }
@@ -517,6 +522,9 @@ public struct HeronCommands: Commands {
             ForEach(Destination.allCases) { d in
                 destinationButton(d)
             }
+            Divider()
+            Button("While You Were Away") { Task { await model.recap.openNow() } }
+            Button("Your Year with Heron") { model.recap.showsYear = true }
         }
         CommandGroup(after: .toolbar) {
             Button(model.voice.microphoneIsOn ? "End Talk" : "Talk") { Task { await model.voice.toggle() } }
