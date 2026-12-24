@@ -1,4 +1,4 @@
-//! Finished jobs (schema format 16): which runs did real work and ended well. Only that is kept, never
+//! Finished jobs (schema format 17): which runs did real work and ended well. Only that is kept, never
 //! what was said, so deleting a conversation takes its title along and leaves the count.
 
 use super::*;
@@ -15,7 +15,7 @@ pub struct FinishedJob {
     pub at: i64,
 }
 
-pub(super) fn to_v16(conn: &Connection) -> Result<()> {
+pub(super) fn to_v17(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS finished_jobs(
             run_id TEXT PRIMARY KEY,
