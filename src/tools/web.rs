@@ -8,7 +8,7 @@ use futures_util::StreamExt;
 use regex::Regex;
 use serde_json::{json, Value};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MAX_BODY: usize = 3 * 1024 * 1024;
 
@@ -115,8 +115,87 @@ pub(crate) async fn get_landed(url: url::Url) -> Result<(url::Url, String, Vec<u
     Ok((landed, ctype, body))
 }
 
+/// The deepest nesting a page keeps. Laying a page out calls itself for each level, so the page must not
+/// decide how much stack that takes.
+const DEEPEST: usize = 200;
+/// How long reading in the tags of one page may take. What came before that is kept.
+const PARSE_FOR: Duration = Duration::from_secs(4);
+/// How long the caller of [`page_text`] waits.
+const TEXT_WAIT: Duration = Duration::from_secs(10);
+
+/// The words of a web page. No page makes it run out of stack, but one made to be slow can take seconds:
+/// async code that reads whole pages calls [`page_text`].
 pub fn html_to_text(html: &[u8]) -> String {
-    html2text::from_read(html, 100).unwrap_or_else(|_| String::from_utf8_lossy(html).to_string())
+    let layout = html2text::config::plain();
+    layout.dom_to_render_tree(&page_tree(html)).and_then(|tree| layout.render_to_string(tree, 100)).unwrap_or_else(|_| String::from_utf8_lossy(html).to_string())
+}
+
+/// [`html_to_text`] away from the threads that serve everything else, and with an end.
+pub async fn page_text(html: Vec<u8>) -> Result<String> {
+    let work = tokio::task::spawn_blocking(move || html_to_text(&html));
+    match tokio::time::timeout(TEXT_WAIT, work).await {
+        Ok(text) => text.map_err(|_| anyhow!("the page could not be turned into text")),
+        Err(_) => bail!("the page takes too long to turn into text"),
+    }
+}
+
+/// A web page read in, for laying out with html2text. Every use of html2text goes through this: what is
+/// nested deeper than [`DEEPEST`] keeps its words, one line for each element, and loses its layout.
+pub fn page_tree(html: &[u8]) -> html2text::RcDom {
+    let tree = parse(html);
+    let mut line_break = None;
+    let mut todo = vec![(tree.document.clone(), 0)];
+    while let Some((node, depth)) = todo.pop() {
+        if depth < DEEPEST {
+            todo.extend(node.children.borrow().iter().map(|child| (child.clone(), depth + 1)));
+            continue;
+        }
+        let mut below: Vec<_> = std::mem::take(&mut *node.children.borrow_mut()).into_iter().rev().collect();
+        let mut kept = Vec::new();
+        while let Some(child) = below.pop() {
+            let html2text::Element { name, .. } = &child.data else {
+                kept.push(child);
+                continue;
+            };
+            if !["script", "style", "template"].contains(&&*name.local) {
+                let line_break = line_break.get_or_insert_with(a_line_break);
+                let inside = std::mem::take(&mut *child.children.borrow_mut());
+                if !inside.is_empty() {
+                    below.extend(line_break.clone());
+                }
+                below.extend(inside.into_iter().rev());
+                kept.extend(line_break.clone());
+            }
+        }
+        *node.children.borrow_mut() = kept;
+    }
+    tree
+}
+
+fn parse(html: &[u8]) -> html2text::RcDom {
+    use html5ever::tendril::TendrilSink;
+    let since = Instant::now();
+    let mut parser = html5ever::parse_document(html2text::RcDom::default(), Default::default()).from_utf8();
+    for part in html.chunks(4096) {
+        parser.process(part.into());
+        if since.elapsed() > PARSE_FOR {
+            break;
+        }
+    }
+    parser.finish()
+}
+
+fn a_line_break() -> Option<html2text::Handle> {
+    // Kept until the end: a node that is dropped empties everything below it.
+    let tree = parse(b"<br>");
+    let mut todo = vec![tree.document.clone()];
+    while let Some(node) = todo.pop() {
+        if matches!(&node.data, html2text::Element { name, .. } if &*name.local == "br") {
+            return Some(node);
+        }
+        todo.extend(node.children.borrow().iter().cloned());
+    }
+    None
 }
 
 async fn fetch_for_tool(permit: &crate::capability_gate::Permit, url: url::Url) -> Result<(String, Vec<u8>)> {
@@ -144,7 +223,7 @@ async fn web_fetch(args: &Value, ctx: &ToolCtx) -> Result<String> {
     };
     note_web(ctx, raw, body.len() as i64, true);
     let text = if ctype.contains("html") || (ctype.is_empty() && body.starts_with(b"<")) {
-        html_to_text(&body)
+        page_text(body).await?
     } else if ctype.starts_with("text/") || ctype.contains("json") || ctype.contains("xml") || ctype.contains("javascript") || ctype.is_empty() {
         String::from_utf8_lossy(&body).to_string()
     } else {
@@ -304,5 +383,39 @@ mod tests {
         let t = html_to_text(b"<html><body><h1>Title</h1><p>Hello <b>world</b></p><script>evil()</script></body></html>");
         assert!(t.contains("Title") && t.contains("Hello"));
         assert!(!t.contains("evil"));
+        assert_eq!(t, html2text::from_read(&b"<html><body><h1>Title</h1><p>Hello <b>world</b></p><script>evil()</script></body></html>"[..], 100).unwrap());
+    }
+
+    /// Runs where the stack is as small as on Heron's own threads. Running out of it would end the test program.
+    #[tokio::test]
+    async fn deeply_nested_pages_become_text_soon_and_safely() {
+        let deep = |open: &str, close: &str| format!("<h1>Top</h1>{}bottom{}<p>After</p>", format!("{open}word ").repeat(50_000), close.repeat(50_000));
+        let pages = [
+            deep("<ul><li>", "</li></ul>"),
+            deep("<blockquote>", "</blockquote>"),
+            deep("<div>", "</div>"),
+            deep("<table><tr><td>", "</td></tr></table>"),
+            deep("<ul><li>", ""),
+            deep("<span><div></span>", ""),
+            deep("<b><p>", ""),
+            deep("<svg><td><input>", ""),
+        ];
+        // At the same time, as each one may take seconds in a debug build.
+        let since = Instant::now();
+        let texts = futures_util::future::join_all(pages.into_iter().map(|p| page_text(p.into_bytes()))).await;
+        for (i, text) in texts.into_iter().enumerate() {
+            let text = text.unwrap_or_else(|e| panic!("page {i}: {e}"));
+            assert!(text.contains("Top") && text.contains("word"), "page {i}: {}", &text[..text.len().min(200)]);
+        }
+        assert!(since.elapsed() < Duration::from_secs(30));
+    }
+
+    #[test]
+    fn what_is_nested_too_deep_keeps_its_words_and_not_its_scripts() {
+        let page = format!("<h1>Top</h1>{}<div>one</div><div>two<script>evil()</script></div>three{}<p>After</p>", "<div>".repeat(300), "</div>".repeat(300));
+        assert_eq!(html_to_text(page.as_bytes()).split_whitespace().collect::<Vec<_>>(), ["#", "Top", "one", "two", "three", "After"]);
+        // One level less than too deep is laid out as before.
+        let page = format!("{}<ul><li>one</li><li>two</li></ul>{}", "<div>".repeat(150), "</div>".repeat(150));
+        assert_eq!(html_to_text(page.as_bytes()), html2text::from_read(page.as_bytes(), 100).unwrap());
     }
 }
