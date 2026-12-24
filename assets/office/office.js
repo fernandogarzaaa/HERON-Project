@@ -323,14 +323,17 @@
       const here = leave.sit && !p.path.length ? leave.from : [p.x, p.z]; p.path = [...(here === leave.from ? [here] : []), ...go(here, spot.from)]; if (spot.sit) p.path.push(spot.from); p.path.push([spot.x, spot.z]);
     }
     const free = (list, p) => { const taken = new Set([...people.values()].filter(q => q !== p).map(q => q.spot)); return list.filter(s => !taken.has(s)); };
-    function rest(p) { const open = free(R.idle, p); if (!open.length) return send(p, R.desks[p.desk]); send(p, open[p.spot || !open.length ? Math.floor(Math.random() * open.length) : hash(p.id) % open.length]); p.move = t + 22 + Math.random() * 40; }
+    // Where a pair chats: the place it was given, or another when the room has none like it. Everybody else keeps clear.
+    const pairOf = chat => { const all = R.chats || {}; return chat && (all[chat.place] || Object.values(all)[0]) || null; };
+    const crowds = (p, s) => [...people.values()].some(o => o !== p && o.chat && pairOf(o.chat)?.some(c => Math.hypot(c.x - s.x, c.z - s.z) < 1.05));
+    function rest(p) { const open = free(R.idle, p).filter(s => !crowds(p, s)); if (!open.length) return send(p, R.desks[p.desk]); send(p, open[p.spot || !open.length ? Math.floor(Math.random() * open.length) : hash(p.id) % open.length]); p.move = t + 22 + Math.random() * 40; }
     function place(p) {
       const st = p.state;
       if (st === 'waiting') { if (!R.waits.includes(p.spot)) send(p, free(R.waits, p)[0] || R.desks[p.desk]); }
       else if (p.voice && p.spot) { /* speaks or listens where it already is */ }
       else if (p.team && TEAM_WORK.has(st)) { if (!R.seats.includes(p.spot)) send(p, free(R.seats, p)[0] || R.desks[p.desk]); }
       else if (DESK_WORK.has(st)) send(p, R.desks[p.desk]);
-      else if (p.chat) { const s = R.chats[p.chat.place][p.chat.side]; if (p.spot !== s) send(p, s); }
+      else if (p.chat) { const s = pairOf(p.chat)[p.chat.side]; if (p.spot !== s) send(p, s); }
       else if (st === 'done' && p.spot) { p.move = t + 6; }
       else if (!p.spot || !R.idle.includes(p.spot)) rest(p);
     }
@@ -342,12 +345,13 @@
       const used = new Set([...people.values()].map(p => p.desk)); let speaker = null;
       for (const a of shown) {
         const p = people.get(a.id) || person(a); if (p.desk == null || p.desk >= R.desks.length) { p.desk = R.desks.findIndex((_, i) => !used.has(i)); used.add(p.desk); }
-        dress(p, { ...DEFAULT, ...a.look }, p.desk); p.team = a.team || null; p.chat = a.state === 'idle' ? a.chat || null : null; p.outside = !!a.outside;
+        dress(p, { ...DEFAULT, ...a.look }, p.desk); p.team = a.team || null; p.chat = a.state === 'idle' && pairOf(a.chat) ? a.chat : null; p.outside = !!a.outside;
         if (p.state !== a.state) { const had = p.state; p.state = a.state; p.since = t; if (a.state === 'done' && had && had !== 'idle' && !p.voice) burst(p); } p.voice = a.voice || null;
         if (p.team && ['working', 'thinking', 'talking'].includes(a.state)) speaker = p;
         place(p); p.name.textContent = a.name; const says = { working: a.doing || 'Working', thinking: 'Thinking…', talking: a.doing || 'Writing a reply', waiting: a.doing || 'Needs your OK', done: 'Done', listening: a.doing || '', error: a.doing || 'Stopped by a problem' }[a.state] || a.title || '';
         p.says.textContent = says; p.tag.dataset.state = a.state; p.tag.classList.toggle('outside', p.outside); p.tag.classList.toggle('on', p.id === picked); p.tag.setAttribute('aria-label', `${a.name}: ${says || (a.state === 'listening' ? 'With the team' : 'Free')}${p.outside ? '. Has read outside content' : ''}`);
       }
+      people.forEach(p => { if (p.state === 'idle' && !p.chat && R.idle.includes(p.spot) && crowds(p, p.spot)) rest(p); });
       people.forEach(p => { p.watch = p.state === 'listening' ? speaker : p.chat ? people.get(p.chat.with) || null : null; p.bubble.hidden = !p.chat?.says; if (p.chat?.says && p.bubble.textContent !== p.chat.says) p.bubble.textContent = p.chat.says; }); drawBoard(R, next.board); dirty = true;
     }
 

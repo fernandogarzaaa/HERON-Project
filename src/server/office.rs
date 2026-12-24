@@ -241,6 +241,19 @@ pub(super) async fn get_lake(State(st): super::S) -> super::ApiResult {
     Ok(Json(crate::lake::now(&st.app.store, &st.app.cfg(), &crate::brief::Clock::local_now(), &going)?))
 }
 
+/// Heron fishes on the lake while the owner works for `minutes`. Nothing else changes.
+pub(super) async fn start_focus(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
+    let minutes = b["minutes"].as_i64().filter(|m| crate::focus::LENGTH.contains(m)).ok_or_else(|| super::bad("Choose between 5 and 180 minutes."))?;
+    crate::focus::start(&st.app.store, &crate::brief::Clock::local_now(), minutes)?;
+    get_lake(State(st)).await
+}
+
+/// Stop early. It is not counted, and nothing is lost.
+pub(super) async fn stop_focus(State(st): super::S) -> super::ApiResult {
+    crate::focus::stop(&st.app.store, &crate::brief::Clock::local_now())?;
+    get_lake(State(st)).await
+}
+
 async fn lake_pictures() -> Response {
     ([(header::CONTENT_TYPE, "application/json")], LAKE_PICTURES).into_response()
 }
@@ -267,5 +280,5 @@ async fn scene() -> Response {
 }
 
 pub(super) fn routes() -> Router<Arc<super::ServerState>> {
-    Router::new().route("/office", get(get_office)).route("/office/manner/{id}", post(set_manner)).route("/lake", get(get_lake).post(set_lake)).route("/lake/pictures", get(lake_pictures)).route("/jobs/finished", get(finished)).route("/office/scene.js", get(scene))
+    Router::new().route("/office", get(get_office)).route("/office/manner/{id}", post(set_manner)).route("/lake", get(get_lake).post(set_lake)).route("/lake/focus", post(start_focus).delete(stop_focus)).route("/lake/pictures", get(lake_pictures)).route("/jobs/finished", get(finished)).route("/office/scene.js", get(scene))
 }

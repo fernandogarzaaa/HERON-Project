@@ -1224,6 +1224,10 @@ use super::voice::MAX_SPEAK_CHARS;
             assert_eq!(h.send("POST", "/lake", bad).await.status, 400);
         }
         assert_eq!(h.json("GET", "/lake", Value::Null).await, bright);
+        let fishing = h.json("POST", "/lake/focus", json!({"minutes": 25})).await;
+        assert_eq!((fishing["focus"]["minutes"].as_i64(), fishing["focus"]["streak"].as_i64()), (Some(25), Some(0)));
+        assert_eq!(h.send("POST", "/lake/focus", json!({"minutes": 9999})).await.status, 400);
+        assert_eq!(h.json("DELETE", "/lake/focus", Value::Null).await["focus"], bright["focus"], "stopping early leaves nothing behind");
     }
 
     #[tokio::test]

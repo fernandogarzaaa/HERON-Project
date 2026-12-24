@@ -51,6 +51,7 @@ mod invariants;
 pub mod kokoro;
 #[cfg(feature = "pronounce")]
 mod pronounce;
+pub mod focus;
 pub mod lake;
 pub mod levels;
 pub mod link;

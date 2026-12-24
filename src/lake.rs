@@ -313,6 +313,7 @@ pub fn now(store: &Store, cfg: &Config, clock: &Clock, going: &[i64]) -> Result<
     let mut answer = serde_json::to_value(lake(&facts(store, cfg, clock, going)?, season, choices.cheerful))?;
     answer["place"] = json!(place);
     answer["choices"] = json!(choices);
+    answer["focus"] = crate::focus::now(store, clock)?;
     Ok(answer)
 }
 
