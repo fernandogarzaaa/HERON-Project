@@ -201,7 +201,7 @@ final class PhoneCall: AvatarVoice {
     }
 
     private func ask(_ phrase: HeardPhrase) {
-        guard let line = model.line else { return }
+        guard let line = model.line, model.mayTalk() else { return }
         _ = add(phrase.words, mine: true)
         let now = HostClock.nowMs()
         let said = Said(text: phrase.words, agent: agent, session: session, start: phrase.startMs ?? now, end: now, interrupted: cutIn)
@@ -235,7 +235,7 @@ final class PhoneCall: AvatarVoice {
             if let ready = reply.next(flush: true) { say(ready) }
             say("I need your OK for that. It's on your screen.")
             onAsk?(agent)
-        case "error": note = event.message ?? "\(name) could not finish this answer."
+        case "error": note = event.problem ?? "\(name) could not finish this answer."
         default: break
         }
     }
