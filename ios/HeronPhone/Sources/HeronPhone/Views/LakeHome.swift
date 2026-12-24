@@ -208,8 +208,9 @@ struct LakeHome: View {
         panel = .ask(id)
     }
 
-    /// A question that was answered elsewhere leaves the screen.
+    /// A question of the one on screen takes its place there, and one that was answered elsewhere leaves.
     private func checkPanel() {
+        if case .bot(let id) = panel, !model.needs(of: id).isEmpty { return openAsk(id) }
         guard case .ask(let id) = panel, model.needs(of: id).isEmpty else { return }
         panel = .bot(id)
     }
