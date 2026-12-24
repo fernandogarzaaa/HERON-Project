@@ -113,6 +113,7 @@ pub(super) async fn delete_session(State(st): super::S, Path(id): Path<String>) 
     }
     st.app.store.delete_session(&id)?;
     crate::senses::forget(&st.app.cfg(), &id);
+    crate::tools::dev_server::stop_session(&id).await;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -240,7 +241,7 @@ pub(super) async fn chat(State(st): super::S, Json(body): Json<ChatBody>) -> std
     }
     let mut session = Session::load(&st.app.store, &route.session_id).map_err(|e| super::ApiError(StatusCode::NOT_FOUND, e.to_string()))?;
     session.shared = shared;
-    let answer = launch_run(&st, session, route.text.clone(), false, None);
+    let answer = launch_run(&st, session, route.text.clone(), Turn::Typed, None);
     // Another message got in first, after the check above.
     if let (StatusCode::CONFLICT, Some(when)) = (answer.status(), while_busy) {
         if let Some(kept) = keep_waiting(&st, &route.session_id, &route.text, when)? {
@@ -367,7 +368,7 @@ pub(super) fn begin(st: &Arc<super::ServerState>, running: &mut HashMap<String, 
 
 /// Start one conversation run and stream its events, as `/chat` does. `first` is published on the
 /// run before anything else (the utterance route's verdict). Busy conversations get 409.
-pub(super) fn launch_run(st: &Arc<super::ServerState>, session: Session, message: String, spoken: bool, first: Option<Value>) -> Response {
+pub(super) fn launch_run(st: &Arc<super::ServerState>, session: Session, message: String, turn: Turn, first: Option<Value>) -> Response {
     // Subscribed before the run's first event, so this response sees all of them.
     let events = st.app.events.subscribe(None);
     let run_id = {
@@ -375,7 +376,7 @@ pub(super) fn launch_run(st: &Arc<super::ServerState>, session: Session, message
         if running.contains_key(&session.id) {
             return session_busy();
         }
-        begin(st, &mut running, session, message, if spoken { Turn::Spoken } else { Turn::Typed }, first)
+        begin(st, &mut running, session, message, turn, first)
     };
     // Dropping this response, or its falling behind, ends only the response: the run goes on, and a
     // client picks it up again from `/api/events`.
@@ -426,6 +427,8 @@ pub(super) enum Turn {
     Typed,
     /// Runs under the `room` policy.
     Spoken,
+    /// Heron, looking after the conversation's pull request (`look_after.rs`).
+    PullRequest,
     /// Heron started it by itself: `App::self_started_policy` and a token allowance apply.
     SelfStarted,
 }
@@ -491,8 +494,12 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     let sink = st.app.sink_for(&sid, &run_id);
     let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.folder_for(&sid).unwrap_or_else(|_| st.app.workspace.clone()), st.app.store.clone(), sink.clone());
     st.app.snapshot_run(&run_id);
-    let turned = super::inherit::run_turn(&st, &agent, &mut session, &message, &sink, &run_id, turn != Turn::SelfStarted);
+    let turned = super::inherit::run_turn(&st, &agent, &mut session, &message, &sink, &run_id, matches!(turn, Turn::Typed | Turn::Spoken));
     let outcome = crate::agent::in_run(frame, turned).await;
+    if turn == Turn::PullRequest {
+        // Before the conversation is free, so nothing written after this can go out with the fix.
+        super::look_after::after_fix(&st, &sid, outcome.is_ok()).await;
+    }
     // Free the conversation before the (slower) background learning step.
     if !st.finish(&sid, &run_id) {
         return;
@@ -505,8 +512,8 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
         hold_waiting(&st, &sid, &run_id);
     }
     st.app.publish_outcome(&sid, &run_id, outcome.as_deref());
-    // Nothing is learned from a spoken turn: its words are not the owner's typing, whatever the verdict.
-    if let (Ok(text), false) = (&outcome, spoken) {
+    // Nothing is learned from a spoken turn or from a pull request's findings: neither is the owner's typing.
+    if let (Ok(text), Turn::Typed | Turn::SelfStarted) = (&outcome, turn) {
         let learned = agent.learn(&session, &message, text).await;
         if !learned.is_empty() {
             st.app.events.publish(&sid, &run_id, json!({"type": "learned", "items": learned}));

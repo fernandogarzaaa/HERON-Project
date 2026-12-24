@@ -275,7 +275,7 @@ pub(super) async fn voice_utterance(State(st): super::S, Json(body): Json<Value>
     st.app.link.talked(now);
     routed.session.shared = shared;
     let first = json!({"type": "verdict", "verdict": routed.verdict.label(), "reason": routed.verdict.reason(), "session_id": routed.session.id, "agent_id": routed.agent_id});
-    Ok(super::chat::launch_run(&st, routed.session, routed.message, true, Some(first)))
+    Ok(super::chat::launch_run(&st, routed.session, routed.message, super::chat::Turn::Spoken, Some(first)))
 }
 
 /// The one camera frame a `look_request` asked for: raw JPEG, at most 2 MB, once per id, within 5 s.

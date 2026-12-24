@@ -14,6 +14,8 @@
 //!
 //! The browser is spoken to over the Chrome DevTools Protocol on a local WebSocket.
 
+pub mod page_check;
+
 use crate::config::Config;
 use crate::permissions::{check_url, url_host_obviously_local, Effect};
 use crate::tools::{arg_str, opt_i64, schema, FnTool, ToolCtx};
@@ -78,12 +80,16 @@ fn on_path(name: &str) -> Option<PathBuf> {
 
 type Waiting = Arc<Mutex<HashMap<u64, oneshot::Sender<std::result::Result<Value, String>>>>>;
 
+type Events = Arc<Mutex<Option<mpsc::UnboundedSender<Value>>>>;
+
 struct Conn {
     out: mpsc::UnboundedSender<String>,
     waiting: Waiting,
     next: AtomicU64,
     /// The page (tab) all commands go to, once attached.
     page: Mutex<String>,
+    /// Where the page's events go, once somebody listens.
+    events: Events,
 }
 
 impl Conn {
@@ -100,6 +106,8 @@ impl Conn {
             }
         });
         let (routes, replies) = (waiting.clone(), out.clone());
+        let events: Events = Default::default();
+        let listeners = events.clone();
         tokio::spawn(async move {
             while let Some(Ok(frame)) = read.next().await {
                 let Frame::Text(text) = frame else { continue };
@@ -119,13 +127,18 @@ impl Conn {
                     }
                     let _ = replies.send(dismiss.to_string());
                 }
+                if v.get("id").is_none() {
+                    if let Some(tx) = &*listeners.lock().unwrap() {
+                        let _ = tx.send(v);
+                    }
+                }
             }
             // The browser went away: nobody will answer what is still waiting.
             for (_, tx) in routes.lock().unwrap().drain() {
                 let _ = tx.send(Err("the browser closed".into()));
             }
         });
-        Ok(Arc::new(Conn { out, waiting, next: AtomicU64::new(1), page: Default::default() }))
+        Ok(Arc::new(Conn { out, waiting, next: AtomicU64::new(1), page: Default::default(), events }))
     }
 
     async fn call(&self, method: &str, params: Value) -> Result<Value> {
@@ -156,6 +169,25 @@ impl Conn {
             bail!("the page reported an error: {}", crate::util::preview(problem["exception"]["description"].as_str().unwrap_or("script failed"), 200));
         }
         Ok(r["result"]["value"].clone())
+    }
+
+    async fn click_at(&self, x: f64, y: f64) -> Result<()> {
+        self.call("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": x, "y": y})).await?;
+        self.call("Input.dispatchMouseEvent", json!({"type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1})).await?;
+        self.call("Input.dispatchMouseEvent", json!({"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1})).await?;
+        Ok(())
+    }
+
+    async fn press_enter(&self) -> Result<()> {
+        let enter = json!({"key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "nativeVirtualKeyCode": 13});
+        let mut down = enter.clone();
+        down["type"] = "keyDown".into();
+        down["text"] = "\r".into();
+        self.call("Input.dispatchKeyEvent", down).await?;
+        let mut up = enter;
+        up["type"] = "keyUp".into();
+        self.call("Input.dispatchKeyEvent", up).await?;
+        Ok(())
     }
 }
 
@@ -251,12 +283,23 @@ async fn start(cfg: &Config) -> Result<Live> {
         }
         let _ = std::fs::remove_file(profile.join("DevToolsActivePort"));
     }
-    let mut cmd = tokio::process::Command::new(&program);
+    let window = window_for(cfg, owner_has_window());
+    let (conn, child) = launch(&program, &profile, window == Window::Headless, &[]).await?;
+    let live = attach(conn, Some(child), cfg.home.clone()).await?;
+    if window == Window::Minimized {
+        let _ = set_window_state(&live, "minimized").await;
+    }
+    Ok(live)
+}
+
+/// Start a browser with its own profile folder and connect to it.
+async fn launch(program: &Path, profile: &Path, headless: bool, extra: &[String]) -> Result<(Arc<Conn>, tokio::process::Child)> {
+    let mut cmd = tokio::process::Command::new(program);
     cmd.arg("--remote-debugging-port=0")
         .arg(format!("--user-data-dir={}", profile.display()))
         .args(["--no-first-run", "--no-default-browser-check", "--disable-sync", "--mute-audio", "--window-size=1280,900", "--disable-features=Translate,MediaRouter"]);
-    let window = window_for(cfg, owner_has_window());
-    if window == Window::Headless {
+    cmd.args(extra);
+    if headless {
         cmd.arg("--headless=new");
     }
     #[cfg(unix)]
@@ -276,7 +319,7 @@ async fn start(cfg: &Config) -> Result<Live> {
         if let Ok(Some(status)) = child.try_wait() {
             bail!("the browser ({}) closed straight away ({status})", program.display());
         }
-        if let Some(url) = listening(&profile) {
+        if let Some(url) = listening(profile) {
             match Conn::connect(&url).await {
                 Ok(conn) => break conn,
                 Err(_) => tokio::time::sleep(Duration::from_millis(200)).await,
@@ -285,11 +328,7 @@ async fn start(cfg: &Config) -> Result<Live> {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     };
-    let live = attach(conn, Some(child), cfg.home.clone()).await?;
-    if window == Window::Minimized {
-        let _ = set_window_state(&live, "minimized").await;
-    }
-    Ok(live)
+    Ok((conn, child))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -609,7 +648,7 @@ const LOOK: &str = r#"(() => {
     const tag = el.tagName.toLowerCase();
     const kind = tag === 'a' ? 'link' : tag === 'input' ? (['submit', 'button', 'reset', 'image'].includes(el.type) ? 'button' : el.type === 'checkbox' || el.type === 'radio' ? el.type : 'field') : tag === 'textarea' ? 'field' : tag === 'select' ? 'choice' : el.isContentEditable ? 'field' : el.getAttribute('role') === 'link' ? 'button' : 'button';
     const secret = el.type === 'password';
-    const text = (el.innerText || (kind === 'button' ? el.value : '') || el.getAttribute('aria-label') || el.placeholder || el.name || el.title || el.alt || '').trim().slice(0, 4000);
+    const text = (el.innerText || (kind === 'button' ? el.value : '') || el.getAttribute('aria-label') || ((el.labels || [])[0] || {}).innerText || el.placeholder || el.name || el.title || el.alt || '').trim().slice(0, 4000);
     const value = secret || el.hasAttribute('data-heron-filled') ? '' : kind === 'field' ? (el.value || '').slice(0, 4000) : kind === 'choice' ? ((el.selectedOptions[0] || {}).text || '') : (kind === 'checkbox' || kind === 'radio') ? (el.checked ? 'on' : 'off') : '';
     const auto = (el.getAttribute('autocomplete') || '').slice(0, 64);
     out.push({ id: n, kind: secret ? 'password field' : kind, label: text, href: tag === 'a' ? el.href : '', value, auto });
@@ -725,6 +764,11 @@ fn find_script(id: i64, then: &str) -> String {
     format!("(() => {{ const el = document.querySelector('[data-heron-id=\"{id}\"]'); if (!el) return 'gone'; {then} }})()")
 }
 
+/// Get `el` ready for text, or pick the choice named `wanted` (a JSON string).
+fn fill_script(wanted: &str) -> String {
+    format!("el.scrollIntoView({{block: 'center'}}); if (el.tagName === 'SELECT') {{ const want = {wanted}.trim().toLowerCase(); const o = [...el.options].find(o => o.text.trim().toLowerCase() === want || o.value.toLowerCase() === want); if (!o) return 'no such choice: ' + [...el.options].map(o => o.text.trim()).join(', '); el.value = o.value; el.dispatchEvent(new Event('input', {{bubbles: true}})); el.dispatchEvent(new Event('change', {{bubbles: true}})); return 'chosen'; }} el.focus(); if (el.select) el.select(); return 'ready';")
+}
+
 const GONE: &str = "that item is no longer on the page (the page has changed). Look at the page again with browser_read and use the new numbers";
 
 async fn click(args: &Value, ctx: &ToolCtx) -> Result<String> {
@@ -752,10 +796,7 @@ async fn click(args: &Value, ctx: &ToolCtx) -> Result<String> {
                 bail!("{GONE}");
             }
             let at: Value = serde_json::from_str(at)?;
-            let (x, y) = (at["x"].as_f64().unwrap_or(0.0), at["y"].as_f64().unwrap_or(0.0));
-            b.conn.call("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": x, "y": y})).await?;
-            b.conn.call("Input.dispatchMouseEvent", json!({"type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1})).await?;
-            b.conn.call("Input.dispatchMouseEvent", json!({"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1})).await?;
+            b.conn.click_at(at["x"].as_f64().unwrap_or(0.0), at["y"].as_f64().unwrap_or(0.0)).await?;
             settle(b).await?;
             look(b, limit).await
         })
@@ -787,15 +828,7 @@ async fn type_text(permit: crate::capability_gate::Permit, id: i64, text: &str, 
             }
             let wanted = serde_json::to_string(&text)?;
             // A list of choices is set by picking the option with that text; anything else is typed into.
-            let prepared = b
-                .conn
-                .eval(&find_script(
-                    id,
-                    &format!(
-                        "el.scrollIntoView({{block: 'center'}}); if (el.tagName === 'SELECT') {{ const want = {wanted}.trim().toLowerCase(); const o = [...el.options].find(o => o.text.trim().toLowerCase() === want || o.value.toLowerCase() === want); if (!o) return 'no such choice: ' + [...el.options].map(o => o.text.trim()).join(', '); el.value = o.value; el.dispatchEvent(new Event('input', {{bubbles: true}})); el.dispatchEvent(new Event('change', {{bubbles: true}})); return 'chosen'; }} el.focus(); if (el.select) el.select(); return 'ready';"
-                    ),
-                ))
-                .await?;
+            let prepared = b.conn.eval(&find_script(id, &fill_script(&wanted))).await?;
             match prepared.as_str().unwrap_or("gone") {
                 "gone" => bail!("{GONE}"),
                 "chosen" => {}
@@ -805,14 +838,7 @@ async fn type_text(permit: crate::capability_gate::Permit, id: i64, text: &str, 
                 other => bail!("{}", scrub(other)),
             }
             if submit {
-                let enter = json!({"key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "nativeVirtualKeyCode": 13});
-                let mut down = enter.clone();
-                down["type"] = "keyDown".into();
-                down["text"] = "\r".into();
-                b.conn.call("Input.dispatchKeyEvent", down).await?;
-                let mut up = enter;
-                up["type"] = "keyUp".into();
-                b.conn.call("Input.dispatchKeyEvent", up).await?;
+                b.conn.press_enter().await?;
             }
             settle(b).await?;
             look(b, limit).await
@@ -932,6 +958,7 @@ pub fn tools() -> Vec<FnTool> {
             target: None,
             run: |a, c| Box::pin(handoff_tool(a, c)),
         },
+        page_check::tool(),
     ]
 }
 

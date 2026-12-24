@@ -719,14 +719,19 @@ fn allow_rule_covers(rule: &str, glob: &GlobMatcher, tool: &str, summary: &str, 
     if !glob.is_match(key) {
         return false;
     }
-    if tool == "shell" && rule != "shell:*" {
+    if runs_commands(tool) && rule.strip_prefix(tool) != Some(":*") {
         return !is_compound(summary);
     }
     true
 }
 
+/// Tools whose summary is a command line: a rule names one program, and never covers what is chained.
+pub(crate) fn runs_commands(tool: &str) -> bool {
+    tool == "shell" || tool == crate::computers::TOOL
+}
+
 /// More than one simple command: chaining, pipes, redirection, substitution or several lines.
-fn is_compound(cmd: &str) -> bool {
+pub(crate) fn is_compound(cmd: &str) -> bool {
     cmd.contains([';', '&', '|', '`', '\n', '\r', '>', '<']) || cmd.contains("$(") || cmd.contains("${")
 }
 
@@ -844,6 +849,10 @@ pub fn always_rule(tool: &str, summary: &str, target: Option<&Path>) -> Option<S
     if tool == "shell" {
         let first = summary.split_whitespace().next().unwrap_or("");
         Some(format!("shell:{} *", globset::escape(first)))
+    } else if tool == crate::computers::TOOL {
+        // The computer's name, then the program.
+        let (computer, command) = summary.split_once(": ")?;
+        Some(format!("{tool}:{}: {} *", globset::escape(computer), globset::escape(command.split_whitespace().next()?)))
     } else if READ_TOOLS.contains(&tool) {
         let target = data_volume_normalized(target?);
         let folder = if tool == "read_file" { target.parent()? } else { target.as_path() };
@@ -2174,6 +2183,11 @@ mod tests {
     fn always_rules() {
         let home = dirs::home_dir().unwrap();
         assert_eq!(always_rule("shell", "cargo test --all", None).as_deref(), Some("shell:cargo *"));
+        assert_eq!(always_rule("other_computer", "mini: cargo test --all", None).as_deref(), Some("other_computer:mini: cargo *"));
+        let there = Policy::new(Mode::Ask, &["other_computer:mini: cargo *".to_string()], &[]);
+        for (summary, allowed) in [("mini: cargo test", true), ("mini: cargo test; rm x", false), ("mini: npm test", false), ("nas: cargo test", false), ("mini: x\nmini: cargo test", false)] {
+            assert_eq!(decide_for(&there, "other_computer", summary, Effect::ExternalWrite, false) == Verdict::Allow, allowed, "{summary}");
+        }
         assert_eq!(always_rule("write_file", "a.txt", None).as_deref(), Some("write_file:*"));
         let file = home.join("Documents/reports/q3.txt");
         let folder = home.join("Documents/reports");
