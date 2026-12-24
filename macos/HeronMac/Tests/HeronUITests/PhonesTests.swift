@@ -1,4 +1,6 @@
+import AppKit
 import CoreImage
+import SwiftUI
 import XCTest
 @testable import HeronCore
 @testable import HeronUI
@@ -60,5 +62,27 @@ final class PhonesTests: XCTestCase {
         let read = CIDetector(ofType: CIDetectorTypeQRCode, context: nil)?.features(in: image).compactMap { ($0 as? CIQRCodeFeature)?.messageString }
         XCTAssertEqual(read, [link])
         XCTAssertNotNil(PhoneTab.picture(of: link))
+    }
+
+    /// PNGs for a reviewer, when `HERON_PROOF_DIR` names a folder.
+    func test_renderTheScreen() async throws {
+        guard let path = ProcessInfo.processInfo.environment["HERON_PROOF_DIR"], !path.isEmpty else { throw XCTSkip("HERON_PROOF_DIR is not set") }
+        let dir = URL(fileURLWithPath: path, isDirectory: true), size = CGSize(width: 780, height: 560)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let core = Core(), client = PreviewCoreClient()
+        client.interceptPhones { core.answer($0) }
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
+        await model.phones.load()
+        for (name, dark) in [("list", false), ("code", true)] {
+            if name == "code" { await model.phones.pair() }
+            let theme = HeronTheme.resolve(theme: .dusk, accent: .system, isDark: dark)
+            let content = SettingsTabContent(model: model, tab: .phone)
+                .environment(\.colorScheme, dark ? .dark : .light)
+                .environment(\.heronTheme, theme)
+                .frame(width: size.width, height: size.height, alignment: .topLeading)
+                .background(theme.window)
+            let rep = NSBitmapImageRep(cgImage: try Snapshot.renderHosted(content, size: size, dark: dark))
+            try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: dir.appendingPathComponent("phone-\(name).png"))
+        }
     }
 }
