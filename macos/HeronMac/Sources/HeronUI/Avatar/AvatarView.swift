@@ -59,8 +59,8 @@ public struct AvatarView: View {
     }
 
     @ViewBuilder private var avatar: some View {
-        if style == .figure, let picture = figurePicture {
-            figure(picture)
+        if style == .figure, AvatarPicture.canDraw {
+            figure
         } else if look.animates {
             TimelineView(.animation) { context in
                 canvas(t: context.date.timeIntervalSinceReferenceDate)
@@ -87,19 +87,17 @@ public struct AvatarView: View {
         }
     }
 
-    /// nil where nothing can be drawn in 3D. The rings are shown then.
-    private var figurePicture: CGImage? {
-        AvatarPicture.image(look: faces.heron, mood: mood, pixels: Int(size * 2))
-    }
-
     /// The character in a round frame. The frame has the colour of the state, so the state reads at a glance.
-    private func figure(_ picture: CGImage) -> some View {
+    private var figure: some View {
         let line = max(1.5, size * 0.05)
         return Group {
             if Self.moves(state, size: size, still: reduceMotion || snapshotMode) {
                 AvatarFigure(look: faces.heron, mood: mood)
-            } else {
+            } else if snapshotMode, let picture = AvatarPicture.image(look: faces.heron, mood: mood, pixels: Int(size * 2)) {
+                // A picture test can't wait for the character to be drawn.
                 Image(decorative: picture, scale: 2).resizable().interpolation(.high)
+            } else {
+                AvatarStill(look: faces.heron, mood: mood, pixels: Int(size * 2))
             }
         }
         .frame(width: size - line * 2, height: size - line * 2)

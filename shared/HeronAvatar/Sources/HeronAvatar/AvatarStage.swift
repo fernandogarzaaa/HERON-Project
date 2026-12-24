@@ -1,3 +1,4 @@
+import QuartzCore
 import SceneKit
 import simd
 
@@ -21,67 +22,102 @@ public enum AvatarMood: String, Sendable, CaseIterable {
 public enum AvatarFraming: String, Sendable, CaseIterable {
     /// Head and shoulders, for a round picture.
     case portrait
+    /// From the waist up, as on a video call.
+    case call
     /// The whole character.
     case full
 }
 
-/// One character, one light and a camera, on nothing: the background stays clear.
+/// One character, two lamps and a camera, on nothing: the background stays clear.
 @MainActor
 final class AvatarStage {
     let scene = SCNScene()
     let camera = SCNNode()
     private(set) var look: AgentLook
     private(set) var mood: AvatarMood
-    private var body: OfficeCharacter
+    /// Whose sound the mouth follows.
+    weak var voice: (any AvatarVoice)?
+    /// Called when the shapes of a look are ready to be drawn.
+    var onReady: (() -> Void)?
+    private let body: AvatarCharacter
     private let lens = SCNCamera()
-    private let sun = SCNLight()
+    private let key = SCNLight()
+    private var framing: AvatarFraming
+    private var size = CGSize(width: 1, height: 1)
     private var time: Float = 0
     private var since: Float = 0
 
-    init(look: AgentLook, mood: AvatarMood, framing: AvatarFraming) {
+    /// `light` draws fewer, larger feathers. `now` builds the character at once, for a still picture.
+    init(look: AgentLook, mood: AvatarMood, framing: AvatarFraming, light: Bool, now: Bool = false) {
         self.look = look
         self.mood = mood
-        body = OfficeCharacter(look, night: false)
+        self.framing = framing
+        body = AvatarCharacter(look: look, light: light, now: now)
+        body.eye = Self.turn
         scene.background.contents = PlatformColor.clear
-        scene.rootNode.addChildNode(body.root)
+        scene.rootNode.addChildNode(body.node)
+        AvatarCharacter.light(scene)
 
-        sun.type = .directional
-        let sunNode = SCNNode()
-        sunNode.light = sun
-        sunNode.simdPosition = v3(2.5, 4, 5)
-        sunNode.simdLook(at: v3(0, 0, 0))
-        scene.rootNode.addChildNode(sunNode)
-        light()
+        key.castsShadow = true
+        key.shadowMode = .forward
+        key.shadowMapSize = CGSize(width: 1024, height: 1024)
+        key.shadowRadius = 4
+        key.shadowSampleCount = 12
+        key.shadowBias = 2
+        key.shadowColor = PlatformColor.black
+        key.automaticallyAdjustsShadowProjection = false
+        key.orthographicScale = 1.7
+        key.zNear = 1
+        key.zFar = 10
+        lamp(key, 0xFFEBD0, 2.7, from: v3(2.4, 4.2, 3.4))
+        lamp(SCNLight(), 0xA9CCFF, 2.2, from: v3(-2.6, 3, -3.4))
 
         lens.fieldOfView = CGFloat(Self.angle)
+        lens.projectionDirection = .vertical
         lens.zNear = 0.5
         lens.zFar = 30
         camera.camera = lens
         scene.rootNode.addChildNode(camera)
-        frame(framing)
+        body.whenReady = { [weak self] in
+            self?.aim()
+            self?.onReady?()
+        }
+        aim()
     }
 
-    private static let angle: Float = 22
+    /// How wide the camera sees, and how far it stands to the side, so a beak or a snout shows as well.
+    private static let angle: Float = 22, turn: Float = 0.35
 
-    /// Daylight in dark mode too, as in the browser: by night light a small face is too dim to read.
-    private func light() {
-        sun.color = OfficeColor(0xFFF3DF).platformColor
-        sun.intensity = CGFloat(Float(2.3) / Float.pi * 1000)
+    /// The same light in dark mode, as in the browser: by night light a small face is too dim to read.
+    private func lamp(_ light: SCNLight, _ color: UInt32, _ strength: Float, from place: SIMD3<Float>) {
+        light.type = .directional
+        light.color = OfficeColor(color).platformColor
+        light.intensity = CGFloat(strength / Float.pi * 1000)
+        let node = SCNNode()
+        node.light = light
+        node.simdPosition = place
+        node.simdLook(at: v3(0, 0.6, 0))
+        scene.rootNode.addChildNode(node)
     }
 
-    /// How much of the character is in the picture. The camera stands a little to the side, so a beak or a snout shows as
-    /// well. These are the browser's numbers (`booth` in `assets/office/office.js`).
     func frame(_ framing: AvatarFraming) {
-        let portrait = framing == .portrait
-        let far: Float = portrait ? 2.95 : 5.4, middle: Float = portrait ? 1.05 : 0.84
-        let turn: Float = 0.3
-        camera.simdPosition = v3(sin(turn) * far, middle + 0.18, cos(turn) * far)
-        camera.simdLook(at: v3(portrait ? 0.03 : 0, middle, 0))
+        self.framing = framing
+        aim()
     }
 
-    /// The narrower side of the view is the one that must fit.
     func fit(_ size: CGSize) {
-        lens.projectionDirection = size.width < size.height ? .horizontal : .vertical
+        guard size.width > 0, size.height > 0 else { return }
+        self.size = size
+        aim()
+    }
+
+    /// Puts the camera where the character, with its hat, just fits.
+    private func aim() {
+        guard let model = body.model else { return }
+        let f = model.framing(framing), shape = Float(size.width / size.height), lift: Float = 0.09
+        let far: Float = max(f.height, f.width / shape) / 2 / tan(Self.angle * Float.pi / 360) + 0.35 * AvatarCharacter.tall
+        camera.simdPosition = v3(sin(Self.turn) * cos(lift) * far, f.middle + sin(lift) * far, cos(Self.turn) * cos(lift) * far)
+        camera.simdLook(at: v3(0, f.middle, 0))
     }
 
     /// True when something changed.
@@ -90,9 +126,7 @@ final class AvatarStage {
         var changed = false
         if look != self.look {
             self.look = look
-            body.root.removeFromParentNode()
-            body = OfficeCharacter(look, night: false)
-            scene.rootNode.addChildNode(body.root)
+            body.look = look
             changed = true
         }
         if mood != self.mood {
@@ -103,14 +137,11 @@ final class AvatarStage {
         return changed
     }
 
-    /// Moves on by a moment. `still` puts the character in its pose at once.
-    func step(_ dt: Float, still: Bool) {
+    /// Moves on by a moment. `still` puts the character in its pose at once. `clock` is when it will be seen, for the voice.
+    func step(_ dt: Float, still: Bool, at clock: CFTimeInterval = CACurrentMediaTime()) {
         time += dt
-        SCNTransaction.begin()
-        SCNTransaction.animationDuration = 0
         // A cheer is news for a moment only. A still picture keeps it.
         let over = !still && mood == .done && time - since > 3
-        body.step(over ? .stand : mood.pose, seated: false, time: time, dt: dt, still: still)
-        SCNTransaction.commit()
+        body.move(over ? .stand : mood.pose, seated: false, time: time, dt: dt, still: still, mouth: voice.map { $0.mouth(at: clock) ?? .closed }, owner: voice?.ownerLevel)
     }
 }

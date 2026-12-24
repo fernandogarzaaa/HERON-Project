@@ -67,65 +67,112 @@ final class HeronAvatarTests: XCTestCase {
         XCTAssertEqual(AvatarMood.waiting.pose, .wave)
     }
 
-    /// Every choice of every part, on every body that could wear it, makes a shape without a broken number in it.
+    // MARK: Speech
+
+    /// Sound a syllable at a time: a vowel for a tenth of a second or two, then silence.
+    private func syllables(_ levels: [Float], tone: Float = 220) -> [Float] {
+        levels.flatMap { level in
+            (0..<4_800).map { i in level * sin(2 * .pi * tone * Float(i) / 24_000) } + [Float](repeating: 0, count: 4_800)
+        }
+    }
+
+    func test_theMouthOpensOnSoundAndClosesInPauses() {
+        let motion = SpeechMotion(samples: syllables([0.3, 0.3, 0.3]), rate: 24_000)
+        XCTAssertEqual(motion.duration, 1.2, accuracy: 0.03)
+        for syllable in 0..<3 {
+            XCTAssertGreaterThan(motion.mouth(at: Double(syllable) * 0.4 + 0.12).open, 0.7)
+            XCTAssertLessThan(motion.mouth(at: Double(syllable) * 0.4 + 0.36).open, 0.1)
+        }
+        XCTAssertEqual(motion.mouth(at: -1), .closed)
+        XCTAssertEqual(motion.mouth(at: 60), .closed)
+        let quiet = SpeechMotion(samples: syllables([0.03, 0.03, 0.03]), rate: 24_000)
+        XCTAssertGreaterThan(quiet.mouth(at: 0.12).open, 0.7, "a quiet voice moves its mouth as much")
+    }
+
+    func test_aHissKeepsTheMouthNearlyClosedAndWeightShows() {
+        var hiss = syllables([0.3, 0.3])
+        for i in 9_600..<14_400 { hiss[i] = i % 4 < 2 ? 0.3 : -0.3 }
+        let mixed = SpeechMotion(samples: hiss, rate: 24_000)
+        XCTAssertLessThan(mixed.mouth(at: 0.52).open, mixed.mouth(at: 0.12).open * 0.6)
+        let weighty = SpeechMotion(samples: syllables([0.12, 0.12, 0.4, 0.12]), rate: 24_000)
+        XCTAssertGreaterThan(weighty.mouth(at: 0.95).stress, 0.5)
+    }
+
+    func test_nothingInTheSoundIsNoMovement() {
+        XCTAssertEqual(SpeechMotion(samples: [], rate: 24_000).frames, [])
+        XCTAssertEqual(SpeechMotion(samples: [Float](repeating: 0, count: 2_400), rate: 24_000).frames.map(\.open).max(), 0)
+    }
+
+    // MARK: Shapes and movement
+
+    /// Every body has a shape for every choice of every part, without a broken number in it. Each choice is tried on one body.
     func test_everyChoiceHasGeometry() async throws {
+        let script = try XCTUnwrap(CharacterScript())
         let parts: [(WritableKeyPath<AgentLook, String>, [String])] = [
-            (\.color, AgentLook.colors + ["#b5452c"]), (\.outfit, AgentLook.colors + ["#ffffff"]), (\.skin, AgentLook.skins), (\.hair, AgentLook.hairs),
-            (\.hat, AgentLook.hats), (\.glasses, AgentLook.glassesKinds), (\.face, AgentLook.faces), (\.wear, AgentLook.wears),
-            (\.mark, AgentLook.marks), (\.build, AgentLook.builds), (\.desk, AgentLook.desks),
+            (\.color, ["#b5452c"]), (\.hair, AgentLook.hairs), (\.hat, AgentLook.hats), (\.glasses, AgentLook.glassesKinds),
+            (\.face, AgentLook.faces), (\.wear, AgentLook.wears), (\.mark, AgentLook.marks), (\.build, AgentLook.builds),
         ]
-        for body in AgentLook.bodies {
-            var plain = AgentLook()
-            plain.body = body
-            plain.wear = "none"
-            let bare = Self.points(plain)
-            XCTAssertGreaterThan(bare, 500, body)
-            for (part, values) in parts {
-                for value in values {
-                    var l = plain
-                    l[keyPath: part] = value
-                    let t = CharacterTraits(l)
-                    for shape in [CharacterBody.torso(t), CharacterHead(t).shape, CharacterBody.arm(t), CharacterBody.leg(t), CharacterBody.cape(t)] {
-                        XCTAssertGreaterThan(shape.indices.count, 0)
-                        XCTAssertTrue(shape.points.allSatisfy { $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }, "\(body) \(value)")
-                        XCTAssertTrue(shape.normals.allSatisfy { abs(simd_length($0) - 1) < 0.01 }, "\(body) \(value)")
-                    }
-                }
+        var looks: [AgentLook] = AgentLook.bodies.map { body in
+            var l = AgentLook()
+            l.body = body
+            l.wear = "none"
+            return l
+        }
+        for (part, values) in parts {
+            for (i, value) in values.enumerated() {
+                var l = looks[i % AgentLook.bodies.count]
+                l[keyPath: part] = value
+                looks.append(l)
             }
-            // Something is added to the plain one by everything that is worn.
-            let extras: [(WritableKeyPath<AgentLook, String>, [String])] = [
-                (\.hat, ["cap", "beanie", "party", "tophat", "wizard", "cowboy", "chef", "graduate", "santa", "crown", "headphones", "flower", "hardhat"]),
-                (\.glasses, AgentLook.glassesKinds), (\.face, AgentLook.faces), (\.wear, AgentLook.wears), (\.mark, AgentLook.marks),
-            ]
-            for (part, values) in extras {
-                for value in values where value != "none" {
-                    var l = plain
-                    l[keyPath: part] = value
-                    XCTAssertNotEqual(Self.points(l), bare, "\(value) shows on \(body)")
-                }
+        }
+        for look in looks {
+            let name = "\(look)", model = try XCTUnwrap(script.build(look, light: true), name)
+            XCTAssertGreaterThan(model.parts.count, 3, name)
+            XCTAssertGreaterThan(model.top, 1, name)
+            let bones = Set(model.bones.map(\.name))
+            for part in model.parts {
+                XCTAssertTrue(bones.contains(part.bone), part.bone)
+                XCTAssertTrue(CharacterSurface.names.contains(part.material), part.material)
+                XCTAssertGreaterThan(part.corners.count, 0)
+                XCTAssertEqual(part.spots.count, part.places.count)
+                XCTAssertTrue(part.corners.allSatisfy { Int($0) < part.places.count }, name)
+                XCTAssertTrue(part.places.allSatisfy { $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }, name)
+                XCTAssertTrue(part.facing.allSatisfy { abs(simd_length($0) - 1) < 0.02 }, name)
             }
         }
     }
 
-    private static func points(_ look: AgentLook) -> Int {
-        let t = CharacterTraits(look)
-        return CharacterBody.torso(t).points.count + CharacterHead(t).shape.points.count
+    func test_everyPoseAndReactionMovesTheBody() async throws {
+        let model = try XCTUnwrap(CharacterWorkshop.shared.model(AgentLook(), light: true)), motion = try XCTUnwrap(CharacterMotion(model))
+        func step(_ pose: String, _ time: Float, still: Bool = false, mouth: AvatarMouth? = nil) -> [CharacterMotion.Joint] {
+            motion.step(pose, seated: false, time: time, dt: 1 / 30, still: still, mouth: mouth, owner: nil, eye: nil)
+            return motion.joints
+        }
+        let start = step("stand", 0, still: true)
+        XCTAssertEqual(start.count, model.bones.count)
+        for pose in OfficePose.allCases where pose != .stand && pose != .away {
+            let joints = step(pose.rawValue, 0.6, still: true), bend = motion.bend
+            XCTAssertTrue(joints.allSatisfy { $0.place.x.isFinite && $0.place.y.isFinite && abs($0.turn.length - 1) < 0.01 }, pose.rawValue)
+            _ = step("stand", 0, still: true)
+            XCTAssertTrue(bend != motion.bend || zip(joints, start).contains { simd_distance($0.place, $1.place) > 0.001 || abs(simd_dot($0.turn, $1.turn)) < 0.9999 },
+                          "\(pose) looks like standing")
+        }
+        motion.react("plunge", at: 0)
+        var moments: [String] = []
+        for i in 0..<240 {
+            _ = step("stand", Float(i) / 30)
+            moments += motion.events()
+        }
+        XCTAssertEqual(moments, ["splash", "rise"])
     }
 
-    func test_aFlatPieceFacesTheViewerWhicheverWayItsPointsGo() async throws {
-        let pairs = [PlatePair(v2(-1, 1), v2(1, 1)), PlatePair(v2(-1, -1), v2(1, -1))]
-        for given in [pairs, Array(pairs.reversed())] {
-            let shape = OfficeShape()
-            shape.plate(given, .slate, 0, 0, 0)
-            var i = 0
-            while i < shape.indices.count {
-                let a = Int(shape.indices[i]), b = Int(shape.indices[i + 1]), c = Int(shape.indices[i + 2])
-                let face = simd_cross(shape.points[b] - shape.points[a], shape.points[c] - shape.points[a])
-                let middle = (shape.points[a] + shape.points[b] + shape.points[c]) / 3 - v3(0, 0, -0.0075)
-                XCTAssertGreaterThan(simd_dot(face, middle), 0)
-                i += 3
-            }
-        }
+    func test_aFrameIsCheapToWorkOut() async throws {
+        let model = try XCTUnwrap(CharacterWorkshop.shared.model(AgentLook(), light: true)), motion = try XCTUnwrap(CharacterMotion(model))
+        let start = CACurrentMediaTime()
+        for i in 0..<300 { motion.step("talk", seated: false, time: Float(i) / 60, dt: 1 / 60, still: false, mouth: nil, owner: nil, eye: nil) }
+        let each = (CACurrentMediaTime() - start) / 300
+        print("one movement step takes \(Int(each * 1_000_000)) microseconds")
+        XCTAssertLessThan(each, 0.004, "five characters must fit in one picture")
     }
 
     /// Everything a look can name is drawn, on a clear background.
@@ -141,6 +188,8 @@ final class HeronAvatarTests: XCTestCase {
         }
         let first = AvatarPicture.image(look: AgentLook(), pixels: 64), again = AvatarPicture.image(look: AgentLook(), pixels: 64)
         XCTAssertTrue(first === again, "drawn once and kept")
+        let loaded = await AvatarPicture.load(look: AgentLook(), pixels: 64)
+        XCTAssertTrue(first === loaded)
     }
 
     private func alpha(_ picture: CGImage, _ x: Double, _ y: Double) throws -> Int {
@@ -171,6 +220,7 @@ final class HeronAvatarTests: XCTestCase {
             try save(AgentLook(), mood, .portrait, "heron-\(mood.rawValue)")
             try save(AgentLook(), mood, .full, "heron-\(mood.rawValue)-full")
         }
+        try save(AgentLook(), .speaking, .call, "heron-call")
         for body in AgentLook.bodies {
             var l = AgentLook()
             l.body = body

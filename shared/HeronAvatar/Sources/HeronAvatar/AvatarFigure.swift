@@ -12,16 +12,19 @@ public struct AvatarFigure: View {
     let look: AgentLook
     let mood: AvatarMood
     let framing: AvatarFraming
+    let voice: (any AvatarVoice)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    public init(look: AgentLook, mood: AvatarMood = .idle, framing: AvatarFraming = .portrait) {
+    /// With a `voice`, the mouth follows the sound it plays.
+    public init(look: AgentLook, mood: AvatarMood = .idle, framing: AvatarFraming = .portrait, voice: (any AvatarVoice)? = nil) {
         self.look = look
         self.mood = mood
         self.framing = framing
+        self.voice = voice
     }
 
     public var body: some View {
-        FigureHost(look: look, mood: mood, framing: framing, still: reduceMotion)
+        FigureHost(look: look, mood: mood, framing: framing, voice: voice, still: reduceMotion)
             .accessibilityHidden(true)
     }
 }
@@ -30,10 +33,11 @@ private struct FigureHost {
     let look: AgentLook
     let mood: AvatarMood
     let framing: AvatarFraming
+    let voice: (any AvatarVoice)?
     let still: Bool
 
-    @MainActor func make() -> FigureCanvas { FigureCanvas(look: look, mood: mood, framing: framing, still: still) }
-    @MainActor func apply(to view: FigureCanvas) { view.show(look: look, mood: mood, framing: framing, still: still) }
+    @MainActor func make() -> FigureCanvas { FigureCanvas(look: look, mood: mood, framing: framing, voice: voice, still: still) }
+    @MainActor func apply(to view: FigureCanvas) { view.show(look: look, mood: mood, framing: framing, voice: voice, still: still) }
 }
 
 #if canImport(AppKit)
@@ -61,9 +65,10 @@ final class FigureCanvas: PlatformView {
     private var link: CADisplayLink?
     private var last: CFTimeInterval = 0
 
-    init(look: AgentLook, mood: AvatarMood, framing: AvatarFraming, still: Bool) {
-        stage = AvatarStage(look: look, mood: mood, framing: framing)
+    init(look: AgentLook, mood: AvatarMood, framing: AvatarFraming, voice: (any AvatarVoice)?, still: Bool) {
+        stage = AvatarStage(look: look, mood: mood, framing: framing, light: framing == .portrait)
         self.framing = framing
+        stage.voice = voice
         self.still = still
         super.init(frame: .zero)
         picture.scene = stage.scene
@@ -76,13 +81,15 @@ final class FigureCanvas: PlatformView {
         picture.isPlaying = false
         addSubview(picture)
         stage.step(1, still: true)
+        stage.onReady = { [weak self] in self?.stale = true }
         listen()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("FigureCanvas is made in code") }
 
-    func show(look: AgentLook, mood: AvatarMood, framing: AvatarFraming, still: Bool) {
+    func show(look: AgentLook, mood: AvatarMood, framing: AvatarFraming, voice: (any AvatarVoice)?, still: Bool) {
+        stage.voice = voice
         if stage.show(look: look, mood: mood) { stale = true }
         if framing != self.framing {
             self.framing = framing
@@ -116,10 +123,11 @@ final class FigureCanvas: PlatformView {
 
     @objc private func tick(_ link: CADisplayLink) {
         let passed: CFTimeInterval = last == 0 ? 1.0 / 30 : link.timestamp - last
-        if still ? !stale : passed < 0.03 { return }
+        // Lips that follow a voice move at the screen's own pace.
+        if still ? !stale : passed < (stage.voice == nil ? 0.03 : 0.012) { return }
         guard isInView else { return }
         last = link.timestamp
-        stage.step(Float(min(0.1, passed)), still: still)
+        stage.step(Float(min(0.1, passed)), still: still, at: link.targetTimestamp)
         stale = false
     }
 
