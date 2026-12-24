@@ -1,14 +1,14 @@
-// Heron's notification relay: a Cloudflare Worker that hands a sealed message to Apple.
+// The notifications half of Heron's relay: it hands a sealed message to Apple.
 //
 // Apple accepts pushes for the iPhone app only from the holder of its push key, and that key cannot
 // ship inside a Mac app. So the key lives here, and every Heron sends through this.
 //
-// The relay keeps no list of phones and no messages. When a phone registers, its push token comes
+// It keeps no list of phones and no messages. When a phone registers, its push token comes
 // back encrypted under ADDRESS_KEY, and the phone gives that "address" to its own Heron. The message
 // is sealed by Heron and opened on the phone; neither this relay nor Apple can read it. What the relay
 // does learn is that some Heron sent something to some phone, when, and how long it was.
-//
-// Requests and answers are described in README.md.
+
+import { Refused, fromBase64, reply, toBase64Url, within } from "./common.js";
 
 const MAX_BODY = 8 * 1024;
 /** Leaves room in Apple's 4,096 bytes for the rest of the payload. */
@@ -22,23 +22,6 @@ const KINDS = {
 /** Apple wants the signed token changed at most every 20 minutes and at least every 60. */
 const TOKEN_SECS = 40 * 60;
 const AAD = new TextEncoder().encode("heron-push-address-v1");
-
-class Refused extends Error {
-  constructor(status, message) {
-    super(message);
-    this.status = status;
-  }
-}
-
-const reply = (status, body) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
-
-const toBase64Url = (bytes) => btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
-
-function fromBase64(text) {
-  const plain = atob(text.replaceAll("-", "+").replaceAll("_", "/"));
-  return Uint8Array.from(plain, (c) => c.charCodeAt(0));
-}
 
 async function readJson(request) {
   const reader = request.body?.getReader();
@@ -91,10 +74,6 @@ async function openAddress(env, address) {
   }
 }
 
-async function within(limiter, key) {
-  if (!(await limiter.limit({ key })).success) throw new Refused(429, "Too many requests. Try again in a minute.");
-}
-
 let signed = null;
 
 /** The token that proves to Apple who is sending: a JWT signed with the push key. */
@@ -110,7 +89,7 @@ async function providerToken(env) {
   return signed.token;
 }
 
-async function register(request, env) {
+export async function register(request, env) {
   await within(env.REGISTER_LIMIT, request.headers.get("cf-connecting-ip") ?? "unknown");
   const { token, kind = "alert", sandbox = false } = await readJson(request);
   // Apple says not to assume a length, so this only bounds it.
@@ -133,7 +112,7 @@ function payload(kind, box, { event = "update", timestamp, stale }) {
   return { aps: { timestamp, event, "content-state": heron, ...(stale !== undefined && { "stale-date": stale }) } };
 }
 
-async function push(request, env) {
+export async function push(request, env) {
   const body = await readJson(request);
   const { address, box, urgent = false, collapse, expires } = body;
   if (typeof address !== "string") throw new Refused(400, "address is missing.");
@@ -169,20 +148,3 @@ async function push(request, env) {
   console.error(`apple refused a push: ${answer.status} ${reason}`);
   throw new Refused(502, "Apple did not take the notification. Try again later.");
 }
-
-export default {
-  async fetch(request, env) {
-    const { pathname } = new URL(request.url);
-    try {
-      if (pathname === "/healthz" && request.method === "GET") return reply(200, { ok: true });
-      const route = { "/v1/register": register, "/v1/push": push }[pathname];
-      if (!route) return reply(404, { error: "Nothing here." });
-      if (request.method !== "POST") return reply(405, { error: "Use POST." });
-      return await route(request, env);
-    } catch (error) {
-      if (error instanceof Refused) return reply(error.status, { error: error.message });
-      console.error(`relay error: ${error?.name}: ${error?.message}`);
-      return reply(500, { error: "The relay failed. Try again later." });
-    }
-  },
-};
