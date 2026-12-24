@@ -158,7 +158,7 @@ pub(super) async fn run_schedule(State(st): super::S, Path(id): Path<i64>) -> su
     Ok(Json(json!({"started": true})))
 }
 
-/// What each step of a saved automation would do. Nothing runs and nothing is saved.
+/// What each step of a saved automation would do. Nothing runs, and no run is recorded.
 pub(super) async fn dry_run_schedule(State(st): super::S, Path(id): Path<i64>) -> super::ApiResult {
     let job = st.app.store.get_schedule(id).ok_or_else(|| super::ApiError(StatusCode::NOT_FOUND, "That job no longer exists.".into()))?;
     let report = crate::dry_run::schedule(&st.app, &job).map_err(|e| super::bad(&format!("{e:#}")))?;

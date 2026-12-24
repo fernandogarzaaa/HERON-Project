@@ -12,7 +12,7 @@
 
 use anyhow::{bail, Context, Result};
 use std::net::{IpAddr, SocketAddr};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
@@ -111,7 +111,7 @@ fn load_or_create(dir: &Path, ip: IpAddr) -> Result<(Chain, Key)> {
     load_pem(&cert, &key)
 }
 
-fn write_private(path: &PathBuf, bytes: &[u8]) -> Result<()> {
+fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]

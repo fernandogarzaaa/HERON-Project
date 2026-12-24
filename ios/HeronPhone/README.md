@@ -8,7 +8,7 @@ On the Mac, Heron answers only on this computer until you set `bind` under `[ser
 
 Beyond the Mac, Heron serves HTTPS. It makes a certificate the first time, keeps it in `~/.heron/tls/`, and prints its fingerprint when it starts (`HTTPS is on. To pair your phone, enter this certificate fingerprint …`). Type that fingerprint into "Certificate fingerprint" with the address, port and token. The phone then accepts only that certificate, so another device on the network can't stand in for the Mac. Copy the fingerprint from the Mac's own screen. It stays the same until you delete `~/.heron/tls/`.
 
-On a network that encrypts by itself, such as your Mac's Tailscale address, you can set `allow_plain_http = true` under `[server]` and leave the fingerprint empty. Don't use `tailscale serve` to forward to a loopback-only Heron: Heron would then see every request as coming from the Mac itself, and give the phone the Mac's full access.
+On a network that encrypts by itself, such as your Mac's Tailscale address, you can set `allow_plain_http = true` under `[server]`, leave the fingerprint empty and turn on "Connect without a fingerprint" on the phone. Without that, the phone sends nothing until it has a fingerprint. Don't use `tailscale serve` to forward to a loopback-only Heron: Heron would then see every request as coming from the Mac itself, and give the phone the Mac's full access.
 
 The app that hosts this package needs `NSAllowsLocalNetworking` under App Transport Security in its Info.plist, because no authority vouches for the certificate.
 

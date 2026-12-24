@@ -5,21 +5,23 @@ import Security
 /// How the phone reaches the Mac. The token is the one Heron printed at startup.
 /// It is sent only as a header, and it is never written into this repository.
 ///
-/// `fingerprint` is the certificate fingerprint Heron prints when `[server] tls` is on. With one,
-/// the phone talks HTTPS and accepts only that certificate (see `PinnedTrust`). Without one, it
-/// talks plain HTTP, which Heron serves beyond the Mac only when the owner turned on
-/// `allow_plain_http` for a network that encrypts by itself.
+/// `fingerprint` is the certificate fingerprint Heron prints when it answers beyond the Mac. With
+/// one, the phone talks HTTPS and accepts only that certificate (see `PinnedTrust`). Without one,
+/// nothing is sent, unless the owner says with `allowPlainHTTP` that the network encrypts by itself:
+/// a forgotten fingerprint must not send the token where others can read it.
 public struct MacLink: Equatable, Sendable {
     public var host: String
     public var port: Int
     public var token: String
     public var fingerprint: String
+    public var allowPlainHTTP: Bool
 
-    public init(host: String, port: Int, token: String, fingerprint: String = "") {
+    public init(host: String, port: Int, token: String, fingerprint: String = "", allowPlainHTTP: Bool = false) {
         self.host = host
         self.port = port
         self.token = token
         self.fingerprint = fingerprint
+        self.allowPlainHTTP = allowPlainHTTP
     }
 
     /// The pinned SHA-256 as 64 uppercase hex digits, `.unpinned` when none was entered, or `.invalid`
@@ -39,7 +41,7 @@ public struct MacLink: Equatable, Sendable {
         guard !host.isEmpty, !token.isEmpty, (1...65535).contains(port) else { return nil }
         guard !host.contains("://"), !host.contains("/"), !host.contains("@"), !host.contains(" ") else { return nil }
         guard !path.contains("?"), !path.contains("#"), !path.contains(" ") else { return nil }
-        guard pin != .invalid else { return nil }
+        guard pin != .invalid, pin != .unpinned || allowPlainHTTP else { return nil }
         var parts = URLComponents()
         parts.scheme = pin == .unpinned ? "http" : "https"
         parts.host = host

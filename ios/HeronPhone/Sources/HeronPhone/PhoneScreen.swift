@@ -9,10 +9,11 @@ public struct PhoneScreen: View {
     @State private var port = ""
     @State private var token = ""
     @State private var fingerprint = ""
+    @State private var allowPlainHTTP = false
     @State private var message = ""
     @State private var reply = ""
     @State private var waiting: [ParkedAction] = []
-    @State private var note = "Enter the address, port and token Heron printed. The token stays on this phone."
+    @State private var note = "Enter the address, port, token and certificate fingerprint Heron printed. The token stays on this phone."
 
     public init() {}
 
@@ -33,6 +34,9 @@ public struct PhoneScreen: View {
                     TextField("Certificate fingerprint", text: $fingerprint, axis: .vertical)
                         .autocorrectionDisabled()
                         .font(.footnote.monospaced())
+                    Toggle("Connect without a fingerprint", isOn: $allowPlainHTTP)
+                    Text("Only for a network that encrypts by itself, such as Tailscale. On any other, people nearby could read your token.")
+                        .font(.footnote)
                 }
                 Section("Ask") {
                     TextField("Message", text: $message, axis: .vertical)
@@ -61,12 +65,21 @@ public struct PhoneScreen: View {
     }
 
     private func link() -> MacLink? {
-        MacLink(host: host, port: Int(port) ?? 0, token: token, fingerprint: fingerprint)
+        MacLink(host: host, port: Int(port) ?? 0, token: token, fingerprint: fingerprint, allowPlainHTTP: allowPlainHTTP)
+    }
+
+    /// Why nothing could be sent.
+    private var whatIsMissing: String {
+        switch link()?.pin {
+        case .invalid: return "That fingerprint isn't the one Heron printed. Check it and try again."
+        case .unpinned where !allowPlainHTTP: return "Enter the address, port, token and certificate fingerprint Heron printed."
+        default: return "Enter the address, port and token Heron printed."
+        }
     }
 
     private func send() async {
         guard let request = link()?.ask(message) else {
-            note = link()?.pin == .invalid ? "That fingerprint isn't the one Heron printed. Check it and try again." : "Enter the address, port and token Heron printed."
+            note = whatIsMissing
             return
         }
         guard let data = await PhoneHTTP.fetch(request, pin: link()?.pin ?? .unpinned) else {
@@ -84,7 +97,7 @@ public struct PhoneScreen: View {
 
     private func load() async {
         guard let request = link()?.approvals() else {
-            note = link()?.pin == .invalid ? "That fingerprint isn't the one Heron printed. Check it and try again." : "Enter the address, port and token Heron printed."
+            note = whatIsMissing
             return
         }
         guard let data = await PhoneHTTP.fetch(request, pin: link()?.pin ?? .unpinned), let rows = PhoneDecode.parked(data) else {

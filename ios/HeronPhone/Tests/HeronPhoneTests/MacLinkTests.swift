@@ -3,7 +3,7 @@ import CryptoKit
 @testable import HeronPhone
 
 final class MacLinkTests: XCTestCase {
-    private let link = MacLink(host: "192.168.1.20", port: 17341, token: "phone-token")
+    private let link = MacLink(host: "192.168.1.20", port: 17341, token: "phone-token", allowPlainHTTP: true)
 
     func testTheTokenIsAHeaderAndNotPartOfTheAddress() {
         let request = link.ask("Hello")
@@ -21,9 +21,9 @@ final class MacLinkTests: XCTestCase {
     }
 
     func testAnEmptyTokenOrATokenInTheAddressIsRefused() {
-        XCTAssertNil(MacLink(host: "192.168.1.20", port: 17341, token: " ").ask("Hello"))
-        XCTAssertNil(MacLink(host: "http://192.168.1.20", port: 17341, token: "phone-token").ask("Hello"))
-        XCTAssertNil(MacLink(host: "phone-token", port: 17341, token: "phone-token").approvals())
+        XCTAssertNil(MacLink(host: "192.168.1.20", port: 17341, token: " ", allowPlainHTTP: true).ask("Hello"))
+        XCTAssertNil(MacLink(host: "http://192.168.1.20", port: 17341, token: "phone-token", allowPlainHTTP: true).ask("Hello"))
+        XCTAssertNil(MacLink(host: "phone-token", port: 17341, token: "phone-token", allowPlainHTTP: true).approvals())
         XCTAssertNil(link.answer(id: 4, allow: true, ownerIsPresent: false))
         let allowed = link.answer(id: 4, allow: true, ownerIsPresent: true)
         XCTAssertEqual(allowed?.url?.path, "/api/approvals/4")
@@ -45,7 +45,9 @@ final class MacLinkTests: XCTestCase {
         XCTAssertEqual(pinned.ask("Hello")?.url?.absoluteString, "https://192.168.1.20:17341/api/ask")
         XCTAssertEqual(link.pin, .unpinned)
         XCTAssertEqual(link.approvals()?.url?.scheme, "http", "no fingerprint, no HTTPS")
-        let wrong = MacLink(host: "192.168.1.20", port: 17341, token: "phone-token", fingerprint: "not a fingerprint")
+        let forgotten = MacLink(host: "192.168.1.20", port: 17341, token: "phone-token")
+        XCTAssertNil(forgotten.ask("Hello"), "a forgotten fingerprint sends nothing")
+        let wrong = MacLink(host: "192.168.1.20", port: 17341, token: "phone-token", fingerprint: "not a fingerprint", allowPlainHTTP: true)
         XCTAssertEqual(wrong.pin, .invalid)
         XCTAssertNil(wrong.ask("Hello"), "a mistyped pin sends nothing, not even over plain HTTP")
     }
