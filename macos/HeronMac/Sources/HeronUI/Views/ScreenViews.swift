@@ -81,6 +81,7 @@ struct TodayView: View {
                     Text(today.subtitle(now: now)).foregroundStyle(theme.ink2)
                 }
                 OffersPanel(model: model)
+                SetupLeftoversPanel(model: model)
                 prepCard
                 HStack(alignment: .top, spacing: Spacing.s5) {
                     eventsPanel.frame(maxWidth: .infinity, alignment: .topLeading)

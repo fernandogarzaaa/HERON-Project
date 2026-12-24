@@ -761,23 +761,58 @@ public extension ProviderStatus {
 
 // MARK: First run
 
+/// What the guide offers once the first job is done. None is needed to use Heron, so each can wait on Today.
+public enum NextStep: String, CaseIterable, Sendable, Identifiable {
+    case sources, phone, look, team
+    public var id: String { rawValue }
+    public var title: String {
+        switch self {
+        case .sources: "Connect email and calendar"
+        case .phone: "Take Heron with you"
+        case .look: "Dress Heron"
+        case .team: "Bring a second bot"
+        }
+    }
+    public var about: String {
+        switch self {
+        case .sources: "So Heron can help with your real day"
+        case .phone: "Pair your iPhone with a code"
+        case .look: "Say what it should wear"
+        case .team: "One that writes, one that checks"
+        }
+    }
+    public var symbol: String {
+        switch self {
+        case .sources: "envelope"
+        case .phone: "iphone"
+        case .look: "tshirt"
+        case .team: "person.2"
+        }
+    }
+}
+
 @MainActor
 @Observable
 public final class FirstRunStore {
     public enum Step: Int, CaseIterable, Sendable {
-        case risks = 0, model, sources, personalize
+        case hello = 0, risks, model, job, next
         public var title: String {
             switch self {
+            case .hello: "Say hello"
             case .risks: "Read the risks"
-            case .model: "Connect a model"
-            case .sources: "Connect your sources"
-            case .personalize: "Make it yours"
+            case .model: "Connect an AI"
+            case .job: "Your first job"
+            case .next: "What's next"
             }
         }
     }
 
     public let client: any CoreClientProtocol
-    public var step: Step = .risks
+    public var step: Step = .hello
+    /// What Heron calls the owner. It starts as the Mac's own first name.
+    public var ownerName = ""
+    /// The name Heron already knows, so running setup again saves only a new one.
+    @ObservationIgnored private var knownName = ""
     public private(set) var notice: RiskNotice?
     public private(set) var sandboxOn = true
     public private(set) var providers: [ProviderStatus] = []
@@ -788,23 +823,43 @@ public final class FirstRunStore {
     public private(set) var loadState: LoadState = .idle
     public private(set) var isFinished = false
     public private(set) var error: String?
-    /// "Use an API key instead": skips the CLI list, and Settings › Model opens after first run.
+    /// "Use an API key instead": the key field shows in place of the list of AI apps.
     public private(set) var wantsAPIKey = false
 
     public init(client: any CoreClientProtocol) { self.client = client }
 
-    public func useAPIKeyInstead() async {
-        wantsAPIKey = true
-        step = .sources
+    /// Fills in the owner's name. On a run of setup that Heron already knows it for, `known` is true.
+    public func greet(_ name: String, known: Bool) {
+        ownerName = name
+        knownName = known ? name : ""
     }
 
-    /// "Continue" and "Skip for now" on the sources step: every source is optional, so both go to the same place.
-    public func continueFromSources() { step = .personalize }
+    public func continueFromHello() { step = .risks }
+
+    public func useAPIKeyInstead() { wantsAPIKey = true }
+    public func useAnAppInstead() { wantsAPIKey = false }
+
+    /// The key is saved and in use, so nothing is picked from the list.
+    public func continueWithKey() { step = .job }
+
+    /// From the first job, done or skipped, to the things that can wait. Heron is set up from here on: a window closed
+    /// now does not start the guide again.
+    public func continueToNext() async {
+        step = .next
+        try? await client.setOnboarded()
+    }
+
+    private func saveName() async {
+        let name = ownerName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name != knownName else { return }
+        // The same words as the core's own `save_about`, so the two never make two memories of one name.
+        if (try? await client.addMemory(content: "The user's name is \(name).", kind: "profile", source: "onboarding", confirmed: true)) != nil { knownName = name }
+    }
 
     /// Starts the steps again for someone who is already set up ("Run setup again" in Settings › General).
     /// Nothing is deleted: `onboarded` stays set, and the risk notice stays accepted if it still is.
     public func restart() {
-        step = .risks
+        step = .hello
         accepted = false
         noticeUpdated = false
         wantsAPIKey = false
@@ -843,6 +898,7 @@ public final class FirstRunStore {
             try await client.acceptRiskNotice(version: notice.version)
             noticeUpdated = false
             step = .model
+            await saveName()
             await loadProviders()
         } catch CoreError.riskNoticeOutdated {
             accepted = false
@@ -864,12 +920,15 @@ public final class FirstRunStore {
     public func checkAgain() async { await loadProviders() }
 
     public func continueFromModel() async {
-        if let id = selectedProviderID { try? await client.selectProvider(id: id) }
-        step = .sources
+        guard let id = selectedProviderID else { return }
+        do {
+            try await client.selectProvider(id: id)
+            error = nil
+            step = .job
+        } catch { self.error = describe(error) }
     }
 
-    public func finish(persona: PersonaStore) async {
-        _ = await persona.save()
+    public func finish() async {
         try? await client.setOnboarded()
         isFinished = true
     }

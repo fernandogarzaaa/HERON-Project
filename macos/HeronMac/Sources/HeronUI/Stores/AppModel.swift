@@ -111,10 +111,11 @@ public final class AppModel {
     public let savedLogins: SavedLoginsStore
     public let persona: PersonaStore
     public let firstRun: FirstRunStore
+    public let firstJob: FirstJobStore
 
     public var selection: Destination = .today
     public var settingsTab: SettingsTab = .general
-    /// Set when first run's "Use an API key instead" finishes: Settings › Model opens with the API key field focused.
+    /// Set by the guide's "Use an API key instead": the API key field takes the focus when it appears.
     public var focusAPIKeySection = false
     public private(set) var state: CoreState?
     /// True until the first bootstrap says the user is onboarded.
@@ -175,7 +176,8 @@ public final class AppModel {
         inbox = InboxStore(client: client, approvals: approvals)
         offers = OffersStore(client: client)
         watch = WatchStore(client: client, probe: watchProbe)
-        today = TodayStore(client: client, userFirstName: userFirstName ?? TodayStore.systemFirstName())
+        let chosenName = self.preferences.ownerName
+        today = TodayStore(client: client, userFirstName: userFirstName ?? (chosenName.isEmpty ? TodayStore.systemFirstName() : chosenName))
         memory = MemoryStore(client: client)
         tasks = TasksStore(client: client, now: now)
         schedules = SchedulesStore(client: client)
@@ -209,6 +211,7 @@ public final class AppModel {
         settings.installer.openURL = { [urlOpener] in urlOpener.open($0) }
         persona = PersonaStore(client: client)
         firstRun = FirstRunStore(client: client)
+        firstJob = FirstJobStore(client: client, chat: chat)
         watch.onSwitched = { [weak self] in Task { await self?.offers.load() } }
         watch.isHeronPaused = { [weak self] in self?.paused ?? false }
         chat.startInCopy = { [weak self] words in try await self?.copies.startIfAsked(for: words) }
@@ -327,12 +330,19 @@ public final class AppModel {
         }
         await loadedPersona
         hasBootstrapped = true
-        if needsFirstRun { await firstRun.load() } else { await loadAll() }
+        if needsFirstRun {
+            firstRun.greet(today.userFirstName, known: false)
+            await firstRun.load()
+        } else {
+            await loadAll()
+        }
     }
 
     /// Starts the setup steps again: from the risk notice, with what the core already holds.
     public func runSetupAgain() async {
         firstRun.restart()
+        firstJob.reset()
+        firstRun.greet(today.userFirstName, known: true)
         isRerunningSetup = true
         await firstRun.load()
         await refreshState()
@@ -341,18 +351,39 @@ public final class AppModel {
         await settings.reloadConnections()
     }
 
-    /// Leaves a re-run without finishing it.
+    /// Leaves a re-run without finishing it. A job under way goes on in its conversation.
     public func cancelSetupAgain() {
         isRerunningSetup = false
         firstRun.restart()
+        firstJob.reset()
     }
 
-    public func finishFirstRun() async {
-        await firstRun.finish(persona: persona)
+    /// What Heron calls the owner, on Today too.
+    public func keepOwnerName() {
+        let name = firstRun.ownerName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name != today.userFirstName else { return }
+        preferences.ownerName = name
+        today.userFirstName = name
+    }
+
+    /// The optional steps still open, in the guide's order.
+    public var openNextSteps: [NextStep] { NextStep.allCases.filter { !isDone($0) } }
+
+    public func isDone(_ next: NextStep) -> Bool {
+        switch next {
+        case .sources: settings.settings?.connections.contains { $0.connected && ["email", "calendar", "mail_local", "calendar_local"].contains($0.id) } ?? false
+        case .phone: !(phones.listing?.phones.isEmpty ?? true)
+        case .look: looks.look(of: NamedAgent.defaultID).map { $0 != AgentLook() } ?? false
+        case .team: agents.agents.contains { !$0.isDefault }
+        }
+    }
+
+    public func finishFirstRun(opening destination: Destination = .today) async {
+        await firstRun.finish()
+        preferences.setupLeftovers = openNextSteps
         needsFirstRun = false
         isRerunningSetup = false
-        if firstRun.wantsAPIKey { settingsTab = .model; focusAPIKeySection = true }
-        selection = .today
+        selection = destination
         await refreshState()
         await loadAll()
     }
@@ -849,7 +880,7 @@ public final class AppModel {
         await firstRun.accept()
         if firstRun.noticeUpdated == false && firstRun.step == .model {
             showsRiskNoticeSheet = false
-            firstRun.step = .risks
+            firstRun.step = .hello
             await refreshState()
         }
     }

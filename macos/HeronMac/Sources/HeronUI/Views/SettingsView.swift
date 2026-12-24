@@ -94,7 +94,7 @@ private struct GeneralTab: View {
                     Task { await model.runSetupAgain() }
                     NSApp.windows.first { $0.identifier?.rawValue.contains("main") == true }?.makeKeyAndOrderFront(nil)
                 }.buttonStyle(HButtonStyle(.secondary))
-                Text("Goes through the risk notice, your model, your sources and your name again. Nothing is reset: what Heron already knows stays.")
+                Text("Goes through your name, the risk notice, your AI and a first job again. Nothing is reset: what Heron already knows stays.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
             group("Phone connection") {

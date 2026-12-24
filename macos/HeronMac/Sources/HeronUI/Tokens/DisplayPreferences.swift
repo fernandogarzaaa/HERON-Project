@@ -15,6 +15,8 @@ public final class DisplayPreferences {
         public static let appearance = "appearance"
         public static let textSize = "textSize"
         public static let showMenuBarExtra = "showMenuBarExtra"
+        public static let ownerName = "ownerName"
+        public static let setupLeftovers = "setupLeftovers"
     }
 
     /// Where an older build kept Heron's voice. It lives in the core's settings now (`voice_engine`, `voice_id`);
@@ -32,6 +34,10 @@ public final class DisplayPreferences {
     public var appearance: AppearanceChoice { didSet { defaults.set(appearance.rawValue, forKey: Key.appearance) } }
     public var textSize: TextSizeChoice { didSet { defaults.set(textSize.rawValue, forKey: Key.textSize) } }
     public var showMenuBarExtra: Bool { didSet { defaults.set(showMenuBarExtra, forKey: Key.showMenuBarExtra) } }
+    /// What the owner asked to be called in the guide. Empty until then: the Mac's own first name is used.
+    public var ownerName: String { didSet { defaults.set(ownerName, forKey: Key.ownerName) } }
+    /// The optional setup steps the guide left for later, which Today keeps offering.
+    public var setupLeftovers: [NextStep] { didSet { defaults.set(setupLeftovers.map(\.rawValue), forKey: Key.setupLeftovers) } }
     /// The voice an older build kept in `UserDefaults`, if the owner ever chose one and it is still a voice the core
     /// accepts. Nil when there is nothing to carry over.
     public func legacyVoice() -> AgentVoice? {
@@ -60,6 +66,8 @@ public final class DisplayPreferences {
         appearance = AppearanceChoice(rawValue: defaults.string(forKey: Key.appearance) ?? "") ?? AppearanceChoice(rawValue: d["appearance"]!)!
         textSize = TextSizeChoice(rawValue: defaults.string(forKey: Key.textSize) ?? "") ?? .m
         showMenuBarExtra = defaults.object(forKey: Key.showMenuBarExtra) as? Bool ?? true
+        ownerName = defaults.string(forKey: Key.ownerName) ?? ""
+        setupLeftovers = (defaults.stringArray(forKey: Key.setupLeftovers) ?? []).compactMap(NextStep.init(rawValue:))
     }
 
     /// `~/Library/Application Support/Heron/avatar.png`, the picture for the `image` avatar style.

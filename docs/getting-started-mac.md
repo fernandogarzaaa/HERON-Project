@@ -2,7 +2,7 @@
 
 This guide takes you from a Mac without Heron to a first reply in which Heron
 used one of its tools. Plan on up to 30 minutes, most of it installing and
-logging in to a CLI. You never type a password or key into Heron itself.
+logging in to a CLI. You never type a password into Heron itself.
 
 Heron v1 is a **research preview**. Read the
 [accepted risks](ACCEPTED_RISKS.md) before you start; Heron shows you the same
@@ -60,26 +60,38 @@ from the [releases page](https://github.com/fernandogarzaaa/HERON-Project/releas
 instead. That build will be signed and notarized and open with a normal
 double-click.
 
-## 3. Accept the risk notice
+## 3. Follow Heron to your first job
 
-On first launch Heron shows its research-preview risk notice. It lists each
-accepted risk by its ID (R-1 in this version) and tells you whether
-the sandbox is on. Read it, then accept it.
+The first time Heron opens, it takes you through five short steps.
 
-Heron runs nothing until you accept: no chat, no schedules, no phone messages.
-If the notice changes in a later version, Heron shows it again. In a terminal,
-`heron` shows the same notice and asks y/n.
+1. **Say hello.** Type what Heron should call you.
+2. **Read the risks.** The research-preview risk notice lists each accepted risk
+   by its ID (R-1 in this version) and tells you whether the sandbox is on. Read
+   it, then accept it. Heron runs nothing until you do: no chat, no schedules,
+   no phone messages. If the notice changes in a later version, Heron shows it
+   again. In a terminal, `heron` shows the same notice and asks y/n.
+3. **Connect an AI.** Heron finds the logged-in Claude Code or Codex on its own
+   and checks its version. An app that is missing can be installed from here.
+   You can also use an API key instead.
+4. **Your first job.** Pick one, or type your own: plan your week, make sense of
+   a folder, or write a first draft. Heron shows what it does and asks before it
+   saves the result as a file in your working folder. You can skip this.
+5. **What's next.** Connect email and calendar, pair your iPhone, dress Heron,
+   or add a second bot. None is needed. What you leave stays on Today until you
+   do it or put it away.
 
-## 4. Get a first reply
+The job is an ordinary conversation, so you find it in the sidebar afterwards.
+To see the steps again, open Settings › General and choose **Run setup again**.
+Nothing is reset.
 
-1. Heron finds the logged-in Claude Code on its own and checks its version. If
-   it doesn't, pick **Claude Code** as the provider in Settings.
-2. In the chat, type:
+## 4. Ask for something else
 
-   > List the files in my working folder.
+In the chat, type:
 
-3. Heron uses its `list_dir` tool and replies with the list. The activity track
-   beside the reply shows the tool call, the provider and the CLI version.
+> List the files in my working folder.
+
+Heron uses its `list_dir` tool and replies with the list. The activity track
+beside the reply shows the tool call, the provider and the CLI version.
 
 Your working folder is `~/Heron` unless you choose another one in Settings.
 Heron reads and changes files there; it treats the rest of your Mac more
