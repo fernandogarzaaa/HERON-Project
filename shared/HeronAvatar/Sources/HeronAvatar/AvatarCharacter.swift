@@ -40,7 +40,7 @@ public final class AvatarCharacter {
     public enum Moment: String, Sendable { case splash, rise }
 
     /// The browser's characters have this size in the office too.
-    static let tall: Float = 0.76
+    nonisolated static let tall: Float = 0.76
 
     public let node = SCNNode()
     public var state: State = .idle

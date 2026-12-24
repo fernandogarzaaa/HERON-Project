@@ -3,8 +3,9 @@ import ImageIO
 import SceneKit
 import simd
 
-/// The surfaces of the characters: feathers, fur, wool, skin, shell and glass. The numbers are the ones in
-/// `Characters/characters.js` (`MATERIALS`), so change both together.
+/// The surfaces of the characters: feathers, fur, wool, skin, shell and glass. The numbers come from
+/// `Characters/characters.js` (`MATERIALS`). SceneKit shows more of the room in a shine than three.js does, so horn, glass
+/// and the inside of a mouth shine less here.
 @MainActor
 enum CharacterSurface {
     private struct Kind {
@@ -28,8 +29,8 @@ enum CharacterSurface {
         "cloth": Kind(normal: "weave", bump: 0.35, rough: 0.85, twoSided: true),
         "wool": Kind(map: "knit", normal: "knitNormal", bump: 1.1, rough: 0.95, twoSided: true),
         "scales": Kind(normal: "scalesNormal", bump: 0.8, rough: 0.42, coat: 0.35), "legs": Kind(normal: "platesNormal", bump: 0.55, rough: 0.55, coat: 0.2),
-        "horn": Kind(rough: 0.38, coat: 0.45), "shell": Kind(rough: 0.3, coat: 0.8), "wet": Kind(rough: 0.28, coat: 0.9), "metal": Kind(rough: 0.32, metal: 0.9),
-        "eye": Kind(map: "iris", rough: 0.12, coat: 1), "glass": Kind(rough: 0.06, coat: 1, opacity: 0.15), "dark": Kind(rough: 0.08, coat: 1),
+        "horn": Kind(rough: 0.42, coat: 0.15), "shell": Kind(rough: 0.3, coat: 0.8), "wet": Kind(rough: 0.28, coat: 0.9), "metal": Kind(rough: 0.32, metal: 0.9),
+        "eye": Kind(map: "iris", rough: 0.12, coat: 1), "glass": Kind(opacity: 0.12, lit: false), "mouth": Kind(rough: 0.5, coat: 0.15), "dark": Kind(rough: 0.08, coat: 1),
         "straw": Kind(normal: "weave", bump: 0.9, rough: 0.8, twoSided: true), "glow": Kind(lit: false),
     ]
 
@@ -187,7 +188,7 @@ enum CharacterSurface {
         }
         return [face { v3(1, $1, -$0) }, face { v3(-1, $1, $0) }, face { v3($0, 1, -$1) }, face { v3($0, -1, $1) }, face { v3($0, $1, 1) }, face { v3(-$0, $1, -1) }].compactMap { $0 }
     }()
-    private static let brightest: Float = 7
+    private nonisolated static let brightest: Float = 7
 
     /// Lets a scene's characters shine. Only their own surfaces take this light, so a room around them stays as it was.
     static func light(_ scene: SCNScene) {
