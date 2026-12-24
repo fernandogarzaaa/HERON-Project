@@ -53,11 +53,16 @@ pub fn note_secret(ctx: &ToolCtx) {
     }
 }
 
+/// Has a credential entered this conversation?
+pub fn secret_in(store: &crate::store::Store, session: &str) -> anyhow::Result<bool> {
+    Ok(store.kv_read(&key(session))?.is_some())
+}
+
 /// Conversations that read each other's words: a credential one of them holds counts for all.
 pub fn share_secret(store: &crate::store::Store, sessions: &[String]) -> anyhow::Result<()> {
     let mut held = false;
     for sid in sessions {
-        held |= store.kv_read(&key(sid))?.is_some();
+        held |= secret_in(store, sid)?;
     }
     if held {
         for sid in sessions {

@@ -103,6 +103,7 @@ struct MainView: View {
             .interactiveDismissDisabled(true)
         }
         .sheet(isPresented: $model.showsRiskNoticeSheet) { riskNoticeSheet }
+        .opinionSheet(model)
         .onChange(of: model.chat.needsRiskNotice) { _, needs in
             if needs { model.showsRiskNoticeSheet = true; model.chat.clearRiskNoticeRequest() }
         }

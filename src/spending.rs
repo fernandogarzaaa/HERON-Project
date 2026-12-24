@@ -174,6 +174,8 @@ struct Gauge {
     /// Names the limit and its period, so each warning is given once.
     key: String,
     whose: String,
+    /// It holds for all bots together.
+    total: bool,
     period: &'static str,
     spent: f64,
     limit: f64,
@@ -185,13 +187,13 @@ fn gauges(store: &Store, bot: &str, today: NaiveDate) -> Result<Vec<Gauge>> {
     let month = crate::usage::day_key(today.with_day(1).unwrap_or(today));
     let mut out = vec![];
     if let Some(&limit) = limits.bots.get(bot) {
-        out.push(Gauge { key: format!("{bot}:{month}"), whose: format!("{}'s", name_of(store, bot)), period: "this month", spent: store.spent(&month, Some(bot))?, limit });
+        out.push(Gauge { key: format!("{bot}:{month}"), whose: format!("{}'s", name_of(store, bot)), total: false, period: "this month", spent: store.spent(&month, Some(bot))?, limit });
     }
     if let Some(limit) = limits.day {
-        out.push(Gauge { key: format!("day:{day}"), whose: "your total".into(), period: "today", spent: store.spent(&day, None)?, limit });
+        out.push(Gauge { key: format!("day:{day}"), whose: "your total".into(), total: true, period: "today", spent: store.spent(&day, None)?, limit });
     }
     if let Some(limit) = limits.month {
-        out.push(Gauge { key: format!("month:{month}"), whose: "your total".into(), period: "this month", spent: store.spent(&month, None)?, limit });
+        out.push(Gauge { key: format!("month:{month}"), whose: "your total".into(), total: true, period: "this month", spent: store.spent(&month, None)?, limit });
     }
     Ok(out)
 }
@@ -226,6 +228,47 @@ pub fn after(store: &Store, asked: &str, answered: &str, usage: &Usage) -> Resul
     };
     let cost = price.as_ref().map(|p| p.micros(usage));
     store.record_spending(&crate::usage::day_key(today()), &bot(), cost)
+}
+
+/// What a call would cost, or did.
+#[derive(Debug, PartialEq)]
+pub enum Cost {
+    /// A subscription, or a model on this computer.
+    Nothing,
+    /// The model's price is not known.
+    Unknown(String),
+    Dollars(f64),
+}
+
+/// The cost of `usage` with the model `cfg` names.
+pub fn cost(store: &Store, cfg: &Config, usage: &Usage) -> Result<Cost> {
+    let Some(model) = billed_model(cfg) else { return Ok(Cost::Nothing) };
+    Ok(price(store, model)?.map_or_else(|| Cost::Unknown(model.into()), |p| Cost::Dollars(p.micros(usage) as f64 / 1e6)))
+}
+
+/// Why this bot's next call with `cfg`'s model would be refused, if it would be.
+pub fn refusal(store: &Store, bot: &str, cfg: &Config) -> Result<Option<String>> {
+    let Some(model) = billed_model(cfg) else { return Ok(None) };
+    match stop_on(store, bot, Some(model), today()) {
+        Ok(()) => Ok(None),
+        Err(e) if is_stop(&e) => Ok(Some(e.to_string())),
+        Err(e) => Err(e),
+    }
+}
+
+/// Which limit a planned piece of work would go over, given what each bot would spend on it. A
+/// forecast only: [`before`] still decides at each call.
+pub fn too_much(store: &Store, plan: &[(String, f64)]) -> Result<Option<String>> {
+    let all: f64 = plan.iter().map(|(_, n)| n).sum();
+    for (bot, own) in plan {
+        for g in gauges(store, bot, today())? {
+            let more = if g.total { all } else { *own };
+            if g.spent + more > g.limit {
+                return Ok(Some(format!("This needs about {} and {} spending limit for {} has {} left. Raise it in Usage to go on.", dollars(more), g.whose, g.period, dollars((g.limit - g.spent).max(0.0)))));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Work nobody asked for does not start when Heron's limit is spent.

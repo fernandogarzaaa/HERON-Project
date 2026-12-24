@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Get a second opinion. Two to four AIs answer the same question on their own, read each other's answers without knowing whose they are, and argue. Heron then shows what they agree on, where they still disagree and what would settle it. Ask on the Agents screen, or press "Second opinion" under Heron's newest answer (web and Mac). You see the number of calls and the likely cost before it starts, it argues for two rounds at most, and it counts towards your spending limits ([docs/features/second-opinion.md](docs/features/second-opinion.md)).
 - Set how much Heron may spend. On the Usage page, and in Settings › Usage in the Mac app, limit the cost of the models you pay for by use: per day and per month in total, and per month for each bot. Heron tells you when 80% is spent, and stops with a clear message when all of it is. The amounts are estimates from the providers' published prices. Subscriptions and models on your own computer are not counted ([docs/features/spending-limits.md](docs/features/spending-limits.md)).
 - Connect a model with just an API key. Paste it on the Agents screen (web and Mac): Heron checks it, picks a good model and says when it works.
 - New license: from this version on, Heron is a paid app whose source code stays public to read. It is not on sale yet, and versions published before it is stay free to use. Versions up to 0.4.1 stay under Apache 2.0. Parts made by others are listed in THIRD_PARTY_NOTICES.md, which now ships with the app.

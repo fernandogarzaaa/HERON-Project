@@ -1189,6 +1189,125 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.send("DELETE", &format!("/sessions/{}", team.members[0].session), Value::Null).await.status, 400);
     }
 
+    const ARGUED: &str = "\n```opinion\n{\"disagree\": true, \"changed\": \"\"}\n```";
+    const COMPARED: &str = r#"{"answer": "It is open.", "agree": ["Both work"], "differ": [{"about": "Speed", "sides": [{"who": ["A"], "says": "Rust is faster"}, {"who": ["B"], "says": "[A] ignores build time"}], "settle": "Measure it"}]}"#;
+
+    async fn opinion_end(h: &Harness, id: &str) -> Value {
+        for _ in 0..500 {
+            let o = h.json("GET", &format!("/opinions/{id}"), Value::Null).await;
+            if ["done", "failed", "stopped"].contains(&o["stage"].as_str().unwrap()) {
+                return o;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the second opinion never ended");
+    }
+
+    #[tokio::test]
+    async fn several_ais_answer_argue_and_are_compared() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let gpt = Arc::new(ScriptedLlm::new(vec![Message::assistant("Rust."), Message::assistant(format!("Still Rust, whatever [B] says.{ARGUED}")), Message::assistant(COMPARED)]));
+        let gemini = Arc::new(ScriptedLlm::new(vec![Message::assistant("Go."), Message::assistant(format!("Go.{ARGUED}"))]));
+        let [a, b] = team_accounts(&h, gpt.clone(), gemini.clone()).await;
+        let ask = json!({"question": "Rust or Go?", "members": [{"account": a}, {"account": b}], "rounds": 1});
+        let plan = h.json("POST", "/opinions/plan", ask.clone()).await;
+        assert_eq!((plan["forecast"]["calls"].as_u64(), plan["voices"][1]["name"].as_str()), (Some(5), Some("Gemini")), "{plan}");
+        assert!(gpt.requests.lock().unwrap().is_empty(), "the price comes before the first call");
+        let made = h.json("POST", "/opinions", ask).await;
+        let id = made["id"].as_str().unwrap();
+        let o = opinion_end(&h, id).await;
+        assert_eq!((o["stage"].as_str(), o["comparison"]["by"].as_str()), (Some("done"), Some("ChatGPT")), "{o}");
+        assert_eq!(o["voices"][0]["said"][1]["text"], "Still Rust, whatever Gemini says.");
+        assert_eq!(o["comparison"]["differ"][0]["sides"][1], json!({"who": ["Gemini"], "says": "ChatGPT ignores build time"}));
+        {
+            let asked = gemini.requests.lock().unwrap();
+            assert!(!asked[0].messages[1].text().contains("Rust."), "the first answers are given without the others'");
+            assert!(asked[1].messages[1].text().contains("Rust.") && asked.iter().all(|r| r.tools.is_empty()));
+        }
+        // Taken into a conversation once, where Heron can go on from it.
+        let chat = h.json("POST", &format!("/opinions/{id}/chat"), json!({})).await["session_id"].as_str().unwrap().to_string();
+        assert_eq!(h.json("POST", &format!("/opinions/{id}/chat"), json!({})).await["session_id"], chat.as_str());
+        let texts = chat_texts(&h, &chat);
+        assert!(texts.len() == 2 && texts[0] == "Rust or Go?" && texts[1].contains("### Where they disagree"), "{texts:?}");
+        assert_eq!(h.json("GET", "/opinions", Value::Null).await["opinions"][0]["differ"], 1);
+        h.json("DELETE", &format!("/opinions/{id}"), Value::Null).await;
+        assert_eq!(h.send("GET", &format!("/opinions/{id}"), Value::Null).await.status, 404);
+    }
+
+    #[tokio::test]
+    async fn an_answer_in_a_chat_is_judged_without_asking_for_it_again() {
+        let settled = "\n```opinion\n{\"disagree\": false}\n```";
+        let main = Arc::new(ScriptedLlm::new(vec![Message::assistant("Paris."), Message::assistant(format!("Paris.{settled}")), Message::assistant(r#"{"answer": "Paris."}"#)]));
+        let h = harness(main.clone(), true, |_| {}).await;
+        h.chat(json!({"message": "Capital of France?"})).await.all().await;
+        let chat = h.app.store.list_sessions(10, false).unwrap()[0].id.clone();
+        let [a, b] = team_accounts(&h, scripted(vec![Message::assistant("Paris!"), Message::assistant(format!("Paris!{settled}"))]), Arc::new(FailingLlm("429: You have hit your usage limit. Try again in 3 hours."))).await;
+        let ask = json!({"session_id": chat, "members": [{"account": a}, {"account": b}], "rounds": 2});
+        // Heron suggests the others, and never the model that answered.
+        let plan = h.json("POST", "/opinions/plan", json!({"session_id": chat})).await;
+        assert_eq!(plan["voices"].as_array().unwrap().iter().map(|v| v["account"].as_str().unwrap()).collect::<Vec<_>>(), ["settings", &a, &b], "{plan}");
+        assert_eq!(h.send("POST", "/opinions", json!({"session_id": chat})).await.status, 400, "the owner says whom to ask");
+        let made = h.json("POST", "/opinions", ask.clone()).await;
+        assert_eq!((made["question"].as_str(), made["voices"][0]["said"][0]["text"].as_str()), (Some("Capital of France?"), Some("Paris.")));
+        let o = opinion_end(&h, made["id"].as_str().unwrap()).await;
+        assert_eq!(o["stage"], "done", "{o}");
+        assert_eq!(o["voices"][0]["said"].as_array().unwrap().len(), 2, "one round was enough: {o}");
+        assert!(o["notes"][0].as_str().unwrap().contains("skipped the last round"));
+        assert!(o["voices"][2]["left"].as_str().unwrap().contains("usage limit") && crate::accounts::limited_until(&h.app.store, &b).is_some());
+        assert_eq!(main.requests.lock().unwrap().len(), 3);
+        h.json("POST", &format!("/opinions/{}/chat", made["id"].as_str().unwrap()), json!({})).await;
+        assert!(chat_texts(&h, &chat).last().unwrap().starts_with("**Second opinion** from Heron, ChatGPT\n"));
+        // Words from a conversation that holds a credential go to nobody else.
+        h.app.store.kv_set(&format!("egress-gate:secret-read:{chat}"), "1").unwrap();
+        assert_eq!(h.send("POST", "/opinions", ask).await.status, 400);
+        h.json("DELETE", &format!("/sessions/{chat}"), Value::Null).await;
+        assert_eq!(h.json("GET", "/opinions", Value::Null).await["opinions"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_second_opinion_that_cannot_be_paid_does_not_start_and_one_voice_is_no_comparison() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let gpt = Arc::new(ScriptedLlm::new(vec![Message::assistant("Yes.")]));
+        let [a, b] = team_accounts(&h, gpt.clone(), Arc::new(FailingLlm("401: bad key"))).await;
+        let ask = json!({"question": "Is it?", "members": [{"account": a}, {"account": b}]});
+        h.json("POST", "/usage/spending", json!({"month": 0.01})).await;
+        assert!(h.json("POST", "/opinions/plan", ask.clone()).await["forecast"]["blocked"].is_string());
+        assert_eq!(h.send("POST", "/opinions", ask.clone()).await.status, 400);
+        assert!(gpt.requests.lock().unwrap().is_empty());
+        h.json("POST", "/usage/spending", json!({"month": null})).await;
+        let made = h.json("POST", "/opinions", ask).await;
+        let o = opinion_end(&h, made["id"].as_str().unwrap()).await;
+        assert_eq!((o["stage"].as_str(), o["voices"][0]["said"][0]["text"].as_str()), (Some("failed"), Some("Yes.")), "{o}");
+        assert_eq!(h.send("POST", "/opinions", json!({"question": "", "members": [{"account": a}, {"account": b}]})).await.status, 400);
+        assert_eq!(h.send("POST", "/opinions", json!({"question": "x", "members": [{"account": a}]})).await.status, 400);
+    }
+
+    /// A model that never answers.
+    struct SilentLlm;
+
+    #[async_trait::async_trait]
+    impl Llm for SilentLlm {
+        async fn chat(&self, _: ChatRequest, _: crate::llm::DeltaFn<'_>) -> Result<ChatResponse> {
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_second_opinion_can_be_stopped_and_only_one_runs() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let [a, b] = team_accounts(&h, scripted(vec![Message::assistant("Yes.")]), Arc::new(SilentLlm)).await;
+        let ask = json!({"question": "Is it?", "members": [{"account": a}, {"account": b}]});
+        let id = h.json("POST", "/opinions", ask.clone()).await["id"].as_str().unwrap().to_string();
+        assert_eq!(h.send("POST", "/opinions", ask.clone()).await.status, 409);
+        while h.json("GET", &format!("/opinions/{id}"), Value::Null).await["voices"][0]["said"] == json!([]) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let o = h.json("POST", &format!("/opinions/{id}/stop"), json!({})).await;
+        assert_eq!((o["stage"].as_str(), o["voices"][0]["said"][0]["text"].as_str()), (Some("stopped"), Some("Yes.")));
+        assert_eq!(h.send("POST", &format!("/opinions/{id}/chat"), json!({})).await.status, 400);
+        assert_eq!(h.send("POST", "/opinions", ask).await.status, 201);
+    }
+
     fn in_office(office: &Value, id: &str) -> Value {
         office["agents"].as_array().unwrap().iter().find(|a| a["id"] == id).cloned().unwrap_or(Value::Null)
     }

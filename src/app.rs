@@ -2937,6 +2937,7 @@ pub fn expire_conversations(store: &Store, cfg: &crate::config::ConversationsCon
     keep.extend(store.sessions_with_open_approvals()?);
     keep.extend(store.sessions_older_than(cutoff)?.into_iter().filter(|id| running.contains(id)));
     let deleted = store.expire_sessions(cutoff, &keep)?;
+    crate::opinion::expire(store, cutoff)?;
     if deleted > 0 {
         store.audit("", "expire_conversations", &cfg.expire_after_days.to_string(), "allow", &format!("deleted {deleted}"));
     }

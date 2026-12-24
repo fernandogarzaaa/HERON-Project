@@ -76,6 +76,8 @@ public final class AppModel {
     public private(set) var startedOffers: [StartedOffer] = []
     public let agents: AgentsStore
     public let teams: TeamsStore
+    /// Several AIs on one question.
+    public let opinions: OpinionStore
     /// Agents in video calls.
     public let calls: CallsStore
     public let office: OfficeStore
@@ -179,6 +181,7 @@ public final class AppModel {
         activity = ActivityStore(client: client)
         agents = AgentsStore(client: client)
         teams = TeamsStore(client: client)
+        opinions = OpinionStore(client: client)
         calls = CallsStore(client: client)
         office = OfficeStore(client: client)
         inherit = InheritStore(client: client)
