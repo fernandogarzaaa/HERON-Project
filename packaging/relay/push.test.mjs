@@ -76,12 +76,12 @@ test("a phone on a development build goes to Apple's sandbox, at normal priority
 test("a Live Activity and a call go to their own topics, with only the box inside", async () => {
   const phone = await address();
   const live = await address({ kind: "activity", phone });
-  const ok = await call("/v1/push", { address: live, box: BOX, event: "end", timestamp: 1798200000, stale: 1798200600 });
+  const ok = await call("/v1/push", { address: live, box: BOX, event: "end", timestamp: 1798200000, stale: 1798200600, dismiss: 1798200300 });
   assert.equal(ok.status, 200);
   assert.equal(sent[0].headers["apns-topic"], "app.heron.phone.push-type.liveactivity");
   assert.equal(sent[0].headers["apns-push-type"], "liveactivity");
-  assert.deepEqual(JSON.parse(sent[0].body), { aps: { timestamp: 1798200000, event: "end", "content-state": { v: 1, box: BOX }, "stale-date": 1798200600 } });
-  for (const bad of [{}, { timestamp: "now" }, { timestamp: 1, event: "start" }, { timestamp: 1, stale: -1 }]) assert.equal((await call("/v1/push", { address: live, box: BOX, ...bad })).status, 400, JSON.stringify(bad));
+  assert.deepEqual(JSON.parse(sent[0].body), { aps: { timestamp: 1798200000, event: "end", "content-state": { v: 1, box: BOX }, "stale-date": 1798200600, "dismissal-date": 1798200300 } });
+  for (const bad of [{}, { timestamp: "now" }, { timestamp: 1, event: "start" }, { timestamp: 1, stale: -1 }, { timestamp: 1, dismiss: 2 }, { timestamp: 1, event: "end", dismiss: "now" }]) assert.equal((await call("/v1/push", { address: live, box: BOX, ...bad })).status, 400, JSON.stringify(bad));
 
   const ring = await address({ kind: "call", phone });
   assert.equal((await call("/v1/push", { address: ring, box: BOX })).status, 200);

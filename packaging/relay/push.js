@@ -121,14 +121,15 @@ export async function register(request, env) {
 const isTime = (value) => Number.isSafeInteger(value) && value >= 0;
 
 /** What the phone receives. The words here are the only readable ones; the rest is in the box. */
-function payload(kind, box, { event = "update", timestamp, stale }) {
+function payload(kind, box, { event = "update", timestamp, stale, dismiss }) {
   const heron = { v: 1, box };
   if (kind === "call") return { heron };
   if (kind === "alert") return { aps: { alert: { title: "Heron", body: "Open Heron to see what's new." }, "mutable-content": 1, sound: "default" }, heron };
   if (event !== "update" && event !== "end") throw new Refused(400, "event must be update or end.");
   if (!isTime(timestamp)) throw new Refused(400, "timestamp must be a time in seconds.");
   if (stale !== undefined && !isTime(stale)) throw new Refused(400, "stale must be a time in seconds.");
-  return { aps: { timestamp, event, "content-state": heron, ...(stale !== undefined && { "stale-date": stale }) } };
+  if (dismiss !== undefined && !(event === "end" && isTime(dismiss))) throw new Refused(400, "dismiss must be a time in seconds, and goes with event end.");
+  return { aps: { timestamp, event, "content-state": heron, ...(stale !== undefined && { "stale-date": stale }), ...(dismiss !== undefined && { "dismissal-date": dismiss }) } };
 }
 
 export async function push(request, env) {

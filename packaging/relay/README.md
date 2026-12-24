@@ -85,7 +85,7 @@ that only for a real phone with this app, so a made-up one gets 410 and no addre
 | `urgent` | `true` to deliver at once. Calls always are |
 | `collapse` | A later notification with the same value replaces the earlier one. Use a random value, not a name: Apple can read it |
 | `expires` | When to stop trying, in seconds since 1970 |
-| `timestamp`, `event`, `stale` | For an activity only: when this was true (required), `update` or `end`, and when it goes stale |
+| `timestamp`, `event`, `stale`, `dismiss` | For an activity only: when this was true (required), `update` or `end`, when it goes stale, and with `end`, when it leaves the Lock Screen |
 
 | Answer | Meaning |
 | --- | --- |
