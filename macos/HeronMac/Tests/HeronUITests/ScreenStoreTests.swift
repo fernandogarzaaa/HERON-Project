@@ -1519,7 +1519,9 @@ final class ScreenStoreTests: XCTestCase {
     func testDisplayPreferencesPersistUnderTheDocumentedKeys() {
         let defaults = TestDefaults.make()
         let p = DisplayPreferences(defaults: defaults)
-        XCTAssertEqual(p.avatarStyle, .ripple)
+        XCTAssertEqual(p.avatarStyle, .figure)
+        XCTAssertEqual(AvatarStyle.allCases.first, .figure)
+        XCTAssertEqual(AvatarStyle.figure.title, "3D")
         XCTAssertEqual(p.theme, .dusk)
         XCTAssertEqual(p.accentColor, .system)
         XCTAssertEqual(p.appearance, .system)

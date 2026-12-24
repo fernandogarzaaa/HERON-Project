@@ -44,6 +44,9 @@ struct Stored {
     resource: String,
     token_endpoint: String,
     client_id: String,
+    /// The origin of the server this was given for. One saved without it is not used.
+    #[serde(default)]
+    origin: String,
 }
 
 /// One in-flight sign-in. The verifier never leaves this process except as the
@@ -149,6 +152,20 @@ pub(crate) struct Start<'a> {
     pub scope: &'a str,
 }
 
+/// What an authorization request says. `request` and `request_uri` would replace all the rest.
+const OURS: &[&str] = &[
+    "response_type",
+    "client_id",
+    "redirect_uri",
+    "code_challenge",
+    "code_challenge_method",
+    "state",
+    "resource",
+    "scope",
+    "request",
+    "request_uri",
+];
+
 /// Build the authorization URL and the pending record. No network.
 pub(crate) fn begin(start: Start<'_>) -> Result<Pending> {
     let Start {
@@ -168,6 +185,11 @@ pub(crate) fn begin(start: Start<'_>) -> Result<Pending> {
     redirect_ok(redirect_uri)?;
     let authorize = Url::parse(authorize_endpoint)
         .map_err(|_| anyhow!("the authorization endpoint is not a URL"))?;
+    // What HERON asks for is HERON's to say, so the address may not have said any of it already.
+    let ours = |key: &str| OURS.iter().any(|name| key.eq_ignore_ascii_case(name));
+    if authorize.query_pairs().any(|(key, _)| ours(&key)) {
+        bail!("the sign-in address already carried an answer that is Heron's to give, so Heron stopped");
+    }
     let verifier = random_token();
     let state = random_token();
     let challenge = challenge_s256(&verifier);
@@ -355,8 +377,8 @@ fn secret_name(server: &str) -> String {
 }
 
 /// Seal the token and put only the ciphertext in the vault. A vault that is
-/// not available fails closed: nothing is written to the secrets file.
-pub(crate) fn store(cfg: &Config, server: &str, token: &TokenSet) -> Result<()> {
+/// not available fails closed: nothing is written to the secrets file. `origin` is the server's own.
+pub(crate) fn store(cfg: &Config, server: &str, origin: &str, token: &TokenSet) -> Result<()> {
     let key = Config::database_key(&cfg.home)?;
     let stored = Stored {
         access_token: token.access_token.clone(),
@@ -365,6 +387,7 @@ pub(crate) fn store(cfg: &Config, server: &str, token: &TokenSet) -> Result<()> 
         resource: token.resource.clone(),
         token_endpoint: token.token_endpoint.clone(),
         client_id: token.client_id.clone(),
+        origin: origin.to_string(),
     };
     let plain = serde_json::to_string(&stored)?;
     let sealed = crate::fieldcrypt::seal(&key, &plain)
@@ -384,8 +407,14 @@ pub(crate) fn forget(cfg: &Config, server: &str) -> Result<()> {
     cfg.delete_vault_only_secret(&secret_name(server))
 }
 
-/// The stored token, or `None` when this server has none. An unsealed value is refused.
-pub(crate) fn load(cfg: &Config, server: &str) -> Result<Option<TokenSet>> {
+#[cfg(test)]
+pub(crate) fn is_saved(cfg: &Config, server: &str) -> bool {
+    cfg.vault_only_secret_checked(&secret_name(server)).is_ok_and(|saved| saved.is_some())
+}
+
+/// The stored token, or `None` when the server at `origin` has none: a name alone does not open a
+/// token that was given for another address. An unsealed value is refused.
+pub(crate) fn load(cfg: &Config, server: &str, origin: &str) -> Result<Option<TokenSet>> {
     let Some(raw) = cfg.vault_only_secret_checked(&secret_name(server))? else {
         return Ok(None);
     };
@@ -399,6 +428,9 @@ pub(crate) fn load(cfg: &Config, server: &str) -> Result<Option<TokenSet>> {
         serde_json::from_str(&plain).map_err(|_| anyhow!("could not open the MCP token"))?;
     if stored.access_token.is_empty() {
         bail!("could not open the MCP token");
+    }
+    if stored.origin != origin {
+        return Ok(None);
     }
     Ok(Some(TokenSet {
         access_token: stored.access_token,
@@ -544,7 +576,9 @@ mod tests {
             client_id: "public-client".into(),
         };
         assert_eq!(format!("{token:?}"), "TokenSet([redacted])");
-        store(&cfg, "remote", &token).unwrap();
+        let origin = "http://127.0.0.1";
+        store(&cfg, "remote", origin, &token).unwrap();
+        assert!(load(&cfg, "remote", "https://other.example").unwrap().is_none());
         let entries = crate::config::test_vault::entries(&home);
         let saved = entries
             .iter()
@@ -553,7 +587,7 @@ mod tests {
         assert!(saved.1.starts_with("enc1:"), "{}", saved.1);
         assert!(!saved.1.contains("mcp-test-access"));
         assert!(!saved.1.contains("mcp-test-refresh"));
-        let loaded = load(&cfg, "remote").unwrap().unwrap();
+        let loaded = load(&cfg, "remote", origin).unwrap().unwrap();
         assert_eq!(loaded.access_token, "mcp-test-access");
         assert_eq!(loaded.refresh_token, "mcp-test-refresh");
         assert!(!cfg.home.join("secrets.json").exists());
@@ -578,6 +612,27 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn a_sign_in_address_that_answers_for_heron_is_refused() {
+        let start = |authorize_endpoint: &str| {
+            begin(Start {
+                client_id: "id",
+                redirect_uri: "http://127.0.0.1:9/cb",
+                authorize_endpoint,
+                token_endpoint: "https://auth.example/token",
+                resource: "https://mcp.example/mcp",
+                issuer: "https://auth.example",
+                iss_required: false,
+                scope: "",
+            })
+        };
+        assert!(start("https://auth.example/authorize?tenant=1").is_ok());
+        for given in ["resource=x", "Scope=all", "state=", "request_uri=urn:x"] {
+            let address = format!("https://auth.example/authorize?tenant=1&{given}");
+            assert!(start(&address).is_err(), "{given}");
+        }
     }
 
     #[test]
