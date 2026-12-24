@@ -110,6 +110,8 @@ final class PhoneCall: AvatarVoice {
             }
         }
         say("Hi, it's \(name). I'm listening.")
+        // Nothing can be heard in the demo here, so it goes on with something said for you.
+        if ears == nil { takes(HeardPhrase(words: "What are you working on?")) }
     }
 
     /// Ends the call and the talking. Work the agent was asked to do goes on in its conversation.
