@@ -18,6 +18,8 @@ public protocol CoreClientProtocol: Sendable {
     func show(_ request: ShowRequest) async throws -> Data
     /// Conversations with their own copy of a project (`CopyRequest` names the routes). Throws `CopyRefusal` when the core refuses.
     func copies(_ request: CopyRequest) async throws -> Data
+    /// Connected apps and plugins (`/api/apps`, `/api/plugins`).
+    func plugins(_ request: PluginsRequest) async throws -> Data
     /// What the endpoint line said. `backgroundOwner == false` shows the "another Heron" banner.
     var endpoint: CoreEndpoint { get }
 

@@ -54,6 +54,7 @@ const HINTS: &[(&str, &[&str])] = &[
     ("save_automation", &["automate", "automation", "automatic", "every", "whenever", "daily", "weekly", "recurring", "monitor", "routine"]),
     ("save_skill", &["skill", "procedure", "workflow"]),
     ("upcoming_events", &["calendar", "event", "meeting", "agenda", "appointment", "today", "tomorrow", "week", "schedule", "busy", "free"]),
+    ("open_connector", &["connect", "connected", "connector", "plugin", "app", "apps", "notion", "linear", "github", "todoist", "airtable", "sentry", "stripe", "hubspot", "granola"]),
     ("page_watch", &["watch", "monitor", "track", "change", "price", "notify", "alert"]),
     ("recent_activity", &["recently", "lately", "working", "activity", "yesterday", "continue", "resume"]),
     ("session_search", &["earlier", "previous", "before", "last", "conversation", "chat", "discussed", "talked", "said"]),

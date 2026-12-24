@@ -1,6 +1,6 @@
 # HERON Connector Hub, Credential Vault and Proactivity — Architecture
 
-**Status: Phase 0 metadata and vault foundation. Custom connector execution is disabled.** A catalog entry is never evidence that HERON can authenticate to that service.
+**Status: remote MCP apps work, with a sign-in or a key, and are described in [features/plugins.md](features/plugins.md).** That page is the current reference for connecting apps and for plugins. This document keeps the original plan. What it says about the older `/api/connectors/custom` registrations still holds: they are metadata only and never run. A catalog entry is never evidence that HERON can authenticate to that service.
 
 ## Research and interoperability
 

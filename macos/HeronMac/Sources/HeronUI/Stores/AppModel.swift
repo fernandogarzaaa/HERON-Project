@@ -3,7 +3,7 @@ import Observation
 import HeronCore
 
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
-    case today, chat, inbox, memory, tasks, schedules, activity, agents, office, sessions, shown, runs, evolution, calls
+    case today, chat, inbox, memory, tasks, schedules, activity, agents, office, sessions, shown, runs, evolution, calls, plugins
     public var id: String { rawValue }
     public var title: String {
         switch self {
@@ -28,13 +28,14 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         case .runs: "list.bullet.indent"
         case .evolution: "arrow.triangle.2.circlepath"
         case .calls: "video"
+        case .plugins: "puzzlepiece.extension"
         }
     }
     /// The sidebar's two groups, in the order of `allCases`, so the ⌘ digits still count down the sidebar.
     public static let everyday: [Destination] = [.today, .chat, .inbox, .memory, .tasks, .schedules]
     public static let behindTheScenes: [Destination] = allCases.filter { !everyday.contains($0) }
     /// Pages reached from the sidebar and the Go menu only.
-    private static let unnumbered: Set<Destination> = [.office, .sessions, .shown, .evolution, .calls]
+    private static let unnumbered: Set<Destination> = [.office, .sessions, .shown, .evolution, .calls, .plugins]
     /// ⌘1 to ⌘9 for nine of the pages.
     public var shortcutDigit: Int? {
         guard !Self.unnumbered.contains(self) else { return nil }
@@ -97,6 +98,8 @@ public final class AppModel {
     public let memoryReview: MemoryReviewStore
     /// The Schedules screen's recipe sheet.
     public let recipes: RecipesStore
+    /// Connected apps and plugins.
+    public let plugins: PluginsStore
     public let runs: RunsStore
     /// Self-evolution: sensed limitations and owner-accepted upgrades.
     public let evolution: EvolutionStore
@@ -193,6 +196,7 @@ public final class AppModel {
         askRules = AskRulesStore(client: client)
         memoryReview = MemoryReviewStore(client: client)
         recipes = RecipesStore(client: client)
+        plugins = PluginsStore(client: client, open: { urlOpener.open($0) })
         runs = RunsStore(client: client)
         evolution = EvolutionStore(client: client, poster: notifier)
         organism = OrganismStore()
@@ -637,6 +641,7 @@ public final class AppModel {
         case .runs: await runs.load()
         case .evolution: await evolution.load()
         case .calls: await calls.load()
+        case .plugins: await plugins.load()
         }
     }
 

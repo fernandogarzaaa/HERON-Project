@@ -412,6 +412,8 @@ async fn use_skill(args: &Value, ctx: &ToolCtx) -> Result<String> {
     crate::show::note_use(&ctx.store, &ctx.session_id, name)?;
     match crate::skills::find(&ctx.cfg.skills_dir(), name) {
         Some(s) => Ok(format!("# Skill: {}\n\n{}", s.name, s.body)),
+        // A room is shared with other people, who were not shown what the owner installed.
+        None if ctx.store.session_origin(&ctx.session_id).as_deref() != Some("channel") && crate::plugins::has(&ctx.cfg.home, name) => crate::plugins::read_skill(&ctx.cfg.home, name, opt_str(args, "file")),
         None => {
             let names: Vec<String> = crate::skills::load_all(&ctx.cfg.skills_dir()).into_iter().map(|s| s.name).collect();
             bail!("no skill named '{name}'. Available: {}", if names.is_empty() { "(none)".into() } else { names.join(", ") })
@@ -669,8 +671,8 @@ pub fn tools() -> Vec<FnTool> {
         },
         FnTool {
             name: "use_skill",
-            description: "Load the full instructions of a skill listed under 'Available skills' before doing a task it covers.",
-            parameters: schema(json!({"name": {"type": "string"}}), &["name"]),
+            description: "Load the full instructions of a skill listed under 'Available skills' or 'Plugin skills' before doing a task it covers.",
+            parameters: schema(json!({"name": {"type": "string"}, "file": {"type": "string", "description": "One of a plugin skill's extra files, by the name it was listed with"}}), &["name"]),
             summary: |a| field("name")(a),
             risk: safe,
             detail: None,
