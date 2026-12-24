@@ -1,0 +1,227 @@
+import Foundation
+
+/// Everything the phone asks of a computer.
+public protocol HeronLink: Sendable {
+    func hello() async throws -> Hello
+    func today() async throws -> Today
+    func workers() async throws -> [Worker]
+    func conversations() async throws -> [Conversation]
+    func transcript(_ id: String) async throws -> Transcript
+    func needs() async throws -> [Need]
+    func answer(_ need: Need, allow: Bool) async throws
+    /// Send a message and return the conversation it went to. Without `session` a new one starts.
+    func send(_ text: String, session: String?, agent: String?) async throws -> String
+    func stop(_ session: String) async throws
+    /// Everything that happens on the computer from now on, or after `since`. It ends with an error
+    /// when the computer can't be reached any more.
+    func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error>
+}
+
+public enum LinkError: LocalizedError, Equatable {
+    case unreachable
+    /// The computer removed this phone.
+    case notPaired(String)
+    case busy
+    case refused(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .unreachable: "Your computer doesn't answer. Check that it is awake and that Heron is open. Away from home, both need Tailscale."
+        case .notPaired(let why), .refused(let why): why
+        case .busy: "Heron is still replying in this conversation. Stop it first, or wait."
+        }
+    }
+}
+
+/// A paired computer over HTTPS that accepts only the certificate from the scanned code.
+public actor ComputerLink: HeronLink {
+    private let computer: Computer
+    private let session: URLSession
+    /// The address that answered last.
+    private var good: String?
+
+    public init(_ computer: Computer) {
+        self.computer = computer
+        session = Self.session(computer.fingerprint)
+    }
+
+    deinit { session.invalidateAndCancel() }
+
+    private static func session(_ fingerprint: String) -> URLSession {
+        let settings = URLSessionConfiguration.ephemeral
+        settings.timeoutIntervalForRequest = 30
+        settings.waitsForConnectivity = false
+        return URLSession(configuration: settings, delegate: PinnedTrust(fingerprint: fingerprint), delegateQueue: nil)
+    }
+
+    // MARK: Pairing
+
+    private struct Paired: Decodable { var id: String; var key: String; var computer: String }
+    private struct Refusal: Decodable { var error: String? }
+
+    /// Trade the scanned code for a key of this phone's own.
+    public static func pair(_ link: PairLink, phoneName: String) async throws -> Computer {
+        let session = session(link.fingerprint)
+        defer { session.finishTasksAndInvalidate() }
+        // The code works once, so it goes to one address that is known to answer.
+        guard let host = await firstToAnswer(link.hosts, port: link.port, session: session) else { throw LinkError.unreachable }
+        let body = try JSONEncoder().encode(["code": link.code, "name": phoneName])
+        let data = try await fetch(request(host, link.port, "/pair", key: "", body: body), session)
+        let made = try Wire.decode(Paired.self, data)
+        return Computer(id: made.id, name: made.computer, hosts: link.hosts, port: link.port, fingerprint: link.fingerprint, key: made.key)
+    }
+
+    // MARK: Requests
+
+    static func request(_ host: String, _ port: Int, _ path: String, query: [URLQueryItem] = [], key: String, body: Data? = nil) -> URLRequest {
+        var parts = URLComponents()
+        (parts.scheme, parts.host, parts.port, parts.path) = ("https", host, port, "/api" + path)
+        if !query.isEmpty { parts.queryItems = query }
+        // Hosts are checked when a link is read and when the computer sends new ones.
+        var request = URLRequest(url: parts.url ?? URL(string: "https://invalid.invalid")!)
+        if !key.isEmpty { request.setValue(key, forHTTPHeaderField: "x-heron-token") }
+        if let body {
+            request.httpMethod = "POST"
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "content-type")
+        }
+        return request
+    }
+
+    /// The first address behind which the pinned certificate answers. Nothing secret is sent to find out.
+    private static func firstToAnswer(_ hosts: [String], port: Int, session: URLSession) async -> String? {
+        await withTaskGroup(of: String?.self) { group in
+            for host in hosts {
+                group.addTask {
+                    var probe = request(host, port, "/phone", key: "")
+                    probe.timeoutInterval = 8
+                    return (try? await session.data(for: probe)) == nil ? nil : host
+                }
+            }
+            for await host in group {
+                if let host {
+                    group.cancelAll()
+                    return host
+                }
+            }
+            return nil
+        }
+    }
+
+    private func host() async throws -> String {
+        if let good { return good }
+        guard let found = await Self.firstToAnswer(computer.hosts, port: computer.port, session: session) else { throw LinkError.unreachable }
+        good = found
+        return found
+    }
+
+    private static func check(_ response: URLResponse, _ body: Data) throws {
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard !(200..<300).contains(status) else { return }
+        let why = (try? Wire.decode(Refusal.self, body))?.error
+        switch status {
+        case 401: throw LinkError.notPaired(why ?? "This phone is not paired with this computer.")
+        case 409: throw LinkError.busy
+        case 428: throw LinkError.refused("Open Heron on your computer and read its notice first.")
+        default: throw LinkError.refused(why ?? "Your computer answered with an error (\(status)).")
+        }
+    }
+
+    private static func fetch(_ request: URLRequest, _ session: URLSession) async throws -> Data {
+        let (data, response): (Data, URLResponse)
+        do { (data, response) = try await session.data(for: request) } catch let e as URLError {
+            if e.code == .cancelled { throw CancellationError() }
+            throw LinkError.unreachable
+        }
+        try check(response, data)
+        return data
+    }
+
+    private func call(_ path: String, body: Data? = nil) async throws -> Data {
+        let request = Self.request(try await host(), computer.port, path, key: computer.key, body: body)
+        do { return try await Self.fetch(request, session) } catch LinkError.unreachable {
+            // The phone may have changed networks. Only a question is safe to ask twice.
+            good = nil
+            guard body == nil else { throw LinkError.unreachable }
+            return try await Self.fetch(Self.request(try await host(), computer.port, path, key: computer.key), session)
+        }
+    }
+
+    private func get<T: Decodable>(_ type: T.Type, _ path: String) async throws -> T { try Wire.decode(type, try await call(path)) }
+
+    private struct Message: Encodable { var message: String; var session_id: String?; var agent: String? }
+
+    // MARK: HeronLink
+
+    public func hello() async throws -> Hello { try await get(Hello.self, "/phone") }
+    public func today() async throws -> Today { try await get(Today.self, "/today") }
+    public func workers() async throws -> [Worker] { try await get(Office.self, "/office").agents }
+    public func conversations() async throws -> [Conversation] { try await get([Conversation].self, "/sessions") }
+    public func transcript(_ id: String) async throws -> Transcript { try await get(Transcript.self, "/sessions/\(id)") }
+
+    public func needs() async throws -> [Need] {
+        async let live = get([Need].self, "/approvals/live")
+        async let parked = get([Need].self, "/approvals")
+        return try await live + parked
+    }
+
+    public func answer(_ need: Need, allow: Bool) async throws {
+        switch need.kind {
+        case .live(let id): _ = try await call("/approve", body: JSONEncoder().encode(["id": id, "decision": allow ? "once" : "deny"]))
+        case .parked(let id): _ = try await call("/approvals/\(id)", body: JSONEncoder().encode(["action": allow ? "approve" : "dismiss"]))
+        }
+    }
+
+    public func send(_ text: String, session sid: String?, agent: String?) async throws -> String {
+        let body = try JSONEncoder().encode(Message(message: text, session_id: sid, agent: agent))
+        let request = Self.request(try await host(), computer.port, "/chat", key: computer.key, body: body)
+        // The answer is a stream of the reply. Its first event names the conversation; the rest comes
+        // through `events`, and the reply goes on when this connection ends.
+        for try await event in stream(request) {
+            if let id = event.sessionId { return id }
+        }
+        throw LinkError.unreachable
+    }
+
+    public func stop(_ session: String) async throws { _ = try await call("/cancel", body: JSONEncoder().encode(["session_id": session])) }
+
+    public nonisolated func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error> {
+        AsyncThrowingStream { out in
+            let task = Task {
+                do {
+                    let query = since.map { [URLQueryItem(name: "since", value: "\($0)")] } ?? []
+                    var request = Self.request(try await host(), computer.port, "/events", query: query, key: computer.key)
+                    // The computer says something at least every 15 seconds.
+                    request.timeoutInterval = 45
+                    for try await event in await stream(request) { out.yield(event) }
+                    throw LinkError.unreachable
+                } catch { out.finish(throwing: error) }
+            }
+            out.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    private func forgetAddress() { good = nil }
+
+    private func stream(_ request: URLRequest) -> AsyncThrowingStream<HeronEvent, Error> {
+        AsyncThrowingStream { [session] out in
+            let task = Task {
+                do {
+                    let (bytes, response) = try await session.bytes(for: request)
+                    if (response as? HTTPURLResponse)?.statusCode != 200 {
+                        var body = Data()
+                        for try await byte in bytes.prefix(4096) { body.append(byte) }
+                        try Self.check(response, body)
+                    }
+                    var lines = EventLines()
+                    for try await byte in bytes { if let event = lines.feed(byte) { out.yield(event) } }
+                    out.finish()
+                } catch let e as URLError where e.code != .cancelled {
+                    forgetAddress()
+                    out.finish(throwing: LinkError.unreachable)
+                } catch { out.finish(throwing: error) }
+            }
+            out.onTermination = { _ in task.cancel() }
+        }
+    }
+}

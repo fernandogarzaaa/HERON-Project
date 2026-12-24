@@ -1,0 +1,10 @@
+// The one place for the app's identity. The team is empty on purpose: set it in Signing.local.xcconfig,
+// which git ignores, or on the command line (DEVELOPMENT_TEAM=...).
+HERON_PHONE_ID = app.heron.phone
+PRODUCT_BUNDLE_IDENTIFIER = $(HERON_PHONE_ID)
+DEVELOPMENT_TEAM =
+CODE_SIGN_STYLE = Automatic
+MARKETING_VERSION = 0.4.2
+CURRENT_PROJECT_VERSION = 1
+
+#include? "Signing.local.xcconfig"

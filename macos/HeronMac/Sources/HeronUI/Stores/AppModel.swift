@@ -82,6 +82,7 @@ public final class AppModel {
     public let inherit: InheritStore
     /// Conversations with their own copy of a project.
     public let copies: CopiesStore
+    public let phones: PhonesStore
     /// "Always ask" rules, opened from the Activity screen.
     public let askRules: AskRulesStore
     /// The Memory screen's review sheet.
@@ -180,6 +181,7 @@ public final class AppModel {
         office = OfficeStore(client: client)
         inherit = InheritStore(client: client)
         copies = CopiesStore(client: client)
+        phones = PhonesStore(client: client)
         askRules = AskRulesStore(client: client)
         memoryReview = MemoryReviewStore(client: client)
         recipes = RecipesStore(client: client)

@@ -134,7 +134,7 @@ impl WebApprover {
         let (tx, mut rx) = oneshot::channel();
         let event = json!({"type": "approval", "id": id, "tool": req.tool, "summary": req.summary, "risk": req.risk.label(), "detail": req.detail,
             "always_rule": req.always_rule, "can_always": req.can_always(), "can_session": req.can_session(), "tainted": req.tainted, "bot": self.bot});
-        self.state.approvals.lock().unwrap().insert(id.to_string(), super::PendingApproval { session_id: self.session_id.clone(), run_id: self.run_id.clone(), event: event.clone(), tx });
+        self.state.approvals.lock().unwrap().insert(id.to_string(), super::PendingApproval { session_id: self.session_id.clone(), run_id: self.run_id.clone(), event: event.clone(), call: super::approvals::AskedCall::of(req), tx });
         // The approval waits on the bus, not on one connection: any client can answer it.
         app.events.publish(&self.session_id, &self.run_id, event);
         let wait = Duration::from_secs(app.cfg().server.approval_timeout_secs);
@@ -205,6 +205,12 @@ pub(super) fn session_busy() -> Response {
 }
 
 pub(super) async fn chat(State(st): super::S, Json(body): Json<ChatBody>) -> std::result::Result<Response, super::ApiError> {
+    send_message(&st, body, Turn::Typed)
+}
+
+/// A message the owner typed, here (`Turn::Typed`) or on a paired phone (`Turn::Phone`).
+pub(super) fn send_message(st: &Arc<super::ServerState>, body: ChatBody, turn: Turn) -> std::result::Result<Response, super::ApiError> {
+    let phone = turn == Turn::Phone;
     let shared = crate::senses::parse(&body.attachments).map_err(|e| super::bad(&e))?;
     let mut message = body.message.trim().to_string();
     if message.is_empty() {
@@ -218,9 +224,17 @@ pub(super) async fn chat(State(st): super::S, Json(body): Json<ChatBody>) -> std
         return Err(super::ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
     }
     if let Some(id) = body.session_id.as_deref().filter(|id| crate::team::is_team(&st.app.store, id)) {
-        return super::team::message(&st, id, &message, shared);
+        // A team's bots run at the desktop's settings, which a phone's message may not use.
+        if phone {
+            return Err(super::ApiError(StatusCode::FORBIDDEN, "Write to a team at the Mac for now. From the phone you can write to Heron or to one agent.".into()));
+        }
+        return super::team::message(st, id, &message, shared);
     }
-    let route = crate::agents::route_chat(&st.app.store, body.session_id.as_deref(), &message, body.agent.as_deref()).map_err(|e| {
+    if phone && body.session_id.as_deref().is_some_and(|id| crate::team::is_member(&st.app.store, id)) {
+        return Err(super::bad("This belongs to a team. Write to the team's chat at the Mac."));
+    }
+    let from = if phone { crate::agent::Origin::Phone } else { crate::agent::Origin::User };
+    let route = crate::agents::route_chat(&st.app.store, body.session_id.as_deref(), &message, body.agent.as_deref(), from).map_err(|e| {
         let msg = e.to_string();
         if msg == "empty" {
             super::bad("Type a message first.")
@@ -230,9 +244,10 @@ pub(super) async fn chat(State(st): super::S, Json(body): Json<ChatBody>) -> std
             super::ApiError(StatusCode::BAD_REQUEST, msg)
         }
     })?;
-    let while_busy = body.while_busy.filter(|_| shared.is_empty());
+    // A waiting message is read by the run in progress, at that run's settings, so a phone's never waits.
+    let while_busy = body.while_busy.filter(|_| shared.is_empty() && !phone);
     if let Some(when) = while_busy {
-        if let Some(kept) = keep_waiting(&st, &route.session_id, &route.text, when)? {
+        if let Some(kept) = keep_waiting(st, &route.session_id, &route.text, when)? {
             return Ok(kept);
         }
     }
@@ -241,10 +256,10 @@ pub(super) async fn chat(State(st): super::S, Json(body): Json<ChatBody>) -> std
     }
     let mut session = Session::load(&st.app.store, &route.session_id).map_err(|e| super::ApiError(StatusCode::NOT_FOUND, e.to_string()))?;
     session.shared = shared;
-    let answer = launch_run(&st, session, route.text.clone(), Turn::Typed, None);
+    let answer = launch_run(st, session, route.text.clone(), turn, None);
     // Another message got in first, after the check above.
     if let (StatusCode::CONFLICT, Some(when)) = (answer.status(), while_busy) {
-        if let Some(kept) = keep_waiting(&st, &route.session_id, &route.text, when)? {
+        if let Some(kept) = keep_waiting(st, &route.session_id, &route.text, when)? {
             return Ok(kept);
         }
     }
@@ -425,6 +440,9 @@ pub(super) enum RunStage {
 pub(super) enum Turn {
     /// The owner typed it, or approved the work.
     Typed,
+    /// The owner typed it on a paired phone: the phone's ceiling applies, and the computer is not
+    /// offered to drive.
+    Phone,
     /// Runs under the `room` policy.
     Spoken,
     /// Heron, looking after the conversation's pull request (`look_after.rs`).
@@ -485,6 +503,14 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     if spoken {
         agent.policy = st.app.channel_policy(crate::link::ROOM);
     }
+    if turn == Turn::Phone {
+        agent.policy = st.app.channel_policy(crate::permissions::PHONE_CALL);
+        // A conversation begun at the Mac keeps the Mac's own standing in the egress and desktop
+        // checks, so a phone's message in it is held at ask, whatever ceiling is saved.
+        if st.app.store.session_origin(&sid).as_deref() != Some(crate::agent::Origin::Phone.as_str()) {
+            agent.policy.set_mode(crate::permissions::cap_mode(agent.policy.mode(), Mode::Ask));
+        }
+    }
     if turn == Turn::SelfStarted {
         agent.policy = st.app.self_started_policy();
         agent.token_limit = Some(crate::team::MAX_TOKENS);
@@ -494,7 +520,7 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     let sink = st.app.sink_for(&sid, &run_id);
     let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.folder_for(&sid).unwrap_or_else(|_| st.app.workspace.clone()), st.app.store.clone(), sink.clone());
     st.app.snapshot_run(&run_id);
-    let turned = super::inherit::run_turn(&st, &agent, &mut session, &message, &sink, &run_id, matches!(turn, Turn::Typed | Turn::Spoken));
+    let turned = super::inherit::run_turn(&st, &agent, &mut session, &message, &sink, &run_id, matches!(turn, Turn::Typed | Turn::Phone | Turn::Spoken));
     let outcome = crate::agent::in_run(frame, turned).await;
     if turn == Turn::PullRequest {
         // Before the conversation is free, so nothing written after this can go out with the fix.
@@ -513,7 +539,7 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     }
     st.app.publish_outcome(&sid, &run_id, outcome.as_deref());
     // Nothing is learned from a spoken turn or from a pull request's findings: neither is the owner's typing.
-    if let (Ok(text), Turn::Typed | Turn::SelfStarted) = (&outcome, turn) {
+    if let (Ok(text), Turn::Typed | Turn::Phone | Turn::SelfStarted) = (&outcome, turn) {
         let learned = agent.learn(&session, &message, text).await;
         if !learned.is_empty() {
             st.app.events.publish(&sid, &run_id, json!({"type": "learned", "items": learned}));
@@ -569,6 +595,24 @@ pub(super) struct ApproveBody {
 }
 
 pub(super) async fn approve(State(st): super::S, Json(b): Json<ApproveBody>) -> super::ApiResult {
+    settle(&st, b)
+}
+
+/// The same from a paired phone: no, or yes to this one call when a phone may allow it.
+pub(super) fn approve_from_phone(st: &Arc<super::ServerState>, b: ApproveBody) -> super::ApiResult {
+    if b.decision != "deny" {
+        // An id is never reused and its call never changes, so the check still holds when it is taken.
+        let call = st.approvals.lock().unwrap().get(&b.id).map(|p| (p.session_id.clone(), p.call.clone()));
+        if let Some((sid, call)) = call {
+            if b.decision != "once" || !super::approvals::phone_may_allow(st, &sid, &call) {
+                return Err(super::auth::approve_at_the_mac());
+            }
+        }
+    }
+    settle(st, b)
+}
+
+fn settle(st: &super::ServerState, b: ApproveBody) -> super::ApiResult {
     let Some(pending) = st.approvals.lock().unwrap().remove(&b.id) else {
         return Err(super::ApiError(StatusCode::NOT_FOUND, "That request is no longer waiting for an answer.".into()));
     };

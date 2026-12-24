@@ -12,6 +12,7 @@ mod copies;
 mod look_after;
 mod memory;
 mod approvals;
+mod phones;
 mod voice;
 mod settings;
 mod schedules;
@@ -59,6 +60,7 @@ struct PendingApproval {
     run_id: String,
     /// The `approval` event as published, so a client that missed it can get it back (`GET /api/approvals/live`).
     event: Value,
+    call: approvals::AskedCall,
     tx: oneshot::Sender<Approval>,
 }
 pub struct ServerState {
@@ -84,6 +86,8 @@ pub struct ServerState {
     skill_checks: team::SkillChecks,
     /// Shared things a team's bots have not had a turn to take yet, by the bot's own conversation.
     shared: Mutex<HashMap<String, Vec<crate::senses::Share>>>,
+    /// The door paired phones come in by.
+    phones: phones::Door,
 }
 impl ServerState {
     fn new(app: Arc<App>, token: String, loopback_only: bool, oauth_http: crate::oauth::ProviderHttp) -> Arc<ServerState> {
@@ -91,7 +95,7 @@ impl ServerState {
         if let Err(e) = app.store.hold_all_waiting() {
             eprintln!("could not hold the waiting messages: {e:#}");
         }
-        Arc::new(ServerState { app, token, loopback_only, approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default(), installs: crate::install::Installs::real(), logins: Default::default(), skill_checks: Default::default(), shared: Default::default() })
+        Arc::new(ServerState { app, token, loopback_only, approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default(), installs: crate::install::Installs::real(), logins: Default::default(), skill_checks: Default::default(), shared: Default::default(), phones: Default::default() })
     }
 
     /// The run is over: clear its entry. False when a cancel got there first, in which case the
@@ -186,6 +190,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(connectors::routes())
         .merge(voice::routes())
         .merge(approvals::routes())
+        .merge(phones::routes())
         .merge(channels::routes())
         .merge(oauth::routes())
         .merge(providers::routes())
@@ -287,6 +292,7 @@ pub async fn start_endpoint(app: Arc<App>, bind: &str, port: u16) -> Result<Star
         eprintln!("heron: upgrade health check could not finish: {err:#}");
     }
     let (router, state) = build(app.clone(), token.clone(), addr.ip().is_loopback(), crate::oauth::ProviderHttp::Live, crate::install::Installs::real());
+    phones::resume(&state).await;
     tokio::spawn(inherit::watch(state));
     let task = match tls {
         Some(tls) => {

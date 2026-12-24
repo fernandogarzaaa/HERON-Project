@@ -62,6 +62,11 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         return data
     }
 
+    public func phones(_ request: PhoneRequest) async throws -> Data {
+        let wire = request.wire
+        return try await send(wire.method, wire.path)
+    }
+
     public func office(_ request: OfficeRequest) async throws -> Data {
         let wire = request.wire
         let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil

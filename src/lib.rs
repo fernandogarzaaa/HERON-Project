@@ -61,6 +61,7 @@ pub mod oauth;
 pub mod observe;
 pub mod organism;
 pub mod permissions;
+pub mod phones;
 pub mod pocket;
 pub mod recipes;
 pub mod persona;

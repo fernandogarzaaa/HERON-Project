@@ -533,7 +533,10 @@ pub fn agent_label(store: &Store, id: &str) -> String {
 
 /// Pick the agent and the thread for one typed message. An explicit agent wins over `@Name`.
 /// A message for a different agent than the thread opens a new thread and keeps a link back.
-pub fn route_chat(store: &Store, session_id: Option<&str>, message: &str, explicit: Option<&str>) -> Result<ChatRoute> {
+///
+/// `from` is where the owner is typing: `User` at this computer, `Phone` from a paired phone. A thread
+/// opened here gets it as its origin, so a phone's thread is never taken for one from the desktop.
+pub fn route_chat(store: &Store, session_id: Option<&str>, message: &str, explicit: Option<&str>, from: crate::agent::Origin) -> Result<ChatRoute> {
     let agents = load(store)?;
     let (agent_id, text) = if let Some(explicit) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
         (resolve_explicit(&agents, explicit)?, message.trim().to_string())
@@ -548,14 +551,14 @@ pub fn route_chat(store: &Store, session_id: Option<&str>, message: &str, explic
     }
     let text = text.trim().to_string();
     let (session_id, from_session) = match session_id.filter(|s| !s.is_empty()) {
-        None => (crate::agent::Session::create(store, "")?.id, None),
+        None => (crate::agent::Session::create_with_origin(store, "", from)?.id, None),
         Some(id) => {
             let old = crate::agent::Session::load(store, id)?;
             if session_agent(store, id) == agent_id {
                 (id.to_string(), None)
             } else {
                 // A thread Heron opened on its own (an accepted suggestion) stays not-the-owner's in the new one.
-                let origin = if old.owner_typed { crate::agent::Origin::User } else { crate::agent::Origin::Proactive };
+                let origin = if old.owner_typed { from } else { crate::agent::Origin::Proactive };
                 let opened = crate::agent::Session::create_with_origin(store, "", origin)?;
                 store.kv_set(&format!("session_from:{}", opened.id), id)?;
                 // Outside content read in the old thread travels with it: switching agents never cleans it.
@@ -789,22 +792,22 @@ mod tests {
     fn a_message_for_another_agent_opens_a_new_thread() {
         let store = Store::in_memory().unwrap();
         save(&store, &mango()).unwrap();
-        let first = route_chat(&store, None, "hello", None).unwrap();
+        let first = route_chat(&store, None, "hello", None, crate::agent::Origin::User).unwrap();
         assert_eq!(first.agent_id, "heron");
         assert!(first.from_session.is_none());
-        let next = route_chat(&store, Some(&first.session_id), "@Mango water the beds", None).unwrap();
+        let next = route_chat(&store, Some(&first.session_id), "@Mango water the beds", None, crate::agent::Origin::User).unwrap();
         assert_eq!(next.agent_id, "mango");
         assert_eq!(next.text, "water the beds");
         assert_eq!(next.from_session.as_deref(), Some(first.session_id.as_str()));
         assert_eq!(session_from(&store, &next.session_id).as_deref(), Some(first.session_id.as_str()));
-        let stayed = route_chat(&store, Some(&next.session_id), "and the paths", None).unwrap();
+        let stayed = route_chat(&store, Some(&next.session_id), "and the paths", None, crate::agent::Origin::User).unwrap();
         assert_eq!(stayed.session_id, next.session_id);
-        let picked = route_chat(&store, Some(&next.session_id), "@Mango ignored", Some("heron")).unwrap();
+        let picked = route_chat(&store, Some(&next.session_id), "@Mango ignored", Some("heron"), crate::agent::Origin::User).unwrap();
         assert_eq!(picked.agent_id, "heron");
         assert_eq!(picked.text, "@Mango ignored");
-        assert!(route_chat(&store, None, "@Mango?", None).unwrap_err().to_string() == "empty");
+        assert!(route_chat(&store, None, "@Mango?", None, crate::agent::Origin::User).unwrap_err().to_string() == "empty");
         assert!(store.kv_read(&format!("tainted:{}", next.session_id)).unwrap().is_none());
-        assert!(route_chat(&store, None, "hi", Some("missing")).unwrap_err().to_string() == "unknown_agent");
+        assert!(route_chat(&store, None, "hi", Some("missing"), crate::agent::Origin::User).unwrap_err().to_string() == "unknown_agent");
     }
 
     #[test]
@@ -813,7 +816,7 @@ mod tests {
         save(&store, &mango()).unwrap();
         let read_outside = crate::agent::Session::create_with_origin(&store, "", crate::agent::Origin::Proactive).unwrap().id;
         store.kv_set(&format!("tainted:{read_outside}"), "1").unwrap();
-        for moved in [route_chat(&store, Some(&read_outside), "@Mango go on", None).unwrap(), route_chat(&store, Some(&read_outside), "go on", Some("mango")).unwrap()] {
+        for moved in [route_chat(&store, Some(&read_outside), "@Mango go on", None, crate::agent::Origin::User).unwrap(), route_chat(&store, Some(&read_outside), "go on", Some("mango"), crate::agent::Origin::User).unwrap()] {
             assert_ne!(moved.session_id, read_outside);
             let session = crate::agent::Session::load(&store, &moved.session_id).unwrap();
             assert!(session.tainted.load(std::sync::atomic::Ordering::SeqCst));

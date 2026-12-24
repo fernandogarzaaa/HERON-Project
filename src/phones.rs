@@ -1,0 +1,355 @@
+//! The owner's paired phones.
+//!
+//! A phone is paired by scanning a code the Mac shows. The code works once, for five minutes, and
+//! gives the phone a key of its own. Heron keeps only the key's SHA-256, so a copy of the database
+//! lets nobody in, and removing a phone ends its key without touching the others.
+
+use crate::store::Store;
+use anyhow::{bail, Result};
+use serde::{Deserialize, Serialize};
+use sha2::Digest;
+
+const KEY: &str = "phones";
+const PORT: &str = "phones:port";
+/// How long a pairing code works.
+pub const CODE_SECS: i64 = 300;
+/// Wrong codes before the waiting one is thrown away.
+const MAX_TRIES: u8 = 5;
+/// The most phones paired at once.
+pub const MAX_PHONES: usize = 10;
+/// `last_seen` is written at most this often.
+const SEEN_EVERY_SECS: i64 = 300;
+const MAX_NAME_CHARS: usize = 40;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Phone {
+    pub id: String,
+    pub name: String,
+    /// SHA-256 of the phone's key, in hex. Never sent to a client.
+    key_hash: String,
+    pub added: i64,
+    pub last_seen: i64,
+}
+
+fn hash(secret: &str) -> String {
+    sha2::Sha256::digest(secret.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Equal without stopping at the first difference.
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+fn clean_name(name: &str) -> String {
+    let name: String = name.chars().filter(|c| !c.is_control()).collect::<String>().trim().chars().take(MAX_NAME_CHARS).collect();
+    if name.is_empty() { "iPhone".into() } else { name }
+}
+
+pub fn list(store: &Store) -> Result<Vec<Phone>> {
+    Ok(match store.kv_read(KEY)? {
+        Some(saved) => serde_json::from_str(&saved)?,
+        None => vec![],
+    })
+}
+
+/// Change the saved phones in one step, so two changes at once cannot lose one of them. A list that
+/// cannot be read is left as it is.
+fn change<T>(store: &Store, edit: impl FnOnce(&mut Vec<Phone>) -> Result<T>) -> Result<T> {
+    let mut out = Err(anyhow::anyhow!("the list of phones could not be changed"));
+    store.kv_update(KEY, |old| {
+        let saved = old.unwrap_or_else(|| "[]".into());
+        let mut phones: Vec<Phone> = match serde_json::from_str(&saved) {
+            Ok(phones) => phones,
+            Err(e) => {
+                out = Err(anyhow::anyhow!("the list of phones could not be read: {e}"));
+                return saved;
+            }
+        };
+        out = edit(&mut phones);
+        match (&out, serde_json::to_string(&phones)) {
+            (Ok(_), Ok(new)) => new,
+            _ => saved,
+        }
+    })?;
+    out
+}
+
+/// Save a new phone. Returns it with its key, which is never stored or shown again.
+pub fn add(store: &Store, name: &str) -> Result<(Phone, String)> {
+    let key = crate::server::new_token();
+    let now = crate::util::now_ts();
+    let phone = Phone { id: uuid::Uuid::new_v4().simple().to_string(), name: clean_name(name), key_hash: hash(&key), added: now, last_seen: now };
+    let saved = phone.clone();
+    change(store, move |phones| {
+        if phones.len() >= MAX_PHONES {
+            bail!("{MAX_PHONES} phones are already paired. Remove one first.");
+        }
+        phones.push(saved);
+        Ok(())
+    })?;
+    Ok((phone, key))
+}
+
+/// Remove a phone, so its key stops working. False when it was not there.
+pub fn remove(store: &Store, id: &str) -> Result<bool> {
+    change(store, |phones| {
+        let before = phones.len();
+        phones.retain(|p| p.id != id);
+        Ok(phones.len() < before)
+    })
+}
+
+/// The phone this key belongs to. None for an unknown key, and when the list cannot be read.
+pub fn by_key(store: &Store, key: &str) -> Option<Phone> {
+    let given = hash(key);
+    let mut found = None;
+    for phone in list(store).ok()? {
+        if same(&phone.key_hash, &given) {
+            found = Some(phone);
+        }
+    }
+    found
+}
+
+/// Note that a phone was here just now.
+pub fn seen(store: &Store, phone: &Phone) {
+    let now = crate::util::now_ts();
+    if now - phone.last_seen < SEEN_EVERY_SECS {
+        return;
+    }
+    let noted = change(store, |phones| {
+        if let Some(p) = phones.iter_mut().find(|p| p.id == phone.id) {
+            p.last_seen = now;
+        }
+        Ok(())
+    });
+    if let Err(e) = noted {
+        eprintln!("heron: could not note when a phone was last here: {e:#}");
+    }
+}
+
+/// The port phones know, kept so they find Heron again after a restart.
+pub fn port(store: &Store) -> Option<u16> {
+    store.kv_get(PORT).and_then(|p| p.parse().ok())
+}
+
+pub fn set_port(store: &Store, port: u16) -> Result<()> {
+    store.kv_set(PORT, &port.to_string())
+}
+
+/// The one pairing code that is waiting to be scanned. Only in memory: it ends with Heron.
+#[derive(Default)]
+pub struct Pairing(Option<Code>);
+
+struct Code {
+    hash: String,
+    until: i64,
+    tries: u8,
+}
+
+impl Pairing {
+    /// A new code. It replaces the one before it.
+    pub fn start(&mut self, now: i64) -> (String, i64) {
+        let code = crate::server::new_token();
+        let until = now + CODE_SECS;
+        self.0 = Some(Code { hash: hash(&code), until, tries: 0 });
+        (code, until)
+    }
+
+    pub fn stop(&mut self) {
+        self.0 = None;
+    }
+
+    pub fn waiting(&self, now: i64) -> bool {
+        self.0.as_ref().is_some_and(|c| now < c.until)
+    }
+
+    /// Whether `code` is the waiting one. A right code is used up, and so is one guessed at too often.
+    pub fn take(&mut self, code: &str, now: i64) -> bool {
+        let Some(waiting) = self.0.as_mut() else { return false };
+        if now >= waiting.until {
+            self.0 = None;
+            return false;
+        }
+        if same(&waiting.hash, &hash(code)) {
+            self.0 = None;
+            return true;
+        }
+        waiting.tries += 1;
+        if waiting.tries >= MAX_TRIES {
+            self.0 = None;
+        }
+        false
+    }
+}
+
+/// Where a phone may find this computer: its name on the local network, then its addresses. A
+/// Tailscale address is among them when Tailscale runs, which is how the phone gets here from away.
+pub fn hosts() -> Vec<String> {
+    let mut hosts: Vec<String> = local_name().into_iter().collect();
+    for ip in addresses() {
+        if usable(ip) && !hosts.contains(&ip.to_string()) {
+            hosts.push(ip.to_string());
+        }
+    }
+    hosts
+}
+
+/// Not this computer's own address, and not one a network card gives itself when it has no network.
+fn usable(ip: std::net::Ipv4Addr) -> bool {
+    !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified()
+}
+
+/// This computer's name for people.
+pub fn computer_name() -> String {
+    host_name().map(|n| n.trim_end_matches(".local").to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| "My computer".into())
+}
+
+/// `<name>.local`, which phones on the same network can look up. None when the name is something else.
+fn local_name() -> Option<String> {
+    let name = host_name()?;
+    let first = name.strip_suffix(".local").unwrap_or(&name);
+    (!first.is_empty() && first.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')).then(|| format!("{first}.local"))
+}
+
+#[cfg(unix)]
+fn host_name() -> Option<String> {
+    let mut buf = [0u8; 256];
+    // SAFETY: the buffer and its length belong together; one byte is kept so it always ends in 0.
+    let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len() - 1) } == 0;
+    let end = buf.iter().position(|b| *b == 0)?;
+    ok.then(|| String::from_utf8_lossy(&buf[..end]).into_owned()).filter(|n| !n.is_empty())
+}
+
+#[cfg(not(unix))]
+fn host_name() -> Option<String> {
+    std::env::var("COMPUTERNAME").ok().filter(|n| !n.is_empty())
+}
+
+#[cfg(unix)]
+fn addresses() -> Vec<std::net::Ipv4Addr> {
+    let mut found = vec![];
+    let mut first: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs fills `first` with a list that stays valid until freeifaddrs, and each
+    // address is read as IPv4 only when its family says it is.
+    unsafe {
+        if libc::getifaddrs(&mut first) != 0 {
+            return found;
+        }
+        let mut next = first;
+        while let Some(entry) = next.as_ref() {
+            if entry.ifa_flags & libc::IFF_UP as libc::c_uint != 0 {
+                if let Some(address) = entry.ifa_addr.as_ref().filter(|a| i32::from(a.sa_family) == libc::AF_INET) {
+                    let v4 = std::ptr::read_unaligned(std::ptr::from_ref(address).cast::<libc::sockaddr_in>());
+                    found.push(std::net::Ipv4Addr::from(u32::from_be(v4.sin_addr.s_addr)));
+                }
+            }
+            next = entry.ifa_next;
+        }
+        libc::freeifaddrs(first);
+    }
+    found
+}
+
+/// The address this computer would reach the internet from. Nothing is sent to find out.
+#[cfg(not(unix))]
+fn addresses() -> Vec<std::net::Ipv4Addr> {
+    let found = std::net::UdpSocket::bind("0.0.0.0:0").and_then(|s| {
+        s.connect("192.0.2.1:9")?;
+        s.local_addr()
+    });
+    match found.map(|a| a.ip()) {
+        Ok(std::net::IpAddr::V4(ip)) => vec![ip],
+        _ => vec![],
+    }
+}
+
+/// What the Mac's code says: where to find Heron, the certificate to accept, and the one-time code.
+pub fn link(hosts: &[String], port: u16, fingerprint: &str, code: &str) -> String {
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query.append_pair("v", "1");
+    for host in hosts {
+        query.append_pair("h", host);
+    }
+    query.append_pair("p", &port.to_string()).append_pair("f", &fingerprint.replace(':', "")).append_pair("c", code);
+    format!("heron://pair?{}", query.finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_phone_is_known_by_its_key_until_it_is_removed() {
+        let store = Store::in_memory().unwrap();
+        let (one, key_one) = add(&store, "  inan's\niPhone ").unwrap();
+        let (two, key_two) = add(&store, "").unwrap();
+        assert_eq!((one.name.as_str(), two.name.as_str()), ("inan'siPhone", "iPhone"));
+        assert_eq!(by_key(&store, &key_one).unwrap().id, one.id);
+        assert!(by_key(&store, "").is_none() && by_key(&store, &one.key_hash).is_none(), "the saved hash is not a key");
+        assert!(!store.kv_get(KEY).unwrap().contains(&key_one), "the key itself is never saved");
+        assert!(remove(&store, &one.id).unwrap());
+        assert!(!remove(&store, &one.id).unwrap());
+        assert!(by_key(&store, &key_one).is_none());
+        assert_eq!(by_key(&store, &key_two).unwrap().id, two.id);
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_lets_nobody_in_and_is_not_overwritten() {
+        let store = Store::in_memory().unwrap();
+        let (_, key) = add(&store, "a").unwrap();
+        store.kv_set(KEY, "damaged").unwrap();
+        assert!(by_key(&store, &key).is_none());
+        assert!(add(&store, "b").is_err() && remove(&store, "x").is_err());
+        assert_eq!(store.kv_get(KEY).as_deref(), Some("damaged"));
+    }
+
+    #[test]
+    fn there_is_a_limit_to_how_many_phones() {
+        let store = Store::in_memory().unwrap();
+        for _ in 0..MAX_PHONES {
+            add(&store, "p").unwrap();
+        }
+        assert!(add(&store, "one more").is_err());
+        assert_eq!(list(&store).unwrap().len(), MAX_PHONES);
+    }
+
+    #[test]
+    fn a_code_works_once_for_five_minutes_and_not_after_five_guesses() {
+        let mut pairing = Pairing::default();
+        assert!(!pairing.take("", 0), "nothing is waiting");
+        let (code, until) = pairing.start(100);
+        assert_eq!(until, 100 + CODE_SECS);
+        assert!(!pairing.take("wrong", 101));
+        assert!(pairing.take(&code, 102));
+        assert!(!pairing.take(&code, 103), "used up");
+
+        let (late, until) = pairing.start(100);
+        assert!(pairing.waiting(until - 1) && !pairing.waiting(until));
+        assert!(!pairing.take(&late, until));
+
+        let (guessed, _) = pairing.start(100);
+        for _ in 0..MAX_TRIES {
+            assert!(!pairing.take("wrong", 101));
+        }
+        assert!(!pairing.take(&guessed, 101), "too many guesses end the code");
+
+        let (old, _) = pairing.start(100);
+        let (new, _) = pairing.start(100);
+        assert!(!pairing.take(&old, 101) && pairing.take(&new, 101), "a new code replaces the old one");
+    }
+
+    #[test]
+    fn the_link_carries_every_address_and_no_colons() {
+        let link = link(&["mac.local".into(), "100.64.0.7".into()], 7879, "AB:CD", "secret");
+        assert_eq!(link, "heron://pair?v=1&h=mac.local&h=100.64.0.7&p=7879&f=ABCD&c=secret");
+    }
+
+    #[test]
+    fn addresses_a_phone_cannot_use_are_left_out() {
+        for (ip, want) in [("127.0.0.1", false), ("169.254.3.4", false), ("0.0.0.0", false), ("192.168.1.20", true), ("100.101.102.103", true)] {
+            assert_eq!(usable(ip.parse().unwrap()), want, "{ip}");
+        }
+        assert!(!hosts().iter().any(|h| h.starts_with("127.") || h.starts_with("169.254.")));
+    }
+}

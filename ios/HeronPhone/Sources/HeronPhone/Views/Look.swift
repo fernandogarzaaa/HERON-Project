@@ -1,0 +1,104 @@
+#if os(iOS)
+import SwiftUI
+
+/// Heron's colours, copied by hand from docs/designs/heron-mac-visual/tokens.json (Dusk). Gold is only for
+/// "waiting for you", violet only for something that came from outside.
+enum Look {
+    static let window = pair(0xFFFFFF, 0x1E1916)
+    static let raised = pair(0xF4F0EC, 0x28211D)
+    static let hairline = pair(0xE2DBD5, 0x3A302A)
+    static let ink = pair(0x221C19, 0xEEE8E3)
+    static let ink2 = pair(0x58504A, 0xB9AEA6)
+    static let accent = pair(0x0A64D8, 0x4FA3FF)
+    static let onAccent = pair(0xFFFFFF, 0x071A33)
+    static let waiting = pair(0x7A5500, 0xEDB92B)
+    static let waitingMark = pair(0xC98F00, 0xEDB92B)
+    static let outside = pair(0x5E4B8B, 0xBBA8E6)
+    static let outsideSoft = pair(0xECE7F5, 0x271F38)
+    static let danger = pair(0xA8261D, 0xF08A80)
+    static let dangerSoft = pair(0xFBE3E0, 0x3B1D1A)
+    static let ok = pair(0x24704F, 0x6EC49C)
+
+    private static func pair(_ light: UInt32, _ dark: UInt32) -> Color {
+        Color(uiColor: UIColor { UIColor(Color(hex: $0.userInterfaceStyle == .dark ? dark : light)) })
+    }
+
+    static let title = Font.system(.largeTitle, design: .serif, weight: .semibold)
+}
+
+extension Color {
+    init(hex: UInt32) {
+        self.init(.sRGB, red: Double(hex >> 16 & 0xFF) / 255, green: Double(hex >> 8 & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
+    }
+}
+
+/// An agent's face. Rings in water for now; the 3D characters take this place.
+struct AvatarView: View {
+    let state: Worker.State
+    var size = 36.0
+
+    private var color: Color { state == .waiting ? Look.waitingMark : state == .idle ? Look.ink2 : Look.accent }
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(color.opacity(0.35), lineWidth: size / 24)
+            Circle().stroke(color.opacity(0.7), lineWidth: size / 20).padding(size * 0.16)
+            Circle().fill(color).padding(size * 0.34)
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+/// The main button, and the quiet one beside it.
+struct WideButton: ButtonStyle {
+    var quiet = false
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.weight(.semibold))
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .padding(.horizontal, 12)
+            .foregroundStyle(quiet ? Look.ink : Look.onAccent)
+            .background(quiet ? Look.window : Look.accent, in: .rect(cornerRadius: 14))
+            .overlay { if quiet { RoundedRectangle(cornerRadius: 14).stroke(Look.hairline) } }
+            .opacity(!enabled ? 0.45 : configuration.isPressed ? 0.75 : 1)
+    }
+}
+
+/// Text with the simple marks a reply uses. Blocks of code stand apart.
+struct ReplyText: View {
+    let text: String
+
+    var body: some View {
+        // Every second piece between ``` marks is code; its first line may name the language.
+        let parts = text.components(separatedBy: "```")
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(parts.enumerated()), id: \.offset) { i, part in
+                if i % 2 == 1 {
+                    let lines = part.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+                    CodeBox(text: lines.count > 1 ? String(lines[1]) : part)
+                } else {
+                    let plain = part.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !plain.isEmpty {
+                        Text((try? AttributedString(markdown: plain, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(plain))
+                    }
+                }
+            }
+        }
+        .textSelection(.enabled)
+    }
+}
+
+struct CodeBox: View {
+    let text: String
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            Text(text.trimmingCharacters(in: .newlines)).font(.footnote.monospaced()).padding(12)
+        }
+        .background(Look.raised, in: .rect(cornerRadius: 12))
+    }
+}
+#endif

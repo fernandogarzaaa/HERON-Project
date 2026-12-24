@@ -65,6 +65,11 @@ jobs:
         run: |
           swift test --package-path macos/HeronMac
           swift test --package-path ios/HeronPhone
+      - name: Build the iPhone app
+        # Unsigned, for the simulator: the screens compile only for iOS, so the Swift tests don't cover them.
+        if: runner.os == 'macOS' && github.event_name == 'pull_request'
+        timeout-minutes: 10
+        run: xcodebuild -project ios/Heron/Heron.xcodeproj -scheme Heron -destination 'generic/platform=iOS Simulator' -quiet CODE_SIGNING_ALLOWED=NO build
       - name: Build the unsigned app
         if: runner.os == 'macOS' && github.event_name == 'pull_request'
         run: bash packaging/macos/build-app.sh --unsigned

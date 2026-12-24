@@ -129,7 +129,12 @@ pub(super) async fn list_approvals(State(st): super::S) -> super::ApiResult {
 /// `run_id`. A client that fell behind the bus (`resync`) reloads them here: the original events are
 /// not replayed, and `GET /api/approvals` lists only parked ones.
 pub(super) async fn list_live_approvals(State(st): super::S) -> super::ApiResult {
-    let mut live: Vec<Value> = st
+    Ok(Json(json!(live_approvals(&st).into_iter().map(|(event, _)| event).collect::<Vec<_>>())))
+}
+
+/// [`list_live_approvals`], each with the call it is about.
+pub(super) fn live_approvals(st: &super::ServerState) -> Vec<(Value, AskedCall)> {
+    let mut live: Vec<(Value, AskedCall)> = st
         .approvals
         .lock()
         .unwrap()
@@ -138,37 +143,60 @@ pub(super) async fn list_live_approvals(State(st): super::S) -> super::ApiResult
             let mut e = p.event.clone();
             e["session_id"] = json!(p.session_id);
             e["run_id"] = json!(p.run_id);
-            e
+            (e, p.call.clone())
         })
         .collect();
-    live.sort_by(|a, b| (a["session_id"].as_str(), a["id"].as_str()).cmp(&(b["session_id"].as_str(), b["id"].as_str())));
-    Ok(Json(json!(live)))
+    live.sort_by(|(a, _), (b, _)| (a["session_id"].as_str(), a["id"].as_str()).cmp(&(b["session_id"].as_str(), b["id"].as_str())));
+    live
+}
+
+/// The call an approval is about, as far as a phone's answer depends on it.
+#[derive(Clone)]
+pub(super) struct AskedCall {
+    tool: String,
+    summary: String,
+    risk: crate::permissions::Effect,
+    tainted: bool,
+    args: Value,
+}
+
+impl AskedCall {
+    pub(super) fn of(req: &ApprovalRequest) -> Self {
+        AskedCall { tool: req.tool.clone(), summary: req.summary.clone(), risk: req.risk, tainted: req.tainted, args: req.args.clone() }
+    }
+
+    /// None when the saved risk is one this Heron does not know.
+    pub(super) fn parked(p: &crate::store::ParkedApproval) -> Option<Self> {
+        let risk = crate::permissions::Effect::ALL.into_iter().find(|e| e.label() == p.risk)?;
+        Some(AskedCall { tool: p.tool.clone(), summary: p.summary.clone(), risk, tainted: p.tainted, args: serde_json::from_str(&p.args).unwrap_or(Value::Null) })
+    }
+}
+
+/// Whether another device may allow this call, once: the kind of call must be one a phone may allow,
+/// and the call is decided again under the phone ceiling, so one the ceiling would refuse
+/// (read-only, say) cannot be let through by a tap on the phone.
+pub(super) fn phone_may_allow(st: &super::ServerState, session_id: &str, asked: &AskedCall) -> bool {
+    crate::telegram::remote_approvable(asked.risk, asked.tainted, &asked.args) && {
+        let ctx = st.app.agent(Arc::new(crate::permissions::DenyAll)).tool_ctx(session_id);
+        ctx.tainted.store(asked.tainted, std::sync::atomic::Ordering::SeqCst);
+        let call = crate::permissions::Call { tool: &asked.tool, summary: &asked.summary, effect: asked.risk, read_target: None };
+        !matches!(st.app.channel_policy(crate::permissions::PHONE_CALL).decide(&call, &ctx), crate::permissions::Verdict::Deny(_))
+    }
 }
 
 pub(super) async fn answer_approval(State(st): super::S, peer: Option<axum::Extension<ConnectInfo<std::net::SocketAddr>>>, Path(id): Path<i64>, Json(b): Json<Value>) -> super::ApiResult {
-    let peer = peer.map(|p| p.0);
+    let remote = super::auth::from_another_device(&st, peer.map(|p| p.0).as_ref());
+    answer(&st, remote, id, &b).await
+}
+
+/// Allow or dismiss a parked call. `remote` is an answer from another device.
+pub(super) async fn answer(st: &Arc<super::ServerState>, remote: bool, id: i64, b: &Value) -> super::ApiResult {
     match b.get("action").and_then(|a| a.as_str()) {
         // Carried out on its own task: a client that stops waiting (a timeout, a closed window) must
         // not cancel the action halfway and leave it marked as running.
         Some("approve") => {
-            if super::auth::from_another_device(&st, peer.as_ref()) {
-                let allowed = st.app.store.get_approval(id).is_some_and(|p| {
-                    let risk = crate::permissions::Effect::ALL.into_iter().find(|e| e.label() == p.risk);
-                    let args = serde_json::from_str(&p.args).unwrap_or(Value::Null);
-                    risk.is_some_and(|risk| {
-                        crate::telegram::remote_approvable(risk, p.tainted, &args) && {
-                            // The call is decided again under the phone ceiling: a parked call the ceiling
-                            // would refuse (read-only, say) cannot be let through by a tap on the phone.
-                            let ctx = st.app.agent(Arc::new(crate::permissions::DenyAll)).tool_ctx(&p.session_id);
-                            ctx.tainted.store(p.tainted, std::sync::atomic::Ordering::SeqCst);
-                            let call = crate::permissions::Call { tool: &p.tool, summary: &p.summary, effect: risk, read_target: None };
-                            !matches!(st.app.channel_policy(crate::permissions::PHONE_CALL).decide(&call, &ctx), crate::permissions::Verdict::Deny(_))
-                        }
-                    })
-                });
-                if !allowed {
-                    return Err(super::auth::approve_at_the_mac());
-                }
+            if remote && !st.app.store.get_approval(id).is_some_and(|p| AskedCall::parked(&p).is_some_and(|call| phone_may_allow(st, &p.session_id, &call))) {
+                return Err(super::auth::approve_at_the_mac());
             }
             if let Some(tx) = crate::telegram::take_phone_turn(&st.app, id) {
                 // The turn was stopped (`stop`, `off`) and its task is gone: nobody is waiting, so

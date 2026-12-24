@@ -107,7 +107,7 @@ fn team_states(team: &Team, now: Option<Activity>, busy: bool) -> Vec<Activity> 
         .collect()
 }
 
-async fn get_office(State(st): super::S) -> super::ApiResult {
+pub(super) async fn get_office(State(st): super::S) -> super::ApiResult {
     let store = &st.app.store;
     let last = st.app.events.latest();
     let running: HashSet<String> = st.running.lock().unwrap().keys().cloned().collect();
