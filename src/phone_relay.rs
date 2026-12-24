@@ -145,7 +145,8 @@ async fn attend(room: &Room, door: SocketAddr, phones: &mut watch::Receiver<Vec<
                 }
                 if past(asked) >= PING_EVERY {
                     asked = SystemTime::now();
-                    socket.send(Message::text("ping")).await?;
+                    // Cloudflare answers this without waking the room, and does not bill it.
+                    socket.send(Message::Ping(Default::default())).await?;
                 }
             }
             said = socket.next() => {

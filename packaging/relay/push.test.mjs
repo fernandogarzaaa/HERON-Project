@@ -1,4 +1,4 @@
-// node --test packaging/push-relay/worker.test.mjs
+// node --test packaging/relay/push.test.mjs
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import relay from "./worker.js";

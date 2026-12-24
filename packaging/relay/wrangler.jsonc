@@ -2,6 +2,9 @@
   "name": "heron-relay",
   "main": "worker.js",
   "compatibility_date": "2026-12-01",
+  // No request is logged: the privacy policy says the relay keeps nothing.
+  "observability": { "enabled": false },
+  "logpush": false,
   "vars": {
     "APNS_TOPIC": "app.heron.phone"
   },
