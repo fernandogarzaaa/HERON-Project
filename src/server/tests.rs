@@ -1046,6 +1046,12 @@ use super::voice::MAX_SPEAK_CHARS;
             assert!(std::process::Command::new("git").arg("-C").arg(&h.app.workspace).args(args).status().unwrap().success());
         }
         std::fs::write(h.app.workspace.join("draft.txt"), "mine").unwrap();
+        // Any folder of the project can be named. One outside a project is refused.
+        std::fs::create_dir(h.app.workspace.join("docs")).unwrap();
+        let mut body = body;
+        body["folder"] = json!(copies.path());
+        assert_eq!(h.send("POST", "/teams", body.clone()).await.status, 400);
+        body["folder"] = json!(h.app.workspace.join("docs"));
         let made = h.json("POST", "/teams", body).await;
         let chat = made["session_id"].as_str().unwrap().to_string();
         let team = team_run(&h, &chat).await;

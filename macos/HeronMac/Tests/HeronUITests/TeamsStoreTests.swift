@@ -17,7 +17,7 @@ final class TeamsStoreTests: XCTestCase {
             switch request {
             case .accounts: Self.accounts
             case .plan: Self.plan
-            case .start: Data(#"{"session_id":"team-1","run_id":"r"}"#.utf8)
+            case .start(_, _, _, let copy): copy == TeamCopy(folder: "/work/site") ? Data(#"{"session_id":"team-1","run_id":"r"}"#.utf8) : nil
             default: nil
             }
         }
@@ -31,9 +31,12 @@ final class TeamsStoreTests: XCTestCase {
         XCTAssertEqual(store.roles?[.builder], 1)
         XCTAssertFalse(store.canStart, "a team needs a goal")
         store.goal = "Add tests"
+        store.startsInCopy = true
+        store.copyFolder = URL(fileURLWithPath: "/work/site")
         let chat = await store.start()
         XCTAssertEqual(chat, "team-1")
         XCTAssertEqual(store.goal, "")
+        XCTAssertFalse(store.startsInCopy, "the choice is for one team")
         await store.setPicked(.heron, false)
         XCTAssertNil(store.roles, "one bot is not a team")
     }
