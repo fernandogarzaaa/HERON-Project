@@ -260,6 +260,7 @@ struct DestinationView: View {
         case .runs: RunsView(model: model)
         case .evolution: EvolutionView(model: model)
         case .calls: CallsView(model: model)
+        case .plugins: PluginsView(model: model)
         }
     }
 }

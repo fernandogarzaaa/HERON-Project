@@ -199,6 +199,9 @@ async fn run_claimed(app: &App, id: &str, attended: bool, owner: &str) -> Result
     };
     let agent = agent_for(app, &execution);
     let session = Session::load(&app.store, &execution.session_id)?;
+    // As for a chat turn: connected apps' look-ups ask in work the owner did not just start.
+    let unasked = crate::mcp::unasked_key(&session.id);
+    if attended { app.store.kv_delete(&unasked)? } else { app.store.kv_set(&unasked, "1")? }
     let mut ctx = agent.tool_ctx(&session.id);
     ctx.tainted = session.tainted.clone();
     session.seen_urls.note(&serde_json::to_string(&execution.workflow)?);

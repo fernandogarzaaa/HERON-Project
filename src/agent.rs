@@ -559,9 +559,9 @@ impl PromptSource {
             PromptSource::RelevantUnconfirmed => &["## Possibly relevant memories"],
             PromptSource::OpenTasks => &["# Open tasks"],
             PromptSource::Ambient => &["# What you have noticed in the background"],
-            PromptSource::ConnectedSources => &["# Connected sources"],
+            PromptSource::ConnectedSources => &["# Connected sources", "# Connected apps"],
             PromptSource::Calendar => &["# Upcoming events"],
-            PromptSource::Skills => &["# Available skills"],
+            PromptSource::Skills => &["# Available skills", "# Plugin skills"],
             PromptSource::SessionSummary => &["# Summary of the earlier part of this conversation"],
         }
     }
@@ -637,8 +637,34 @@ impl Agent {
         self.ctx(session_id)
     }
 
+    /// `open_connector`, once an app is connected, and the tools of the apps this conversation has
+    /// opened. Their descriptions are the service's words, so offering them marks the conversation
+    /// before the model reads them.
+    fn app_schemas(&self, session: &Session) -> Vec<Value> {
+        let apps: Vec<_> = self.tools.apps().filter(|_| !self.in_shared_room(session)).map(|hub| crate::connect::tool::offered(hub, &crate::connect::tool::opened(hub, &session.messages))).unwrap_or_default();
+        if !apps.is_empty() && !session.tainted.swap(true, std::sync::atomic::Ordering::SeqCst) && session.persist {
+            let _ = self.store.kv_set(&format!("tainted:{}", session.id), "1");
+        }
+        let opener = self.tools.get(crate::connect::tool::NAME).filter(|_| self.has_apps());
+        opener.iter().chain(&apps).map(|tool| crate::tools::tool_schema(tool.as_ref())).collect()
+    }
+
+    /// A room is shared with other people, and the owner's connected apps are not.
+    fn in_shared_room(&self, session: &Session) -> bool {
+        self.store.session_origin(&session.id).as_deref() == Some(Origin::Channel.as_str())
+    }
+
+    fn has_apps(&self) -> bool {
+        self.tools.apps().is_some_and(|hub| !hub.ready().is_empty())
+    }
+
+    /// HERON's own tools, offered on every step. AXIOM may only name some of them, and with no app
+    /// connected `open_connector` is one of those.
     fn tool_schemas(&self) -> Vec<Value> {
         let mut t = self.tools.schemas();
+        if self.has_apps() {
+            t.retain(|tool| tool["function"]["name"] != crate::connect::tool::NAME);
+        }
         // Offered once the owner has added a computer, and it names them.
         let computers = crate::computers::describe(&self.store);
         t.retain_mut(|t| {
@@ -659,6 +685,17 @@ impl Agent {
         t
     }
 
+    /// Apps this conversation opened before HERON was restarted are opened again, so an agent can go
+    /// on with them. One that does not answer is left out, and the agent may try it again itself.
+    async fn reopen_apps(&self, session: &Session) {
+        let Some(hub) = self.tools.apps().filter(|_| !self.in_shared_room(session)) else { return };
+        for id in crate::connect::tool::opened(hub, &session.messages).keys() {
+            if hub.notes_of(id).is_none() && !hub.is_signed_out(id) {
+                let _ = hub.open(id).await;
+            }
+        }
+    }
+
     /// The system prompt, one block per `PromptSource`.
     async fn prompt_blocks(&self, session: &Session, input: &str) -> Vec<PromptBlock> {
         let now = chrono::Local::now();
@@ -675,7 +712,7 @@ impl Agent {
         }
         // A bot channel room is shared with other people: none of the owner's private context, and
         // not where the owner keeps files, how Heron is set to ask, or what skills the owner wrote.
-        let shared_room = self.store.session_origin(&session.id).as_deref() == Some(Origin::Channel.as_str());
+        let shared_room = self.in_shared_room(session);
         let workspace_line = if shared_room { String::new() } else { format!("- Workspace (default directory for files and commands): {}\n", self.workspace.display()) };
         let copy_line = match crate::project_copy::working_in(&self.store, &session.id) {
             Ok(Some(c)) if !shared_room => format!(
@@ -815,6 +852,12 @@ impl Agent {
                 }
                 blocks.push(PromptBlock { source: PromptSource::ConnectedSources, text });
             }
+            // Names only, which the owner chose. What a service says about itself stays out of the
+            // prompt until an agent opens it.
+            let apps: Vec<String> = if shared_room { vec![] } else { self.tools.apps().map(|hub| hub.ready().into_iter().map(|app| app.name).collect()).unwrap_or_default() };
+            if !apps.is_empty() {
+                blocks.push(PromptBlock { source: PromptSource::ConnectedSources, text: format!("\n# Connected apps\nThe user connected: {}. When a request concerns one of them, call `open_connector` with its name first; its tools are then yours to use.\n", apps.join(", ")) });
+            }
             let skills = if shared_room { vec![] } else { crate::skills::load_all(&self.cfg.skills_dir()) };
             if !skills.is_empty() {
                 let mut text = String::from("\n# Available skills\nLoad one with `use_skill` before doing a task it covers.\n");
@@ -822,6 +865,10 @@ impl Agent {
                     text.push_str(&format!("- {}: {}\n", s.name, s.description));
                 }
                 blocks.push(PromptBlock { source: PromptSource::Skills, text });
+            }
+            let plugins = if shared_room { String::new() } else { crate::plugins::prompt(&self.cfg.home) };
+            if !plugins.is_empty() {
+                blocks.push(PromptBlock { source: PromptSource::Skills, text: format!("\n# Plugin skills\nFrom plugins the user added. Load one with `use_skill`, by the name shown, before doing a task it covers.\n{plugins}") });
             }
         }
         if let Some(text) = turn_context {
@@ -1004,12 +1051,15 @@ impl Agent {
             self.store.observe("chat", &session.id, crate::util::now_ts()); // when the user is active, not what they said
         }
         let (system, cache_prefix) = self.system_prompt(session, input).await;
+        self.reopen_apps(session).await;
         let tools = self.tool_schemas();
+        let mut app_tools = self.app_schemas(session);
         // Remote MCP tool and skill descriptions are outside content, and they are in `tools` above.
         // Taint the turn before the model sees them. A stdio server does not set this flag.
         if self.tools.outside_descriptions() && !session.tainted.swap(true, std::sync::atomic::Ordering::SeqCst) && session.persist {
             let _ = self.store.kv_set(&format!("tainted:{}", session.id), "1");
         }
+        let mut opened_app = false;
         let mut repeats = crate::repeat::RepeatGuard::default();
         let max_repeats = self.cfg.agent.max_repeats;
         let mut stopped: Option<String> = None;
@@ -1048,11 +1098,18 @@ impl Agent {
                 }
             }
             self.compact_if_needed(session, sink).await;
+            if opened_app {
+                app_tools = self.app_schemas(session);
+                opened_app = false;
+            }
             let mut messages = Vec::with_capacity(session.messages.len() + 1);
             messages.push(Self::system_message(system.clone(), cache_prefix));
             messages.extend(session.messages.iter().cloned());
 
-            let offered = if self.cfg.axiom.tools_on() { crate::axiom::tools::select(&tools, &session.messages) } else { crate::axiom::tools::Selection { tools: tools.clone(), saved: 0 } };
+            let mut offered = if self.cfg.axiom.tools_on() { crate::axiom::tools::select(&tools, &session.messages) } else { crate::axiom::tools::Selection { tools: tools.clone(), saved: 0 } };
+            // The owner connected these to be used, and the agent opened them for this conversation, so
+            // they are always described in full.
+            offered.tools.extend(app_tools.iter().cloned());
             let s = sink.clone();
             // A request sent to the cheaper model moves to the main one once it proves to need real work.
             let model = if let Some(pin) = &pin {
@@ -1128,6 +1185,7 @@ impl Agent {
             let mut stop = None;
             for (call, mut result) in calls.iter().zip(results) {
                 let name = call.function.name.as_str();
+                opened_app |= name == crate::connect::tool::NAME;
                 let input: Value = serde_json::from_str(&call.function.arguments).unwrap_or(Value::Null);
                 let found = repeats.observe(max_repeats, name, &input, !crate::repeat::is_failure(name, &result), &result);
                 stop = stop.or(found);
@@ -1492,6 +1550,7 @@ impl Agent {
                     || (name == crate::browser::page_check::TOOL && crate::browser::page_check::shows_outside_content(&args))
                     || crate::vm::shell_output_is_untrusted(name, ctx.cfg.agent.shell_target())
                     || (name == "upcoming_events" && crate::sources::upcoming_listing_is_untrusted(&raw))
+                    || (name == "use_skill" && crate::plugins::is_outside_method(&raw))
                     || (name == "session_search" && crate::session_search::result_is_tainted(&raw))
                     || (name == crate::context_arch::READ_TOOL && crate::context_arch::output_is_tainted(&ctx.cfg.home, &ctx.session_id, args.get("handle").and_then(|v| v.as_str()).unwrap_or("")))
             } else {
@@ -1502,6 +1561,7 @@ impl Agent {
             }
             let shown = self.present_tool_output(ctx, name, &raw, outside).await;
             let text = match (ok, outside) {
+                (true, true) if name == "use_skill" => crate::plugins::wrap_method(&shown),
                 (true, true) => wrap_untrusted(name, &shown),
                 (true, false) => shown,
                 // "Error:" stays first: automations and transcripts read a failed call by it.
@@ -1860,6 +1920,24 @@ pub(crate) mod tests {
         let mut s = Session::create(&agent.store, "").unwrap();
         agent.run_turn(&mut s, "look", &null_sink()).await.unwrap();
         assert_eq!(*asked.lock().unwrap(), 0);
+    }
+
+    /// Asking for an app in a shared room is refused, and having asked brings its tools in no other way.
+    #[tokio::test]
+    async fn a_shared_room_is_offered_no_connected_app() {
+        let ws = tempfile::tempdir().unwrap();
+        let (mut agent, _) = agent_with(ScriptedLlm::new(vec![]), Mode::Auto, Arc::new(crate::permissions::AllowAll), ws.path());
+        let service = crate::connect::mock::start(Default::default()).await;
+        let hub = crate::connect::Hub::new(&agent.cfg);
+        hub.connect(&crate::connect::Request { name: "Notes".into(), url: service.url(), ..Default::default() }, "http://127.0.0.1:9/back").await.unwrap();
+        let mut tools = ToolRegistry::new();
+        tools.connect_apps(hub);
+        agent.tools = Arc::new(tools);
+        for (origin, offered) in [(Origin::User, 3), (Origin::Channel, 1)] {
+            let mut s = Session::create_with_origin(&agent.store, "", origin).unwrap();
+            s.messages.push(ScriptedLlm::tool_call(crate::connect::tool::NAME, json!({"app": "Notes"})));
+            assert_eq!(agent.app_schemas(&s).len(), offered, "{origin:?}");
+        }
     }
 
     #[tokio::test]
