@@ -45,6 +45,11 @@ struct NeedCard: View {
                 .frame(maxWidth: .infinity, alignment: .leading).padding(12)
                 .background(Look.dangerSoft, in: .rect(cornerRadius: 12))
         }
+        if let says = card.says {
+            Text("What Heron says this does").font(.subheadline.weight(.medium))
+            CodeBox(text: says, wraps: true)
+            Text("Exactly what it asks for").font(.subheadline.weight(.medium))
+        }
         CodeBox(text: card.text, wraps: true)
         VStack(alignment: .leading, spacing: 3) {
             Text("Tool: \(card.tool)")

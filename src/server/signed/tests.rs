@@ -132,7 +132,7 @@ async fn a_signed_yes_runs_a_command_once_and_names_the_phone() {
 
     let drawn = phone.json("POST", "/approvals/ask-yes", json!({"kind": "live", "id": ask["id"]})).await;
     let card = read(&drawn);
-    assert_eq!((card.v, card.tool.as_str(), card.effect.as_str(), card.tainted, card.who.as_str()), (1, "shell", "exec", false, "Heron"));
+    assert_eq!((card.v, card.tool.as_str(), card.effect.as_str(), card.tainted, card.who.as_str()), (2, "shell", "exec", false, "Heron"));
     assert_eq!((card.text.as_str(), card.phone.as_str(), card.computer.len()), ("command: echo hi >> made.txt", phone.id.as_str(), 64));
     assert_eq!(card.folder, mac.st.app.workspace.to_str().unwrap());
     let yes = hand.yes(&drawn);
@@ -361,6 +361,42 @@ async fn a_card_holds_the_whole_call_or_is_not_drawn() {
     }
 }
 
+/// Where the arguments only point at something, the card has the words that name it.
+#[tokio::test]
+async fn a_card_says_what_heron_says_it_does() {
+    let mac = mac(vec![], |_| {}).await;
+    let (phone, hand) = trusted(&mac).await;
+    let store = &mac.st.app.store;
+    let ask = |tool: &str, args: Value, summary: &str, detail: &str| {
+        let sid = store.create_session("job", "schedule").unwrap();
+        let effect = mac.st.app.call_now(&sid, tool, &args, false).unwrap().unwrap().effect;
+        store.park_approval(&sid, tool, &args.to_string(), summary, detail, effect.label(), false, "Schedule").unwrap()
+    };
+    let says = |shown: &Value| read(shown).says.unwrap_or_default();
+    let refused = |id: i64| phone.send("POST", "/approvals/ask-yes", json!({"kind": "parked", "id": id}));
+
+    let forget = card(&phone, ask("forget", json!({"id": 7}), "forget #7", "forget #7: Sam likes tea")).await;
+    assert_eq!((says(&forget).as_str(), read(&forget).text.as_str()), ("forget #7: Sam likes tea", "id: 7"));
+    let click = card(&phone, ask("browser_click", json!({"id": 3}), "click button \"Buy now\"", "On shop.example")).await;
+    assert_eq!(says(&click), "click button \"Buy now\"\nOn shop.example");
+    let shared = card(&phone, ask("shell", json!({"command": "echo hi"}), "echo hi", "From someone else: Lee's bot\n\necho hi")).await;
+    assert!(says(&shared).starts_with("From someone else: Lee's bot"));
+    let twice = ask("shell", json!({"command": "echo hi"}), "echo hi", &format!("{}\n\necho hi", crate::agent::GATE_DETAIL));
+    assert_eq!(read(&card(&phone, twice).await).says, None, "the one argument over again says nothing new");
+
+    // Words the phone can't show whole keep the call at the Mac.
+    let cut = crate::tools::card::whole(&"x".repeat(100_001));
+    for detail in [cut.as_str(), &"x".repeat(MAX_SAYS_CHARS + 1), "a\u{202E}b"] {
+        assert_eq!(refused(ask("forget", json!({"id": 7}), "forget #7", detail)).await.status(), 403);
+    }
+    // Other words than the ones that were signed.
+    let id = echo(&mac, "made.txt");
+    let shown = card(&phone, id).await;
+    cards(&mac.st).open.values_mut().for_each(|c| c.says = Some("something else".into()));
+    assert_eq!(status(&phone, hand.yes(&shown)).await, 409);
+    assert!(waits(&mac, id) && lines(&mac, "made.txt") == 0);
+}
+
 #[tokio::test]
 async fn a_card_names_what_is_lost_installed_or_sent() {
     let mac = mac(vec![], |_| {}).await;
@@ -441,7 +477,7 @@ fn the_bytes_both_sides_sign_are_the_ones_in_the_fixture() {
         let message = enrol_message(&computer, phone, public);
         let args = json!({"command": "git push origin main\necho \"done\" # ✓ é", "timeout_secs": 60});
         let card = Card {
-            v: 1,
+            v: 2,
             computer: computer.clone(),
             phone: phone.into(),
             kind: "live".into(),
@@ -456,6 +492,7 @@ fn the_bytes_both_sides_sign_are_the_ones_in_the_fixture() {
             target: None,
             args_hash: crate::journal::args_hash(&args),
             who: "Willow".into(),
+            says: Some("From someone else: a shared job.\ngit push origin main".into()),
             text: whole(&args).unwrap(),
             warnings: vec!["This sends or publishes something outside your computer: git push origin main".into()],
         };
