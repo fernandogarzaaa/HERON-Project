@@ -205,7 +205,7 @@ final class PhoneCall: AvatarVoice {
     }
 
     private func ask(_ phrase: HeardPhrase) {
-        guard let line = model.line else { return }
+        guard let line = model.line, model.mayTalk() else { return }
         _ = add(phrase.words, mine: true)
         let now = HostClock.nowMs()
         let said = Said(text: phrase.words, agent: agent, session: session, start: phrase.startMs ?? now, end: now, interrupted: cutIn)

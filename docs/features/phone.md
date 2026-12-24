@@ -33,7 +33,7 @@ and answered with a tap and Face ID, never by voice.
 
 What you write or say goes to your computer and from there to the AI service you set up. Before the first
 message the app names that service and asks. Nothing is sent before you agree, and it asks again when a new
-service is added.
+service is added. "Stop sending" in the app's Settings takes your yes back.
 
 An agent can call you too, for a morning call or when something can't wait. You turn that on at the Mac
 ([heron-calls-you.md](heron-calls-you.md)). It comes as a notification that rings for up to 28 seconds: hold it
@@ -137,6 +137,8 @@ simulator. For a real phone, put your team in `ios/Heron/Signing.local.xcconfig`
 ```
 DEVELOPMENT_TEAM = ABCDE12345
 ```
+
+Before an upload to Apple, go through [app-review.md](../app-review.md).
 
 The name people see is `APP_NAME` in `ios/Heron/Signing.xcconfig`.
 

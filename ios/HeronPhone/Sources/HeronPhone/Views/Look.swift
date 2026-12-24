@@ -41,6 +41,12 @@ enum AppName {
     static let text = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Heron Pro"
 }
 
+/// The pages Apple wants within reach in the app.
+enum Web {
+    static let privacy = URL(string: "https://fernandogarzaaa.github.io/HERON-Project/privacy.html")!
+    static let help = URL(string: "https://fernandogarzaaa.github.io/HERON-Project/support.html")!
+}
+
 /// An agent's face, as a still picture.
 struct Face: View {
     let look: AgentLook

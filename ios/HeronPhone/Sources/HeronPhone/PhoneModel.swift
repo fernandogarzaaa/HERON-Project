@@ -502,6 +502,13 @@ public final class PhoneModel {
         asksAI = false
     }
 
+    /// Take the yes back. The next words ask again before they go anywhere.
+    public func stopAI() {
+        guard let chosen else { return }
+        allowedAI = []
+        settings.removeObject(forKey: Self.aiKey(chosen))
+    }
+
     /// Whether words may go to the computer's AI. Asks when the owner has not said so.
     func mayTalk() -> Bool {
         if aiToAllow.isEmpty { return true }
