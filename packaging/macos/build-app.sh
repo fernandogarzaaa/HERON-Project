@@ -208,6 +208,7 @@ if grep -q '__[A-Z_]*__' "$APP/Contents/Info.plist"; then
 fi
 plutil -lint "$APP/Contents/Info.plist"
 cp packaging/icons/icon.icns "$APP/Contents/Resources/icon.icns"
+cp LICENSE LICENSE-APACHE THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
 # App Intents metadata ("Ask Heron" in Siri and Shortcuts). Xcode's own extract step does not see
 # AskHeronIntent: swiftbuild runs it on HeronCore and HeronUI, which have no intents, and writes nothing.
 # The compiler still leaves AskHeronIntent.swiftconstvalues under .build. The folder name is not stable:
