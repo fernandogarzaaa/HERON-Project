@@ -62,7 +62,7 @@ final class OfficeTests: XCTestCase {
         await model.office.wear(look)
         let asked = await sent.all
         XCTAssertEqual(asked, [.wear(agent: "juno", look)])
-        XCTAssertNotNil(model.office.lookError, "a look that was not saved says so")
+        XCTAssertNotNil(model.looks.failure(for: "juno"), "a look that was not saved says so")
         XCTAssertEqual(model.office.picked?.look.hat, "party", "and the saved one is back")
         model.office.pickedID = "account:x"
         await model.office.wear(look)
@@ -144,19 +144,83 @@ final class OfficeTests: XCTestCase {
         }
     }
 
-    func test_shapesFaceOutwards() {
-        let shape = OfficeShape()
-        shape.box(1, 1, 1, .slate, 0, 0, 0)
-        shape.ball(1, .slate, 0, 0, 0)
-        shape.cylinder(0.5, 0.7, 1, .slate, 0, 0, 0)
-        shape.pill(0.3, 0.5, .slate, 0, 0, 0)
-        XCTAssertEqual(shape.points.count, shape.normals.count)
-        var i = 0
-        while i < shape.indices.count {
-            let a = Int(shape.indices[i]), b = Int(shape.indices[i + 1]), c = Int(shape.indices[i + 2])
-            let face = simd_cross(shape.points[b] - shape.points[a], shape.points[c] - shape.points[a])
-            XCTAssertGreaterThan(simd_dot(face, shape.points[a] + shape.points[b] + shape.points[c]), 0)
-            i += 3
+    func test_aDescribedLookIsATryOnUntilItIsKept() async throws {
+        let (client, model) = try await makeModel()
+        let sent = Sent()
+        client.interceptOffice { request in
+            switch request {
+            case .now: return Self.answer
+            case .looks: return Data(#"{"looks":[{"id":"heron","name":"Heron","look":{}},{"id":"juno","name":"Juno","look":{"body":"cat","hat":"party"}}]}"#.utf8)
+            case .describe:
+                await sent.add(request)
+                return Data(##"{"look":{"body":"fox","color":"#b5452c","wear":"cape"},"note":"Gold is kept for what waits for you."}"##.utf8)
+            case .wear:
+                await sent.add(request)
+                return Data("{}".utf8)
+            }
+        }
+        await model.office.load()
+        await model.looks.load()
+        model.office.pickedID = "juno"
+        await model.looks.describe("  a red fox with a cape ", for: "juno")
+        let asked = await sent.all
+        XCTAssertEqual(asked, [.describe(agent: "juno", words: "a red fox with a cape")], "nothing is saved yet")
+        let fox = try XCTUnwrap(model.looks.preview)
+        XCTAssertEqual(fox.look.body, "fox")
+        XCTAssertEqual(fox.note, "Gold is kept for what waits for you.")
+        XCTAssertEqual(model.office.shown.agents[3].look, fox.look, "the character tries it on")
+        XCTAssertEqual(model.office.now.agents[3].look.body, "cat")
+        XCTAssertEqual(model.looks.look(of: "juno")?.body, "cat", "other pages show the saved one")
+
+        await model.looks.describe("bluer", for: "juno")
+        let again = await sent.all.last
+        XCTAssertEqual(again, .describe(agent: "juno", words: "bluer", from: fox.look), "it goes on from the try-on")
+
+        model.looks.undo()
+        XCTAssertEqual(model.office.shown, model.office.now)
+
+        await model.looks.describe("a red fox with a cape", for: "juno")
+        await model.office.wear(fox.look)
+        XCTAssertNil(model.looks.preview)
+        XCTAssertEqual(model.looks.look(of: "juno"), fox.look)
+        let last = await sent.all.last
+        XCTAssertEqual(last, .wear(agent: "juno", fox.look))
+    }
+
+    func test_aDescriptionThatFailsSaysSoAndChangesNothing() async throws {
+        let (client, model) = try await makeModel()
+        client.interceptOffice { request in
+            if case .describe = request { throw CoreError.failed("The model did not answer.") }
+            return Self.answer
+        }
+        await model.looks.describe("a frog", for: "heron")
+        XCTAssertNil(model.looks.preview)
+        XCTAssertNil(model.looks.asking)
+        XCTAssertTrue(try XCTUnwrap(model.looks.failure(for: "heron")).contains("The model did not answer."))
+        XCTAssertNil(model.looks.failure(for: "juno"), "it belongs to Heron")
+        await model.looks.describe("   ", for: "heron")
+        XCTAssertNotNil(model.looks.failure(for: "heron"), "empty words ask nothing")
+    }
+
+    func test_heronsLookReachesEveryAvatarAndAnAgentIsFoundByName() async throws {
+        let (client, model) = try await makeModel()
+        XCTAssertEqual(model.looks.shown.heron, AgentLook(), "the first Heron, until the core answers")
+        client.interceptOffice { _ in
+            Data(#"{"looks":[{"id":"heron","name":"Heron","look":{"hat":"crown"}},{"id":"a1","name":"Ada","look":{"body":"owl"}}]}"#.utf8)
+        }
+        await model.looks.load()
+        XCTAssertEqual(model.looks.shown.heron.hat, "crown")
+        XCTAssertEqual(model.looks.shown.look(id: "a1")?.body, "owl")
+        XCTAssertEqual(model.looks.shown.look(named: "Ada")?.body, "owl")
+        XCTAssertNil(model.looks.shown.look(named: "Gemini"))
+    }
+
+    func test_anAvatarMovesOnlyWhileHeronDoesSomething() {
+        for state in AvatarState.allCases {
+            let busy = state == .thinking || state == .speaking || state == .awaitingApproval
+            XCTAssertEqual(AvatarView.moves(state, size: 36, still: false), busy)
+            XCTAssertFalse(AvatarView.moves(state, size: 28, still: false), "a small one is a picture")
+            XCTAssertFalse(AvatarView.moves(state, size: 64, still: true), "Reduce Motion is respected")
         }
     }
 
@@ -226,6 +290,40 @@ final class OfficeTests: XCTestCase {
                 withExtendedLifetime(hosted) {}
             }
         }
+    }
+
+    /// Heron's avatar in every state and size the app uses, and Settings › Appearance with the look editor.
+    func test_renderTheAvatars() async throws {
+        let dir = try proofDir()
+        let (_, model) = try await makeModel()
+        await model.looks.load()
+        for dark in [false, true] {
+            let theme = HeronTheme.resolve(theme: .dusk, accent: .system, isDark: dark)
+            let sizes: [CGFloat] = [28, 36, 44, 64]
+            let grid = VStack(spacing: 16) {
+                ForEach(sizes, id: \.self) { size in
+                    HStack(spacing: 16) { ForEach(AvatarState.allCases, id: \.self) { AvatarView(style: .figure, state: $0, size: size) } }
+                }
+            }
+            .padding(24)
+            try draw(grid.background(theme.surface), "avatars", CGSize(width: 480, height: 300), dark, dir)
+            try draw(SettingsTabContent(model: model, tab: .appearance), "settings-appearance", CGSize(width: 720, height: 1500), dark, dir)
+        }
+    }
+
+    private func draw<V: View>(_ view: V, _ name: String, _ size: CGSize, _ dark: Bool, _ dir: URL) throws {
+        let page = view
+            .environment(\.colorScheme, dark ? .dark : .light)
+            .environment(\.heronTheme, HeronTheme.resolve(theme: .dusk, accent: .system, isDark: dark))
+            .environment(\.heronSnapshotMode, true)
+            .frame(width: size.width, height: size.height)
+        let hosted = Snapshot.makeHosted(page, size: size, dark: dark)
+        Snapshot.settle(hosted.view)
+        let rep = try XCTUnwrap(hosted.view.bitmapImageRepForCachingDisplay(in: hosted.view.bounds))
+        hosted.view.cacheDisplay(in: hosted.view.bounds, to: rep)
+        let png = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+        try png.write(to: dir.appendingPathComponent("\(name)-\(dark ? "night" : "day").png"))
+        withExtendedLifetime(hosted) {}
     }
 
     private func find<V: NSView>(_ kind: V.Type, in view: NSView) -> V? {

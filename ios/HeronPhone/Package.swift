@@ -9,9 +9,12 @@ let package = Package(
         // The part that opens notifications runs beside the app and needs only this.
         .library(name: "HeronPush", targets: ["HeronPush"]),
     ],
+    dependencies: [
+        .package(path: "../../shared/HeronAvatar"),
+    ],
     targets: [
         .target(name: "HeronPush"),
-        .target(name: "HeronPhone", dependencies: ["HeronPush"]),
+        .target(name: "HeronPhone", dependencies: ["HeronPush", .product(name: "HeronAvatar", package: "HeronAvatar")]),
         .testTarget(name: "HeronPhoneTests", dependencies: ["HeronPhone", "HeronPush"]),
     ]
 )

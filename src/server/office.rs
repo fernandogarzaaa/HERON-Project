@@ -169,19 +169,19 @@ pub(super) async fn get_office(State(st): super::S) -> super::ApiResult {
         let states = found.remove(&id).unwrap_or_default();
         found.entry("heron".into()).or_default().extend(states);
     }
-    let mut rows = vec![("heron".to_string(), "Heron".to_string(), crate::looks::heron(store), true)];
-    rows.extend(agents.iter().map(|a| (a.id.clone(), a.name.clone(), a.look(), true)));
+    let mut rows = vec![("heron".to_string(), "Heron".to_string(), crate::looks::heron(store), true, String::new())];
+    rows.extend(agents.iter().map(|a| (a.id.clone(), a.name.clone(), a.look(), true, a.identity.title.clone())));
     rows.extend(guests.into_iter().map(|(id, name)| {
         let look = Look::from_seed(&name);
-        (id, name, look, false)
+        (id, name, look, false, String::new())
     }));
     let rows: Vec<Value> = rows
         .into_iter()
-        .map(|(id, name, look, saved)| {
+        .map(|(id, name, look, saved, title)| {
             let mut states = found.remove(&id).unwrap_or_default();
             states.sort_by(|a, b| a.doing.cmp(&b.doing).then_with(|| a.session.cmp(&b.session)));
             let a = states.into_iter().next().filter(|a| a.doing != Doing::Idle);
-            json!({"id": id, "name": name, "look": look, "saved": saved, "state": a.as_ref().map_or(Doing::Idle, |a| a.doing),
+            json!({"id": id, "name": name, "title": title, "look": look, "saved": saved, "state": a.as_ref().map_or(Doing::Idle, |a| a.doing),
                 "session_id": a.as_ref().and_then(|a| a.session.clone()), "tool": a.as_ref().and_then(|a| a.tool.clone()), "detail": a.as_ref().and_then(|a| a.detail.clone()),
                 "team": a.as_ref().is_some_and(|a| a.team), "outside": a.as_ref().is_some_and(|a| a.outside)})
         })

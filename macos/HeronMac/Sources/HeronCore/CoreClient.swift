@@ -70,7 +70,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func office(_ request: OfficeRequest) async throws -> Data {
         let wire = request.wire
         let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
-        return try await send(wire.method, wire.path, body: body)
+        return try await send(wire.method, wire.path, body: body, timeout: request.timeout)
     }
 
     public func evolution(_ request: EvolutionRequest) async throws -> Data {
@@ -688,9 +688,10 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     /// Starts the request and returns once the headers are in, so a `503 {"reason"}` is thrown here as
     /// `SpeechUnavailable` and the caller can speak with the Mac's voice. The body is read as it arrives.
-    public func speak(text: String, agent: String?) async throws -> AsyncThrowingStream<Data, Error> {
+    public func speak(text: String, agent: String?, voice: AgentVoice?) async throws -> AsyncThrowingStream<Data, Error> {
         var query = [URLQueryItem(name: "text", value: text)]
         if let agent = agent?.trimmingCharacters(in: .whitespacesAndNewlines), !agent.isEmpty { query.append(URLQueryItem(name: "agent_id", value: agent)) }
+        if let voice { query += [URLQueryItem(name: "engine", value: voice.engine), URLQueryItem(name: "voice_id", value: voice.voiceID)] }
         let (bytes, http) = try await open(try urlRequest("GET", "/voice/speak", query: query))
         guard (200..<300).contains(http.statusCode) else {
             var data = Data()

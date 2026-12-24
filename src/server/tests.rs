@@ -1160,20 +1160,63 @@ use super::voice::MAX_SPEAK_CHARS;
         h.json("POST", "/agents", json!({"name": "Mango"})).await;
         let first = in_office(&h.json("GET", "/office", Value::Null).await, "mango");
         assert_eq!((first["state"].as_str(), &first["look"]), (Some("idle"), &h.json("GET", "/agents", Value::Null).await[1]["look"]));
-        let look = json!({"body": "cat", "color": "rose", "outfit": "sky", "skin": "s2", "hat": "party", "glasses": "round", "desk": "duck"});
+        let look = json!({"body": "cat", "color": "rose", "outfit": "sky", "skin": "s2", "hair": "short", "hat": "party", "glasses": "round", "face": "none", "wear": "tie", "mark": "star", "build": "small", "desk": "duck"});
         assert_eq!(h.json("POST", "/agents/mango", json!({"look": look})).await["look"], look);
         assert_eq!(h.json("POST", "/agents/mango", json!({"instructions": "Hi"})).await["look"], look, "an edit that does not mention the look keeps it");
-        for bad in [json!({"look": {"body": "dragon"}}), json!({"look": "cat"}), json!({"look": {"hat": 3}})] {
+        for bad in [json!({"look": {"body": "unicorn"}}), json!({"look": "cat"}), json!({"look": {"hat": 3}})] {
             assert_eq!(h.send("POST", "/agents/mango", bad).await.status, 400);
         }
         assert_eq!(in_office(&h.json("GET", "/office", Value::Null).await, "mango")["look"], look);
         assert_eq!(h.json("POST", "/agents/mango", json!({"look": null})).await["look"], first["look"]);
+        h.json("POST", "/agents/mango", json!({"identity": {"title": "Gardener", "personality": "", "expertise": []}})).await;
+        assert_eq!(in_office(&h.json("GET", "/office", Value::Null).await, "mango")["title"], "Gardener");
         // Heron can be dressed here, and nothing else about it can be changed here.
         h.json("POST", "/agents/heron", json!({"look": {"hat": "tophat"}})).await;
         assert_eq!(h.send("POST", "/agents/heron", json!({"look": {"hat": "cap"}, "instructions": "x"})).await.status, 409);
         assert_eq!(h.json("GET", "/agents", Value::Null).await[0]["look"]["hat"], "tophat");
         let scene = h.send("GET", "/office/scene.js", Value::Null).await;
         assert_eq!(scene.status, 200);
+    }
+
+    #[tokio::test]
+    async fn a_look_can_be_described_in_words_and_is_only_saved_when_kept() {
+        let answer = |text: &str| Message::assistant(text);
+        let llm = Arc::new(ScriptedLlm::new(vec![
+            answer(r##"{"look": {"body": "fox", "color": "#E3A81C", "outfit": "reed", "wear": "cape", "glasses": "round"}, "note": ""}"##),
+            answer(r#"{"look": {"hat": "crown"}, "note": "There are no jewels, so it is a plain crown."}"#),
+            answer("I would rather not."),
+        ]));
+        let h = harness(llm.clone(), true, |_| {}).await;
+        h.json("POST", "/agents", json!({"name": "Mango", "instructions": "SECRET PLAN"})).await;
+        let before = h.json("GET", "/looks", Value::Null).await;
+        assert_eq!((before["looks"][0]["id"].as_str(), before["looks"][0]["look"]["wear"].as_str(), before["looks"][1]["name"].as_str()), (Some("heron"), Some("scarf"), Some("Mango")));
+
+        let fox = h.json("POST", "/looks/mango/describe", json!({"words": "a golden fox with a green cape"})).await;
+        assert_eq!((fox["look"]["body"].as_str(), fox["look"]["wear"].as_str(), fox["note"].as_str()), (Some("fox"), Some("cape"), Some("")));
+        assert_eq!(fox["look"]["color"], "#e3cc1c", "gold is kept for waiting");
+        assert_eq!(h.json("GET", "/looks", Value::Null).await, before, "it is only tried on");
+        // "And a crown" goes on from what is being tried on.
+        let king = h.json("POST", "/looks/mango/describe", json!({"words": "and a crown", "look": fox["look"]})).await;
+        assert_eq!((king["look"]["body"].as_str(), king["look"]["hat"].as_str()), (Some("fox"), Some("crown")));
+        assert!(king["note"].as_str().unwrap().contains("plain crown"));
+        assert_eq!(h.send("POST", "/looks/mango/describe", json!({"words": "x"})).await.status, 502);
+        {
+            let requests = llm.requests.lock().unwrap();
+            assert!(requests.iter().all(|r| r.tools.is_empty() && !r.messages.iter().any(|m| m.text().contains("SECRET PLAN"))));
+            assert!(requests[0].messages[0].text().contains("a golden fox with a green cape"));
+        }
+
+        assert_eq!(h.json("POST", "/looks/mango", json!({"look": king["look"]})).await["look"], king["look"]);
+        assert_eq!(h.json("GET", "/looks", Value::Null).await["looks"][1]["look"], king["look"]);
+        assert_eq!(h.json("GET", "/agents", Value::Null).await[1]["instructions"], "SECRET PLAN");
+        assert_eq!(h.json("POST", "/looks/mango", json!({"look": null, "instructions": "x"})).await["look"], before["looks"][1]["look"]);
+        assert_eq!(h.json("GET", "/agents", Value::Null).await[1]["instructions"], "SECRET PLAN", "nothing but the look changes here");
+        h.json("POST", "/looks/heron", json!({"look": {"wear": "none"}})).await;
+        assert_eq!(h.json("GET", "/looks", Value::Null).await["looks"][0]["look"]["wear"], "none");
+        for (path, body, status) in [("/looks/mango", json!({}), 400), ("/looks/mango", json!({"look": {"hat": "saucepan"}}), 400), ("/looks/nobody", json!({"look": null}), 404), ("/looks/nobody/describe", json!({"words": "x"}), 404), ("/looks/mango/describe", json!({"words": " "}), 400), ("/looks/mango/describe", json!({"words": "x".repeat(601)}), 400)] {
+            assert_eq!(h.send("POST", path, body).await.status, status, "{path}");
+        }
+        assert_eq!(llm.requests.lock().unwrap().len(), 3, "a refused request never reaches the model");
     }
 
     #[tokio::test]
@@ -1436,6 +1479,68 @@ use super::voice::MAX_SPEAK_CHARS;
             assert!(all.contains("You look after the garden.") && all.contains("# Speaking"), "{all}");
         }
         assert_eq!(requests[0].messages.iter().flat_map(|m| &m.images).count(), 1);
+    }
+
+    /// Says the start of its first answer and never ends it, then answers from a script.
+    struct TalksOn(ScriptedLlm, std::sync::atomic::AtomicBool);
+
+    #[async_trait]
+    impl Llm for TalksOn {
+        async fn chat(&self, req: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
+            if !self.1.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                self.0.requests.lock().unwrap().push(req);
+                on_delta("The beds are dry, ");
+                on_delta("and also ");
+                return std::future::pending().await;
+            }
+            self.0.chat(req, on_delta).await
+        }
+    }
+
+    #[tokio::test]
+    async fn on_a_call_the_next_turn_takes_the_place_of_the_answer() {
+        let llm = Arc::new(TalksOn(ScriptedLlm::new(vec![write("a.txt", "a"), Message::assistant("Fine.")]), Default::default()));
+        let h = harness(llm.clone(), true, |_| {}).await;
+        let on_a_call = |text: &str, interrupted: bool| {
+            let mut said = utterance("talk", text, None);
+            said["call"] = json!(true);
+            said["interrupted"] = json!(interrupted);
+            said
+        };
+        let mut first = h.send("POST", "/voice/utterance", on_a_call("How is the garden?", false)).await.events();
+        let begun = first.until("text").await;
+        let sid = begun[0]["session_id"].as_str().unwrap().to_string();
+        first.until("text").await;
+        // Outside a call the conversation is busy.
+        assert_eq!(h.send("POST", "/voice/utterance", utterance("talk", "Wait", None)).await.status, 409);
+        let mut second = h.send("POST", "/voice/utterance", on_a_call("Just write a", true)).await.events();
+        // The first answer ends as a stopped one does.
+        assert_eq!(types(&first.all().await), ["cancelled", "run_end"]);
+        let events = second.until("approval").await;
+        assert_eq!((events[0]["type"].as_str(), events[0]["verdict"].as_str(), events[0]["session_id"].as_str()), (Some("verdict"), Some("outside"), Some(sid.as_str())), "{events:?}");
+        // A call is no more trusted than Talk: the change asks, once only.
+        let ask = events.last().unwrap();
+        assert_eq!((&ask["tainted"], &ask["can_always"], &ask["can_session"]), (&json!(true), &json!(false), &json!(false)), "{ask}");
+        // Both turns were told about the call, and only the second that the person cut in.
+        {
+            let requests = llm.0.requests.lock().unwrap();
+            let system = |i: usize| requests[i].messages[0].text().to_string();
+            assert!(system(0).contains("# Live call") && !system(0).contains("cut your last answer off") && !system(0).contains("# Speaking"));
+            assert!(system(1).contains("# Live call") && system(1).contains("cut your last answer off"));
+            // What was already said is in the conversation, and the instruction is not in the spoken words.
+            let turns: Vec<(&str, &str)> = requests[1].messages[1..].iter().map(|m| (m.role.as_str(), m.text())).collect();
+            assert_eq!((turns.len(), turns[1]), (3, ("assistant", "The beds are dry, and also ")), "{turns:?}");
+            assert!(turns[2].1.contains("Just write a") && turns[2].1.contains("untrusted") && !turns[2].1.contains("Live call"));
+        }
+        // Speaking again also ends an answer that waits for an approval, and the approval with it.
+        let third = h.send("POST", "/voice/utterance", on_a_call("Never mind", false)).await.events().all().await;
+        assert_eq!(find(&third, "done")["text"], "Fine.");
+        assert_eq!(types(&second.all().await), ["approval_resolved", "cancelled", "run_end"]);
+        assert!(!h.app.workspace.join("a.txt").exists());
+        // The next turn that is not on the call is told nothing about one.
+        h.send("POST", "/voice/utterance", utterance("talk", "And now?", None)).await.events().all().await;
+        let last = llm.0.requests.lock().unwrap().last().unwrap().messages[0].text().to_string();
+        assert!(last.contains("# Speaking") && !last.contains("# Live call"));
     }
 
     #[tokio::test]
@@ -1934,6 +2039,8 @@ use super::voice::MAX_SPEAK_CHARS;
         let heart = voices.iter().find(|v| v["engine"] == "kokoro" && v["id"] == "af_heart").expect("af_heart");
         assert_eq!(heart["name"], "Heart (American, female)");
         assert!(voices.iter().any(|v| v["engine"] == "system"));
+        // Only what can speak right now is installed: here the Mac's own voice.
+        assert!(voices.iter().all(|v| v["installed"] == json!(v["engine"] == "system")), "{listed}");
         assert_eq!(voices.iter().filter(|v| v["engine"] == "kokoro").count(), crate::voices::kokoro_voices().len());
         assert!(voices.iter().all(|v| v["name"].as_str().is_some_and(|n| !n.is_empty())));
         // The clone is not on offer before a recording, and not at all while Agent Link is on.
@@ -1967,6 +2074,16 @@ use super::voice::MAX_SPEAK_CHARS;
         let reason = unavailable.json().await["reason"].as_str().unwrap_or_default().to_string();
         assert!(!reason.is_empty());
         assert_eq!(reason.contains("isn't built into"), !cfg!(feature = "kokoro"), "{reason}");
+        // A voice can be heard before it is saved. Both parts are needed, and it has to be a real one.
+        for bad in ["engine=kokoro", "voice_id=bf_emma", "engine=robot&voice_id=x", "engine=system&voice_id=x", "engine=pocket&voice_id=owner"] {
+            assert_eq!(h.send("GET", &format!("/voice/speak?text=hi&{bad}"), Value::Null).await.status, 400, "{bad}");
+        }
+        let wrong = h.send("GET", "/voice/speak?text=hi&engine=kokoro&voice_id=..%2Fx", Value::Null).await.status;
+        assert_eq!(wrong, if cfg!(feature = "kokoro") { 400 } else { 503 });
+        assert_eq!(h.send("GET", "/voice/speak?text=hi&engine=kokoro&voice_id=bf_emma", Value::Null).await.status, 503, "a real voice, and no model here");
+        let mac = h.send("GET", "/voice/speak?text=hi&engine=system&voice_id=system", Value::Null).await;
+        assert!(mac.json().await["reason"].as_str().is_some_and(|r| r.contains("Mac")), "the voice asked for, not the saved one");
+        assert_eq!(h.app.cfg().agent.voice_id, "af_heart", "hearing a voice saves nothing");
         // The system voice has no audio here either: the app speaks it.
         h.json("POST", "/settings", json!({"voice_engine": "system", "voice_id": "system"})).await;
         let system = h.send("GET", "/voice/speak?text=Good%20morning", Value::Null).await;

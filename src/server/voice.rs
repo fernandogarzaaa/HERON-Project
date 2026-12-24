@@ -30,6 +30,9 @@ pub(super) const MAX_SPEAK_CHARS: usize = 2_000;
 pub(super) struct SpeakQuery {
     text: Option<String>,
     agent_id: Option<String>,
+    /// A voice to hear before it is chosen, with `voice_id`. It stands in for the agent's own.
+    engine: Option<String>,
+    voice_id: Option<String>,
 }
 
 /// The voice a request speaks with: the saved agent's, or Heron's own from settings.
@@ -76,13 +79,26 @@ pub(super) async fn voice_speak(State(st): super::S, Query(q): Query<SpeakQuery>
         return Err(super::bad(&format!("text is over {MAX_SPEAK_CHARS} characters")));
     }
     let cfg = st.app.cfg();
-    let voice = voice_for(&st.app, &cfg, q.agent_id.as_deref())?;
+    let owner_ready = crate::agents::owner_voice_recorded(&st.app.store);
+    let voice = match (q.engine, q.voice_id) {
+        (None, None) => voice_for(&st.app, &cfg, q.agent_id.as_deref())?,
+        (Some(engine), Some(voice_id)) => {
+            let voice = crate::voices::AgentVoice { engine, voice_id };
+            // An engine this build does not have is no mistake of the caller's: like a saved voice of
+            // that engine, it gets the 503 below, with the reason.
+            let absent = matches!(voice.engine.as_str(), crate::voices::KOKORO | crate::voices::POCKET) && !crate::voices::engine_linked(&voice.engine);
+            if !absent || crate::voices::is_owner_clone(&voice) {
+                crate::voices::validate_voice_for(&voice, owner_ready, cfg.agent.agent_link).map_err(|e| super::bad(&e.to_string()))?;
+            }
+            voice
+        }
+        _ => return Err(super::bad("engine and voice_id go together")),
+    };
     // A cloned voice would sound like the owner to Heron's own microphone (T1).
     if cfg.agent.agent_link && crate::voices::is_owner_clone(&voice) {
         return Ok(voice_unavailable(crate::voices::OWNER_LINK_MESSAGE));
     }
     let (home, espeak) = (cfg.home.clone(), cfg.agent.espeak_path.clone());
-    let owner_ready = crate::agents::owner_voice_recorded(&st.app.store);
     // Checking a model hashes it, and espeak-ng and the model run for a while: none of it on the runtime.
     let prepared = tokio::task::spawn_blocking(move || {
         let (plan, why) = crate::speech::prepare(&home, &voice, owner_ready)?;
@@ -152,20 +168,35 @@ pub(super) fn pcm_s16le(samples: &[f32]) -> Vec<u8> {
     crate::voice::LiveVoice::samples_from_f32(samples).iter().flat_map(|s| s.to_le_bytes()).collect()
 }
 
-/// The voices this Mac can pick from, and which engines can speak right now and why not.
+/// The voices this Mac can pick from, whether each can speak right now (`installed`), and which
+/// engines can and why not.
 pub(super) async fn list_voices(State(st): super::S) -> super::ApiResult {
     let cfg = st.app.cfg();
     let home = cfg.home.clone();
-    let statuses = tokio::task::spawn_blocking(move || crate::speech::engine_statuses(&home)).await.map_err(|e| anyhow::anyhow!("speech stopped: {e}"))?;
-    let engines: Vec<Value> = statuses.iter().map(|s| json!({"id": s.id, "available": s.available, "reason": s.reason})).collect();
-    let voice = |engine: &str, id: &str| json!({"engine": engine, "id": id, "name": crate::voices::display_name(engine, id)});
+    let voice = |engine: &str, id: &str| crate::voices::AgentVoice { engine: engine.into(), voice_id: id.into() };
     let mut voices = vec![voice(crate::voices::SYSTEM, crate::voices::SYSTEM)];
     voices.extend(crate::voices::kokoro_voices().iter().map(|id| voice(crate::voices::KOKORO, id)));
     voices.extend(crate::voices::pocket_voices().iter().map(|id| voice(crate::voices::POCKET, id)));
     // The owner's clone is offered only once recorded, and never while Agent Link is on.
-    if crate::agents::owner_voice_recorded(&st.app.store) && !cfg.agent.agent_link {
-        voices.push(json!({"engine": crate::voices::POCKET, "id": crate::voices::OWNER, "name": "My own voice"}));
+    let owner_ready = crate::agents::owner_voice_recorded(&st.app.store);
+    if owner_ready && !cfg.agent.agent_link {
+        voices.push(voice(crate::voices::POCKET, crate::voices::OWNER));
     }
+    let (voices, statuses, installed) = tokio::task::spawn_blocking(move || {
+        let installed = crate::speech::installed(&home, &voices, owner_ready);
+        (voices, crate::speech::engine_statuses(&home), installed)
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("speech stopped: {e}"))?;
+    let engines: Vec<Value> = statuses.iter().map(|s| json!({"id": s.id, "available": s.available, "reason": s.reason})).collect();
+    let voices: Vec<Value> = voices
+        .iter()
+        .zip(installed)
+        .map(|(v, installed)| {
+            let name = if v.voice_id == crate::voices::OWNER { "My own voice".to_string() } else { crate::voices::display_name(&v.engine, &v.voice_id) };
+            json!({"engine": v.engine, "id": v.voice_id, "name": name, "installed": installed})
+        })
+        .collect();
     Ok(Json(json!({"engines": engines, "voices": voices})))
 }
 
@@ -224,6 +255,9 @@ pub(super) async fn link_pause(State(st): super::S, Json(body): Json<Value>) -> 
 /// model. Otherwise the core decides whether the words are the owner's ([`crate::link::verdict`])
 /// and picks the conversation; the turn then runs as a chat does, under the `room` policy, and the
 /// stream starts with one `verdict` event. Nothing here can approve anything.
+/// `call: true` marks a turn of a live call: the agent is told to answer as on the phone, and a
+/// spoken answer still being given in that conversation is stopped, with what it had said kept.
+/// `interrupted: true` tells the agent its last answer was cut off. Both are read for Talk only.
 pub(super) async fn voice_utterance(State(st): super::S, Json(body): Json<Value>) -> std::result::Result<Response, super::ApiError> {
     let input = crate::link::parse_utterance(&body).map_err(|e| super::bad(&e))?;
     let link = crate::link::LinkConfig::from_agent(&st.app.cfg().agent);
@@ -273,7 +307,17 @@ pub(super) async fn voice_utterance(State(st): super::S, Json(body): Json<Value>
     let enrollment = crate::link::current_enrollment(&st.app.store, &st.app.cfg().home);
     let mut routed = crate::link::route_utterance(&st.app.store, &input, enrollment.as_ref(), now, link, crate::link::verdict::verdict).map_err(utterance_error)?;
     st.app.link.talked(now);
+    // On a call a new turn takes the place of the answer still being given. Only of a spoken one:
+    // work the owner typed in that conversation goes on, and this turn is told it is busy.
+    if input.manner.call {
+        let sid = routed.session.id.clone();
+        let last = routed.session.messages.iter().rfind(|m| m.role == "user").map(|m| m.text().to_string()).unwrap_or_default();
+        if crate::link::is_spoken(&st.app.store, &sid, &last) && super::chat::stop_run(&st, &sid, true).await {
+            routed.session = crate::agent::Session::load(&st.app.store, &sid)?;
+        }
+    }
     routed.session.shared = shared;
+    routed.session.manner = input.manner;
     let first = json!({"type": "verdict", "verdict": routed.verdict.label(), "reason": routed.verdict.reason(), "session_id": routed.session.id, "agent_id": routed.agent_id});
     Ok(super::chat::launch_run(&st, routed.session, routed.message, super::chat::Turn::Spoken, Some(first)))
 }

@@ -140,6 +140,18 @@ public final class AgentsStore {
         }
     }
 
+    /// Changes only an agent's voice. Returns why it could not.
+    func setVoice(_ voice: AgentVoice, of id: String) async -> String? {
+        guard let agent = agents.first(where: { $0.id == id }) else { return "That agent is not on this Mac." }
+        do {
+            _ = try await client.editAgent(id: id, instructions: agent.instructions, ceiling: agent.modeCeiling, voice: voice, model: nil)
+            await load()
+            return nil
+        } catch {
+            return describe(error)
+        }
+    }
+
     /// Archives one agent. Heron stays, and the list is not changed.
     public func archive(_ agent: NamedAgent) async {
         guard !agent.isDefault else {

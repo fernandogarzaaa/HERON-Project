@@ -256,8 +256,8 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
         try await current().setSandbox(egress: egress, hosts: hosts, denyPorts: denyPorts, maxRepeats: maxRepeats)
     }
     public func voices() async throws -> VoiceListing { try await current().voices() }
-    public func speak(text: String, agent: String?) async throws -> AsyncThrowingStream<Data, Error> {
-        try await current().speak(text: text, agent: agent)
+    public func speak(text: String, agent: String?, voice: AgentVoice?) async throws -> AsyncThrowingStream<Data, Error> {
+        try await current().speak(text: text, agent: agent, voice: voice)
     }
     public func reportPlayed(text: String, startMs: Int64, endMs: Int64) async throws {
         try await current().reportPlayed(text: text, startMs: startMs, endMs: endMs)

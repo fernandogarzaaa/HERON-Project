@@ -201,8 +201,9 @@ public protocol CoreClientProtocol: Sendable {
     /// `GET /api/voice/speak?text=&agent_id=`: `text` (at most 2,000 characters) as 16-bit signed little-endian mono PCM at
     /// 24 kHz, in chunks of whatever size the network gave. Throws `SpeechUnavailable` (503, with the core's reason) when the
     /// agent's engine can't speak, so the caller uses the Mac's voice. Ending the stream early closes the connection, and the
-    /// core stops making sound. `agent` is a named agent's id; nil is Heron's own voice.
-    func speak(text: String, agent: String?) async throws -> AsyncThrowingStream<Data, Error>
+    /// core stops making sound. `agent` is a named agent's id; nil is Heron's own voice. `voice` speaks instead of the saved
+    /// one, so a voice can be heard before it is chosen.
+    func speak(text: String, agent: String?, voice: AgentVoice?) async throws -> AsyncThrowingStream<Data, Error>
     /// `POST /api/voice/played`: one sentence the app said, on the host clock (`HostClock`), whatever engine said it.
     func reportPlayed(text: String, startMs: Int64, endMs: Int64) async throws
     /// `POST /api/voice/activity`: `agent` started or stopped talking or listening here. Every client hears of it.
@@ -340,5 +341,11 @@ public extension CoreClientProtocol {
 
     func phones(_ request: PhoneRequest) async throws -> Data {
         throw CoreError.failed("This client can't pair phones.")
+    }
+}
+
+public extension CoreClientProtocol {
+    func speak(text: String, agent: String?) async throws -> AsyncThrowingStream<Data, Error> {
+        try await speak(text: text, agent: agent, voice: nil)
     }
 }

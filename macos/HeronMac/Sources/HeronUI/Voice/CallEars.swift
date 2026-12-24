@@ -1,0 +1,177 @@
+import AVFoundation
+import Foundation
+import HeronCore
+import Speech
+
+/// Hears Talk and calls: phrase after phrase from one open microphone. The recognizer would wait until the audio ends, so each phrase
+/// is cut off as soon as the speaker pauses (`PhraseEnd`) and the next recognition takes over from there. Audio lives only in
+/// the recognition request: nothing is written, and it is recognized on this Mac.
+final class CallEars: @unchecked Sendable {
+    private static let tickSeconds = 0.1
+    /// A recognition that fails sooner than this never worked. After a few in a row the call says so instead of trying on.
+    private static let quickFailureMs: Int64 = 1_000
+    private static let maxQuickFailures = 5
+    private static let retrySeconds = 0.3
+
+    private let recognizer: SFSpeechRecognizer
+    private let onWords: @Sendable (String) -> Void
+    private let onUtterance: @Sendable (HeardPhrase) -> Void
+    private let onProblem: @Sendable (String) -> Void
+
+    /// Guards what the audio thread reads: the request being fed, when its audio began, and the mute.
+    private let lock = NSLock()
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var audioStart = AudioStart()
+    private var muted = false
+    private var loudness: Float = 0
+
+    /// How loud the last moment was, 0 to 1. The avatar on a call listens to it.
+    var level: Float { lock.withLock { muted ? 0 : loudness } }
+
+    /// Everything below is touched only on this queue.
+    private let queue = DispatchQueue(label: "app.heron.call.ears")
+    private var task: SFSpeechRecognitionTask?
+    private var timer: DispatchSourceTimer?
+    /// Bumped for each recognition, so what an old one still says is ignored.
+    private var turn = 0
+    private var phrase = PhraseEnd()
+    private var firstWordAt: TimeInterval?
+    private var begunAtMs: Int64 = 0
+    private var quickFailures = 0
+    private var isOpen = false
+
+    init(recognizer: SFSpeechRecognizer, onWords: @escaping @Sendable (String) -> Void,
+         onUtterance: @escaping @Sendable (HeardPhrase) -> Void, onProblem: @escaping @Sendable (String) -> Void) {
+        self.recognizer = recognizer
+        self.onWords = onWords
+        self.onUtterance = onUtterance
+        self.onProblem = onProblem
+    }
+
+    func open() {
+        queue.sync {
+            isOpen = true
+            listen()
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now() + Self.tickSeconds, repeating: Self.tickSeconds)
+            timer.setEventHandler { [weak self] in self?.tick() }
+            timer.resume()
+            self.timer = timer
+        }
+    }
+
+    func close() {
+        queue.sync {
+            isOpen = false
+            timer?.cancel()
+            timer = nil
+            letGo()
+        }
+    }
+
+    /// From the audio thread.
+    func hear(_ buffer: AVAudioPCMBuffer) {
+        let feed = lock.withLock { muted ? nil : request.map { ($0, audioStart) } }
+        guard let (request, start) = feed else { return }
+        start.mark(buffer)
+        measure(buffer)
+        request.append(buffer)
+    }
+
+    private func measure(_ buffer: AVAudioPCMBuffer) {
+        guard let channel = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
+        var sum: Float = 0
+        for i in 0..<Int(buffer.frameLength) { sum += channel[i] * channel[i] }
+        let decibels = 10 * log10(sum / Float(buffer.frameLength) + 1e-9)
+        // From a quiet room to a voice close by.
+        let now = max(0, min(1, (decibels + 50) / 35))
+        lock.withLock { loudness = now }
+    }
+
+    /// Muting drops the phrase under way: what the owner did not finish is not sent.
+    func setMuted(_ on: Bool) {
+        lock.withLock { muted = on }
+        queue.async { [self] in
+            guard isOpen else { return }
+            letGo()
+            onWords("")
+            listen()
+        }
+    }
+
+    // MARK: On the queue
+
+    private func listen() {
+        turn += 1
+        let current = turn
+        phrase.reset()
+        firstWordAt = nil
+        begunAtMs = HostClock.nowMs()
+        let next = SFSpeechAudioBufferRecognitionRequest()
+        next.requiresOnDeviceRecognition = true
+        next.shouldReportPartialResults = true
+        next.addsPunctuation = true
+        next.taskHint = .dictation
+        lock.withLock {
+            request = next
+            audioStart = AudioStart()
+        }
+        task = recognizer.recognitionTask(with: next) { [weak self] result, error in
+            let words = result?.bestTranscription.formattedString
+            let first = result?.bestTranscription.segments.first.flatMap { $0.duration > 0 ? $0.timestamp : nil }
+            let isFinal = result?.isFinal ?? false
+            let failed = error != nil
+            self?.queue.async { self?.heard(words, firstWordAt: first, isFinal: isFinal, failed: failed, turn: current) }
+        }
+    }
+
+    private func letGo() {
+        turn += 1
+        let old = lock.withLock { () -> SFSpeechAudioBufferRecognitionRequest? in
+            defer { request = nil }
+            return request
+        }
+        old?.endAudio()
+        task?.cancel()
+        task = nil
+    }
+
+    private func heard(_ words: String?, firstWordAt first: TimeInterval?, isFinal: Bool, failed: Bool, turn heardIn: Int) {
+        guard isOpen, heardIn == turn else { return }
+        if let words, !words.isEmpty {
+            quickFailures = 0
+            if let first { firstWordAt = first }
+            if words != phrase.words {
+                phrase.heard(words, atMs: HostClock.nowMs())
+                onWords(words)
+            }
+        }
+        guard isFinal || failed else { return }
+        // The recognizer ends by itself too, such as after a long silence.
+        if !phrase.words.isEmpty { return finishPhrase() }
+        let quick = HostClock.nowMs() - begunAtMs < Self.quickFailureMs
+        quickFailures = failed && quick ? quickFailures + 1 : 0
+        letGo()
+        guard quickFailures < Self.maxQuickFailures else {
+            onProblem("Speech recognition on this Mac stopped working. End the call and try again.")
+            return
+        }
+        let waiting = turn
+        queue.asyncAfter(deadline: .now() + (quick ? Self.retrySeconds : 0)) { [weak self] in
+            guard let self, self.isOpen, self.turn == waiting else { return }
+            self.listen()
+        }
+    }
+
+    private func tick() {
+        if isOpen, phrase.isOver(atMs: HostClock.nowMs()) { finishPhrase() }
+    }
+
+    private func finishPhrase() {
+        let start = lock.withLock { audioStart }
+        let done = HeardPhrase(words: phrase.words, startMs: start.hostMs(after: firstWordAt))
+        letGo()
+        listen()
+        onUtterance(done)
+    }
+}

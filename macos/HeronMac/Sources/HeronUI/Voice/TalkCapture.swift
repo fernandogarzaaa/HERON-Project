@@ -60,13 +60,25 @@ public protocol TalkCapture: Sendable {
     func prepare() async -> TalkReadiness
     /// Start listening. `onUtterance` gets each finished phrase. The capture keeps audio in memory and writes no file.
     func start(onUtterance: @escaping @Sendable (HeardPhrase) -> Void) throws
+    /// Start listening for a whole call: one phrase after another until `stop()`. `onWords` gets the phrase under way as it
+    /// grows, `onUtterance` each finished one, and `onProblem` says why listening ended by itself.
+    func startCall(onWords: @escaping @Sendable (String) -> Void, onUtterance: @escaping @Sendable (HeardPhrase) -> Void,
+                   onProblem: @escaping @Sendable (String) -> Void) throws
+    /// While muted, what the microphone hears is dropped before anything listens to it.
+    func setMuted(_ on: Bool)
     func stop()
     /// Why the echo canceller is off while this capture listens. Nil while it is on.
     var echoCancellationProblem: String? { get }
+    /// How loud the microphone is now, 0 to 1. 0 while muted or closed.
+    var level: Float { get }
 }
 
 public extension TalkCapture {
     var echoCancellationProblem: String? { nil }
+    var level: Float { 0 }
+    func startCall(onWords: @escaping @Sendable (String) -> Void, onUtterance: @escaping @Sendable (HeardPhrase) -> Void,
+                   onProblem: @escaping @Sendable (String) -> Void) throws { throw VoiceSessionError.unavailable }
+    func setMuted(_ on: Bool) {}
 }
 
 /// Talk: the button, the hotkey, the microphone indicator, and the rule that speech never approves.
@@ -87,11 +99,26 @@ public final class VoiceStore {
     /// Why the echo canceller is off for this Talk session. Nil while it is on, or Talk is closed.
     public private(set) var echoProblem: String?
 
+    /// The open microphone belongs to a voice call: it hears phrase after phrase, and the core answers as on the phone.
+    public private(set) var isOnCall = false
+    /// On a call, whether the owner muted the microphone.
+    public private(set) var isMuted = false
+
     private let capture: any TalkCapture
     private let utterances = UtteranceBox()
     private let clock: @Sendable () -> Int64
     /// Host time Talk last heard a phrase end, or when it opened: the earliest the next phrase can have started.
     private var heardUntilMs: Int64?
+    /// On a call: the phrase the owner is in the middle of, as it grows.
+    public var onWords: (@MainActor (String) -> Void)? {
+        get { utterances.words }
+        set { utterances.words = newValue }
+    }
+    /// On a call: why the microphone stopped hearing, in words.
+    public var onProblem: (@MainActor (String) -> Void)? {
+        get { utterances.problem }
+        set { utterances.problem = newValue }
+    }
     /// Wired by the app to the open conversation. Speech is delivered here and nowhere else.
     public var onUtterance: (@MainActor (HeardPhrase) async -> Void)? {
         get { utterances.handler }
@@ -133,14 +160,45 @@ public final class VoiceStore {
             end()
             return
         }
+        await open(call: false)
+    }
+
+    /// Opens the microphone for a call. Talk gives way to it. False when it could not, with the reason in `block`.
+    public func startCall() async -> Bool {
+        if microphoneIsOn { end() }
+        await open(call: true)
+        return microphoneIsOn && isOnCall
+    }
+
+    /// How loud the microphone is now, 0 to 1.
+    public var level: Float { microphoneIsOn ? capture.level : 0 }
+
+    public func endCall() {
+        if isOnCall { end() }
+    }
+
+    public func setMuted(_ on: Bool) {
+        guard isOnCall else { return }
+        isMuted = on
+        capture.setMuted(on)
+    }
+
+    private func open(call: Bool) async {
         onOpenChanged?(true)
         switch await capture.prepare() {
         case .ready:
             do {
                 let utterances = utterances
-                try capture.start { phrase in
+                let hear: @Sendable (HeardPhrase) -> Void = { phrase in
                     Task { @MainActor in await utterances.handler?(phrase) }
                 }
+                if call {
+                    try capture.startCall(onWords: { words in Task { @MainActor in utterances.words?(words) } }, onUtterance: hear,
+                                          onProblem: { reason in Task { @MainActor in utterances.problem?(reason) } })
+                } else {
+                    try capture.start(onUtterance: hear)
+                }
+                isOnCall = call
                 _ = session.toggle()
                 microphoneIsOn = session.isOpen
                 heardUntilMs = clock()
@@ -173,7 +231,8 @@ public final class VoiceStore {
     ///
     /// `startedAtMs` is when the recognizer heard the phrase begin. Without it the phrase is taken to start no
     /// earlier than the last phrase's end or Heron's last playback, whichever is later.
-    public func apply(_ words: String, chat: ChatStore, approvalWaiting otherCardUp: Bool = false, startedAtMs: Int64? = nil) async {
+    public func apply(_ words: String, chat: ChatStore, approvalWaiting otherCardUp: Bool = false, startedAtMs: Int64? = nil,
+                      interrupted: Bool = false) async {
         let waiting = chat.liveApproval != nil || otherCardUp
         let turn = LiveVoiceSession.interpret(words, approvalWaiting: waiting)
         guard turn.send else {
@@ -185,9 +244,11 @@ public final class VoiceStore {
         let earliest = max(heardUntilMs ?? end, playback?.lastPlaybackEndMs ?? .min)
         let start = min(startedAtMs ?? earliest, end)
         heardUntilMs = end
-        let spoken = SpokenUtterance(text: turn.words, source: .talk, startMs: start, endMs: end,
+        var spoken = SpokenUtterance(text: turn.words, source: .talk, startMs: start, endMs: end,
                                      heronSpeaking: playback?.heronSpeaking(from: start, to: end) ?? false,
                                      lastPlaybackEndMs: playback?.lastPlaybackEndMs)
+        spoken.isCall = isOnCall
+        spoken.interrupted = isOnCall && interrupted
         do {
             let outcome = try await chat.sendSpoken(spoken)
             switch outcome {
@@ -212,6 +273,8 @@ public final class VoiceStore {
         capture.stop()
         if session.isOpen { _ = session.toggle() }
         microphoneIsOn = false
+        isOnCall = false
+        isMuted = false
         heardUntilMs = nil
         lastVerdict = nil
         echoProblem = nil
@@ -222,4 +285,6 @@ public final class VoiceStore {
 /// The capture callback is not on the main actor. The box is the only thing it holds.
 private final class UtteranceBox: @unchecked Sendable {
     var handler: (@MainActor (HeardPhrase) async -> Void)?
+    var words: (@MainActor (String) -> Void)?
+    var problem: (@MainActor (String) -> Void)?
 }
