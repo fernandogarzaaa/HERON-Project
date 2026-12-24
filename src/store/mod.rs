@@ -74,6 +74,10 @@ pub struct Store {
     embed_cache: Arc<Mutex<HashMap<EmbedKey, EmbedSlot>>>,
     /// Feature-hash vectors keyed by the exact text. A rewritten fact misses. Capped at 4096.
     hash_cache: Arc<Mutex<HashMap<String, Vec<f32>>>>,
+    /// The database key, made ready for sealing once it has been read. The key for a folder is
+    /// already kept for the life of the process (`Config::database_key`); this saves finding the
+    /// folder's real path and setting the cipher up again for every stored value.
+    sealer: Arc<std::sync::OnceLock<crate::fieldcrypt::Sealer>>,
 }
 
 /// How many read-only connections a store keeps. Enough for handlers, watchers and vector scans
@@ -714,12 +718,21 @@ impl Store {
         crate::config::Config::database_key(home).ok()
     }
 
+    /// None while the key cannot be read, exactly as [`Store::text_key`]; then it is asked for again.
+    fn sealer(&self) -> Option<&crate::fieldcrypt::Sealer> {
+        if let Some(ready) = self.sealer.get() {
+            return Some(ready);
+        }
+        let made = crate::fieldcrypt::Sealer::new(&self.text_key()?).ok()?;
+        Some(self.sealer.get_or_init(|| made))
+    }
+
     fn seal_text(&self, text: &str) -> String {
-        self.text_key().and_then(|key| crate::fieldcrypt::seal(&key, text).ok()).unwrap_or_else(|| text.to_string())
+        self.sealer().and_then(|sealer| sealer.seal(text).ok()).unwrap_or_else(|| text.to_string())
     }
 
     fn open_text(&self, text: &str) -> String {
-        self.text_key().map(|key| crate::fieldcrypt::open(&key, text)).unwrap_or_else(|| text.to_string())
+        self.sealer().map(|sealer| sealer.open(text)).unwrap_or_else(|| text.to_string())
     }
 
     /// Every stored mail row from `sender`, for telling copies of one mail apart.
