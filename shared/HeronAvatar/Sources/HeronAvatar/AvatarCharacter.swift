@@ -42,10 +42,6 @@ public final class AvatarCharacter {
     /// The browser's characters have this size in the office too.
     nonisolated static let tall: Float = 0.76
 
-    /// The category of its shapes. Lamps made for a room can be far too strong for a character: give those lights a
-    /// `categoryBitMask` without this one.
-    public static let category = 1 << 1
-
     public let node = SCNNode()
     public var state: State = .idle
     /// A new look is built away from the main thread and then changes places with the old one, with a small pop.
@@ -126,7 +122,6 @@ public final class AvatarCharacter {
             materials.append(material)
             own.materials = [material]
             let node = SCNNode(geometry: own)
-            node.categoryBitMask = Self.category
             node.castsShadow = CharacterSurface.castsShadow(part.material)
             if bends {
                 // The bend moves points outside the box that SceneKit measured, and it would leave them out at the edge of a view.

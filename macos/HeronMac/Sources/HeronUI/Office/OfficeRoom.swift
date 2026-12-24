@@ -45,7 +45,7 @@ final class OfficeRoom {
         waits = b.waits
         blocks = b.blocks
         paths = OfficePaths(low: v2(Self.left, Self.back), high: v2(Self.right, front), blocks: b.blocks)
-        node.addChildNode(b.shape.node(OfficeLight.clay(night: night)))
+        node.addChildNode(b.shape.node(OfficeLight.clay(night: night, lamps: night ? Builder.lamps.map { v3($0.x, 2.5, $0.y) } : [])))
 
         mat.simdPosition = v3(4.55, 0.045, line + 1.85)
         mat.opacity = 0
@@ -138,24 +138,12 @@ final class OfficeRoom {
 
     private func addLamps() {
         for lamp in Builder.lamps {
-            let light = SCNLight()
-            light.type = .omni
-            light.color = OfficeColor(0xFFC98A).platformColor
-            light.intensity = 900
-            light.attenuationStartDistance = 0.4
-            light.attenuationEndDistance = 6
-            light.attenuationFalloffExponent = 2
-            light.categoryBitMask = ~AvatarCharacter.category
             let bulb = SCNSphere(radius: 0.12)
             bulb.materials = [OfficeLight.flat(OfficeColor(0xFFE3B5))]
             let glow = SCNNode(geometry: bulb)
             glow.simdPosition = v3(lamp.x, 2.7, lamp.y)
             glow.castsShadow = false
-            let source = SCNNode()
-            source.light = light
-            source.simdPosition = v3(lamp.x, 2.5, lamp.y)
             node.addChildNode(glow)
-            node.addChildNode(source)
         }
     }
 

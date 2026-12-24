@@ -324,7 +324,9 @@ public final class OfficeShape {
 
 /// How the room is lit. The sky lights what faces up and the floor what faces down, and one sun casts the shadows.
 public enum OfficeLight {
-    public static func clay(night: Bool) -> SCNMaterial {
+    /// `lamps` are the places of warm lamps that reach 6 around them. They are worked out here and are no lights of the scene,
+    /// because SceneKit would shine them on the characters too, and those would turn white.
+    public static func clay(night: Bool, lamps: [SIMD3<Float>] = []) -> SCNMaterial {
         let material = SCNMaterial()
         material.lightingModel = .lambert
         material.diffuse.contents = PlatformColor.white
@@ -335,8 +337,24 @@ public enum OfficeLight {
         float officeUp = (scn_frame.inverseViewTransform * float4(_surface.normal, 0.0)).y * 0.5 + 0.5;
         float3 officeSky = mix(float3(\(floor.x), \(floor.y), \(floor.z)), float3(\(sky.x), \(sky.y), \(sky.z)), officeUp);
         _output.color.rgb += _surface.diffuse.rgb * officeSky * _output.color.a;
+        \(lamps.isEmpty ? "" : lit(by: lamps))
         """]
         return material
+    }
+
+    private static func lit(by lamps: [SIMD3<Float>]) -> String {
+        let warm = OfficeColor(0xFFC98A).rgb * 0.9
+        return """
+
+        float3 officeAt = (scn_frame.inverseViewTransform * float4(_surface.position, 1.0)).xyz;
+        float3 officeOut = normalize((scn_frame.inverseViewTransform * float4(_surface.normal, 0.0)).xyz);
+        float3 officeLamps[\(lamps.count)] = { \(lamps.map { "float3(\($0.x), \($0.y), \($0.z))" }.joined(separator: ", ")) };
+        for (int i = 0; i < \(lamps.count); i++) {
+            float3 officeWay = officeLamps[i] - officeAt;
+            float officeFar = length(officeWay), officeNear = saturate((6.0 - officeFar) / 5.6);
+            _output.color.rgb += _surface.diffuse.rgb * float3(\(warm.x), \(warm.y), \(warm.z)) * saturate(dot(officeOut, officeWay / officeFar)) * officeNear * officeNear * _output.color.a;
+        }
+        """
     }
 
     /// A colour that is not lit.
