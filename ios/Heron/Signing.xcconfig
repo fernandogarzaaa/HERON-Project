@@ -8,5 +8,7 @@ DEVELOPMENT_TEAM =
 CODE_SIGN_STYLE = Automatic
 MARKETING_VERSION = 0.4.2
 CURRENT_PROJECT_VERSION = 1
+// Where Apple sends notifications from. A build signed for TestFlight or the App Store sets "production".
+APS_ENVIRONMENT = development
 
 #include? "Signing.local.xcconfig"

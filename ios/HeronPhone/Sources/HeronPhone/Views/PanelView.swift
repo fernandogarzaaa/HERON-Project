@@ -10,19 +10,19 @@ struct PanelView: View {
 
     let model: PhoneModel
     let panel: LakeHome.Panel
+    /// Never so tall that nobody can be seen on the lake.
+    let most: CGFloat
     let act: (Act) -> Void
-    @State private var tall: CGFloat = 200
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) { content }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(EdgeInsets(top: 20, leading: 20, bottom: 8, trailing: 20))
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall = $0 }
+        AsTallAsNeeded(most: most) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) { content }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(EdgeInsets(top: 20, leading: 20, bottom: 8, trailing: 20))
+            }
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .scrollBounceBehavior(.basedOnSize)
-        // As tall as what is in it, and never so tall that nobody can be seen on the lake.
-        .containerRelativeFrame(.vertical) { screen, _ in min(tall, screen * 0.56) }
         .background(Look.window, in: .rect(topLeadingRadius: 28, topTrailingRadius: 28))
         .overlay(alignment: .topTrailing) {
             Button { act(.close) } label: { Image(systemName: "xmark").fontWeight(.semibold).frame(width: 44, height: 44).background(Look.raised, in: .circle) }
@@ -177,6 +177,20 @@ struct PanelView: View {
             }
             .buttonStyle(.plain)
         }
+    }
+}
+
+/// As tall as what is in it, up to a limit. The height is right from the first frame, so a panel comes up in one movement.
+private struct AsTallAsNeeded: Layout {
+    let most: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let whole = subviews.first?.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)) ?? .zero
+        return CGSize(width: proposal.width ?? whole.width, height: max(0, min(whole.height, most, proposal.height ?? .infinity)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }
 

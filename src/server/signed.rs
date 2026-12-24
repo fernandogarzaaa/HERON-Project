@@ -24,6 +24,8 @@ const APPROVE: &[u8] = b"heron-approve-v1\0";
 const CARD_SECS: i64 = 120;
 /// More than this is not read on a phone, so it is answered at the Mac.
 const MAX_TEXT_CHARS: usize = 8_000;
+/// Heron's own words repeat the arguments, with a mark before each line of an edit.
+const MAX_SAYS_CHARS: usize = 2 * MAX_TEXT_CHARS;
 const MAX_AN_HOUR: usize = 20;
 /// Bad signatures until the phone's right is switched off.
 const MAX_BAD: u8 = 5;
@@ -47,6 +49,8 @@ struct Card {
     target: Option<String>,
     args_hash: String,
     who: String,
+    /// What Heron says the call does, as the Mac shows it. The arguments may be only a number that stands for something.
+    says: Option<String>,
     /// The whole call.
     text: String,
     /// What the owner should know before they say yes.
@@ -65,6 +69,7 @@ struct Open {
     phone: String,
     about: About,
     now: CallNow,
+    says: Option<String>,
     /// [`Drawn::row`] when it was shown.
     row: String,
     until: i64,
@@ -262,6 +267,7 @@ struct Drawn {
     folder: String,
     target: Option<String>,
     who: String,
+    says: Option<String>,
     text: String,
     warnings: Vec<String>,
 }
@@ -301,6 +307,10 @@ fn draw(st: &super::ServerState, about: &About) -> std::result::Result<Drawn, su
         Some(bot) => bot,
         None => crate::agents::bound_agent(store, &call.session_id)?.map_or_else(|| "Heron".into(), |a| a.name),
     };
+    let says = st.app.tools.get(&call.tool).and_then(|_| says(&call));
+    if says.as_deref().is_some_and(|s| !as_written(s) || s.chars().count() > MAX_SAYS_CHARS) || crate::tools::card::is_cut(&call.detail) {
+        return Err(at_the_mac("The phone can't show all of this."));
+    }
     let own = if st.app.tools.get(&call.tool).is_none() { format!("{}\n{}\n\n", call.summary, call.detail) } else { String::new() };
     let text = whole(&call.args).map(|args| format!("{own}{args}"));
     let plain = |p: &std::path::Path| p.to_str().filter(|p| as_written(p)).map(String::from);
@@ -312,7 +322,17 @@ fn draw(st: &super::ServerState, about: &About) -> std::result::Result<Drawn, su
         return Err(at_the_mac("The phone can't show all of this."));
     }
     let warnings = warnings(&call, &now, again);
-    Ok(Drawn { call, now, row, folder, target: target.flatten(), who, text, warnings })
+    Ok(Drawn { call, now, row, folder, target: target.flatten(), who, says, text, warnings })
+}
+
+/// Heron's own words about a tool's call: the longer text of the Mac's card, and the short one when the longer one
+/// does not hold it. None when they are only the call's one argument over again.
+fn says(call: &AskedCall) -> Option<String> {
+    let detail = call.detail.strip_prefix(crate::agent::GATE_DETAIL).unwrap_or(&call.detail).trim();
+    let summary = call.summary.trim();
+    let words = if detail.contains(summary) { detail.to_string() } else { format!("{summary}\n{detail}").trim().to_string() };
+    let only_the_argument = call.args.as_object().is_some_and(|a| a.len() == 1 && a.values().all(|v| v.as_str().is_some_and(|v| v.trim() == words)));
+    (!words.is_empty() && !only_the_argument).then_some(words)
 }
 
 /// Whether a person sees every character of this, in the order it is written.
@@ -393,7 +413,7 @@ fn command_warnings(command: &str, folder: &std::path::Path, out: &mut Vec<Strin
         let first = rest.iter().find(|w| !w.starts_with('-')).copied().unwrap_or_default();
         let has = |any: &[&str]| rest.iter().any(|w| any.contains(w));
         let lower = part.to_lowercase();
-        let deletes = matches!(program.as_str(), "rm" | "rmdir" | "unlink" | "shred" | "trash" | "dropdb" | "truncate")
+        let deletes = matches!(program.as_str(), "rm" | "rmdir" | "rd" | "ri" | "del" | "erase" | "remove-item" | "clear-content" | "unlink" | "shred" | "trash" | "dropdb" | "truncate")
             || (program == "git" && (has(&["clean", "--hard", "-D"]) || (first == "stash" && has(&["drop", "clear"])) || (has(&["checkout", "restore"]) && has(&["--", ".", "restore"]))))
             || (program == "find" && has(&["-delete", "rm"]))
             || (matches!(program.as_str(), "docker" | "podman" | "kubectl") && has(&["rm", "rmi", "prune", "delete"]))
@@ -401,7 +421,7 @@ fn command_warnings(command: &str, folder: &std::path::Path, out: &mut Vec<Strin
         let installs = matches!(program.as_str(), "brew" | "apt" | "apt-get" | "dnf" | "yum" | "port" | "snap" | "winget" | "choco" | "gem" | "go" | "mas" | "npm" | "pnpm" | "yarn" | "bun" | "pip" | "pip3" | "uv" | "cargo" | "installer")
             && has(&["install", "add", "i", "-pkg"])
             || (program == "pacman" && rest.iter().any(|w| w.starts_with("-S")))
-            || matches!(program.as_str(), "npx" | "bunx" | "uvx");
+            || matches!(program.as_str(), "npx" | "bunx" | "uvx" | "install-module" | "install-package");
         let sends = (matches!(program.as_str(), "git" | "docker" | "podman") && has(&["push"]))
             || (matches!(program.as_str(), "npm" | "pnpm" | "yarn" | "cargo" | "twine" | "gem" | "vsce") && has(&["publish", "upload", "push"]))
             || (program == "gh" && has(&["create", "comment", "merge", "upload", "edit", "close", "review", "api"]))
@@ -463,7 +483,7 @@ pub(super) async fn ask_yes(State(st): super::S, axum::Extension(phone): axum::E
     let nonce = BASE64.encode(nonce);
     let until = now + CARD_SECS;
     let card = Card {
-        v: 1,
+        v: 2,
         computer,
         phone: phone.id.clone(),
         kind: b.kind,
@@ -481,6 +501,7 @@ pub(super) async fn ask_yes(State(st): super::S, axum::Extension(phone): axum::E
         target: drawn.target,
         args_hash: drawn.now.args_hash.clone(),
         who: drawn.who,
+        says: drawn.says.clone(),
         text: drawn.text,
         warnings: drawn.warnings,
     };
@@ -488,7 +509,7 @@ pub(super) async fn ask_yes(State(st): super::S, axum::Extension(phone): axum::E
     let answer = json!({"card": BASE64.encode(&bytes)});
     let mut cards = cards(&st);
     cards.open.retain(|_, c| now < c.until && (c.phone != phone.id || c.about != about));
-    cards.open.insert(nonce, Open { bytes, phone: phone.id, about, now: drawn.now, row: drawn.row, until });
+    cards.open.insert(nonce, Open { bytes, phone: phone.id, about, now: drawn.now, says: drawn.says, row: drawn.row, until });
     Ok(Json(answer))
 }
 
@@ -521,7 +542,7 @@ pub(super) async fn yes(State(st): super::S, axum::Extension(phone): axum::Exten
         return Err(super::ApiError(StatusCode::FORBIDDEN, "This yes was not signed by the key of this phone.".into()));
     }
     let drawn = draw(&st, &card.about)?;
-    if drawn.now != card.now || drawn.row != card.row {
+    if drawn.now != card.now || drawn.says != card.says || drawn.row != card.row {
         return Err(changed());
     }
     if !cards(&st).count(&phone.id, now) {

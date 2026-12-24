@@ -24,15 +24,18 @@ struct LakeHome: View {
     @State private var words = ""
     @State private var said: (text: String, by: String)?
     @State private var hushes: Task<Void, Never>?
-    @State private var version = 0
     @State private var size = CGSize.zero
-    @State private var footTop: CGFloat = 0
+    /// Where the part at the bottom begins. It moves with every frame of an animation, so it is kept where SwiftUI doesn't
+    /// watch: the whole screen would be worked out again each time.
+    @State private var foothold = Foothold()
     @State private var feathers: Feathers.Fall?
     @State private var flight: CGPoint?
     @State private var bump = false
     @State private var quip = 0
     @FocusState private var typing: Bool
     @Environment(\.accessibilityReduceMotion) private var still
+
+    private final class Foothold { var top: CGFloat = 0 }
 
     private var inCall: Bool { call.isOn && !call.isSmall }
 
@@ -49,7 +52,7 @@ struct LakeHome: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            LakeStage(world: world, sky: sky, still: still, version: version, tapped: tapped)
+            LakeStage(world: world, sky: sky, still: still, tapped: tapped)
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0; aim() }
             if !inCall {
                 if panel == nil { marks }
@@ -74,7 +77,6 @@ struct LakeHome: View {
         }
         .onChange(of: shown) { sync() }
         .onChange(of: panel) { aim(); sync(); next() }
-        .onChange(of: footTop) { aim() }
         .onChange(of: inCall) { aim(); sync(); next() }
         .onChange(of: call.isOn) { _, on in
             Buzz.tap()
@@ -140,7 +142,7 @@ struct LakeHome: View {
                    bots: order.prefix(LakeWorld.most).map { LakeBot(id: $0.id, look: model.look(of: $0.id), mood: mood($0, id: $0.id)) })
         world.speaker = call.isOn ? call.agent : nil
         world.waiting = if case .ask(let id) = panel { id } else { nil }
-        version += 1
+        world.isStale = true
     }
 
     private func mood(_ worker: Worker?, id: String) -> LakeMood {
@@ -170,8 +172,8 @@ struct LakeHome: View {
     /// Points the camera at whoever it is about, in the part of the screen that is free.
     private func aim() {
         guard let world, size.height > 0 else { return }
-        if inCall { world.face(call.agent, free: size.height * 0.8) } else if let focus { world.look(at: focus, free: max(140, footTop + 14)) } else { world.lookAtAll() }
-        version += 1
+        if inCall { world.face(call.agent, free: size.height * 0.8) } else if let focus { world.look(at: focus, free: max(140, foothold.top + 14)) } else { world.lookAtAll() }
+        world.isStale = true
     }
 
     private func tapped(_ who: String?) {
@@ -325,7 +327,7 @@ struct LakeHome: View {
 
     /// Names and real work above the bots. They follow the camera.
     private var marks: some View {
-        TimelineView(.animation(minimumInterval: still ? 0.5 : 1.0 / 30)) { _ in
+        LakePaced(world: world, still: still) {
             ZStack {
                 ForEach(bots.filter { world?.here.contains($0.id) == true }) { bot in
                     let at = world?.spot(bot.id, up: 1.72) ?? .zero
@@ -368,7 +370,7 @@ struct LakeHome: View {
     @ViewBuilder
     private var bubble: some View {
         if let said {
-            TimelineView(.animation(minimumInterval: still ? 0.5 : 1.0 / 30)) { _ in
+            LakePaced(world: world, still: still) {
                 let at = world?.spot(said.by, up: said.by == "heron" ? 2.05 : 1.75) ?? .zero
                 Above(at: CGPoint(x: min(max(at.x, 140), max(140, size.width - 140)), y: max(at.y, 170))) {
                     Button {
@@ -393,7 +395,7 @@ struct LakeHome: View {
     private var foot: some View {
         VStack(spacing: 0) {
             if let panel {
-                PanelView(model: model, panel: panel, act: act).id(focus ?? "none")
+                PanelView(model: model, panel: panel, most: size.height * (typing ? 0.3 : 0.5), act: act).id(focus ?? "none")
                     .transition(still ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             } else if model.status != .awake, model.status != .connecting {
                 AwayNote(model: model).padding(.horizontal, 14).padding(.bottom, 10)
@@ -402,7 +404,10 @@ struct LakeHome: View {
         }
         .background(alignment: .bottom) { if panel != nil { Look.window.padding(.top, 60).ignoresSafeArea() } }
         .animation(still ? nil : .snappy(duration: 0.4), value: panel)
-        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { footTop = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: {
+            foothold.top = $0
+            aim()
+        }
     }
 
     private var writing: some View {
