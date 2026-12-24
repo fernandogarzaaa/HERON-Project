@@ -220,7 +220,12 @@ pub async fn serve(app: Arc<App>, listener: tokio::net::TcpListener, token: Stri
     crate::organism::Organism::recover(&app.store)?;
     run_server(app.clone(), listener, router(app, token)).await
 }
-async fn run_server(app: Arc<App>, listener: tokio::net::TcpListener, router: Router) -> Result<()> {
+async fn run_server<L>(app: Arc<App>, listener: L, router: Router) -> Result<()>
+where
+    // A plain `TcpListener`, or the HTTPS one from `server_tls`.
+    L: axum::serve::Listener<Addr = std::net::SocketAddr>,
+    for<'a> std::net::SocketAddr: axum::extract::connect_info::Connected<axum::serve::IncomingStream<'a, L>>,
+{
     // After the endpoint line. A Keychain prompt here does not block `heron serve --print-endpoint`.
     let migrating = app.clone();
     let _ = tokio::task::spawn_blocking(move || crate::oauth::migrate_legacy_accounts(&migrating)).await;
@@ -276,10 +281,12 @@ pub async fn start_endpoint(app: Arc<App>, bind: &str, port: u16) -> Result<Star
         Err(_) => tokio::net::TcpListener::bind((bind, 0)).await?,
     };
     let addr = listener.local_addr()?;
+    let tls = crate::server_tls::prepare(&app.cfg().server, &app.cfg().home, addr.ip())?;
     note_bound_port(addr.port());
     let token = new_token();
     let host = if addr.ip().is_unspecified() || addr.ip().is_loopback() { "127.0.0.1".to_string() } else { addr.ip().to_string() };
-    let url = format!("http://{host}:{}/?token={token}", addr.port());
+    let scheme = if tls.is_some() { "https" } else { "http" };
+    let url = format!("{scheme}://{host}:{}/?token={token}", addr.port());
     // Before anything can be started from the app: if this Heron is to own background work, it takes
     // ownership (and reports what the previous one left unfinished) now, never in the middle of its own work.
     let background_owner = app.own_background_work();
@@ -288,7 +295,13 @@ pub async fn start_endpoint(app: Arc<App>, bind: &str, port: u16) -> Result<Star
     }
     let (router, state) = build(app.clone(), token.clone(), addr.ip().is_loopback(), crate::oauth::ProviderHttp::Live, crate::install::Installs::real());
     tokio::spawn(inherit::watch(state));
-    let task = tokio::spawn(run_server(app, listener, router));
+    let task = match tls {
+        Some(tls) => {
+            eprintln!("{}", crate::server_tls::pairing_line(&tls.fingerprint));
+            tokio::spawn(run_server(app, crate::server_tls::served(crate::server_tls::TlsListener::new(listener, tls.acceptor)?), router))
+        }
+        None => tokio::spawn(run_server(app, listener, router)),
+    };
     Ok(Started { url, port: addr.port(), token, background_owner, task })
 }
 /// The one line `heron serve --print-endpoint` prints for the Mac app.
