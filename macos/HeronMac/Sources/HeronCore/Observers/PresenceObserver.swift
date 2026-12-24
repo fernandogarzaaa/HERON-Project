@@ -31,6 +31,8 @@ public struct PresenceSourceError: Error, Sendable, Equatable {
 ///   turns the desk absent instead of a cached count keeping someone "present".
 /// - A camera that stops by itself (no frame for 3 seconds, or the source says it was interrupted, failed or unplugged) is
 ///   closed, which tells the core nobody is there, and is opened again 5 seconds later for as long as nothing blocks watching.
+/// - Other apps come first: while one uses the camera, or the owner is on a call, the camera is closed. It is opened again
+///   once they are done.
 /// - No frame storage: the source hands over a count and nothing else.
 @MainActor
 @Observable
@@ -59,6 +61,10 @@ public final class PresenceObserver {
     public private(set) var faces: Int?
     /// Why the camera could not open, in words. Nil once it does.
     public private(set) var problem: String?
+    /// The camera is closed because another app needs it.
+    public private(set) var isSteppingAside = false
+    /// Whether another app needs the camera. `heronHasIt`: this observer has it open now.
+    @ObservationIgnored public var neededElsewhere: (@MainActor (_ heronHasIt: Bool) -> Bool)?
     /// Called on every sample with the count, and with nil when the camera turns off.
     @ObservationIgnored public var onFaces: (@MainActor (Int?) -> Void)?
     /// The owner-match score of the latest one-face sample and the enrollment it was scored against, once the owner is
@@ -104,12 +110,14 @@ public final class PresenceObserver {
     /// Agent Link is on: watch whenever nothing blocks it.
     public func start() {
         wanted = true
+        isSteppingAside = neededElsewhere?(isWatching) ?? false
         reconcile()
     }
 
     /// Agent Link is off: the camera closes now.
     public func stop() {
         wanted = false
+        isSteppingAside = false
         reconcile()
     }
 
@@ -131,6 +139,17 @@ public final class PresenceObserver {
     public func tick() {
         guard wanted, !paused, !locked else { return }
         let now = clock()
+        // Closed for a moment by itself, the camera may still be winding down: it is looked at when it is due to open.
+        let resting = (idleSleeping && now < nextIdleSampleMs) || retryAtMs.map { now < $0 } ?? false
+        if !resting {
+            let needed = neededElsewhere?(isWatching && !idleSleeping) ?? false
+            if needed != isSteppingAside {
+                isSteppingAside = needed
+                retryAtMs = nil
+                if needed { if isWatching { close() } } else { open(retrying: true) }
+            }
+            if needed { return }
+        }
         guard isWatching else {
             if let retry = retryAtMs, now >= retry { open(retrying: true) }
             return
@@ -143,7 +162,7 @@ public final class PresenceObserver {
     }
 
     private func reconcile() {
-        let shouldWatch = wanted && !paused && !locked
+        let shouldWatch = wanted && !paused && !locked && !isSteppingAside
         if shouldWatch && !isWatching { open() }
         if !shouldWatch && isWatching { close() }
     }

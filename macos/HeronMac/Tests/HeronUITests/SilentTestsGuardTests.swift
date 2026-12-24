@@ -21,7 +21,7 @@ final class SilentTestsGuardTests: XCTestCase {
     }
 
     func test_everyFileThatBuildsARealSpeakerOrSynthesizerRefusesUnderTests() throws {
-        let marked = ["AVSpeechSynthesizer()", "AVAudioEngine()"]
+        let marked = ["AVSpeechSynthesizer()", "AVAudioEngine()", "AudioDeviceCreateIOProcIDWithBlock("]
         let unguarded = try sources(in: "HeronUI")
             .filter { file in marked.contains { file.text.contains($0) } && !file.text.contains("SystemSideEffects.refuse") }
             .map(\.name)

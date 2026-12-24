@@ -5,10 +5,11 @@ import os
 
 /// The app's one `AVAudioEngine`: Heron's voice plays on it, and Talk listens on it (agent-link.md §4).
 ///
-/// While something listens, the input node runs Apple's voice processing, the echo canceller that knows what the
-/// output is playing, so Heron's own voice is largely taken out of what the microphone hears. Voice processing
-/// turns the microphone on, so it is enabled only while a capture is open: speaking alone (a voice preview, a reply
-/// read aloud) never lights the microphone indicator.
+/// In a conversation the input node runs Apple's voice processing, the echo canceller that knows what the output is
+/// playing, so Heron's own voice is largely taken out of what the microphone hears. Voice processing also lowers other
+/// apps' sound and turns the microphone on, so it is enabled only while a conversation is open: speaking alone (a voice
+/// preview, a reply read aloud) never lights the microphone indicator, and hands-free listening reads the microphone
+/// beside this engine, without it (`SoundSetup.choice`).
 ///
 /// Changing voice processing changes the engine's formats, so each change builds a fresh engine. Audio that was
 /// playing is dropped then: starting or ending a capture is a Talk press, which stops Heron anyway.
@@ -27,6 +28,8 @@ public final class SharedAudioEngine: @unchecked Sendable {
     /// What the microphone heard, kept for scoring the owner's voice (U10). Memory only.
     public let heard = VoiceRing()
     private var voiceProcessingError: String?
+    /// The microphone when it is read beside the engine, and what it was opened for.
+    private var direct: (microphone: DirectMicrophone, use: MicrophoneUse)?
     /// Held only to touch `pending` and `lastTicket`, never while a node is stopped.
     private let lock = NSLock()
     private var pending: [UInt64: @Sendable (Bool) -> Void] = [:]
@@ -36,7 +39,12 @@ public final class SharedAudioEngine: @unchecked Sendable {
 
     /// Why the echo canceller is off for the open capture, or nil while it is on (or nothing listens). Without it,
     /// Heron's voice reaches Talk at full strength and only the playback spans and the echo drop keep it out.
-    public var voiceProcessingProblem: String? { lifecycle.withLock { voiceProcessingError } }
+    public var voiceProcessingProblem: String? {
+        lifecycle.withLock { direct?.use == .conversation ? Self.headsetSpared : voiceProcessingError }
+    }
+
+    /// The reason while a conversation listens through the Mac's own microphone, to leave a headset at music quality.
+    public static let headsetSpared = "your headset keeps its sound quality"
 
     // MARK: Playback
 
@@ -86,10 +94,39 @@ public final class SharedAudioEngine: @unchecked Sendable {
 
     // MARK: Capture
 
-    /// Opens the microphone on this engine with voice processing on. `handler` gets each buffer, on an audio thread.
-    public func startCapture(_ handler: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
+    /// Opens the microphone the way that suits `use` and disturbs other apps least. `handler` gets each buffer, on an audio
+    /// thread. Throws `DeskCaptureError` when hands-free listening has no microphone it can open without disturbing them.
+    public func startCapture(for use: MicrophoneUse = .conversation, _ handler: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
+        try SystemSideEffects.refuse("the microphone")
+        let choice = SoundDevices.setup().choice(for: use)
         lifecycle.lock()
-        var dropped = tearDownLocked()
+        closeDirectLocked()
+        var dropped = capture == nil ? [] : tearDownLocked()
+        capture = nil
+        do {
+            switch choice {
+            case .echoCancelled: break
+            case .unavailable: throw DeskCaptureError("Only a wireless microphone is available, and using it would lower the sound quality of your other apps.")
+            case .direct(let device):
+                let heard = self.heard
+                let microphone = try DirectMicrophone(device: device) { buffer in
+                    handler(buffer)
+                    Self.keep(buffer, in: heard)
+                }
+                direct = (microphone, use)
+                lifecycle.unlock()
+                dropped.forEach { $0(false) }
+                return
+            }
+        } catch {
+            // A conversation the owner asked for still opens, on the engine.
+            if use == .desk {
+                lifecycle.unlock()
+                dropped.forEach { $0(false) }
+                throw error
+            }
+        }
+        dropped += tearDownLocked()
         capture = handler
         do {
             try ensureRunningLocked()
@@ -106,10 +143,30 @@ public final class SharedAudioEngine: @unchecked Sendable {
 
     public func stopCapture() {
         let dropped = lifecycle.withLock { () -> [@Sendable (Bool) -> Void] in
+            closeDirectLocked()
+            // Read beside the engine, the microphone leaves what the engine is playing alone.
+            guard capture != nil else { return [] }
             capture = nil
             return tearDownLocked()
         }
         dropped.forEach { $0(false) }
+    }
+
+    /// The Mac's sound devices changed so that the open hands-free microphone is no longer the one to use.
+    public var deskMicrophoneIsStale: Bool {
+        guard let direct = lifecycle.withLock({ direct }), direct.use == .desk else { return false }
+        return !direct.microphone.isUnchanged || SoundDevices.setup().choice(for: .desk) != .direct(direct.microphone.device)
+    }
+
+    private func closeDirectLocked() {
+        direct?.microphone.close()
+        direct = nil
+    }
+
+    private static func keep(_ buffer: AVAudioPCMBuffer, in heard: VoiceRing) {
+        guard let channel = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
+        heard.append(Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength))),
+                     sampleRate: buffer.format.sampleRate, atMs: HostClock.nowMs())
     }
 
     // MARK: Engine (call with `lifecycle` held)
@@ -132,6 +189,9 @@ public final class SharedAudioEngine: @unchecked Sendable {
             // Voice processing first: it decides the input and output formats the rest is connected with.
             do {
                 try engine.inputNode.setVoiceProcessingEnabled(true)
+                // By default macOS turns other apps far down. This is the least it can be told to.
+                engine.inputNode.voiceProcessingOtherAudioDuckingConfiguration =
+                    AVAudioVoiceProcessingOtherAudioDuckingConfiguration(enableAdvancedDucking: false, duckingLevel: .min)
             } catch {
                 voiceProcessingError = error.localizedDescription
                 Self.logger.error("Voice processing did not turn on, so Talk hears Heron without echo cancelling: \(error.localizedDescription, privacy: .public)")
@@ -140,10 +200,7 @@ public final class SharedAudioEngine: @unchecked Sendable {
             let heard = self.heard
             input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
                 handler(buffer)
-                if let channel = buffer.floatChannelData?[0], buffer.frameLength > 0 {
-                    heard.append(Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength))),
-                                 sampleRate: buffer.format.sampleRate, atMs: HostClock.nowMs())
-                }
+                Self.keep(buffer, in: heard)
             }
             tapped = true
         }

@@ -125,8 +125,8 @@ Talk turns skip steps 3 and 4: pressing Talk is deliberate. Talk in a team chat 
     chunk, for up to 2,000 characters. When the agent's engine cannot speak, it answers
     `503 {"reason"}` and the app uses the Mac's own voice.
 *   `GET /api/voices` lists the engines, whether each is available and why not, and the voices.
-*   The app plays everything, Kokoro or the system voice, through one `AVAudioEngine` with Apple's
-    echo cancelling on. After each sentence it posts `POST /api/voice/played`. The core keeps the
+*   The app plays everything, Kokoro or the system voice, through one `AVAudioEngine`. Apple's echo
+    cancelling is on while Talk is open. After each sentence it posts `POST /api/voice/played`. The core keeps the
     last 3 sentences in memory for the echo drop.
 *   Kokoro ships in the arm64 slice of the app (`Contents/Resources/kokoro/`). Intel Macs use the
     system voice.
@@ -156,6 +156,27 @@ Talk turns skip steps 3 and 4: pressing Talk is deliberate. Talk in a team chat 
     (FaceTime, Zoom, Teams, Webex, Slack, Discord, WhatsApp, Skype) is playing audio. If macOS
     cannot list audio processes, hands-free listening stays off and Settings says why.
 *   Listening steps aside while Talk has the microphone.
+
+## Keeping out of the way of other apps
+
+The app looks every 2 seconds at what other apps do with the speakers, the microphone and the
+camera, and gives way. It takes each back by itself.
+
+*   **Speakers.** Apple's echo cancelling lowers every other app's sound while it runs, so hands-free
+    listening does without it. Heron's own voice is kept out by the playback times each phrase
+    carries and by the echo drop. Talk needs echo cancelling and sets it to lower other sound as
+    little as macOS allows, so other sound can still dip a little while Talk is open.
+*   **Wireless headsets.** Opening a Bluetooth headset's microphone drops the headset to call quality
+    for every app. Hands-free listening uses the Mac's own microphone instead, and stays off, saying
+    why, when there is none (a shut lid turns it off). Talk does the same while another app plays
+    sound, and says so; with nothing playing, or no other microphone, it uses the headset's.
+*   **Microphone.** Listening pauses while another app captures audio (see Calls above).
+*   **Camera.** While another app uses the camera, or during a call, the camera closes, and with it
+    hands-free listening. The menu says "Waiting for another app".
+*   **Speaking first.** While another app plays sound, or during a call, an alert is shown as a
+    notification and not said. Answers to what was asked aloud are still said.
+*   **Follow-ups.** While another app plays sound, a phrase must start with an agent's name, so a
+    video's words are not taken for a follow-up.
 
 ## Speaking first
 

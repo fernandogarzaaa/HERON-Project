@@ -282,6 +282,12 @@ public protocol DeskCapture: Sendable {
     func start(onPhrase: @escaping @Sendable (HeardPhrase) -> Void) throws
     /// Closes the microphone. Phrases that were still being recognized are dropped.
     func stop()
+    /// The Mac's microphones changed (a headset came or went), so the open one should be closed and chosen again.
+    var needsReopening: Bool { get }
+}
+
+public extension DeskCapture {
+    var needsReopening: Bool { false }
 }
 
 /// Why hands-free listening could not start, in words for Settings.
@@ -319,6 +325,8 @@ public final class DeskListener {
     public private(set) var state: State = .off
     /// True while the microphone is open for hands-free listening.
     public private(set) var isCapturing = false
+    /// Another app was capturing audio, or a call app playing it, at the last look. False on a Mac that can't say.
+    public var isOnCall: Bool { unavailable == nil && inCall }
     /// Why the last phrase did not reach the core, in words. Nil once one does.
     public private(set) var sendError: String?
 
@@ -334,6 +342,10 @@ public final class DeskListener {
     @ObservationIgnored public var onRiskNotice: (@MainActor () -> Void)?
     /// Face and voice scores for a phrase, once the owner is enrolled (U10). Nil: the phrase goes without evidence.
     @ObservationIgnored public var evidence: (@MainActor (SpokenUtterance) async -> UtteranceEvidence?)?
+
+    /// Whether another app plays sound. A video's words are then not taken for the owner's follow-up: only a phrase that
+    /// calls an agent by name goes through.
+    @ObservationIgnored public var othersPlay: (@MainActor () -> Bool)?
 
     @ObservationIgnored private let capture: any DeskCapture
     @ObservationIgnored private let calls: any CallDetecting
@@ -414,6 +426,7 @@ public final class DeskListener {
     public func tick() {
         guard wanted, unavailable == nil else { return }
         inCall = calls.callInProgress()
+        if isCapturing, capture.needsReopening { rest(.waiting) }
         reconcile()
     }
 
@@ -459,7 +472,7 @@ public final class DeskListener {
             state = .pausedForCall
             return
         }
-        // Opening the microphone rebuilds the shared audio engine, which would cut a sentence of Heron's off.
+        // There is no echo canceller here: the microphone does not open onto Heron's own voice.
         let now = clock()
         if playback?.heronSpeaking(from: now, to: now) == true {
             state = .waiting
@@ -499,7 +512,7 @@ public final class DeskListener {
         heardUntilMs = end
         let spoken = SpokenUtterance(text: words, source: .desk, startMs: start, endMs: end,
                                      heronSpeaking: playback?.heronSpeaking(from: start, to: end) ?? false,
-                                     lastPlaybackEndMs: playback?.lastPlaybackEndMs)
+                                     lastPlaybackEndMs: othersPlay?() == true ? nil : playback?.lastPlaybackEndMs)
         Task { await send(spoken) }
     }
 
@@ -527,8 +540,9 @@ public final class DeskListener {
 
 // MARK: The real microphone
 
-/// `DeskCapture` on the app's shared audio engine, with voice processing on, so Heron's own voice is largely taken out of
-/// what the microphone hears. The sound classifier watches every buffer; while it hears speech a recognition request on
+/// `DeskCapture` on a microphone read beside the app's audio engine, without voice processing, because that would lower
+/// every other app's sound for as long as Heron listens. Heron's own voice is kept out by what each phrase reports about
+/// playback, and by the core's echo drop. The sound classifier watches every buffer; while it hears speech a recognition request on
 /// this Mac takes the audio, and a short run of audio from before the gate opened goes with it, so the start of a phrase is
 /// not lost. When the gate closes the request ends and its final transcript is the phrase.
 ///
@@ -580,9 +594,12 @@ public final class SystemDeskCapture: DeskCapture, @unchecked Sendable {
             self.framePosition = 0
         }
         do {
-            try shared.startCapture { [weak self] buffer in
+            try shared.startCapture(for: .desk) { [weak self] buffer in
                 self?.queue.async { self?.process(buffer, generation: gen) }
             }
+        } catch let error as DeskCaptureError {
+            queue.sync { self.clearLocked() }
+            throw error
         } catch {
             queue.sync { self.clearLocked() }
             throw DeskCaptureError("The microphone would not open: \(error.localizedDescription)")
@@ -594,6 +611,8 @@ public final class SystemDeskCapture: DeskCapture, @unchecked Sendable {
         shared.stopCapture()
         queue.sync { self.clearLocked() }
     }
+
+    public var needsReopening: Bool { shared.deskMicrophoneIsStale }
 
     // MARK: On the queue
 
