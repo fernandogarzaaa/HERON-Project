@@ -354,6 +354,8 @@ struct InboxView: View {
 struct ParkedApprovalCard: View {
     let item: ParkedApproval
     let model: AppModel
+    /// Answers it in place of the approvals list, where the page keeps track of the answer.
+    var onAnswer: ((ParkedAction) -> Void)?
     @Environment(\.heronTheme) private var theme
 
     var body: some View {
@@ -363,7 +365,7 @@ struct ParkedApprovalCard: View {
                 Text(ApprovalCopy.title(request)).font(HeronFont.title2).foregroundStyle(theme.ink)
                 if item.tainted { OutsideContentChip() }
             }
-            Text("Heron wanted to do this at \(Fmt.time(item.timestamp)) during “\(item.origin)”. Nobody was here to answer, so it skipped this step and carried on.")
+            Text(verbatim: "Heron wanted to do this at \(Fmt.time(item.timestamp)) during “\(item.origin)”. Nobody was here to answer, so it skipped this step and carried on.")
                 .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             Text(item.detail.isEmpty ? item.summary : item.detail).font(HeronFont.mono).foregroundStyle(theme.ink)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(Spacing.s3)
@@ -379,20 +381,24 @@ struct ParkedApprovalCard: View {
                 }
             }
             HStack {
-                Button("Dismiss") { Task { await model.approvals.answerParked(item, .dismiss) } }.buttonStyle(HButtonStyle(.secondary))
-                Button(approveTitle) { Task { await model.approvals.answerParked(item, .approve) } }
+                Button("Dismiss") { answer(.dismiss) }.buttonStyle(HButtonStyle(.secondary))
+                Button(approveTitle) { answer(.approve) }
                     .buttonStyle(HButtonStyle(item.isHighRisk ? .danger : .primary))
-                Button("Open “\(item.origin)”") {
+                Button {
                     Task {
                         // Opened from Inbox, a recap that still waits to be read stays unread.
                         if model.recap.isOpen { await model.recap.close() }
                         await model.openConversation(item.sessionID)
                     }
-                }.buttonStyle(HButtonStyle(.link))
+                } label: { Text(verbatim: "Open “\(item.origin)”") }.buttonStyle(HButtonStyle(.link))
             }
             Text("Approving runs this one step now, with the job's permissions. It doesn't change what the job may do next time.")
                 .font(HeronFont.callout).foregroundStyle(theme.ink3)
         }
+    }
+
+    private func answer(_ action: ParkedAction) {
+        if let onAnswer { onAnswer(action) } else { Task { await model.approvals.answerParked(item, action) } }
     }
 
     private var approveTitle: String {

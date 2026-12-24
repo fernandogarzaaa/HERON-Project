@@ -59,9 +59,11 @@ public struct Recap: Sendable, Equatable, Decodable {
         /// Without the time it waited for the owner.
         public var workedSeconds: Int
         public var ok: Bool
+        /// Steps that were refused, or wait for the owner. A run can end well without them.
+        public var notDone: Int
         /// "2 files changed", counted from the activity log.
         public var facts: [String]
-        /// The agent's own last message. nil when it said nothing.
+        /// The agent's own last message of this work. nil when it said nothing.
         public var said: String?
         /// The conversation has read outside content.
         public var outside: Bool
@@ -70,11 +72,11 @@ public struct Recap: Sendable, Equatable, Decodable {
         public var id: String { sessionID }
 
         private enum CodingKeys: String, CodingKey {
-            case sessionID = "session_id", agent, title, started, ended, workedSeconds = "worked_seconds", ok, facts, said, outside, steps, moreSteps = "more_steps"
+            case sessionID = "session_id", agent, title, started, ended, workedSeconds = "worked_seconds", ok, notDone = "not_done", facts, said, outside, steps, moreSteps = "more_steps"
         }
 
         public init(sessionID: String, agent: Agent, title: String, started: Int, ended: Int, workedSeconds: Int, ok: Bool = true,
-                    facts: [String] = [], said: String? = nil, outside: Bool = false, steps: [Step] = [], moreSteps: Int = 0) {
+                    facts: [String] = [], said: String? = nil, outside: Bool = false, steps: [Step] = [], moreSteps: Int = 0, notDone: Int = 0) {
             self.sessionID = sessionID
             self.agent = agent
             self.title = title
@@ -82,6 +84,7 @@ public struct Recap: Sendable, Equatable, Decodable {
             self.ended = ended
             self.workedSeconds = workedSeconds
             self.ok = ok
+            self.notDone = notDone
             self.facts = facts
             self.said = said
             self.outside = outside

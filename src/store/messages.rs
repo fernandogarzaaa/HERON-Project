@@ -94,6 +94,14 @@ impl Store {
     }
 
 
+    /// The messages written between two moments, both included.
+    pub fn messages_between(&self, session_id: &str, from: i64, to: i64) -> Result<Vec<Message>> {
+        let db = self.read();
+        let mut st = db.prepare("SELECT json FROM messages WHERE session_id=? AND created_at BETWEEN ? AND ? ORDER BY id")?;
+        let rows: Vec<String> = st.query_map(params![session_id, from, to], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(rows.iter().filter_map(|j| serde_json::from_str(&self.open_text(j)).ok()).collect())
+    }
+
     /// Replace the whole transcript (used after compaction).
     pub fn replace_messages(&self, session_id: &str, msgs: &[Message]) -> Result<()> {
         let mut db = self.db();

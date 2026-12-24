@@ -9,7 +9,7 @@
 //! names the owner gave the bots, because the owner may share them.
 
 use crate::store::{AuditEntry, Store};
-use crate::util::{now_ts, preview};
+use crate::util::{now_ts, preview, redact_secrets};
 use anyhow::{bail, Result};
 use chrono::{DateTime, Datelike, Local, TimeZone};
 use serde::{Deserialize, Serialize};
@@ -137,7 +137,7 @@ fn item(store: &Store, runs: &[Ended], rows: &[AuditEntry]) -> Value {
     let inside = |ts: i64| runs.iter().any(|r| (r.started..=r.ended).contains(&ts));
     // The log is newest first, and a recap is told in order.
     let steps: Vec<&AuditEntry> = rows.iter().rev().filter(|r| r.session_id == *session && inside(r.ts)).collect();
-    let said = last_words(store, session);
+    let said = runs.last().and_then(|last| last_words(store, last));
     json!({
         "session_id": session,
         "agent": {"id": agent, "name": crate::agents::agent_label(store, &agent)},
@@ -148,6 +148,8 @@ fn item(store: &Store, runs: &[Ended], rows: &[AuditEntry]) -> Value {
         "worked_seconds": runs.iter().map(|r| r.worked).sum::<u64>(),
         "ok": ended_well(runs),
         "facts": facts(&steps),
+        // Refused, or waiting for the owner. A run can end well without them.
+        "not_done": steps.iter().filter(|r| !allowed(r)).count(),
         "said": said,
         "outside": store.kv_get(&format!("tainted:{session}")).is_some(),
         "steps": steps.iter().take(MAX_STEPS).map(|r| json!({"ts": r.ts, "tool": r.tool, "args": preview(&r.args, 200), "decision": r.decision, "ok": worked(r)})).collect::<Vec<_>>(),
@@ -155,17 +157,25 @@ fn item(store: &Store, runs: &[Ended], rows: &[AuditEntry]) -> Value {
     })
 }
 
-/// The bot's own last message, shortened. None when it said nothing, or that there was nothing to say.
-fn last_words(store: &Store, session: &str) -> Option<String> {
-    let messages = store.load_messages(session).ok()?;
+/// What the bot said last in this run, shortened, without secrets or characters that can't be seen.
+/// None when it said nothing, or that there was nothing to say: words from another turn would be
+/// about other work.
+fn last_words(store: &Store, run: &Ended) -> Option<String> {
+    let messages = store.messages_between(&run.session, run.started, run.ended).ok()?;
     let text = messages.iter().rev().find(|m| m.role == "assistant" && !m.text().trim().is_empty())?.text();
-    let text = preview(text, 280);
+    // Before it is cut, so that no half of a secret is left at the end.
+    let (text, _) = crate::hidden_text::strip(text);
+    let text = preview(&redact_secrets(&text), 280);
     (text.trim_matches(['.', '`', '"', ' ']) != "NOTHING_TO_REPORT").then_some(text)
+}
+
+fn allowed(row: &AuditEntry) -> bool {
+    row.decision.starts_with("allowed") || row.decision.starts_with("approved")
 }
 
 /// Whether a logged step was allowed and did not fail.
 fn worked(row: &AuditEntry) -> bool {
-    (row.decision.starts_with("allowed") || row.decision.starts_with("approved")) && !row.result.starts_with("Error")
+    allowed(row) && !row.result.starts_with("Error")
 }
 
 /// What the steps add up to, in words. Only steps that worked count, and each number is a count of
@@ -320,7 +330,7 @@ mod tests {
         add(&s, run(&before, left - 100, left - 50, 50, true));
         add(&s, run(&prices, left + 200, left + 300, 90, false));
         add(&s, run(&menu, left + 400, left + 500, 80, false));
-        add(&s, run(&menu, left + 600, left + 700, 70, true));
+        add(&s, run(&menu, left + 600, now_ts(), 70, true));
         let recap = since_seen(&s).unwrap();
         assert_eq!(recap["show"], true);
         assert_eq!((recap["finished"].as_i64(), recap["failed"].as_i64()), (Some(1), Some(1)));
@@ -335,6 +345,36 @@ mod tests {
         assert_eq!(since_seen(&s).unwrap()["items"].as_array().unwrap().len(), 1, "a deleted conversation leaves the recap");
         seen(&s, now_ts()).unwrap();
         assert!(since_seen(&s).unwrap()["items"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_quoted_words_are_from_the_run_and_hold_no_secret_or_hidden_character() {
+        let s = store();
+        let left = gone(&s, 3600);
+        let sid = s.create_session("Set up the key", "user").unwrap();
+        let key = format!("sk-{}", "a1B2c3D4".repeat(5));
+        s.append_message(&sid, &Message::assistant(format!("Saved\u{202E} the\u{200B} key {key}."))).unwrap();
+        add(&s, run(&sid, left + 10, now_ts(), 5, true));
+        let said = since_seen(&s).unwrap()["items"][0]["said"].as_str().unwrap().to_string();
+        assert!(said.starts_with("Saved the key ") && !said.contains("a1B2"), "{said}");
+
+        let other = s.create_session("Earlier job", "user").unwrap();
+        s.append_message(&other, &Message::assistant("About something later.")).unwrap();
+        add(&s, run(&other, left + 10, left + 20, 5, true));
+        let recap = since_seen(&s).unwrap();
+        let item = recap["items"].as_array().unwrap().iter().find(|i| i["title"] == "Earlier job").unwrap();
+        assert!(item["said"].is_null(), "words from a later turn are not about this work");
+    }
+
+    #[test]
+    fn steps_that_were_not_done_are_counted() {
+        let s = store();
+        gone(&s, 3600);
+        let sid = s.create_session("Send it", "user").unwrap();
+        s.audit(&sid, "shell", "{}", "allowed", "Error: no");
+        s.audit(&sid, "send_email", "{}", "denied-by-user", "");
+        add(&s, run(&sid, now_ts() - 5, now_ts(), 5, true));
+        assert_eq!(since_seen(&s).unwrap()["items"][0]["not_done"], 1, "a step that ran and failed was not refused");
     }
 
     #[test]

@@ -85,6 +85,8 @@ public struct ApprovalSheetView: View {
     let request: ApprovalRequest
     let avatarStyle: AvatarStyle
     let agentName: String
+    /// False where the card is part of a page: Return and Esc then answer nothing.
+    let answersKeys: Bool
     let onAnswer: (ApprovalDecision) -> Void
 
     @Environment(\.heronTheme) private var theme
@@ -96,11 +98,12 @@ public struct ApprovalSheetView: View {
 
     /// - Parameter showDetails: whether "Show details" starts open.
     public init(request: ApprovalRequest, avatarStyle: AvatarStyle = .ripple, agentName: String = "Heron",
-                showDetails: Bool = false,
+                showDetails: Bool = false, answersKeys: Bool = true,
                 onAnswer: @escaping (ApprovalDecision) -> Void) {
         self.request = request
         self.avatarStyle = avatarStyle
         self.agentName = agentName
+        self.answersKeys = answersKeys
         self._showDetails = State(initialValue: showDetails)
         self.onAnswer = onAnswer
     }
@@ -109,7 +112,7 @@ public struct ApprovalSheetView: View {
 
     /// Esc on a high-risk sheet denies. Nil otherwise: there "Don't allow" carries the cancel shortcut.
     private var escapeAction: (() -> Void)? {
-        guard request.isHighRisk else { return nil }
+        guard answersKeys, request.isHighRisk else { return nil }
         return { onAnswer(.deny) }
     }
 
@@ -225,10 +228,10 @@ public struct ApprovalSheetView: View {
             // High risk: "Don't allow" is the default button, so Return doesn't approve.
             Button("Don't allow") { onAnswer(.deny) }
                 .buttonStyle(HButtonStyle(.secondary))
-                .keyboardShortcut(request.isHighRisk ? .defaultAction : .cancelAction)
+                .keyboardShortcut(answersKeys ? (request.isHighRisk ? .defaultAction : .cancelAction) : nil)
             Button(ApprovalCopy.primaryTitle(request)) { onAnswer(decision) }
                 .buttonStyle(HButtonStyle(request.isHighRisk ? .danger : .primary))
-                .modifier(DefaultActionIf(!request.isHighRisk))
+                .modifier(DefaultActionIf(answersKeys && !request.isHighRisk))
         }
     }
 

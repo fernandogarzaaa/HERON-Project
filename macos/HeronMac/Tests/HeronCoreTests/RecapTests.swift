@@ -18,12 +18,13 @@ final class RecapTests: XCTestCase {
     func test_theCoresAnswersAreRead() throws {
         let recap = try JSONDecoder().decode(Recap.self, from: Data(#"""
         {"since":100,"until":900,"show":true,"more":2,"finished":1,"failed":0,"items":[
-          {"session_id":"s1","agent":{"id":"ada","name":"Ada"},"title":"Fix the menu","origin":"user","started":200,"ended":800,"worked_seconds":540,"ok":true,
+          {"session_id":"s1","agent":{"id":"ada","name":"Ada"},"title":"Fix the menu","origin":"user","started":200,"ended":800,"worked_seconds":540,"ok":true,"not_done":1,
            "facts":["2 files changed"],"said":null,"outside":true,
            "steps":[{"ts":210,"tool":"edit_file","args":"{}","decision":"allowed (mode)","ok":true}],"more_steps":3}]}
         """#.utf8))
         XCTAssertEqual(recap.items.first?.workedSeconds, 540)
         XCTAssertEqual(recap.items.first?.steps.first?.tool, "edit_file")
+        XCTAssertEqual(recap.items.first?.notDone, 1)
         XCTAssertNil(recap.items.first?.said)
 
         let year = try JSONDecoder().decode(RecapYear.self, from: Data(#"""

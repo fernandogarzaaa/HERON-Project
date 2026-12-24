@@ -9,9 +9,10 @@ Each entry says:
 - which agent worked, on what, and whether it finished or didn't work out;
 - how long it worked, without the time it waited for your answer;
 - what the activity log counts, such as "2 files changed". Only steps that were allowed and worked count;
-- the agent's own last message, in quotation marks. That is the agent's word, not Heron's check of it.
+- how many steps were not done, because they were refused or still wait for you. A job can finish without them;
+- the agent's own last message of that work, in quotation marks. That is the agent's word, not Heron's check of it.
 
-**See what needs you** shows what waits for an answer, one at a time, with the same full card as in Inbox. There is no way to allow several at once.
+**See what needs you** shows what waits for an answer, one at a time, with the same full card as in Inbox. A card stays until you press **Next**, and no key answers it. There is no way to allow several at once.
 
 The recap goes back seven days at most and shows the twelve latest pieces of work. An answer that used no tools is not in it. A conversation you deleted is not in it either.
 

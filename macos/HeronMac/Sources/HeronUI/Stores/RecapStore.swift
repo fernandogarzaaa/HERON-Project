@@ -2,6 +2,12 @@ import Foundation
 import Observation
 import HeronCore
 
+/// One thing that waits for the owner's answer, as it was when it was put in front of them.
+public enum WaitingCard: Equatable, Sendable {
+    case live(ApprovalRequest)
+    case parked(ParkedApproval)
+}
+
 /// "While you were away" and the year in numbers. It tells the core when the owner is really using Heron, so the core
 /// knows what they have missed, and it opens the recap when they come back.
 @MainActor
@@ -19,6 +25,12 @@ public final class RecapStore {
     public private(set) var isOpen = false
     /// How many pieces of work have been told so far.
     public private(set) var told = 0
+
+    public enum Answering: Equatable, Sendable { case reading, sending, answered }
+    /// The card the owner is reading. It changes only when they ask for the next one: a card that changed by itself could take
+    /// a click meant for the last one.
+    public private(set) var card: WaitingCard?
+    public private(set) var answering: Answering = .reading
 
     public private(set) var year: RecapYear?
     public private(set) var yearState: LoadState = .idle
@@ -72,6 +84,8 @@ public final class RecapStore {
 
     private func open() {
         told = 0
+        card = nil
+        answering = .reading
         isOpen = true
     }
 
@@ -80,6 +94,39 @@ public final class RecapStore {
     public func tellAll() { told = recap?.items.count ?? 0 }
     public func replay() { told = 0 }
     public var isTelling: Bool { told < (recap?.items.count ?? 0) }
+
+    // MARK: What waits
+
+    /// Puts the first thing that waits in front of the owner. Only a button calls this.
+    public func showNext(from approvals: ApprovalsStore) {
+        guard answering != .sending else { return }
+        card = approvals.live.first.map(WaitingCard.live) ?? approvals.parked.first.map(WaitingCard.parked)
+        answering = .reading
+    }
+
+    /// Whether the card still waits, exactly as it is shown.
+    public func stands(in approvals: ApprovalsStore) -> Bool {
+        switch card {
+        case .live(let request): approvals.live.contains(request)
+        case .parked(let item): approvals.parked.contains(item)
+        case nil: false
+        }
+    }
+
+    /// Answers the card that is shown, once, and only while it still waits as shown.
+    public func answer(live decision: ApprovalDecision, in approvals: ApprovalsStore) async {
+        guard case .live(let request) = card, answering == .reading, stands(in: approvals) else { return }
+        answering = .sending
+        await approvals.answer(request, decision)
+        answering = approvals.live.contains { $0.id == request.id } ? .reading : .answered
+    }
+
+    public func answer(parked action: ParkedAction, in approvals: ApprovalsStore) async {
+        guard case .parked(let item) = card, answering == .reading, stands(in: approvals) else { return }
+        answering = .sending
+        await approvals.answerParked(item, action)
+        answering = approvals.parked.contains { $0.id == item.id } ? .reading : .answered
+    }
 
     /// Read. What ended after it was made comes in the next one.
     public func close() async {
@@ -148,6 +195,7 @@ enum RecapWords {
     /// What one piece of work came to, under its title.
     static func line(_ item: Recap.Item) -> String {
         var parts: [String] = item.ok ? [] : ["Didn't work out"]
+        if item.notDone > 0 { parts.append(item.notDone == 1 ? "1 step not done" : "\(item.notDone) steps not done") }
         if item.workedSeconds > 0 { parts.append("Worked \(time(item.workedSeconds))") }
         return (parts + item.facts).joined(separator: " · ")
     }

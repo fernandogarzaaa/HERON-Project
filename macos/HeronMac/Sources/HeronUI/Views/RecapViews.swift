@@ -106,8 +106,8 @@ struct RecapView: View {
                 Text(answering ? "Waiting for you" : "While you were away").font(HeronFont.title).foregroundStyle(theme.ink)
                     .accessibilityAddTraits(.isHeader)
                 if answering {
-                    Text(model.approvals.waitingCount == 1 ? "One thing needs your answer." : "\(model.approvals.waitingCount) things need your answer. Here is the first.")
-                        .foregroundStyle(theme.waiting)
+                    Text(model.approvals.waitingCount == 0 ? "Nothing needs your answer." : model.approvals.waitingCount == 1 ? "One thing needs your answer." : "\(model.approvals.waitingCount) things need your answer.")
+                        .foregroundStyle(model.approvals.waitingCount == 0 ? theme.ink2 : theme.waiting)
                 } else if let recap = store.recap {
                     Text(RecapWords.headline(recap) + ".").foregroundStyle(theme.ink2)
                 }
@@ -136,24 +136,47 @@ struct RecapView: View {
         }
     }
 
-    /// The first thing that waits, whole. The next one takes its place once it is answered.
+    /// One thing that waits, whole. It stays until the owner asks for the next one, and no key answers it.
     @ViewBuilder private var waiting: some View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
-            if let request = model.approvals.live.first {
-                ApprovalSheetView(request: request, avatarStyle: model.preferences.avatarStyle, agentName: model.agentName) { decision in
-                    Task { await model.approvals.answer(request, decision) }
+            if store.answering == .answered {
+                Label(waitingLeft > 0 ? "Answered. There is more." : "Answered. Nothing else is waiting for you.", systemImage: "checkmark").foregroundStyle(theme.ok)
+            } else if let card = store.card {
+                if store.answering == .reading && !store.stands(in: model.approvals) {
+                    Label("This was answered somewhere else, or it changed. Nothing was sent from here.", systemImage: "info.circle")
+                        .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                } else {
+                    whole(card).disabled(store.answering == .sending)
                 }
-                // A new request starts with its own choices, never with the last one's.
-                .id(request.id)
-            } else if let item = model.approvals.parked.first {
-                ParkedApprovalCard(item: item, model: model).id(item.id)
             } else {
                 Text("That's everything. Nothing is waiting for you.").foregroundStyle(theme.ink2)
             }
-            if let error = model.approvals.error {
-                Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+            if let error = model.approvals.error, store.answering == .reading {
+                Text(verbatim: error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+
+    @ViewBuilder private func whole(_ card: WaitingCard) -> some View {
+        switch card {
+        case .live(let request):
+            ApprovalSheetView(request: request, avatarStyle: model.preferences.avatarStyle, agentName: model.agentName, answersKeys: false) { decision in
+                Task { await store.answer(live: decision, in: model.approvals) }
+            }
+            // A new request starts with its own choices, never with the last one's.
+            .id(request.id)
+        case .parked(let item):
+            ParkedApprovalCard(item: item, model: model) { action in Task { await store.answer(parked: action, in: model.approvals) } }.id(item.id)
+        }
+    }
+
+    /// What waits besides the card that is shown.
+    private var waitingLeft: Int {
+        model.approvals.waitingCount - (store.stands(in: model.approvals) ? 1 : 0)
+    }
+
+    private var offersNext: Bool {
+        answering && waitingLeft > 0 && store.answering != .sending && !store.stands(in: model.approvals)
     }
 
     private var footer: some View {
@@ -169,12 +192,14 @@ struct RecapView: View {
                 Button("Close") { Task { await store.close() } }.buttonStyle(HButtonStyle(.secondary))
                 Button("See what needs you (\(model.approvals.waitingCount))") {
                     store.tellAll()
+                    store.showNext(from: model.approvals)
                     answering = true
                 }
                 .buttonStyle(HButtonStyle(.primary))
             } else {
                 Button("Done") { Task { await store.close() } }
                     .buttonStyle(HButtonStyle(answering && model.approvals.waitingCount > 0 ? .secondary : .primary))
+                if offersNext { Button("Next") { store.showNext(from: model.approvals) }.buttonStyle(HButtonStyle(.primary)) }
             }
         }
         .padding(.horizontal, Spacing.s5).padding(.vertical, Spacing.s4)
@@ -194,17 +219,17 @@ private struct RecapItemRow: View {
             AgentPortrait(look: model.looks.shown.look(id: item.agent.id) ?? AgentLook(), size: 36)
             VStack(alignment: .leading, spacing: Spacing.s1) {
                 HStack(alignment: .firstTextBaseline, spacing: Spacing.s2) {
-                    Text(item.title).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink).lineLimit(2)
+                    Text(verbatim: item.title).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink).lineLimit(2)
                     Spacer(minLength: Spacing.s2)
                     if item.outside { OutsideContentChip() }
                     HTag(item.ok ? "Finished" : "Didn't work out", tone: item.ok ? .ok : .danger, symbol: item.ok ? "checkmark" : "xmark")
                 }
-                Text("\(item.agent.name) · \(Fmt.time(Date(timeIntervalSince1970: TimeInterval(item.ended))))")
+                Text(verbatim: "\(item.agent.name) · \(Fmt.time(Date(timeIntervalSince1970: TimeInterval(item.ended))))")
                     .font(HeronFont.sub).foregroundStyle(theme.ink3)
                 let line = RecapWords.line(item)
-                if !line.isEmpty { Text(line).font(HeronFont.callout).foregroundStyle(theme.ink2).monospacedDigit() }
+                if !line.isEmpty { Text(verbatim: line).font(HeronFont.callout).foregroundStyle(theme.ink2).monospacedDigit() }
                 if let said = item.said {
-                    Text("“\(said)”").font(HeronFont.callout).foregroundStyle(item.outside ? theme.outside : theme.ink2)
+                    Text(verbatim: "“\(said)”").font(HeronFont.callout).foregroundStyle(item.outside ? theme.outside : theme.ink2)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityLabel("\(item.agent.name) said: \(said)")
                 }
@@ -233,7 +258,7 @@ private struct RecapItemRow: View {
                 HStack(alignment: .firstTextBaseline, spacing: Spacing.s2) {
                     Text(Fmt.time(Date(timeIntervalSince1970: TimeInterval(step.ts)))).monospacedDigit().foregroundStyle(theme.ink3)
                     Text(step.tool).foregroundStyle(theme.ink)
-                    Text(step.args).foregroundStyle(theme.ink2).lineLimit(1).truncationMode(.middle)
+                    Text(verbatim: step.args).foregroundStyle(theme.ink2).lineLimit(1).truncationMode(.middle)
                     if !step.ok { Text(step.decision.hasPrefix("allowed") || step.decision.hasPrefix("approved") ? "failed" : "not done").foregroundStyle(theme.danger) }
                 }
             }
@@ -276,7 +301,7 @@ private struct RecapStage: View {
                 .frame(height: height)
                 .padding(.bottom, geo.size.height * 0.1)
                 if let item, !answering {
-                    Text(item.ok ? "\(item.agent.name) finished “\(item.title)”" : "\(item.agent.name) couldn't finish “\(item.title)”")
+                    Text(verbatim: item.ok ? "\(item.agent.name) finished “\(item.title)”" : "\(item.agent.name) couldn't finish “\(item.title)”")
                         .font(HeronFont.title3).multilineTextAlignment(.center).lineLimit(3)
                         .foregroundStyle(.white)
                         .padding(.horizontal, Spacing.s3).padding(.vertical, Spacing.s2)
