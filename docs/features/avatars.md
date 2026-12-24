@@ -39,8 +39,9 @@ plum.
 ## Cost
 
 A moving avatar draws only while it is on screen, and rests when Heron does. Small
-pictures are drawn once and kept. With **Reduce motion** on, the avatar takes its
-pose and stands still.
+pictures are drawn once and kept. The larger a
+character is shown, the more feathers or fur it has. With **Reduce motion** on, the
+avatar takes its pose and stands still.
 
 ## For developers
 
@@ -55,5 +56,14 @@ pose and stands still.
 - The choices are in `src/looks.rs`. Tests keep them equal to the ones in
   `assets/office/office.js` and `shared/HeronAvatar`.
 - `shared/HeronAvatar` is a Swift package for macOS and iOS with the SceneKit
-  character. `AvatarFigure` is the moving view, `AvatarPicture` draws a still. The
-  browser draws the same shapes in `assets/office/office.js`: change both together.
+  character. `AvatarFigure` is the moving view, `AvatarPicture` and `AvatarStill`
+  draw a still, and `AvatarCharacter` is a character for a scene of your own.
+- All apps use one description of the shapes and the movement,
+  `shared/HeronAvatar/Characters/characters.js`. It is plain JavaScript that works
+  out numbers and draws nothing: `assets/office/figure.js` draws them with
+  three.js, the Swift package with SceneKit. After a change to it, or to
+  `pictures.json` beside it, run `scripts/embed-characters.sh`, which copies both
+  into `CharacterFiles.swift`. A test in `src/looks.rs` notices when that is
+  forgotten.
+- `pictures.json` holds the small pictures of feathers, fur, wool and eyes.
+  `scripts/build-character-pictures.cjs` draws them from code.

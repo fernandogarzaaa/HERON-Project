@@ -12,9 +12,10 @@ struct OfficeSceneView: NSViewRepresentable {
     let onPick: (String?) -> Void
     @Environment(\.heronTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.heronSnapshotMode) private var snapshotMode
 
     func makeNSView(context: Context) -> OfficeCanvas {
-        let view = OfficeCanvas(night: theme.isDark, still: reduceMotion)
+        let view = OfficeCanvas(night: theme.isDark, still: reduceMotion, drawsAtOnce: snapshotMode)
         apply(to: view)
         return view
     }
@@ -46,8 +47,8 @@ final class OfficeCanvas: NSView {
     private var pickedID: String?
     private var cardWidth: CGFloat = 0
 
-    init(night: Bool, still: Bool) {
-        stage = OfficeStage(night: night, still: still)
+    init(night: Bool, still: Bool, drawsAtOnce: Bool = false) {
+        stage = OfficeStage(night: night, still: still, drawsAtOnce: drawsAtOnce)
         super.init(frame: .zero)
         picture.scene = stage.scene
         picture.pointOfView = stage.camera

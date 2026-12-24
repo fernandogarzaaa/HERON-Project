@@ -318,6 +318,24 @@ mod tests {
     }
 
     #[test]
+    fn every_app_draws_the_same_characters() {
+        let script = include_str!("../shared/HeronAvatar/Characters/characters.js");
+        let pictures = include_str!("../shared/HeronAvatar/Characters/pictures.json");
+        // Git may check text out with other line ends on Windows.
+        let plain = |text: &str| text.replace("\r\n", "\n");
+        let swift = plain(include_str!("../shared/HeronAvatar/Sources/HeronAvatar/CharacterFiles.swift"));
+        assert!(swift.contains(&plain(script)) && swift.contains(&plain(pictures)), "run scripts/embed-characters.sh");
+        for (name, known) in [("hat", HATS), ("glasses", GLASSES), ("face", FACES), ("wear", WEAR), ("hair", HAIR)] {
+            for choice in known.iter().filter(|c| !["none", "short"].contains(c)) {
+                assert!(script.contains(&format!("'{choice}'")), "{name}: {choice} is not drawn");
+            }
+        }
+        for body in BODIES {
+            assert!(script.contains(&format!("BUILD.{body} = ")) || script.contains(&format!("    {body}: {{ head:")), "{body} is not drawn");
+        }
+    }
+
+    #[test]
     fn a_look_from_before_a_choice_existed_still_looks_the_same() {
         let old: Look = serde_json::from_str(r#"{"body":"cat","color":"rose","outfit":"sky","skin":"s2","hat":"party","glasses":"round","desk":"duck"}"#).unwrap();
         assert_eq!((old.wear.as_str(), old.hair.as_str(), old.build.as_str()), ("none", "short", "regular"));

@@ -2002,9 +2002,9 @@ function officeDoing(a) {
   return file ? `${verb} ${file}` : verb;
 }
 async function loadScene() {
-  if (globalThis.HeronOffice) return;
+  if (globalThis.HeronOffice) return HeronOffice.ready;
   const res = await fetch('/api/office/scene.js', { headers: { 'x-heron-token': token || '' } }); if (!res.ok) throw new Error('The office could not be loaded.');
-  const s = el('script'); s.textContent = await res.text(); document.head.append(s); s.remove(); if (!globalThis.HeronOffice) throw new Error('The office could not be loaded.');
+  const s = el('script'); s.textContent = await res.text(); document.head.append(s); s.remove(); if (!globalThis.HeronOffice) throw new Error('The office could not be loaded.'); await HeronOffice.ready;
 }
 async function loadOffice() {
   if (office || oLoading) return; const mine = oLoading = {}; const note = $('#o-note'); note.textContent = 'Opening the office…';

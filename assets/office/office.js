@@ -1,6 +1,7 @@
 // The office: every agent as a small 3D character who is seen doing what the agent is really doing.
 //
-// Loaded only when the Office is opened, after three.min.js (which defines `HeronThree`). Everything
+// Loaded only when a 3D character is shown, after three.min.js (which defines `HeronThree`), characters.js and
+// figure.js (which draw the characters). Everything
 // here is drawn from code: there are no models, textures or fonts to fetch. The page tells the office
 // what each agent is doing (`GET /api/office`); the office never decides that itself.
 //
@@ -8,7 +9,7 @@
 // moving across the room, 30 otherwise, and with reduced motion only when something changed.
 (() => {
   'use strict';
-  const T = globalThis.HeronThree;
+  const T = globalThis.HeronThree, figures = globalThis.HeronFigures;
 
   // ---------- looks ----------
   // The keys here are the ones src/looks.rs accepts. Gold and violet are left out on purpose: in Heron
@@ -26,7 +27,6 @@
   const DEFAULT = { body: 'heron', color: 'slate', outfit: 'clay', skin: 's2', hair: 'short', hat: 'none', glasses: 'none', face: 'none', wear: 'none', mark: 'none', build: 'regular', desk: 'plant' };
   /** A colour is a name from the list, or any `#rrggbb` the owner asked for. */
   const paintOf = (c, other) => COLORS[c] || (/^#[0-9a-f]{6}$/i.test(c) ? c : other);
-  const BUILDS = { regular: [1, 1, 1], small: [0.84, 0.8, 0.84], tall: [0.97, 1.13, 0.97], round: [1.17, 0.97, 1.17] };
   const INK = '#1E2731', WHITE = '#F7F5F0', BEAK = '#D9743A', GOLD = '#E3A81C', VIOLET = '#8E78C8', RED = '#C8473B', GREEN = '#3FA277';
 
   // ---------- building ----------
@@ -50,7 +50,7 @@
   }
   const clay = () => new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.78, metalness: 0 });
   const shade = (c, by) => '#' + new T.Color(c).offsetHSL(0, 0, by).getHexString();
-  const dispose = o => o.traverse(n => { n.geometry?.dispose(); if (n.material) for (const m of [n.material].flat()) { m.map?.dispose(); m.dispose(); } });
+  const dispose = o => o.traverse(n => { n.userData.free?.(); if (n.userData.kept) return; n.geometry?.dispose(); if (n.material) for (const m of [n.material].flat()) { m.map?.dispose(); m.dispose(); } });
   const damp = (a, b, k, dt) => b + (a - b) * Math.exp(-k * dt);
   const turn = (a, b, k, dt) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * (1 - Math.exp(-k * dt));
   const hash = s => { let h = 2166136261; for (const c of String(s)) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return h >>> 0; };
@@ -75,161 +75,13 @@
   }
 
   // ---------- a character ----------
-  // About 1.3 tall and facing +z. Joints: root > hips > (torso, head, arms, legs). `pose()` sets where
-  // each joint is going and `tick()` eases it there, so every change of mind is a smooth movement.
-  function character(look) {
-    const L = { ...DEFAULT, ...look }, main = paintOf(L.color, COLORS.slate), fit = paintOf(L.outfit, COLORS.clay), mat = clay();
-    const root = new T.Group(), hips = new T.Group(), head = new T.Group(), torso = new T.Group(); root.add(hips); hips.add(torso); torso.add(head);
-    const joint = (parent, x, y, z, shape) => { const g = new T.Group(); g.position.set(x, y, z); g.add(shape.mesh(mat)); parent.add(g); return g; };
-    const heron = L.body === 'heron', owl = L.body === 'owl', bird = heron || owl, robot = L.body === 'robot', cat = L.body === 'cat', person = L.body === 'person', frog = L.body === 'frog', dragon = L.body === 'dragon', is = b => L.body === b;
-    const skin = SKINS[L.skin] || SKINS.s2, face = person ? skin : robot ? '#25303B' : heron ? WHITE : main, pale = L.color === 'cream' ? WHITE : shade(main, 0.2);
-
-    // legs
-    const leg = side => {
-      const s = new Shape();
-      if (bird) s.cyl(0.028, 0.028, 0.28, BEAK, 0, -0.13, 0).box(0.13, 0.035, 0.19, BEAK, 0, -0.283, 0.05, 0.017);
-      else s.pill(0.078, 0.13, person ? '#46566A' : robot ? shade(main, -0.12) : main, 0, -0.13, 0).box(0.16, 0.09, 0.22, person ? WHITE : robot ? shade(fit, -0.05) : frog || dragon || is('bear') ? shade(main, -0.08) : person ? INK : is('fox') ? INK : WHITE, 0, -0.255, 0.035, 0.044);
-      return joint(hips, side * (bird ? 0.085 : 0.105), 0.30, 0, s);
-    };
-    const legL = leg(-1), legR = leg(1);
-
-    // torso
-    const b = new Shape(); torso.position.y = 0.30;
-    if (robot) { b.box(0.46, 0.44, 0.36, main, 0, 0.23, 0, 0.12).box(0.26, 0.18, 0.05, shade(main, 0.12), 0, 0.27, 0.17, 0.024); if (L.mark === 'none') b.ball(0.034, fit, -0.06, 0.27, 0.2).box(0.09, 0.03, 0.02, INK, 0.05, 0.29, 0.198, 0.009).box(0.09, 0.03, 0.02, INK, 0.05, 0.245, 0.198, 0.009); b.cyl(0.09, 0.09, 0.1, shade(main, -0.15), 0, 0.47, 0); }
-    else if (heron) b.ball(0.25, main, 0, 0.21, -0.03, 1, 0.98, 1.08).ball(0.2, WHITE, 0, 0.2, 0.09, 0.95, 1.05, 0.85).cone(0.13, 0.3, shade(main, -0.08), 0, 0.17, -0.33, -1.9).cyl(0.085, 0.13, 0.2, WHITE, 0, 0.44, 0.02);
-    else if (owl) { b.ball(0.265, main, 0, 0.24, -0.02, 1, 1.12, 0.98).ball(0.21, pale, 0, 0.2, 0.09, 0.95, 1.1, 0.85).cone(0.12, 0.24, shade(main, -0.1), 0, 0.06, -0.27, -2.2);
-      for (const [x, y] of [[-0.09, 0.27], [0, 0.27], [0.09, 0.27], [-0.05, 0.18], [0.05, 0.18]]) b.ball(0.022, shade(main, -0.06), x, y, 0.262 - Math.abs(x) * 0.25, 1.3, 0.7, 0.5); }
-    else b.add(new T.CapsuleGeometry(0.215, 0.13, 8, 24), fit, 0, 0.24, 0, 0, 0, 0, 1, 1, 0.88).ring(0.12, 0.035, shade(fit, 0.08), 0, 0.445, 0, Math.PI / 2);
-    // what is worn, over whatever the body is. `front` is where the chest is, `neck` where the head sits on it.
-    const neck = robot ? 0.475 : heron ? 0.46 : 0.45, collar = robot ? 0.155 : heron ? 0.112 : 0.135, front = robot ? 0.205 : heron ? 0.155 : owl ? 0.235 : 0.2, half = Math.PI / 2;
-    // on somebody dressed in the outfit's colour, what is worn needs a shade of its own
-    const own = robot || bird ? fit : shade(fit, new T.Color(fit).getHSL({}).l > 0.6 ? -0.28 : -0.16);
-    if (L.wear === 'scarf') b.ring(collar, 0.045, own, 0, neck, 0.02, half).box(0.09, 0.2, 0.04, own, 0.09, neck - 0.11, heron ? 0.15 : front + 0.01, 0.019, -0.25, 0, 0.2);
-    if (L.wear === 'tie') b.box(0.075, 0.055, 0.04, own, 0, neck - 0.045, front - 0.01, 0.018, -0.2).box(0.085, 0.2, 0.028, own, 0, neck - 0.17, front + 0.018, 0.013, -0.1);
-    if (L.wear === 'bowtie') { for (const s of [-1, 1]) b.cone(0.062, 0.1, own, s * 0.052, neck - 0.045, front + 0.012, 0, 0, s * half); b.ball(0.028, shade(own, 0.08), 0, neck - 0.045, front + 0.02); }
-    if (L.wear === 'cape') { b.ring(collar + 0.02, 0.035, own, 0, neck - 0.02, 0, half).ball(0.03, WHITE, 0, neck - 0.03, collar + 0.045); }
-    if (L.wear === 'backpack') { b.box(0.34, 0.34, 0.17, own, 0, 0.24, -front - 0.1, 0.07).box(0.24, 0.13, 0.06, shade(own, 0.08), 0, 0.17, -front - 0.19, 0.028); for (const s of [-1, 1]) b.box(0.05, 0.27, 0.03, own, s * 0.13, 0.3, front - 0.005, 0.014, -0.12); }
-    if (L.mark !== 'none' && !robot) emblem(b, L.mark, bird ? fit : WHITE, 0, bird ? 0.2 : 0.24, front + (heron ? 0.11 : owl ? 0.045 : 0.004));
-    if (L.mark !== 'none' && robot) emblem(b, L.mark, fit, 0, 0.27, 0.198);
-    torso.add(b.mesh(mat));
-    let cape = null;
-    if (L.wear === 'cape') { cape = new T.Group(); cape.position.set(0, neck - 0.02, -collar - 0.02); const cloth = new Shape(), wide = robot ? 0.5 : 0.46; for (let i = 0; i < 7; i++) { const x = (i - 3) / 3; cloth.box(wide / 6.2, 0.5, 0.03, i % 2 ? own : shade(own, 0.03), x * wide * 0.44, -0.24, -0.13 + Math.abs(x) * 0.05, 0.014, 0.3, x * 0.35, x * 0.12); } cape.add(cloth.mesh(mat)); torso.add(cape); }
-    let tail = null;
-    if (cat) { tail = joint(torso, 0, 0.06, -0.17, new Shape().add(new T.TubeGeometry(new T.CatmullRomCurve3([[0, 0, 0], [0, 0.02, -0.16], [0, 0.18, -0.26], [0, 0.36, -0.2]].map(p => new T.Vector3(...p))), 20, 0.042, 10), main).ball(0.048, WHITE, 0, 0.36, -0.2)); }
-
-    const tailed = shape => { tail = joint(torso, 0, 0.06, -0.17, shape); };
-    if (is('dog')) tailed(new Shape().cone(0.05, 0.26, main, 0, 0.1, -0.1, -0.7).ball(0.042, WHITE, 0, 0.21, -0.19));
-    if (is('fox')) tailed(new Shape().ball(0.12, main, 0, 0.08, -0.18, 0.85, 0.95, 1.5).ball(0.1, main, 0, 0.19, -0.32, 0.9, 1.25, 0.95).ball(0.075, WHITE, 0, 0.31, -0.35, 0.9, 1.25, 0.9));
-    if (is('bear')) tailed(new Shape().ball(0.06, main, 0, 0.02, -0.05));
-    if (is('rabbit')) tailed(new Shape().ball(0.085, WHITE, 0, 0.02, -0.06));
-    if (dragon) { tailed(new Shape().cone(0.12, 0.5, main, 0, 0, -0.2, -half - 0.15).cone(0.07, 0.13, fit, 0, 0.06, -0.47, -half + 0.2)); }
-    let wings = [];
-    if (dragon) wings = [-1, 1].map(side => { const w = new Shape(), at = (x, y) => [side * x, y]; w.add(plate([[at(0, 0.05), at(0, -0.1)], [at(0.14, 0.2), at(0.11, -0.05)], [at(0.27, 0.3), at(0.2, -0.13)], [at(0.36, 0.25), at(0.3, -0.02)], [at(0.46, 0.08), at(0.44, 0.03)]]), fit).pill(0.02, 0.32, shade(fit, -0.12), side * 0.13, 0.17, 0, 0, 0, -side * 0.83); return joint(torso, side * 0.1, 0.36, -0.22, w); });
-
-    // arms, or wings
-    const arm = side => {
-      const s = new Shape();
-      if (bird) s.add(new T.SphereGeometry(0.17, 20, 14), shade(main, -0.06), 0, -0.13, -0.01, 0, 0, 0, 0.4, 1.12, 0.78).add(new T.SphereGeometry(0.12, 16, 12), owl ? shade(main, -0.14) : INK, 0, -0.27, -0.02, 0, 0, 0, 0.35, 0.8, 0.7);
-      else s.pill(0.062, 0.17, robot ? shade(main, -0.12) : fit, 0, -0.12, 0).ball(0.073, robot ? fit : person ? skin : dragon || frog || is('bear') ? main : is('fox') ? INK : WHITE, 0, -0.27, 0);
-      const g = joint(torso, side * (robot ? 0.29 : bird ? 0.235 : 0.245), 0.38, 0, s); g.rotation.order = 'ZXY'; return g;
-    };
-    const armL = arm(-1), armR = arm(1);
-
-    // head
-    head.position.y = robot ? 0.5 : heron ? 0.55 : 0.46;
-    const h = new Shape(); let eyeZ = 0.262, eyeY = 0.27, eyeX = 0.105, top = 0.55, wide = 0.3;
-    if (robot) { h.box(0.62, 0.48, 0.46, main, 0, 0.26, 0, 0.15).box(0.5, 0.33, 0.06, face, 0, 0.26, 0.215, 0.028).cyl(0.06, 0.06, 0.06, fit, -0.325, 0.26, 0, 0, 0, Math.PI / 2).cyl(0.06, 0.06, 0.06, fit, 0.325, 0.26, 0, 0, 0, Math.PI / 2); top = 0.49; wide = 0.34; eyeZ = 0.247; eyeY = 0.29;
-      if (L.hat === 'none') h.cyl(0.014, 0.014, 0.16, INK, 0, 0.57, 0).ball(0.045, fit, 0, 0.67, 0); }
-    else if (heron) { top = 0.45; wide = 0.235; eyeZ = 0.178; eyeY = 0.255; eyeX = 0.115;
-      h.ball(0.235, WHITE, 0, 0.22, 0, 1, 0.97, 1).add(new T.SphereGeometry(0.242, 24, 12, 0, Math.PI * 2, 0, 1.15), main, 0, 0.222, -0.012, -0.35)
-        .cone(0.062, 0.46, BEAK, 0, 0.185, 0.41, Math.PI / 2 + 0.06);
-      if (['none', 'headphones', 'flower'].includes(L.hat)) for (const [x, r] of [[-0.03, -0.15], [0.03, 0.15], [0, 0]]) h.cone(0.03, 0.34, x ? main : INK, x, 0.38, -0.29, -2.0, 0, r); }
-    else { h.ball(0.3, face, 0, 0.26, 0, 1, 0.94, 0.94);
-      const bareTop = ['none', 'headphones', 'flower'].includes(L.hat);
-      if (owl) { eyeX = 0.118; eyeZ = 0.29; eyeY = 0.28; top = 0.53; for (const s of [-1, 1]) h.ball(0.125, WHITE, s * 0.112, 0.275, 0.2, 1, 1, 0.55).cone(0.07, 0.2, shade(main, -0.08), s * 0.19, 0.52, 0.02, 0, 0, -s * 0.5); }
-      if (is('dog')) { top = 0.54; for (const s of [-1, 1]) h.ball(0.115, shade(main, -0.16), s * 0.29, 0.29, 0.0, 0.42, 1.45, 0.85); h.ball(0.13, WHITE, 0, 0.175, 0.21, 1.05, 0.74, 0.85).ball(0.042, INK, 0, 0.225, 0.315, 1.25, 0.85, 0.8).ball(0.1, shade(main, -0.16), 0.1, 0.3, 0.2, 0.95, 1.1, 0.6); }
-      if (is('fox')) { top = 0.53; for (const s of [-1, 1]) h.cone(0.115, 0.26, main, s * 0.185, 0.54, 0, 0, 0, -s * 0.24).cone(0.07, 0.17, INK, s * 0.183, 0.525, 0.045, 0.1, 0, -s * 0.24).ball(0.125, WHITE, s * 0.13, 0.175, 0.17, 1.1, 0.72, 0.75); h.cone(0.115, 0.24, main, 0, 0.2, 0.32, half + 0.1).ball(0.034, INK, 0, 0.19, 0.44); }
-      if (is('bear')) { top = 0.54; for (const s of [-1, 1]) h.ball(0.105, main, s * 0.215, 0.48, -0.01, 1, 1, 0.6).ball(0.062, pale, s * 0.215, 0.48, 0.045, 1, 1, 0.5); h.ball(0.125, pale, 0, 0.18, 0.21, 1.1, 0.8, 0.8).ball(0.038, INK, 0, 0.225, 0.305, 1.35, 0.9, 0.8); }
-      if (is('rabbit')) { top = 0.53; for (const s of [-1, 1]) h.ball(0.09, main, s * 0.13, bareTop ? 0.68 : 0.6, -0.05, 0.75, 2.5, 0.5, 0).ball(0.055, '#EBA9B0', s * 0.13, bareTop ? 0.67 : 0.59, -0.012, 0.72, 3.0, 0.4); h.ball(0.1, WHITE, 0, 0.175, 0.22, 1.25, 0.75, 0.75).ball(0.026, '#D97F8B', 0, 0.225, 0.29, 1.3, 0.8, 0.8).box(0.05, 0.05, 0.02, WHITE, 0, 0.105, 0.285, 0.008); }
-      if (dragon) { top = 0.53; for (const s of [-1, 1]) h.cone(0.05, 0.2, WHITE, s * 0.16, 0.55, -0.05, -0.35, 0, -s * 0.2).cone(0.07, 0.2, fit, s * 0.32, 0.3, -0.06, -0.3, 0, -s * 1.25).ball(0.018, shade(main, -0.25), s * 0.05, 0.215, 0.36); h.ball(0.15, main, 0, 0.17, 0.22, 1.1, 0.68, 1).ball(0.13, pale, 0, 0.135, 0.22, 1.1, 0.55, 1); if (bareTop) for (const [y, z] of [[0.55, -0.06], [0.48, -0.2], [0.35, -0.29]]) h.cone(0.045, 0.12, fit, 0, y, z, -0.3 - (0.55 - y) * 4); }
-      if (frog) { top = 0.5; eyeX = 0.15; eyeY = 0.5; eyeZ = 0.175; for (const s of [-1, 1]) h.ball(0.105, main, s * 0.15, 0.48, 0.08).ball(0.078, WHITE, s * 0.15, 0.495, 0.118); h.ball(0.2, pale, 0, 0.13, 0.13, 1.15, 0.6, 0.85); }
-      if (cat) { for (const s of [-1, 1]) h.cone(0.12, 0.2, main, s * 0.175, 0.53, 0, 0, 0, -s * 0.28).cone(0.075, 0.14, '#EBA9B0', s * 0.172, 0.515, 0.045, 0.1, 0, -s * 0.28); h.ball(0.12, WHITE, 0, 0.18, 0.2, 1.15, 0.72, 0.7).ball(0.028, '#D97F8B', 0, 0.225, 0.285, 1.2, 0.8, 0.8); top = 0.53; }
-      if (person) { for (const s of [-1, 1]) h.ball(0.05, skin, s * 0.295, 0.25, 0);
-        h.ball(0.028, shade(skin, -0.05), 0, 0.215, 0.285);
-        if (L.hair !== 'bald') h.add(new T.SphereGeometry(0.318, 28, 16, 0, Math.PI * 2, 0, 1.5), main, 0, 0.275, -0.03, -0.5);
-        if (bareTop && ['short', 'long', 'bun'].includes(L.hair)) h.ball(0.12, main, -0.09, 0.49, 0.17, 1.5, 0.62, 0.8);
-        if (L.hair === 'long') { h.ball(0.27, main, 0, 0.1, -0.16, 1.1, 1.2, 0.62); for (const s of [-1, 1]) h.pill(0.075, 0.26, main, s * 0.28, 0.12, -0.02, 0, 0, s * 0.06); }
-        if (L.hair === 'bun') h.ball(0.13, main, 0, bareTop ? 0.62 : 0.42, bareTop ? -0.1 : -0.33);
-        if (L.hair === 'curly') for (let i = 0; i < 26; i++) { const a = i * 2.4, up = 1 - i / 26 * 1.25, r = Math.sqrt(Math.max(0, 1 - up * up)), z = Math.cos(a) * r; if ((z > 0.45 && up < 0.62) || (!bareTop && up > 0.45)) continue; h.ball(0.105, i % 3 ? main : shade(main, 0.03), Math.sin(a) * r * 0.31, 0.27 + up * 0.29, z * 0.29 - 0.02); }
-        if (L.hair === 'spiky' && bareTop) for (let i = 0; i < 11; i++) { const x = (i % 4 - 1.5) * 0.12 + (i > 7 ? 0.06 : 0), z = 0.14 - Math.floor(i / 4) * 0.16; h.cone(0.075, 0.24, main, x * 1.1, 0.56 - Math.abs(x) * 0.42 - Math.max(0, -z) * 0.25, z, z * 1.6 + 0.12, 0, -x * 2.6); }
-        top = 0.56; } }
-    // hats sit on the top of the head, whatever its height
-    const y = top, w = wide / 0.3, hat = L.hat;
-    if (hat === 'cap') h.add(new T.SphereGeometry(0.27 * w, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2), fit, 0, y - 0.15, -0.01, 0, 0, 0, 1.05, 0.8, 1.05).box(0.34 * w, 0.03, 0.24, shade(fit, -0.08), 0, y - 0.13, 0.33 * w, 0.014, 0.12).ball(0.028, WHITE, 0, y + 0.065, -0.01);
-    if (hat === 'beanie') h.add(new T.SphereGeometry(0.28 * w, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2), fit, 0, y - 0.16, -0.02, -0.08, 0, 0, 1.06, 0.98, 1.06).ring(0.28 * w, 0.042, shade(fit, 0.1), 0, y - 0.15, -0.02, Math.PI / 2 - 0.08).ball(0.07, WHITE, 0, y + 0.13, -0.04);
-    if (hat === 'party') h.cone(0.15 * w, 0.34, fit, 0.03, y + 0.1, 0, 0, 0, -0.1).ball(0.05, WHITE, 0.047, y + 0.275, 0).ring(0.115 * w, 0.017, WHITE, 0.022, y + 0.02, 0, Math.PI / 2, 0.1);
-    if (hat === 'tophat') h.cyl(0.3 * w, 0.3 * w, 0.03, INK, 0, y - 0.045, 0).cyl(0.2 * w, 0.185 * w, 0.27, INK, 0, y + 0.09, 0).cyl(0.193 * w, 0.193 * w, 0.06, fit, 0, y, 0);
-    if (hat === 'flower') { const fx = 0.19 * w, fy = y - 0.08, fz = 0.13 * w; for (let i = 0; i < 6; i++) h.ball(0.045, WHITE, fx + Math.cos(i * 1.047) * 0.062, fy + Math.sin(i * 1.047) * 0.062, fz + 0.02, 1, 1, 0.6); h.ball(0.04, BEAK, fx, fy, fz + 0.045); }
-    if (hat === 'crown') { h.add(new T.CylinderGeometry(0.21 * w, 0.19 * w, 0.1, 32), fit, 0, y + 0.0, 0).ring(0.2 * w, 0.022, shade(fit, 0.06), 0, y - 0.045, 0, half); h.cyl(0.19 * w, 0.185 * w, 0.06, shade(fit, -0.12), 0, y - 0.03, 0); for (let i = 0; i < 6; i++) { const a = i * Math.PI / 3; h.cone(0.062 * w, 0.14, fit, Math.sin(a) * 0.195 * w, y + 0.095, Math.cos(a) * 0.195 * w).ball(0.026, WHITE, Math.sin(a) * 0.195 * w, y + 0.175, Math.cos(a) * 0.195 * w); } }
-    if (hat === 'wizard') { h.cyl(0.4 * w, 0.41 * w, 0.03, shade(fit, -0.05), 0, y - 0.07, 0, -0.05).cone(0.23 * w, 0.42, fit, 0, y + 0.13, -0.02, -0.1).cone(0.1 * w, 0.22, fit, 0.02, y + 0.37, -0.09, -0.6, 0, -0.2).ring(0.205 * w, 0.025, WHITE, 0, y - 0.025, 0, half - 0.05); emblem(h, 'star', WHITE, 0, y + 0.12, 0.145 * w, -0.5); }
-    if (hat === 'cowboy') { h.cyl(0.42 * w, 0.4 * w, 0.03, fit, 0, y - 0.07, 0).ball(0.2 * w, fit, 0, y + 0.04, 0, 0.92, 0.95, 1.1).ring(0.2 * w, 0.02, shade(fit, -0.2), 0, y - 0.035, 0, half); for (const s of [-1, 1]) h.pill(0.032, 0.36 * w, shade(fit, 0.03), s * 0.385 * w, y - 0.045, 0, half); h.ball(0.07 * w, shade(fit, -0.08), 0, y + 0.215, 0, 0.7, 0.4, 2); }
-    if (hat === 'hardhat') { h.add(new T.SphereGeometry(0.29 * w, 24, 12, 0, Math.PI * 2, 0, half), fit, 0, y - 0.14, 0, 0, 0, 0, 1.04, 0.86, 1.06).cyl(0.35 * w, 0.35 * w, 0.03, shade(fit, -0.05), 0, y - 0.135, 0.03).box(0.07, 0.05, 0.5 * w, shade(fit, 0.08), 0, y + 0.1, 0, 0.022); }
-    if (hat === 'chef') { h.cyl(0.215 * w, 0.205 * w, 0.17, WHITE, 0, y + 0.01, 0); for (let i = 0; i < 6; i++) h.ball(0.115 * w, WHITE, Math.sin(i * 1.047) * 0.14 * w, y + 0.15, Math.cos(i * 1.047) * 0.14 * w); h.ball(0.15 * w, WHITE, 0, y + 0.19, 0); }
-    if (hat === 'graduate') { h.cyl(0.215 * w, 0.23 * w, 0.13, INK, 0, y - 0.025, 0).box(0.52 * w, 0.028, 0.52 * w, INK, 0, y + 0.05, 0, 0.012, 0, Math.PI / 4).ball(0.022, fit, 0, y + 0.07, 0).cyl(0.009, 0.009, 0.3 * w, fit, 0.13 * w, y + 0.069, 0.08, 0, 1.0, half).cyl(0.024, 0.034, 0.12, fit, 0.27 * w, y - 0.01, 0.16 * w); }
-    if (hat === 'santa') { const red = '#B8343C'; h.cone(0.27 * w, 0.36, red, 0, y + 0.09, -0.02, -0.1).cone(0.13 * w, 0.28, red, 0.09, y + 0.235, -0.06, -0.3, 0, -1.0).ring(0.255 * w, 0.055, WHITE, 0, y - 0.07, 0, half).ball(0.065, WHITE, 0.23, y + 0.3, -0.09); }
-    if (hat === 'headphones') { const r = robot ? 0.37 : wide + 0.035, cy = robot ? 0.26 : heron ? 0.22 : 0.25; h.ring(r, 0.027, INK, 0, cy, 0, 0, 0, 0, Math.PI); for (const s of [-1, 1]) h.cyl(0.1, 0.1, 0.08, fit, s * r, cy, 0, 0, 0, Math.PI / 2).cyl(0.07, 0.07, 0.1, INK, s * r, cy, 0, 0, 0, Math.PI / 2); }
-    if (L.glasses !== 'none') { const gz = eyeZ + (owl || frog ? 0.03 : 0.045), dark = L.glasses === 'shades', r = heron ? 0.075 : 0.088, rim = robot ? WHITE : INK;
-      if (dark || L.glasses === 'round') { for (const s of [-1, 1]) dark ? h.box(0.17, 0.12, 0.03, robot ? fit : INK, s * eyeX, eyeY, gz, 0.014) : h.ring(r * 0.9, 0.013, rim, s * eyeX, eyeY, gz); h.box(0.06, 0.02, 0.02, !robot ? INK : dark ? fit : WHITE, 0, eyeY + 0.01, gz, 0.009); }
-      if (L.glasses === 'goggles') { for (const s of [-1, 1]) h.ring(r, 0.028, fit, s * eyeX, eyeY, gz - 0.005); h.box(0.06, 0.035, 0.03, fit, 0, eyeY, gz, 0.014); if (!frog) h.add(new T.TorusGeometry(robot ? 0.34 : wide + 0.005, 0.02, 8, 40, Math.PI * 1.36), INK, 0, eyeY, 0, half, 0, -Math.PI * 1.18, 1, robot ? 0.8 : 0.95, 1.2); }
-      if (L.glasses === 'monocle') { h.ring(r, 0.015, rim, eyeX, eyeY, gz); for (let i = 0; i < 6; i++) h.ball(0.009, rim, eyeX + r + 0.01 * i, eyeY - 0.05 - i * 0.035, gz - 0.015 - i * 0.012); }
-      if (L.glasses === 'eyepatch') { h.ball(0.078, INK, eyeX, eyeY, gz - 0.03, 1, 1, 0.35); if (!frog) h.add(new T.TorusGeometry(robot ? 0.345 : wide * 0.99, 0.011, 8, 48), INK, 0, eyeY + 0.03, 0, half + 0.02, robot ? 0 : 0.28, 0, 1, robot ? 0.76 : 0.94, 1); } }
-    // the front of the face: under the nose, or the beak's root
-    const my = robot ? 0.2 : heron ? 0.16 : owl ? 0.17 : 0.17, mz = robot ? 0.25 : heron ? 0.2 : person ? 0.275 : owl ? 0.285 : frog ? 0.27 : 0.31, whisker = person ? (L.hair === 'bald' ? '#6B5344' : shade(main, -0.05)) : robot ? fit : is('bear') ? INK : shade(main, -0.22);
-    if (L.face === 'moustache') for (const s of [-1, 1]) h.pill(0.026, 0.075, whisker, s * 0.052, my + 0.004, mz + 0.012, 0, 0, s * 1.15);
-    if (L.face === 'beard') { if (robot) h.box(0.34, 0.1, 0.05, fit, 0, 0.09, 0.235, 0.024); else { for (let i = -3; i <= 3; i++) h.ball(0.075, whisker, i * 0.062, 0.075 + i * i * 0.0125, (heron ? 0.15 : 0.22) - i * i * 0.011, 1, 1.15, 0.8); for (const s of [-1, 1]) if (person) h.pill(0.024, 0.06, whisker, s * 0.045, my + 0.006, mz + 0.005, 0, 0, s * 1.2); } }
-    if (L.face === 'blush') for (const s of [-1, 1]) h.ball(0.045, '#E88C93', s * (heron ? 0.155 : robot ? 0.18 : 0.185), robot ? 0.2 : heron ? 0.19 : 0.185, heron ? 0.145 : robot ? 0.243 : 0.215, 1, 0.62, 0.35);
-    if (L.face === 'freckles') for (const s of [-1, 1]) for (const [x, y] of [[0.13, 0.2], [0.17, 0.185], [0.15, 0.165]]) h.ball(0.0105, person ? shade(skin, -0.2) : robot ? '#8FE3F2' : INK, s * (x + (heron ? -0.02 : 0)), y, heron ? 0.175 : robot ? 0.247 : 0.292 - (x - 0.1) * 0.6);
-    head.add(h.mesh(mat));
-
-    // the face moves, so it is apart
-    const inkMat = new T.MeshStandardMaterial({ color: robot ? '#8FE3F2' : INK, roughness: 0.3, emissive: robot ? '#5CCBE0' : '#000', emissiveIntensity: robot ? 0.9 : 0 });
-    const eyes = [-1, 1].map(s => { const e = new T.Mesh(new T.SphereGeometry(owl ? 0.055 : robot || frog ? 0.045 : 0.034, 14, 12), inkMat); e.position.set(s * eyeX, eyeY, eyeZ); e.scale.set(1, 1.25, 0.5); head.add(e); return e; });
-    let mouth = null;
-    if (!bird) { mouth = new T.Mesh(new T.SphereGeometry(0.036, 14, 10), inkMat); mouth.position.set(0, robot ? 0.185 : cat ? 0.165 : is('dog') ? 0.13 : is('bear') ? 0.14 : is('fox') ? 0.12 : dragon ? 0.115 : 0.145, robot ? 0.247 : is('dog') ? 0.312 : is('bear') ? 0.302 : is('fox') ? 0.29 : dragon ? 0.355 : is('rabbit') ? 0.289 : frog ? 0.292 : 0.268); const grin = frog ? 2.6 : 1.1; mouth.scale.set(grin, 0.22, 0.4); head.add(mouth); }
-    const beak = bird ? new T.Group() : null;
-    if (beak) { const m = (heron ? new Shape().cone(0.045, 0.34, shade(BEAK, -0.1), 0, 0, 0.17, half) : new Shape().cone(0.036, 0.09, shade(BEAK, -0.1), 0, -0.012, 0.035, half + 0.6)).mesh(mat); beak.position.set(0, owl ? 0.2 : 0.155, owl ? 0.27 : 0.17); if (owl) head.add(new Shape().cone(0.05, 0.13, BEAK, 0, 0.205, 0.31, half + 0.75).mesh(mat)); beak.add(m); head.add(beak); }
-
-    // what the pose is easing towards
-    const seed = hash(JSON.stringify(L)) % 1000 / 100, now = { y: 0, lean: 0, hx: 0, hy: 0, hz: 0, lx: 0, rx: 0, lz: 0, rz: 0, ll: 0, lr: 0, hop: 0, open: 0 };
-    let blink = 1 + seed % 3;
-    /** One step. `kind`: stand, walk, sit, type, think, talk, wave, cheer, slump, sip, listen. */
-    function tick(kind, seated, t, dt, still) {
-      t += seed; const w = still ? 0 : 1, s = f => Math.sin(t * f) * w, p = { y: seated ? 0.02 : 0, lean: 0, hx: 0, hy: 0, hz: 0, lx: 0.05, rx: 0.05, lz: 0.12, rz: 0.12, ll: 0, lr: 0, hop: 0, open: 0 };
-      if (seated) { p.ll = p.lr = -1.5; p.lx = p.rx = -0.55; }
-      p.hop = s(2) * 0.006; p.hy = s(0.43) * 0.22;
-      if (kind === 'walk') { const f = 9.5; p.ll = Math.sin(t * f) * 0.75; p.lr = -p.ll; p.lx = p.lr * 0.8; p.rx = p.ll * 0.8; p.hop = Math.abs(Math.cos(t * f)) * 0.045; p.lean = 0.07; p.hy = 0; p.hz = Math.sin(t * f) * 0.03; }
-      if (kind === 'type') { p.lx = -1.12 + s(17) * 0.13; p.rx = -1.12 + Math.sin(t * 17 + 2.2) * 0.13 * w; p.lz = p.rz = -0.12; p.lean = 0.1; p.hx = 0.14 + s(1.3) * 0.05; p.hy = s(0.7) * 0.12; }
-      if (kind === 'think') { p.rx = -2.0; p.rz = -0.42; p.lx = seated ? -0.95 : -0.4; p.hz = 0.16 + s(0.9) * 0.05; p.hx = -0.12; p.hy = 0.22 + s(0.6) * 0.15; }
-      if (kind === 'talk') { p.lx = -0.9 + s(3.1) * 0.35; p.rx = -1.0 + s(2.3) * 0.45; p.lz = 0.3 + s(1.9) * 0.15; p.rz = 0.3 + s(2.7) * 0.15; p.hx = s(4.3) * 0.06; p.hy = s(1.1) * 0.25; p.open = still ? 0.6 : 0.35 + 0.65 * Math.abs(Math.sin(t * 9) * Math.sin(t * 3.7)); }
-      if (kind === 'listen') { p.hx = 0.03 + Math.max(0, s(1.6)) * 0.09; p.hy = 0; p.hz = s(0.5) * 0.08; }
-      if (kind === 'wave') { p.rz = 2.65 + s(7) * 0.32; p.rx = 0; p.hz = -0.1 + s(3.5) * 0.05; p.hop = Math.max(0, s(3.5)) * 0.035; p.hy = 0; p.hx = -0.12; }
-      if (kind === 'cheer') { p.lz = p.rz = 2.6 + s(11) * 0.2; p.lx = p.rx = 0; p.hop = still ? 0 : Math.abs(Math.sin(t * 6.5)) * 0.2; p.hx = -0.15; p.open = 0.8; p.hy = 0; }
-      if (kind === 'slump') { p.lean = 0.3; p.hx = 0.42; p.hy = s(0.8) * 0.18; p.lx = p.rx = -0.75; }
-      if (kind === 'sip') { p.rx = -1.45 - Math.max(0, s(0.8)) * 0.65; p.rz = -0.32; p.hx = -Math.max(0, s(0.8)) * 0.12; }
-      const k = still ? 1e6 : kind === 'walk' || kind === 'type' ? 22 : 10;
-      for (const j in now) now[j] = damp(now[j], p[j], j === 'y' ? 9 * (still ? 1e6 : 1) : k, dt);
-      hips.position.y = now.y + now.hop; torso.rotation.x = now.lean; head.rotation.set(now.hx, now.hy, now.hz);
-      armL.rotation.set(now.lx, 0, -now.lz); armR.rotation.set(now.rx, 0, now.rz); legL.rotation.x = now.ll; legR.rotation.x = now.lr;
-      if (!still && (blink -= dt) < -0.13) blink = 1.6 + Math.random() * 3.5;
-      const lid = blink < 0 && !still ? 0.12 : kind === 'slump' ? 0.5 : 1.25; eyes.forEach(e => { e.scale.y = lid; });
-      if (mouth) mouth.scale.y = 0.22 + now.open * 0.85; if (beak) beak.rotation.x = now.open * 0.3;
-      if (tail) tail.rotation.set(0, s(is('dog') && (kind === 'wave' || kind === 'cheer' || kind === 'talk') ? 13 : 1.7) * 0.4, s(1.1) * 0.25);
-      if (cape) cape.rotation.x = (kind === 'walk' ? 0.55 + s(7) * 0.08 : seated ? 0.12 : 0.02 + Math.max(0, s(0.9)) * 0.07) + now.hop * 2;
-      wings.forEach((g, i) => { g.rotation.y = (i ? 1 : -1) * (0.35 + (kind === 'cheer' || kind === 'walk' ? s(12) * 0.45 : s(1.3) * 0.1)); });
-    }
-    hips.scale.set(...(BUILDS[L.build] || BUILDS.regular));
-    tick('stand', false, 0, 10, true);
-    return { root, tick, hand: armR };
+  // Drawn by figure.js from the shapes and the movement in characters.js, which the Mac and iPhone apps use too.
+  // Here it is about 1.3 tall, facing +z, with its feet at 0.
+  const TALL = 0.76;
+  /** `kind` of `tick` is a state of characters.js: stand, walk, sit, type, think, talk, wave, cheer, slump, sip, listen, sleep. */
+  function character(look, { light = true, env = null, shadows = true } = {}) {
+    const f = figures.make({ ...DEFAULT, ...look }, { light, env, shadows }), root = new T.Group(); f.root.scale.setScalar(TALL); root.add(f.root); root.userData.free = f.dispose;
+    return { root, model: f.model, tick: (pose, seated, time, dt, still) => f.frame({ pose, seated, time, dt, still }) };
   }
 
   /** The small thing an agent keeps on its desk. */
@@ -366,6 +218,8 @@
     const canvas = renderer.domElement; canvas.setAttribute('aria-hidden', 'true'); canvas.style.cssText = 'display:block;width:100%;height:100%;touch-action:none'; host.append(canvas);
     return { renderer, canvas, scene: new T.Scene(), camera: new T.PerspectiveCamera(26, 1, 0.5, 90), still };
   }
+  /** A stage with the light of a portrait studio, for one character seen close by. */
+  function studio(host) { const S = stage(host), { renderer, scene } = S; renderer.toneMapping = T.ACESFilmicToneMapping; figures.lights(scene, figures.room(renderer), 1024); return S; }
   const calm = matchMedia('(prefers-reduced-motion: reduce)'), nightly = matchMedia('(prefers-color-scheme: dark)');
   const isNight = () => ({ dark: true, light: false })[document.documentElement.dataset.theme] ?? nightly.matches;
 
@@ -429,7 +283,7 @@
    */
   function mount(host, { onPick = () => {}, manual = false, still = calm.matches, night = isNight() } = {}) {
     styled();
-    const S = stage(host), { renderer, scene, camera, canvas } = S, tags = document.createElement('div'); tags.className = 'o-tags'; host.append(tags);
+    const S = stage(host), { renderer, scene, camera, canvas } = S, env = figures.room(renderer), tags = document.createElement('div'); tags.className = 'o-tags'; host.append(tags);
     const hemi = new T.HemisphereLight(), sun = new T.DirectionalLight(); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.radius = 4; sun.shadow.normalBias = 0.03; sun.shadow.bias = -0.0004; scene.add(hemi, sun, sun.target);
     let R = null, go = null, rows = 0, data = { agents: [] }, t = 0, alive = true, raf = 0, last = 0, dirty = true, picked = null, width = 1, height = 1;
     const people = new Map(), view = { yaw: 0.5, pitch: 0.62, zoom: 1, x: 0, y: 0, z: 0 }, aim = { ...view };
@@ -451,7 +305,7 @@
       p.halo = new T.Mesh(new T.RingGeometry(0.36, 0.43, 40), new T.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })); p.halo.rotation.x = -Math.PI / 2; p.halo.position.y = 0.055; scene.add(p.halo); people.set(a.id, p); return p;
     }
     function dress(p, look, desk) {
-      const key = JSON.stringify(look); if (p.look !== key) { if (p.body) { scene.remove(p.body.root); dispose(p.body.root); } p.body = character(look); p.body.root.userData.id = p.id; p.body.root.scale.setScalar(SIZE); scene.add(p.body.root); p.look = key; }
+      const key = JSON.stringify(look); if (p.look !== key) { if (p.body) { scene.remove(p.body.root); dispose(p.body.root); } p.body = character(look, { env }); p.body.root.userData.id = p.id; p.body.root.scale.setScalar(SIZE); scene.add(p.body.root); p.look = key; }
       const want = (look.desk || 'plant') + desk + rows; if (p.item !== want) { if (p.thing) { scene.remove(p.thing); dispose(p.thing); } p.thing = new T.Group(); const own = trinket(look.desk); own.position.set(...R.desks[desk].item); p.lid = new T.Mesh(new T.CircleGeometry(0.05, 20), new T.MeshBasicMaterial({ color: '#7FD6EE' })); p.lid.position.set(R.desks[desk].screen[0], 0.87, R.desks[desk].screen[1] + 0.132); p.lid.rotation.x = 0.25; p.thing.add(own, p.lid); scene.add(p.thing); p.item = want; }
     }
     function drop(p) { scene.remove(p.body.root, p.halo, p.thing); dispose(p.body.root); dispose(p.halo); dispose(p.thing); p.tag.remove(); people.delete(p.id); }
@@ -550,54 +404,53 @@
     on(document, 'visibilitychange', wake); on(calm, 'change', () => { still = calm.matches; dirty = true; }); on(nightly, 'change', () => { night = isNight(); if (rows) { build(); people.forEach(place); fit(); } });
     const size = new ResizeObserver(() => { if (R && host.clientWidth) fit(); wake(); }); size.observe(host); off.push(() => size.disconnect());
 
-    update({ agents: [], board: null }); Object.assign(view, aim, still ? {} : { zoom: 0.72, yaw: 0.95 }); wake();
-    return { update, select, frame, resize: fit, get alive() { return !!raf; }, destroy() { alive = false; cancelAnimationFrame(raf); off.forEach(f => f()); [...people.values()].forEach(drop); dispose(scene); renderer.dispose(); renderer.forceContextLoss(); canvas.remove(); tags.remove(); } };
+    figures.ready.then(() => { dirty = true; }); update({ agents: [], board: null }); Object.assign(view, aim, still ? {} : { zoom: 0.72, yaw: 0.95 }); wake();
+    return { update, select, frame, resize: fit, get alive() { return !!raf; }, destroy() { alive = false; cancelAnimationFrame(raf); off.forEach(f => f()); [...people.values()].forEach(drop); dispose(scene); env.dispose(); renderer.dispose(); renderer.forceContextLoss(); canvas.remove(); tags.remove(); } };
   }
 
   /** One character on a turntable, for choosing a look. Returns { set(look), destroy() }. */
   function preview(host, look, { manual = false } = {}) {
-    const still = calm.matches, { renderer, scene, camera, canvas } = stage(host), hemi = new T.HemisphereLight('#FFFFFF', '#C9BBA8', 1.9), sun = new T.DirectionalLight('#FFF3DF', 2.4); sun.position.set(2.5, 5, 4); sun.castShadow = true; sun.shadow.mapSize.set(1024, 1024); sun.shadow.radius = 5; Object.assign(sun.shadow.camera, { left: -1.5, right: 1.5, top: 2, bottom: -1.5 }); scene.add(hemi, sun);
-    scene.add(new Shape().cyl(0.78, 0.84, 0.1, '#D9C3A2', 0, -0.05, 0, 0, 0, 0, 56).cyl(0.7, 0.7, 0.012, '#E7D5B9', 0, 0.004, 0, 0, 0, 0, 56).mesh(clay(), false));
+    const still = calm.matches, { renderer, scene, camera, canvas } = studio(host), env = scene.environment;
+    scene.add(new Shape().cyl(0.78, 0.84, 0.1, '#D9C3A2', 0, -0.05, 0, 0, 0, 0, 56).cyl(0.7, 0.7, 0.012, '#E7D5B9', 0, -0.002, 0, 0, 0, 0, 56).mesh(clay(), false));
     let body = null, item = null, spin = 0.35, want = 0.35, raf = 0, last = performance.now(), t = 0, hello = 0, drag = null, alive = true, dirty = true;
-    function set(next) { const L = { ...DEFAULT, ...next }; for (const o of [body?.root, item]) if (o) { scene.remove(o); dispose(o); } body = character(L); item = trinket(L.desk); item.position.set(0.52, 0.01, 0.3); scene.add(body.root, item); if (!drag) want = 0.35 + Math.round((want - 0.35) / (Math.PI * 2)) * Math.PI * 2; hello = t + 1.6; dirty = true; }
-    function fit() { const w = Math.max(1, host.clientWidth), h = Math.max(1, host.clientHeight); renderer.setSize(w, h, false); camera.aspect = w / h; camera.position.set(0, 1.35, 5.1 * Math.max(1, 0.85 / camera.aspect)); camera.lookAt(0, 0.68, 0); camera.updateProjectionMatrix(); dirty = true; }
+    function set(next) { const L = { ...DEFAULT, ...next }; for (const o of [body?.root, item]) if (o) { scene.remove(o); dispose(o); } body = character(L, { light: false }); item = trinket(L.desk); item.position.set(0.52, 0.01, 0.3); scene.add(body.root, item); if (!drag) want = 0.35 + Math.round((want - 0.35) / (Math.PI * 2)) * Math.PI * 2; hello = t + 1.6; if (host.clientWidth) aim(); dirty = true; }
+    function fit() { const w = Math.max(1, host.clientWidth), h = Math.max(1, host.clientHeight); renderer.setSize(w, h, false); camera.aspect = w / h; aim(); dirty = true; }
+    function aim() { figures.aim(camera, body.model, 'full', { scale: TALL, turn: 0, near: 0.92 }); }
     function frame(dt) { t += dt; if (!drag && !still) want += dt * 0.28; spin = still ? want : damp(spin, want, 9, dt); body.root.rotation.y = spin; body.tick(t < hello ? 'cheer' : 'stand', false, t, dt, still); renderer.render(scene, camera); dirty = false; }
     function loop(now) { raf = 0; if (!alive) return; const dt = Math.min(0.1, Math.max(0, now - last) / 1000); if (still ? dirty : dt >= 0.015) { last = now; if (!document.hidden && host.offsetParent) frame(dt); } raf = requestAnimationFrame(loop); }
     canvas.addEventListener('pointerdown', e => { canvas.setPointerCapture(e.pointerId); drag = { x: e.clientX, w: want }; }); canvas.addEventListener('pointermove', e => { if (drag) { want = drag.w + (e.clientX - drag.x) * 0.012; dirty = true; } }); canvas.addEventListener('pointerup', () => { drag = null; }); canvas.addEventListener('pointercancel', () => { drag = null; });
-    const size = new ResizeObserver(fit); size.observe(host); set(look); hello = 0; fit(); if (!manual) raf = requestAnimationFrame(loop);
-    return { set, frame, destroy() { alive = false; cancelAnimationFrame(raf); size.disconnect(); dispose(scene); renderer.dispose(); renderer.forceContextLoss(); canvas.remove(); } };
+    const size = new ResizeObserver(fit); size.observe(host); set(look); hello = 0; fit(); figures.ready.then(() => { dirty = true; }); if (!manual) raf = requestAnimationFrame(loop);
+    return { set, frame, destroy() { alive = false; cancelAnimationFrame(raf); size.disconnect(); dispose(scene); env.dispose(); renderer.dispose(); renderer.forceContextLoss(); canvas.remove(); } };
   }
 
   // ---------- faces: an agent's avatar outside the office ----------
-  const MOODS = { idle: 'stand', thinking: 'think', speaking: 'talk', listening: 'listen', waiting: 'wave', error: 'slump', done: 'cheer' };
-  /** Lights and a camera for one character. `face`: head and shoulders, otherwise all of it. */
-  function booth(face) {
-    const scene = new T.Scene(), sun = new T.DirectionalLight('#FFF3DF', 2.3), camera = new T.PerspectiveCamera(22, 1, 0.5, 30); sun.position.set(2.5, 4, 5); scene.add(new T.HemisphereLight('#FFFFFF', '#C9BBA8', 2), sun);
-    const [far, y] = face ? [2.95, 1.05] : [5.4, 0.84]; camera.position.set(Math.sin(0.3) * far, y + 0.18, Math.cos(0.3) * far); camera.lookAt(face ? 0.03 : 0, y, 0); return { scene, camera };
-  }
+  const MOODS = { idle: 'stand', thinking: 'think', speaking: 'talk', listening: 'listen', waiting: 'wave', error: 'slump', done: 'cheer', working: 'work', sleeping: 'sleep' };
   let shutter = null; const album = new Map();
   /** A still picture of a look, as a data address: for lists and other small places. Each is drawn once. */
   function picture(look, { size = 96, mood = 'idle', face = true } = {}) {
     const key = JSON.stringify([{ ...DEFAULT, ...look, desk: '' }, size, mood, face]); let url = album.get(key); if (url) return url;
-    if (!shutter) { const r = new T.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true }); shutter = { r, true: booth(true), false: booth(false) }; }
-    const { scene, camera } = shutter[face], body = character(look); body.tick(MOODS[mood] || 'stand', false, 0, 10, true); scene.add(body.root); shutter.r.setSize(size, size, false); shutter.r.render(scene, camera); url = shutter.r.domElement.toDataURL(); scene.remove(body.root); dispose(body.root);
+    if (!shutter) { const r = new T.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true }); r.toneMapping = T.ACESFilmicToneMapping; const scene = new T.Scene(); figures.lights(scene, figures.room(r)); shutter = { r, scene, camera: new T.PerspectiveCamera(22, 1, 0.5, 30) }; }
+    const { scene, camera } = shutter, body = character(look, { shadows: false }); figures.aim(camera, body.model, face ? 'portrait' : 'full', { scale: TALL }); body.tick(MOODS[mood] || 'stand', false, 0, 10, true); scene.add(body.root); shutter.r.setSize(size, size, false); shutter.r.render(scene, camera); url = shutter.r.domElement.toDataURL(); scene.remove(body.root);
+    // The one before is let go only now, so the graphics chip keeps its programs from one picture to the next.
+    if (shutter.last) dispose(shutter.last); shutter.last = body.root;
     if (album.size > 200) album.clear(); album.set(key, url); return url;
   }
   /** A small avatar that moves with its mood. It draws only while it is on screen and has something to show. */
   function avatar(host, look, mood = 'idle') {
-    const { renderer, canvas } = stage(host), { scene, camera } = booth(true); renderer.shadowMap.enabled = false;
-    let body = null, raf = 0, last = 0, t = 0, alive = true, since = 0, seen = true, still = calm.matches;
+    const { renderer, scene, camera, canvas } = studio(host), env = scene.environment; camera.fov = 22; renderer.shadowMap.enabled = false;
+    let body = null, worn = look, big = false, raf = 0, last = 0, t = 0, alive = true, since = 0, seen = true, still = calm.matches;
     const rests = () => still || (mood === 'idle' && t - since > 1.5);
     function draw(dt) { t += dt; body.tick(MOODS[mood] || 'stand', false, t, dt, still); renderer.render(scene, camera); }
     // At rest it wakes for a moment now and then, to blink and look around.
     let nap = 0; function loop(now) { raf = 0; if (!alive) return; const dt = Math.min(0.1, Math.max(0, now - last) / 1000); if (dt >= 0.03) { last = now; draw(dt); } if (rests()) { nap = still ? 0 : setTimeout(() => { since = t; wake(); }, 9000); return; } raf = requestAnimationFrame(loop); }
     function wake() { clearTimeout(nap); if (!alive || raf || !seen || document.hidden) return; last = performance.now() - 33; raf = requestAnimationFrame(loop); }
-    function fit() { const w = Math.max(1, host.clientWidth), h = Math.max(1, host.clientHeight); renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); draw(still ? 10 : 0.001); }
-    const setLook = next => { if (body) { scene.remove(body.root); dispose(body.root); } body = character(next); scene.add(body.root); since = t; draw(still ? 10 : 0.001); wake(); };
+    function fit() { const w = Math.max(1, host.clientWidth), h = Math.max(1, host.clientHeight); renderer.setSize(w, h, false); camera.aspect = w / h; if (big !== w > 220) { big = w > 220; setLook(worn); } else { aim(); draw(still ? 10 : 0.001); } }
+    const aim = () => figures.aim(camera, body.model, 'portrait', { scale: TALL });
+    const setLook = next => { worn = next; if (body) { scene.remove(body.root); dispose(body.root); } body = character(next, { light: !big, shadows: false }); scene.add(body.root); aim(); since = t; draw(still ? 10 : 0.001); wake(); };
     const eye = new IntersectionObserver(es => { seen = es[es.length - 1].isIntersecting; if (seen) wake(); else { cancelAnimationFrame(raf); raf = 0; clearTimeout(nap); } }), size = new ResizeObserver(fit), calmer = () => { still = calm.matches; draw(10); wake(); }, shown = () => { if (document.hidden) { cancelAnimationFrame(raf); raf = 0; clearTimeout(nap); } else wake(); };
-    calm.addEventListener('change', calmer); document.addEventListener('visibilitychange', shown); setLook(look); size.observe(host); eye.observe(host);
-    return { look: setLook, mood(next) { if (next === mood) return; mood = next; since = t; if (still) draw(10); wake(); }, destroy() { alive = false; cancelAnimationFrame(raf); clearTimeout(nap); eye.disconnect(); size.disconnect(); calm.removeEventListener('change', calmer); document.removeEventListener('visibilitychange', shown); dispose(scene); renderer.dispose(); renderer.forceContextLoss(); canvas.remove(); } };
+    calm.addEventListener('change', calmer); document.addEventListener('visibilitychange', shown); setLook(look); figures.ready.then(() => { if (alive) draw(still ? 10 : 0.001); }); size.observe(host); eye.observe(host);
+    return { look: setLook, mood(next) { if (next === mood) return; mood = next; since = t; if (still) draw(10); wake(); }, destroy() { alive = false; cancelAnimationFrame(raf); clearTimeout(nap); eye.disconnect(); size.disconnect(); calm.removeEventListener('change', calmer); document.removeEventListener('visibilitychange', shown); dispose(scene); env.dispose(); renderer.dispose(); renderer.forceContextLoss(); canvas.remove(); } };
   }
 
-  globalThis.HeronOffice = { mount, preview, picture, avatar, editor, shuffle, OPTIONS, COLORS, SKINS, DEFAULT };
+  globalThis.HeronOffice = { ready: figures.ready, mount, preview, picture, avatar, editor, shuffle, OPTIONS, COLORS, SKINS, DEFAULT };
 })();

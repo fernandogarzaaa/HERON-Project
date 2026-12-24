@@ -45,10 +45,11 @@ stand still and the picture changes only when something happens.
   and the team's `board`. States come from running runs, open and parked
   approvals and the latest events. Code: `src/server/office.rs`.
 - How looks are stored, described and changed is in [Avatars](avatars.md).
-- The scene is `assets/office/office.js`. All shapes are drawn by code; there are
-  no model or picture files. It uses [three.js](https://threejs.org) (MIT), in
+- The scene is `assets/office/office.js`, with the characters from
+  `assets/office/figure.js` ([Avatars](avatars.md) says how they are made). All
+  shapes are made by code; there are no model files. It uses [three.js](https://threejs.org) (MIT), in
   `assets/office/three.min.js`, which `scripts/build-office-three.sh` rebuilds.
-  Both are part of the program, so the office works offline.
+  All of it is part of the program, so the office works offline.
 - The Mac app draws the same room with SceneKit, in
   `macos/HeronMac/Sources/HeronUI/Office/`, with the characters from
   `shared/HeronAvatar`. It has the same measurements, poses and states as the web
