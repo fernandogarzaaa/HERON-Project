@@ -41,17 +41,18 @@ const MAX_ESTIMATE_MINUTES: i64 = 24 * 60;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Ended {
     session: String,
+    run: String,
     started: i64,
     ended: i64,
     worked: u64,
     ok: bool,
 }
 
-/// Remember that a run of `session` ended. `time` is when it started and the seconds it worked.
-pub fn note(store: &Store, session: &str, time: Option<(i64, u64)>, ok: bool) {
+/// Remember that `run` of `session` ended. `time` is when it started and the seconds it worked.
+pub fn note(store: &Store, session: &str, run: &str, time: Option<(i64, u64)>, ok: bool) {
     let now = now_ts();
     let (started, worked) = time.unwrap_or((now, 0));
-    add(store, Ended { session: session.into(), started, ended: now, worked, ok });
+    add(store, Ended { session: session.into(), run: run.into(), started, ended: now, worked, ok });
 }
 
 fn add(store: &Store, run: Ended) {
@@ -140,6 +141,8 @@ fn item(store: &Store, runs: &[Ended], rows: &[AuditEntry]) -> Value {
     let said = runs.last().and_then(|last| last_words(store, last));
     json!({
         "session_id": session,
+        // Oldest first, to look up what each one changed.
+        "runs": runs.iter().map(|r| &r.run).collect::<Vec<_>>(),
         "agent": {"id": agent, "name": crate::agents::agent_label(store, &agent)},
         "title": store.session_title(session).trim_start_matches(['⏰', '✦', '⚙', ' ']),
         "origin": store.session_origin(session),
@@ -300,7 +303,7 @@ mod tests {
     }
 
     fn run(session: &str, started: i64, ended: i64, worked: u64, ok: bool) -> Ended {
-        Ended { session: session.into(), started, ended, worked, ok }
+        Ended { session: session.into(), run: format!("run-{ended}"), started, ended, worked, ok }
     }
 
     /// The owner left `secs` ago.
@@ -314,7 +317,7 @@ mod tests {
     fn the_first_look_starts_the_clock_and_shows_nothing() {
         let s = store();
         let sid = s.create_session("Old work", "user").unwrap();
-        note(&s, &sid, None, true);
+        note(&s, &sid, "r", None, true);
         assert_eq!(since_seen(&s).unwrap()["show"], false);
         assert!(seen_at(&s).is_some());
     }
@@ -338,6 +341,7 @@ mod tests {
         assert_eq!(items.iter().map(|i| i["title"].as_str().unwrap()).collect::<Vec<_>>(), ["Price list", "Fix the menu"]);
         assert_eq!((items[0]["ok"].as_bool(), items[1]["ok"].as_bool()), (Some(false), Some(true)));
         assert_eq!(items[1]["worked_seconds"], 150);
+        assert_eq!(items[1]["runs"].as_array().unwrap().len(), 2, "both of its runs can be looked up");
         assert_eq!(items[1]["said"], "The menu opens on phones again.");
         assert!(items[0]["said"].is_null());
 
@@ -382,7 +386,7 @@ mod tests {
         let s = store();
         gone(&s, 60);
         let sid = s.create_session("Quick", "user").unwrap();
-        note(&s, &sid, None, true);
+        note(&s, &sid, "r", None, true);
         let recap = since_seen(&s).unwrap();
         assert_eq!((recap["show"].as_bool(), recap["items"].as_array().unwrap().len()), (Some(false), 1));
     }

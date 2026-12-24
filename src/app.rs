@@ -1370,7 +1370,7 @@ impl App {
         }
         // A question that only got an answer is not news. A run that waits for the risk notice did not start.
         if outcome.map_or_else(|e| !is_risk_notice_refusal(e), |_| self.events.did_work(run_id)) {
-            crate::recap::note(&self.store, session_id, self.events.time_worked(run_id), outcome.is_ok());
+            crate::recap::note(&self.store, session_id, run_id, self.events.time_worked(run_id), outcome.is_ok());
         }
         let json = match outcome {
             Ok(text) => serde_json::json!({"type": "done", "text": text, "title": self.store.session_title(session_id)}),
