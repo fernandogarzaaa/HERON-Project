@@ -57,7 +57,6 @@ final class StepAsideTests: XCTestCase {
         func app(_ pid: Int32, playing: Bool) -> AudioProcess { AudioProcess(pid: pid, bundleID: nil, runningInput: false, runningOutput: playing) }
         XCTAssertTrue(OtherSound.isPlaying([app(10, playing: false), app(11, playing: true)], ownPID: 10))
         XCTAssertFalse(OtherSound.isPlaying([app(10, playing: true), app(11, playing: false)], ownPID: 10))
-        XCTAssertFalse(OtherSound.isPlaying(nil, ownPID: 10))
     }
 
     func test_aNewHeadsetReopensTheMicrophone() {
@@ -139,8 +138,8 @@ final class StepAsideTests: XCTestCase {
         let model = AppModel(client: preview, notifier: poster, audio: rig.audio, capture: FakeTalkCapture(), link: rig.store, now: { self.now })
         await rig.turnLinkOn()
         rig.mac.playing = true
-        model.route(CoreEvent(seq: 1, kind: .speak(kind: "meeting", key: "meeting:a", text: "Your meeting starts in 5 minutes.")))
-        XCTAssertEqual(poster.bodies, ["Your meeting starts in 5 minutes."])
+        model.route(CoreEvent(seq: 1, kind: .speak(kind: "meeting", key: "meeting:a", text: "Your meeting starts in 5 minutes. It is Layoffs.")))
+        XCTAssertEqual(poster.bodies, ["Your meeting starts in 5 minutes."], "without the name: a notification can be on a shared screen")
         rig.mac.playing = false
         rig.calls.inCall = true
         rig.store.tick()
@@ -166,6 +165,47 @@ final class StepAsideTests: XCTestCase {
         rig.mac.playing = true
         rig.capture.hear(HeardPhrase(words: "Heron, what's on today?"))
         await waitUntil("the phrase") { !preview.sentUtterances.isEmpty }
-        XCTAssertNil(preview.sentUtterances.first?.utterance.lastPlaybackEndMs, "without it the core wants the agent's name")
+        let first = preview.sentUtterances.first?.utterance
+        XCTAssertEqual(first?.othersPlaying, true)
+        XCTAssertEqual(first?.lastPlaybackEndMs, rig.audio.lastPlaybackEndMs, "the core's own echo check needs the true time")
+        XCTAssertEqual(first?.overlapsPlayback, false)
+
+        // The video stopped while the next phrase was being said, and that one still says so. The one after it does not.
+        rig.mac.playing = false
+        rig.clock.now = 4_500
+        rig.capture.hear(HeardPhrase(words: "and tomorrow", startMs: 4_000))
+        await waitUntil("the second phrase") { preview.sentUtterances.count == 2 }
+        XCTAssertEqual(preview.sentUtterances.last?.utterance.othersPlaying, true)
+        rig.clock.now = 9_000
+        rig.capture.hear(HeardPhrase(words: "and Friday", startMs: 8_000))
+        await waitUntil("the third phrase") { preview.sentUtterances.count == 3 }
+        XCTAssertEqual(preview.sentUtterances.last?.utterance.othersPlaying, false)
+        // A Mac that can't say counts as playing.
+        rig.mac.playing = nil
+        rig.capture.hear(HeardPhrase(words: "and Saturday", startMs: 8_900))
+        await waitUntil("the fourth phrase") { preview.sentUtterances.count == 4 }
+        XCTAssertEqual(preview.sentUtterances.last?.utterance.othersPlaying, true)
+    }
+
+    func test_aPhraseSaysWhetherItOverlappedHeronsVoice() async {
+        let preview = client()
+        let rig = LinkRig(preview: preview, now: now)
+        rig.listener.start()
+        rig.listener.setPresent(true)
+        rig.engine.holdPlayback()
+        rig.audio.enqueue("Something long to say.")
+        await waitUntil("Heron to speak") { rig.audio.isSpeaking }
+        rig.clock.now = 3_000
+        rig.capture.hear(HeardPhrase(words: "heron wait", startMs: 2_500))
+        await waitUntil("the phrase over it") { preview.sentUtterances.count == 1 }
+        XCTAssertEqual(preview.sentUtterances.last?.utterance.overlapsPlayback, true)
+        rig.engine.releaseHeld()
+        await waitUntil("Heron to finish") { !rig.audio.isSpeaking }
+        // Answered 100 ms after Heron fell silent: inside the margin, but not over its voice.
+        rig.clock.now = 4_000
+        rig.capture.hear(HeardPhrase(words: "yes please", startMs: 3_100))
+        await waitUntil("the quick answer") { preview.sentUtterances.count == 2 }
+        XCTAssertEqual(preview.sentUtterances.last?.utterance.heronSpeaking, true)
+        XCTAssertEqual(preview.sentUtterances.last?.utterance.overlapsPlayback, false)
     }
 }

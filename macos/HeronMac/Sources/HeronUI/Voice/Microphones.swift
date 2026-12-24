@@ -70,7 +70,7 @@ enum SoundDevices {
         let chosen: AudioDeviceID? = value(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultInputDevice)
         return SoundSetup(chosen: chosen.flatMap { $0 == kAudioObjectUnknown ? nil : .init(id: $0, disturbs: disturbs($0)) },
                           builtIn: lidIsShut ? nil : builtInMicrophone(),
-                          othersPlay: OtherSound.isPlaying(CoreAudioProcessList().processes(), ownPID: ProcessInfo.processInfo.processIdentifier))
+                          othersPlay: OtherSound.isPlaying(CoreAudioProcessList().processes() ?? [], ownPID: ProcessInfo.processInfo.processIdentifier))
     }
 
     static func sampleRate(_ device: AudioDeviceID) -> Double? { value(device, kAudioDevicePropertyNominalSampleRate) }
@@ -134,9 +134,8 @@ enum SoundDevices {
 
 /// Whether any other app plays sound.
 public enum OtherSound {
-    /// A list that can't be read counts as silence.
-    public static func isPlaying(_ processes: [AudioProcess]?, ownPID: Int32) -> Bool {
-        processes?.contains { $0.pid != ownPID && $0.runningOutput } ?? false
+    public static func isPlaying(_ processes: [AudioProcess], ownPID: Int32) -> Bool {
+        processes.contains { $0.pid != ownPID && $0.runningOutput }
     }
 }
 

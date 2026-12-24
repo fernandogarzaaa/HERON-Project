@@ -5,8 +5,8 @@ import HeronCore
 
 /// What the owner's other apps are doing with this Mac's speakers and camera, so Heron can keep out of their way.
 public protocol MacInUse: Sendable {
-    /// Another app is playing sound.
-    func soundIsPlaying() -> Bool
+    /// Whether another app is playing sound. Nil when macOS can't say.
+    func soundIsPlaying() -> Bool?
     /// Another app uses the camera Heron would watch with. `heronHasIt`: Heron has it open now, so its own use is not
     /// mistaken for theirs.
     func cameraIsTaken(heronHasIt: Bool) -> Bool
@@ -15,7 +15,7 @@ public protocol MacInUse: Sendable {
 /// Nothing else uses the Mac.
 public struct IdleMac: MacInUse {
     public init() {}
-    public func soundIsPlaying() -> Bool { false }
+    public func soundIsPlaying() -> Bool? { false }
     public func cameraIsTaken(heronHasIt: Bool) -> Bool { false }
 }
 
@@ -25,8 +25,8 @@ public struct SystemMacInUse: MacInUse {
 
     public init(list: any AudioProcessListing = CoreAudioProcessList()) { self.list = list }
 
-    public func soundIsPlaying() -> Bool {
-        OtherSound.isPlaying(list.processes(), ownPID: ProcessInfo.processInfo.processIdentifier)
+    public func soundIsPlaying() -> Bool? {
+        list.processes().map { OtherSound.isPlaying($0, ownPID: ProcessInfo.processInfo.processIdentifier) }
     }
 
     public func cameraIsTaken(heronHasIt: Bool) -> Bool {

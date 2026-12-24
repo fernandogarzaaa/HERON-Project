@@ -343,9 +343,13 @@ public final class DeskListener {
     /// Face and voice scores for a phrase, once the owner is enrolled (U10). Nil: the phrase goes without evidence.
     @ObservationIgnored public var evidence: (@MainActor (SpokenUtterance) async -> UtteranceEvidence?)?
 
-    /// Whether another app plays sound. A video's words are then not taken for the owner's follow-up: only a phrase that
-    /// calls an agent by name goes through.
-    @ObservationIgnored public var othersPlay: (@MainActor () -> Bool)?
+    /// Whether another app plays sound; nil when macOS can't say. A phrase reports it, so the core does not take a video's
+    /// words for a follow-up: only a phrase that calls an agent by name goes through then.
+    @ObservationIgnored public var othersPlay: (@MainActor () -> Bool?)?
+    /// How often `tick` comes, about: a sound heard at one look may have gone on until just before the next.
+    private static let lookEveryMs: Int64 = 2_000
+    /// Host time other sound was last noticed.
+    @ObservationIgnored private var othersPlayedAtMs: Int64?
 
     @ObservationIgnored private let capture: any DeskCapture
     @ObservationIgnored private let calls: any CallDetecting
@@ -426,6 +430,7 @@ public final class DeskListener {
     public func tick() {
         guard wanted, unavailable == nil else { return }
         inCall = calls.callInProgress()
+        noteOtherSound()
         if isCapturing, capture.needsReopening { rest(.waiting) }
         reconcile()
     }
@@ -496,6 +501,10 @@ public final class DeskListener {
 
     // MARK: Phrases
 
+    private func noteOtherSound() {
+        if let othersPlay, othersPlay() ?? true { othersPlayedAtMs = clock() }
+    }
+
     private func heard(_ phrase: HeardPhrase, generation gen: Int) {
         guard isCapturing, gen == generation else { return }
         let words = phrase.words.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -510,10 +519,14 @@ public final class DeskListener {
         let earliest = max(heardUntilMs ?? end, playback?.lastPlaybackEndMs ?? .min)
         let start = min(phrase.startMs ?? earliest, end)
         heardUntilMs = end
-        let spoken = SpokenUtterance(text: words, source: .desk, startMs: start, endMs: end,
+        noteOtherSound()
+        var spoken = SpokenUtterance(text: words, source: .desk, startMs: start, endMs: end,
                                      heronSpeaking: playback?.heronSpeaking(from: start, to: end) ?? false,
-                                     lastPlaybackEndMs: othersPlay?() == true ? nil : playback?.lastPlaybackEndMs)
-        Task { await send(spoken) }
+                                     lastPlaybackEndMs: playback?.lastPlaybackEndMs)
+        // `heronSpeaking` adds its margin before the start; this asks about the phrase itself.
+        spoken.overlapsPlayback = playback?.heronSpeaking(from: start + AudioOut.echoMarginMs + 1, to: end) ?? false
+        spoken.othersPlaying = othersPlayedAtMs.map { $0 + Self.lookEveryMs >= start } ?? false
+        Task { [spoken] in await send(spoken) }
     }
 
     private func send(_ phrase: SpokenUtterance) async {

@@ -225,7 +225,7 @@ public final class AgentLinkStore {
             guard let self else { return false }
             return self.listener.isOnCall || self.mac.cameraIsTaken(heronHasIt: heronHasIt)
         }
-        listener.othersPlay = { [weak self] in self?.mac.soundIsPlaying() ?? false }
+        listener.othersPlay = { [weak self] in self?.mac.soundIsPlaying() }
         listener.onStop = { [weak self] in self?.audio?.stop() }
         listener.onMuted = { [weak self] untilMs in self?.muted(untilMs: untilMs) }
         // Only scores leave the Mac: presence carries the latest one-face score, a phrase its face span and voice score.
@@ -462,7 +462,8 @@ public final class AgentLinkStore {
 
     /// A `speak` event: something Heron says unasked. Said once, and only while Agent Link runs and is neither paused, locked
     /// nor muted. The core has checked quiet hours, the hourly limit and its own mute; the app keeps to the screen and Pause.
-    /// Returns false when it was kept quiet because the owner is on a call or another app plays sound: it is to be shown.
+    /// Returns false when it was kept quiet because the owner is on a call or another app plays sound: `quietLine` is
+    /// to be shown.
     @discardableResult
     public func speak(_ text: String, seq: Int) -> Bool {
         if seq > 0 {
@@ -470,9 +471,20 @@ public final class AgentLinkStore {
             lastSpokenSeq = seq
         }
         guard isOn, !isPaused, !isLocked, mutedLine == nil else { return true }
-        if listener.isOnCall || mac.soundIsPlaying() { return false }
+        if listener.isOnCall || mac.soundIsPlaying() == true { return false }
         audio?.enqueue(text)
         return true
+    }
+
+    /// What is shown in place of a spoken alert. Never what was to be said: that may name a meeting or a sender, for the owner
+    /// alone, and a notification stays on a screen that others may see.
+    public static func quietLine(kind: String) -> String? {
+        switch kind {
+        case "brief": "Your brief is on screen."
+        case "meeting": "Your meeting starts in 5 minutes."
+        case "urgent": "You have an urgent email."
+        default: nil
+        }
     }
 
     /// The event stream restarted its numbering.

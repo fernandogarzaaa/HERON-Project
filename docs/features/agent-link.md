@@ -92,12 +92,14 @@ The core takes these steps, in order:
     from any voice and during playback. Playback stops. "Not now" also mutes spoken alerts for an
     hour. The answer is `{"stop": true, "muted_until_ms": ...}`. No text is stored: the core writes
     a `link stop` audit row, and "not now" sets `link:mute_until`.
-3.  **Echo drop** (desk only). A transcript with at least 80% of its words in one of the last 3
-    sentences Heron said is dropped.
+3.  **Echo drop** (desk only). A transcript with at least 80% of its words in the last 3 sentences
+    Heron said, taken together, is dropped. So is one that overlaps Heron's own voice
+    (`overlaps_playback`): while Heron speaks, only a stop command gets through.
 4.  **Addressing** (desk only). A transcript is kept when it starts with the agent's name, one of
     its call names or the `wake_phrase` setting (default "heron"), after lowercasing and removing
     punctuation; only the rest goes on. It is also kept when it starts within 8 seconds after Heron
-    went quiet, by the `last_playback_end_ms` the app sends. The `wake_word` switch is not
+    went quiet, by the `last_playback_end_ms` the app sends, unless another app was playing sound
+    (`others_playing`). The `wake_word` switch is not
     consulted. Anything else is dropped. A dropped transcript answers `{"dropped": true}` and is
     never stored, logged as text or sent to a model.
     Any agent can be called, whichever one the app has chosen: see
@@ -174,7 +176,7 @@ camera, and gives way. It takes each back by itself.
 *   **Camera.** While another app uses the camera, or during a call, the camera closes, and with it
     hands-free listening. The menu says "Waiting for another app".
 *   **Speaking first.** While another app plays sound, or during a call, an alert is shown as a
-    notification and not said. Answers to what was asked aloud are still said.
+    notification without names or details, and not said. Answers to what was asked aloud are still said.
 *   **Follow-ups.** While another app plays sound, a phrase must start with an agent's name, so a
     video's words are not taken for a follow-up.
 

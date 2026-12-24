@@ -191,6 +191,8 @@ All routes in this design sit under `/api` (`src/server.rs:289`); the short form
   "session_id": "..." (optional),        // owner's current conversation
   "utterance": { "start_ms": i64, "end_ms": i64 },   // host clock, see "Clock" below
   "last_playback_end_ms": i64 (optional),            // when AudioOut last went silent
+  "overlaps_playback": bool (optional),  // Heron's voice played during the utterance itself: a desk turn is dropped
+  "others_playing": bool (optional),     // another app played sound: a desk follow-up needs a name
   "heron_speaking": bool,                // true if any playback overlapped [start_ms - 500, end_ms]
   "evidence": {                          // absent when Agent Link is off or before enrollment
      "faces_min": u8, "faces_max": u8,   // min and max face count over frames sampled in the span

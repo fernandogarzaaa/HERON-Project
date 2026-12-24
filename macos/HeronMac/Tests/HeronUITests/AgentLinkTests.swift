@@ -2059,10 +2059,10 @@ final class FakeDeskCapture: DeskCapture, @unchecked Sendable {
 /// What other apps do with the speakers and the camera, as the test says it is.
 final class FakeMacInUse: MacInUse, @unchecked Sendable {
     private let lock = NSLock()
-    private var sound = false
+    private var sound: Bool? = false
     private var camera = false
 
-    var playing: Bool {
+    var playing: Bool? {
         get { lock.withLock { sound } }
         set { lock.withLock { sound = newValue } }
     }
@@ -2072,7 +2072,7 @@ final class FakeMacInUse: MacInUse, @unchecked Sendable {
         set { lock.withLock { camera = newValue } }
     }
 
-    func soundIsPlaying() -> Bool { playing }
+    func soundIsPlaying() -> Bool? { playing }
     func cameraIsTaken(heronHasIt: Bool) -> Bool { cameraTaken }
 }
 

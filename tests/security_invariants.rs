@@ -471,6 +471,8 @@ fn passing(source: Source) -> UtteranceInput {
         session_id: None,
         utterance,
         last_playback_end_ms: None,
+        overlaps_playback: false,
+        others_playing: false,
         heron_speaking: false,
         evidence: Some(Evidence {
             faces_min: 1,

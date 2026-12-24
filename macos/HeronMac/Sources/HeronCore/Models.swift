@@ -399,6 +399,10 @@ public struct SpokenUtterance: Sendable, Equatable {
     public var endMs: Int64
     public var heronSpeaking: Bool
     public var lastPlaybackEndMs: Int64?
+    /// Heron's own voice was playing during the phrase itself, with no margin around it.
+    public var overlapsPlayback: Bool = false
+    /// Another app was playing sound, or could have been, so the words may be a video's.
+    public var othersPlaying: Bool = false
     /// Face and voice scores for this phrase, once the owner is enrolled. Numbers only.
     public var evidence: UtteranceEvidence?
     /// What was in the message box when Talk heard this. Hands-free phrases carry nothing.
