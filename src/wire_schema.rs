@@ -45,6 +45,7 @@ pub struct VoiceChoiceWire {
     pub engine: String,
     pub id: String,
     pub name: String,
+    pub installed: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
