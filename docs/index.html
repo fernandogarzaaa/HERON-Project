@@ -1,425 +1,115 @@
 <!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
+<html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="Heron is a local-first, private, proactive personal AI agent that runs on your own computer. Download it for macOS, Windows or Linux.">
-<meta name="theme-color" content="#0d1210">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1210'/%3E%3Cpath d='M4 13c5-1 8 0 12 4 4-4 7-5 12-4-3 2-6 4-8 8l-4 5-4-5c-2-4-5-6-8-8z' fill='%23e0a458'/%3E%3C/svg%3E">
-<title>Heron — a personal AI agent that runs on your computer</title>
+<title>Heron Pro: an assistant for your Mac</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2327587e'/%3E%3Cpath d='M4 13c5-1 8 0 12 4 4-4 7-5 12-4-3 2-6 4-8 8l-4 5-4-5c-2-4-5-6-8-8z' fill='%23fff'/%3E%3C/svg%3E">
+<meta name="description" content="Heron Pro is an assistant that works on your own Mac and asks before it changes anything. $50, once.">
 <style>
-  :root {
-    --ink: #0d1210;
-    --surface: #131a16;
-    --surface-2: #182019;
-    --line: #263129;
-    --line-strong: #5d6f61;
-    --text: #ece8de;
-    --muted: #9ba69c;
-    --faint: #939e94;
-    --amber: #e0a458;
-    --amber-soft: #f2c889;
-    --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
-    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-    --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
-    color-scheme: dark;
-  }
-  * { box-sizing: border-box; }
-  html { scroll-behavior: smooth; }
-  [hidden] { display: none !important; }
-  body {
-    margin: 0;
-    background: var(--ink);
-    color: var(--text);
-    font-family: var(--sans);
-    font-size: 17px;
-    line-height: 1.65;
-    -webkit-font-smoothing: antialiased;
-  }
-  a { color: var(--amber-soft); }
-  a:focus-visible, button:focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; border-radius: 4px; }
-  .skip { position: absolute; left: 16px; top: -64px; z-index: 10; background: var(--amber); color: #191410; font-weight: 600; padding: 12px 18px; border-radius: 8px; text-decoration: none; }
-  .skip:focus { top: 12px; }
-  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  ::selection { background: var(--amber); color: var(--ink); }
-
-  .wrap { max-width: 860px; margin: 0 auto; padding: 0 24px; }
-
-  /* Header */
-  header { border-bottom: 1px solid var(--line); }
-  .nav { display: flex; align-items: center; justify-content: space-between; min-height: 64px; }
-  .wordmark { display: flex; align-items: center; gap: 10px; color: var(--text); text-decoration: none; font-family: var(--serif); font-size: 22px; letter-spacing: 0.01em; }
-  .wordmark .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--amber); }
-  .nav-links { display: flex; gap: 28px; }
-  .nav-links a { display: inline-flex; align-items: center; min-height: 44px; color: var(--muted); text-decoration: none; font-size: 15px; transition: color 0.2s ease; }
-  .nav-links a:hover { color: var(--text); text-decoration: underline; text-underline-offset: 4px; }
-
-  /* Hero */
-  .hero { padding: 96px 0 72px; }
-  h1 {
-    font-family: var(--serif);
-    font-weight: 600;
-    font-size: clamp(42px, 7vw, 68px);
-    line-height: 1.08;
-    letter-spacing: -0.015em;
-    margin: 0 0 24px;
-    max-width: 15ch;
-    text-wrap: balance;
-  }
-  /* The Mac app uses the serif semibold and upright for display; gold means "waiting for you", so the emphasis stays plain. */
-  h1 em { font-style: normal; color: inherit; }
-  .lede { font-size: 20px; line-height: 1.6; color: var(--muted); max-width: 56ch; margin: 0 0 32px; }
-  .cta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-bottom: 40px; }
-  .btn {
-    display: inline-flex; align-items: center; gap: 10px;
-    min-height: 52px; padding: 0 24px;
-    border-radius: 999px;
-    font-size: 16px; font-weight: 600; text-decoration: none;
-    transition: transform 0.2s ease, background 0.2s ease, border-color 0.2s ease;
-  }
-  .btn-primary { background: var(--amber); color: #191410; }
-  .btn-primary:hover { background: var(--amber-soft); transform: translateY(-1px); }
-  .btn-primary .arrow { transition: transform 0.2s ease; }
-  .btn-primary:hover .arrow { transform: translateY(2px); }
-  .btn-ghost { border: 1px solid var(--line-strong); color: var(--text); }
-  .btn-ghost:hover { border-color: var(--amber); color: var(--amber-soft); }
-  .status { margin: 0; color: var(--muted); font-size: 15px; }
-
-  /* Sections */
-  section { padding: 64px 0; border-top: 1px solid var(--line); scroll-margin-top: 16px; }
-  h2 { font-family: var(--serif); font-weight: 500; font-size: clamp(28px, 4vw, 36px); letter-spacing: -0.01em; margin: 0 0 8px; text-wrap: balance; }
-  .section-note { color: var(--muted); margin: 0 0 32px; max-width: 60ch; }
-  .section-note code { background: var(--surface-2); border: 1px solid var(--line); padding: 2px 6px; border-radius: 6px; font-family: var(--mono); font-size: 14px; color: var(--text); }
-
-  /* Downloads */
-  .downloads { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
-  .dl {
-    display: flex; flex-direction: column; gap: 6px;
-    min-height: 168px; padding: 22px;
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: 16px;
-    color: var(--text); text-decoration: none;
-    transition: border-color 0.25s ease, background 0.25s ease, transform 0.25s ease;
-    position: relative;
-  }
-  .dl:hover { border-color: var(--amber); background: var(--surface-2); transform: translateY(-3px); }
-  .dl .os { font-family: var(--serif); font-size: 22px; }
-  .dl .support { color: var(--faint); font-size: 13px; letter-spacing: 0.02em; }
-  .dl .file { color: var(--muted); font-size: 14px; font-family: var(--mono); }
-  .dl .meta { color: var(--faint); font-size: 14px; margin-top: auto; display: flex; justify-content: space-between; align-items: center; }
-  .dl .go { font-size: 20px; color: var(--amber); transition: transform 0.25s ease; }
-  .dl:hover .go { transform: translate(3px, 3px); }
-  .dl .tag {
-    position: absolute; top: -11px; left: 18px;
-    background: var(--amber); color: #191410;
-    font-size: 12px; font-weight: 700; letter-spacing: 0.04em;
-    padding: 3px 10px; border-radius: 999px;
-  }
-  .dl.recommended { border-color: var(--amber); }
-  .fineprint { color: var(--faint); font-size: 14px; margin: 20px 0 0; }
-
-  /* Install steps */
-  .steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; }
-  .steps li { display: grid; grid-template-columns: 56px 1fr; gap: 20px; padding: 22px 0; border-top: 1px solid var(--line); }
-  .steps li:first-child { border-top: none; }
-  .steps .num { font-family: var(--serif); font-size: 30px; color: var(--amber); line-height: 1.2; }
-  .steps strong { display: block; font-size: 18px; margin-bottom: 2px; }
-  .steps p { margin: 0; color: var(--muted); }
-  .steps code { background: var(--surface-2); border: 1px solid var(--line); padding: 2px 6px; border-radius: 6px; font-family: var(--mono); font-size: 14px; color: var(--text); }
-
-  /* Why */
-  .why { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 40px; }
-  .why div { padding-top: 18px; border-top: 1px solid var(--line); }
-  .why h3 { font-size: 17px; margin: 0 0 4px; }
-  .why p { margin: 0; color: var(--muted); font-size: 15px; }
-
-  /* Source */
-  .codeblock { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
-  .codeblock .bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 8px 6px 22px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 13px; }
-  .codeblock .scroll { overflow-x: auto; padding: 18px 22px; }
-  .codeblock pre { margin: 0; font-family: var(--mono); font-size: 14.5px; line-height: 1.7; color: var(--text); }
-  .codeblock .copy {
-    background: var(--surface-2); border: 1px solid var(--line-strong);
-    color: var(--text); font-size: 14px; font-family: var(--sans);
-    min-height: 44px; min-width: 76px; padding: 0 16px; border-radius: 999px; cursor: pointer;
-    transition: color 0.2s ease, border-color 0.2s ease;
-  }
-  .codeblock .copy:hover { border-color: var(--amber); }
-
-  footer { border-top: 1px solid var(--line); padding: 36px 0 56px; color: var(--faint); font-size: 14px; }
-  footer p { margin: 0 0 8px; }
-  footer a { color: var(--muted); }
-
-  /* Load-in */
-  .rise { opacity: 0; transform: translateY(14px); animation: rise 0.7s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
-  .rise-1 { animation-delay: 0.05s; }
-  .rise-2 { animation-delay: 0.15s; }
-  .rise-3 { animation-delay: 0.25s; }
-  .rise-4 { animation-delay: 0.35s; }
-  .rise-5 { animation-delay: 0.45s; }
-  @keyframes rise { to { opacity: 1; transform: translateY(0); } }
-
-  /* Scroll reveal, only where it means something (the install steps, in order).
-     The hidden state only applies once JavaScript has initialized (the script adds
-     a `js` class to the root), so the steps stay visible with JavaScript off. */
-  .js .reveal { opacity: 0; transform: translateY(16px); transition: opacity 0.6s ease, transform 0.6s cubic-bezier(0.22, 1, 0.36, 1); }
-  .js .reveal.in { opacity: 1; transform: translateY(0); }
-
-  /* Hero clip: a CSS-only loop of one request, so the page shows Heron asking first
-     without a video file. Four frames cross-fade over 12 s. Under reduced motion it is
-     a still of the last frame. The figure has a text caption for screen readers. */
-  .clip { margin: 44px 0 0; max-width: 560px; }
-  .clip .screen {
-    position: relative; height: 188px; border-radius: 14px; overflow: hidden;
-    background: var(--surface); border: 1px solid var(--line);
-  }
-  .clip .chrome { display: flex; gap: 6px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
-  .clip .chrome i { width: 9px; height: 9px; border-radius: 50%; background: var(--line-strong); }
-  .clip .frame {
-    position: absolute; inset: 30px 0 0 0; padding: 18px 20px;
-    display: flex; flex-direction: column; gap: 10px; justify-content: center;
-    opacity: 0; animation: clip-frame 12s infinite;
-  }
-  .clip .f2 { animation-delay: 3s; }
-  .clip .f3 { animation-delay: 6s; }
-  .clip .f4 { animation-delay: 9s; }
-  @keyframes clip-frame { 0% { opacity: 0; transform: translateY(6px); } 4%, 23% { opacity: 1; transform: none; } 27%, 100% { opacity: 0; } }
-  .clip .bubble { align-self: flex-end; background: var(--surface-2); border: 1px solid var(--line); border-radius: 12px 12px 4px 12px; padding: 8px 12px; font-size: 15px; }
-  .clip .say { color: var(--muted); font-size: 15px; }
-  .clip .card { border: 1px solid var(--amber); border-radius: 12px; padding: 10px 14px; background: var(--surface-2); }
-  .clip .card b { display: block; font-size: 15px; }
-  .clip .card code { font-family: var(--mono); font-size: 13px; color: var(--muted); }
-  .clip .buttons { display: flex; gap: 8px; margin-top: 8px; }
-  .clip .buttons span { font-size: 13px; padding: 3px 12px; border-radius: 999px; border: 1px solid var(--line-strong); color: var(--muted); }
-  .clip .buttons .yes { background: var(--amber); border-color: var(--amber); color: #191410; font-weight: 600; }
-  .clip .log { font-family: var(--mono); font-size: 13px; color: var(--muted); }
-  .clip .log .ok { color: var(--amber-soft); }
-  .clip figcaption { color: var(--faint); font-size: 14px; margin-top: 10px; }
-
-  @media (max-width: 720px) {
-    .hero { padding: 64px 0 56px; }
-    .downloads { grid-template-columns: 1fr; }
-    .why { grid-template-columns: 1fr; }
-    .nav-links { gap: 18px; }
-    .steps li { grid-template-columns: 40px 1fr; gap: 14px; }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    html { scroll-behavior: auto; }
-    .rise { opacity: 1; transform: none; animation: none; }
-    .clip .frame { animation: none; }
-    .clip .f4 { opacity: 1; }
-    .js .reveal { opacity: 1; transform: none; transition: none; }
-    .btn, .dl, .dl .go, .btn-primary .arrow { transition: none; }
-  }
-</style>
-</head>
-<body>
-<a class="skip" href="#main">Skip to the content</a>
-<header>
-  <div class="wrap nav">
-    <a class="wordmark" href="#" translate="no" aria-label="Heron, back to the top"><span class="dot" aria-hidden="true"></span>Heron</a>
-    <nav class="nav-links" aria-label="Main">
-      <a href="#download">Download</a>
-      <a href="https://github.com/fernandogarzaaa/HERON-Project/releases/tag/v0.3.4">Releases</a>
-      <a href="https://github.com/fernandogarzaaa/HERON-Project">Source</a>
-    </nav>
-  </div>
-</header>
-
-<main id="main">
-  <div class="wrap">
-    <div class="hero">
-      <h1 class="rise rise-2">An agent that works <em>on your computer,</em> not someone else&rsquo;s.</h1>
-      <p class="lede rise rise-3">Heron is a local-first personal AI agent. It keeps your notes, calendar, email and tasks in one place, remembers what you tell it, runs reminders and recurring jobs while it is open, and by default asks before it changes anything. Its memory and activity log stay in a folder on your computer, and your keys go to the macOS Keychain or Windows Credential Manager.</p>
-      <div class="cta-row rise rise-4">
-        <a class="btn btn-primary" href="#download">Download Heron <span class="arrow" aria-hidden="true">&darr;</span></a>
-        <a class="btn btn-ghost" href="https://github.com/fernandogarzaaa/HERON-Project">Read the source</a>
-      </div>
-      <p class="status rise rise-5">Beta, version 0.3.4 &middot; Apache&nbsp;2.0 &middot; macOS, Windows and Linux</p>
-      <figure class="clip rise rise-5" aria-labelledby="clip-caption">
-        <div class="screen" aria-hidden="true">
-          <div class="chrome"><i></i><i></i><i></i></div>
-          <div class="frame f1"><span class="bubble">Tidy my trip notes and add the ferry time.</span></div>
-          <div class="frame f2"><span class="say">Heron read <code>notes/trip.md</code> and wrote a change. It needs your say-so to save it.</span></div>
-          <div class="frame f3"><div class="card"><b>Change a file in your working folder?</b><code>edit_file notes/trip.md &middot; +1 &minus;1</code><div class="buttons"><span>Don&rsquo;t allow</span><span class="yes">Allow once</span></div></div></div>
-          <div class="frame f4"><span class="log"><span class="ok">&check; Allowed once</span> &middot; edited notes/trip.md &middot; in the activity log, undo available</span></div>
-        </div>
-        <figcaption id="clip-caption">One request: Heron proposes a file change, asks before saving it, and logs what it did so it can be undone.</figcaption>
-      </figure>
-    </div>
-  </div>
-
-  <section id="download" aria-labelledby="download-heading">
-    <div class="wrap">
-      <h2 id="download-heading">Download</h2>
-      <p class="section-note">Version 0.3.4, the current beta. Pick your system.</p>
-      <div class="downloads">
-        <a class="dl" data-os="mac" href="https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.3.4/Heron-macos-universal.dmg">
-          <span class="os">macOS</span>
-          <span class="support">Qualified for the preview</span>
-          <span class="file">Heron-macos-universal.dmg</span>
-          <span class="meta"><span>Apple silicon and Intel &middot; 24&nbsp;MB</span><span class="go" aria-hidden="true">&nearr;</span></span>
-        </a>
-        <a class="dl" data-os="win" href="https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.3.4/Heron-Setup-windows-x64.exe">
-          <span class="os">Windows</span>
-          <span class="support">Beta, not yet qualified</span>
-          <span class="file">Heron-Setup-windows-x64.exe</span>
-          <span class="meta"><span>Installer &middot; 21&nbsp;MB</span><span class="go" aria-hidden="true">&nearr;</span></span>
-        </a>
-        <a class="dl" data-os="linux" href="https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.3.4/Heron-linux-x64.tar.gz">
-          <span class="os">Linux</span>
-          <span class="support">Beta, not yet qualified</span>
-          <span class="file">Heron-linux-x64.tar.gz</span>
-          <span class="meta"><span>Tarball, install script inside &middot; 31&nbsp;MB</span><span class="go" aria-hidden="true">&nearr;</span></span>
-        </a>
-      </div>
-      <p class="fineprint">Prefer the portable Windows build? Grab the <a href="https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.3.4/Heron-windows-x64.zip">zip (29&nbsp;MB)</a> instead. Checksums are in <code>SHA256SUMS.txt</code> on the <a href="https://github.com/fernandogarzaaa/HERON-Project/releases/tag/v0.3.4">release page</a>.</p>
-    </div>
-  </section>
-
-  <section aria-labelledby="install-heading">
-    <div class="wrap">
-      <h2 id="install-heading">Install</h2>
-      <p class="section-note">Three steps, no account, no cloud to sign up for.</p>
-      <ol class="steps" role="list">
-        <li class="reveal" style="transition-delay: 0s">
-          <span class="num" aria-hidden="true">1</span>
-          <div><strong>Download</strong><p>Pick your system above. The beta is not notarized or code-signed, so macOS may need right-click, Open on first launch, and Windows may need More info, Run anyway.</p></div>
-        </li>
-        <li class="reveal" style="transition-delay: 0.12s">
-          <span class="num" aria-hidden="true">2</span>
-          <div><strong>Open it</strong><p>macOS: drag Heron into Applications. Windows: run the installer, or unzip the portable build and run <code>Heron.exe</code>. Linux: extract the tarball and run <code>./install.sh</code> inside it.</p></div>
-        </li>
-        <li class="reveal" style="transition-delay: 0.24s">
-          <span class="num" aria-hidden="true">3</span>
-          <div><strong>Tell it about you</strong><p>Onboarding gets to know you, looks around your computer with your say-so, and connects notes, a calendar and email, read-only.</p></div>
-        </li>
-      </ol>
-    </div>
-  </section>
-
-  <section aria-labelledby="why-heading">
-    <div class="wrap">
-      <h2 id="why-heading">Why Heron</h2>
-      <p class="section-note">How it behaves on your computer.</p>
-      <div class="why">
-        <div>
-          <h3>Local by default</h3>
-          <p>No account, no server, no telemetry. Memory, tasks and the activity log live in one folder on your computer. What you ask goes to the AI model you pick, and that model can run on your machine too, with Ollama or LM Studio.</p>
-        </div>
-        <div>
-          <h3>Bring a subscription or a key</h3>
-          <p>Heron can run through a CLI you already log into, such as Claude Code, Codex, Cursor or Copilot, so the plan you pay for does the thinking, and it never reads the CLI&rsquo;s login. Some CLIs (OpenCode, Gemini, Qwen) use their own keys or providers instead. Any OpenAI-compatible endpoint works too.</p>
-        </div>
-        <div>
-          <h3>It asks first, by default</h3>
-          <p>Four permission modes, from read-only to unrestricted. The default asks before it edits a file or runs a command, file changes can be undone, and every action lands in an activity log you can read. The looser modes are yours to choose.</p>
-        </div>
-        <div>
-          <h3>It works on a schedule</h3>
-          <p>Reminders and recurring jobs run while Heron is open, read-only unless you give a job more. A proactivity setting runs from only-when-asked, the default, to taking over small file jobs inside your folder.</p>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <section aria-labelledby="source-heading">
-    <div class="wrap">
-      <h2 id="source-heading">From source</h2>
-      <p class="section-note">Heron is open source under the Apache&nbsp;2.0 license. Clone it and run the command-line app. The desktop app builds with the scripts in <code>packaging/</code>, described in the <a href="https://github.com/fernandogarzaaa/HERON-Project#build-from-source">README</a>.</p>
-      <div class="codeblock">
-        <div class="bar"><span>Shell</span><button class="copy" type="button" id="copy-btn" hidden>Copy commands</button></div>
-        <div class="scroll" tabindex="0" role="region" aria-label="Commands to build Heron from source"><pre><code id="source-cmd">git clone https://github.com/fernandogarzaaa/HERON-Project.git
-cd HERON-Project
-cargo run --release --bin heron</code></pre></div>
-        <span class="sr" role="status" id="copy-status"></span>
-      </div>
-    </div>
-  </section>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0c1826);--ink:light-dark(#16222f,#e9f0f6);--soft:light-dark(#4b5a69,#a9bac9);--line:light-dark(#d5dee6,#25394e);--blue:light-dark(#27587e,#8fc1e6);--fill:light-dark(#27587e,#2f6b98);--deep:light-dark(#2c4468,#13273f);--band:light-dark(#f6dfd6,#132a43);
+--s1:light-dark(#2f4a73,#0b1830);--s2:light-dark(#e79a84,#24466b);--sun:light-dark(#ffdccb,#e9f1f8);--far:light-dark(#6f6478,#1d3550);--near:light-dark(#3e4a60,#132740);--w1:light-dark(#c08078,#234768);--w2:light-dark(#2c4468,#0c1c34);--reed:light-dark(#22362f,#0b1a22);--bird:light-dark(#33445a,#6e88a0);--wing:light-dark(#243347,#4f6a84);--pale:light-dark(#c9d2dc,#c5d4e1);--dark:light-dark(#131d29,#0a1420);
+--serif:ui-serif,"New York","Iowan Old Style",Palatino,Georgia,serif}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:24px}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;overflow-x:clip}
+a{color:var(--blue)}a:focus-visible{outline:3px solid #d9a441;outline-offset:3px;border-radius:4px}
+h1,h2{font-family:var(--serif);font-weight:600;line-height:1.08;margin:0;text-wrap:balance}
+h2{font-size:clamp(30px,4vw,44px)}h3{font-size:18px;line-height:1.35;margin:0 0 4px}p{margin:0 0 14px}
+.in{max-width:1180px;margin:0 auto;padding-inline:max(20px,4vw)}
+section{padding-block:clamp(48px,7vw,92px)}
+.hero{position:relative;overflow:hidden;background:var(--s1);color:#fff;min-height:680px}
+.hero svg{position:absolute;inset:0;width:100%;height:100%}
+.hero .in{position:relative}
+nav{display:flex;align-items:center;gap:4px 24px;flex-wrap:wrap;padding-block:18px}
+nav a{color:#fff;text-decoration:none;font-size:15px;min-height:44px;display:inline-flex;align-items:center}nav a:hover{text-decoration:underline;text-underline-offset:5px}
+nav .name{font:600 22px var(--serif);margin-right:auto}
+.hero h1{font-size:clamp(38px,5.6vw,64px);max-width:12em;margin-top:clamp(20px,4vw,52px)}
+.hero p{font-size:19px;max-width:32em;margin:18px 0 26px}
+.btn{display:inline-flex;align-items:center;min-height:50px;padding:0 24px;border-radius:12px;background:#fff;color:#1d3f5c;font-weight:600;text-decoration:none}
+.does{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:34px 44px;margin-top:38px}.does p,.need p{color:var(--soft);margin:0}
+.ask{background:var(--band)}
+.two{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:clamp(28px,5vw,72px);align-items:center}
+.two p{margin-top:16px}.two img{width:100%;max-width:560px;height:auto;display:block;justify-self:end;border-radius:14px;box-shadow:0 18px 40px #0b183040}
+.shot{padding-top:0}figure{margin:0}.shot img{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:14px}figcaption{color:var(--soft);font-size:15px;margin-top:10px}
+.flow{display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr);margin-top:32px;gap:14px}.flow>div{padding:26px 28px;border-radius:14px}.flow .mac{background:var(--fill);color:#fff}.flow .out{border:2px dashed var(--blue)}.flow ul{margin:10px 0 0;padding-left:1.1em}.flow li{margin:4px 0}
+.price{background:var(--deep);color:#fff}.price .two{align-items:start}
+.big{font:600 clamp(84px,14vw,168px)/.9 var(--serif)}.big+p{font-size:20px;margin-top:14px}
+.price ul{list-style:none;margin:0;padding:0}.price li{padding:14px 0;border-top:1px solid #ffffff40}.price li:first-child{border:0;padding-top:0}
+.price a{color:#fff}.price b{display:block}
+.need{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:26px 44px;margin-top:32px}
+.doc{border-top:1px solid var(--line)}
+.doc .in{display:grid;grid-template-columns:minmax(0,4fr) minmax(0,8fr);gap:20px 56px}
+.doc h2{font-size:clamp(28px,3vw,36px)}.doc .t{max-width:44em}.doc h3{margin-top:24px}.doc .t>h3:first-child{margin-top:4px}
+.date{color:var(--soft);font-size:15px;margin-top:8px}
+footer{background:var(--deep);color:#fff;padding-block:36px}footer a{color:#fff;display:inline-flex;align-items:center;min-height:44px}footer div{display:flex;flex-wrap:wrap;gap:0 26px}footer p{margin:10px 0 0;font-size:15px;color:#d6e2ec}
+@media(max-width:820px){.does,.need{grid-template-columns:repeat(2,minmax(0,1fr))}.flow{grid-template-columns:minmax(0,1fr)}.two,.doc .in{grid-template-columns:minmax(0,1fr)}.two img{justify-self:start}}
+@media(max-width:560px){.does,.need{grid-template-columns:minmax(0,1fr);gap:22px}.hero{min-height:840px}.hero svg{left:auto;right:-190px;width:calc(100% + 190px)}.hero p{font-size:17px}nav .name{flex-basis:100%}}
+</style></head><body>
+<header class="hero">
+<svg viewBox="0 -230 900 450" preserveAspectRatio="xMaxYMax slice" aria-hidden="true">
+<defs><linearGradient id="s" x1="0" y1="0" x2="0" y2="1"><stop offset=".25" stop-color="var(--s1)"/><stop offset="1" stop-color="var(--s2)"/></linearGradient><linearGradient id="w" x1="0" y1="0" x2="0" y2="1"><stop stop-color="var(--w1)"/><stop offset="1" stop-color="var(--w2)"/></linearGradient>
+<path id="b" d="M-18-72C-16-88 8-90 25-77 39-66 49-54 55-42 38-41 14-41 1-46-11-51-19-60-18-72Z"/></defs>
+<path d="M0-230h900v382H0z" fill="url(#s)"/>
+<g fill="var(--sun)"><circle cx="792" cy="58" r="42" opacity=".22"/><circle cx="792" cy="58" r="23"/></g>
+<path d="M0 132Q90 92 190 122T400 112 610 124 900 100V152H0Z" fill="var(--far)"/>
+<path d="M0 142Q120 118 260 138T560 136 900 126V152H0Z" fill="var(--near)"/>
+<path d="M0 148h900v72H0z" fill="url(#w)"/>
+<g stroke="#fff" stroke-width="1.6" stroke-linecap="round" fill="none"><path opacity=".5" stroke-dasharray="46 120" d="M20 158H900"/><path opacity=".35" stroke-dasharray="46 120" d="M80 170H620M700 170H900"/><path opacity=".28" stroke-dasharray="46 120" d="M40 186H900"/><path opacity=".2" stroke-dasharray="46 120" d="M130 204H900"/></g>
+<ellipse cx="659" cy="172" rx="34" ry="7" fill="none" stroke="#fff" opacity=".6" stroke-width="1.4"/>
+<use href="#b" transform="translate(655 172) scale(1 -.42)" fill="var(--dark)" opacity=".25"/>
+<g transform="translate(655 172)"><g fill="none" stroke="var(--dark)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M-1 0 1-24-1-48M9 0 12-23 9-47"/></g>
+<path d="M26-49C40-46 52-38 60-30 44-32 30-36 22-42Z" fill="var(--wing)"/><use href="#b" fill="var(--bird)"/><path d="M-6-77C12-84 28-72 50-43 30-45 6-50-6-77Z" fill="var(--wing)"/>
+<g fill="none" stroke="var(--pale)" stroke-linecap="round"><path stroke-width="1.6" d="M-16-66C-16-57-13-50-8-44M-12-62C-11-55-8-50-3-46"/><path stroke-width="8.5" d="M-9-72C-27-80-30-93-17-102-5-110-8-124-21-127"/></g>
+<path d="M-28-131.5C-24-137-13-136-9-129-12-122-24-121-29-125Z" fill="var(--pale)"/><path d="M-27-132C-20-138-8-135 14-123 2-126-8-127-18-129Z" fill="var(--dark)"/><path d="M-28-131-64-122.5-28-124.5Z" fill="#d98a5b"/><circle cx="-23" cy="-128.5" r="1.7" fill="var(--dark)"/></g>
+<g fill="none" stroke="var(--reed)" stroke-width="2.4" stroke-linecap="round"><path d="M812 222Q812 193 807 164"/><path d="M821 222Q821 174.5 828 127"/><path d="M828 127v14" stroke-width="6"/><path d="M830 222Q830 179 825 136"/><path d="M839 222Q839 183.5 846 145"/><path d="M846 145v14" stroke-width="6"/><path d="M848 222Q848 188 843 154"/><path d="M857 222Q857 192.5 864 163"/><path d="M864 163v14" stroke-width="6"/><path d="M866 222Q866 174 861 126"/><path d="M875 222Q875 178.5 882 135"/><path d="M882 135v14" stroke-width="6"/><path d="M884 222Q884 183 879 144"/><path d="M20 222Q20 193 15 164"/><path d="M29 222Q29 174.5 36 127"/><path d="M36 127v14" stroke-width="6"/><path d="M38 222Q38 179 33 136"/><path d="M47 222Q47 183.5 54 145"/><path d="M54 145v14" stroke-width="6"/><path d="M56 222Q56 188 51 154"/><path d="M65 222Q65 192.5 72 163"/><path d="M72 163v14" stroke-width="6"/><path d="M560 222Q560 207.5 555 193"/><path d="M569 222Q569 198.25 576 174.5"/><path d="M576 174.5v14" stroke-width="6"/><path d="M578 222Q578 200.5 573 179"/></g></svg>
+<div class="in"><nav aria-label="Main"><a class="name" href="#top">Heron Pro</a><a href="#price">Price</a><a href="#refunds">Refunds</a><a href="#privacy">Privacy</a><a href="#contact">Contact</a></nav>
+<h1 id="top">Give your Mac work to do</h1>
+<p>Heron Pro is an assistant that lives on your own computer. It writes, looks things up, works on files and keeps your day in order. It asks before it changes anything, unless you tell it not to.</p>
+<a class="btn" href="#price">$50 once, coming soon</a></div></header>
+<main>
+<section><div class="in"><h2>What Heron does for you</h2><div class="does">
+<div><h3>Does the work, not just the talking</h3><p>It writes and edits files, runs commands and uses websites in its own browser, then shows you what it did.</p></div>
+<div><h3>Remembers what you tell it</h3><p>People, projects and preferences stay in a memory on your Mac that you can read, correct and delete.</p></div>
+<div><h3>Works on a schedule</h3><p>Reminders and repeating jobs run while Heron is open. They only read, unless you allow a job more.</p></div>
+<div><h3>Knows your day</h3><p>Connect your calendar, email and notes, and one page shows what needs you today.</p></div>
+<div><h3>Runs a small team</h3><p>Give agents their own names and roles, such as researcher, writer or reviewer, and let them work together.</p></div>
+<div><h3>Listens and speaks</h3><p>Talk to Heron or call one of your agents by name. Your Mac turns your speech into text.</p></div>
+</div></div></section>
+<section class="shot"><div class="in"><figure><img src="site/today.png" width="1600" height="1000" loading="lazy" alt="Heron’s start page. It greets Sam and lists one step waiting for a yes, one event and one task due."><figcaption>Heron’s browser view, with made-up data. The Mac app has its own window.</figcaption></figure></div></section>
+<section class="ask"><div class="in two"><div><h2>It asks first</h2><p>Heron shows exactly what it wants to do, and you decide how long your yes lasts. You can undo file changes. A log on your Mac keeps every action.</p><p>You choose how much freedom it gets, from only reading to working on its own.</p></div>
+<img src="site/asks-first.png" width="520" height="363" alt="Heron asks: Create a file in your working folder? The buttons are Don’t allow and Allow."></div></section>
+<section><div class="in"><h2>Where your things are</h2><div class="flow">
+<div class="mac"><h3>Stays on your Mac</h3><ul><li>Conversations, memory and tasks</li><li>The log of everything Heron did</li><li>Your passwords and keys, in the Keychain</li></ul></div>
+<div class="out"><h3>Leaves when it is needed</h3><ul><li>To the AI you chose: your message and what it needs for the answer</li><li>To apps you connected: your requests to them</li></ul></div></div></div></section>
+<section class="price" id="price"><div class="in two"><div><div class="big">$50</div><p>Paid once. There is no subscription.</p></div>
+<ul><li><b>For up to three Macs of your own</b>You can move your key to a new Mac at any time.</li><li><b>The iPhone app is included when it comes out</b>It is still being tested.</li><li><b>Your money back if it isn’t for you</b>Ask within 7 days of buying. <a href="#refunds">Refund policy</a></li><li><b>AI use is separate</b>You connect an AI provider with your own key and pay that provider, or use a free model that runs on your Mac.</li><li><b>Not on sale yet</b>Heron Pro is still being tested, and nothing is charged today. Tax may be added at checkout, depending on where you live. Earlier beta versions stay free on <a href="https://github.com/fernandogarzaaa/HERON-Project/releases">GitHub</a>.</li></ul></div></section>
+<section><div class="in"><h2>What you need</h2><div class="need">
+<div><h3>A Mac with macOS 14 or later</h3><p>With Apple silicon or an Intel processor.</p></div><div><h3>An AI model</h3><p>A key from a provider such as OpenAI, Anthropic or OpenRouter, or a local model through Ollama or LM Studio.</p></div><div><h3>An internet connection to start</h3><p>Heron checks your key once, then about every 14 days. If it can’t connect, it keeps working.</p></div></div></div></section>
+<section class="doc" id="terms"><div class="in"><div><h2>Terms of sale</h2><p class="date">December 24, 2026</p></div><div class="t">
+<h3>Who sells Heron Pro</h3><p>Heron Pro is made by Cookie Inan Lab, the business name of Fernando Garza, an individual in the Philippines (“we”). When sales open, payment will go through a payment partner. It will be the seller on your receipt and handle sales tax.</p>
+<h3>What you buy</h3><p>A license to use Heron Pro on up to three Macs that you own or use, and in the iPhone app when it is released. You receive a license key by email. The license doesn’t run out. We don’t promise that updates will continue forever.</p>
+<h3>What you may do</h3><p>The full rules are in the <a href="license.html">Heron Pro License</a>, which comes with the app. In short: use it for private or paid work, and read its source code. Don’t resell it, share your key, or remove the purchase check. What you make with Heron is yours.</p>
+<h3>AI and other services</h3><p>Heron works with services that you choose and connect. Their prices and terms are between you and them. AI makes mistakes, so check what matters before you rely on it. The known risks are <a href="https://github.com/fernandogarzaaa/HERON-Project/blob/main/docs/ACCEPTED_RISKS.md">listed on GitHub</a>.</p>
+<h3>Using it responsibly</h3><p>Don’t use Heron to break the law, to harm or watch other people, to send spam, or to break the rules of the services you use it with.</p>
+<h3>If something goes wrong</h3><p>Heron is provided as it is. As far as the law allows, we are not liable for damage from using it. Keep backups of important files. Nothing here takes away rights that the law gives you as a consumer.</p></div></div></section>
+<section class="doc" id="refunds"><div class="in"><div><h2>Refunds and cancellation</h2><p class="date">December 24, 2026</p></div><div class="t">
+<h3>7 days, for any reason</h3><p>Write to <a href="mailto:fernandogarzaaa@gmail.com">fernandogarzaaa@gmail.com</a> within 7 days of buying, from the address you bought with. You don’t have to explain. We refund the full price to the way you paid. Your bank may take some days to show it. We hope to make this period longer before sales open. The period shown here on the day you buy is the one that counts.</p>
+<h3>What happens then</h3><p>Your key is switched off and Heron starts no new AI work. Your conversations, memory and files stay on your Mac, and you can still open, export and delete them.</p>
+<h3>Nothing to cancel</h3><p>You pay once, so there are no later charges.</p>
+<h3>If Heron doesn’t work</h3><p>If Heron doesn’t do what this page says and we can’t fix it, write to us, even after 7 days. Rights that the law gives you stay as they are.</p></div></div></section>
+<section class="doc" id="privacy"><div class="in"><div><h2>Privacy policy</h2><p class="date">December 24, 2026</p></div><div class="t">
+<h3>In short</h3><p>Heron runs on your own computer. It has no advertising and no analytics, and we can’t see your conversations or files.</p>
+<h3>What stays with you</h3><p>Your conversations, memory, tasks and activity log are stored on your Mac. Passwords and keys are kept in the Mac’s Keychain.</p>
+<h3>What goes to an AI provider</h3><p>Heron sends your messages, and the files, emails or calendar entries it needs for an answer, to the AI model you chose. That provider’s privacy policy then applies. With a model that runs on your Mac, this stays on your Mac.</p>
+<h3>What goes to other services</h3><p>Things you turn on send what they need. Web search sends the query. A connected email, calendar or other app gets your sign-in and requests. Telegram gets your messages and Heron’s replies.</p>
+<h3>Microphone, camera and screen</h3><p>macOS asks you before Heron can use the microphone, the camera, your calendar or the Mail app. Speech is turned into text on the Mac, and the sound is not saved. If you choose to teach Heron your own face or voice, that stays on your Mac and you can delete it. When you ask Heron to look at something, it asks you before it sends one camera picture to your AI provider.</p>
+<p>Heron can notice what you are working on and offer help. This is off until you turn it on. You choose what it may notice: the app in front, the words in its window, or what you type, never in password fields. The words and your typing are never sent to an AI provider. App names, window titles and times are. The notes are encrypted, kept for 14 days, and you can erase them at any time.</p>
+<h3>When you buy</h3><p>Our payment partner collects your name, email, address for tax, and payment details under its own policy. We see your name, email, country and order. We never see your full card number. We use this to help you, to refund you and to keep the records the law requires.</p>
+<h3>When Heron checks your key</h3><p>It sends the key, a label with the date you added the Mac, and an ID for that Mac’s place. The payment partner also sees your internet address, as any website does. Nothing about your work is sent.</p>
+<h3>Tracking and children</h3><p>We don’t track you, and we don’t sell or share your data for advertising. Heron is not meant for children under 13.</p>
+<h3>Your choices</h3><p>You can delete conversations, memory and connected accounts in Heron. Deleting the app and the folder .heron in your home folder removes the rest, except saved keys, which you can remove in Keychain Access. Write to us to see, correct or delete what we hold about your purchase.</p>
+<h3>Changes</h3><p>We will post changes on this page with a new date.</p></div></div></section>
+<section class="doc" id="contact"><div class="in"><div><h2>Contact and help</h2></div><div class="t"><p>Write to <a href="mailto:fernandogarzaaa@gmail.com">fernandogarzaaa@gmail.com</a> about buying, refunds, privacy or a problem with the app. For a problem, say which version you have, what you did and what happened. Please don’t send passwords or keys.</p></div></div></section>
 </main>
-
-<footer>
-  <div class="wrap">
-    <p>Heron is in beta. See the <a href="https://github.com/fernandogarzaaa/HERON-Project">GitHub repo</a> for the README, the changelog and the source, and the <a href="https://github.com/fernandogarzaaa/HERON-Project/releases">releases page</a> for every version.</p>
-    <p>Built by Fernando Garza. Heron runs on your computer, and its memory and logs stay there.</p>
-  </div>
-</footer>
-
-<script>
-(function () {
-  // Mark the page as scripted, so the scroll-reveal hidden state applies.
-  // Without this, the install steps stay visible by default (see the .js .reveal rule).
-  document.documentElement.classList.add("js");
-
-  var reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-  // Mark the download card for this computer, so the choice is made for you.
-  var platform = (navigator.platform || "").toLowerCase();
-  var phone = /android|iphone|ipad|ipod/i.test(navigator.userAgent || "");
-  var os = phone ? null
-    : platform.indexOf("mac") !== -1 ? "mac"
-    : platform.indexOf("win") !== -1 ? "win"
-    : platform.indexOf("linux") !== -1 ? "linux" : null;
-  if (os) {
-    var card = document.querySelector('.dl[data-os="' + os + '"]');
-    if (card) {
-      card.classList.add("recommended");
-      var tag = document.createElement("span");
-      tag.className = "tag";
-      tag.textContent = "For this computer";
-      card.appendChild(tag);
-    }
-  }
-
-  // Reveal the install steps in order as they come into view. The observer does the
-  // work on scroll; the check below is a safety net, so the steps are never left
-  // invisible if the observer does not fire.
-  var steps = document.querySelectorAll(".reveal");
-  function revealInView() {
-    steps.forEach(function (el) {
-      if (el.classList.contains("in")) return;
-      var r = el.getBoundingClientRect();
-      if (r.top < window.innerHeight * 0.9 && r.bottom > 0) {
-        el.classList.add("in");
-      }
-    });
-  }
-  if (!reduceMotion && "IntersectionObserver" in window) {
-    var observer = new IntersectionObserver(function (entries) {
-      entries.forEach(function (entry) {
-        if (entry.isIntersecting) {
-          entry.target.classList.add("in");
-          observer.unobserve(entry.target);
-        }
-      });
-    }, { threshold: 0.3 });
-    steps.forEach(function (el) { observer.observe(el); });
-    window.addEventListener("scroll", revealInView, { passive: true });
-    revealInView();
-  } else {
-    steps.forEach(function (el) { el.classList.add("in"); });
-  }
-
-  // Copy the source commands.
-  var copyBtn = document.getElementById("copy-btn");
-  var cmd = document.getElementById("source-cmd");
-  var copyStatus = document.getElementById("copy-status");
-  if (copyBtn && cmd && navigator.clipboard) {
-    copyBtn.hidden = false; // without the clipboard API the button would do nothing, so it stays hidden
-    copyBtn.addEventListener("click", function () {
-      navigator.clipboard.writeText(cmd.textContent).then(function () {
-        copyBtn.textContent = "Copied";
-        copyStatus.textContent = "Commands copied to the clipboard.";
-      }, function () {
-        copyStatus.textContent = "Could not copy. Select the commands and copy them by hand.";
-      }).then(function () {
-        setTimeout(function () { copyBtn.textContent = "Copy commands"; copyStatus.textContent = ""; }, 2400);
-      });
-    });
-  }
-})();
-</script>
-</body>
-</html>
+<footer><div class="in"><a href="#terms">Terms of sale</a><a href="#refunds">Refunds and cancellation</a><a href="#privacy">Privacy policy</a><a href="license.html">License</a><a href="#contact">Contact</a></div><p class="in">© 2026 Fernando Garza. Heron Pro is made by Cookie Inan Lab, the business name of Fernando Garza, Philippines.</p></footer>
+</body></html>
