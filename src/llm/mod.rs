@@ -41,7 +41,7 @@ pub struct Message {
     pub images: Vec<ImagePart>,
 }
 
-/// One image for the model, in memory only.
+/// One picture, or recording ([`crate::senses`]), for the model, in memory only.
 #[derive(Clone, PartialEq, Default)]
 pub struct ImagePart {
     pub mime: String,
@@ -58,8 +58,12 @@ impl std::fmt::Debug for ImagePart {
 impl ImagePart {
     /// `data:<mime>;base64,...`, as the OpenAI-compatible wire takes it.
     pub fn data_url(&self) -> String {
+        format!("data:{};base64,{}", self.mime, self.base64())
+    }
+
+    pub fn base64(&self) -> String {
         use base64::Engine;
-        format!("data:{};base64,{}", self.mime, base64::engine::general_purpose::STANDARD.encode(&self.data))
+        base64::engine::general_purpose::STANDARD.encode(&self.data)
     }
 }
 
@@ -76,6 +80,10 @@ pub struct ThinkingBlock {
     pub data: String,
 }
 
+/// The kind of a [`ThinkingBlock`] that holds the signature Gemini put on a tool call. `data` is the
+/// tool call's id. Gemini refuses the next step of a tool loop when the signature is missing.
+pub(crate) const GEMINI_SIGNATURE: &str = "gemini_signature";
+
 fn thinking_kind() -> String {
     "thinking".into()
 }
@@ -83,6 +91,10 @@ fn thinking_kind() -> String {
 impl ThinkingBlock {
     pub fn thinking(text: impl Into<String>, signature: impl Into<String>) -> Self {
         ThinkingBlock { kind: "thinking".into(), thinking: text.into(), signature: signature.into(), data: String::new() }
+    }
+
+    pub(crate) fn gemini(call_id: impl Into<String>, signature: impl Into<String>) -> Self {
+        ThinkingBlock { kind: GEMINI_SIGNATURE.into(), thinking: String::new(), signature: signature.into(), data: call_id.into() }
     }
 
     pub fn redacted(data: impl Into<String>) -> Self {
@@ -125,11 +137,16 @@ impl Message {
         self.content.as_deref().unwrap_or("")
     }
 
-    /// Session JSON for clients. Reasoning stays in the sealed transcript and is not copied out.
+    /// Session JSON for clients. What the owner shared or said is shown without the marks the model needs. Reasoning stays in the sealed transcript and is not copied out.
     pub fn client_json(&self) -> Value {
         let mut value = serde_json::to_value(self).unwrap_or_else(|_| json!({}));
         if let Some(obj) = value.as_object_mut() {
             obj.remove("thinking");
+            if self.role == "user" {
+                if let Some(text) = &self.content {
+                    obj.insert("content".into(), Value::String(crate::senses::shown(text)));
+                }
+            }
         }
         value
     }

@@ -3,9 +3,9 @@ import Observation
 import HeronCore
 
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
-    case today, chat, inbox, memory, tasks, schedules, activity, agents, runs, evolution, plugins
+    case today, chat, inbox, memory, tasks, schedules, activity, agents, office, sessions, runs, evolution, calls, plugins
     public var id: String { rawValue }
-    public var title: String { rawValue.capitalized }
+    public var title: String { self == .sessions ? "AI sessions" : rawValue.capitalized }
     public var symbol: String {
         switch self {
         case .today: "sun.max"
@@ -16,15 +16,24 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         case .schedules: "clock"
         case .activity: "list.bullet.rectangle"
         case .agents: "person.2"
+        case .office: "building.2"
+        case .sessions: "rectangle.stack"
         case .runs: "list.bullet.indent"
         case .evolution: "arrow.triangle.2.circlepath"
+        case .calls: "video"
         case .plugins: "puzzlepiece.extension"
         }
     }
-    /// ⌘1 to ⌘9 for the first nine pages. Evolution and Plugins are reached from the sidebar.
+    /// The sidebar's two groups, in the order of `allCases`, so the ⌘ digits still count down the sidebar.
+    public static let everyday: [Destination] = [.today, .chat, .inbox, .memory, .tasks, .schedules]
+    public static let behindTheScenes: [Destination] = allCases.filter { !everyday.contains($0) }
+    /// Pages reached from the sidebar and the Go menu only.
+    private static let unnumbered: Set<Destination> = [.office, .sessions, .evolution, .calls, .plugins]
+    /// ⌘1 to ⌘9 for nine of the pages.
     public var shortcutDigit: Int? {
-        let numbered = Self.allCases.filter { $0 != .evolution && $0 != .plugins }
-        return numbered.firstIndex(of: self).map { $0 + 1 }
+        guard !Self.unnumbered.contains(self) else { return nil }
+        let numbered = Self.allCases.filter { !Self.unnumbered.contains($0) }
+        return (numbered.firstIndex(of: self) ?? 0) + 1
     }
 }
 
@@ -59,7 +68,21 @@ public final class AppModel {
     public let tasks: TasksStore
     public let schedules: SchedulesStore
     public let activity: ActivityStore
+    /// Whether Heron looks for work to offer, and from what.
+    public let offers: OffersStore
+    /// Watching the apps and the screen of this Mac.
+    public let watch: WatchStore
+    /// Offers approved without leaving the screen, newest first, so their conversations can be opened.
+    public private(set) var startedOffers: [StartedOffer] = []
     public let agents: AgentsStore
+    public let teams: TeamsStore
+    /// Agents in video calls.
+    public let calls: CallsStore
+    public let office: OfficeStore
+    /// Sessions other AI tools left unfinished on this Mac.
+    public let inherit: InheritStore
+    /// Conversations with their own copy of a project.
+    public let copies: CopiesStore
     /// "Always ask" rules, opened from the Activity screen.
     public let askRules: AskRulesStore
     /// The Memory screen's review sheet.
@@ -119,6 +142,12 @@ public final class AppModel {
     @ObservationIgnored private var spokenRuns: Set<String> = []
     @ObservationIgnored private var finishedReplies: [(runID: String, text: String)] = []
     @ObservationIgnored private var readRuns: Set<String> = []
+    /// Replies as they are written, newest last: a spoken turn's reply is said sentence by sentence.
+    @ObservationIgnored private var replyStreams: [(runID: String, stream: ReplyStream)] = []
+    /// The last report of who is talking or listening. The next one waits for it, so they arrive in order.
+    @ObservationIgnored private var voiceReport: Task<Void, Never>?
+    /// Who Talk is listening for. nil while it is closed.
+    @ObservationIgnored private var listeningAgent: String?
     /// The runs among `spokenRuns` that a phrase heard at the desk started.
     @ObservationIgnored private var deskRuns: Set<String> = []
 
@@ -128,7 +157,7 @@ public final class AppModel {
     ///   - link: Agent Link. Without one, the app builds it on the real camera, microphone and lock watcher, none of which
     ///     does anything until the switch is on.
     public init(client: any CoreClientProtocol, preferences: DisplayPreferences? = nil,
-                userFirstName: String? = nil, notifier: (any NotificationPosting)? = nil,
+                userFirstName: String? = nil, notifier: (any NotificationPosting)? = nil, watchProbe: (any WatchProbe)? = nil,
                 audio: AudioOut? = nil, capture: (any TalkCapture)? = nil, link: AgentLinkStore? = nil,
                 urlOpener: URLOpener = URLOpener(),
                 now: @escaping () -> Date = Date.init) {
@@ -141,12 +170,19 @@ public final class AppModel {
         chat = ChatStore(client: client)
         approvals = ApprovalsStore(client: client)
         inbox = InboxStore(client: client, approvals: approvals)
+        offers = OffersStore(client: client)
+        watch = WatchStore(client: client, probe: watchProbe)
         today = TodayStore(client: client, userFirstName: userFirstName ?? TodayStore.systemFirstName())
         memory = MemoryStore(client: client)
         tasks = TasksStore(client: client, now: now)
         schedules = SchedulesStore(client: client)
         activity = ActivityStore(client: client)
         agents = AgentsStore(client: client)
+        teams = TeamsStore(client: client)
+        calls = CallsStore(client: client)
+        office = OfficeStore(client: client)
+        inherit = InheritStore(client: client)
+        copies = CopiesStore(client: client)
         askRules = AskRulesStore(client: client)
         memoryReview = MemoryReviewStore(client: client)
         recipes = RecipesStore(client: client)
@@ -167,6 +203,9 @@ public final class AppModel {
         settings.installer.openURL = { [urlOpener] in urlOpener.open($0) }
         persona = PersonaStore(client: client)
         firstRun = FirstRunStore(client: client)
+        watch.onSwitched = { [weak self] in Task { await self?.offers.load() } }
+        watch.isHeronPaused = { [weak self] in self?.paused ?? false }
+        chat.startInCopy = { [weak self] words in try await self?.copies.startIfAsked(for: words) }
         chat.onOtherApproval = { [weak self] event in self?.addToFeed(event) }
         organism.onFollow = { [weak self] session in Task { await self?.chat.open(id: session) } }
         organism.onCommand = { [weak self] command in
@@ -185,10 +224,20 @@ public final class AppModel {
         voice.onStop = { [weak voiceOut] in voiceOut?.stop() }
         voice.onReplyStarted = { [weak self] runID in self?.replyIsSpoken(runID: runID) }
         // Hands-free listening gives the microphone to Talk while it is open, and a "not now" heard in Talk mutes alerts too.
-        voice.onOpenChanged = { [weak self] open in self?.link.talkOpened(open) }
+        voice.onOpenChanged = { [weak self] open in
+            self?.link.talkOpened(open)
+            self?.talkOpened(open)
+        }
+        voiceOut.onVoice = { [weak self] agent, isSpeaking in
+            guard let self else { return }
+            self.report(agent, isSpeaking ? .speaking : agent == self.listeningAgent ? .listening : .idle)
+        }
         voice.onMuted = { [weak self] untilMs in self?.link.muted(untilMs: untilMs) }
         // What the desk listener hears starts runs like Talk does: its replies are read aloud, and the risk notice comes first.
-        self.link.listener.onReplyStarted = { [weak self] runID in self?.replyIsSpoken(runID: runID, fromDesk: true) }
+        self.link.listener.onReplyStarted = { [weak self] runID, agent in
+            if let agent { self?.chat.remember(agent: agent, ofRun: runID) }
+            self?.replyIsSpoken(runID: runID, fromDesk: true)
+        }
         self.link.listener.onRiskNotice = { [weak self] in self?.chat.requestRiskNotice() }
         voice.onUtterance = { [weak self] phrase in
             guard let self else { return }
@@ -285,10 +334,12 @@ public final class AppModel {
         async let f: Void = schedules.load()
         async let g: Void = agents.load()
         async let h: Void = runs.load()
-        _ = await (a, b, c, d, e, f, g, h)
+        async let i: Void = offers.load()
+        _ = await (a, b, c, d, e, f, g, h, i)
         await carryVoiceToCore()
         await settings.loadVoice()
         await link.load()
+        await watch.load()
         await settings.refreshLocalCalendarIfConnected()
         await settings.refreshLocalMailIfConnected()
     }
@@ -332,8 +383,10 @@ public final class AppModel {
     /// Sends one event to the avatar and the stores. Public so tests and U4b's replay can drive it directly.
     public func route(_ event: CoreEvent) {
         activity.observe(event)
-        if case .notification(let title, let body, _, _) = event.kind {
-            postNotification(seq: event.seq, title: title, body: body)
+        office.handle(event)
+        if case .notification(let title, let body, let kind, _, let suggestion) = event.kind {
+            postNotification(seq: event.seq, title: title, body: body, suggestion: suggestion)
+            if kind == "suggestion" { Task { await inbox.loadSuggestions(); await refreshState() } }
             return
         }
         // What the core says about the desk, and what Heron should say unasked, belong to no conversation and no avatar state.
@@ -351,6 +404,10 @@ public final class AppModel {
             Task { await identity.lookRequested(id: id) }
             return
         }
+        if case .agentVoice(let agent, let state) = event.kind {
+            agents.heard(agent, state)
+            return
+        }
         // The browser card belongs to no conversation and no avatar state. The core also sends a notification.
         if case .browserWaiting(let waiting) = event.kind {
             browserHandoff.apply(waiting)
@@ -358,7 +415,15 @@ public final class AppModel {
         }
         organism.apply(event, openSession: chat.currentSessionID)
         avatar.handle(event)
-        if case .done(let text, _) = event.kind { replyFinished(event, text: text) }
+        switch event.kind {
+        case .text(let chunk): replyGrew(event.runID, by: chunk)
+        // The words before a step are said while it runs.
+        case .toolStart, .approval: sayStream(event.runID, flush: true)
+        case .teamSaid(_, let speaker, let text):
+            if settings.readRepliesAloud, !link.isLocked, event.sessionID == chat.currentSessionID { audio.enqueue(text, agent: speaker) }
+        case .done(let text, _): replyFinished(event, text: text)
+        default: break
+        }
         switch event.kind {
         case .approval:
             if selection == .chat, chat.isStartingTurn || event.sessionID == chat.currentSessionID {
@@ -387,12 +452,88 @@ public final class AppModel {
     /// A spoken turn started a run: its reply is read aloud, whichever conversation it lands in. `fromDesk` is a hands-free
     /// phrase heard at the desk, which Pause, a locked screen and switching Agent Link off all silence (agent-link.md §5).
     public func replyIsSpoken(runID: String, fromDesk: Bool = false) {
+        // The owner has moved on: what is still being said about the last question ends.
+        if audio.isSpeaking { audio.stop() }
         spokenRuns.insert(runID)
+        if listeningAgent != nil, let agent = chat.agent(ofRun: runID) { listen(for: agent) }
         if fromDesk {
             deskRuns.insert(runID)
             if deskRuns.count > 64 { deskRuns = [runID] }
         }
-        if let done = finishedReplies.first(where: { $0.runID == runID }) { read(runID: runID, text: done.text) }
+        if let done = finishedReplies.first(where: { $0.runID == runID }) {
+            finishReading(runID: runID, text: done.text)
+        } else {
+            sayStream(runID)
+        }
+    }
+
+    private func replyGrew(_ runID: String?, by chunk: String) {
+        guard let runID, !runID.isEmpty, !readRuns.contains(runID) else { return }
+        if let index = replyStreams.lastIndex(where: { $0.runID == runID }) {
+            replyStreams[index].stream.add(chunk)
+        } else {
+            var stream = ReplyStream()
+            stream.add(chunk)
+            replyStreams.append((runID: runID, stream: stream))
+            if replyStreams.count > 8 { replyStreams.removeFirst() }
+        }
+        sayStream(runID)
+    }
+
+    /// Says what has been written of a spoken turn's reply so far, up to its last whole sentence, or all of it.
+    private func sayStream(_ runID: String?, flush: Bool = false) {
+        guard let runID, spokenRuns.contains(runID), !readRuns.contains(runID), mayRead(runID: runID),
+              let index = replyStreams.lastIndex(where: { $0.runID == runID }) else { return }
+        // "Stop" is for the whole reply, also for what is not written yet.
+        if let before = replyStreams[index].stream.stopsBefore, before != audio.stopCount { return }
+        guard let piece = replyStreams[index].stream.next(flush: flush) else { return }
+        if replyStreams[index].stream.stopsBefore == nil { replyStreams[index].stream.stopsBefore = audio.stopCount }
+        audio.enqueue(piece, agent: chat.agent(ofRun: runID) ?? chat.selectedAgentID, ahead: true)
+    }
+
+    /// The end of a spoken turn's reply: the rest of what was being said, or all of it when it came in one piece.
+    private func finishReading(runID: String, text: String) {
+        guard replyStreams.contains(where: { $0.runID == runID && $0.stream.hasText }) else {
+            read(runID: runID, text: text)
+            return
+        }
+        sayStream(runID, flush: true)
+        replyStreams.removeAll { $0.runID == runID }
+        markRead(runID)
+    }
+
+    private func markRead(_ runID: String) {
+        if readRuns.count > 64 { readRuns = [] }
+        readRuns.insert(runID)
+        spokenRuns.remove(runID)
+        deskRuns.remove(runID)
+    }
+
+    // MARK: Who is talking
+
+    private func talkOpened(_ open: Bool) {
+        if open {
+            listen(for: chat.selectedAgentID)
+        } else if let agent = listeningAgent {
+            listeningAgent = nil
+            report(agent, .idle)
+        }
+    }
+
+    private func listen(for agent: String) {
+        guard listeningAgent != agent else { return }
+        if let last = listeningAgent { report(last, .idle) }
+        listeningAgent = agent
+        report(agent, .listening)
+    }
+
+    /// Tells the core, which tells every window and the office.
+    private func report(_ agent: String, _ state: AgentVoiceState) {
+        let previous = voiceReport
+        voiceReport = Task { [client] in
+            await previous?.value
+            try? await client.reportVoice(agent: agent, state: state)
+        }
     }
 
     /// A reply is complete. It is read aloud when a spoken turn asked for it, or when the owner turned on "Read replies
@@ -403,7 +544,7 @@ public final class AppModel {
         finishedReplies.append((runID: runID, text: text))
         if finishedReplies.count > 8 { finishedReplies.removeFirst(finishedReplies.count - 8) }
         if spokenRuns.contains(runID) {
-            read(runID: runID, text: text)
+            finishReading(runID: runID, text: text)
         } else if settings.readRepliesAloud, let session = event.sessionID, session == chat.currentSessionID {
             read(runID: runID, text: text)
         }
@@ -424,20 +565,18 @@ public final class AppModel {
             deskRuns.remove(runID)
             return
         }
-        guard readRuns.insert(runID).inserted else { return }
-        if readRuns.count > 64 { readRuns = [runID] }
-        spokenRuns.remove(runID)
-        deskRuns.remove(runID)
+        guard !readRuns.contains(runID) else { return }
+        markRead(runID)
         audio.enqueue(text, agent: chat.agent(ofRun: runID) ?? chat.selectedAgentID)
     }
 
     /// A notification is not part of any conversation, so it skips the avatar and the stores.
-    private func postNotification(seq: Int, title: String, body: String) {
+    private func postNotification(seq: Int, title: String, body: String, suggestion: Int?) {
         if seq > 0 {
             guard seq > lastNotifiedSeq else { return }
             lastNotifiedSeq = seq
         }
-        notifier?.post(title: title, body: body, identifier: "heron.notification.\(notificationGeneration).\(seq)")
+        notifier?.post(title: title, body: body, identifier: "heron.notification.\(notificationGeneration).\(seq)", suggestion: suggestion)
     }
 
     private func addToFeed(_ event: CoreEvent) {
@@ -451,6 +590,11 @@ public final class AppModel {
     public func resynchronize() async {
         if let id = chat.currentSessionID { await chat.open(id: id) }
         await approvals.load()
+        await sortLiveApprovals()
+    }
+
+    /// Shows what the open conversation waits on as its sheet, and the rest in the feed.
+    private func sortLiveApprovals() async {
         guard let live = try? await client.liveApprovals() else { return }
         var others: [ApprovalRequest] = []
         for request in live {
@@ -475,9 +619,17 @@ public final class AppModel {
         case .tasks: await tasks.load()
         case .schedules: await schedules.load()
         case .activity: await activity.load()
-        case .agents: await agents.load()
+        case .agents:
+            await agents.load()
+            await teams.load()
+        case .office:
+            // The page asks who is there itself. Requests that came before it opened are fetched here.
+            await approvals.load()
+            await sortLiveApprovals()
+        case .sessions: await inherit.load()
         case .runs: await runs.load()
         case .evolution: await evolution.load()
+        case .calls: await calls.load()
         case .plugins: await plugins.load()
         }
     }
@@ -500,12 +652,39 @@ public final class AppModel {
         await chat.open(id: id)
     }
 
+    /// Opens a chat that has been working on its own (a team's, one in a copy), with what it may be waiting on: that event came before this chat was open.
+    public func openTeam(_ id: String) async {
+        await openConversation(id)
+        await sortLiveApprovals()
+    }
+
+    /// Unfinished sessions are ticked as a source of offers, but Heron may not look for them yet.
+    public var offersNeedSessions: Bool {
+        (offers.settings?.sources.contains(.sessions) ?? false) && inherit.found?.enabled == false
+    }
+
+    /// AI sessions › Continue: goes on with the session in a new conversation and opens it.
+    public func continueInherited(_ session: InheritedSession, account: String? = nil) async {
+        guard let id = await inherit.resume(session, account: account) else { return }
+        await openConversation(id)
+        await sortLiveApprovals()
+    }
+
     /// Schedules › History › Open transcript. A run whose conversation was deleted has nothing to open.
     /// The transcript is read-only: a message typed here would mix into the job's history.
     public func openTranscript(of run: ScheduleRun) async {
         guard let id = run.sessionID else { return }
         selection = .chat
         await chat.open(id: id, readOnly: true)
+    }
+
+    /// Today › Due › Done. Loads the tasks first when Tasks was never opened. False when the task is gone, already done,
+    /// or the core did not save it.
+    public func finishDueTask(_ id: Int) async -> Bool {
+        if !tasks.tasks.contains(where: { $0.id == id }) { await tasks.load() }
+        guard let task = tasks.tasks.first(where: { $0.id == id }), task.status != "done" else { return false }
+        await tasks.toggle(task)
+        return tasks.tasks.first { $0.id == id }?.status == "done"
     }
 
     /// "Prep my day": a new conversation titled "Prep · Tue 18 Nov" that sends the D6 prompt.
@@ -533,6 +712,52 @@ public final class AppModel {
         Task { await inbox.load() }
     }
 
+    public func review(suggestion id: Int) {
+        selection = .inbox
+        inbox.selection = .suggestion(id)
+    }
+
+    /// Do what a suggestion offers. `open` shows the conversation; otherwise the owner stays where they are and it is
+    /// listed in `startedOffers`.
+    public func approve(_ s: Suggestion, open: Bool) async {
+        // A card's work starts in the conversation the core opens on approval: it already holds the card's brief, so
+        // nothing is sent from here. A `direct` card only records the answer.
+        if let cardClass = s.cardClass {
+            let session = await inbox.answer(s, cardClass == "run" ? .approve : .accept)
+            guard cardClass == "run", let session else { return }
+            if open {
+                await openConversation(session)
+            } else {
+                startedOffers.removeAll { $0.id == session }
+                startedOffers.insert(StartedOffer(id: session, title: s.title), at: 0)
+                if startedOffers.count > 3 { startedOffers.removeLast() }
+            }
+            return
+        }
+        // An older suggestion runs in the conversation the core opened for it, which is tainted: its prompt came from
+        // what Heron noticed, not from the owner.
+        guard let session = await inbox.answer(s, .accept) else { return }
+        await openConversation(session)
+        // Only into that conversation: if it failed to open, the prompt goes nowhere.
+        guard chat.currentSessionID == session else { return }
+        await chat.send(s.prompt, title: s.title)
+    }
+
+    /// The owner answered an offer from its notification.
+    public func answerNotification(suggestion id: Int, _ answer: OfferNotificationAnswer) async {
+        await inbox.loadSuggestions()
+        guard let s = inbox.suggestions.first(where: { $0.id == id }) else {
+            // Answered somewhere else, or it has expired: the Inbox shows what is left.
+            if answer != .notNow { selection = .inbox }
+            return
+        }
+        switch answer {
+        case .approve: await approve(s, open: true)
+        case .notNow: await inbox.answer(s, .snooze)
+        case .show: review(suggestion: id)
+        }
+    }
+
     public func review(live request: ApprovalRequest) {
         selection = .inbox
         inbox.selection = .live(request.id)
@@ -550,4 +775,10 @@ public final class AppModel {
             await refreshState()
         }
     }
+}
+
+/// An offer the owner approved, by its conversation's id.
+public struct StartedOffer: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var title: String
 }

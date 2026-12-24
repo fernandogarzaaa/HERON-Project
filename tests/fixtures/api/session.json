@@ -3,6 +3,7 @@
   "id": "d7b37882d0ad",
   "interrupted": false,
   "origin": "user",
+  "team": false,
   "messages": [
     {
       "content": "Save a plan as plan.md",
@@ -31,5 +32,6 @@
       "role": "assistant"
     }
   ],
-  "title": "Save a plan as plan.md"
+  "title": "Save a plan as plan.md",
+  "waiting": []
 }

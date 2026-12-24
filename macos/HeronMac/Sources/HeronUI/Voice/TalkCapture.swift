@@ -197,7 +197,7 @@ public final class VoiceStore {
             case .stop(let mutedUntilMs):
                 onStop?()
                 if let mutedUntilMs { onMuted?(mutedUntilMs) }
-            case .dropped:
+            case .dropped, .draft:
                 break
             }
             sendError = nil

@@ -1,0 +1,792 @@
+//! A conversation's own copy of a project, so several can work on it at once.
+//!
+//! The copy is a git worktree on its own branch, in a folder outside the project. Everything the
+//! conversation reads, writes and runs happens there. The project itself does not change until the
+//! owner says so: they look at the changes, then save them on the branch, bring them into the
+//! project, publish the branch, or throw the copy away.
+//!
+//! Heron runs git here itself, outside the command sandbox, so three things are fixed:
+//!
+//! - The git folder is the one recorded when the copy was made and is always named outright. A `.git`
+//!   the agent writes in the copy is never followed, and hooks and file watchers never start.
+//! - A nested repository in the copy is skipped, not entered: its config could name a program.
+//! - What the owner approves is a tree id. If the copy changed after they looked, nothing is done.
+//!
+//! Where commands run in the sandbox (macOS, and Linux with bubblewrap) the agent cannot commit: the
+//! git folder is outside the copy. Elsewhere it could, and nothing here relies on it not doing so:
+//! changes are always shown against what the project has, committed or not.
+
+use crate::config::Config;
+use crate::store::Store;
+use anyhow::{anyhow, bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+/// The longest patch returned for review. The file list is always complete.
+pub const MAX_PATCH_BYTES: usize = 400 * 1024;
+const KEY: &str = "copy:";
+const ATTACHED: &str = "copy_of:";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Open,
+    Discarded,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectCopy {
+    pub session_id: String,
+    /// The project's own folder.
+    pub project: PathBuf,
+    /// The copy the conversation works in.
+    pub path: PathBuf,
+    /// This worktree's git folder, inside the project's `.git`.
+    git_dir: PathBuf,
+    pub branch: String,
+    /// The project's branch when the copy was made. Empty when it was on none.
+    pub from_branch: String,
+    /// What the project already has of this copy: changes are shown against this commit.
+    base: String,
+    /// The project commit being brought in by an update whose conflicts are not settled yet.
+    #[serde(default)]
+    merging: Option<String>,
+    #[serde(default)]
+    pub conflicts: Vec<String>,
+    pub state: State,
+    pub created_at: i64,
+}
+
+/// Why something was not done, in words for the owner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refused {
+    /// The copy is not as the owner last saw it.
+    Changed,
+    Conflicts(Vec<String>),
+    /// Throwing it away would lose work that is only in the copy.
+    HasWork(usize),
+    Other(String),
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refused::Changed => write!(f, "The copy changed after you looked at it. Look at the changes again first."),
+            Refused::Conflicts(files) => write!(f, "The project changed the same lines in: {}. Update the copy, settle those files there, then try again.", files.join(", ")),
+            Refused::HasWork(n) => write!(f, "This copy has changes in {n} file(s) that the project does not have. Confirm to throw them away."),
+            Refused::Other(text) => write!(f, "{text}"),
+        }
+    }
+}
+
+impl std::error::Error for Refused {}
+
+fn refuse<T>(text: impl Into<String>) -> Result<T> {
+    Err(Refused::Other(text.into()).into())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChangedFile {
+    pub path: String,
+    /// `created`, `changed` or `deleted`.
+    pub status: &'static str,
+    /// Missing for a file that is not text.
+    pub added: Option<usize>,
+    pub removed: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Changes {
+    /// Names exactly what was looked at. Saving and bringing in need it back.
+    pub tree: String,
+    pub files: Vec<ChangedFile>,
+    pub patch: String,
+    pub patch_cut: bool,
+    /// Whether some of this is not saved on the branch yet.
+    pub unsaved: bool,
+    /// Commits the project's branch gained since the copy last had them.
+    pub behind: usize,
+    /// Folders that are repositories of their own. They are left out.
+    pub skipped: Vec<String>,
+}
+
+impl Changes {
+    /// Each file's own lines of the patch, in the order of `files`, and whether some are missing.
+    pub fn lines_by_file(&self) -> Vec<(Vec<&str>, bool)> {
+        let mut out: Vec<(Vec<&str>, bool)> = vec![];
+        let (mut header, mut in_text) = ("", false);
+        for line in self.patch.lines() {
+            // A line of a file always starts with a space, a plus, a minus or a backslash.
+            if line.starts_with("diff --git ") {
+                // A file that became a link has two parts under one name.
+                if line != header {
+                    out.push((vec![], false));
+                }
+                (header, in_text) = (line, false);
+            } else if let Some((lines, _)) = out.last_mut() {
+                in_text |= line.starts_with("@@");
+                if in_text {
+                    lines.push(line);
+                }
+            }
+        }
+        if self.patch_cut {
+            if let Some(last) = out.last_mut() {
+                last.1 = true;
+            }
+        }
+        out.resize(self.files.len(), (vec![], self.patch_cut));
+        out
+    }
+}
+
+// ---------------- records ----------------
+
+/// The copy a conversation owns, if it has one.
+pub fn of(store: &Store, session_id: &str) -> Result<Option<ProjectCopy>> {
+    store.kv_read(&format!("{KEY}{session_id}"))?.map(|v| serde_json::from_str(&v).context("this conversation's copy record is damaged")).transpose()
+}
+
+pub fn all(store: &Store) -> Result<Vec<ProjectCopy>> {
+    let mut out: Vec<ProjectCopy> = store.kv_with_prefix(KEY)?.into_iter().filter_map(|(_, v)| serde_json::from_str(&v).ok()).collect();
+    out.sort_by_key(|c| std::cmp::Reverse(c.created_at));
+    Ok(out)
+}
+
+/// Let a conversation work in another conversation's copy, as the bots of one team do. It only works
+/// there: saving, bringing in, publishing and throwing away stay with the conversation that owns the
+/// copy. The conversation must be new, so that it never changes folder half-way.
+pub fn attach(store: &Store, session_id: &str, owner_session_id: &str) -> Result<()> {
+    open(store, owner_session_id)?;
+    if of(store, session_id)?.is_some() || store.kv_read(&format!("{ATTACHED}{session_id}"))?.is_some() {
+        return refuse("This conversation already has a copy.");
+    }
+    if !store.load_messages(session_id)?.is_empty() {
+        return refuse("Start a new conversation for a copy: this one already worked in another folder.");
+    }
+    store.kv_set(&format!("{ATTACHED}{session_id}"), owner_session_id)
+}
+
+/// The conversations that work in this one's copy besides itself.
+pub fn attached(store: &Store, owner_session_id: &str) -> Result<Vec<String>> {
+    Ok(store.kv_with_prefix(ATTACHED)?.into_iter().filter(|(_, owner)| owner == owner_session_id).map(|(k, _)| k[ATTACHED.len()..].to_string()).collect())
+}
+
+/// The copy a conversation works in: its own, or the one it is attached to. An error when it is
+/// attached to a copy that has no record any more.
+pub fn working_in(store: &Store, session_id: &str) -> Result<Option<ProjectCopy>> {
+    match store.kv_read(&format!("{ATTACHED}{session_id}"))? {
+        Some(owner) => match of(store, &owner)? {
+            Some(copy) => Ok(Some(copy)),
+            None => refuse("The copy of the project this conversation worked in is gone. Start a new conversation to go on."),
+        },
+        None => of(store, session_id),
+    }
+}
+
+fn save(store: &Store, copy: &ProjectCopy) -> Result<()> {
+    store.kv_set(&format!("{KEY}{}", copy.session_id), &serde_json::to_string(copy)?)
+}
+
+fn open(store: &Store, session_id: &str) -> Result<ProjectCopy> {
+    match of(store, session_id)? {
+        Some(c) if c.state == State::Open => Ok(c),
+        Some(_) => refuse("This conversation's copy was thrown away."),
+        None => refuse("This conversation has no copy of a project."),
+    }
+}
+
+/// The folder a conversation works in when it is not Heron's usual one. An error when it had a copy
+/// that is gone: it must never carry on in the project itself.
+pub fn folder(store: &Store, session_id: &str) -> Result<Option<PathBuf>> {
+    let Some(copy) = working_in(store, session_id)? else { return Ok(None) };
+    if copy.state != State::Open {
+        return refuse("This conversation's copy of the project was thrown away. Start a new conversation to go on.");
+    }
+    if !copy.path.is_dir() {
+        return refuse(format!("This conversation's copy of the project is missing from {}. Start a new conversation to go on.", copy.path.display()));
+    }
+    Ok(Some(copy.path))
+}
+
+/// Where copies are kept: `[agent] copies_dir`, or `HeronCopies` in the user's home folder.
+fn copies_dir(cfg: &Config) -> Result<PathBuf> {
+    let set = cfg.agent.copies_dir.trim();
+    if !set.is_empty() {
+        return Ok(crate::permissions::expand_tilde(set));
+    }
+    Ok(dirs::home_dir().ok_or_else(|| anyhow!("no home folder"))?.join("HeronCopies"))
+}
+
+// ---------------- git ----------------
+
+fn git_command() -> Command {
+    let mut cmd = Command::new("git");
+    // Another git's leftovers (Heron started from a hook, say) must not redirect this one.
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            cmd.env_remove(name);
+        }
+    }
+    cmd.env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C").stdin(Stdio::null());
+    cmd.args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.splitIndex=false", "-c", "core.quotePath=false"]);
+    cmd
+}
+
+fn finish(mut cmd: Command, input: Option<&[u8]>) -> Result<Output> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    if input.is_some() {
+        cmd.stdin(Stdio::piped());
+    }
+    let mut child = cmd.spawn().map_err(|e| anyhow!("git could not be started ({e}). Copies of a project need git."))?;
+    let writer = input.map(|bytes| {
+        let (mut stdin, bytes) = (child.stdin.take().expect("piped"), bytes.to_vec());
+        std::thread::spawn(move || stdin.write_all(&bytes))
+    });
+    let out = child.wait_with_output()?;
+    if let Some(w) = writer {
+        let _ = w.join();
+    }
+    Ok(out)
+}
+
+fn text(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn checked(what: &str, out: Output) -> Result<Output> {
+    if !out.status.success() {
+        bail!("{what} failed: {}", crate::util::redact_secrets(String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(out)
+}
+
+/// git in the project's own folder.
+fn in_project(project: &Path, args: &[&str]) -> Result<Output> {
+    let mut cmd = git_command();
+    cmd.arg("-C").arg(project).args(args);
+    finish(cmd, None)
+}
+
+fn project_text(project: &Path, args: &[&str]) -> Result<String> {
+    Ok(text(&checked(&format!("git {}", args[0]), in_project(project, args)?)?))
+}
+
+/// A computer with no git identity set still gets its work saved.
+fn identity(project: &Path) -> Vec<&'static str> {
+    if project_text(project, &["config", "user.email"]).unwrap_or_default().is_empty() {
+        vec!["-c", "user.name=Heron", "-c", "user.email=heron@localhost"]
+    } else {
+        vec![]
+    }
+}
+
+/// The content filters named in a `git config --list -z`, without Git LFS.
+///
+/// A filter is a program git starts when it reads or writes a file. The command often names a script
+/// in the project, which a conversation can change in its copy, along with the `.gitattributes` that
+/// picks the files. So Heron starts none of them there. Git LFS is known, and not part of a project.
+fn filters(listing: &[u8]) -> Result<Vec<String>> {
+    let mut found = Vec::new();
+    for entry in listing.split(|b| *b == 0).filter(|e| e.starts_with(b"filter.")) {
+        let entry = std::str::from_utf8(entry).context("a git filter has a name Heron cannot read")?;
+        let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
+        let Some((name, "clean" | "smudge" | "process")) = key["filter.".len()..].rsplit_once('.') else { continue };
+        let lfs = value.starts_with("git-lfs ") && value.chars().all(|c| c.is_ascii_alphanumeric() || " %-".contains(c));
+        if !value.is_empty() && !lfs && !found.iter().any(|f| f == name) {
+            found.push(name.to_string());
+        }
+    }
+    Ok(found)
+}
+
+const LIST_CONFIG: [&str; 4] = ["config", "--list", "--includes", "-z"];
+
+fn refuse_filter<T>(name: &str) -> Result<T> {
+    refuse(format!("This project passes some of these files through the git filter \"{name}\". Heron does not run it for a copy, because the conversation could have changed what it runs."))
+}
+
+/// Refuse when git would start a filter to write the files of `tree` that differ from `changed_from`,
+/// or all of them.
+fn check_filters(project: &Path, tree: &str, changed_from: Option<&str>) -> Result<()> {
+    let names = filters(&checked("git config", in_project(project, &LIST_CONFIG)?)?.stdout)?;
+    if names.is_empty() {
+        return Ok(());
+    }
+    let paths = match changed_from {
+        Some(from) => in_project(project, &["diff-tree", "-r", "-z", "--no-renames", "--name-only", from, tree])?,
+        None => in_project(project, &["ls-tree", "-r", "-z", "--name-only", tree])?,
+    };
+    let paths = checked("Listing the files", paths)?.stdout;
+    // The attributes that count are the ones in `tree`, read through a spare index.
+    let spare = Path::new(&project_text(project, &["rev-parse", "--absolute-git-dir"])?).join(format!("heron-index-{}", uuid::Uuid::new_v4().simple()));
+    let with_index = |args: &[&str], input: Option<&[u8]>| {
+        let mut cmd = git_command();
+        cmd.env("GIT_INDEX_FILE", &spare).arg("-C").arg(project).args(args);
+        finish(cmd, input)
+    };
+    let picked = with_index(&["read-tree", tree], None).and_then(|o| checked("git read-tree", o)).and_then(|_| with_index(&["check-attr", "--cached", "-z", "--stdin", "filter"], Some(&paths)));
+    let _ = std::fs::remove_file(&spare);
+    let picked = checked("git check-attr", picked?)?.stdout;
+    // Path, attribute and value, over and over.
+    let picked: HashSet<&[u8]> = picked.split(|b| *b == 0).skip(2).step_by(3).collect();
+    match names.iter().find(|n| picked.contains(n.as_bytes())) {
+        Some(name) => refuse_filter(name),
+        None => Ok(()),
+    }
+}
+
+impl ProjectCopy {
+    /// git in the copy. It starts no filter but Git LFS: a file that needs another one is an error, so
+    /// it is never saved or written unfiltered. Git LFS uses the files this computer has and does not
+    /// go online, because the copy's `.lfsconfig` can name any server. A file it lacks stays a pointer.
+    fn git(&self, index: Option<&Path>, args: &[&str], input: Option<&[u8]>) -> Result<Output> {
+        self.git_filtering(true, index, args, input)
+    }
+
+    /// With `strict` off, a file that needs another filter is taken as it is.
+    fn git_filtering(&self, strict: bool, index: Option<&Path>, args: &[&str], input: Option<&[u8]>) -> Result<Output> {
+        let names = filters(&checked("git config", self.run(&[], None, &LIST_CONFIG, None)?)?.stdout)?;
+        let required = if strict { "true" } else { "false" };
+        let mut off: Vec<(String, &str)> = names.iter().flat_map(|n| [("clean", ""), ("smudge", ""), ("process", ""), ("required", required)].map(|(k, v)| (format!("filter.{n}.{k}"), v))).collect();
+        off.push(("lfs.url".into(), "file:///dev/null"));
+        let out = self.run(&off, index, args, input)?;
+        if !out.status.success() {
+            let said = String::from_utf8_lossy(&out.stderr);
+            if let Some(name) = names.iter().find(|n| said.contains(&format!("filter '{n}' failed"))) {
+                return refuse_filter(name);
+            }
+        }
+        Ok(out)
+    }
+
+    /// `settings` go in the environment, because a filter's name may hold a `=`, which `-c` can't carry.
+    fn run(&self, settings: &[(String, &str)], index: Option<&Path>, args: &[&str], input: Option<&[u8]>) -> Result<Output> {
+        let mut cmd = git_command();
+        cmd.env("GIT_LFS_SKIP_DOWNLOAD_ERRORS", "1").env("GIT_CONFIG_COUNT", settings.len().to_string());
+        for (i, (key, value)) in settings.iter().enumerate() {
+            cmd.env(format!("GIT_CONFIG_KEY_{i}"), key).env(format!("GIT_CONFIG_VALUE_{i}"), value);
+        }
+        if let Some(index) = index {
+            cmd.env("GIT_INDEX_FILE", index);
+        }
+        cmd.current_dir(&self.path).arg("--git-dir").arg(&self.git_dir).arg("--work-tree").arg(&self.path).args(args);
+        finish(cmd, input)
+    }
+
+    fn git_text(&self, args: &[&str]) -> Result<String> {
+        Ok(text(&checked(&format!("git {}", args[0]), self.git(None, args, None)?)?))
+    }
+
+    fn branch_ref(&self) -> String {
+        format!("refs/heads/{}", self.branch)
+    }
+
+    fn head(&self) -> Result<String> {
+        self.git_text(&["rev-parse", "--verify", &format!("{}^{{commit}}", self.branch_ref())])
+    }
+
+    /// The copy's files right now, as a tree. Works on a spare index, so looking changes nothing.
+    fn snapshot(&self) -> Result<(String, Vec<String>)> {
+        self.snapshot_filtering(true)
+    }
+
+    fn snapshot_filtering(&self, strict: bool) -> Result<(String, Vec<String>)> {
+        let index = self.git_dir.join(format!("heron-index-{}", uuid::Uuid::new_v4().simple()));
+        let own = self.git_dir.join("index");
+        std::fs::copy(&own, &index).context("reading the copy's index")?;
+        // git compares a file with the index's own time to know whether it may have changed in the
+        // same second. A newer time would hide an edit made right after the index was written.
+        let same_time = std::fs::File::options().write(true).open(&index).and_then(|f| f.set_modified(own.metadata()?.modified()?));
+        same_time.context("reading the copy's index")?;
+        let recorded = self.record_files(strict, &index);
+        let _ = std::fs::remove_file(&index);
+        recorded
+    }
+
+    fn record_files(&self, strict: bool, index: &Path) -> Result<(String, Vec<String>)> {
+        let staged = checked("git ls-files", self.git_filtering(strict, Some(index), &["ls-files", "-s", "-z"], None)?)?;
+        let submodules: HashSet<Vec<u8>> = staged.stdout.split(|b| *b == 0).filter(|l| l.starts_with(b"160000 ")).filter_map(|l| l.iter().position(|b| *b == b'\t').map(|i| l[i + 1..].to_vec())).collect();
+        let touched = checked("git ls-files", self.git_filtering(strict, Some(index), &["ls-files", "-z", "-m", "-o", "-d", "--exclude-standard"], None)?)?;
+        let (mut paths, mut skipped, mut seen) = (Vec::new(), Vec::new(), HashSet::new());
+        for path in touched.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+            if !seen.insert(path) || submodules.contains(path) {
+                continue;
+            }
+            // git names an untracked folder, with a slash, only when it is a repository of its own.
+            if path.ends_with(b"/") {
+                skipped.push(String::from_utf8_lossy(path).into_owned());
+                continue;
+            }
+            paths.extend_from_slice(path);
+            paths.push(0);
+        }
+        checked("git update-index", self.git_filtering(strict, Some(index), &["update-index", "--add", "--remove", "--replace", "-z", "--stdin"], Some(&paths))?)?;
+        Ok((text(&checked("git write-tree", self.git_filtering(strict, Some(index), &["write-tree"], None)?)?), skipped))
+    }
+
+    fn files_between(&self, from: &str, to: &str) -> Result<Vec<ChangedFile>> {
+        let names = checked("git diff-tree", self.git(None, &["diff-tree", "-r", "-z", "--no-renames", "--name-status", from, to], None)?)?;
+        let counts = checked("git diff-tree", self.git(None, &["diff-tree", "-r", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", "--numstat", from, to], None)?)?;
+        let mut lines = std::collections::HashMap::new();
+        for row in String::from_utf8_lossy(&counts.stdout).split('\0') {
+            let mut cols = row.splitn(3, '\t');
+            if let (Some(a), Some(r), Some(path)) = (cols.next(), cols.next(), cols.next()) {
+                lines.insert(path.to_string(), (a.parse().ok(), r.parse().ok()));
+            }
+        }
+        let names = String::from_utf8_lossy(&names.stdout).into_owned();
+        let mut fields = names.split('\0');
+        let mut out = Vec::new();
+        while let (Some(status), Some(path)) = (fields.next().filter(|s| !s.is_empty()), fields.next()) {
+            let (added, removed) = lines.get(path).copied().unwrap_or((None, None));
+            let status = match status {
+                "A" => "created",
+                "D" => "deleted",
+                _ => "changed",
+            };
+            out.push(ChangedFile { path: path.to_string(), status, added, removed });
+        }
+        Ok(out)
+    }
+
+    /// Commits on the project's branch that the copy does not have.
+    fn behind(&self) -> usize {
+        if self.from_branch.is_empty() || self.merging.is_some() {
+            return 0;
+        }
+        let range = format!("{}..refs/heads/{}", self.branch_ref(), self.from_branch);
+        self.git_text(&["rev-list", "--count", &range]).ok().and_then(|n| n.parse().ok()).unwrap_or(0)
+    }
+
+    /// Commit `tree` on the branch and make the copy's index match it.
+    fn commit_tree(&self, tree: &str, parents: &[&str], message: &str) -> Result<String> {
+        let mut args = identity(&self.project);
+        args.extend(["commit-tree", tree]);
+        for p in parents {
+            args.extend(["-p", p]);
+        }
+        args.extend(["-F", "-"]);
+        let commit = text(&checked("git commit-tree", self.git(None, &args, Some(message.as_bytes()))?)?);
+        checked("git update-ref", self.git(None, &["update-ref", "-m", "heron: save", &self.branch_ref(), &commit, parents[0]], None)?)?;
+        checked("git read-tree", self.git(None, &["read-tree", tree], None)?)?;
+        let _ = self.git(None, &["update-index", "-q", "--refresh"], None);
+        Ok(commit)
+    }
+}
+
+// ---------------- what the owner can do ----------------
+
+fn slug(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+        if out.len() >= 40 {
+            break;
+        }
+    }
+    let out = out.trim_matches('-').to_string();
+    if out.is_empty() { "work".into() } else { out }
+}
+
+/// Give a new conversation its own copy of the project at `folder`, from the project's last commit.
+/// Returns the copy and how many files in the project are not committed, which the copy lacks.
+pub fn create(store: &Store, cfg: &Config, session_id: &str, folder: &Path, name: &str) -> Result<(ProjectCopy, usize)> {
+    if working_in(store, session_id)?.is_some() {
+        return refuse("This conversation already has a copy.");
+    }
+    if !store.load_messages(session_id)?.is_empty() {
+        return refuse("Start a new conversation for a copy: this one already worked in another folder.");
+    }
+    let folder = dunce::canonicalize(folder).map_err(|_| Refused::Other(format!("There is no folder at {}.", folder.display())))?;
+    crate::permissions::check_workspace(&folder, cfg)?;
+    let top = in_project(&folder, &["rev-parse", "--show-toplevel"])?;
+    if !top.status.success() {
+        return refuse(format!("{} is not in a git project, so it can't be copied this way.", folder.display()));
+    }
+    let project = dunce::canonicalize(text(&top))?;
+    crate::permissions::check_workspace(&project, cfg)?;
+    let head = in_project(&project, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+    if !head.status.success() {
+        return refuse("This project has no commits yet. Commit something first.");
+    }
+    let base = text(&head);
+    let from_branch = in_project(&project, &["symbolic-ref", "--short", "-q", "HEAD"]).map(|o| text(&o)).unwrap_or_default();
+    check_filters(&project, &base, None)?;
+    let uncommitted = checked("git status", in_project(&project, &["status", "--porcelain", "-z", "--no-renames", "--ignore-submodules=all"])?)?.stdout.split(|b| *b == 0).filter(|l| !l.is_empty()).count();
+
+    let id = uuid::Uuid::new_v4().simple().to_string()[..6].to_string();
+    let branch = format!("heron/{}-{id}", slug(name));
+    let project_name = project.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "project".into());
+    let parent = copies_dir(cfg)?;
+    std::fs::create_dir_all(&parent).with_context(|| format!("creating {}", parent.display()))?;
+    let parent = dunce::canonicalize(&parent)?;
+    if parent.starts_with(&project) {
+        return refuse("The folder for copies is inside this project. Set [agent] copies_dir to somewhere else.");
+    }
+    let path = parent.join(format!("{}-{}-{id}", slug(&project_name), slug(name)));
+    crate::permissions::check_workspace(&path, cfg)?;
+    let shown = path.to_string_lossy().into_owned();
+    checked("Making the copy", in_project(&project, &["worktree", "add", "--quiet", "-b", &branch, &shown, &base])?)?;
+    let git_dir = dunce::canonicalize(project_text(&path, &["rev-parse", "--absolute-git-dir"])?)?;
+    let copy = ProjectCopy { session_id: session_id.into(), project, path: dunce::canonicalize(&path)?, git_dir, branch, from_branch, base, merging: None, conflicts: vec![], state: State::Open, created_at: crate::util::now_ts() };
+    save(store, &copy)?;
+    Ok((copy, uncommitted))
+}
+
+/// What the copy has that the project does not.
+pub fn changes(store: &Store, session_id: &str) -> Result<Changes> {
+    let copy = open(store, session_id)?;
+    let (tree, skipped) = copy.snapshot()?;
+    let files = copy.files_between(&copy.base, &tree)?;
+    let patch = checked("git diff-tree", copy.git(None, &["diff-tree", "-r", "-p", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", &copy.base, &tree], None)?)?;
+    let patch = String::from_utf8_lossy(&patch.stdout);
+    let cut = patch.len() > MAX_PATCH_BYTES;
+    let mut end = patch.len().min(MAX_PATCH_BYTES);
+    while !patch.is_char_boundary(end) {
+        end -= 1;
+    }
+    let saved = copy.git_text(&["rev-parse", &format!("{}^{{tree}}", copy.branch_ref())])?;
+    Ok(Changes { unsaved: saved != tree || copy.merging.is_some(), tree, files, patch: patch[..end].to_string(), patch_cut: cut, behind: copy.behind(), skipped })
+}
+
+/// Save what the owner looked at as a commit on the copy's branch. `None` when there is nothing new.
+pub fn commit(store: &Store, session_id: &str, seen: &str, message: &str) -> Result<Option<String>> {
+    let mut copy = open(store, session_id)?;
+    let message = message.trim();
+    if message.is_empty() {
+        return refuse("Say in a few words what changed.");
+    }
+    let (tree, _) = copy.snapshot()?;
+    if tree != seen {
+        return Err(Refused::Changed.into());
+    }
+    let head = copy.head()?;
+    let saved = copy.git_text(&["rev-parse", &format!("{head}^{{tree}}")])?;
+    if saved == tree && copy.merging.is_none() {
+        return Ok(None);
+    }
+    let left: Vec<String> = copy.conflicts.iter().filter(|f| std::fs::read(copy.path.join(f)).is_ok_and(|b| has_conflict_marks(&b))).cloned().collect();
+    if !left.is_empty() {
+        return Err(Refused::Conflicts(left).into());
+    }
+    let mut parents = vec![head.as_str()];
+    parents.extend(copy.merging.as_deref());
+    let commit = copy.commit_tree(&tree, &parents, message)?;
+    copy.merging = None;
+    copy.conflicts.clear();
+    save(store, &copy)?;
+    Ok(Some(commit))
+}
+
+fn has_conflict_marks(bytes: &[u8]) -> bool {
+    bytes.split(|b| *b == b'\n').any(|l| l.starts_with(b"<<<<<<< ") || l.starts_with(b">>>>>>> "))
+}
+
+/// Merge two commits without touching any folder. Gives the merged tree and the files in conflict,
+/// whose text in that tree carries the usual conflict marks.
+fn trial_merge(project: &Path, ours: &str, theirs: &str) -> Result<(String, Vec<String>)> {
+    let out = in_project(project, &["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ours, theirs])?;
+    if !matches!(out.status.code(), Some(0 | 1)) {
+        bail!("git could not compare the two versions (git 2.38 or later is needed): {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    let listed = String::from_utf8_lossy(&out.stdout).into_owned();
+    let mut fields = listed.split('\0').filter(|f| !f.is_empty());
+    let tree = fields.next().ok_or_else(|| anyhow!("git merge-tree gave no result"))?.trim().to_string();
+    Ok((tree, fields.map(String::from).collect()))
+}
+
+/// Bring the project's newer commits into the copy. Everything must be saved first. Returns the files
+/// in conflict: they now carry conflict marks for the conversation to settle, and the next save ends
+/// the update.
+pub fn update(store: &Store, session_id: &str) -> Result<Vec<String>> {
+    let mut copy = open(store, session_id)?;
+    if copy.merging.is_some() {
+        return Err(Refused::Conflicts(copy.conflicts).into());
+    }
+    if copy.from_branch.is_empty() {
+        return refuse("The project was on no branch when this copy was made, so there is nothing to update from.");
+    }
+    let head = copy.head()?;
+    let (tree, _) = copy.snapshot()?;
+    if copy.git_text(&["rev-parse", &format!("{head}^{{tree}}")])? != tree {
+        return refuse("Save the copy's changes first.");
+    }
+    let theirs = copy.git_text(&["rev-parse", "--verify", &format!("refs/heads/{}^{{commit}}", copy.from_branch)])?;
+    if copy.behind() == 0 {
+        return Ok(vec![]);
+    }
+    let (merged, conflicts) = trial_merge(&copy.project, &head, &theirs)?;
+    check_filters(&copy.project, &merged, Some(&tree))?;
+    // Recorded first: if Heron stops half-way, the next save still knows it is a merge.
+    copy.base = theirs.clone();
+    copy.merging = Some(theirs.clone());
+    copy.conflicts = conflicts.clone();
+    save(store, &copy)?;
+    let _ = copy.git(None, &["update-index", "-q", "--refresh"], None);
+    if let Err(e) = copy.git(None, &["read-tree", "-m", "-u", &tree, &merged], None).and_then(|o| checked("Updating the copy", o)) {
+        // Nothing was written (an ignored file is in the way, say), so it is not a merge after all.
+        copy.merging = None;
+        copy.conflicts.clear();
+        copy.base = copy.git_text(&["merge-base", &head, &theirs])?;
+        save(store, &copy)?;
+        return Err(e);
+    }
+    if conflicts.is_empty() {
+        let message = format!("Merge branch '{}' into {}", copy.from_branch, copy.branch);
+        copy.commit_tree(&merged, &[&head, &theirs], &message)?;
+        copy.merging = None;
+        save(store, &copy)?;
+    }
+    Ok(conflicts)
+}
+
+/// Bring what the owner looked at into the project's own folder, on the branch it is on now. Unsaved
+/// changes are saved first, with `message`. Returns that branch.
+pub fn merge(store: &Store, session_id: &str, seen: &str, message: &str) -> Result<String> {
+    let copy = open(store, session_id)?;
+    let into = text(&in_project(&copy.project, &["symbolic-ref", "--short", "-q", "HEAD"])?);
+    if into.is_empty() {
+        return refuse("The project is not on a branch right now. Switch it to one first.");
+    }
+    for busy in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD"] {
+        if in_project(&copy.project, &["rev-parse", "-q", "--verify", busy])?.status.success() {
+            return refuse("The project is in the middle of a merge or a rebase. Finish that first.");
+        }
+    }
+    if changes(store, session_id)?.files.is_empty() {
+        return refuse("The project already has everything in this copy.");
+    }
+    commit(store, session_id, seen, message)?;
+    let mut copy = open(store, session_id)?;
+    if copy.git_text(&["rev-parse", &format!("{}^{{tree}}", copy.branch_ref())])? != seen {
+        return Err(Refused::Changed.into());
+    }
+    let head = copy.head()?;
+    let (merged, conflicts) = trial_merge(&copy.project, "HEAD", &head)?;
+    if !conflicts.is_empty() {
+        return Err(Refused::Conflicts(conflicts).into());
+    }
+    check_filters(&copy.project, &merged, Some("HEAD"))?;
+    let note = format!("Merge {}", copy.branch);
+    let mut args = identity(&copy.project);
+    args.extend(["merge", "--quiet", "--no-gpg-sign", "-m", &note, &head]);
+    let out = in_project(&copy.project, &args)?;
+    if !out.status.success() {
+        // git refuses before it writes anything when files not committed in the project are in the way.
+        return refuse(format!("The project was left as it was: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    copy.base = head;
+    save(store, &copy)?;
+    Ok(into)
+}
+
+/// What publishing did.
+#[derive(Debug, Clone, Serialize)]
+pub struct Published {
+    pub branch: String,
+    /// The pull request, when GitHub's `gh` could open one.
+    pub url: Option<String>,
+    pub note: Option<String>,
+}
+
+/// Push the copy's branch to the project's remote and open a pull request with `gh`. Uses the owner's
+/// own git and `gh` sign-ins. The owner asks for this each time.
+pub fn publish(store: &Store, session_id: &str, seen: &str, title: &str, body: &str) -> Result<Published> {
+    let copy = open(store, session_id)?;
+    let (tree, _) = copy.snapshot()?;
+    if tree != seen {
+        return Err(Refused::Changed.into());
+    }
+    if copy.merging.is_some() || copy.git_text(&["rev-parse", &format!("{}^{{tree}}", copy.branch_ref())])? != tree {
+        return refuse("Save the copy's changes first.");
+    }
+    let remote = Some(copy.from_branch.as_str()).filter(|b| !b.is_empty()).and_then(|b| project_text(&copy.project, &["config", &format!("branch.{b}.remote")]).ok()).filter(|r| !r.is_empty() && r != ".").unwrap_or_else(|| "origin".into());
+    if project_text(&copy.project, &["remote", "get-url", &remote]).is_err() {
+        return refuse("This project has no remote to publish to.");
+    }
+    let refspec = format!("{0}:{0}", copy.branch_ref());
+    checked("Publishing the branch", in_project(&copy.project, &["push", "--quiet", "--set-upstream", &remote, &refspec])?)?;
+    let mut done = Published { branch: copy.branch.clone(), url: None, note: None };
+    let mut gh = Command::new("gh");
+    gh.current_dir(&copy.project).stdin(Stdio::null()).env("GH_PROMPT_DISABLED", "1");
+    gh.args(["pr", "create", "--head", &copy.branch, "--title", title, "--body", body]);
+    if !copy.from_branch.is_empty() {
+        gh.args(["--base", &copy.from_branch]);
+    }
+    match gh.output() {
+        Ok(out) if out.status.success() => done.url = text(&out).lines().rev().find(|l| l.starts_with("https://")).map(String::from),
+        Ok(out) => done.note = Some(format!("The branch is published, but no pull request was opened: {}", crate::util::redact_secrets(String::from_utf8_lossy(&out.stderr).trim()))),
+        Err(_) => done.note = Some("The branch is published. Install GitHub's gh command to open pull requests from here.".into()),
+    }
+    Ok(done)
+}
+
+/// Throw the copy and its branch away. Refused while the project lacks some of its work, unless
+/// `sure`. What git can keep stays under `refs/heron/thrown-away/`, and that commit is returned.
+/// Files git ignores (installed packages, `.env`) are gone.
+pub fn discard(store: &Store, session_id: &str, sure: bool) -> Result<Option<String>> {
+    let mut copy = open(store, session_id)?;
+    let mut kept = None;
+    if copy.path.is_dir() {
+        // Nothing a filter would have changed may stop the owner from throwing a copy away.
+        let (tree, skipped) = copy.snapshot_filtering(false)?;
+        let work = copy.files_between(&copy.base, &tree)?.len() + skipped.len();
+        if work > 0 && !sure {
+            return Err(Refused::HasWork(work).into());
+        }
+        let head = copy.head()?;
+        let commit = copy.commit_tree(&tree, &[&head], "Heron: a copy that was thrown away")?;
+        let name = copy.branch.rsplit('/').next().unwrap_or("copy");
+        checked("git update-ref", copy.git(None, &["update-ref", &format!("refs/heron/thrown-away/{name}"), &commit], None)?)?;
+        kept = Some(commit);
+        // git checks this link before it removes a copy, and the agent may have changed it.
+        let link = copy.path.join(".git");
+        let _ = if link.is_dir() && !link.is_symlink() { std::fs::remove_dir_all(&link) } else { std::fs::remove_file(&link) };
+        std::fs::write(&link, format!("gitdir: {}\n", copy.git_dir.display()))?;
+        let path = copy.path.to_string_lossy().into_owned();
+        checked("Removing the copy", in_project(&copy.project, &["worktree", "remove", "--force", &path])?)?;
+    } else {
+        let _ = in_project(&copy.project, &["worktree", "prune"]);
+    }
+    copy.state = State::Discarded;
+    save(store, &copy)?;
+    if kept.is_some() {
+        let _ = in_project(&copy.project, &["branch", "-D", "--quiet", &copy.branch]);
+    }
+    Ok(kept)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_patch_is_split_into_its_files() {
+        let file = |path: &str| ChangedFile { path: path.into(), status: "changed", added: Some(1), removed: Some(0) };
+        let patch = "diff --git a/a.txt b/a.txt\nindex 1..2 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1,2 @@\n one\n+diff --git a/x b/x\n\
+                     diff --git a/link b/link\ndeleted file mode 100644\n--- a/link\n+++ /dev/null\n@@ -1 +0,0 @@\n-text\n\
+                     diff --git a/link b/link\nnew file mode 120000\n--- /dev/null\n+++ b/link\n@@ -0,0 +1 @@\n+a.txt\n\
+                     diff --git a/p.png b/p.png\nBinary files a/p.png and b/p.png differ\n";
+        let mut seen = Changes { tree: String::new(), files: ["a.txt", "link", "p.png"].map(file).into(), patch: patch.into(), patch_cut: false, unsaved: true, behind: 0, skipped: vec![] };
+        assert_eq!(
+            seen.lines_by_file(),
+            [
+                (vec!["@@ -1 +1,2 @@", " one", "+diff --git a/x b/x"], false),
+                (vec!["@@ -1 +0,0 @@", "-text", "@@ -0,0 +1 @@", "+a.txt"], false),
+                (vec![], false),
+            ]
+        );
+        // A patch that was too long says so for the file it stops in and for every file after it.
+        seen.patch.truncate(patch.find("+diff").unwrap());
+        seen.patch_cut = true;
+        assert_eq!(seen.lines_by_file().iter().map(|(lines, cut)| (lines.len(), *cut)).collect::<Vec<_>>(), [(2, true), (0, true), (0, true)]);
+    }
+}

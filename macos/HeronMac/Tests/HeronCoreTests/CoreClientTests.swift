@@ -399,6 +399,15 @@ final class CoreClientTests: XCTestCase {
         }
     }
 
+    func testAMessageSentDuringAReplyIsKeptOrStartsItsOwn() async throws {
+        let busy = makeClient { _ in .init(202, json: #"{"session_id":"s1","waiting":{"id":"w1","text":"hi","when":"next","held":false,"created_at":1795003200}}"#) }
+        let kept = try await busy.sendWhileBusy(sessionID: "s1", message: "hi", when: .next)
+        XCTAssertEqual(kept, .waiting(WaitingMessage(id: "w1", text: "hi", when: .next)))
+        let gone = makeClient { _ in .init(200, json: #"{"removed":{"id":"w1","text":"hi","when":"next","held":true,"created_at":1795003200}}"#) }
+        let words = try await gone.removeWaiting(sessionID: "s1", id: "w1")
+        XCTAssertEqual(words, "hi")
+    }
+
     func testStatusCodesBecomeTheErrorsScreensReactTo() async throws {
         let busy = makeClient { _ in .init(409, json: #"{"error":"session_busy","message":"Heron is still replying."}"#) }
         do { _ = try await busy.sendMessage(sessionID: "s1", message: "hi", title: nil); XCTFail("expected sessionBusy") } catch {
@@ -496,6 +505,19 @@ final class CoreClientTests: XCTestCase {
         XCTAssertNil(try body(StubProtocol.seen[2])["model"], "an edit that says nothing about the model keeps it")
     }
 
+    func test_whoAnAgentIsIsSentAndReadBack() async throws {
+        let one = #"{"id":"mango","name":"Mango","call_names":[],"instructions":"","mode_ceiling":"ask","identity":{"title":"Garden keeper","personality":"Patient.","expertise":["roses"]}}"#
+        let client = makeClient { _ in .init(200, json: one) }
+        let who = AgentIdentity(title: "Garden keeper", personality: "Patient.", expertise: ["roses"])
+        let edited = try await client.editAgent(id: "mango", instructions: "", ceiling: .ask, voice: nil, model: nil, account: nil, identity: who)
+        XCTAssertEqual(edited.identity, who)
+        let sent = try body(StubProtocol.seen[0])["identity"] as? [String: Any]
+        XCTAssertEqual(sent?["title"] as? String, "Garden keeper")
+        XCTAssertEqual(sent?["expertise"] as? [String], ["roses"])
+        _ = try await client.editAgent(id: "mango", instructions: "", ceiling: .ask)
+        XCTAssertNil(try body(StubProtocol.seen[1])["identity"], "an edit that says nothing about it keeps it")
+    }
+
     func test_anAgentWithoutAModelDecodesAsSameAsHeron() throws {
         let agents = try CoreWire.agents(Data(#"[{"id":"heron","name":"Heron","call_names":["heron"],"instructions":"","mode_ceiling":"ask","model":null},{"id":"mango","name":"Mango","call_names":[],"instructions":"","mode_ceiling":"ask"},{"id":"lux","name":"Lux","call_names":[],"instructions":"","mode_ceiling":"ask","model":""}]"#.utf8))
         XCTAssertEqual(agents.map(\.model), [nil, nil, nil])
@@ -591,6 +613,43 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(try body(StubProtocol.seen[0])["action"] as? String, "approve")
     }
 
+    func testDontSuggestAgainNamesItsScope() async throws {
+        let client = makeClient { _ in .init(200, json: #"{"status":"dismissed","rule_id":1}"#) }
+        try await client.answerSuggestion(id: 9, answer: .neverSource)
+        try await client.answerSuggestion(id: 9, answer: .neverKind)
+        try await client.answerSuggestion(id: 9, answer: .snooze)
+        let seen = StubProtocol.seen
+        XCTAssertEqual(try body(seen[0]) as NSDictionary, ["action": "never", "scope": "source"] as NSDictionary)
+        XCTAssertEqual(try body(seen[1]) as NSDictionary, ["action": "never", "scope": "kind"] as NSDictionary)
+        XCTAssertEqual(try body(seen[2]) as NSDictionary, ["action": "snooze"] as NSDictionary)
+    }
+
+    func testProactivityIsReadAndSavedThroughAwareness() async throws {
+        let client = makeClient { _ in .init(200, json: #"{"enabled":false,"proactive":"suggest","sources":["mail","code","later"],"cards_last_pass":{"ts":1795000000,"status":"held_subscription","items":0,"cards":0}}"#) }
+        let saved = try await client.setProactivity(level: "suggest", sources: [.mail, .code])
+        XCTAssertEqual(saved.sources, [.mail, .code], "a source this app does not know is left out")
+        XCTAssertEqual(saved.lastStatus, "held_subscription")
+        XCTAssertTrue(saved.isOn)
+        XCTAssertEqual(StubProtocol.seen.map(\.path), ["/api/awareness"])
+        XCTAssertEqual(try body(StubProtocol.seen[0]) as NSDictionary, ["proactive": "suggest", "sources": ["mail", "code"]] as NSDictionary)
+    }
+
+    func testWatchingIsReadChangedAndFed() async throws {
+        let client = makeClient { _ in .init(200, json: #"{"apps":true,"screen":false,"keys":false,"exclude":["com.a"],"held":3,"held_since":null,"retention_days":14,"paused":true,"paused_until":null}"#) }
+        let got = try await client.setWatching(WatchChange(apps: true, pause: .untilResumed))
+        XCTAssertEqual(got, WatchSettings(apps: true, exclude: ["com.a"], paused: true, held: 3))
+        try await client.sendVisits([WatchVisit(start: 1, end: 2, app: "Mail", bundle: "com.apple.mail", title: "Inbox")])
+        XCTAssertEqual(StubProtocol.seen.map(\.path), ["/api/observe", "/api/observe/visits"])
+        XCTAssertEqual(try body(StubProtocol.seen[0]) as NSDictionary, ["apps": true, "pause_minutes": NSNull()] as NSDictionary)
+    }
+
+    func testABotsOfferCarriesItsBriefAndEvidence() throws {
+        let offer = #"[{"id":3,"ts":1795000000,"kind":"bot_offer","class":"run","title":"Tidy","why":"w","status":"new","evidence":[{"label":"Offered by Mango"}],"params":{"brief":"Sort the notes."}}]"#
+        let s = try XCTUnwrap(CoreWire.suggestions(Data(offer.utf8)).first)
+        XCTAssertEqual(s.brief, "Sort the notes.")
+        XCTAssertEqual(s.evidence, ["Offered by Mango"])
+    }
+
     func testCLIModelIsSavedAsCliModel() async throws {
         let client = makeClient { _ in .init(200, json: "{}") }
         try await client.setCLIModel("opencode/deepseek-v4.1-flash-free")
@@ -638,6 +697,18 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(try body(seen[1])["allow_unattended_subscription"] as? Bool, true)
         XCTAssertEqual(try body(seen[2])["enabled"] as? Bool, true)
         XCTAssertEqual(try body(seen[4])["version"] as? String, "2.3.0")
+    }
+
+    func testTheTokenSaverPostsOnlyItsOwnKeyAndReadsTheReportBack() async throws {
+        let report = #"{"budget":{"month":{"used":5}},"models":[],"axiom":{"enabled":false,"saved_today":0,"saved_month":7}}"#
+        let client = makeClient { _ in .init(200, json: report) }
+        let usage = try await client.setAxiom(false)
+        XCTAssertEqual(usage.axiom, TokenSaver(enabled: false, savedToday: 0, savedMonth: 7))
+        let seen = try XCTUnwrap(StubProtocol.seen.last)
+        XCTAssertEqual(seen.method, "POST")
+        XCTAssertEqual(seen.path, "/api/usage")
+        XCTAssertEqual(try body(seen)["axiom"] as? Bool, false)
+        XCTAssertEqual(try body(seen).count, 1, "limits and routing stay as they are")
     }
 
     func testProvidersJoinTheSettingsRoute() async throws {

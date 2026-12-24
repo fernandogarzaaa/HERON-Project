@@ -897,7 +897,7 @@ pub fn too_broad(folder: &Path) -> bool {
     })
 }
 
-fn expand_tilde(raw: &str) -> PathBuf {
+pub(crate) fn expand_tilde(raw: &str) -> PathBuf {
     if raw == "~" {
         dirs::home_dir().unwrap_or_default()
     } else if let Some(rest) = raw.strip_prefix("~/") {
@@ -1234,7 +1234,9 @@ impl ReadRoots {
     /// The roots for one configuration, built once per `(cfg.home, llm.cli_config_dir, the CLI
     /// config-folder variables)` and shared, so changing any of those builds a new one.
     pub fn of(cfg: &Config) -> Arc<ReadRoots> {
-        let env: Vec<(String, String)> = config_dir_vars().iter().filter_map(|v| std::env::var(v).ok().map(|value| (v.to_string(), value))).collect();
+        let mut env: Vec<(String, String)> = config_dir_vars().iter().filter_map(|v| std::env::var(v).ok().map(|value| (v.to_string(), value))).collect();
+        // A turn on a model account keeps the other logins' folders refused too.
+        env.extend(cfg.llm.other_config_dirs.iter().map(|d| (String::new(), crate::cli_llm::normalize_config_dir(d.trim()))));
         let key: RootsKey = (cfg.home.clone(), cfg.llm.cli_config_dir.clone(), env);
         static CACHE: OnceLock<Mutex<HashMap<RootsKey, Arc<ReadRoots>>>> = OnceLock::new();
         let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());

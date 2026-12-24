@@ -47,6 +47,14 @@ enum Cmd {
         prompt: Vec<String>,
         #[arg(short, long)]
         session: Option<String>,
+        /// Work in a new copy of this git project, so the project itself does not change
+        #[arg(long, conflicts_with = "session")]
+        copy: bool,
+    },
+    /// Copies of a project that conversations work in: see, save, bring in, publish, throw away
+    Copy {
+        #[command(subcommand)]
+        action: Option<CopyCmd>,
     },
     /// Start the app in your browser, with the scheduler running
     Serve {
@@ -126,6 +134,11 @@ enum Cmd {
         #[arg(long)]
         restore_anyway: Option<String>,
     },
+    /// Find unfinished sessions in your other AI tools (Codex, Claude Code)
+    Inherit {
+        #[command(subcommand)]
+        action: Option<InheritCmd>,
+    },
     /// Show how many tokens have been used, what is left and where the month is heading
     Usage,
     /// Serve Heron's memory and tasks to other apps over MCP (stdio)
@@ -140,6 +153,77 @@ enum Cmd {
     Restore {
         /// The copy to restore (one made by `heron backup`, or one Heron made before an upgrade)
         file: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum InheritCmd {
+    /// List the unfinished sessions (the default)
+    List {
+        /// Include finished and running sessions
+        #[arg(long)]
+        all: bool,
+    },
+    /// Show which AI tools are on this computer; opens no session
+    Tools,
+    /// Let Heron read the sessions those tools keep
+    On,
+    /// Stop reading them
+    Off,
+    /// At a usage limit, go on with another account at once (auto) or ask first (ask)
+    OnLimit { choice: LimitChoice },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum LimitChoice {
+    Auto,
+    Ask,
+}
+
+#[derive(Subcommand)]
+enum CopyCmd {
+    /// List the copies (default)
+    List,
+    /// Show what a conversation changed in its copy
+    Show {
+        /// The conversation's id (or unique prefix)
+        id: String,
+        /// Also print the changed lines
+        #[arg(long)]
+        patch: bool,
+    },
+    /// Save the changes as a commit on the copy's branch
+    Save {
+        id: String,
+        /// What changed, in a few words
+        #[arg(short, long)]
+        message: String,
+    },
+    /// Bring the project's newer commits into the copy
+    Update { id: String },
+    /// Bring the copy's changes into the project
+    BringIn {
+        id: String,
+        /// What changed, for changes not saved yet
+        #[arg(short, long)]
+        message: Option<String>,
+        /// Do not ask first
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Push the copy's branch and open a pull request with `gh`
+    Publish {
+        id: String,
+        /// The pull request's title (default: the conversation's title)
+        #[arg(short, long)]
+        title: Option<String>,
+    },
+    /// Throw the copy away
+    Discard {
+        id: String,
+        /// Even when the project does not have its changes
+        #[arg(short, long)]
+        yes: bool,
     },
 }
 
@@ -356,7 +440,7 @@ fn terminal_sink() -> EventSink {
                 newline_if_needed(&mut out);
                 let _ = writeln!(out, "{}", st.dim(&format!("  {n}")));
             }
-            Event::Usage(_) => {}
+            Event::Usage(_) | Event::MessageTaken { .. } => {}
             Event::Model { name, why } => {
                 let _ = writeln!(out, "{}", st.dim(&format!("  model: {name} ({why})")));
             }
@@ -410,6 +494,115 @@ fn ensure_risk_notice(app: &App) -> Result<()> {
     }
     eprintln!("Heron does not run until its risk notice is accepted.");
     std::process::exit(RISK_NOTICE_EXIT);
+}
+
+fn print_changes(changes: &heron::project_copy::Changes) {
+    if changes.files.is_empty() {
+        println!("No changes.");
+    }
+    for f in &changes.files {
+        let lines = match (f.added, f.removed) {
+            (Some(a), Some(r)) => format!("+{a} -{r}"),
+            _ => "not text".into(),
+        };
+        println!("  {:<8} {}  {lines}", f.status, f.path);
+    }
+    if !changes.skipped.is_empty() {
+        println!("Left out, because they are git projects of their own: {}", changes.skipped.join(", "));
+    }
+    if changes.behind > 0 {
+        println!("The project has {} newer commit(s). `heron copy update` brings them into the copy.", changes.behind);
+    }
+}
+
+fn project_copies(app: &App, action: CopyCmd) -> Result<()> {
+    use heron::project_copy as pc;
+    let store = &app.store;
+    match action {
+        CopyCmd::List => {
+            let open: Vec<_> = pc::all(store)?.into_iter().filter(|c| c.state == pc::State::Open).collect();
+            if open.is_empty() {
+                println!("No copies. `heron run --copy \"...\"` in a git project starts one.");
+            }
+            for c in open {
+                let what = match pc::changes(store, &c.session_id) {
+                    Ok(ch) if ch.files.is_empty() => "nothing the project lacks".to_string(),
+                    Ok(ch) => format!("{} file(s) changed{}", ch.files.len(), if ch.unsaved { ", not saved" } else { "" }),
+                    Err(e) => format!("{e:#}"),
+                };
+                println!("{}  {}\n    {} · {what}", &c.session_id[..8], store.session_title(&c.session_id), c.path.display());
+            }
+        }
+        CopyCmd::Show { id, patch } => {
+            let changes = pc::changes(store, &store.resolve_session(&id)?)?;
+            print_changes(&changes);
+            if patch {
+                println!("\n{}", changes.patch);
+                if changes.patch_cut {
+                    println!("(cut: the rest is too long to show)");
+                }
+            }
+        }
+        CopyCmd::Save { id, message } => {
+            let id = store.resolve_session(&id)?;
+            let seen = pc::changes(store, &id)?;
+            match pc::commit(store, &id, &seen.tree, &message)? {
+                Some(commit) => println!("Saved as {}.", &commit[..10]),
+                None => println!("Nothing new to save."),
+            }
+        }
+        CopyCmd::Update { id } => {
+            let id = store.resolve_session(&id)?;
+            let conflicts = pc::update(store, &id)?;
+            if conflicts.is_empty() {
+                println!("The copy has the project's latest commits.");
+            } else {
+                println!("These files changed in both and now carry conflict marks: {}\nAsk Heron to settle them: heron run --session {} \"settle the conflicts\"", conflicts.join(", "), &id[..8]);
+            }
+        }
+        CopyCmd::BringIn { id, message, yes } => {
+            let id = store.resolve_session(&id)?;
+            let seen = pc::changes(store, &id)?;
+            print_changes(&seen);
+            if !yes && !seen.files.is_empty() && !confirm("Bring these into the project?")? {
+                return Ok(());
+            }
+            let into = pc::merge(store, &id, &seen.tree, &message.unwrap_or_else(|| title_or(app, &id)))?;
+            println!("Done. The changes are on '{into}' in the project.");
+        }
+        CopyCmd::Publish { id, title } => {
+            let id = store.resolve_session(&id)?;
+            let seen = pc::changes(store, &id)?;
+            let done = pc::publish(store, &id, &seen.tree, &title.unwrap_or_else(|| title_or(app, &id)), "")?;
+            println!("Published {}.", done.branch);
+            for line in done.url.iter().chain(&done.note) {
+                println!("{line}");
+            }
+        }
+        CopyCmd::Discard { id, yes } => {
+            if let Some(kept) = pc::discard(store, &store.resolve_session(&id)?, yes)? {
+                println!("Thrown away. To get it back: git branch recovered {}", &kept[..10]);
+            } else {
+                println!("Thrown away.");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn confirm(question: &str) -> Result<bool> {
+    if !std::io::stdin().is_terminal() {
+        bail!("nobody is here to answer; add --yes to go ahead");
+    }
+    print!("{question} [y/N] ");
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
+}
+
+fn title_or(app: &App, session_id: &str) -> String {
+    Some(app.store.session_title(session_id)).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "Work from Heron".into())
 }
 
 async fn turn(app: &App, agent: &Agent, session: &mut Session, input: &str) -> Result<String> {
@@ -541,6 +734,49 @@ async fn repl(app: Arc<App>, mut session: Session) -> Result<()> {
         }
     }
     let _ = rl.save_history(&history);
+    Ok(())
+}
+
+fn inherit_cmd(app: &App, action: InheritCmd) -> Result<()> {
+    use heron::inherit::{self, Stop};
+    let cfg = app.cfg();
+    match action {
+        InheritCmd::On | InheritCmd::Off => {
+            let on = matches!(action, InheritCmd::On);
+            app.update_config(heron::app::ConfigChange::edit(|c| c.inherit.enabled = on))?;
+            println!("{}", if on { "Heron can now read the sessions of your other AI tools. See them with `heron inherit`.\nWhen an account reaches its usage limit, Heron sends the conversation to another of your model accounts and goes on there. To be asked first: `heron inherit on-limit ask`." } else { "Heron no longer reads the sessions of your other AI tools." });
+        }
+        InheritCmd::OnLimit { choice } => {
+            use heron::config::OnLimit;
+            let on_limit = if matches!(choice, LimitChoice::Auto) { OnLimit::Auto } else { OnLimit::Ask };
+            app.update_config(heron::app::ConfigChange::edit(|c| c.inherit.on_limit = on_limit))?;
+            println!("{}", if on_limit == OnLimit::Auto { "At a usage limit, Heron goes on with another model account by itself." } else { "At a usage limit, Heron asks before it goes on with another model account." });
+        }
+        InheritCmd::Tools => {
+            for t in inherit::tools(&cfg.home)?.iter().filter(|t| t.present) {
+                println!("{:<20} {}", t.name, if t.readable { "sessions can be continued" } else { "found; Heron can't read its sessions yet" });
+            }
+        }
+        InheritCmd::List { .. } if !cfg.inherit.enabled => println!("Session inheritance is off. Turn it on with `heron inherit on`."),
+        InheritCmd::List { all } => {
+            let sessions = if all { inherit::list(&cfg)? } else { inherit::unfinished(&cfg)? };
+            if sessions.is_empty() {
+                println!("no {}sessions in the last {} days", if all { "" } else { "unfinished " }, cfg.inherit.days);
+            }
+            for f in sessions {
+                let why = match &f.stop {
+                    Stop::Limited { resets_at: Some(t), .. } => format!("usage limit until {}", fmt_ts(*t)),
+                    Stop::Limited { .. } => "usage limit".into(),
+                    Stop::Interrupted => "interrupted".into(),
+                    Stop::Failed { detail } => format!("error: {detail}"),
+                    Stop::Refused => "declined by the provider".into(),
+                    Stop::Running => "running".into(),
+                    Stop::Finished => "finished".into(),
+                };
+                println!("{}  {}  {}\n    {}\n    {}", fmt_ts(f.last_activity), f.tool, why, f.title, f.folder);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1127,7 +1363,7 @@ async fn real_main() -> Result<()> {
             };
             repl(app, session).await
         }
-        Cmd::Run { prompt, session } => {
+        Cmd::Run { prompt, session, copy } => {
             let mut text = prompt.join(" ");
             if !std::io::stdin().is_terminal() {
                 let mut piped = String::new();
@@ -1143,9 +1379,18 @@ async fn real_main() -> Result<()> {
                 Some(id) => Session::load(&app.store, &id)?,
                 None => Session::create(&app.store, "")?,
             };
+            if copy {
+                let (made, uncommitted) = heron::project_copy::create(&app.store, &app.cfg(), &session.id, &app.workspace, &heron::util::preview(&text, 40))?;
+                app.store.set_session_title(&session.id, &heron::util::preview(&text, 60))?;
+                eprintln!("Working in a copy: {}\nConversation {}. See its changes with `heron copy show {}`.", made.path.display(), session.id, &session.id[..8]);
+                if uncommitted > 0 {
+                    eprintln!("{uncommitted} file(s) not committed in the project are not in the copy.");
+                }
+            }
             let agent = app.agent(Arc::new(TerminalApprover));
             turn(&app, &agent, &mut session, &text).await.map(|_| ())
         }
+        Cmd::Copy { action } => project_copies(&app, action.unwrap_or(CopyCmd::List)),
         Cmd::Serve { port, no_open, print_endpoint } => {
             let cfg = app.cfg();
             if print_endpoint {
@@ -1187,6 +1432,7 @@ async fn real_main() -> Result<()> {
             }
         }
         Cmd::Sessions => list_sessions(&app),
+        Cmd::Inherit { action } => inherit_cmd(&app, action.unwrap_or(InheritCmd::List { all: false })),
         Cmd::Memory { action } => memory_cmd(&app, action.unwrap_or(MemoryCmd::List)).await,
         Cmd::Tasks => list_tasks(&app),
         Cmd::Schedules => list_schedules(&app),
@@ -1216,6 +1462,8 @@ async fn real_main() -> Result<()> {
             }
             println!("{:<12} {}", "Effort", r.level_label);
             println!("{:<12} {}", "Routing", if r.routing { format!("simple requests go to {}, the rest to {}", r.fast_model, r.main_model) } else { format!("everything goes to {}", r.main_model) });
+            let saved = |v: i64| format!("{}{}", if v < 0 { "-" } else { "" }, n(v.unsigned_abs()));
+            println!("{:<12} {}", "AXIOM", if r.axiom.enabled { format!("about {} tokens not sent today, {} this month", saved(r.axiom.saved_today), saved(r.axiom.saved_month)) } else { "off".into() });
             if !r.models.is_empty() {
                 println!("\nThis month by model:");
                 for (model, tin, tout, calls) in &r.models {

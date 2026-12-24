@@ -10,6 +10,7 @@
 //! around the gate.
 
 use crate::agent::{Agent, Event, EventSink, Settled};
+use crate::hidden_text::reveal;
 use crate::llm::{FunctionCall, ToolCall};
 use crate::permissions::{Approval, ApprovalRequest, Call, Effect, Verdict};
 use crate::tools::ToolCtx;
@@ -335,7 +336,7 @@ impl Agent {
                 return (format!("Permission denied: {reason}. Do not retry or work around this; tell the user."), Settled::Refused);
             }
             Verdict::Ask => {
-                let req = ApprovalRequest { tool: RUN_PROGRAM.into(), summary: summary.clone(), risk: Effect::LocalRead, detail: preview(code, 2_000), tainted, args: args.clone(), session_id: ctx.session_id.clone(), always_rule: None, once_only: true };
+                let req = ApprovalRequest { tool: RUN_PROGRAM.into(), summary: reveal(&summary).into_owned(), risk: Effect::LocalRead, detail: reveal(&preview(code, 2_000)).into_owned(), tainted, args: args.clone(), session_id: ctx.session_id.clone(), always_rule: None, once_only: true };
                 if let Approval::Deny(reason) = self.approver.approve(&req).await {
                     let reason = reason.unwrap_or_else(|| "the user declined this action".into());
                     refused("denied-by-user", &reason, "Not allowed, so this was not done.");
@@ -578,6 +579,7 @@ mod tests {
             depth: 0,
             token_limit: None,
             model_pin: None,
+            takes_messages: false,
         };
         Rig { agent, llm, counted, outside, _ws: ws }
     }

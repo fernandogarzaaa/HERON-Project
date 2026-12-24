@@ -1,0 +1,98 @@
+import Foundation
+import Observation
+import HeronCore
+
+/// The office page: who is there, what each one is doing, and the looks. It asks the core only while the page is open.
+@MainActor
+@Observable
+public final class OfficeStore {
+    public let client: any CoreClientProtocol
+    public private(set) var now = OfficeNow()
+    public private(set) var loadState: LoadState = .idle
+    /// A look that was not saved.
+    public private(set) var lookError: String?
+    public var pickedID: String?
+
+    @ObservationIgnored private var isOpen = false
+    @ObservationIgnored private var soon: Task<Void, Never>?
+    @ObservationIgnored private var saves = 0
+    @ObservationIgnored private var lastTextIn: String?
+
+    public init(client: any CoreClientProtocol) { self.client = client }
+
+    public var picked: OfficeNow.Agent? { now.agents.first { $0.id == pickedID } }
+
+    public func load() async {
+        if loadState == .idle { loadState = .loading }
+        do {
+            let next = try JSONDecoder().decode(OfficeNow.self, from: try await client.office(.now))
+            // A look being saved is newer than what the core just said.
+            if saves == 0, next != now { now = next }
+            if loadState != .loaded { loadState = .loaded }
+            if let pickedID, !next.agents.contains(where: { $0.id == pickedID }) { self.pickedID = nil }
+        } catch is CancellationError {
+        } catch {
+            loadState = .failed(describe(error))
+        }
+    }
+
+    /// Runs while the page is open. Some states only pass with time (a finished run stops being news), so it also looks
+    /// again now and then.
+    public func watch() async {
+        isOpen = true
+        defer {
+            isOpen = false
+            soon?.cancel()
+            soon = nil
+            pickedID = nil
+        }
+        while !Task.isCancelled {
+            await load()
+            try? await Task.sleep(for: .seconds(20))
+        }
+    }
+
+    /// Something happened: look again soon, about twice a second at most.
+    public func handle(_ event: CoreEvent) {
+        guard isOpen else { return }
+        // Who speaks reaches the page through `AgentsStore.voices`. The core's answer stays the same.
+        switch event.kind {
+        case .agentVoice, .teamSaid: return
+        default: break
+        }
+        // A reply arrives in many pieces. Only the first one is news.
+        if case .text = event.kind {
+            if lastTextIn == event.sessionID { return }
+            lastTextIn = event.sessionID
+        } else {
+            lastTextIn = nil
+        }
+        guard soon == nil else { return }
+        soon = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, let self else { return }
+            self.soon = nil
+            await self.load()
+        }
+    }
+
+    /// Dresses the chosen agent now, then saves. nil goes back to its first look.
+    public func wear(_ look: AgentLook?) async {
+        guard let id = pickedID, let index = now.agents.firstIndex(where: { $0.id == id }), now.agents[index].saved else { return }
+        if let look { now.agents[index].look = look }
+        lookError = nil
+        saves += 1
+        let before = lastSave
+        let save = Task { [client] in
+            // One at a time, in order, so the last choice is the one that stays.
+            _ = await before?.result
+            _ = try await client.office(.wear(agent: id, look))
+        }
+        lastSave = save
+        do { try await save.value } catch { lookError = "The look was not saved. " + describe(error) }
+        saves -= 1
+        if saves == 0 { await load() }
+    }
+
+    @ObservationIgnored private var lastSave: Task<Void, Error>?
+}

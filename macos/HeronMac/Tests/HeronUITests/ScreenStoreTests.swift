@@ -212,13 +212,16 @@ final class ScreenStoreTests: XCTestCase {
     func testBusyConversationKeepsTheMessageAndShowsTheBusyCard() async throws {
         let client = try await makeClient()
         let chat = ChatStore(client: client)
-        await chat.send("Draft something")   // parks at its approval, so the session stays busy
+        client.seedSession(id: "s", title: "Drafts", origin: SessionSummary.typedOrigin)
+        await chat.open(id: "s")
+        // Sent from the phone: it parks at its approval, so the session stays busy without this app knowing.
+        _ = try await client.sendMessage(sessionID: "s", message: "Draft something", title: nil, agent: nil, attachments: [])
         chat.composer = "second message"
         await chat.send()
         XCTAssertEqual(chat.composer, "second message", "a busy conversation keeps the message in the box")
         XCTAssertEqual(chat.composerError?.title, "Heron is still working on this conversation")
         XCTAssertEqual(chat.composerError?.actions, [.stopReply])
-        await chat.stop()
+        _ = try await client.cancel(sessionID: "s")
     }
 
     func testRiskNoticeNotAcceptedAsksForTheNotice() async throws {
@@ -1467,6 +1470,8 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertEqual(model.selection, .inbox)
         XCTAssertEqual(model.inbox.selection, .parked(1))
         XCTAssertEqual(Destination.allCases.compactMap(\.shortcutDigit), [1, 2, 3, 4, 5, 6, 7, 8, 9])
+        XCTAssertNil(Destination.calls.shortcutDigit)
+        XCTAssertEqual(Destination.everyday + Destination.behindTheScenes, Destination.allCases, "the sidebar shows every page once, in shortcut order")
         XCTAssertEqual(Destination.runs.title, "Runs")
         XCTAssertEqual(Destination.runs.symbol, "list.bullet.indent")
         XCTAssertEqual(Destination.agents.symbol, "person.2")

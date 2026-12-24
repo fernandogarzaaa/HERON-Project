@@ -392,6 +392,27 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(agents[1].instructions, "Garden notes.")
         XCTAssertEqual(agents[1].modeCeiling, .readonly)
         XCTAssertEqual(agents[1].voice, AgentVoice(engine: "kokoro", voiceID: "af_heart"))
+        XCTAssertNil(agents[0].senses)
+        XCTAssertEqual(agents[1].senses, AgentSenses(see: .yes, hear: .no))
+    }
+
+    func testVoiceAndTeamEventsAndDrafts() throws {
+        let kind = { (json: String) in try XCTUnwrap(CoreWire.envelope(Data(json.utf8)).event).kind }
+        XCTAssertEqual(try kind(#"{"seq":1,"type":"agent_voice","agent_id":"mango","state":"speaking"}"#), .agentVoice(agentID: "mango", state: .speaking))
+        XCTAssertNil(try CoreWire.envelope(Data(#"{"seq":1,"type":"agent_voice","agent_id":"mango","state":"humming"}"#.utf8)).event, "a state from a newer core is skipped")
+        XCTAssertEqual(try kind(#"{"seq":2,"session_id":"s","run_id":"r","type":"team_said","bot":"Ada","speaker":"account:a1","text":"Done."}"#),
+                       .teamSaid(bot: "Ada", speaker: "account:a1", text: "Done."))
+        XCTAssertEqual(try kind(#"{"seq":3,"session_id":"s","type":"verdict","verdict":"outside","reason":"no_evidence","agent_id":"mango"}"#),
+                       .verdict(isOwner: false, reason: "no_evidence", agentID: "mango"))
+        XCTAssertEqual(try CoreWire.utteranceAnswer(Data(#"{"draft":"ship it"}"#.utf8)), .draft("ship it"))
+    }
+
+    func testSharedItemsGoWithASpokenTurn() throws {
+        var turn = SpokenUtterance(text: "what is this", source: .talk, startMs: 1, endMs: 2)
+        XCTAssertNil(CoreWire.utteranceBody(turn, sessionID: nil, agent: nil)["attachments"])
+        turn.attachments = [SharedItem(kind: .picture, name: "desk.jpg", data: Data([1, 2, 3])), SharedItem(kind: .document, name: "plan.pdf", text: "Buy a lamp.")]
+        let sent = try XCTUnwrap(CoreWire.utteranceBody(turn, sessionID: nil, agent: nil)["attachments"] as? [[String: String]])
+        XCTAssertEqual(sent, [["name": "desk.jpg", "data": "AQID"], ["name": "plan.pdf", "text": "Buy a lamp."]])
     }
 
     func testAgentIdAndCeilingClamp() {
@@ -729,6 +750,10 @@ final class ModelDecodingTests: XCTestCase {
         let usage = try CoreWire.usage(Data(json.utf8))
         XCTAssertEqual(usage.monthTokens, 1234)
         XCTAssertEqual(usage.days, [UsageDay(day: "This month", model: "anthropic/claude-sonnet-5.5", promptTokens: 1000, completionTokens: 234)])
+        XCTAssertNil(usage.axiom, "a core from before the token saver")
+        let saver = #","axiom":{"enabled":true,"saved_today":900,"saved_month":-40,"month":{"tools":-60,"results":20,"history":0}}}"#
+        let with = try CoreWire.usage(Data((json.dropLast() + saver).utf8))
+        XCTAssertEqual(with.axiom, TokenSaver(enabled: true, savedToday: 900, savedMonth: -40))
     }
 
     func testSettingsJoinTheConnectionsAwarenessAndPhoneRoutes() throws {

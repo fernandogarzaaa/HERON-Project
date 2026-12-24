@@ -195,6 +195,8 @@ struct PreviewData {
     var nevers: [NeverRule] = []
     /// When set, the next `removeNever` throws it (a test hook), so a screen can show a failed removal.
     var neverRemovalFailure: CoreError?
+    /// When set, the next `setAxiom` throws it (a test hook).
+    var axiomFailure: CoreError?
     /// `GET /api/ask-rules`. Empty in the sample, as on a fresh install.
     var askRules: [AskRule] = []
     /// When set, the next `connectSource` or `disconnectSource` throws it (a test hook).
@@ -230,6 +232,9 @@ struct PreviewData {
     /// Every `saveAPIKeyModel` call with the key left out, only whether one was sent (a test hook).
     var apiKeyModelSaves: [PreviewAPIKeySave] = []
     var awareness = true
+    var proactivity = ProactivitySettings()
+    var watching = WatchSettings()
+    var suggestionFailure: CoreError?
     var egress = "allowlist"
     var egressAllow = [
         "index.crates.io", "static.crates.io", "static.rust-lang.org", "github.com", "codeload.github.com",
@@ -252,6 +257,8 @@ struct PreviewData {
     var speech = PreviewSpeech.pcm([Data(count: 4_800)])
     var speakRequests: [PreviewSpeakRequest] = []
     var playedReports: [PreviewPlayedReport] = []
+    var voiceReports: [String] = []
+    var lastAttachments: [SharedItem] = []
     /// Agent Link: the switch and the urgent senders (`GET`/`POST /api/settings`), and what the Mac posted about the desk.
     var agentLink = false
     var urgentSenders: [String] = []
@@ -393,7 +400,7 @@ struct PreviewData {
         d.usage = UsageReport(days: [
             UsageDay(day: "2026-11-18", model: "Claude Code", promptTokens: 18_400, completionTokens: 3_100),
             UsageDay(day: "2026-11-17", model: "Claude Code", promptTokens: 22_900, completionTokens: 4_800),
-        ], monthTokens: 412_000)
+        ], monthTokens: 412_000, axiom: TokenSaver(enabled: true, savedToday: 9_600, savedMonth: 143_000))
         var s = PreviewSession(id: "s-friday", title: "Friday summary", now: h(-5))
         s.append(role: "user", content: "Summarise the week for the team.", now: h(-5))
         s.append(role: "assistant", content: "Three things shipped and one is blocked on review.", now: h(-5))

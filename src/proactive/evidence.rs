@@ -1,13 +1,18 @@
 //! What a pass reads: new mail and meetings about to start, numbered E1..En for the proposer.
 
 use super::catalog::Kind;
+use super::code::Unfinished;
 use super::rules;
-use crate::store::{KnowledgeItem, Store, SuggestionRule};
+use crate::store::{Card, KnowledgeItem, Store, SuggestionRule, Task};
 use serde_json::json;
 
 /// Caps per pass.
 pub const MAX_MAIL: usize = 8;
 pub const MAX_MEETINGS: usize = 6;
+pub const MAX_TASKS: usize = 5;
+pub const MAX_CODE: usize = 4;
+/// Characters of a task's notes the proposer sees.
+pub const TASK_NOTES: usize = 400;
 /// Characters of a body the proposer sees.
 pub const MAIL_EXCERPT: usize = 600;
 /// A meeting enters the prep window this long before it starts, and leaves it this close to it.
@@ -20,13 +25,39 @@ pub const FIRST_PASS_MAIL_SECS: i64 = 2 * 86_400;
 pub enum Source {
     Mail,
     Calendar,
+    /// The owner's open tasks.
+    Task,
+    /// Unfinished branches in the working folder (`super::code`).
+    Code,
+    /// What the owner is working on right now (`crate::observe`).
+    Activity,
+    /// Steps the owner repeats on this Mac (`crate::observe`); read when `activity` is on.
+    Routine,
+    /// Sessions other AI tools left unfinished (`super::session`).
+    Session,
+    /// An agent's own offer (`super::offer`).
+    Bot,
 }
 
 impl Source {
+    pub const ALL: [Source; 8] = [Source::Mail, Source::Calendar, Source::Task, Source::Code, Source::Activity, Source::Routine, Source::Session, Source::Bot];
+    /// The names `agent.proactive_sources` takes.
+    pub const SETTINGS: [&'static str; 6] = ["mail", "calendar", "tasks", "code", "sessions", "activity"];
+
+    pub fn parse(s: &str) -> Option<Source> {
+        Source::ALL.into_iter().find(|k| k.as_str() == s)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Source::Mail => "mail",
             Source::Calendar => "calendar",
+            Source::Task => "tasks",
+            Source::Code => "code",
+            Source::Activity => "activity",
+            Source::Routine => "routine",
+            Source::Session => "sessions",
+            Source::Bot => "bot",
         }
     }
 
@@ -36,6 +67,12 @@ impl Source {
         match self {
             Source::Mail => &[Kind::DraftReply],
             Source::Calendar => &[Kind::PrepMeeting],
+            Source::Task => &[Kind::DoTask],
+            Source::Code => &[Kind::FinishCode],
+            Source::Activity => &[Kind::HelpWith],
+            Source::Routine => &[Kind::AutomateRoutine],
+            Source::Session => &[Kind::ContinueSession],
+            Source::Bot => &[Kind::BotOffer],
         }
     }
 }
@@ -48,11 +85,13 @@ pub struct Evidence {
     pub source: Source,
     /// The knowledge source it came from (`google_email`, `calendar_local:<id>`, ...).
     pub origin: String,
-    /// The `knowledge` row id.
-    pub reference: i64,
+    /// What the card stores to name this item: `knowledge:<row>`, `task:<id>`, `code:<checkout>#<branch>`,
+    /// `activity:<hash>`, `routine:<hash>`, `inherit:<session>`.
+    pub reference: String,
     /// Fixed text Heron builds from the row's metadata, shown on the card.
     pub label: String,
-    /// What a "don't suggest this again" rule matches: the sender for mail, the event UID for meetings.
+    /// What a "don't suggest this again" rule matches: the sender for mail, the event UID for meetings,
+    /// the task's id, the checkout, the session's project folder, or the bot.
     pub key: String,
     /// The subject or event title (untrusted).
     pub title: String,
@@ -68,6 +107,12 @@ impl Evidence {
         let (name, body) = match self.source {
             Source::Mail => ("email", format!("From: {}\nReceived: {}\nSubject: {}\n\n{}", self.key, crate::util::fmt_ts(self.ts), self.title, self.excerpt)),
             Source::Calendar => ("meeting", format!("Title: {}\nStarts: {}\n{}", self.title, crate::util::fmt_ts(self.ts), self.excerpt)),
+            Source::Task => ("task", format!("Task: {}\nAdded: {}\n{}", self.title, crate::util::fmt_ts(self.ts), self.excerpt)),
+            Source::Code => ("code", format!("Checkout: {}\nBranch: {}\nLast touched: {}\n{}", self.key, self.title, crate::util::fmt_ts(self.ts), self.excerpt)),
+            Source::Activity => ("activity", format!("Window: {}\nLast in front: {}\n{}", self.title, crate::util::fmt_ts(self.ts), self.excerpt)),
+            Source::Routine => ("routine", format!("Steps: {}\n{}", self.title, self.excerpt)),
+            Source::Session => ("session", format!("Title: {}\nProject folder: {}\nLast touched: {}", self.title, self.key, crate::util::fmt_ts(self.ts))),
+            Source::Bot => ("offer", format!("Title: {}\n\n{}", self.title, self.excerpt)),
         };
         format!("{} {}\n{}", name, self.id, crate::util::wrap_untrusted(name, &body))
     }
@@ -75,7 +120,7 @@ impl Evidence {
     /// What the card stores: references and Heron's own label, never the model's restatement.
     pub fn stored(&self) -> serde_json::Value {
         let account = self.origin.split_once(':').map(|(_, a)| a).unwrap_or("default");
-        json!({"source": self.source.as_str(), "account": account, "ref": format!("knowledge:{}", self.reference), "label": self.label, "key": self.key})
+        json!({"source": self.source.as_str(), "account": account, "ref": self.reference, "label": self.label, "key": self.key})
     }
 }
 
@@ -110,7 +155,7 @@ pub fn mail_item(k: &KnowledgeItem) -> Option<Evidence> {
         id: String::new(),
         source: Source::Mail,
         origin: k.source.clone(),
-        reference: k.id,
+        reference: format!("knowledge:{}", k.id),
         label: format!("An email from {sender}, {}", crate::util::fmt_ts(k.ts)),
         key: sender,
         title: crate::util::preview(&k.title, 200),
@@ -126,7 +171,7 @@ pub fn meeting_item(k: &KnowledgeItem) -> Evidence {
         id: String::new(),
         source: Source::Calendar,
         origin: k.source.clone(),
-        reference: k.id,
+        reference: format!("knowledge:{}", k.id),
         label: format!("A meeting at {}", crate::util::fmt_ts(k.ts)),
         key: uid,
         title: crate::util::preview(&k.title, 200),
@@ -180,13 +225,101 @@ pub fn gather(store: &Store, sources: &[String], mail_after: i64, now: i64, rule
             }
             picked.extend(mail_item(k).filter(|e| !rules::excluded(ruleset, e)));
         }
-        picked.sort_by(|a, b| b.ts.cmp(&a.ts).then(b.reference.cmp(&a.reference)));
+        // Newest first; `mail` is in id order, so reversing first settles ties by the newer row.
+        picked.reverse();
+        picked.sort_by_key(|e| std::cmp::Reverse(e.ts));
         items.extend(picked);
     }
+    number(&mut items);
+    (items, cursor)
+}
+
+/// Give the items of a pass their IDs, in order.
+pub fn number(items: &mut [Evidence]) {
     for (i, e) in items.iter_mut().enumerate() {
         e.id = format!("E{}", i + 1);
     }
-    (items, cursor)
+}
+
+pub fn task_item(t: &Task) -> Evidence {
+    let due = t.due.as_deref().map(|d| format!("Due: {d}\n")).unwrap_or_default();
+    Evidence {
+        id: String::new(),
+        source: Source::Task,
+        origin: "tasks".into(),
+        reference: format!("task:{}", t.id),
+        label: match t.due.as_deref() {
+            Some(d) => format!("Your open task, due {}", crate::util::preview(d, 20)),
+            None => "Your open task".to_string(),
+        },
+        key: t.id.to_string(),
+        title: crate::util::preview(&t.title, 200),
+        excerpt: format!("{due}{}", t.notes.chars().take(TASK_NOTES).collect::<String>()),
+        ts: t.created_at,
+    }
+}
+
+pub fn code_item(c: &Unfinished) -> Evidence {
+    let mut state = vec![];
+    if c.unpushed > 0 {
+        state.push(format!("{} commit{} on no other branch or remote", c.unpushed, if c.unpushed == 1 { "" } else { "s" }));
+    }
+    if c.changed > 0 {
+        state.push(format!("{} changed file{} not committed", c.changed, if c.changed == 1 { "" } else { "s" }));
+    }
+    let state = state.join(", ");
+    Evidence {
+        id: String::new(),
+        source: Source::Code,
+        origin: "code".into(),
+        reference: format!("code:{}#{}", c.repo, c.branch),
+        label: format!("Branch {} in {}: {state}", c.branch, if c.repo == "." { "your working folder" } else { &c.repo }),
+        key: c.repo.clone(),
+        title: c.branch.clone(),
+        excerpt: format!("Last commit: {}\nState: {state}", c.subject),
+        ts: c.ts,
+    }
+}
+
+/// An item's state, so an unchanged task or branch the proposer passed over is not put to it on every pass.
+fn fingerprint(e: &Evidence, detail: &str) -> String {
+    crate::util::sha256_hex(format!("{}\n{}\n{}\n{detail}", e.reference, e.title, e.excerpt).as_bytes())[..24].to_string()
+}
+
+/// Open tasks, unfinished code and what `crate::observe` found (`observed`) that no recent card used and no recent pass showed, with the
+/// fingerprints to mark as seen once this pass has succeeded.
+pub fn gather_local(store: &Store, sources: &[String], unfinished: &[Unfinished], observed: Vec<Evidence>, recent: &[Card], now: i64, ruleset: &[SuggestionRule]) -> (Vec<Evidence>, Vec<String>) {
+    let on = |s: Source| sources.iter().any(|x| x == s.as_str());
+    let seen = super::code::seen(store, now);
+    let used: std::collections::HashSet<&str> = recent.iter().flat_map(|c| c.evidence.as_array().into_iter().flatten()).filter_map(|e| e["ref"].as_str()).collect();
+    let mut found = vec![];
+    if on(Source::Task) {
+        // Heron's own tasks are its follow-ups, not work to offer.
+        let mut tasks: Vec<Task> = store.list_tasks(Some("open")).unwrap_or_default().into_iter().filter(|t| t.owner != "heron").collect();
+        tasks.sort_by(|a, b| (a.due.is_none(), &a.due, a.priority, a.id).cmp(&(b.due.is_none(), &b.due, b.priority, b.id)));
+        found.push((MAX_TASKS, tasks.iter().map(|t| (task_item(t), String::new())).collect::<Vec<_>>()));
+    }
+    if on(Source::Code) {
+        found.push((MAX_CODE, unfinished.iter().map(|c| (code_item(c), c.tip.clone())).collect()));
+    }
+    found.push((observed.len(), observed.into_iter().map(|e| (e, String::new())).collect()));
+    let (mut items, mut marks) = (vec![], vec![]);
+    for (cap, group) in found {
+        let fresh = group
+            .into_iter()
+            .map(|(e, detail)| match e.source {
+                // Its reference names its state: the minutes and days in it change all the time.
+                Source::Activity | Source::Routine => (e.reference.clone(), e),
+                _ => (fingerprint(&e, &detail), e),
+            })
+            .filter(|(f, e)| !seen.contains(f) && !used.contains(e.reference.as_str()) && !rules::excluded(ruleset, e))
+            .take(cap);
+        for (f, e) in fresh {
+            marks.push(f);
+            items.push(e);
+        }
+    }
+    (items, marks)
 }
 
 #[cfg(test)]
@@ -194,11 +327,11 @@ pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn mail(id: &str, reference: i64, sender: &str, subject: &str) -> Evidence {
-        Evidence { id: id.into(), source: Source::Mail, origin: "google_email".into(), reference, label: format!("An email from {sender}"), key: sender.into(), title: subject.into(), excerpt: "body".into(), ts: 100 }
+        Evidence { id: id.into(), source: Source::Mail, origin: "google_email".into(), reference: format!("knowledge:{reference}"), label: format!("An email from {sender}"), key: sender.into(), title: subject.into(), excerpt: "body".into(), ts: 100 }
     }
 
     pub(crate) fn meeting(id: &str, reference: i64, title: &str, start: i64) -> Evidence {
-        Evidence { id: id.into(), source: Source::Calendar, origin: "calendar_local".into(), reference, label: "A meeting".into(), key: format!("uid-{reference}"), title: title.into(), excerpt: "When: soon".into(), ts: start }
+        Evidence { id: id.into(), source: Source::Calendar, origin: "calendar_local".into(), reference: format!("knowledge:{reference}"), label: "A meeting".into(), key: format!("uid-{reference}"), title: title.into(), excerpt: "When: soon".into(), ts: start }
     }
 
     #[test]
@@ -253,6 +386,29 @@ pub(crate) mod tests {
         let (items, cursor) = gather(&store, &mail, cursor.unwrap(), now, &[]);
         assert_eq!(items.len(), 1);
         assert!(cursor.unwrap() >= store.max_knowledge_id_all());
+    }
+
+    #[test]
+    fn local_items_are_offered_once_until_they_change() {
+        let store = Store::in_memory().unwrap();
+        let now = crate::util::now_ts();
+        store.add_task("Someday", "", 2, None).unwrap();
+        let soon = store.add_task("Send the report", "for Ana", 2, Some("2026-12-23")).unwrap();
+        let own = store.add_task("Check back", "", 1, None).unwrap();
+        store.set_task_owner(own, "heron").unwrap();
+        let mut branch = Unfinished { repo: "site".into(), branch: "feat/login".into(), tip: "abc1234".into(), subject: "wip".into(), unpushed: 2, changed: 0, ts: now - 90_000 };
+        let all = vec!["tasks".to_string(), "code".to_string()];
+        let (items, marks) = gather_local(&store, &all, std::slice::from_ref(&branch), vec![], &[], now, &[]);
+        let refs: Vec<&str> = items.iter().map(|e| e.reference.as_str()).collect();
+        assert_eq!(refs, [format!("task:{soon}").as_str(), "task:1", "code:site#feat/login"], "due first, Heron's own left out");
+        assert!(items[2].label.contains("2 commits on no other branch"));
+        crate::proactive::code::mark_seen(&store, marks.into_iter(), now);
+        assert!(gather_local(&store, &all, std::slice::from_ref(&branch), vec![], &[], now, &[]).0.is_empty());
+        branch.tip = "def5678".into();
+        assert_eq!(gather_local(&store, &all, std::slice::from_ref(&branch), vec![], &[], now, &[]).0.len(), 1, "new commits make it news again");
+        let rule = SuggestionRule { id: 1, kind: "finish_code".into(), source: "code".into(), key: "site".into(), label: String::new(), origin: "card".into(), created_at: 0 };
+        assert!(gather_local(&store, &all, std::slice::from_ref(&branch), vec![], &[], now, &[rule]).0.is_empty());
+        assert!(gather_local(&store, &["mail".to_string()], &[branch], vec![], &[], now, &[]).0.is_empty(), "sources that are off are not read");
     }
 
     #[test]

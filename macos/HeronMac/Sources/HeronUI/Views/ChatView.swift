@@ -9,6 +9,10 @@ struct ChatView: View {
     /// Open every reply's steps, as if "N steps" had been clicked. Snapshots use it to show tool output.
     var expandSteps = false
     @State private var showsProjects = false
+    @State private var picksFiles = false
+    @State private var showsCopies = false
+    @State private var reviewsCopy = false
+    @State private var isDropTarget = false
     @Environment(\.heronTheme) private var theme
     @Environment(\.heronTextScale) private var scale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -24,6 +28,7 @@ struct ChatView: View {
                         ForEach(model.intelligence.projects) { Text($0.name + ($0.archived ? " · Archived" : "")).tag(Optional($0.id)) }
                     }.disabled(chat.isRunning || !chat.messages.isEmpty)
                     Button("Projects…") { showsProjects = true }
+                    if !model.copies.copies.isEmpty { Button("Copies (\(model.copies.copies.count))") { showsCopies = true } }
                     if !chat.messages.isEmpty { Button("New conversation") { chat.startNewConversation() } }
                 }
                 if let error = chat.projectError { Text(error).font(.caption).foregroundStyle(.red) }
@@ -31,6 +36,10 @@ struct ChatView: View {
             }.padding(12)
             if model.organism.continuity.isVisible {
                 OrganismContinuityBar(store: model.organism)
+            }
+            if let team = chat.team { TeamBar(team: team, waiting: chat.liveApproval != nil).padding(.horizontal, Spacing.s6) }
+            if let copy = model.copies.copy(of: chat.currentSessionID) {
+                CopyBar(copy: copy, store: model.copies) { reviewsCopy = true }.padding(.horizontal, Spacing.s6)
             }
             if chat.messages.isEmpty && !chat.isRunning {
                 firstConversation
@@ -47,6 +56,16 @@ struct ChatView: View {
             }
         }
         .task { await model.intelligence.load() }
+        .task(id: chat.currentSessionID) {
+            await model.copies.load()
+            await model.copies.look(at: chat.currentSessionID)
+        }
+        .onChange(of: chat.isRunning) { _, _ in
+            guard !model.copies.copies.isEmpty else { return }
+            Task { await model.copies.refresh() }
+        }
+        .sheet(isPresented: $showsCopies) { CopiesView(model: model) }
+        .sheet(isPresented: $reviewsCopy) { CopyReviewView(model: model) }
         .sheet(isPresented: $showsProjects, onDismiss: { Task { await model.intelligence.load() } }) {
             SheetStore(model: model) { IntelligenceProjectsView(store: $0) }
         }
@@ -64,14 +83,19 @@ struct ChatView: View {
         VStack(spacing: Spacing.s5) {
             EmptyStateView(title: "What should we get done?",
                            text: "Heron works in \(model.state?.workspace ?? "~/Work"). It can read and write files there, run commands, search the web and remember what matters to you.")
+            if chat.currentSessionID == nil { NewCopyChoice(store: model.copies, workspace: model.state?.workspace ?? "~/Work") }
             HStack(spacing: Spacing.s2) {
                 starter("Prep my day") { Task { await model.prepMyDay() } }
                 starter("Tidy my Downloads folder") { Task { await chat.send("Tidy my Downloads folder.") } }
                 starter("Draft a reply to my latest email") { Task { await chat.send("Draft a reply to my latest email.") } }
             }
+            .opacity(startsInCopy ? 0 : 1).disabled(startsInCopy).accessibilityHidden(startsInCopy)
             .padding(.bottom, Spacing.s8)
         }
     }
+
+    /// The starters are not about a project, so they give way to the choice of one.
+    private var startsInCopy: Bool { chat.currentSessionID == nil && model.copies.startsInCopy }
 
     private func starter(_ title: String, action: @escaping () -> Void) -> some View {
         Button(title, action: action).buttonStyle(HButtonStyle(.secondary))
@@ -119,8 +143,21 @@ struct ChatView: View {
             if let error = chat.composerError {
                 ErrorCardView(card: error, model: model).frame(maxWidth: Spacing.chatColumn)
             }
+            if !chat.attachments.isEmpty || chat.readingAttachments > 0 { attachmentChips }
+            if chat.filesWaitForTheReply {
+                Text("Files can't be added to a reply. Send this message when Heron is done.")
+                    .font(HeronFont.sub).foregroundStyle(theme.ink2)
+                    .frame(maxWidth: Spacing.chatColumn, alignment: .leading)
+            }
+            if let error = chat.attachmentError {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(HeronFont.sub).foregroundStyle(theme.danger)
+                    .frame(maxWidth: Spacing.chatColumn, alignment: .leading)
+            }
+            if !chat.waiting.isEmpty { WaitingList(chat: chat) }
             HStack(alignment: .bottom, spacing: Spacing.s2) {
-                agentChip
+                attachMenu
+                if chat.team == nil { agentChip }
                 TextField(chat.composerPlaceholder, text: Bindable(chat).composer, axis: .vertical)
                     .textFieldStyle(.plain).lineLimit(1...6)
                     .disabled(chat.liveApproval != nil)
@@ -131,7 +168,17 @@ struct ChatView: View {
                         .buttonStyle(.plain).foregroundStyle(chat.isStopping ? theme.ink3 : theme.accent)
                         .disabled(chat.isStopping)
                         .accessibilityLabel(chat.isStopping ? "Stopping Heron" : "Stop Heron").help(chat.isStopping ? "Stopping…" : "Stop (Esc)")
-                } else {
+                }
+                if chat.addsToReply && chat.canSend {
+                    Button("After this reply") { Task { await chat.send(when: .next) } }
+                        .buttonStyle(HButtonStyle(.secondary))
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .help("Heron answers this once the reply is done (⌘Return)")
+                    Button { Task { await chat.send() } } label: { Image(systemName: "arrow.up.circle.fill").font(.title2) }
+                        .buttonStyle(.plain).foregroundStyle(theme.accent)
+                        .accessibilityLabel("Send now").help("Heron reads this at its next step (Return)")
+                }
+                if !chat.isRunning || chat.team != nil {
                     Button { Task { await chat.send() } } label: { Image(systemName: "arrow.up.circle.fill").font(.title2) }
                         .buttonStyle(.plain).foregroundStyle(chat.canSend ? theme.accent : theme.ink3)
                         .disabled(!chat.canSend)
@@ -140,7 +187,7 @@ struct ChatView: View {
             }
             .padding(Spacing.s3)
             .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(theme.raised))
-            .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).stroke(theme.cardBorder, lineWidth: theme.cardBorderWidth))
+            .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).stroke(isDropTarget ? theme.accent : theme.cardBorder, lineWidth: isDropTarget ? 2 : theme.cardBorderWidth))
             .frame(maxWidth: Spacing.chatColumn)
             if model.voice.microphoneIsOn {
                 Label("Microphone on", systemImage: "mic.fill")
@@ -184,8 +231,69 @@ struct ChatView: View {
         }
         .padding(Spacing.s4)
         .frame(maxWidth: .infinity)
+        .dropDestination(for: URL.self) { urls, _ in
+            let files = urls.filter(\.isFileURL)
+            guard !files.isEmpty else { return false }
+            Task { await chat.attach(files) }
+            return true
+        } isTargeted: { isDropTarget = $0 }
+        .fileImporter(isPresented: $picksFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            if case .success(let files) = result { Task { await chat.attach(files) } }
+        }
         .task { await model.agents.load() }
         .onChange(of: model.agents.agents) { _, agents in chat.keepSelection(among: agents) }
+    }
+
+    /// Pictures, recordings and documents for the next message. Files can also be dropped on the box.
+    private var attachMenu: some View {
+        Menu {
+            Button("Choose files…") { picksFiles = true }
+            Button("Paste picture or files") { Task { await chat.attachClipboard() } }
+                .keyboardShortcut("v", modifiers: [.command, .shift])
+        } label: {
+            Image(systemName: "paperclip").foregroundStyle(theme.ink2)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .disabled(chat.liveApproval != nil)
+        .help("Share a picture, a recording or a document")
+        .accessibilityLabel("Attach")
+    }
+
+    private var attachmentChips: some View {
+        HStack(spacing: Spacing.s2) {
+            ForEach(chat.attachments) { item in
+                HStack(spacing: 4) {
+                    Image(systemName: Self.symbol(for: item.kind))
+                    Text(item.name).lineLimit(1).truncationMode(.middle)
+                    Button { chat.removeAttachment(item.id) } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.plain).foregroundStyle(theme.ink3)
+                        .accessibilityLabel("Remove \(item.name)")
+                }
+                .font(HeronFont.sub).foregroundStyle(theme.ink)
+                .padding(.horizontal, Spacing.s2).padding(.vertical, 4)
+                .background(Capsule().fill(theme.raised))
+            }
+            if chat.readingAttachments > 0 { ProgressView().controlSize(.small).accessibilityLabel("Reading the file") }
+        }
+        .frame(maxWidth: Spacing.chatColumn, alignment: .leading)
+    }
+
+    private static func symbol(for voice: AgentVoiceState?) -> String {
+        switch voice {
+        case .speaking: "waveform"
+        case .listening: "ear"
+        case .idle, nil: "person.crop.circle"
+        }
+    }
+
+    private static func symbol(for kind: SharedItem.Kind) -> String {
+        switch kind {
+        case .picture: "photo"
+        case .recording: "waveform"
+        case .document: "doc.text"
+        }
     }
 
     /// Who the next message is for. Heron is always one of the choices.
@@ -198,7 +306,7 @@ struct ChatView: View {
             }
         } label: {
             HStack(spacing: 4) {
-                Image(systemName: "person.crop.circle")
+                Image(systemName: Self.symbol(for: model.agents.voices[chat.selectedAgentID]))
                 Text(chat.selectedAgentName).lineLimit(1)
             }
             .font(HeronFont.callout)
@@ -213,6 +321,51 @@ struct ChatView: View {
         .accessibilityLabel("Agent")
         .accessibilityValue(chat.selectedAgentName)
     }
+}
+
+// MARK: Waiting messages
+
+/// Above the box: what the owner sent while Heron was replying, until Heron reads it.
+private struct WaitingList: View {
+    let chat: ChatStore
+    @Environment(\.heronTheme) private var theme
+
+    var body: some View {
+        RowGroup {
+            ForEach(Array(chat.waiting.enumerated()), id: \.element.id) { index, message in
+                if index > 0 { RowDivider() }
+                row(message)
+            }
+        }
+        .frame(maxWidth: Spacing.chatColumn)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Messages waiting for Heron")
+    }
+
+    private func row(_ message: WaitingMessage) -> some View {
+        HStack(spacing: Spacing.s3) {
+            Image(systemName: message.held ? "pause.circle" : "clock").foregroundStyle(theme.ink3)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(message.text).foregroundStyle(theme.ink).lineLimit(2).help(message.text)
+                Text(ChatStore.note(on: message)).font(HeronFont.sub).foregroundStyle(theme.ink2)
+            }
+            Spacer(minLength: Spacing.s2)
+            if message.held { Button("Send") { release(message, .now) }.buttonStyle(HButtonStyle(.secondary)) }
+            Menu {
+                if !message.held {
+                    if message.when == .next { Button("Read at the next step") { release(message, .now) } }
+                    if message.when == .now { Button("Answer after this reply") { release(message, .next) } }
+                }
+                Button("Edit") { Task { await chat.editWaiting(message) } }
+                Button("Remove", role: .destructive) { Task { await chat.removeWaiting(message) } }
+            } label: { Image(systemName: "ellipsis") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .accessibilityLabel("Change this message")
+        }
+        .padding(.horizontal, Spacing.s3).padding(.vertical, Spacing.s2)
+    }
+
+    private func release(_ message: WaitingMessage, _ when: WaitingMessage.When) { Task { await chat.release(message, when: when) } }
 }
 
 // MARK: Messages
@@ -242,7 +395,9 @@ private struct MessageRow: View {
                            image: model.preferences.avatarStyle == .image ? NSImage(contentsOf: DisplayPreferences.avatarImageURL) : nil)
                 VStack(alignment: .leading, spacing: Spacing.s2) {
                     if !message.steps.isEmpty { ActivityTrack(steps: message.steps, finished: message.finished, startsExpanded: expandSteps) }
-                    if !message.text.isEmpty {
+                    if !message.text.isEmpty, model.chat.team != nil {
+                        MarkdownText(markdown: message.text, font: HeronFont.reading(scale: scale))
+                    } else if !message.text.isEmpty {
                         Text(message.text).font(HeronFont.reading(scale: scale)).foregroundStyle(theme.ink)
                             .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     }

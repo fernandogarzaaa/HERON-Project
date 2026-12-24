@@ -167,6 +167,14 @@ async fn task_add(args: &Value, ctx: &ToolCtx) -> Result<String> {
     Ok(format!("added task #{id}: {title}{}", if mine { " (yours to handle)" } else { "" }))
 }
 
+/// Puts a card in front of the owner. It starts nothing and changes nothing the owner keeps, so it never
+/// asks, even after outside content: that would be a question before a question. The caps, the owner's
+/// rules and the checks on the card's text hold whatever a page or an email talked the bot into.
+async fn offer_work(args: &Value, ctx: &ToolCtx) -> Result<String> {
+    let id = crate::proactive::offer::save(&ctx.store, &ctx.cfg, &ctx.session_id, arg_str(args, "title")?, arg_str(args, "why")?, arg_str(args, "brief")?, crate::util::now_ts())?;
+    Ok(format!("offered as suggestion #{id}; it starts only if the owner approves it, so do not wait for it"))
+}
+
 async fn task_list(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let status = opt_str(args, "status").unwrap_or("open");
     let tasks = ctx.store.list_tasks(if status == "all" { None } else { Some(status) })?;
@@ -485,6 +493,17 @@ pub fn tools() -> Vec<FnTool> {
             untrusted: false,
             target: None,
             run: |a, c| Box::pin(task_add(a, c)),
+        },
+        FnTool {
+            name: "offer_work",
+            description: "Offer the user a piece of work you noticed and could do yourself, beyond what you were asked. It appears as a card they approve or decline; nothing starts until they approve. Use it for one concrete, finishable piece of work, not for questions or vague ideas.",
+            parameters: schema(json!({"title": {"type": "string", "description": "Short imperative, 4 to 80 characters, no links or paths"}, "why": {"type": "string", "description": "One sentence: what you noticed that makes it worth doing now"}, "brief": {"type": "string", "description": "Complete, self-contained instructions for the agent that will do it. The user reads this."}}), &["title", "why", "brief"]),
+            summary: |a| field("title")(a),
+            risk: safe,
+            detail: None,
+            untrusted: false,
+            target: None,
+            run: |a, c| Box::pin(offer_work(a, c)),
         },
         FnTool {
             name: "page_watch",

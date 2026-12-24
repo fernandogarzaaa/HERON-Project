@@ -15,7 +15,7 @@ public enum CoreWire {
         return d
     }
 
-    private static func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T {
+    static func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T {
         try decoder().decode(type, from: data)
     }
 
@@ -24,7 +24,7 @@ public enum CoreWire {
     public static func recipePreview(_ data: Data) throws -> RecipePreview { try decode(RecipePreview.self, data) }
     public static func recipeDryRun(_ data: Data) throws -> RecipeDryRun { try decode(RecipeDryRun.self, data) }
 
-    private static func date(_ unix: Int) -> Date { Date(timeIntervalSince1970: TimeInterval(unix)) }
+    static func date(_ unix: Int) -> Date { Date(timeIntervalSince1970: TimeInterval(unix)) }
 
     // MARK: Endpoint line
 
@@ -71,6 +71,7 @@ public enum CoreWire {
         if let agent = agent?.trimmingCharacters(in: .whitespacesAndNewlines), !agent.isEmpty { body["agent_id"] = agent }
         if let last = u.lastPlaybackEndMs { body["last_playback_end_ms"] = last }
         if let evidence = u.evidence { body["evidence"] = evidence.wire }
+        if !u.attachments.isEmpty { body["attachments"] = u.attachments.map(\.wire) }
         return body
     }
 
@@ -105,9 +106,10 @@ public enum CoreWire {
         guard let o = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "expected a JSON object"))
         }
+        if let draft = o["draft"] as? String { return .draft(draft) }
         if o["dropped"] as? Bool == true { return .dropped }
         if o["stop"] as? Bool == true { return .stop(mutedUntilMs: (o["muted_until_ms"] as? NSNumber)?.int64Value) }
-        throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "an utterance answer is a stream, dropped or stop"))
+        throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "an utterance answer is a stream, a draft, dropped or stop"))
     }
 
     // MARK: Sessions
@@ -128,8 +130,9 @@ public enum CoreWire {
     public static func session(_ data: Data) throws -> SessionDetail {
         struct Call: Decodable { struct Fn: Decodable { var name: String; var arguments: String? }; var id: String; var function: Fn }
         struct Raw: Decodable { var role: String; var content: String?; var toolCalls: [Call]?; var toolCallId: String? }
-        struct DTO: Decodable { var id: String; var title: String; var messages: [Raw]; var busy: Bool; var interrupted: Bool; var tainted: Bool?; var origin: String? }
+        struct DTO: Decodable { var id: String; var title: String; var messages: [Raw]; var busy: Bool; var interrupted: Bool; var tainted: Bool?; var origin: String?; var team: Bool?; var waiting: [WaitingMessage]? }
         let d = try decode(DTO.self, data)
+        let isTeam = d.team ?? false
 
         var out: [SessionMessage] = []
         // Where each call's step lives, to attach its result: (message index in `out`, step index).
@@ -146,7 +149,8 @@ public enum CoreWire {
                                  ok: nil, durationMs: nil, untrusted: false)
                 }
                 let text = raw.content ?? ""
-                if lastWasAssistant, var previous = out.popLast() {
+                // In a team chat each message is another bot's.
+                if lastWasAssistant, !isTeam, var previous = out.popLast() {
                     if !text.isEmpty { previous.content += previous.content.isEmpty ? text : "\n\n" + text }
                     previous.toolCalls += steps
                     out.append(previous)
@@ -164,7 +168,7 @@ public enum CoreWire {
                 break
             }
         }
-        return SessionDetail(id: d.id, title: d.title, messages: out, busy: d.busy, interrupted: d.interrupted, tainted: d.tainted ?? false, origin: d.origin ?? SessionSummary.typedOrigin)
+        return SessionDetail(id: d.id, title: d.title, messages: out, busy: d.busy, interrupted: d.interrupted, tainted: d.tainted ?? false, origin: d.origin ?? SessionSummary.typedOrigin, isTeam: isTeam, waiting: d.waiting ?? [])
     }
 
     /// "write file · plan.md": the tool's name in words and its first argument, since the transcript has no summary.
@@ -257,9 +261,18 @@ public enum CoreWire {
         struct DTO: Decodable {
             var id: Int; var ts: Int; var title: String; var why: String; var prompt: String?; var status: String
             var `class`: String?
+            var evidence: [Evidence]?; var params: Params?
         }
+        // The label is only for show: an entry in another shape has none, and never takes the whole list down.
+        struct Evidence: Decodable {
+            var label: String?
+            enum CodingKeys: String, CodingKey { case label }
+            init(from decoder: Decoder) throws { label = try? decoder.container(keyedBy: CodingKeys.self).decode(String.self, forKey: .label) }
+        }
+        struct Params: Decodable { var brief: String? }
         return try decode([DTO].self, data).map {
-            Suggestion(id: $0.id, timestamp: date($0.ts), title: $0.title, why: $0.why, prompt: $0.prompt ?? "", status: $0.status, cardClass: $0.`class`)
+            Suggestion(id: $0.id, timestamp: date($0.ts), title: $0.title, why: $0.why, prompt: $0.prompt ?? "", status: $0.status, cardClass: $0.`class`,
+                       evidence: ($0.evidence ?? []).compactMap(\.label), brief: $0.params?.brief)
         }
     }
 
@@ -411,12 +424,19 @@ public enum CoreWire {
         var modeCeiling: String
         var voice: AgentVoiceDTO?
         var model: String?
+        var account: String?
+        var identity: AgentIdentity?
+        var senses: SensesDTO?
+
+        struct SensesDTO: Decodable { var see: String; var hear: String }
 
         func agent() throws -> NamedAgent {
             let voice = AgentVoice(engine: filled(voice?.engine) ?? AgentVoice.kokoro,
                                    voiceID: filled(voice?.voiceId) ?? AgentVoice.defaultVoiceID)
             return NamedAgent(id: id, name: name, callNames: callNames ?? [], instructions: instructions ?? "",
-                              modeCeiling: try CoreWire.mode(modeCeiling), voice: voice, model: filled(model))
+                              modeCeiling: try CoreWire.mode(modeCeiling), voice: voice, model: filled(model), account: filled(account),
+                              identity: identity ?? AgentIdentity(),
+                              senses: senses.map { AgentSenses(see: Sense(rawValue: $0.see) ?? .maybe, hear: Sense(rawValue: $0.hear) ?? .maybe) })
         }
     }
 
@@ -751,13 +771,13 @@ public enum CoreWire {
     public static func usage(_ data: Data) throws -> UsageReport {
         struct Window: Decodable { var used: Int }
         struct Budget: Decodable { var month: Window }
-        struct DTO: Decodable { var budget: Budget; var models: [[JSONScalar]] }
+        struct DTO: Decodable { var budget: Budget; var models: [[JSONScalar]]; var axiom: TokenSaver? }
         let d = try decode(DTO.self, data)
         let rows = d.models.compactMap { m -> UsageDay? in
             guard m.count >= 3, case .string(let name) = m[0], case .int(let input) = m[1], case .int(let output) = m[2] else { return nil }
             return UsageDay(day: "This month", model: name, promptTokens: input, completionTokens: output)
         }
-        return UsageReport(days: rows, monthTokens: d.budget.month.used)
+        return UsageReport(days: rows, monthTokens: d.budget.month.used, axiom: d.axiom)
     }
 
     /// A JSON string or integer, for the core's tuples (`["model", 10, 20, 3]`).
@@ -810,7 +830,7 @@ public enum CoreWire {
                                           detail: o["detail"] as? String ?? "", alwaysRule: o["always_rule"] as? String,
                                           canAlways: o["can_always"] as? Bool ?? false, canSession: o["can_session"] as? Bool ?? false,
                                           tainted: o["tainted"] as? Bool ?? false, outsideSource: o["outside_source"] as? String,
-                                          reason: o["reason"] as? String, sessionID: sessionID)
+                                          reason: o["reason"] as? String ?? (o["bot"] as? String).map { "\($0) is asking." }, sessionID: sessionID)
             return make(.approval(request))
         case "approval_resolved": return make(.approvalResolved(id: try str("id"), decision: try str("decision")))
         case "approval_parked": return make(.approvalParked(id: try str("id"), parkedID: try int("parked_id")))
@@ -819,17 +839,26 @@ public enum CoreWire {
         case "notice": return make(.notice(try str("text")))
         case "notification":
             return make(.notification(title: try str("title"), body: o["body"] as? String ?? "",
-                                      kind: o["kind"] as? String ?? "other", priority: o["priority"] as? String ?? "normal"))
+                                      kind: o["kind"] as? String ?? "other", priority: o["priority"] as? String ?? "normal", suggestion: o["suggestion_id"] as? Int))
         case "presence": return make(.presence(faces: try int("faces"), owner: o["owner"] as? Bool ?? false))
         case "look_request": return make(.lookRequest(id: try str("id")))
         case "speak": return make(.speak(kind: o["kind"] as? String ?? "other", key: o["key"] as? String ?? "", text: try str("text")))
         case "learned": return make(.learned(o["items"] as? [String] ?? []))
-        case "verdict": return make(.verdict(isOwner: try str("verdict") == "owner", reason: o["reason"] as? String ?? ""))
+        case "verdict": return make(.verdict(isOwner: try str("verdict") == "owner", reason: o["reason"] as? String ?? "", agentID: o["agent_id"] as? String))
+        case "agent_voice":
+            guard let state = AgentVoiceState(rawValue: try str("state")) else { return Envelope(seq: seq, event: nil) }
+            return make(.agentVoice(agentID: try str("agent_id"), state: state))
         case "done": return make(.done(text: o["text"] as? String ?? "", title: o["title"] as? String))
         case "cancelled": return make(.cancelled)
         case "error":
             return make(.error(message: o["message"] as? String ?? "", code: o["code"] as? String, provider: o["provider"] as? String, version: o["version"] as? String, login: o["login"] as? String, hint: o["hint"] as? String))
         case "run_end": return make(.runEnd)
+        case "waiting": return make(.waiting(try decode([WaitingMessage].self, try JSONSerialization.data(withJSONObject: o["waiting"] as? [Any] ?? []))))
+        case "message_taken": return make(.messageTaken(id: try str("id"), text: try str("text")))
+        case "team_turn": return make(.teamTurn(bot: try str("bot")))
+        case "team_message": return make(.teamMessage(try str("text")))
+        case "team_said": return make(.teamSaid(bot: try str("bot"), speaker: try str("speaker"), text: try str("text")))
+        case "team_tasks": return make(.teamTasks)
         case "feedback_tick":
             return make(.feedbackTick(iteration: optionalInt("iteration") ?? 0, verdict: o["verdict"] as? String ?? "", status: o["status"] as? String ?? ""))
         case "context_pressure":

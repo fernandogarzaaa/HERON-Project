@@ -34,6 +34,12 @@ pub struct Config {
     /// Self-evolution. Left out of `config.toml` while it is the default (record only, no repo).
     #[serde(skip_serializing_if = "EvolutionConfig::is_default")]
     pub evolution: EvolutionConfig,
+    /// Reading other AI tools' sessions. Off by default; left out of `config.toml` while it is.
+    #[serde(skip_serializing_if = "InheritConfig::is_default")]
+    pub inherit: InheritConfig,
+    /// The built-in token saver. On by default; left out of `config.toml` while nothing was changed.
+    #[serde(skip_serializing_if = "crate::axiom::AxiomConfig::is_default")]
+    pub axiom: crate::axiom::AxiomConfig,
     #[serde(skip)]
     pub home: PathBuf,
     /// The standing rules as [`Config::read_saved`] read them from `config.toml`; None when these
@@ -139,6 +145,40 @@ impl EvolutionConfig {
     }
 }
 
+/// Session inheritance (docs/designs/session-inheritance.md): whether Heron may read the sessions
+/// other AI tools keep on this computer, how far back, and whether work moves to another account by
+/// itself. While `enabled` is off, nothing moves.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InheritConfig {
+    pub enabled: bool,
+    pub days: u32,
+    /// What Heron does when an account reaches its usage limit in the middle of work.
+    pub on_limit: OnLimit,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnLimit {
+    /// Go on with another model account at once, and tell the owner.
+    #[default]
+    Auto,
+    /// Ask first.
+    Ask,
+}
+
+impl Default for InheritConfig {
+    fn default() -> Self {
+        InheritConfig { enabled: false, days: 14, on_limit: OnLimit::Auto }
+    }
+}
+
+impl InheritConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Messaging gateway. The bot token itself is kept with the other secrets.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -236,6 +276,14 @@ pub struct LlmConfig {
     /// Per CLI provider: is it a subscription login? A provider that is missing counts as one. Set
     /// `false` for a CLI that routes to an API key or a local model. (Last, because it is a table.)
     pub cli_subscription: BTreeMap<String, bool>,
+    /// The model account a turn runs on (`accounts.rs`). Set in memory only: the settings file never
+    /// holds it. While set, only that account's own key is used, never a key from the environment.
+    #[serde(skip)]
+    pub account: String,
+    /// CLI login folders that belong to Heron's other models. They stay refused to the tools of a
+    /// turn that runs on an account. In memory only.
+    #[serde(skip)]
+    pub other_config_dirs: Vec<String>,
 }
 
 /// `[llm] cli_allow_api_key`: `true`, `false`, or a list of provider ids. Kept in the form it was
@@ -311,6 +359,8 @@ pub struct AgentConfig {
     pub browser: String,
     /// Show the browser's window while Heron uses it (default: it works out of sight).
     pub browser_visible: bool,
+    /// Where a conversation's own copy of a project is kept. Empty = `HeronCopies` in the home folder.
+    pub copies_dir: String,
     /// When the window is not shown: keep a real window, minimized, instead of running headless, so
     /// handing the browser to the owner shows that same window with its session and half-finished
     /// sign-in, instead of starting a new browser.
@@ -337,7 +387,7 @@ pub struct AgentConfig {
     /// Do not come up with suggestions while the user is in the middle of something: wait until the
     /// folder has been quiet for this many seconds.
     pub proactive_quiet_secs: u64,
-    /// What suggestion cards may be made from: `mail` and `calendar` (docs/designs/heron-proactive-onboarding.md).
+    /// What suggestion cards may be made from: `mail`, `calendar`, `tasks`, `code` and `activity` (docs/designs/heron-proactive-onboarding.md).
     /// Empty (the default) makes no cards. Cards are only ever offered; none starts without a click.
     pub proactive_sources: Vec<String>,
     /// The most suggestion cards made in any 24 hours.
@@ -525,6 +575,8 @@ impl Default for Config {
             computer: ComputerConfig::default(),
             conversations: ConversationsConfig::default(),
             evolution: EvolutionConfig::default(),
+            inherit: InheritConfig::default(),
+            axiom: crate::axiom::AxiomConfig::default(),
             home: default_home(),
             loaded_rules: None,
             revision: 0,
@@ -574,6 +626,8 @@ impl Default for LlmConfig {
             allow_unattended_subscription: false,
             cli_args: vec![],
             thinking: "adaptive".into(),
+            account: String::new(),
+            other_config_dirs: vec![],
         }
     }
 }
@@ -597,6 +651,7 @@ impl Default for AgentConfig {
             sandbox: "auto".into(),
             browser: String::new(),
             browser_visible: false,
+            copies_dir: String::new(),
             browser_minimized: false,
             workspace: String::new(),
             neural_memory: false,
@@ -989,6 +1044,9 @@ impl Config {
     }
 
     pub fn api_key(&self) -> Option<String> {
+        if !self.llm.account.is_empty() {
+            return crate::accounts::key_for(self);
+        }
         // An empty or blank value counts as unset, so it cannot hide the next source
         // or be reported as a key the HTTP client can send.
         let usable = |k: String| {
@@ -1084,7 +1142,8 @@ impl Config {
     }
 
     /// The key for `heron.db`. On macOS and Windows it is kept in the credential store. Where that
-    /// store cannot hold it, it is an owner-only `db.key` file in the Heron folder. Created once.
+    /// store cannot hold it, and for a home in the system's temporary folder, it is an owner-only
+    /// `db.key` file in the Heron folder. Created once.
     pub fn database_key(home: &Path) -> Result<String> {
         crate::test_isolation::refuse_real_data_dir(home);
         // macOS reports the same folder as /var and /private/var. The key must not change
@@ -1151,12 +1210,17 @@ impl Config {
             Err(_) => {}
         }
         let key = new_database_key();
-        let stored = vault_answer({
-            let home = home.to_path_buf();
-            let key = key.clone();
-            move || vault::set(&home, "heron_db_key", &key)
-        })
-        .unwrap_or(false);
+        // A temporary home keeps the key beside its database, so both go when the folder does. In the
+        // credential store it would stay for good. (Unit tests run in temporary homes against a
+        // stand-in store, and must see the path a real home takes.)
+        let throwaway = cfg!(not(test)) && crate::test_isolation::is_temporary(home);
+        let stored = !throwaway
+            && vault_answer({
+                let home = home.to_path_buf();
+                let key = key.clone();
+                move || vault::set(&home, "heron_db_key", &key)
+            })
+            .unwrap_or(false);
         if stored {
             let _ = std::fs::remove_file(&file);
             cache.insert(home.to_path_buf(), key.clone());
@@ -1303,7 +1367,7 @@ impl Config {
 
     /// Whether vault-only entries can be written here: an OS vault, or (tests only) the test vault.
     pub(crate) fn vault_available(&self) -> bool {
-        cfg!(any(target_os = "macos", windows)) || self.test_vault_enrolled()
+        (cfg!(any(target_os = "macos", windows)) && crate::test_isolation::may_write_vault()) || self.test_vault_enrolled()
     }
 
     /// Whether this home uses the in-memory test vault. Always false outside tests.
@@ -1695,6 +1759,9 @@ mod vault {
         if super::test_vault::enrolled(home) {
             return super::test_vault::write(home, name, value);
         }
+        if !crate::test_isolation::may_write_vault() {
+            return Err("a test run does not add to the OS credential store".into());
+        }
         let key = key(home, name);
         backend::write(&key, value).map_err(|error| format!("OS credential write rejected: {error}"))?;
         let saved = backend::read(&key).map_err(|error| format!("OS credential read-back failed after write: {error}"))?;
@@ -1940,6 +2007,7 @@ monthly_token_limit = 0              # the same, per calendar month
 routing = "auto"                     # send short, simple requests to fast_model when one is set; "off" = never
 browser = ""                         # empty = find Chrome/Edge/Chromium/Brave; a path; or "off"
 browser_visible = false              # true = show the browser window while Heron uses it
+copies_dir = ""                      # where copies of a project are kept; empty = ~/HeronCopies
 browser_minimized = false            # true = a minimized window instead of headless, so a handoff keeps the same browser
 morning_brief = false                # local note at morning_brief_at; never calls a model
 morning_brief_at = "08:00"
@@ -1970,6 +2038,13 @@ ask = []                             # e.g. ["shell:*git push*"]; asks every tim
 [server]
 bind = "127.0.0.1"
 port = 7878
+
+# AXIOM, the built-in token saver, for every model provider. On by default. See docs/axiom.md.
+# [axiom]
+# enabled = true                     # false = send requests as if AXIOM were not there
+# tools = true                       # name rarely used tools instead of describing them on every call
+# results = true                     # clean terminal output, send a repeated result once, outline stored results
+# history = true                     # store long tool results of older requests
 
 # Delete conversations that have not changed for this long. Pinned ones, ones with a run in progress
 # and ones waiting for your answer are kept. 0 = never (the default); the app offers 7, 30 and 90.

@@ -1,0 +1,198 @@
+//! The office: who is there, how each one looks, and what each one is really doing.
+//!
+//! Nothing here is stored. An agent's state is read from the runs in progress, the approvals that wait,
+//! and the last event each conversation published, so the office cannot show work that is not happening.
+
+use super::*;
+use crate::accounts::SETTINGS;
+use crate::events::BusEvent;
+use crate::looks::Look;
+use crate::team::{Status, Team};
+use std::collections::HashSet;
+
+/// Three.js (MIT) and the office itself, as one script. The page puts it in an inline element, so the
+/// page's content policy stays as strict as it was: no script is ever loaded from an address.
+const SCENE_JS: &str = concat!(include_str!("../../assets/office/three.min.js"), "\n", include_str!("../../assets/office/office.js"));
+
+/// How long a finished run shows as done, and a failed one as failed.
+const DONE: Duration = Duration::from_secs(20);
+const FAILED: Duration = Duration::from_secs(10 * 60);
+/// A run nothing holds (a phone or Shortcuts turn) counts as going this long after its last event.
+const QUIET: Duration = Duration::from_secs(120);
+/// How far back a team that waits for the owner, or its board, is still shown.
+const TEAM_DAYS: i64 = 2 * 24 * 3600;
+
+/// What one agent is doing, most pressing first: an agent with several runs shows the first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Doing {
+    Waiting,
+    Working,
+    Talking,
+    Thinking,
+    Listening,
+    Error,
+    Done,
+    Idle,
+}
+
+#[derive(Debug, Clone)]
+struct Activity {
+    doing: Doing,
+    session: Option<String>,
+    /// The tool in use, or the one that waits, and what it is used on.
+    tool: Option<String>,
+    detail: Option<String>,
+    team: bool,
+    outside: bool,
+}
+
+impl Activity {
+    fn new(doing: Doing, session: &str) -> Self {
+        Activity { doing, session: Some(session.into()), tool: None, detail: None, team: false, outside: false }
+    }
+
+    fn using(mut self, tool: Option<&str>, detail: Option<&str>) -> Self {
+        self.tool = tool.map(str::to_string);
+        self.detail = detail.map(|d| crate::util::preview(d, 120));
+        self
+    }
+}
+
+/// What a conversation is doing, from the last thing it published. None: nothing worth showing.
+fn activity(session: &str, last: Option<&BusEvent>, going: bool, asks: Option<&Value>) -> Option<Activity> {
+    let act = |doing| Activity::new(doing, session);
+    if let Some(ask) = asks {
+        return Some(act(Doing::Waiting).using(ask["tool"].as_str(), ask["summary"].as_str()));
+    }
+    let Some(last) = last else { return going.then(|| act(Doing::Thinking)) };
+    let age = last.at.elapsed();
+    match last.kind() {
+        "done" if !going => (age < DONE).then(|| act(Doing::Done)),
+        "error" if !going => (age < FAILED).then(|| act(Doing::Error)),
+        "cancelled" if !going => None,
+        _ if !going && age > QUIET => None,
+        "text" => Some(act(Doing::Talking)),
+        "tool_start" => Some(act(Doing::Working).using(last.json["name"].as_str(), last.json["summary"].as_str())),
+        _ => Some(act(Doing::Thinking)),
+    }
+}
+
+/// Which character a team member is: its agent, Heron for Heron's own model, or a guest for a bare account.
+fn character(member: &crate::team::Member) -> String {
+    match &member.agent {
+        Some(agent) => agent.clone(),
+        None if member.account == SETTINGS => "heron".into(),
+        None => format!("account:{}", member.account),
+    }
+}
+
+/// The states of a team's members. The one whose turn it is does what the chat does; the rest listen.
+fn team_states(team: &Team, now: Option<Activity>, busy: bool) -> Vec<Activity> {
+    let quiet = |doing| Activity::new(doing, &team.session);
+    let turn = team.turn.min(team.members.len().saturating_sub(1));
+    (0..team.members.len())
+        .map(|i| {
+            let mut a = match (&now, busy) {
+                (Some(now), true) if i == turn => now.clone(),
+                (_, true) => quiet(Doing::Listening),
+                // It asked something, or reached a limit, and goes on when the owner writes.
+                (_, false) if team.status == Status::Waiting => quiet(if i == turn { Doing::Waiting } else { Doing::Idle }),
+                (Some(now), false) if now.doing == Doing::Done || i == turn => now.clone(),
+                _ => quiet(Doing::Idle),
+            };
+            a.team = busy;
+            a
+        })
+        .collect()
+}
+
+async fn get_office(State(st): super::S) -> super::ApiResult {
+    let store = &st.app.store;
+    let last = st.app.events.latest();
+    let running: HashSet<String> = st.running.lock().unwrap().keys().cloned().collect();
+    let going = |sid: &str| running.contains(sid) || st.app.runs.contains(sid);
+    let asks: HashMap<String, Value> = st.approvals.lock().unwrap().values().map(|p| (p.session_id.clone(), p.event.clone())).collect();
+    let mut found: HashMap<String, Vec<Activity>> = HashMap::new();
+    let mut guests: Vec<(String, String)> = vec![];
+    let mut board = Value::Null;
+
+    let mut sessions: HashSet<String> = last.keys().chain(running.iter()).chain(asks.keys()).cloned().collect();
+    let mut teams = vec![];
+    for s in store.list_sessions(100, false)? {
+        if crate::util::now_ts() - s.updated_at < TEAM_DAYS || running.contains(&s.id) {
+            if let Ok(Some(team)) = crate::team::load(store, &s.id) {
+                sessions.remove(&s.id);
+                teams.push((team, s.title));
+            }
+        }
+    }
+    // The newest team at work is on the board, or the newest one when none is.
+    teams.sort_by_key(|(t, _)| !running.contains(&t.session));
+    let outside = |sid: &str| store.kv_get(&format!("tainted:{sid}")).is_some();
+    for (team, title) in teams {
+        let sid = &team.session;
+        let (busy, seen) = (running.contains(sid), outside(sid));
+        if board.is_null() && (busy || !team.tasks.is_empty()) {
+            board = json!({"session_id": sid, "title": title, "busy": busy, "tasks": team.tasks.iter().map(|t| json!({"title": t.title, "owner": t.owner, "state": t.state})).collect::<Vec<_>>()});
+        }
+        let now = activity(sid, last.get(sid).map(|e| &**e), busy, asks.get(sid));
+        for (member, mut state) in team.members.iter().zip(team_states(&team, now, busy)) {
+            state.outside = seen;
+            let id = character(member);
+            if member.agent.is_none() && id != "heron" && state.doing != Doing::Idle && !guests.iter().any(|(g, _)| *g == id) {
+                guests.push((id.clone(), member.name.clone()));
+            }
+            found.entry(id).or_default().push(state);
+        }
+    }
+    for sid in sessions {
+        if crate::team::is_member(store, &sid) || crate::team::is_team(store, &sid) {
+            continue;
+        }
+        if let Some(mut a) = activity(&sid, last.get(&sid).map(|e| &**e), going(&sid), asks.get(&sid)) {
+            a.outside = outside(&sid);
+            found.entry(crate::agents::session_agent(store, &sid)).or_default().push(a);
+        }
+    }
+    // Put off until the owner is back, but still waiting for them.
+    for p in store.pending_approvals()? {
+        let mut a = Activity::new(Doing::Waiting, &p.session_id).using(Some(&p.tool), Some(&p.summary));
+        a.outside = p.tainted;
+        found.entry(crate::agents::session_agent(store, &p.session_id)).or_default().push(a);
+    }
+
+    let agents = crate::agents::list(store)?;
+    // A conversation whose agent was removed runs as Heron.
+    let gone: Vec<String> = found.keys().filter(|id| !id.starts_with("account:") && *id != "heron" && !agents.iter().any(|a| a.id == **id)).cloned().collect();
+    for id in gone {
+        let states = found.remove(&id).unwrap_or_default();
+        found.entry("heron".into()).or_default().extend(states);
+    }
+    let mut rows = vec![("heron".to_string(), "Heron".to_string(), crate::looks::heron(store), true)];
+    rows.extend(agents.iter().map(|a| (a.id.clone(), a.name.clone(), a.look(), true)));
+    rows.extend(guests.into_iter().map(|(id, name)| {
+        let look = Look::from_seed(&name);
+        (id, name, look, false)
+    }));
+    let rows: Vec<Value> = rows
+        .into_iter()
+        .map(|(id, name, look, saved)| {
+            let mut states = found.remove(&id).unwrap_or_default();
+            states.sort_by(|a, b| a.doing.cmp(&b.doing).then_with(|| a.session.cmp(&b.session)));
+            let a = states.into_iter().next().filter(|a| a.doing != Doing::Idle);
+            json!({"id": id, "name": name, "look": look, "saved": saved, "state": a.as_ref().map_or(Doing::Idle, |a| a.doing),
+                "session_id": a.as_ref().and_then(|a| a.session.clone()), "tool": a.as_ref().and_then(|a| a.tool.clone()), "detail": a.as_ref().and_then(|a| a.detail.clone()),
+                "team": a.as_ref().is_some_and(|a| a.team), "outside": a.as_ref().is_some_and(|a| a.outside)})
+        })
+        .collect();
+    Ok(Json(json!({"agents": rows, "board": board})))
+}
+
+async fn scene() -> Response {
+    ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], SCENE_JS).into_response()
+}
+
+pub(super) fn routes() -> Router<Arc<super::ServerState>> {
+    Router::new().route("/office", get(get_office)).route("/office/scene.js", get(scene))
+}

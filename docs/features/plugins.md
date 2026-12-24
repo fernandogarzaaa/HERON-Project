@@ -15,6 +15,7 @@ offers a remote MCP address over HTTPS, and Find an app also searches the public
     only apps without a sign-in can be connected there.
 *   **Nothing loads until it is needed.** An agent sees one short tool, `open_connector`, that names
     your apps. An app's tools join the conversation only when an agent opens it.
+    From then on they are described in full, and AXIOM does not leave them out.
 *   **Everything asks first.** For each tool you can choose Asks you or Never.
 *   **Look-ups without asking.** Apps in HERON's list where a look-up stays in your own account have a
     switch for this, off at first. It covers only tools the service marks as read-only. Sending or

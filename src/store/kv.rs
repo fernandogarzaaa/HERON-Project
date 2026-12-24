@@ -71,6 +71,15 @@ impl Store {
 
 
     /// Remove `k`, so it reads as no value at all.
+    /// Every `(key, value)` whose key starts with `prefix`.
+    pub fn kv_with_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>> {
+        let db = self.read();
+        let mut st = db.prepare("SELECT k, v FROM kv WHERE substr(k, 1, length(?1)) = ?1 ORDER BY k")?;
+        let rows = st.query_map([prefix], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+
     pub fn kv_delete(&self, k: &str) -> Result<()> {
         self.db().execute("DELETE FROM kv WHERE k=?", [k])?;
         Ok(())

@@ -28,9 +28,10 @@ public struct CoreEvent: Sendable, Equatable {
         case notice(String)
         /// Something the owner should see outside the app: a scheduled job's result, an automation's notice.
         /// Not part of any conversation, so `sessionID` and `runID` are empty.
-        /// `kind` is `brief`, `meeting`, `urgent` or `other`, and `priority` is `normal` or `high`: what the core says the
+        /// `suggestion` is the id of the one offer it is about, which can be answered from the notification.
+        /// `kind` is `brief`, `meeting`, `urgent`, `suggestion` or `other`, and `priority` is `normal` or `high`: what the core says the
         /// notification is. A core that doesn't say gets `other` and `normal`.
-        case notification(title: String, body: String, kind: String = "other", priority: String = "normal")
+        case notification(title: String, body: String, kind: String = "other", priority: String = "normal", suggestion: Int? = nil)
         /// Who is at the desk, as the core decides it (`{type: "presence", faces, owner}`). No score, no time, no frame.
         /// `owner` is false until the Mac can tell whose face it is.
         case presence(faces: Int, owner: Bool)
@@ -43,7 +44,9 @@ public struct CoreEvent: Sendable, Equatable {
         case learned([String])
         /// The ruling on a spoken turn, first in its stream: the owner's, or outside content with the reason.
         /// The event's `sessionID` is the conversation the turn went to.
-        case verdict(isOwner: Bool, reason: String)
+        case verdict(isOwner: Bool, reason: String, agentID: String? = nil)
+        /// An agent started or stopped talking or listening. It holds until that agent's next one.
+        case agentVoice(agentID: String, state: AgentVoiceState)
         case done(text: String, title: String?)
         case cancelled
         /// `code` is `cli_version_untested` (with `provider` and `version`), `cli_logged_out` (with
@@ -51,6 +54,18 @@ public struct CoreEvent: Sendable, Equatable {
         /// and `hint`, how to sign in, in words), `risk_notice_not_accepted`, `workspace_refused`, or nil.
         case error(message: String, code: String?, provider: String?, version: String?, login: String? = nil, hint: String? = nil)
         case runEnd
+        /// The messages that wait in a conversation now, oldest first.
+        case waiting([WaitingMessage])
+        /// Heron read a waiting message at this point: in the reply under way, or at the start of a new one.
+        case messageTaken(id: String, text: String)
+        /// In a team chat: another bot takes its turn. Its text follows.
+        case teamTurn(bot: String)
+        /// The owner wrote in a team chat while the team was at work.
+        case teamMessage(String)
+        /// A bot's finished post. `speaker` is whose voice it has in `/api/voice/speak`.
+        case teamSaid(bot: String, speaker: String, text: String)
+        /// The team's task list changed.
+        case teamTasks
         /// One pass of a persistent run's verify loop.
         case feedbackTick(iteration: Int, verdict: String, status: String)
         /// How full the session's context window is.

@@ -92,6 +92,8 @@ public final class InboxStore {
     public let approvals: ApprovalsStore
     public private(set) var items: [InboxItem] = []
     public private(set) var suggestions: [Suggestion] = []
+    /// Why the last answer to a suggestion did not go through.
+    public private(set) var answerError: String?
     public var filter: Filter = .all
     public var selection: Selection?
     public private(set) var loadState: LoadState = .idle
@@ -121,12 +123,28 @@ public final class InboxStore {
         items = items.map { var i = $0; i.read = true; return i }
     }
 
-    /// Accepting returns the tainted conversation the core opened for the suggestion, or nil.
+    /// Accepting returns the tainted conversation the core opened for the suggestion, or nil. A suggestion whose
+    /// answer did not go through stays in the list, with the reason; one that is gone or already answered leaves it.
     @discardableResult
     public func answer(_ s: Suggestion, _ answer: SuggestionAnswer) async -> String? {
-        let session = (try? await client.answerSuggestion(id: s.id, answer: answer)) ?? nil
-        suggestions.removeAll { $0.id == s.id }
-        return session
+        do {
+            let session = try await client.answerSuggestion(id: s.id, answer: answer)
+            answerError = nil
+            // A "don't suggest this again" may take others down with it.
+            if answer == .neverSource || answer == .neverKind { await loadSuggestions() }
+            suggestions.removeAll { $0.id == s.id }
+            return session
+        } catch {
+            answerError = describe(error)
+            await loadSuggestions()
+            return nil
+        }
+    }
+
+    /// The suggestions alone: a new one was announced, or an answer changed more than one.
+    public func loadSuggestions() async {
+        guard let all = try? await client.suggestions() else { return }
+        suggestions = all.filter { $0.status == "new" || $0.status == "prepared" }
     }
 }
 
@@ -434,12 +452,14 @@ public final class RunsStore {
 @MainActor
 @Observable
 public final class ActivityStore {
-    public enum Filter: String, CaseIterable, Sendable { case all = "All", changes = "Changes", refused = "Refused", network = "Network" }
+    public enum Filter: String, CaseIterable, Sendable { case all = "All", runs = "Heron's runs", changes = "Changes", refused = "Refused", network = "Network" }
 
     public let client: any CoreClientProtocol
     public private(set) var log = AuditLog(entries: [], intact: true)
     /// Every outbound connection the core recorded, newest first. Empty on a core that doesn't serve `/api/egress`.
     public private(set) var egress: [EgressEntry] = []
+    /// Conversations nobody typed in, newest first: scheduled runs, automations and work Heron started itself.
+    public private(set) var runs: [SessionSummary] = []
     public var filter: Filter = .all
     public private(set) var loadState: LoadState = .idle
     /// Bumps when something the audit log records has happened, so the screen reloads.
@@ -452,7 +472,7 @@ public final class ActivityStore {
         let reloads: Bool = switch event.kind {
         case .toolEnd, .approval, .approvalResolved, .approvalParked, .done, .cancelled, .runEnd, .resync:
             true
-        case .session, .text, .toolStart, .usage, .model, .notice, .notification, .presence, .speak, .lookRequest, .learned, .verdict, .error, .feedbackTick, .contextPressure, .sessionHandoff, .browserWaiting:
+        case .session, .text, .toolStart, .usage, .model, .notice, .notification, .presence, .speak, .lookRequest, .agentVoice, .teamSaid, .learned, .verdict, .error, .feedbackTick, .contextPressure, .sessionHandoff, .teamTurn, .teamMessage, .teamTasks, .browserWaiting, .waiting, .messageTaken:
             false
         }
         if reloads { generation += 1 }
@@ -464,19 +484,51 @@ public final class ActivityStore {
             case .all: true
             case .changes: e.isChange && !e.isRefused
             case .refused: e.isRefused
-            case .network: false
+            case .runs, .network: false
             }
         }
     }
 
-    /// The Network filter shows connections instead of actions.
-    public var isEmpty: Bool { filter == .network ? egress.isEmpty : log.entries.isEmpty }
+    /// The runs above the timeline: the newest few under All, every one under Heron's runs.
+    public var visibleRuns: [SessionSummary] {
+        switch filter {
+        case .all: Array(runs.prefix(5))
+        case .runs: runs
+        case .changes, .refused, .network: []
+        }
+    }
+
+    /// The Network filter shows connections instead of actions, and Heron's runs shows conversations.
+    public var isEmpty: Bool {
+        switch filter {
+        case .network: egress.isEmpty
+        case .runs: runs.isEmpty
+        case .all: log.entries.isEmpty && runs.isEmpty
+        case .changes, .refused: log.entries.isEmpty
+        }
+    }
+
+    /// "Scheduled", "Automation" or "Started by Heron".
+    public static func runKind(_ s: SessionSummary) -> String {
+        switch s.origin {
+        case "schedule": "Scheduled"
+        case "automation": "Automation"
+        default: "Started by Heron"
+        }
+    }
+
+    /// The run's name without the mark the core puts in front of it; the kind beside it says the same in words.
+    public static func runTitle(_ s: SessionSummary) -> String {
+        let name = s.title.drop { "⏰⚙✦\u{FE0F} ".contains($0) }
+        return name.isEmpty ? "Untitled run" : String(name)
+    }
 
     public func load() async {
         loadState = .loading
         do { log = try await client.audit(); loadState = .loaded } catch { loadState = .failed(describe(error)) }
         // The network list is extra: an older core without the route still shows the timeline.
         egress = (try? await client.egress()) ?? []
+        runs = ((try? await client.sessions(includeScheduled: true)) ?? []).filter(\.isHeronsOwnRun).sorted { $0.updatedAt > $1.updatedAt }
     }
 
     /// "api.github.com · 17.8 KB" or "paste.example.net · blocked".

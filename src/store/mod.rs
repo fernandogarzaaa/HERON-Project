@@ -14,6 +14,7 @@ mod checkpoints;
 mod knowledge;
 mod suggestions;
 mod kv;
+pub mod waiting;
 mod organism;
 mod evolution;
 mod intelligence;
@@ -578,7 +579,7 @@ impl Store {
         tx.execute("DELETE FROM kv WHERE k=?", [format!("tainted:{id}")])?;
         // Its folder grants and marks, and what it parked or saved, go with it. The egress ledger
         // stays beside the activity log: the database refuses changes to it.
-        for key in ["grants", "egress-gate:secret-read", "session_from", "script_only"] {
+        for key in ["grants", "egress-gate:secret-read", "session_from", "script_only", "session_account", "session_covering", "team", "team_member", "waiting", "copy_of"] {
             tx.execute("DELETE FROM kv WHERE k=?", [format!("{key}:{id}")])?;
         }
         for table in ["approvals", "checkpoints", "suggestions"] {

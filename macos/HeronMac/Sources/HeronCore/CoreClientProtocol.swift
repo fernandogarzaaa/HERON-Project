@@ -6,6 +6,16 @@ import Foundation
 public protocol CoreClientProtocol: Sendable {
     func intelligence(_ request: IntelligenceRequest) async throws -> Data
     func evolution(_ request: EvolutionRequest) async throws -> Data
+    /// Bot teams and the model accounts they run on (`TeamRequest` names the routes).
+    func teams(_ request: TeamRequest) async throws -> Data
+    /// Agents in video calls (`CallRequest` names the routes).
+    func calls(_ request: CallRequest) async throws -> Data
+    /// The agents' office and their looks.
+    func office(_ request: OfficeRequest) async throws -> Data
+    /// Sessions other AI tools keep on this Mac (`InheritRequest` names the routes).
+    func inherit(_ request: InheritRequest) async throws -> Data
+    /// Conversations with their own copy of a project (`CopyRequest` names the routes). Throws `CopyRefusal` when the core refuses.
+    func copies(_ request: CopyRequest) async throws -> Data
     /// Connected apps and plugins (`/api/apps`, `/api/plugins`).
     func plugins(_ request: PluginsRequest) async throws -> Data
     /// What the endpoint line said. `backgroundOwner == false` shows the "another Heron" banner.
@@ -23,8 +33,15 @@ public protocol CoreClientProtocol: Sendable {
 
     /// `POST /api/chat`. Returns once the run has started (its `session` event arrived); the run's events
     /// then arrive on `events(since:)`. Throws `CoreError.sessionBusy` (409) or `.riskNoticeNotAccepted` (428).
+    /// `attachments` are shared with the message; each agent gets them in the form its model takes.
     /// `agent` is the composer chip. Nil leaves the field off, so the core keeps the thread's agent.
-    func sendMessage(sessionID: String?, message: String, title: String?, agent: String?) async throws -> ChatStart
+    func sendMessage(sessionID: String?, message: String, title: String?, agent: String?, attachments: [SharedItem]) async throws -> ChatStart
+    /// `POST /api/chat` with `while_busy`: a message for a conversation that is still replying. Files can't wait, so there are none.
+    func sendWhileBusy(sessionID: String, message: String, when: WaitingMessage.When) async throws -> BusySend
+    /// `POST /api/sessions/{id}/waiting/{message}`: says when a waiting message is read. In an idle conversation it is sent at once.
+    func releaseWaiting(sessionID: String, id: String, when: WaitingMessage.When) async throws
+    /// `DELETE /api/sessions/{id}/waiting/{message}`: takes it back. Returns its words.
+    func removeWaiting(sessionID: String, id: String) async throws -> String
     /// `POST /api/voice/utterance`: one spoken turn from Talk. The core decides whose words they are and which
     /// conversation they go to; words that are not provably the owner's start or continue a Talk session of their
     /// own. `sessionID` is the owner's open conversation, `agent` the composer chip. Like `sendMessage` it returns
@@ -96,8 +113,11 @@ public protocol CoreClientProtocol: Sendable {
     func addAgent(name: String) async throws -> NamedAgent                   // POST /api/agents
     /// `POST /api/agents/{id}`. The ceiling is the one the screen already clamped to the desktop mode.
     /// `voice` is sent only when the screen chose one. Nil leaves the agent's voice as it is.
-    /// `model`: nil leaves the agent's model as it is, an empty string clears it (Same as Heron).
-    func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?) async throws -> NamedAgent
+    /// `model`: nil leaves the agent's model as it is, an empty string clears it (Same as Heron). `account` works the same way.
+    /// `identity`: nil leaves who the agent is as it is.
+    func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?, account: String?, identity: AgentIdentity?) async throws -> NamedAgent
+    /// Ready-made identities to start an agent from.
+    func agentStarters() async throws -> [AgentStarter]                      // GET /api/agent-starters
     func archiveAgent(id: String) async throws                               // DELETE /api/agents/{id}
 
     // Persona and first run
@@ -127,6 +147,14 @@ public protocol CoreClientProtocol: Sendable {
     /// Deletes the saved API key (`{"remove_api_key": true}`).
     func removeAPIKey() async throws                                         // POST /api/settings
     func setAwareness(_ enabled: Bool) async throws                          // POST /api/awareness
+    /// What Heron watches on this Mac.
+    func watching() async throws -> WatchSettings                            // GET /api/observe
+    func setWatching(_ change: WatchChange) async throws -> WatchSettings    // POST /api/observe
+    func forgetWatched() async throws -> WatchSettings                       // DELETE /api/observe
+    func sendVisits(_ visits: [WatchVisit]) async throws                     // POST /api/observe/visits
+    /// The tasks Heron offers: on or off, and from what.
+    func proactivity() async throws -> ProactivitySettings                   // GET /api/awareness
+    func setProactivity(level: String, sources: [OfferSource]) async throws -> ProactivitySettings  // POST /api/awareness
     func grants() async throws -> [Grant]                                    // GET /api/grants
     func revokeGrant(rule: String) async throws                              // DELETE /api/grants
     func nevers() async throws -> [NeverRule]                                // GET /api/nevers
@@ -155,6 +183,8 @@ public protocol CoreClientProtocol: Sendable {
     /// `DELETE /api/oauth/{provider}/accounts/{id}`: signs one account out and forgets what came from it.
     func disconnectOAuth(provider: OAuthProviderID, accountID: String) async throws -> DisconnectResult
     func usage() async throws -> UsageReport                                // GET /api/usage
+    /// Turns AXIOM, the token saver, on or off, and returns the report as the core now has it.
+    func setAxiom(_ enabled: Bool) async throws -> UsageReport              // POST /api/usage
 
     // Sandbox
     func toolchain() async throws -> ToolchainStatus                         // GET /api/toolchain
@@ -174,6 +204,8 @@ public protocol CoreClientProtocol: Sendable {
     func speak(text: String, agent: String?) async throws -> AsyncThrowingStream<Data, Error>
     /// `POST /api/voice/played`: one sentence the app said, on the host clock (`HostClock`), whatever engine said it.
     func reportPlayed(text: String, startMs: Int64, endMs: Int64) async throws
+    /// `POST /api/voice/activity`: `agent` started or stopped talking or listening here. Every client hears of it.
+    func reportVoice(agent: String, state: AgentVoiceState) async throws
     /// `POST /api/settings {voice_engine, voice_id}`: Heron's own voice. The core refuses a voice it can't use.
     func setVoice(_ voice: AgentVoice) async throws
     /// `POST /api/settings {read_replies_aloud}`.
@@ -261,11 +293,47 @@ public extension CoreClientProtocol {
 
     /// A message with no composer chip: the core keeps the thread's agent.
     func sendMessage(sessionID: String?, message: String, title: String?) async throws -> ChatStart {
-        try await sendMessage(sessionID: sessionID, message: message, title: title, agent: nil)
+        try await sendMessage(sessionID: sessionID, message: message, title: title, agent: nil, attachments: [])
+    }
+
+    /// A message with nothing attached.
+    func sendMessage(sessionID: String?, message: String, title: String?, agent: String?) async throws -> ChatStart {
+        try await sendMessage(sessionID: sessionID, message: message, title: title, agent: agent, attachments: [])
     }
 
     /// Edit instructions and the ceiling and leave the voice and the model as they are.
     func editAgent(id: String, instructions: String, ceiling: PermissionMode) async throws -> NamedAgent {
         try await editAgent(id: id, instructions: instructions, ceiling: ceiling, voice: nil, model: nil)
+    }
+
+    /// An edit that leaves the agent on the model account it has, and who it is.
+    func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?) async throws -> NamedAgent {
+        try await editAgent(id: id, instructions: instructions, ceiling: ceiling, voice: voice, model: model, account: nil, identity: nil)
+    }
+
+    func agentStarters() async throws -> [AgentStarter] { [] }
+
+    func office(_ request: OfficeRequest) async throws -> Data {
+        throw CoreError.failed("This client does not have an office.")
+    }
+
+    func teams(_ request: TeamRequest) async throws -> Data {
+        throw CoreError.failed("This client does not support bot teams.")
+    }
+
+    func sendWhileBusy(sessionID: String, message: String, when: WaitingMessage.When) async throws -> BusySend { throw CoreError.sessionBusy }
+    func releaseWaiting(sessionID: String, id: String, when: WaitingMessage.When) async throws { throw CoreError.notFound }
+    func removeWaiting(sessionID: String, id: String) async throws -> String { throw CoreError.notFound }
+
+    func calls(_ request: CallRequest) async throws -> Data {
+        throw CoreError.failed("This client does not support video calls.")
+    }
+
+    func inherit(_ request: InheritRequest) async throws -> Data {
+        throw CoreError.failed("This client can't read sessions from other AI tools.")
+    }
+
+    func copies(_ request: CopyRequest) async throws -> Data {
+        throw CoreError.failed("This client does not support project copies.")
     }
 }

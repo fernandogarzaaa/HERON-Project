@@ -62,6 +62,11 @@ struct TodayView: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.heronSnapshotMode) private var snapshotMode
+    @State private var lake = LakeScene()
+    /// Due tasks just finished: crossed out while the heron catches its fish, then gone.
+    @State private var finished: Set<Int> = []
 
     private var today: TodayStore { model.today }
 
@@ -70,10 +75,12 @@ struct TodayView: View {
                        empty: EmptyStateView(title: "Nothing to show yet", text: "Today fills in once Heron has loaded your calendar and tasks.")) {
             let now = Date()
             VStack(alignment: .leading, spacing: Spacing.s5) {
+                LakeView(scene: lake, hour: snapshotMode ? 13 : Calendar.current.component(.hour, from: now), waiting: model.waitingCount > 0)
                 VStack(alignment: .leading, spacing: Spacing.s1) {
                     Text(today.greeting(now: now)).font(HeronFont.large).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
                     Text(today.subtitle(now: now)).foregroundStyle(theme.ink2)
                 }
+                OffersPanel(model: model)
                 prepCard
                 HStack(alignment: .top, spacing: Spacing.s5) {
                     eventsPanel.frame(maxWidth: .infinity, alignment: .topLeading)
@@ -95,7 +102,10 @@ struct TodayView: View {
             Spacer(minLength: Spacing.s4)
             Button("Prep my day") { Task { await model.prepMyDay() } }.buttonStyle(HButtonStyle(.primary))
         }
-        .heronCard()
+        .padding(.horizontal, Spacing.s5).padding(.vertical, Spacing.s4)
+        // The tinted card of the approved Today design: the one thing on the page that invites a click.
+        .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(theme.accentSoft))
+        .overlay { if theme.increasedContrast { RoundedRectangle(cornerRadius: Radius.card, style: .continuous).stroke(theme.cardBorder, lineWidth: theme.cardBorderWidth) } }
     }
 
     private var eventsPanel: some View {
@@ -168,15 +178,12 @@ struct TodayView: View {
                     ForEach(Array(due.enumerated()), id: \.element.id) { i, t in
                         if i > 0 { RowDivider() }
                         HStack {
-                            Text(t.title).foregroundStyle(theme.ink).lineLimit(1)
+                            Text(t.title).strikethrough(finished.contains(t.id)).foregroundStyle(finished.contains(t.id) ? theme.ink3 : theme.ink).lineLimit(1)
                             Spacer()
                             HTag(t.overdue ? "Overdue" : "Today", tone: t.overdue ? .danger : .neutral)
                             Button("Done") {
-                                Task {
-                                    if let task = model.tasks.tasks.first(where: { $0.id == t.id }) { await model.tasks.toggle(task) } else { await model.tasks.load() }
-                                    await model.today.load()
-                                }
-                            }.buttonStyle(HButtonStyle(.link))
+                                Task { await finish(t) }
+                            }.buttonStyle(HButtonStyle(.link)).disabled(finished.contains(t.id))
                         }
                         .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
                     }
@@ -188,6 +195,17 @@ struct TodayView: View {
                 }
             }
         }
+    }
+
+    private func finish(_ task: DueTask) async {
+        guard await model.finishDueTask(task.id) else { await model.today.load(); return }
+        if !reduceMotion {
+            withAnimation(Motion.std) { _ = finished.insert(task.id) }
+            lake.catchFish()
+            try? await Task.sleep(for: .seconds(1))
+        }
+        await model.today.load()
+        finished.remove(task.id)
     }
 }
 
@@ -348,29 +366,22 @@ struct InboxView: View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
             Text(s.title).font(HeronFont.title2).foregroundStyle(theme.ink)
             Text(s.why).foregroundStyle(theme.ink2)
+            ForEach(Array(s.evidence.enumerated()), id: \.offset) { _, line in
+                Label(line, systemImage: "doc.text.magnifyingglass").font(HeronFont.callout).foregroundStyle(theme.ink2)
+            }
+            if let brief = s.brief {
+                VStack(alignment: .leading, spacing: Spacing.s1) {
+                    SectionLabel("What it will do")
+                    Text(brief).foregroundStyle(theme.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if let error = inbox.answerError {
+                Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
-                Button("Not now") { Task { await inbox.answer(s, .dismiss) } }.buttonStyle(HButtonStyle(.secondary))
-                Button(s.cardClass == "direct" ? "Got it" : "Do it") {
-                    Task {
-                        // A card's work starts in the conversation the core opens on approval: it already holds the
-                        // card's brief, so nothing is sent from here. A `direct` card only records the answer.
-                        if let cardClass = s.cardClass {
-                            let session = await inbox.answer(s, cardClass == "run" ? .approve : .accept)
-                            guard cardClass == "run", let session else { return }
-                            await model.chat.open(id: session)
-                            model.selection = .chat
-                            return
-                        }
-                        // The suggestion runs in the conversation the core opened for it, which is tainted:
-                        // its prompt came from what Heron noticed, not from the owner.
-                        guard let session = await inbox.answer(s, .accept) else { return }
-                        await model.chat.open(id: session)
-                        model.selection = .chat
-                        // Only into that conversation: if it failed to open, the prompt goes nowhere.
-                        guard model.chat.currentSessionID == session else { return }
-                        await model.chat.send(s.prompt, title: s.title)
-                    }
-                }.buttonStyle(HButtonStyle(.primary))
+                DeclineOfferMenu(suggestion: s) { a in Task { await inbox.answer(s, a) } }
+                Button(s.cardClass == "direct" ? "Got it" : "Do it") { Task { await model.approve(s, open: true) } }
+                    .buttonStyle(HButtonStyle(.primary))
             }
         }.padding(Spacing.s6)
     }
@@ -756,7 +767,7 @@ struct ActivityView: View {
             HStack {
                 Picker("Filter", selection: Bindable(activity).filter) {
                     ForEach(ActivityStore.Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 340)
+                }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 440)
                 Spacer()
                 Button("Executions…") { showsExecutions = true }
                     .sheet(isPresented: $showsExecutions) { SheetStore(model: model) { IntelligenceExecutionView(store: $0) } }
@@ -774,6 +785,13 @@ struct ActivityView: View {
                     if activity.filter == .network {
                         ForEach(activity.egress) { connectionRow($0) }
                     } else {
+                        if !activity.visibleRuns.isEmpty {
+                            SectionLabel("Heron's own runs").padding(.horizontal, Spacing.s4).padding(.top, Spacing.s3).padding(.bottom, Spacing.s1)
+                            ForEach(activity.visibleRuns) { runRow($0) }
+                        }
+                        if activity.filter == .all, !activity.visibleRuns.isEmpty, !activity.entries.isEmpty {
+                            SectionLabel("Every action").padding(.horizontal, Spacing.s4).padding(.top, Spacing.s4).padding(.bottom, Spacing.s1)
+                        }
                         ForEach(Array(activity.entries.enumerated()), id: \.element.id) { index, entry in
                             timelineRow(entry, last: index == activity.entries.count - 1)
                         }
@@ -788,9 +806,28 @@ struct ActivityView: View {
     }
 
     private var emptyState: EmptyStateView {
-        activity.filter == .network
-            ? EmptyStateView(title: "No connections yet", text: "Every site Heron's tools reach, or are stopped from reaching, is listed here.")
-            : EmptyStateView(title: "No activity yet", text: "Every action Heron takes is listed here, with the agent and who allowed it.")
+        switch activity.filter {
+        case .network: EmptyStateView(title: "No connections yet", text: "Every site Heron's tools reach, or are stopped from reaching, is listed here.")
+        case .runs: EmptyStateView(title: "No runs yet", text: "Scheduled jobs, automations and work Heron starts by itself are listed here.")
+        case .all, .changes, .refused: EmptyStateView(title: "No activity yet", text: "Every action Heron takes is listed here, with the agent and who allowed it.")
+        }
+    }
+
+    /// One run nobody typed for. Opens its whole conversation.
+    private func runRow(_ run: SessionSummary) -> some View {
+        Button { Task { await model.openConversation(run.id) } } label: {
+            HStack(spacing: Spacing.s3) {
+                Text(Fmt.format("d MMM HH:mm", run.updatedAt)).monospacedDigit().foregroundStyle(theme.ink3)
+                Text(ActivityStore.runTitle(run)).foregroundStyle(theme.ink).lineLimit(1)
+                Spacer(minLength: Spacing.s2)
+                HTag(ActivityStore.runKind(run), tone: .neutral)
+                Image(systemName: "chevron.right").font(HeronFont.sub).foregroundStyle(theme.ink3).accessibilityHidden(true)
+            }
+            .padding(.horizontal, Spacing.s4).padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Opens the conversation")
     }
 
     private func connectionRow(_ e: EgressEntry) -> some View {

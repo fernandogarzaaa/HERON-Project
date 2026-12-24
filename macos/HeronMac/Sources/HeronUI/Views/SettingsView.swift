@@ -350,7 +350,7 @@ private struct PermissionsTab: View {
                     }
                 }
             }
-            NeverSection(store: store)
+            NeverSection(store: store).id(NeverSection.scrollID)
             if !store.ruleNotices.isEmpty {
                 VStack(alignment: .leading, spacing: Spacing.s2) {
                     SectionLabel("Older rules")
@@ -378,6 +378,8 @@ private struct ConnectionsTab: View {
         let store = model.settings
         VStack(alignment: .leading, spacing: Spacing.s4) {
             ConnectionsPanel(store: store)
+            OffersSettings(model: model)
+            WatchSettingsView(watch: model.watch, offersOn: model.offers.isOn)
             VStack(alignment: .leading, spacing: Spacing.s1) {
                 Toggle("Awareness", isOn: Binding(get: { store.settings?.awareness ?? false }, set: { v in Task { await store.setAwareness(v) } }))
                 Text("Lets Heron notice what you're working on, so it can suggest things. Its suggestions appear in the Inbox.")
@@ -407,8 +409,24 @@ private struct UsageTab: View {
                         }.padding(.horizontal, Spacing.s4).padding(.vertical, 10)
                     }
                 }
+                if let axiom = usage.axiom { tokenSaver(axiom) }
             } else {
                 SkeletonRows(count: 3)
+            }
+        }
+    }
+
+    private func tokenSaver(_ axiom: TokenSaver) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.s1) {
+            Toggle("Use AXIOM to send fewer tokens", isOn: Binding(get: { axiom.enabled }, set: { on in Task { await model.settings.setAxiom(on) } }))
+            Text("Works with every model provider. Heron describes rarely used tools only when they are needed, and does not send the same tool output twice. Everything left out can still be read back.")
+                .font(HeronFont.callout).foregroundStyle(theme.ink2)
+            if axiom.enabled || axiom.savedMonth > 0 {
+                Text("Saved about \(Fmt.tokens(max(0, axiom.savedMonth))) tokens this month, \(Fmt.tokens(max(0, axiom.savedToday))) today (estimate)")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink).monospacedDigit()
+            }
+            if let error = model.settings.axiomError {
+                Text(error).font(HeronFont.callout).foregroundStyle(theme.danger)
             }
         }
     }
@@ -459,7 +477,7 @@ private struct SavedLoginsSection: View {
                     Picker("Kept in", selection: $store.draftUsesOnePassword) {
                         Text("Keychain").tag(false)
                         Text("1Password").tag(true)
-                    }.pickerStyle(.segmented).frame(maxWidth: 200)
+                    }.pickerStyle(.segmented).fixedSize()
                     TextField(store.draftUsesOnePassword ? "1Password item" : "Keychain item name", text: $store.draftItem).textFieldStyle(.roundedBorder)
                     TextField(store.draftUsesOnePassword ? "Vault (optional)" : "Account (optional)", text: $store.draftAccount).textFieldStyle(.roundedBorder).frame(maxWidth: 160)
                 }

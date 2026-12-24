@@ -19,6 +19,14 @@ pub struct CoreEndpointWire {
     pub version: String,
 }
 
+/// `axiom` in `GET /api/usage`.
+#[derive(Serialize, JsonSchema)]
+pub struct TokenSaverWire {
+    pub enabled: bool,
+    pub saved_today: i64,
+    pub saved_month: i64,
+}
+
 #[derive(Serialize, JsonSchema)]
 pub struct AgentVoiceWire {
     pub engine: String,
@@ -50,6 +58,20 @@ pub struct SpeechUnavailableWire {
     pub reason: String,
 }
 
+/// What the agent's model takes: "yes", "no" or "maybe".
+#[derive(Serialize, JsonSchema)]
+pub struct AgentSensesWire {
+    pub see: String,
+    pub hear: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct AgentIdentityWire {
+    pub title: String,
+    pub personality: String,
+    pub expertise: Vec<String>,
+}
+
 #[derive(Serialize, JsonSchema)]
 pub struct NamedAgentWire {
     pub id: String,
@@ -59,6 +81,9 @@ pub struct NamedAgentWire {
     pub mode_ceiling: String,
     pub voice: AgentVoiceWire,
     pub model: Option<String>,
+    pub account: Option<String>,
+    pub identity: Option<AgentIdentityWire>,
+    pub senses: Option<AgentSensesWire>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -112,6 +137,8 @@ pub struct SpokenUtteranceWire {
     /// Face and voice scores for the phrase (Agent Link U10): `faces_min`, `faces_max`, `face_span_ms`,
     /// `face_score`, `voice_score`, `face_samples`, `enrollment_version`. Numbers only, never a frame or audio.
     pub evidence: Option<serde_json::Value>,
+    /// What was in the message box: `{name, data, text}` each.
+    pub attachments: Vec<serde_json::Value>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -119,6 +146,7 @@ pub struct SpokenVerdictWire {
     pub is_owner: bool,
     pub reason: String,
     pub session_id: String,
+    pub agent_id: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -189,6 +217,8 @@ pub struct SuggestionWire {
     pub status: String,
     #[serde(rename = "class")]
     pub class_name: Option<String>,
+    /// What a card was made from. An older suggestion has none.
+    pub evidence: Option<Value>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -508,11 +538,14 @@ pub fn wire_fields() -> BTreeMap<&'static str, BTreeMap<String, ()>> {
         }};
     }
     add!("CoreEndpoint", CoreEndpointWire);
+    add!("TokenSaver", TokenSaverWire);
     add!("AgentVoice", AgentVoiceWire);
+    add!("AgentIdentity", AgentIdentityWire);
     add!("VoiceEngineStatus", VoiceEngineStatusWire);
     add!("VoiceChoice", VoiceChoiceWire);
     add!("VoiceListing", VoiceListingWire);
     add!("SpeechUnavailable", SpeechUnavailableWire);
+    add!("AgentSenses", AgentSensesWire);
     add!("NamedAgent", NamedAgentWire);
     add!("CoreState", CoreStateWire);
     add!("SessionSummary", SessionSummaryWire);
@@ -566,11 +599,14 @@ pub fn openapi_json() -> String {
         };
     }
     put!("CoreEndpoint", CoreEndpointWire);
+    put!("TokenSaver", TokenSaverWire);
     put!("AgentVoice", AgentVoiceWire);
+    put!("AgentIdentity", AgentIdentityWire);
     put!("VoiceEngineStatus", VoiceEngineStatusWire);
     put!("VoiceChoice", VoiceChoiceWire);
     put!("VoiceListing", VoiceListingWire);
     put!("SpeechUnavailable", SpeechUnavailableWire);
+    put!("AgentSenses", AgentSensesWire);
     put!("NamedAgent", NamedAgentWire);
     put!("CoreState", CoreStateWire);
     put!("SessionSummary", SessionSummaryWire);

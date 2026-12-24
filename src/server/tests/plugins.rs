@@ -118,7 +118,11 @@ async fn an_agent_opens_a_connected_app_and_its_calls_wait_for_the_owner() {
     let names = |i: usize| requests[i].tools.iter().filter_map(|t| t.pointer("/function/name").and_then(Value::as_str)).filter(|n| n.starts_with("mcp__")).map(str::to_string).collect::<Vec<_>>();
     assert!(names(0).is_empty(), "an app costs nothing until it is opened");
     assert!(requests[0].messages[0].content.as_deref().unwrap().contains("Team Wiki"));
+    // Described in full, once each, whatever AXIOM leaves out of the other tools.
     assert_eq!(names(1), ["mcp__team-wiki__search", "mcp__team-wiki__create_page"]);
+    for request in requests.iter().take(3) {
+        assert_eq!(request.tools.iter().filter(|t| t["function"]["name"] == "open_connector").count(), 1);
+    }
 }
 
 #[tokio::test]

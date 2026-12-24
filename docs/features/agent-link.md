@@ -50,7 +50,8 @@ frame to the model.
 *   **It always asks.** `camera_look` asks once only in every permission mode, with "Send one camera
     frame to {provider}?". No allow rule, conversation grant or mode skips the card.
 *   **It refuses** with Agent Link off, in Talk and desk conversations (anyone in the room could have
-    asked), when the owner is not at the desk, and with a CLI provider, which can't take images.
+    asked), when the owner is not at the desk, and when the agent's model can't take pictures
+    ([which can](talk-and-share.md#which-agent-can-see-and-hear)).
 *   **One frame, once.** An approved look gets a single-use id that expires after 5 seconds. The app
     takes the next camera frame, sends it as a JPEG (long edge at most 1,024 px), plays the shutter
     sound and shows "Sent a frame" in the menu bar for 5 seconds. A late or second frame is refused.
@@ -99,6 +100,8 @@ The core takes these steps, in order:
     went quiet, by the `last_playback_end_ms` the app sends. The `wake_word` switch is not
     consulted. Anything else is dropped. A dropped transcript answers `{"dropped": true}` and is
     never stored, logged as text or sent to a model.
+    Any agent can be called, whichever one the app has chosen: see
+    [Talk to an agent by name](talk-and-share.md#talk-to-an-agent-by-name).
 5.  **Risk notice.** Until the owner has accepted it, the turn answers 428
     `risk_notice_not_accepted`. Stop commands come first, so they always work.
 6.  **Verdict.** In Phases 1 and 2 it is always outside content.
@@ -111,9 +114,10 @@ The core takes these steps, in order:
     Read-only mode still refuse first. Reads, including memories, past
     conversations and the calendar, are allowed (owner choice OQ3). Nothing is learned from a
     spoken turn. The event stream starts with
-    `{"type": "verdict", "verdict", "reason", "session_id"}`.
+    `{"type": "verdict", "verdict", "reason", "session_id", "agent_id"}`.
 
-Talk turns skip steps 3 and 4: pressing Talk is deliberate.
+Talk turns skip steps 3 and 4: pressing Talk is deliberate. Talk in a team chat answers
+`{"draft": text}` and stores nothing: the words go in the message box for the owner to send.
 
 ## Speech out
 
@@ -261,7 +265,7 @@ The old `POST /api/voice/wake` route and its `wake_listening` flag are removed.
     `delete_removes_templates`, `link_off_deletes_templates`, `presence_owner_decided_by_core_threshold`,
     `camera_look_asks_in_every_mode`, `camera_look_refused_in_desk_session`, `camera_look_taints_session`,
     `look_id_is_single_use_and_expires`, `frame_is_not_persisted`, `image_part_encodes_as_data_url`,
-    `cli_provider_refuses_images`, `vision_rejection_drops_frame`, and `api_look_at_this_end_to_end`.
+    `a_blind_cli_provider_refuses_images`, `vision_rejection_drops_frame`, and `api_look_at_this_end_to_end`.
 *   Phase 3, Mac app: the identity and look tests in `AgentLinkTests`, and `FbankTests` and
     `CoreMLIdentityTests` in `HeronCoreTests`, which check the Swift fbank and the Core ML models
     against the Python reference.

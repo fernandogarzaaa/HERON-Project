@@ -144,6 +144,72 @@ public struct SpeechUnavailable: Error, Sendable, Equatable {
     public init(reason: String) { self.reason = reason }
 }
 
+/// Whether an agent's model takes one kind of input.
+public enum Sense: String, Sendable, Equatable, Hashable {
+    case yes, no
+    /// The core can't tell before it tries.
+    case maybe
+}
+
+/// What an agent's model takes: pictures and sound.
+public struct AgentSenses: Sendable, Equatable, Hashable {
+    public var see: Sense
+    public var hear: Sense
+
+    public init(see: Sense, hear: Sense) {
+        self.see = see
+        self.hear = hear
+    }
+}
+
+/// Whether an agent is talking or being talked to, as every window shows it.
+public enum AgentVoiceState: String, Sendable, Equatable {
+    case speaking, listening, idle
+}
+
+/// Something the owner shares with a message: a picture, a recording or a document. It is held in memory until it is sent.
+public struct SharedItem: Sendable, Equatable, Identifiable {
+    public enum Kind: Sendable, Equatable { case picture, recording, document }
+
+    public var id = UUID()
+    public var kind: Kind
+    public var name: String
+    /// The bytes of a picture or a recording.
+    public var data: Data?
+    /// A document's text, or the words in a recording.
+    public var text: String?
+
+    public init(kind: Kind, name: String, data: Data? = nil, text: String? = nil) {
+        self.kind = kind
+        self.name = name
+        self.data = data
+        self.text = text
+    }
+
+    /// One entry of a message's `attachments`.
+    public var wire: [String: Any] {
+        var body: [String: Any] = ["name": name]
+        if let data { body["data"] = data.base64EncodedString() }
+        if let text { body["text"] = text }
+        return body
+    }
+}
+
+/// Who an agent is, in the owner's words. It shapes how the agent works and speaks, never what it may do.
+public struct AgentIdentity: Sendable, Equatable, Hashable, Codable {
+    /// What it is, in a few words, such as "Careful code reviewer".
+    public var title: String
+    public var personality: String
+    /// What it is good at, one short phrase each.
+    public var expertise: [String]
+
+    public init(title: String = "", personality: String = "", expertise: [String] = []) {
+        self.title = title
+        self.personality = personality
+        self.expertise = expertise
+    }
+}
+
 /// One named agent from `GET /api/agents`. `heron` is always first and cannot be archived.
 public struct NamedAgent: Sendable, Equatable, Identifiable, Hashable {
     public static let defaultID = "heron"
@@ -156,10 +222,15 @@ public struct NamedAgent: Sendable, Equatable, Identifiable, Hashable {
     public var voice: AgentVoice
     /// A model name on the configured provider. nil runs on Heron's own model.
     public var model: String?
+    /// The model account it runs on. nil is the provider Heron is set to.
+    public var account: String?
+    public var identity: AgentIdentity
+    /// Whether it can see and hear. nil from a core that doesn't say.
+    public var senses: AgentSenses?
 
     public var isDefault: Bool { id == Self.defaultID }
 
-    public init(id: String, name: String, callNames: [String], instructions: String, modeCeiling: PermissionMode, voice: AgentVoice = .kokoroDefault, model: String? = nil) {
+    public init(id: String, name: String, callNames: [String], instructions: String, modeCeiling: PermissionMode, voice: AgentVoice = .kokoroDefault, model: String? = nil, account: String? = nil, identity: AgentIdentity = AgentIdentity(), senses: AgentSenses? = nil) {
         self.id = id
         self.name = name
         self.callNames = callNames
@@ -167,6 +238,9 @@ public struct NamedAgent: Sendable, Equatable, Identifiable, Hashable {
         self.modeCeiling = modeCeiling
         self.voice = voice
         self.model = model
+        self.account = account
+        self.identity = identity
+        self.senses = senses
     }
 
     /// The same id the core makes from a display name: lowercase letters, digits and single hyphens.
@@ -276,6 +350,9 @@ public struct SessionSummary: Sendable, Equatable, Identifiable {
 
     /// A conversation a schedule or an automation wrote. The core leaves these out of the list unless asked.
     public var isScheduledRun: Bool { origin == "schedule" || origin == "automation" }
+
+    /// Work nobody was typing for: a scheduled run, or something Heron started itself. Activity lists these.
+    public var isHeronsOwnRun: Bool { isScheduledRun || origin == "proactive" || origin == "organism" }
 }
 
 /// One run of a schedule, from `GET /api/schedules/{id}/runs`: a plain job's `job_runs` row or an automation's `runs` row.
@@ -324,6 +401,8 @@ public struct SpokenUtterance: Sendable, Equatable {
     public var lastPlaybackEndMs: Int64?
     /// Face and voice scores for this phrase, once the owner is enrolled. Numbers only.
     public var evidence: UtteranceEvidence?
+    /// What was in the message box when Talk heard this. Hands-free phrases carry nothing.
+    public var attachments: [SharedItem] = []
 
     public init(text: String, source: UtteranceSource, startMs: Int64, endMs: Int64, heronSpeaking: Bool = false, lastPlaybackEndMs: Int64? = nil,
                 evidence: UtteranceEvidence? = nil) {
@@ -344,11 +423,14 @@ public struct SpokenVerdict: Sendable, Equatable {
     /// Why it was outside content (`no_evidence`, `not_enrolled`, …), as the core names it.
     public var reason: String
     public var sessionID: String
+    /// Who answers: the agent the words named, or else the one the owner was talking with.
+    public var agentID: String?
 
-    public init(isOwner: Bool, reason: String, sessionID: String) {
+    public init(isOwner: Bool, reason: String, sessionID: String, agentID: String? = nil) {
         self.isOwner = isOwner
         self.reason = reason
         self.sessionID = sessionID
+        self.agentID = agentID
     }
 }
 
@@ -356,6 +438,8 @@ public struct SpokenVerdict: Sendable, Equatable {
 public enum UtteranceOutcome: Sendable, Equatable {
     /// A run started in the conversation the verdict names.
     case started(verdict: SpokenVerdict, runID: String)
+    /// The open conversation is a team's: the words go in the message box, for the owner to read and send.
+    case draft(String)
     /// A hands-free phrase that was not addressed to Heron. Nothing was stored.
     case dropped
     /// A stop command ("stop", "not now"). Nothing was stored. `mutedUntilMs` is when spoken alerts are muted until, on the
@@ -408,8 +492,12 @@ public struct SessionDetail: Sendable, Equatable {
     public var tainted: Bool
     /// Who started it. A core that does not say is an older one; typed is the default.
     public var origin: String
+    /// The chat a team of bots works in.
+    public var isTeam: Bool
+    /// Messages the owner sent that Heron has not read yet.
+    public var waiting: [WaitingMessage]
 
-    public init(id: String, title: String, messages: [SessionMessage], busy: Bool, interrupted: Bool, tainted: Bool, origin: String = SessionSummary.typedOrigin) {
+    public init(id: String, title: String, messages: [SessionMessage], busy: Bool, interrupted: Bool, tainted: Bool, origin: String = SessionSummary.typedOrigin, isTeam: Bool = false, waiting: [WaitingMessage] = []) {
         self.id = id
         self.title = title
         self.messages = messages
@@ -417,6 +505,8 @@ public struct SessionDetail: Sendable, Equatable {
         self.interrupted = interrupted
         self.tainted = tainted
         self.origin = origin
+        self.isTeam = isTeam
+        self.waiting = waiting
     }
 
     /// A conversation a schedule or an automation wrote. Opening one is read-only.
@@ -589,8 +679,13 @@ public struct Suggestion: Sendable, Equatable, Identifiable {
     /// A suggestion card's class: `run` (approving starts its fixed brief in a conversation the core opens)
     /// or `direct` (status only). nil for an older suggestion, which carries its own `prompt`.
     public var cardClass: String?
+    /// What the card was made from, in the core's words: "An email from ana@example.com, today 09:41".
+    public var evidence: [String]
+    /// The whole brief of work a bot offered. nil for every other card, whose brief is Heron's own.
+    public var brief: String?
 
-    public init(id: Int, timestamp: Date, title: String, why: String, prompt: String, status: String, cardClass: String? = nil) {
+    public init(id: Int, timestamp: Date, title: String, why: String, prompt: String, status: String, cardClass: String? = nil,
+                evidence: [String] = [], brief: String? = nil) {
         self.id = id
         self.timestamp = timestamp
         self.title = title
@@ -598,10 +693,26 @@ public struct Suggestion: Sendable, Equatable, Identifiable {
         self.prompt = prompt
         self.status = status
         self.cardClass = cardClass
+        self.evidence = evidence
+        self.brief = brief
     }
 }
 
-public enum SuggestionAnswer: String, Sendable, Equatable { case accept, dismiss, approve }
+public enum SuggestionAnswer: String, Sendable, Equatable {
+    case accept, dismiss, approve
+    /// Not now: says nothing about whether it was useful.
+    case snooze
+    /// "Don't suggest this again": from this sender, meeting, task, checkout or bot; or any work of this kind.
+    case neverSource, neverKind
+
+    var body: [String: Any] {
+        switch self {
+        case .neverSource: ["action": "never", "scope": "source"]
+        case .neverKind: ["action": "never", "scope": "kind"]
+        default: ["action": rawValue]
+        }
+    }
+}
 
 public struct Memory: Sendable, Equatable, Identifiable {
     public var id: Int
@@ -1325,10 +1436,27 @@ public struct UsageDay: Sendable, Equatable, Identifiable {
 public struct UsageReport: Sendable, Equatable {
     public var days: [UsageDay]
     public var monthTokens: Int
+    /// AXIOM, the built-in token saver. nil from a core that came before it.
+    public var axiom: TokenSaver?
 
-    public init(days: [UsageDay], monthTokens: Int) {
+    public init(days: [UsageDay], monthTokens: Int, axiom: TokenSaver? = nil) {
         self.days = days
         self.monthTokens = monthTokens
+        self.axiom = axiom
+    }
+}
+
+/// Whether AXIOM is on, and the core's estimate of the tokens it kept out of requests. An estimate can be below zero:
+/// loading a tool the request turned out to need costs a step.
+public struct TokenSaver: Sendable, Equatable, Decodable {
+    public var enabled: Bool
+    public var savedToday: Int
+    public var savedMonth: Int
+
+    public init(enabled: Bool, savedToday: Int, savedMonth: Int) {
+        self.enabled = enabled
+        self.savedToday = savedToday
+        self.savedMonth = savedMonth
     }
 }
 

@@ -65,6 +65,24 @@ pub(crate) fn open_connection_with_flags(path: impl AsRef<Path>, flags: OpenFlag
     Connection::open_with_flags(path, flags)
 }
 
+/// Whether this process may add entries to the operating system's credential store. A test run may
+/// not: each test's temporary home gets a key of its own, and nothing would ever remove them. This
+/// crate's own unit tests already use a stand-in (`config::vault_backend`), so they are let through.
+pub(crate) fn may_write_vault() -> bool {
+    cfg!(test) || !isolation_enabled()
+}
+
+/// Whether `home` is in the system's temporary folder. Such a home is thrown away with its files, and
+/// an entry made for it in the credential store would stay behind.
+pub(crate) fn is_temporary(home: &Path) -> bool {
+    let mut roots = candidates(&std::env::temp_dir());
+    #[cfg(unix)]
+    roots.extend(candidates(Path::new("/tmp")));
+    // A temporary folder set to a drive's root says nothing about what is in it.
+    roots.retain(|root| root.parent().is_some());
+    candidates(home).iter().any(|home| roots.iter().any(|root| home.starts_with(root)))
+}
+
 fn isolation_enabled() -> bool {
     if std::env::var_os("HERON_TEST_ISOLATION").is_some() {
         return true;
@@ -250,45 +268,57 @@ fn account_home_uncached() -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_a_home_in_the_temporary_folder_is_temporary() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(is_temporary(&dir.path().join("not/made/yet")));
+        assert!(is_temporary(&dunce::canonicalize(dir.path()).unwrap()));
+        if let Some(real) = real_data_dir() {
+            assert!(!is_temporary(&real));
+        }
+    }
+
     const NO_NEVERS: &str = "CREATE TRIGGER no_nevers BEFORE UPDATE ON kv WHEN NEW.k = 'deny_rules' BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;";
 
-    fn names_in(dir: &Path) -> Option<Vec<String>> {
-        let mut names = Vec::new();
-        for entry in std::fs::read_dir(dir).ok()? {
-            let entry = entry.ok()?;
-            names.push(entry.file_name().to_string_lossy().into_owned());
+    /// A path inside the real data directory that only this test uses.
+    ///
+    /// Heron may be running on this account while the tests run, and it adds files to that directory
+    /// at any time. So a test never compares or clears the directory: it asks for a name nobody else
+    /// has, and on the way out removes that name and nothing else.
+    struct OwnPath(PathBuf);
+
+    impl OwnPath {
+        fn new(suffix: &str) -> Self {
+            let root = real_data_dir().expect("the account home");
+            let path = root.join(format!("heron-isolation-test-{}{suffix}", uuid::Uuid::new_v4().simple()));
+            assert!(std::fs::symlink_metadata(&path).is_err(), "{} is already there", path.display());
+            Self(path)
         }
-        names.sort();
-        Some(names)
-    }
 
-    /// Removes files a failed guard would have created, and nothing that was
-    /// already there.
-    struct RestoreDir {
-        dir: PathBuf,
-        before: Option<Vec<String>>,
-    }
+        /// The path, and the files SQLite puts beside a database of that name.
+        fn files(&self) -> Vec<PathBuf> {
+            ["", "-journal", "-wal", "-shm"]
+                .iter()
+                .map(|end| {
+                    let mut name = self.0.clone().into_os_string();
+                    name.push(end);
+                    PathBuf::from(name)
+                })
+                .collect()
+        }
 
-    impl Drop for RestoreDir {
-        fn drop(&mut self) {
-            let Some(entries) = std::fs::read_dir(&self.dir).ok() else {
-                return;
-            };
-            let before = self.before.clone().unwrap_or_default();
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if before.iter().any(|kept| kept == &name) {
-                    continue;
-                }
-                let path = entry.path();
-                if path.is_dir() {
-                    let _ = std::fs::remove_dir_all(&path);
-                } else {
-                    let _ = std::fs::remove_file(&path);
-                }
+        fn assert_untouched(&self) {
+            for file in self.files() {
+                assert!(std::fs::symlink_metadata(&file).is_err(), "the refused call created {}", file.display());
             }
-            if self.before.is_none() {
-                let _ = std::fs::remove_dir(&self.dir);
+        }
+    }
+
+    impl Drop for OwnPath {
+        /// Only a broken guard leaves something here. Single files only, never a folder.
+        fn drop(&mut self) {
+            for file in self.files() {
+                let _ = std::fs::remove_file(file);
             }
         }
     }
@@ -321,32 +351,36 @@ mod tests {
 
     #[test]
     fn a_test_build_panics_before_reading_a_secret_from_the_real_home() {
-        let root = real_data_dir().expect("the account home");
-        let cfg = crate::config::Config { home: root.clone(), ..crate::config::Config::default() };
-        let _restore = RestoreDir { dir: root.clone(), before: names_in(&root) };
-        let caught = std::panic::catch_unwind(|| {
+        let own = OwnPath::new("");
+        let cfg = crate::config::Config { home: own.0.clone(), ..crate::config::Config::default() };
+        let refused = |read: &dyn Fn()| {
+            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read));
+            let text = panic_text(caught.expect_err("a secret read of the real home must panic"));
+            assert!(text.contains("refused to open") && text.contains(".heron"), "{text}");
+        };
+        refused(&|| {
             let _ = cfg.secret("api_key");
-            let _ = cfg.vault_only_secret_checked("oauth_microsoft_client_id");
         });
-        let text = panic_text(caught.expect_err("a secret read of the real home must panic"));
-        assert!(text.contains("refused to open") && text.contains(".heron"), "{text}");
-        assert_eq!(names_in(&root), _restore.before);
+        // Without a credential store this answers "nothing saved" and reads nothing.
+        if cfg.vault_available() {
+            refused(&|| {
+                let _ = cfg.vault_only_secret_checked("oauth_microsoft_client_id");
+            });
+        }
+        own.assert_untouched();
     }
 
     #[test]
     fn a_test_build_panics_before_opening_the_real_database() {
-        let root = real_data_dir().expect("the account home");
-        let db = root.join("heron.db");
-        let _restore = RestoreDir { dir: root.clone(), before: names_in(&root) };
+        // Not `heron.db` itself: with a broken guard this call opens what it names.
+        // `the_real_data_directory_is_the_account_home` covers that name without opening it.
+        let own = OwnPath::new(".db");
         let caught = std::panic::catch_unwind(|| {
-            // Do not run SQL on this connection. A broken guard has to fail the
-            // test without installing `no_nevers` on the account database.
-            let _ = open_connection(&db);
+            let _ = open_connection(&own.0);
         });
-        let payload = caught.expect_err("opening the real data directory must panic");
-        let text = panic_text(payload);
+        let text = panic_text(caught.expect_err("opening the real data directory must panic"));
         assert!(text.contains("refused to open") && text.contains(".heron"), "{text}");
-        assert!(names_in(&root).is_none() || names_in(&root) == _restore.before, "the real directory changed: {:?}", names_in(&root));
+        own.assert_untouched();
     }
 
     #[cfg(unix)]
@@ -358,12 +392,31 @@ mod tests {
         std::os::unix::fs::symlink(&root, &link).unwrap();
         assert!(is_real_data_path(&link));
         assert!(is_real_data_path(&link.join("heron.db")));
-        let _restore = RestoreDir { dir: root.clone(), before: names_in(&root) };
+        let own = OwnPath::new(".db");
         let caught = std::panic::catch_unwind(|| {
-            let _ = open_connection(link.join("heron.db"));
+            let _ = open_connection(link.join(own.0.file_name().unwrap()));
         });
-        assert!(caught.is_err());
-        assert_eq!(names_in(&root), _restore.before);
+        let text = panic_text(caught.expect_err("opening through the link must panic"));
+        assert!(text.contains("refused to open"), "{text}");
+        own.assert_untouched();
+    }
+
+    #[test]
+    fn leaving_a_test_removes_only_what_it_named() {
+        // The same cleanup, in a temporary folder, with files a running Heron would add meanwhile.
+        let dir = tempfile::tempdir().unwrap();
+        let own = OwnPath(dir.path().join("mine.db"));
+        std::fs::create_dir(dir.path().join("copies")).unwrap();
+        for name in ["heron.db", "heron.db-wal", "mine.db", "mine.db-wal", "mine.db.keep", "copies/note.txt"] {
+            std::fs::write(dir.path().join(name), "x").unwrap();
+        }
+        drop(own);
+        for kept in ["heron.db", "heron.db-wal", "mine.db.keep", "copies/note.txt"] {
+            assert!(dir.path().join(kept).exists(), "{kept} was removed");
+        }
+        for gone in ["mine.db", "mine.db-wal"] {
+            assert!(!dir.path().join(gone).exists(), "{gone} was left behind");
+        }
     }
 
     fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {

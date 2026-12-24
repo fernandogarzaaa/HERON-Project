@@ -1,0 +1,56 @@
+{
+  "read": "2026-12-21",
+  "note": "One published test per skill, each from one page, so scores within a skill compare. A model with no score of its own may borrow the model before it, and Heron says so.",
+  "skills": {
+    "planning": {
+      "test": "Artificial Analysis Intelligence Index v5",
+      "source": "https://www.benchmarkalmanac.com/benchmarks/artificial-analysis-intelligence-index/",
+      "scores": {
+        "claude-fable-5-2": 65.0, "claude-opus-5-5": 59.0, "claude-sonnet-5-5": 55.0, "claude-fable-5-1": 50.0, "claude-opus-5": 44.0, "claude-haiku-5-5": 37.0, "claude-haiku-4-5": 7.0,
+        "gpt-6-3-astra": 64.0, "gpt-6-2-astra": 62.1, "gpt-6-2-sol": 57.3, "gpt-6-astra": 57.0, "gpt-6-1-sol": 55.0, "gpt-6-1-terra": 51.0, "gpt-6-sol": 44.0, "gpt-5-6-terra": 32.0, "gpt-6-luna": 28.0, "gpt-5-6-luna": 24.0,
+        "gemini-4-neon": 62.0, "gemini-4-carbon": 60.0, "gemini-4-hydrogen": 54.0, "gemini-4-argon": 51.0, "gemini-3-8-flash": 31.0, "gemini-3-5-flash-lite": 12.0, "gemini-3-1-flash-lite": 6.0,
+        "grok-4-7": 35.0, "grok-4-6": 31.0, "kimi-k3-1-pro": 47.0, "kimi-k3": 17.0, "qwen4-max": 43.0, "glm-5-4": 42.0, "glm-5-3": 32.0, "glm-5-3-flash": 28.0,
+        "mistral-5-flash": 40.4, "mistral-5-nano": 36.0, "mistral-large-4": 26.0, "deepseek-v4-1-flash": 41.0
+      }
+    },
+    "building": {
+      "test": "Terminal-Bench 4.1",
+      "source": "https://www.benchmarkalmanac.com/benchmarks/terminal-bench-4-1/",
+      "scores": {
+        "claude-opus-5-5": 65.76, "claude-fable-5-2": 65.76, "claude-sonnet-5-5": 63.94, "claude-fable-5-1": 57.58, "claude-opus-5": 53.33, "claude-fable-5": 44.85, "claude-haiku-5-5": 40.0, "claude-opus-4-8": 23.64, "claude-sonnet-5": 12.12,
+        "gpt-6-3-astra": 68.18, "gpt-6-2-astra": 62.12, "gpt-6-2-sol": 61.52, "gpt-6-1-sol": 60.91, "gpt-6-astra": 60.3, "gpt-6-1-terra": 53.33, "gpt-6-sol": 50.3, "gpt-5-6-sol": 38.48, "gpt-5-6-terra": 21.52, "gpt-5-6-luna": 17.58, "gpt-6-luna": 15.15,
+        "gemini-4-carbon": 64.55, "gemini-4-neon": 61.21, "gemini-4-hydrogen": 56.36, "gemini-4-argon": 55.45, "gemini-3-8-flash": 18.18, "gemini-3-7-flash": 12.42, "gemini-3-1-pro": 2.73,
+        "grok-4-7": 38.79, "grok-4-6": 19.7, "grok-4-5": 12.42, "qwen4-max": 45.15, "deepseek-v4-1-flash": 56.97
+      }
+    },
+    "reviewing": {
+      "test": "FrontierCode 2.0 (would a maintainer merge it?)",
+      "source": "https://www.benchmarkalmanac.com/benchmarks/frontiercode-2-0/",
+      "scores": {
+        "claude-fable-5-2": 50.2, "claude-opus-5-5": 47.3, "claude-sonnet-5-5": 42.2, "claude-fable-5-1": 34.0, "claude-haiku-5-5": 28.9, "claude-opus-5": 28.1, "claude-opus-4-8": 15.3,
+        "gpt-6-2-astra": 44.2, "gpt-6-astra": 44.0, "gpt-6-2-sol": 43.8, "gpt-6-1-sol": 39.6, "gpt-6-sol": 34.9, "gpt-5-6-sol": 28.9, "gpt-5-5": 23.6, "gpt-6-luna": 22.7,
+        "gemini-4-neon": 46.2, "gemini-4-carbon": 42.6, "gemini-4-hydrogen": 38.9, "grok-4-7": 28.9, "mistral-large-4": 19.6
+      }
+    },
+    "researching": {
+      "test": "BrowseComp (Kaggle's own runs)",
+      "source": "https://www.benchmarkalmanac.com/benchmarks/browsecomp/",
+      "scores": {
+        "claude-fable-5-2": 86.25, "claude-opus-5-5": 81.75, "claude-opus-5": 80.95,
+        "gpt-6-3-astra": 86.81, "gpt-6-2-astra": 85.62, "gpt-6-2-sol": 83.02, "gpt-5-5": 78.2,
+        "gemini-4-carbon": 86.97, "gemini-4-neon": 86.41, "gemini-4-hydrogen": 83.57, "gemini-3-1-pro": 61.22, "grok-4-7": 61.14
+      }
+    }
+  },
+  "before": {
+    "claude-opus-5-6": "claude-opus-5-5",
+    "claude-sonnet-5-6": "claude-sonnet-5-5",
+    "claude-opus-5-5": "claude-opus-5",
+    "claude-sonnet-5-5": "claude-sonnet-5",
+    "claude-fable-5-1": "claude-fable-5",
+    "gpt-6-3-astra": "gpt-6-2-astra",
+    "gpt-6-1-sol": "gpt-6-sol",
+    "gemini-3-8-flash": "gemini-3-7-flash",
+    "deepseek-v4-1-flash-1214": "deepseek-v4-1-flash"
+  }
+}

@@ -81,6 +81,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var cancelFailure: CoreError?
     private var projectLookupFailure: CoreError?
     private var intelligenceHook: (@Sendable (IntelligenceRequest) async throws -> Data?)?
+    private var officeHook: (@Sendable (OfficeRequest) async throws -> Data?)?
+    private var teamsHook: (@Sendable (TeamRequest) async throws -> Data?)?
+    private var callsHook: (@Sendable (CallRequest) async throws -> Data?)?
+    private var inheritHook: (@Sendable (InheritRequest) async throws -> Data?)?
+    private var copiesHook: (@Sendable (CopyRequest) async throws -> Data?)?
     private var slowProposal = false
     private var slowDrafts: [Int: IntelligenceExecution] = [:]
     private var slowPending: Set<Int> = []
@@ -181,6 +186,19 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
+    /// Tests: a team chat whose bots are at work.
+    public func seedTeamChat(id: String) {
+        seedSession(id: id, title: "Team", origin: SessionSummary.typedOrigin, messages: 1)
+        with { $0.sessions[id]?.detail.isTeam = true }
+        lock.withLock { _ = activeRuns.insert(id) }
+    }
+
+    /// Adds a conversation with a reply that stays under way, for tests that send while Heron is busy.
+    public func seedBusySession(id: String) {
+        seedSession(id: id, title: "Busy", origin: SessionSummary.typedOrigin, messages: 1)
+        lock.withLock { _ = activeRuns.insert(id) }
+    }
+
     /// Sets what `/api/state` serves as `model` and `model_label` (`servesLabel: false` omits the label, as an older core does).
     public func setModel(_ model: String, label: String?, servesLabel: Bool = true) {
         with { $0.activeModel = model; $0.modelLabel = label; $0.servesModelLabel = servesLabel }
@@ -198,6 +216,9 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     /// Makes the next `removeNever` fail with `error`, as a core that can't write `config.toml` would.
     public func failNextNeverRemoval(with error: CoreError) { with { $0.neverRemovalFailure = error } }
+
+    /// Makes the next `setAxiom` fail with `error`.
+    public func failNextAxiomChange(with error: CoreError) { with { $0.axiomFailure = error } }
 
     /// Makes the next `connectSource` or `disconnectSource` fail with `error`, as a core that can't reach a mail server would.
     public func failNextSourceChange(with error: CoreError) { with { $0.sourceFailure = error } }
@@ -289,6 +310,31 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { intelligenceHook = hook }
     }
 
+    /// Tests: answers office requests before the preview does. Returning nil falls through to it.
+    public func interceptOffice(_ hook: (@Sendable (OfficeRequest) async throws -> Data?)?) {
+        lock.withLock { officeHook = hook }
+    }
+
+    /// Tests: answers team requests before the preview does. Returning nil falls through to it.
+    public func interceptTeams(_ hook: (@Sendable (TeamRequest) async throws -> Data?)?) {
+        lock.withLock { teamsHook = hook }
+    }
+
+    /// Tests: answers call requests before the preview does. Returning nil falls through to it.
+    public func interceptCalls(_ hook: (@Sendable (CallRequest) async throws -> Data?)?) {
+        lock.withLock { callsHook = hook }
+    }
+
+    /// Tests: answers session-inheritance requests before the preview does. Returning nil falls through to it.
+    public func interceptInherit(_ hook: (@Sendable (InheritRequest) async throws -> Data?)?) {
+        lock.withLock { inheritHook = hook }
+    }
+
+    /// Tests: answers project-copy requests before the preview does. Returning nil falls through to it.
+    public func interceptCopies(_ hook: (@Sendable (CopyRequest) async throws -> Data?)?) {
+        lock.withLock { copiesHook = hook }
+    }
+
     /// Tests and proofs: a model proposal answers 202 like a core whose model is slow, and the draft only
     /// appears in the task's executions after `finishSlowProposal()`.
     public func setSlowProposal(_ on: Bool) { lock.withLock { slowProposal = on } }
@@ -337,6 +383,38 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
             guard detail.messages.isEmpty else { throw CoreError.failed("Start a new conversation to change its project.") }
         }
         return try await intelligenceState.request(request)
+    }
+
+    public func office(_ request: OfficeRequest) async throws -> Data {
+        if let hook = lock.withLock({ officeHook }), let data = try await hook(request) { return data }
+        return Data(#"{"agents":[{"id":"heron","name":"Heron","look":{},"saved":true,"state":"idle","team":false,"outside":false}],"board":null}"#.utf8)
+    }
+
+    public func teams(_ request: TeamRequest) async throws -> Data {
+        if let hook = lock.withLock({ teamsHook }), let data = try await hook(request) { return data }
+        switch request {
+        case .teams: return Data(#"{"teams":[]}"#.utf8)
+        case .accounts: return Data(#"{"accounts":[],"presets":[],"clis":[]}"#.utf8)
+        default: throw CoreError.failed("The preview has no teams.")
+        }
+    }
+
+    public func calls(_ request: CallRequest) async throws -> Data {
+        if let hook = lock.withLock({ callsHook }), let data = try await hook(request) { return data }
+        guard request == .calls else { throw CoreError.failed("The preview joins no calls.") }
+        return Data(#"{"server":{"address":"http://localhost:8000","has_key":false},"calls":[]}"#.utf8)
+    }
+
+    public func inherit(_ request: InheritRequest) async throws -> Data {
+        if let hook = lock.withLock({ inheritHook }), let data = try await hook(request) { return data }
+        guard request == .sessions else { throw CoreError.failed("The preview has no sessions from other tools.") }
+        return Data(#"{"enabled":false,"days":14,"on_limit":"auto","tools":[],"sessions":[]}"#.utf8)
+    }
+
+    public func copies(_ request: CopyRequest) async throws -> Data {
+        if let hook = lock.withLock({ copiesHook }), let data = try await hook(request) { return data }
+        guard request == .list else { throw CoreError.failed("The preview has no project copies.") }
+        return Data(#"{"copies":[]}"#.utf8)
     }
 
     public func evolution(_ request: EvolutionRequest) async throws -> Data {
@@ -416,8 +494,9 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
-    public func sendMessage(sessionID: String?, message: String, title: String?, agent: String?) async throws -> ChatStart {
+    public func sendMessage(sessionID: String?, message: String, title: String?, agent: String?, attachments: [SharedItem]) async throws -> ChatStart {
         lock.withLock { typedMessages.append(message) }
+        with { $0.lastAttachments = attachments }
         if let failure = lock.withLock({ sendFailure }) { throw failure }
         let accepted = with { $0.riskNotice.acceptedVersion == $0.riskNotice.version }
         guard accepted else { throw CoreError.riskNoticeNotAccepted }
@@ -445,6 +524,44 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         Task { [self] in await run(script: script, sid: sid, runID: runID) }
         if let hook = lock.withLock({ beforeSendReturns }) { await hook(sid) }
         return ChatStart(sessionID: sid, runID: runID)
+    }
+
+    public func sendWhileBusy(sessionID: String, message: String, when: WaitingMessage.When) async throws -> BusySend {
+        guard lock.withLock({ activeRuns.contains(sessionID) }) else {
+            return .started(try await sendMessage(sessionID: sessionID, message: message, title: nil, agent: nil, attachments: []))
+        }
+        let kept = WaitingMessage(id: UUID().uuidString.lowercased(), text: message, when: when)
+        changeWaiting(sessionID) { $0.append(kept) }
+        return .waiting(kept)
+    }
+
+    public func releaseWaiting(sessionID: String, id: String, when: WaitingMessage.When) async throws {
+        if lock.withLock({ activeRuns.contains(sessionID) }) {
+            changeWaiting(sessionID) { list in
+                for i in list.indices where list[i].id == id { list[i].when = when; list[i].held = false }
+            }
+            return
+        }
+        let text = try await removeWaiting(sessionID: sessionID, id: id)
+        publish(sessionID, nil, .messageTaken(id: id, text: text))
+        _ = try await sendMessage(sessionID: sessionID, message: text, title: nil, agent: nil, attachments: [])
+    }
+
+    public func removeWaiting(sessionID: String, id: String) async throws -> String {
+        guard let item = with({ $0.sessions[sessionID]?.detail.waiting.first { $0.id == id } }) else { throw CoreError.notFound }
+        changeWaiting(sessionID) { $0.removeAll { $0.id == id } }
+        return item.text
+    }
+
+    /// Changes what waits in a conversation, and tells every client (also a test hook).
+    public func changeWaiting(_ sessionID: String, _ change: (inout [WaitingMessage]) -> Void) {
+        let list = with { d -> [WaitingMessage] in
+            guard var detail = d.sessions[sessionID]?.detail else { return [] }
+            change(&detail.waiting)
+            d.sessions[sessionID]?.detail = detail
+            return detail.waiting
+        }
+        publish(sessionID, nil, .waiting(list))
     }
 
     /// As the core does with no enrollment: the words are outside content (`no_evidence`) and go to the open Talk
@@ -566,9 +683,15 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func answerSuggestion(id: Int, answer: SuggestionAnswer) async throws -> String? {
         try with { d in
             guard let i = d.suggestions.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
-            d.suggestions[i].status = answer == .dismiss ? "dismissed" : answer == .approve ? "approved" : "accepted"
+            if let failure = d.suggestionFailure { d.suggestionFailure = nil; throw failure }
+            d.suggestions[i].status = switch answer {
+            case .approve: "approved"
+            case .accept: "accepted"
+            case .snooze: "snoozed"
+            case .dismiss, .neverSource, .neverKind: "dismissed"
+            }
         }
-        return answer == .dismiss ? nil : "s-suggestion-\(id)"
+        return answer == .approve || answer == .accept ? "s-suggestion-\(id)" : nil
     }
 
     // MARK: Memory, tasks, schedules, audit
@@ -811,7 +934,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
-    public func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?) async throws -> NamedAgent {
+    public func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?, account: String?, identity: AgentIdentity?) async throws -> NamedAgent {
         try with { d in
             if id == NamedAgent.defaultID { throw CoreError.failed("Heron is edited in Settings.") }
             guard let index = d.namedAgents.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
@@ -828,6 +951,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
                 }
                 d.namedAgents[index].model = trimmed.isEmpty ? nil : trimmed
             }
+            if let account { d.namedAgents[index].account = account.isEmpty ? nil : account }
+            if let identity { d.namedAgents[index].identity = identity }
             d.namedAgents[index].instructions = instructions
             // The screen clamps first. The stub clamps again, so a direct call cannot raise the ceiling either.
             d.namedAgents[index].modeCeiling = ceiling.clamped(to: d.mode)
@@ -961,6 +1086,39 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func setUnattendedSubscription(_ allowed: Bool) async throws { with { $0.allowSubscriptionUnattended = allowed } }
     public func setCLIModel(_ model: String) async throws { with { $0.cliModel = model } }
     public func setAwareness(_ enabled: Bool) async throws { with { $0.awareness = enabled } }
+    public func watching() async throws -> WatchSettings { with { $0.watching } }
+    public func setWatching(_ change: WatchChange) async throws -> WatchSettings {
+        with { d in
+            if let apps = change.apps { d.watching.apps = apps }
+            if let screen = change.screen { d.watching.screen = screen }
+            if let keys = change.keys { d.watching.keys = keys }
+            if let exclude = change.exclude { d.watching.exclude = exclude }
+            if let pause = change.pause { d.watching.paused = pause != .resume }
+            return d.watching
+        }
+    }
+    public func forgetWatched() async throws -> WatchSettings {
+        with { d in
+            d.watching = WatchSettings(exclude: d.watching.exclude)
+            return d.watching
+        }
+    }
+    public func sendVisits(_ visits: [WatchVisit]) async throws { with { $0.watching.held += visits.count } }
+    public func proactivity() async throws -> ProactivitySettings { with { $0.proactivity } }
+    public func setProactivity(level: String, sources: [OfferSource]) async throws -> ProactivitySettings {
+        with { d in
+            d.proactivity.level = level
+            d.proactivity.sources = sources
+            return d.proactivity
+        }
+    }
+
+    /// Makes the next `answerSuggestion` fail with `error`, as a core that refuses it would.
+    public func failNextSuggestionAnswer(with error: CoreError) { with { $0.suggestionFailure = error } }
+    /// Replaces the offers and the switch behind them.
+    public func seedOffers(_ suggestions: [Suggestion], settings: ProactivitySettings) {
+        with { $0.suggestions = suggestions; $0.proactivity = settings }
+    }
     public func browserWaiting() async throws -> BrowserWaiting? { with { $0.browserWaiting } }
     public func handBrowserBack() async throws { with { $0.browserWaiting = nil } }
     @discardableResult
@@ -1163,6 +1321,13 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func usage() async throws -> UsageReport { with { $0.usage } }
+    public func setAxiom(_ enabled: Bool) async throws -> UsageReport {
+        try with { d in
+            if let failure = d.axiomFailure { d.axiomFailure = nil; throw failure }
+            d.usage.axiom?.enabled = enabled
+            return d.usage
+        }
+    }
 
     // MARK: Sandbox
 
@@ -1247,6 +1412,16 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func reportPlayed(text: String, startMs: Int64, endMs: Int64) async throws {
         with { $0.playedReports.append(PreviewPlayedReport(text: text, startMs: startMs, endMs: endMs)) }
+    }
+
+    /// Every `reportVoice` call, in order, as "agent state" (a test hook).
+    public var voiceReports: [String] { with { $0.voiceReports } }
+
+    /// What the last typed message carried (a test hook).
+    public var lastAttachments: [SharedItem] { with { $0.lastAttachments } }
+
+    public func reportVoice(agent: String, state: AgentVoiceState) async throws {
+        with { $0.voiceReports.append("\(agent) \(state.rawValue)") }
     }
 
     /// As the core does: only a voice it can use is kept.

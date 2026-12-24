@@ -163,6 +163,8 @@ public final class SettingsStore {
     @ObservationIgnored private let sleep: (@Sendable (Duration) async throws -> Void)?
     @ObservationIgnored private var signInTask: Task<Void, Never>?
     public private(set) var usage: UsageReport?
+    /// Why the token saver could not be switched, shown under its toggle in Settings › Usage.
+    public private(set) var axiomError: String?
     /// Whether the Rust toolchain a sandboxed command reaches is still the one the owner trusted (`GET /api/toolchain`).
     public private(set) var toolchain: ToolchainStatus?
     /// Why the toolchain could not be read or trusted, in the core's words, shown inline in Settings › Permissions › Sandbox.
@@ -257,6 +259,18 @@ public final class SettingsStore {
         // Its own request: a core that can't list "never" rules still lets the rest of Settings load.
         do { nevers = try await client.nevers(); neverError = nil } catch { neverError = describe(error) }
         await loadToolchain()
+    }
+
+    // MARK: Token saver (Settings › Usage)
+
+    /// The toggle shows what the core answered with, so a refused change leaves it where it was.
+    public func setAxiom(_ enabled: Bool) async {
+        do {
+            usage = try await client.setAxiom(enabled)
+            axiomError = nil
+        } catch {
+            axiomError = describe(error)
+        }
     }
 
     // MARK: Sandbox (egress, denied ports, toolchain)

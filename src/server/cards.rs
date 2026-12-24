@@ -4,7 +4,8 @@
 //! conversation of origin `proactive`, tainted before its first turn, under the normal approval
 //! sheet: any write or send inside it asks first. No card does anything else on approval.
 
-use super::{bad, run_chat, ApiError, ApiResult, ServerState, S};
+use super::{bad, ApiError, ApiResult, ServerState, S};
+use super::chat::Turn;
 use crate::agent::{Origin, Session};
 use crate::proactive::{evidence::Source, rules, Kind};
 use crate::store::Card;
@@ -26,17 +27,16 @@ pub(super) fn list_cards(st: &ServerState) -> ApiResult {
 
 /// Start a conversation's run in the background, as `/chat` does, without streaming it here: the
 /// app follows it on `/api/events`. None when the conversation is already busy.
-fn start_run(st: &Arc<ServerState>, session: Session, message: String) -> Option<String> {
-    let sid = session.id.clone();
-    let run_id = crate::events::new_run_id();
+pub(super) fn start_run(st: &Arc<ServerState>, session: Session, message: String) -> Option<String> {
+    start_run_as(st, session, message, Turn::Typed)
+}
+
+pub(super) fn start_run_as(st: &Arc<ServerState>, session: Session, message: String, turn: Turn) -> Option<String> {
     let mut running = st.running.lock().unwrap();
-    if running.contains_key(&sid) {
+    if running.contains_key(&session.id) {
         return None;
     }
-    st.app.publish_run_start(&sid, &run_id);
-    let handle = tokio::spawn(run_chat(st.clone(), session, message, run_id.clone(), false));
-    running.insert(sid, (run_id.clone(), handle));
-    Some(run_id)
+    Some(super::chat::begin(st, &mut running, session, message, turn, None))
 }
 
 fn gone() -> ApiError {
@@ -71,6 +71,14 @@ pub(super) async fn answer(st: &Arc<ServerState>, card: Card, b: Value) -> ApiRe
             if crate::risk_notice::blocks(store) {
                 return Err(ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
             }
+            // The session's own route writes the brief and picks the account. It returns the same
+            // conversation when the session is already being continued.
+            if card.kind == Kind::ContinueSession.as_str() {
+                let key = crate::proactive::session::key_of(&card).ok_or_else(|| bad("This suggestion names no session."))?;
+                let c = super::inherit::continue_session(st, key, None).await?;
+                store.answer_card(card.id, "approved", None, Some(&c.session_id))?;
+                return Ok(Json(json!({"status": "approved", "session_id": c.session_id, "run_id": c.run_id})));
+            }
             // The owner may edit the brief. Their typing does not launder the evidence it points at,
             // so the conversation is tainted either way.
             let brief = match b.get("edit").and_then(|e| e.get("text")).and_then(|t| t.as_str()).map(str::trim) {
@@ -86,6 +94,13 @@ pub(super) async fn answer(st: &Arc<ServerState>, card: Card, b: Value) -> ApiRe
             store.kv_set(&format!("tainted:{}", session.id), "1")?;
             session.tainted.store(true, std::sync::atomic::Ordering::SeqCst);
             let sid = session.id.clone();
+            // A bot's offer is done by that bot, under its own instructions and limits. Heron does it
+            // when the bot is gone.
+            if card.kind == Kind::BotOffer.as_str() {
+                if let Some(agent) = card.evidence[0]["key"].as_str().filter(|a| crate::agents::list(store).is_ok_and(|all| all.iter().any(|x| x.id == *a))) {
+                    store.kv_set(&format!("session_agent:{sid}"), agent)?;
+                }
+            }
             store.answer_card(card.id, "approved", None, Some(&sid))?;
             let run_id = start_run(st, session, brief);
             Ok(Json(json!({"status": "approved", "session_id": sid, "run_id": run_id})))
@@ -121,7 +136,7 @@ pub(super) async fn answer(st: &Arc<ServerState>, card: Card, b: Value) -> ApiRe
                 Some("kind") => (kind.to_string(), "*".to_string(), "*".to_string(), format!("No {} cards", kind.replace('_', " "))),
                 Some("source") => {
                     let (Some(source), Some(key)) = (lead["source"].as_str(), lead["key"].as_str()) else { return Err(bad("This suggestion has nothing to rule out.")) };
-                    if source != Source::Mail.as_str() && source != Source::Calendar.as_str() {
+                    if Source::parse(source).is_none() {
                         return Err(bad("This suggestion has nothing to rule out."));
                     }
                     (kind.to_string(), source.to_string(), key.to_lowercase(), lead["label"].as_str().unwrap_or(key).to_string())
@@ -147,12 +162,8 @@ fn rule_out_open_cards(st: &ServerState) -> anyhow::Result<()> {
     for card in st.app.store.list_cards(true, 200)? {
         let Some(kind) = Kind::parse(&card.kind) else { continue };
         let hit = card.evidence.as_array().into_iter().flatten().any(|e| {
-            let source = match e["source"].as_str() {
-                Some("mail") => Source::Mail,
-                Some("calendar") => Source::Calendar,
-                _ => return false,
-            };
-            let item = crate::proactive::Evidence { id: String::new(), source, origin: String::new(), reference: 0, label: String::new(), key: e["key"].as_str().unwrap_or("").to_string(), title: card.title.clone(), excerpt: String::new(), ts: 0 };
+            let Some(source) = e["source"].as_str().and_then(Source::parse) else { return false };
+            let item = crate::proactive::Evidence { id: String::new(), source, origin: String::new(), reference: String::new(), label: String::new(), key: e["key"].as_str().unwrap_or("").to_string(), title: card.title.clone(), excerpt: String::new(), ts: 0 };
             ruleset.iter().any(|r| rules::blocks(r, kind, &item))
         });
         if hit {
@@ -191,8 +202,11 @@ pub(super) fn parse_sources(v: &Value) -> std::result::Result<Vec<String>, ApiEr
     let mut out: Vec<String> = vec![];
     for s in list {
         match s.as_str() {
-            Some(s @ ("mail" | "calendar")) if !out.iter().any(|o| o == s) => out.push(s.to_string()),
-            Some("mail" | "calendar") => {}
+            Some(s) if Source::SETTINGS.contains(&s) => {
+                if !out.iter().any(|o| o == s) {
+                    out.push(s.to_string());
+                }
+            }
             _ => return Err(bad("Unknown suggestion source.")),
         }
     }

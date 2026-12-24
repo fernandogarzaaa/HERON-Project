@@ -87,6 +87,8 @@ struct MainView: View {
             VStack(spacing: 0) {
                 banners
                 DestinationView(model: model)
+                    .modifier(Arriving())
+                    .id(model.selection)
             }
             .background(theme.surface)
             .navigationTitle(title)
@@ -252,10 +254,28 @@ struct DestinationView: View {
         case .schedules: SchedulesView(model: model)
         case .activity: ActivityView(model: model)
         case .agents: AgentsView(model: model)
+        case .office: OfficeView(model: model)
+        case .sessions: InheritView(model: model)
         case .runs: RunsView(model: model)
         case .evolution: EvolutionView(model: model)
+        case .calls: CallsView(model: model)
         case .plugins: PluginsView(model: model)
         }
+    }
+}
+
+/// A page fades in and settles as it opens. Under Reduce Motion it only fades.
+private struct Arriving: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.heronSnapshotMode) private var snapshotMode
+    @State private var arrived = false
+
+    func body(content: Content) -> some View {
+        let shown = arrived || snapshotMode
+        content
+            .opacity(shown ? 1 : 0)
+            .offset(y: shown || reduceMotion ? 0 : 8)
+            .onAppear { withAnimation(Motion.animation(Motion.std, reduceMotion: reduceMotion)) { arrived = true } }
     }
 }
 
@@ -266,6 +286,7 @@ struct SidebarView: View {
     @Environment(\.heronTheme) private var theme
     @Environment(\.openSettings) private var openSettings
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var renaming: SessionSummary?
     @State private var renameDraft = ""
     @State private var deleting: SessionSummary?
@@ -273,29 +294,11 @@ struct SidebarView: View {
 
     var body: some View {
         List(selection: Binding(get: { Optional(model.selection) }, set: { if let d = $0 { model.go(d) } })) {
-            Section {
-                ForEach(Destination.allCases) { d in
-                    HStack(spacing: Spacing.s2) {
-                        Image(systemName: d.symbol).foregroundStyle(theme.accent).frame(width: 20)
-                        Text(d.title).foregroundStyle(theme.ink)
-                        Spacer()
-                        count(for: d)
-                    }
-                    .tag(d)
-                    .listRowBackground(model.selection == d
-                        ? RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(theme.accentSoft).padding(.horizontal, 6) : nil)
-                    .accessibilityLabel(d.title + countLabel(d))
-                }
-            }
+            Section { ForEach(Destination.everyday) { destinationRow($0) } }
+            Section { ForEach(Destination.behindTheScenes) { destinationRow($0) } } header: { SectionLabel(Self.behindTheScenesTitle) }
             if !model.chat.conversations.isEmpty || model.chat.showsArchived {
                 Section {
                     ForEach(model.chat.sidebarConversations) { s in conversationRow(s) }
-                    Button { Task { await model.chat.toggleScheduled() } } label: {
-                        Label(model.chat.showsScheduled ? "Hide scheduled runs" : "Show scheduled runs",
-                              systemImage: model.chat.showsScheduled ? "clock.badge.checkmark" : "clock")
-                            .font(HeronFont.sub).foregroundStyle(theme.ink3)
-                    }
-                    .buttonStyle(.plain)
                     Button { Task { await model.chat.toggleArchived() } } label: {
                         Label(model.chat.showsArchived ? "Hide archived" : "Archived",
                               systemImage: model.chat.showsArchived ? "chevron.down" : "chevron.right")
@@ -366,6 +369,23 @@ struct SidebarView: View {
     }
 
     static func title(_ s: SessionSummary) -> String { s.title.isEmpty ? "New conversation" : s.title }
+
+    /// The sidebar group for how Heron works, apart from the pages for the owner's own day.
+    static let behindTheScenesTitle = "Heron's work"
+
+    /// One page: its icon, name and count.
+    private func destinationRow(_ d: Destination) -> some View {
+        HStack(spacing: Spacing.s2) {
+            Image(systemName: d.symbol).foregroundStyle(theme.accent).frame(width: 20)
+            Text(d.title).foregroundStyle(theme.ink)
+            Spacer()
+            count(for: d)
+        }
+        .tag(d)
+        .listRowBackground(model.selection == d
+            ? RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(theme.accentSoft).padding(.horizontal, 6) : nil)
+        .accessibilityLabel(d.title + countLabel(d))
+    }
 
     /// The sidebar group for what Talk and the desk microphone heard.
     static let heardAtDeskTitle = "Heard at the desk"
@@ -443,6 +463,8 @@ struct SidebarView: View {
         case .inbox:
             if model.waitingCount > 0 {
                 Text("\(model.waitingCount)").font(HeronFont.subLabel).monospacedDigit().foregroundStyle(theme.waiting)
+                    .contentTransition(.numericText())
+                    .animation(Motion.animation(Motion.std, reduceMotion: reduceMotion), value: model.waitingCount)
                     .padding(.horizontal, 6).padding(.vertical, 1)
                     .background(Capsule().fill(theme.waitingSoft))
             }

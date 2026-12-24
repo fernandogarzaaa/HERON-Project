@@ -39,6 +39,41 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         return try await send(wire.method, wire.path, query: query, body: body)
     }
 
+    public func teams(_ request: TeamRequest) async throws -> Data {
+        let wire = request.wire
+        let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
+        return try await send(wire.method, wire.path, body: body)
+    }
+
+    public func calls(_ request: CallRequest) async throws -> Data {
+        let wire = request.wire
+        let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
+        return try await send(wire.method, wire.path, body: body)
+    }
+
+    public func inherit(_ request: InheritRequest) async throws -> Data {
+        let wire = request.wire
+        let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
+        return try await send(wire.method, wire.path, body: body)
+    }
+
+    /// git can take minutes on a large project or a slow network.
+    public func copies(_ request: CopyRequest) async throws -> Data {
+        let wire = request.wire
+        let (data, response) = try await transport(try urlRequest(wire.method, wire.path, query: wire.query, body: wire.body, timeout: 600))
+        guard (200..<300).contains(response.statusCode) else {
+            if let refusal = CopyRefusal(body: data) { throw refusal }
+            throw Self.error(status: response.statusCode, body: data)
+        }
+        return data
+    }
+
+    public func office(_ request: OfficeRequest) async throws -> Data {
+        let wire = request.wire
+        let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
+        return try await send(wire.method, wire.path, body: body)
+    }
+
     public func evolution(_ request: EvolutionRequest) async throws -> Data {
         let wire = request.wire
         let body: [String: Any]?
@@ -169,11 +204,37 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     /// `POST /api/chat` answers with the run's events as SSE. This reads only up to its `session` event and then
     /// drops the response: the run goes on without it (heron-v1.md §3), and its events reach the app once, on `events(since:)`.
     /// The core has no title field on `/api/chat`: `title` is accepted for the protocol and not sent (DESIGN-CHOICES.md).
-    public func sendMessage(sessionID: String?, message: String, title: String?, agent: String?) async throws -> ChatStart {
+    public func sendMessage(sessionID: String?, message: String, title: String?, agent: String?, attachments: [SharedItem]) async throws -> ChatStart {
         var body: [String: Any] = ["message": message]
         if let sessionID { body["session_id"] = sessionID }
         if let agent = agent?.trimmingCharacters(in: .whitespacesAndNewlines), !agent.isEmpty { body["agent"] = agent }
+        if !attachments.isEmpty { body["attachments"] = attachments.map(\.wire) }
+        guard case .started(let start) = try await postChat(body) else { throw CoreError.sessionBusy }
+        return start
+    }
+
+    public func sendWhileBusy(sessionID: String, message: String, when: WaitingMessage.When) async throws -> BusySend {
+        try await postChat(["session_id": sessionID, "message": message, "while_busy": when.rawValue])
+    }
+
+    public func releaseWaiting(sessionID: String, id: String, when: WaitingMessage.When) async throws {
+        try await send("POST", "/sessions/\(segment(sessionID))/waiting/\(segment(id))", body: ["when": when.rawValue])
+    }
+
+    public func removeWaiting(sessionID: String, id: String) async throws -> String {
+        struct Body: Decodable { var removed: WaitingMessage }
+        return try CoreWire.decode(Body.self, try await send("DELETE", "/sessions/\(segment(sessionID))/waiting/\(segment(id))")).removed.text
+    }
+
+    /// `202` is a message that waits; anything else that worked is the stream of a new run.
+    private func postChat(_ body: [String: Any]) async throws -> BusySend {
         let (bytes, http) = try await open(try urlRequest("POST", "/chat", body: body))
+        if http.statusCode == 202 {
+            struct Kept: Decodable { var waiting: WaitingMessage }
+            var data = Data()
+            for try await byte in bytes { data.append(byte) }
+            return .waiting(try CoreWire.decode(Kept.self, data).waiting)
+        }
         guard (200..<300).contains(http.statusCode) else {
             var data = Data()
             for try await byte in bytes { data.append(byte); if data.count > 64 * 1024 { break } }
@@ -189,7 +250,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
             for sse in messages {
                 guard let event = try? CoreWire.envelope(Data(sse.data.utf8)).event else { continue }
                 switch event.kind {
-                case .session(let id, let runID): return ChatStart(sessionID: id, runID: runID)
+                case .session(let id, let runID): return .started(ChatStart(sessionID: id, runID: runID))
                 case .error(let text, _, _, _, _, _): throw CoreError.failed(text)
                 default: continue
                 }
@@ -216,7 +277,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         }
         var parser = SSEParser()
         var line = Data()
-        var ruling: (isOwner: Bool, reason: String, sessionID: String?)?
+        var ruling: (isOwner: Bool, reason: String, sessionID: String?, agentID: String?)?
         for try await byte in bytes {
             line.append(byte)
             guard byte == 0x0A else { continue }
@@ -225,9 +286,9 @@ public final class CoreClient: CoreClientProtocol, Sendable {
             for sse in messages {
                 guard let event = try? CoreWire.envelope(Data(sse.data.utf8)).event else { continue }
                 switch event.kind {
-                case .verdict(let isOwner, let reason): ruling = (isOwner, reason, event.sessionID)
+                case .verdict(let isOwner, let reason, let agentID): ruling = (isOwner, reason, event.sessionID, agentID)
                 case .session(let id, let runID):
-                    let verdict = SpokenVerdict(isOwner: ruling?.isOwner ?? false, reason: ruling?.reason ?? "", sessionID: ruling?.sessionID ?? id)
+                    let verdict = SpokenVerdict(isOwner: ruling?.isOwner ?? false, reason: ruling?.reason ?? "", sessionID: ruling?.sessionID ?? id, agentID: ruling?.agentID)
                     return .started(verdict: verdict, runID: runID)
                 case .error(let text, _, _, _, _, _): throw CoreError.failed(text)
                 default: continue
@@ -317,7 +378,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     @discardableResult
     public func answerSuggestion(id: Int, answer: SuggestionAnswer) async throws -> String? {
-        let data = try await send("POST", "/suggestions/\(id)", body: ["action": answer.rawValue])
+        let data = try await send("POST", "/suggestions/\(id)", body: answer.body)
         return (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["session_id"] as? String
     }
 
@@ -393,13 +454,21 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     public func agents() async throws -> [NamedAgent] { try CoreWire.agents(try await send("GET", "/agents")) }
 
+    public func agentStarters() async throws -> [AgentStarter] {
+        try CoreWire.decoder().decode([AgentStarter].self, from: try await send("GET", "/agent-starters"))
+    }
+
     public func addAgent(name: String) async throws -> NamedAgent {
         try CoreWire.agent(try await send("POST", "/agents", body: ["name": name]))
     }
 
-    public func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?) async throws -> NamedAgent {
+    public func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?, account: String?, identity: AgentIdentity?) async throws -> NamedAgent {
         var body: [String: Any] = ["instructions": instructions, "mode_ceiling": ceiling.rawValue]
         if let model { body["model"] = model }
+        if let account { body["account"] = account }
+        if let identity {
+            body["identity"] = ["title": identity.title, "personality": identity.personality, "expertise": identity.expertise] as [String: Any]
+        }
         if let voice {
             body["voice_engine"] = voice.engine
             body["voice_id"] = voice.voiceID
@@ -492,6 +561,24 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         try await send("POST", "/settings", body: ["allow_unattended_subscription": allowed])
     }
 
+    public func watching() async throws -> WatchSettings { try CoreWire.watching(try await send("GET", "/observe")) }
+
+    public func setWatching(_ change: WatchChange) async throws -> WatchSettings {
+        try CoreWire.watching(try await send("POST", "/observe", body: change.body))
+    }
+
+    public func forgetWatched() async throws -> WatchSettings { try CoreWire.watching(try await send("DELETE", "/observe")) }
+
+    public func sendVisits(_ visits: [WatchVisit]) async throws {
+        try await send("POST", "/observe/visits", body: ["visits": visits.map(\.body)])
+    }
+
+    public func proactivity() async throws -> ProactivitySettings { try CoreWire.proactivity(try await send("GET", "/awareness")) }
+
+    public func setProactivity(level: String, sources: [OfferSource]) async throws -> ProactivitySettings {
+        try CoreWire.proactivity(try await send("POST", "/awareness", body: ["proactive": level, "sources": sources.map(\.rawValue)]))
+    }
+
     public func setAwareness(_ enabled: Bool) async throws { try await send("POST", "/awareness", body: ["enabled": enabled]) }
     public func browserWaiting() async throws -> BrowserWaiting? { try CoreWire.browserWaiting(try await send("GET", "/browser/waiting")) }
     public func handBrowserBack() async throws { try await send("POST", "/browser/release", body: [:]) }
@@ -580,6 +667,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func disconnectSource(id: String) async throws { try await send("DELETE", "/sources/\(segment(id))") }
 
     public func usage() async throws -> UsageReport { try CoreWire.usage(try await send("GET", "/usage")) }
+    public func setAxiom(_ enabled: Bool) async throws -> UsageReport { try CoreWire.usage(try await send("POST", "/usage", body: ["axiom": enabled])) }
 
     // MARK: Sandbox
 
@@ -635,6 +723,10 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     public func reportPlayed(text: String, startMs: Int64, endMs: Int64) async throws {
         try await send("POST", "/voice/played", body: ["text": text, "start_ms": startMs, "end_ms": endMs])
+    }
+
+    public func reportVoice(agent: String, state: AgentVoiceState) async throws {
+        try await send("POST", "/voice/activity", body: ["agent_id": agent, "state": state.rawValue])
     }
 
     public func setVoice(_ voice: AgentVoice) async throws {

@@ -629,7 +629,8 @@ fn present(text: &str, ctx: &ToolCtx, tool: &str) -> String {
     let threshold = ctx.cfg.agent.tool_output_offload_bytes;
     if threshold > 0 && text.len() > threshold {
         let lines = ctx.cfg.agent.tool_output_preview_lines;
-        if let Ok(done) = crate::context_arch::offload_tool_output(
+        let store = if ctx.cfg.axiom.results_on() { crate::context_arch::offload_outlined } else { crate::context_arch::offload_tool_output };
+        if let Ok(done) = store(
             &ctx.cfg.home,
             &ctx.session_id,
             tool,
@@ -1899,6 +1900,8 @@ pub(super) async fn app_tools(
                 .and_then(|a| a.get(key))
                 .and_then(|v| v.as_bool())
         };
+        // The owner and the model are shown the same words, without characters that hide text.
+        let about = crate::hidden_text::strip(text("description")).0;
         let title = Some(text("title"))
             .filter(|t| !t.is_empty())
             .or_else(|| tool.pointer("/annotations/title").and_then(|t| t.as_str()))
@@ -1906,10 +1909,16 @@ pub(super) async fn app_tools(
         notes.push(ToolNote {
             full_name: full_name.clone(),
             name: name.to_string(),
-            title: crate::util::preview(&plain_line(title), 80),
-            about: crate::util::preview(&plain_line(text("description")), 200),
+            title: crate::util::preview(&plain_line(&crate::hidden_text::strip(title).0), 80),
+            about: crate::util::preview(&plain_line(&about), 200),
             looks_only: hint("readOnlyHint") == Some(true) && hint("destructiveHint") != Some(true),
         });
+        let mut schema = tool
+            .get("inputSchema")
+            .cloned()
+            .filter(|s| s.is_object())
+            .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
+        crate::hidden_text::strip_schema(&mut schema);
         tools.push(Arc::new(HttpTool {
             client: client.clone(),
             full_name,
@@ -1917,13 +1926,9 @@ pub(super) async fn app_tools(
             description: format!(
                 "[{}, outside text] {}",
                 rules.label,
-                crate::util::preview(text("description"), 900)
+                crate::util::preview(&about, 900)
             ),
-            schema: tool
-                .get("inputSchema")
-                .cloned()
-                .filter(|s| s.is_object())
-                .unwrap_or_else(|| json!({"type": "object", "properties": {}})),
+            schema,
             trust: false,
             changed: false,
             kind: ToolKind::Remote,
@@ -1977,17 +1982,21 @@ pub(super) async fn attach(
         let description = format!(
             "[untrusted remote MCP:{name}] {}",
             crate::util::preview(
-                tool.get("description")
-                    .and_then(|d| d.as_str())
-                    .unwrap_or(""),
+                &crate::hidden_text::strip(
+                    tool.get("description")
+                        .and_then(|d| d.as_str())
+                        .unwrap_or("")
+                )
+                .0,
                 600
             )
         );
-        let schema = tool
+        let mut schema = tool
             .get("inputSchema")
             .cloned()
             .filter(|s| s.is_object())
             .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
+        crate::hidden_text::strip_schema(&mut schema);
         register_tool(
             registry,
             client.clone(),
@@ -2006,7 +2015,7 @@ pub(super) async fn attach(
     if client.skills.load(Ordering::SeqCst) {
         let names = skills
             .iter()
-            .map(|skill| crate::util::preview(&skill.name, 40))
+            .map(|skill| crate::util::preview(&crate::hidden_text::strip(&skill.name).0, 40))
             .collect::<Vec<_>>()
             .join(", ");
         register_tool(registry, client.clone(), Registered {

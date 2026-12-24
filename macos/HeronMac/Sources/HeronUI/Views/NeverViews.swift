@@ -42,6 +42,9 @@ public enum NeverCopy {
 /// Settings › Permissions › Never: every "never" rule with a Remove button. It has no scroll view of its own:
 /// the page's one scroll container carries it (heron-v1.md item 41b).
 struct NeverSection: View {
+    /// Names the section inside the Permissions page, so the page can be scrolled to it.
+    static let scrollID = "permissions-never"
+
     let store: SettingsStore
     @Environment(\.heronTheme) private var theme
 

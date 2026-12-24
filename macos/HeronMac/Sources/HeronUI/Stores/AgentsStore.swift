@@ -10,6 +10,8 @@ public final class AgentsStore {
     public let client: any CoreClientProtocol
     public private(set) var agents: [NamedAgent] = []
     public private(set) var loadState: LoadState = .idle
+    /// The agents that are talking or listening now.
+    public private(set) var voices: [String: AgentVoiceState] = [:]
     public var newName = ""
     public var saveError: String?
     public var editingID: String?
@@ -19,6 +21,13 @@ public final class AgentsStore {
     /// False is "Same as Heron". True runs the agent on `draftModel`.
     public var draftOwnModel = false
     public var draftModel = ""
+    /// The model account it runs on. Empty is the provider Heron is set to.
+    public var draftAccount = ""
+    public var draftTitle = ""
+    public var draftPersonality = ""
+    /// What it is good at, with commas between.
+    public var draftExpertise = ""
+    public private(set) var starters: [AgentStarter] = []
 
     public init(client: any CoreClientProtocol) { self.client = client }
 
@@ -27,6 +36,7 @@ public final class AgentsStore {
         do {
             agents = try await client.agents()
             loadState = .loaded
+            if starters.isEmpty { starters = (try? await client.agentStarters()) ?? [] }
         } catch {
             loadState = .failed(describe(error))
         }
@@ -57,7 +67,41 @@ public final class AgentsStore {
         draftVoice = VoiceCatalog.normalized(agent.voice)
         draftOwnModel = agent.model != nil
         draftModel = agent.model ?? ""
+        draftAccount = agent.account ?? ""
+        draftTitle = agent.identity.title
+        draftPersonality = agent.identity.personality
+        draftExpertise = agent.identity.expertise.joined(separator: ", ")
         saveError = nil
+    }
+
+    /// Fills the open editor from a ready-made identity. Nothing is saved until the owner saves.
+    public func start(from starter: AgentStarter) {
+        draftTitle = starter.title
+        draftPersonality = starter.personality
+        draftExpertise = starter.expertise.joined(separator: ", ")
+        draftInstructions = starter.instructions
+    }
+
+    private var draftIdentity: AgentIdentity {
+        let skills = draftExpertise.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        return AgentIdentity(title: draftTitle.trimmingCharacters(in: .whitespacesAndNewlines),
+                             personality: draftPersonality.trimmingCharacters(in: .whitespacesAndNewlines), expertise: skills)
+    }
+
+    /// `agent_voice`: who is talking or being talked to.
+    public func heard(_ agent: String, _ state: AgentVoiceState) {
+        voices[agent] = state == .idle ? nil : state
+    }
+
+    /// What the agent's model takes, in words. nil when the core doesn't say.
+    public static func sensesLine(for agent: NamedAgent) -> String? {
+        guard let senses = agent.senses else { return nil }
+        let sees = switch senses.see {
+        case .yes: "Sees pictures"
+        case .no: "Can't see pictures"
+        case .maybe: "May see pictures"
+        }
+        return senses.hear == .yes ? "\(sees) and hears recordings" : "\(sees), reads what recordings say"
     }
 
     /// The model line the list shows for one agent.
@@ -87,7 +131,7 @@ public final class AgentsStore {
             return
         }
         do {
-            _ = try await client.editAgent(id: id, instructions: draftInstructions, ceiling: ceiling, voice: draftVoice, model: model)
+            _ = try await client.editAgent(id: id, instructions: draftInstructions, ceiling: ceiling, voice: draftVoice, model: model, account: draftAccount, identity: draftIdentity)
             editingID = nil
             saveError = nil
             await load()
