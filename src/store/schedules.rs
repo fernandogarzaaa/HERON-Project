@@ -23,6 +23,12 @@ pub struct Schedule {
     pub workflow: String,
 }
 
+/// Under this and a job's id: a phone paused it.
+const PHONE_PAUSED: &str = "phone_paused:";
+
+fn phone_paused(id: i64) -> String {
+    format!("{PHONE_PAUSED}{id}")
+}
 
 impl Store {
 
@@ -121,7 +127,56 @@ impl Store {
                 }
             }
         }
+        // Whatever a phone paused before, this choice at the Mac now stands.
+        db.execute("DELETE FROM kv WHERE k=?", [phone_paused(id)])?;
         Ok(db.execute("UPDATE schedules SET enabled=? WHERE id=?", params![enabled as i64, id])? > 0)
+    }
+
+
+    /// Switch a job off from a phone, and remember that a phone did. False when it is off already or gone.
+    pub fn pause_from_phone(&self, id: i64) -> Result<bool> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        if tx.execute("UPDATE schedules SET enabled=0 WHERE id=? AND enabled=1", [id])? != 1 {
+            return Ok(false);
+        }
+        tx.execute("INSERT INTO kv(k,v) VALUES (?,'1') ON CONFLICT(k) DO UPDATE SET v=excluded.v", [phone_paused(id)])?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+
+    /// Switch on a job that a phone paused. One switched off at the Mac stays off, and the answer is false.
+    /// A repeating job goes on at its next time: what it missed meanwhile is not made up for.
+    pub fn resume_from_phone(&self, id: i64) -> Result<bool> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        if tx.execute("DELETE FROM kv WHERE k=?", [phone_paused(id)])? != 1 {
+            return Ok(false);
+        }
+        let cron: Option<String> = tx.query_row("SELECT cron FROM schedules WHERE id=? AND enabled=0", [id], |r| r.get(0)).optional()?;
+        let Some(cron) = cron else { return Ok(false) };
+        if let Some(next) = crate::schedule::next_run(&cron, chrono::Local::now()) {
+            tx.execute("UPDATE schedules SET next_run=? WHERE id=?", params![next, id])?;
+        }
+        tx.execute("UPDATE schedules SET enabled=1 WHERE id=?", [id])?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+
+    /// The jobs a phone paused and nobody switched on since.
+    pub fn paused_from_phone(&self) -> Result<std::collections::HashSet<i64>> {
+        Ok(self.kv_with_prefix(PHONE_PAUSED)?.iter().filter_map(|(k, _)| k[PHONE_PAUSED.len()..].parse().ok()).collect())
+    }
+
+
+    /// The scheduled runs under way, each with its schedule and, once it has one, its conversation.
+    pub fn running_jobs(&self) -> Result<Vec<(i64, Option<String>)>> {
+        let db = self.read();
+        let mut st = db.prepare("SELECT schedule_id, session_id FROM job_runs WHERE status='running' ORDER BY id")?;
+        let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
     }
 
 
@@ -282,6 +337,8 @@ impl Store {
         let mut db = self.db();
         let tx = db.transaction()?;
         tx.execute("DELETE FROM runs WHERE schedule_id=?", [id])?;
+        // The next job made may get this id.
+        tx.execute("DELETE FROM kv WHERE k=?", [phone_paused(id)])?;
         let ready = tx.prepare("SELECT e.id FROM trigger_receipts r JOIN executions e ON e.id=r.execution_id WHERE r.trigger_id=? AND e.phase='ready'")?.query_map([id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         for execution in ready { self.cancel_execution_in(&tx, &execution)?; }
         tx.execute("DELETE FROM trigger_receipts WHERE trigger_id=?", [id])?;

@@ -8,7 +8,7 @@ struct LakeHome: View {
     enum Panel: Equatable { case bot(String), ask(String), outfits(String), caught(PhoneModel.Catch), hat(PhoneModel.Catch), book, everyone }
     /// What opens over the lake.
     enum Page: String, Identifiable {
-        case conversation, settings
+        case conversation, settings, jobs
         var id: String { rawValue }
     }
 
@@ -118,6 +118,7 @@ struct LakeHome: View {
             switch page {
             case .conversation: ConversationView(model: model)
             case .settings: SettingsView(model: model, read: read)
+            case .jobs: JobsView(model: model, read: read, ask: openAsk)
             }
         }
     }
@@ -458,6 +459,9 @@ struct LakeHome: View {
                 if let heron = model.workers.first(where: { $0.id == "heron" }), heron.isBusy, model.needs(of: "heron").isEmpty {
                     quest(model.title(of: heron.sessionId) ?? heron.detail ?? "Working", "Heron is on it") { visit("heron") }
                 }
+                if let next = model.jobs?.next.first(where: { $0.next != nil }), let at = next.next {
+                    quest("Your jobs", "\(next.name), \(JobWords.moment(at))") { page = .jobs }
+                }
                 ForEach(model.today.dueTasks.prefix(3), id: \.id) { task in
                     quest(task.title, task.overdue ? "Overdue" : "Due today") { give("Help me get this done: \(task.title)", to: "heron") }
                 }
@@ -499,6 +503,7 @@ struct LakeHome: View {
         switch what {
         case .close: close()
         case .show(let next): panel = next
+        case .open(let next): page = next
         case .call(let id):
             panel = nil
             Task { await call.start(id) }

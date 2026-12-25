@@ -245,6 +245,52 @@ fn fmt_local(ts: i64, now: &DateTime<Local>) -> String {
         .unwrap_or_else(|| "that time".into())
 }
 
+/// How often a stored cron expression comes round, without the hour: a phone may be in another time
+/// zone, and shows the next time itself.
+pub fn describe_repeat(cron: &str) -> String {
+    let f: Vec<&str> = cron.split_whitespace().collect();
+    let [minute, hour, dom, month, dow] = f[..] else { return "Repeats".into() };
+    let number = |s: &str| s.parse::<u32>().ok();
+    let every = |s: &str, one: &str, many: &str| match s.strip_prefix("*/").and_then(number) {
+        Some(1) => Some(one.to_string()),
+        Some(n) => Some(format!("Every {n} {many}")),
+        None => None,
+    };
+    if month != "*" {
+        return "Repeats".into();
+    }
+    let days = (dom, dow);
+    if days == ("*", "*") {
+        let often = if hour == "*" {
+            if minute == "*" { Some("Every minute".into()) } else { every(minute, "Every minute", "minutes").or_else(|| number(minute).map(|_| "Every hour".into())) }
+        } else {
+            every(hour, "Every hour", "hours").filter(|_| number(minute).is_some())
+        };
+        if let Some(often) = often {
+            return often;
+        }
+    }
+    if number(minute).is_none() || number(hour).is_none() {
+        return "Repeats".into();
+    }
+    match days {
+        ("*", "*") => "Every day".into(),
+        (day, "*") => number(day).map_or_else(|| "Repeats".into(), |d| format!("Every month on day {d}")),
+        ("*", _) => {
+            let Ok(set) = parse_field(dow, 0, 7) else { return "Repeats".into() };
+            let on: Vec<usize> = (1..=7).filter(|d| set[*d] || (*d == 7 && set[0])).collect();
+            match on[..] {
+                [1, 2, 3, 4, 5, 6, 7] => "Every day".into(),
+                [1, 2, 3, 4, 5] => "Every weekday".into(),
+                [6, 7] => "Every weekend".into(),
+                [day] => format!("Every {}", ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"][day - 1]),
+                _ => on.iter().map(|d| ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][d - 1]).collect::<Vec<_>>().join(", "),
+            }
+        }
+        _ => "Repeats".into(),
+    }
+}
+
 /// Plain description of a stored trigger, for display.
 pub fn describe_trigger(trigger: &str) -> String {
     match trigger.split_once(':') {
@@ -432,6 +478,28 @@ mod tests {
         assert_eq!(explain_phrase("when an email arrives", now), "When a new email arrives");
         assert!(explain_phrase("daily 08:00", now).starts_with("Repeats. Next: "));
         assert!(explain_phrase("not a time", now).contains("Could not understand"));
+    }
+
+    #[test]
+    fn a_repeat_is_said_in_words() {
+        for (cron, words) in [
+            ("0 8 * * *", "Every day"),
+            ("30 7 * * 1-5", "Every weekday"),
+            ("0 9 * * 0,6", "Every weekend"),
+            ("0 9 * * 7", "Every Sunday"),
+            ("0 9 * * 1,3", "Mon, Wed"),
+            ("*/30 * * * *", "Every 30 minutes"),
+            ("0 */2 * * *", "Every 2 hours"),
+            ("0 */1 * * *", "Every hour"),
+            ("15 * * * *", "Every hour"),
+            ("0 9 1 * *", "Every month on day 1"),
+            ("0 9 1 1 *", "Repeats"),
+            ("0 9,17 * * *", "Repeats"),
+            ("0 9 1 * 1", "Repeats"),
+            ("bad", "Repeats"),
+        ] {
+            assert_eq!(describe_repeat(cron), words, "{cron}");
+        }
     }
 
     #[test]

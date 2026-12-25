@@ -53,6 +53,7 @@ struct ConversationView: View {
                 .font(.subheadline)
             }
             ForEach(model.needs.filter { $0.sessionId == model.openID }) { NeedCard(model: model, need: $0) }
+            RuleOfferCard(model: model)
             AwayNote(model: model)
         }
         .padding(.horizontal, 20).padding(.top, 12)

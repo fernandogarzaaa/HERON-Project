@@ -32,6 +32,16 @@ public protocol HeronLink: Sendable {
     func ringing() async throws -> Ringing?
     /// Take a call or put it away. Only the first device that does so gets through.
     func endRing(_ id: String, _ how: Ringing.End) async throws -> Opening
+    func jobs() async throws -> Jobs
+    /// Pause a job, or go on with one a phone paused.
+    func turn(job: Int, on: Bool) async throws -> Jobs
+    /// Run a job once now. What needs a yes at its usual time needs one now.
+    func run(job: Int) async throws
+    func quietHours() async throws -> QuietHours
+    /// Without times there are none.
+    func setQuietHours(from: String?, to: String?) async throws -> QuietHours
+    func askRules() async throws -> AskRules
+    func add(_ rule: NewRule) async throws -> AskRules
     /// Say how to notify this phone, or with nil that it takes no notifications.
     func notify(at address: PushAddress?) async throws
     /// The app goes out of sight: let go of what costs something to keep.
@@ -45,6 +55,13 @@ public extension HeronLink {
     func rest() async {}
     func ringing() async throws -> Ringing? { nil }
     func endRing(_ id: String, _ how: Ringing.End) async throws -> Opening { throw LinkError.refused("This call is already over.") }
+    func jobs() async throws -> Jobs { throw LinkError.tooOld }
+    func turn(job: Int, on: Bool) async throws -> Jobs { throw LinkError.tooOld }
+    func run(job: Int) async throws { throw LinkError.tooOld }
+    func quietHours() async throws -> QuietHours { throw LinkError.tooOld }
+    func setQuietHours(from: String?, to: String?) async throws -> QuietHours { throw LinkError.tooOld }
+    func askRules() async throws -> AskRules { throw LinkError.tooOld }
+    func add(_ rule: NewRule) async throws -> AskRules { throw LinkError.tooOld }
 }
 
 public enum LinkError: LocalizedError, Equatable {
@@ -53,6 +70,8 @@ public enum LinkError: LocalizedError, Equatable {
     case notPaired(String)
     case busy
     case refused(String)
+
+    static let tooOld = LinkError.refused("Update Heron on your computer to do this from here.")
 
     public var errorDescription: String? {
         switch self {
@@ -368,5 +387,29 @@ public actor ComputerLink: HeronLink {
             }
             out.onTermination = { _ in task.cancel() }
         }
+    }
+}
+
+// MARK: Jobs, quiet hours and rules
+
+extension ComputerLink {
+    private struct Hours: Encodable { var from: String?; var to: String? }
+
+    public func jobs() async throws -> Jobs { try await get(Jobs.self, "/jobs") }
+    public func turn(job: Int, on: Bool) async throws -> Jobs { try Wire.decode(Jobs.self, try await call("/jobs/\(job)", body: JSONEncoder().encode(["on": on]))) }
+    public func run(job: Int) async throws { _ = try await call("/jobs/\(job)/run", body: Data("{}".utf8)) }
+
+    public func quietHours() async throws -> QuietHours { try await get(QuietHours.self, "/quiet-hours") }
+    public func setQuietHours(from: String?, to: String?) async throws -> QuietHours {
+        try Wire.decode(QuietHours.self, try await call("/quiet-hours", body: JSONEncoder().encode(Hours(from: from, to: to))))
+    }
+
+    public func askRules() async throws -> AskRules { try await get(AskRules.self, "/ask-rules") }
+    public func add(_ rule: NewRule) async throws -> AskRules {
+        let body = switch rule {
+        case .offer(let id): ["id": id]
+        case .mentions(let word): ["mentions": word]
+        }
+        return try Wire.decode(AskRules.self, try await call("/ask-rules", body: JSONEncoder().encode(body)))
     }
 }

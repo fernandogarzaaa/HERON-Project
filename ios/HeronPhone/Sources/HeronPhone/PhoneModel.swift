@@ -63,6 +63,12 @@ public final class PhoneModel {
     /// The call that rings on this screen.
     public private(set) var ringing: Ringing?
     @ObservationIgnored private var ringsUntil: Task<Void, Never>?
+    /// Every job at the chosen computer. Nil until it said so, and from one too old to say.
+    var jobs: Jobs?
+    var quietHours: QuietHours?
+    var askRules: AskRules?
+    /// A rule to offer, because the owner has just said no to something.
+    var ruleOffer: RuleOffer?
     /// What went wrong last, for the screen to say.
     public var problem: String?
 
@@ -78,7 +84,7 @@ public final class PhoneModel {
 
     @ObservationIgnored private let vault: any ComputerVault
     @ObservationIgnored private let signer: any Signer
-    @ObservationIgnored private let settings: UserDefaults
+    @ObservationIgnored let settings: UserDefaults
     @ObservationIgnored private var knowsFinished = false
     /// Conversations started from the lake, and who works in them.
     @ObservationIgnored private var given: [String: String] = [:]
@@ -145,6 +151,7 @@ public final class PhoneModel {
         (openID, transcript, sending, live, lastSeq, pushRelay) = (nil, nil, nil, [:], nil, nil)
         (finished, knowsFinished, looks, steps, catches, reply, given) = (Finished(), false, [:], [:], [], nil, [:])
         (approving, digits) = (.off, nil)
+        (jobs, quietHours, askRules, ruleOffer) = (nil, nil, nil, nil)
         ring(nil)
         (ai, asksAI, allowedAI) = (nil, false, Set(settings.stringArray(forKey: Self.aiKey(id)) ?? []))
     }
@@ -162,6 +169,7 @@ public final class PhoneModel {
             pushKeys.forget(id)
             signer.forget(id)
             settings.removeObject(forKey: Self.aiKey(id))
+            Self.forgetRules(id, in: settings)
             enrolled.remove(id)
             // Without this it would go on sending what this phone can no longer read.
             Task { try? await old?.notify(at: nil) }
@@ -290,11 +298,12 @@ public final class PhoneModel {
         if let v = got.4 { self.looks = v }
         await loadRinging()
         await loadFinished()
+        await loadJobs()
         if let openID { await load(openID) }
     }
 
     /// The answer to a question is dropped when another computer was chosen meanwhile.
-    private func isCurrent(_ asked: any HeronLink) -> Bool { link.map { ObjectIdentifier($0 as AnyObject) } == ObjectIdentifier(asked as AnyObject) }
+    func isCurrent(_ asked: any HeronLink) -> Bool { link.map { ObjectIdentifier($0 as AnyObject) } == ObjectIdentifier(asked as AnyObject) }
 
     private func load(_ id: String) async {
         guard let link else { return }
@@ -353,6 +362,7 @@ public final class PhoneModel {
             steps[id] = []
             if transcript?.id == id { transcript?.busy = true }
             await loadWorkers()
+            await loadJobs()
         case "text":
             live[id, default: Live()].text += event.text ?? ""
             live[id]?.doing = nil
@@ -380,6 +390,7 @@ public final class PhoneModel {
             if let link, let list = try? await link.conversations(), isCurrent(link) { conversations = list }
             await loadNeeds()
             await loadWorkers()
+            await loadJobs()
         case "resync":
             // The phone missed something, so what it was following is read again.
             live = [:]
@@ -625,7 +636,10 @@ public final class PhoneModel {
         }
         do {
             try await link.answer(need, allow: allow)
-            if isCurrent(link) { needs.removeAll { $0.id == need.id } }
+            if isCurrent(link) {
+                needs.removeAll { $0.id == need.id }
+                if !allow { offerRule(after: need) }
+            }
         } catch { if isCurrent(link) { problem = Self.describe(error) } }
         await loadNeeds()
     }

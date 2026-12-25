@@ -5,7 +5,7 @@ import SwiftUI
 /// What comes up from the bottom of the lake: a bot, its question, its outfits, a finished job, or the book of them.
 struct PanelView: View {
     enum Act {
-        case close, show(LakeHome.Panel), call(String), read(String), keep(PhoneModel.Catch), readCatch(PhoneModel.Catch), wear(AgentLook, String)
+        case close, show(LakeHome.Panel), open(LakeHome.Page), call(String), read(String), keep(PhoneModel.Catch), readCatch(PhoneModel.Catch), wear(AgentLook, String)
     }
 
     let model: PhoneModel
@@ -58,6 +58,7 @@ struct PanelView: View {
         let worker = model.workers.first { $0.id == id }, job = worker?.isBusy == true ? worker?.sessionId : nil
         let steps = job.flatMap { model.steps[$0] } ?? []
         head(model.name(of: id), model.status != .awake ? "Your computer doesn't answer now." : worker?.isBusy == true ? model.title(of: job) ?? worker?.detail ?? "Working" : id == "heron" ? "Resting on one leg, mostly." : "Free for a new job")
+        RuleOfferCard(model: model)
         if model.status == .awake, worker?.isBusy == true {
             if steps.isEmpty { StepRow(text: worker?.detail ?? "Working", state: .doing, last: true) } else {
                 let last = Array(steps.suffix(5))
@@ -94,6 +95,7 @@ struct PanelView: View {
         let needs = model.needs(of: id)
         head("\(model.name(of: id)) needs your answer", needs.first.flatMap { model.title(of: $0.sessionId) } ?? "The work waits until you answer.")
         ForEach(needs) { NeedCard(model: model, need: $0) }
+        RuleOfferCard(model: model)
     }
 
     // MARK: A finished job
@@ -138,6 +140,7 @@ struct PanelView: View {
     @ViewBuilder
     private var book: some View {
         head("Catch book", model.finished.latest.isEmpty ? "Every page will be a job that really finished." : "Every page is a job that really finished.")
+        if let jobs = model.jobs { placeRow("Your jobs", jobs.next.isEmpty ? "What goes on, and what comes next" : jobs.next.count == 1 ? "1 is planned" : "\(jobs.next.count) are planned", "clock") { act(.open(.jobs)) } }
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3), spacing: 16) {
             ForEach(Array(model.finished.latest.enumerated()), id: \.element) { i, job in
                 Button { if let session = job.sessionId { act(.read(session)) } } label: {
@@ -158,6 +161,23 @@ struct PanelView: View {
             }
         }
         .padding(.vertical, 8)
+    }
+
+    /// A place that opens over the lake.
+    private func placeRow(_ title: String, _ detail: String, _ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: symbol).foregroundStyle(Look.accent).frame(width: 28)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).fontWeight(.semibold)
+                    Text(detail).font(.subheadline).foregroundStyle(Look.ink2).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Look.ink2)
+            }
+            .padding(.horizontal, 14).frame(minHeight: 60).background(Look.raised, in: .rect(cornerRadius: 16)).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder

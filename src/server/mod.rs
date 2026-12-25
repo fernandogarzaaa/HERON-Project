@@ -13,6 +13,7 @@ mod copies;
 mod look_after;
 mod memory;
 mod approvals;
+mod phone_jobs;
 mod phone_push;
 mod phones;
 mod signed;

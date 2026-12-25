@@ -21,6 +21,8 @@ struct SettingsView: View {
                             LabeledContent { Text(approving) } label: { Label("Allow things from here", systemImage: "faceid").foregroundStyle(Look.ink) }
                         }
                     }
+                    NavigationLink { RulesView(model: model) } label: { Label("Ask me first", systemImage: "hand.raised") }
+                    NavigationLink { QuietView(model: model) } label: { Label("Quiet hours", systemImage: "moon") }
                     Toggle(isOn: $buzzes) { Label("Vibrations", systemImage: "hand.tap") }
                 }
                 Section {
