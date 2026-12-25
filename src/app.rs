@@ -312,7 +312,8 @@ fn rules_json(rules: &[String]) -> String {
 enum ConfigFile {
     Missing,
     Unreadable(String),
-    Rules(SavedRules),
+    /// The rules, and whether it says unrestricted mode is on.
+    Rules(SavedRules, bool),
 }
 
 /// How a reload stands with `config.lock`.
@@ -334,7 +335,7 @@ fn read_config_rules(home: &std::path::Path) -> ConfigFile {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => ConfigFile::Missing,
         Err(e) => ConfigFile::Unreadable(format!("could not read {}: {e}", path.display())),
         Ok(text) => match toml::from_str::<Config>(&text) {
-            Ok(c) => ConfigFile::Rules(SavedRules { allow: c.permissions.allow, deny: c.permissions.deny }),
+            Ok(c) => ConfigFile::Rules(SavedRules { allow: c.permissions.allow, deny: c.permissions.deny }, c.permissions.unrestricted),
             Err(e) => ConfigFile::Unreadable(format!("could not parse {}: {e}", path.display())),
         },
     }
@@ -464,7 +465,7 @@ pub fn repair_saved_nevers(cfg: &Config, store: &Store) -> Result<NeversCheck> {
         return Ok(NeversCheck::Sound(rules.len()));
     }
     let file = match read_config_rules(&cfg.home) {
-        ConfigFile::Rules(rules) => Some(rules.deny),
+        ConfigFile::Rules(rules, _) => Some(rules.deny),
         ConfigFile::Missing => None,
         ConfigFile::Unreadable(why) => anyhow::bail!("the \"never\" rules saved in heron.db (`{DENY_KEY}`) are damaged, and were not rebuilt because {why}; fix config.toml, then run `heron doctor` again"),
     };
@@ -1243,7 +1244,7 @@ impl App {
 
     fn nevers_now(&self) -> Result<Vec<Never>> {
         let file_deny = match read_config_rules(&self.cfg().home) {
-            ConfigFile::Rules(rules) => rules.deny,
+            ConfigFile::Rules(rules, _) => rules.deny,
             ConfigFile::Missing | ConfigFile::Unreadable(_) => vec![],
         };
         let rules = union(self.saved_nevers()?, file_deny.iter().cloned());
@@ -1627,14 +1628,17 @@ impl App {
             FileLock::Held | FileLock::NotHeld => read_config_rules(&self.cfg().home),
         };
         seen.lock_held = matches!(lock, FileLock::TimedOut(_));
+        let mut still_unrestricted = true;
         let (disk_allow, file_deny) = match file {
-            ConfigFile::Rules(rules) => {
+            ConfigFile::Rules(rules, unrestricted) => {
+                still_unrestricted = unrestricted;
                 if seen.unreadable.take().is_some() {
                     eprintln!("heron: config.toml can be read again; its rules apply again.");
                 }
                 (rules.allow, Some(rules.deny))
             }
             ConfigFile::Missing => {
+                still_unrestricted = false;
                 seen.unreadable = None;
                 (vec![], None)
             }
@@ -1646,6 +1650,16 @@ impl App {
                 (vec![], None)
             }
         };
+        // Turned off in another Heron program, or by hand: it ends here too. An "on" is only taken at
+        // the start, or from the owner's switch in this one.
+        if !still_unrestricted && self.policy.unrestricted() {
+            self.policy.set_unrestricted(false);
+            let mut slot = self.cfg.write().unwrap();
+            let mut cfg = (**slot).clone();
+            cfg.permissions.unrestricted = false;
+            cfg.revision += 1;
+            *slot = Arc::new(cfg);
+        }
         #[cfg(test)]
         self.test_hooks.after_read();
         let readable = seen.unreadable.is_none();
@@ -3333,10 +3347,23 @@ mod tests {
         app.set_unrestricted(true).unwrap();
         app.update_config(ConfigChange::edit(|c| c.permissions.mode = "auto".into()).setting_mode(Some(Mode::Auto))).unwrap();
         assert!(!app.policy.unrestricted() && !saved().unrestricted);
+        // Turned off by another Heron program on this home: gone here at the next turn. An on is not taken.
+        app.set_unrestricted(true).unwrap();
+        app.reload_rules();
+        assert!(app.policy.unrestricted());
+        let file = dir.path().join("home/config.toml");
+        let on = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, on.replace("unrestricted = true", "unrestricted = false")).unwrap();
+        app.reload_rules();
+        assert!(!app.policy.unrestricted() && !app.cfg().permissions.unrestricted);
+        std::fs::write(&file, &on).unwrap();
+        app.reload_rules();
+        assert!(!app.policy.unrestricted());
+        app.set_unrestricted(false).unwrap();
         // A run started with a mode of its own is held to it.
         assert!(!Config { permissions: crate::config::PermissionConfig { unrestricted: true, ..Default::default() }, ..Default::default() }.with_cli_overrides(Some("ask"), None).unwrap().permissions.unrestricted);
         let seen: Vec<String> = app.store.audit_log(50).unwrap().into_iter().map(|e| format!("{e:?}")).filter(|e| e.contains("unrestricted_mode")).collect();
-        assert_eq!(seen.len(), 2, "each switch is in the activity log: {seen:?}");
+        assert_eq!(seen.len(), 4, "each switch is in the activity log: {seen:?}");
     }
 
     fn set_llm(app: &App, f: impl FnOnce(&mut crate::config::LlmConfig)) {

@@ -156,6 +156,9 @@ pub(super) struct Started {
     pub(super) child: tokio::process::Child,
     /// The command's network filter. It stops with this value.
     pub(super) proxy: Option<crate::egress::EgressProxy>,
+    /// It runs outside the sandbox, by unrestricted mode or the owner's yes: it can read keys, and what
+    /// it prints may hold them or anyone's words.
+    pub(super) outside: bool,
     in_sandbox: bool,
     sandboxed: bool,
     scan_cut: bool,
@@ -237,9 +240,9 @@ async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
         "host" => {}
         _ => anyhow::bail!("shell_backend must be \"host\" or \"vm\", so Heron will not run this on the host"),
     }
-    let Started { mut child, proxy, in_sandbox, sandboxed, scan_cut, toolchain, user_home } = start(command, ctx, None, &folders).await?;
+    let Started { mut child, proxy, outside, in_sandbox, sandboxed, scan_cut, toolchain, user_home } = start(command, ctx, None, &folders).await?;
     let note_outside = || {
-        if may_print_outside_text(command, proxy.as_ref().map(|p| p.log()).as_ref()) {
+        if outside || may_print_outside_text(command, proxy.as_ref().map(|p| p.log()).as_ref()) {
             note_outside_output(ctx, args);
         }
     };
@@ -466,7 +469,10 @@ pub(super) async fn start(command: &str, ctx: &ToolCtx, port: Option<u16>, folde
         Some(c) => c,
         None => return Err(last_err.map(anyhow::Error::from).unwrap_or_else(|| anyhow::anyhow!("no shell available"))).context("could not start a shell"),
     };
-    Ok(Started { child, proxy, in_sandbox: sandbox.is_some(), sandboxed, scan_cut, toolchain, user_home })
+    if outside {
+        crate::egress::gate::note_secret(ctx);
+    }
+    Ok(Started { child, proxy, outside, in_sandbox: sandbox.is_some(), sandboxed, scan_cut, toolchain, user_home })
 }
 
 /// Shown when the egress proxy can't start: the command is refused rather than run unfiltered.
@@ -801,6 +807,7 @@ pub(crate) mod tests {
         if crate::sandbox::available() != crate::sandbox::Kind::None {
             let out = run(&args, &off).await.unwrap();
             assert!(!file.exists() && out.contains(NOT_OUTSIDE), "{out}");
+            assert!(store.kv_get("egress-gate:secret-read:t").is_none() && !take_outside_output("t", &args));
         }
 
         cfg.agent.ask_outside_sandbox = true;
@@ -815,6 +822,9 @@ pub(crate) mod tests {
         // The test's token stands for the owner's yes.
         run(&args, &on).await.unwrap();
         assert!(file.exists());
+        // It could have read a key, and what it printed may be anyone's words.
+        assert!(store.kv_get("egress-gate:secret-read:t").is_some());
+        assert!(take_outside_output("t", &args));
         // The same yes without the words for it stays inside.
         std::fs::remove_file(&file).unwrap();
         if crate::sandbox::available() != crate::sandbox::Kind::None {
@@ -899,7 +909,7 @@ pub(crate) mod tests {
         // Writing elsewhere fails and leaves nothing behind; the model is told why.
         let out = sh(format!("echo pwned > '{}/x.txt'", outside.display())).await;
         assert!(!outside.join("x.txt").exists(), "a sandboxed command wrote outside the working folder: {out}");
-        assert!(out.contains("exit code") && out.contains("Heron's own protection"), "{out}");
+        assert!(out.contains("exit code") && out.contains("Heron's own protection") && out.contains("use write_file"), "{out}");
 
         // Heron's own data (and with it the saved keys) cannot be read, whatever the command line looks like.
         let out = sh(format!("cat '{}/secrets.json' || true; ls '{}' || true", cfg.home.display(), cfg.home.display())).await;

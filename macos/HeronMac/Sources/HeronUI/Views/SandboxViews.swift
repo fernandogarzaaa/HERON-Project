@@ -19,8 +19,8 @@ public enum SandboxCopy {
         }
     }
 
-    public static let foldersSentence = "Heron reads and changes files there as it does in its working folder, and so do its commands. Secrets, git hooks and Heron's own data stay protected."
-    public static let outsideSentence = "Some builds and tools can't run inside it. Heron asks every time, shows the command, and nothing holds that command back once you say yes."
+    public static let foldersSentence = "Heron reads and changes files there as it does in its working folder, and so do its commands. Secrets, git hooks and Heron's own data stay protected. This counts for your phone, chat apps, scheduled jobs and bots too, but not for a conversation in its own copy of a project."
+    public static let outsideSentence = "Some builds and tools can't run inside it. Heron asks every time, shows the command, and nothing holds that command back once you say yes: it can read your keys and passwords, and change Heron's own settings, unrestricted mode included."
 
     public static func egressSentence(_ mode: String) -> String {
         mode == "open"

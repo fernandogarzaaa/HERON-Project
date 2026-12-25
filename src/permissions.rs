@@ -278,6 +278,9 @@ pub struct Policy {
 /// The four tools that read files. Their "always" answer is a folder grant, never the whole tool.
 pub const READ_TOOLS: [&str; 4] = ["read_file", "list_dir", "search_files", "find_files"];
 
+/// The tools that use a saved login.
+const SIGN_IN_TOOLS: [&str; 2] = ["browser_fill_login", "browser_sign_in"];
+
 /// The tools that classify a path for writing.
 pub const WRITE_TOOLS: [&str; 2] = ["write_file", "edit_file"];
 
@@ -435,11 +438,14 @@ impl Policy {
     /// over MCP, a job, Heron's own work and a bot with limits of its own keep the usual rules.
     pub fn unbound(&self, ctx: &ToolCtx, narrowing: Option<&Narrowing>) -> bool {
         self.unrestricted() && narrowing.is_none() && !self.spoken && !self.phone && !ctx.from_phone && crate::capability_gate::session_surface(ctx) == crate::capability_gate::DESKTOP
+            // Words in it that the owner sent but did not write. An unreadable mark counts as one.
+            && matches!(ctx.store.kv_read(&format!("words_outside:{}", ctx.session_id)), Ok(None))
     }
 
     /// The decision in unrestricted mode, also after outside content was read. What still holds:
     /// wiping a disk or the home folder, the owner's own never and ask rules, Heron's own folder,
-    /// a camera look, and what changes Heron itself (its persona, and settings that give it more room).
+    /// a camera look, what changes Heron itself (its persona, and settings that give it more room), and
+    /// what the owner chose to keep (2026-12-25): paying, and signing in with a saved login.
     fn decide_unbound(&self, call: &Call, ctx: &ToolCtx) -> Verdict {
         let Call { tool, summary, effect, read_target } = *call;
         let key = format!("{tool}:{summary}");
@@ -459,7 +465,9 @@ impl Policy {
         let asks = self.ask.read().unwrap().iter().any(|(_, g)| g.is_match(&key))
             || tool == crate::link::look::TOOL
             || tool == "update_persona"
-            || (tool == crate::own_settings::TOOL && effect == Effect::Privileged);
+            || (tool == crate::own_settings::TOOL && effect == Effect::Privileged)
+            || SIGN_IN_TOOLS.contains(&tool)
+            || (effect == Effect::SensitiveWrite && (tool == "computer_act" || tool.starts_with("browser_")));
         if asks {
             Verdict::Ask
         } else {
@@ -1756,6 +1764,14 @@ mod tests {
             assert_eq!(asked(&p, &ctx, "shell", "git push origin main", Effect::ProcessExec), Verdict::Ask);
             assert_eq!(asked(&p, &ctx, crate::link::look::TOOL, "", Effect::NetworkEgress), Verdict::Ask);
             assert_eq!(asked(&p, &ctx, "update_persona", "", Effect::LocalStateWrite), Verdict::Ask);
+            // So do a buy button and a saved login.
+            for tool in SIGN_IN_TOOLS {
+                assert_eq!(asked(&p, &ctx, tool, "", Effect::ExternalWrite), Verdict::Ask, "{tool}");
+            }
+            for tool in ["browser_click", "computer_act"] {
+                assert_eq!(asked(&p, &ctx, tool, "", Effect::SensitiveWrite), Verdict::Ask, "{tool}");
+                assert_eq!(asked(&p, &ctx, tool, "", Effect::ExternalWrite), Verdict::Allow, "{tool}");
+            }
             assert_eq!(asked(&p, &ctx, crate::own_settings::TOOL, "", Effect::Privileged), Verdict::Ask);
         }
     }
@@ -1775,6 +1791,10 @@ mod tests {
         assert!(!p.unbound(&ToolCtx { session_id: "mcp-1".into(), ..desk.clone() }, None));
         assert!(!p.unbound(&ToolCtx { session_id: "unknown".into(), ..desk.clone() }, None));
         assert!(!p.unbound(&ToolCtx { from_phone: true, ..desk.clone() }, None));
+        // The owner sent it, and someone else wrote it.
+        let passed_on = ctx_from(Origin::User, false);
+        crate::agent::Session::mark_words_outside(&passed_on.store, &passed_on.session_id).unwrap();
+        assert!(!p.unbound(&passed_on, None));
         assert!(!p.unbound(&desk, Some(&Narrowing::new(Mode::Yolo, &[], &[]).unwrap())));
         for held in [Policy::new(Mode::Yolo, &[], &[]).spoken(), Policy::new(Mode::Yolo, &[], &[]).for_phone()] {
             held.set_unrestricted(true);
@@ -1824,6 +1844,16 @@ mod tests {
         cfg.agent.work_folders = vec![name(&side), name(&side.join("deep")), name(&root.join("gone")), name(&cfg.home), "/".into(), "relative".into(), name(&ws)];
         assert_eq!(cfg.work_folders(&ws), vec![side.clone()], "one inside another, a missing one, Heron's own and too broad ones are left out");
         assert_eq!(classify_path(&side.join("a.txt"), &ws, &cfg, true), Effect::WorkspaceWrite);
+        // A conversation in a copy of a project can't change the project through a work folder.
+        let copies = root.join("copies");
+        std::fs::create_dir_all(copies.join("one/sub")).unwrap();
+        std::fs::create_dir_all(root.join("tree")).unwrap();
+        std::fs::write(root.join("tree/.git"), "gitdir: /x/.git/worktrees/tree\n").unwrap();
+        let with_copies = Config { agent: crate::config::AgentConfig { copies_dir: name(&copies), ..cfg.agent.clone() }, ..cfg.clone() };
+        for copy in [copies.join("one"), copies.join("one/sub"), root.join("tree")] {
+            assert!(with_copies.work_folders(&copy).is_empty(), "{}", copy.display());
+            assert_eq!(classify_path(&side.join("a.txt"), &copy, &with_copies, true), Effect::Privileged);
+        }
         assert_eq!(classify_path(&side.join("a.txt"), &ws, &cfg, false), Effect::LocalRead);
         assert_eq!(classify_path(&side.join(".env"), &ws, &cfg, false), Effect::SensitiveRead, "secrets there still ask");
         assert_eq!(classify_path(&side.join(".git/hooks/pre-commit"), &ws, &cfg, true), Effect::Refused, "protected files there stay protected");

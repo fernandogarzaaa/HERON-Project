@@ -213,7 +213,7 @@ pub fn folder(store: &Store, session_id: &str) -> Result<Option<PathBuf>> {
 }
 
 /// Where copies are kept: `[agent] copies_dir`, or `HeronCopies` in the user's home folder.
-fn copies_dir(cfg: &Config) -> Result<PathBuf> {
+pub(crate) fn copies_dir(cfg: &Config) -> Result<PathBuf> {
     let set = cfg.agent.copies_dir.trim();
     if !set.is_empty() {
         return Ok(crate::permissions::expand_tilde(set));

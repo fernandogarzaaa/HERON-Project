@@ -4,22 +4,28 @@ import HeronCore
 /// The words for unrestricted mode, in Settings, in its banner and in the toolbar. Public so tests check them directly.
 public enum UnrestrictedCopy {
     public static let title = "Unrestricted"
-    public static let banner = "Unrestricted mode is on. Heron acts without asking, and its commands run without the sandbox."
-    public static let off = "Heron does whatever a task needs without asking you, and its commands run without the sandbox. Only for conversations you type on this Mac."
-    public static let on = "On since you turned it on here. In conversations you type on this Mac, Heron doesn't ask, and commands run without the sandbox. Choosing a permission mode above ends it."
+    public static let banner = "Unrestricted mode is on. Heron acts almost always without asking, and its commands run without the sandbox."
+    public static let off = "Heron does what a task needs without asking you, except paying and signing in with a saved login. Its commands run without the sandbox. Only for conversations you type on this Mac."
+    /// Under the permission modes, which still show the one chosen before.
+    public static func underneath(_ mode: String) -> String {
+        "Unrestricted mode is on, so “\(mode)” counts only for your phone, chat apps, scheduled jobs and spoken requests. Choose a mode to end unrestricted mode."
+    }
+    public static let on = "On since you turned it on here. In conversations you type on this Mac, Heron asks only before paying, signing in with a saved login and a few other things, and commands run without the sandbox. Choosing a permission mode above ends it."
 
     /// What the owner reads before turning it on.
     public static let changes = [
-        "Commands can read, change and delete everything your Mac account can, and reach any address.",
+        "Commands can read, change and delete everything your Mac account can, and reach any address. That includes keys and passwords in files, and Heron's own data and settings.",
         "Heron sends, publishes, installs and deletes without asking you first.",
         "A web page or an email that Heron reads could trick it into doing harm, and nothing would stop to ask you. This is the biggest risk.",
         "Undo covers files Heron changed with its own tools and in your working folder. It can't bring back everything a command changed, or anything that was sent.",
+        "Turning the mode off doesn't undo what commands changed while it was on, such as settings or programs that start by themselves.",
     ]
 
     /// What stays, so nobody expects more or less than the mode gives.
     public static let stays = [
         "macOS still asks for its own permissions, such as the camera, your calendar or another app.",
         "Wiping a disk or your home folder stays blocked, and your “never” and “ask me first” rules still count.",
+        "Heron still asks before it presses a buy or pay button it recognizes, or signs in with a login you saved.",
         "Heron still asks before it looks through the camera, or changes its own character or its limits.",
         "Your phone, chat apps, scheduled jobs, spoken requests and bots with their own limits keep the usual rules.",
         "The activity log records everything as before.",

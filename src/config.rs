@@ -967,12 +967,27 @@ pub fn default_home() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")).join(".heron")
 }
 
+/// Whether `workspace` lies in a copy of a project: in the folder for copies, or in a git worktree,
+/// which a copy made before that folder was changed still is.
+fn in_a_copy(workspace: &Path, cfg: &Config) -> bool {
+    let real = dunce::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    let copies = crate::project_copy::copies_dir(cfg).ok().map(|d| dunce::canonicalize(&d).unwrap_or(d));
+    copies.is_some_and(|d| real.starts_with(d))
+        || real.ancestors().map(|d| d.join(".git")).find(|g| g.exists()).is_some_and(|g| {
+            g.is_file() && std::fs::read_to_string(&g).map_or(true, |t| t.replace('\\', "/").contains("/worktrees/"))
+        })
+}
+
 impl Config {
     /// The folders besides `workspace` where Heron may work ([`AgentConfig::work_folders`]), as they
     /// really are now. Left out: one that is missing, too broad, or in a place Heron never opens, and
     /// one inside `workspace` or another of them, since what can change its parent could put a link
-    /// to somewhere else in its place.
+    /// to somewhere else in its place. A conversation in its own copy of a project has none, so that
+    /// it can't change the project it was copied from.
     pub fn work_folders(&self, workspace: &Path) -> Vec<PathBuf> {
+        if self.agent.work_folders.is_empty() || in_a_copy(workspace, self) {
+            return vec![];
+        }
         let named: Vec<PathBuf> = self.agent.work_folders.iter().filter(|f| validate_work_folder(f).is_ok()).map(|f| crate::permissions::expand_tilde(f.trim())).collect();
         let mut out: Vec<PathBuf> = vec![];
         for (i, folder) in named.iter().enumerate() {

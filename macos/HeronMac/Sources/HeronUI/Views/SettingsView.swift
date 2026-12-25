@@ -384,10 +384,12 @@ private struct PermissionsTab: View {
             }
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 SectionLabel("Permission mode")
-                Picker("Permission mode", selection: Binding(get: { store.mode }, set: { m in Task { await store.setMode(m); await model.refreshState() } })) {
-                    ForEach(PermissionMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                // None is selected in unrestricted mode, so that choosing any of them ends it.
+                Picker("Permission mode", selection: Binding<PermissionMode?>(get: { store.unrestricted ? nil : store.mode },
+                                                                              set: { m in if let m { Task { await store.setMode(m); await model.refreshState() } } })) {
+                    ForEach(PermissionMode.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
                 }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 420)
-                Text(store.mode.sentence).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                Text(store.unrestricted ? UnrestrictedCopy.underneath(store.mode.title) : store.mode.sentence).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             }
             UnrestrictedSection(model: model)
             SavedLoginsSection(store: model.savedLogins)
