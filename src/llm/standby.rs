@@ -17,13 +17,15 @@
 //! The switch is not announced. The activity log and Settings say who answered and why.
 
 use super::explain::{self, Problem};
-use super::{ChatRequest, ChatResponse, DeltaFn, Llm};
+use super::{ChatRequest, ChatResponse, DeltaFn, Llm, Message};
 use crate::accounts::{self, SETTINGS};
 use crate::config::{Config, OnLimit};
 use crate::inherit::route;
+use crate::senses::{give, Share};
 use crate::store::Store;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -54,6 +56,14 @@ pub struct Acting {
 struct Run {
     rule: Rule,
     acting: Mutex<Option<Acting>>,
+    shared: Mutex<Shared>,
+}
+
+/// What the owner shared with the turn's message, and the pictures from a moment before.
+#[derive(Default)]
+struct Shared {
+    now: Vec<Share>,
+    earlier: Vec<Share>,
 }
 
 tokio::task_local! {
@@ -64,14 +74,15 @@ tokio::task_local! {
     static QUICK: ();
 }
 
-/// Do `work` under `rule`.
-pub async fn run<F: std::future::Future>(rule: Rule, work: F) -> F::Output {
-    RUN.scope(Run { rule, acting: Mutex::new(None) }, work).await
+/// Do `work` under `rule`. Boxed at once and no `async fn`: a turn is a large future, and every layer
+/// that holds it by value would take its size on the stack again.
+pub fn run<F: Future>(rule: Rule, work: F) -> impl Future<Output = F::Output> {
+    RUN.scope(Run { rule, acting: Mutex::new(None), shared: Mutex::default() }, Box::pin(work))
 }
 
 /// Do a turn's work under the rule around it, or as unattended work when there is none.
-pub async fn turn<F: std::future::Future>(work: F) -> F::Output {
-    run(rule(), work).await
+pub fn turn<F: Future>(work: F) -> impl Future<Output = F::Output> {
+    run(rule(), work)
 }
 
 fn rule() -> Rule {
@@ -90,6 +101,36 @@ pub(super) fn identity() -> Option<(String, String)> {
 
 fn note_acting(now: Option<Acting>) {
     let _ = RUN.try_with(|r| *r.acting.lock().unwrap_or_else(|e| e.into_inner()) = now);
+}
+
+/// Keep what was shared with this turn's message: a stand-in may see or hear what the chosen model can't.
+pub fn shared(now: &[Share], earlier: &[Share]) {
+    let _ = RUN.try_with(|r| *r.shared.lock().unwrap_or_else(|e| e.into_inner()) = Shared { now: now.to_vec(), earlier: earlier.to_vec() });
+}
+
+/// `req`, written for the model in `from`, with the shared things in the form the one in `to` takes.
+fn fitted(req: &ChatRequest, from: &Config, to: &Config) -> ChatRequest {
+    // The model that was asked for is a name on the chosen account.
+    let mut req = ChatRequest { model: None, ..req.clone() };
+    let _ = RUN.try_with(|r| {
+        let shared = r.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let (old, new) = (give(from, &shared.now), give(to, &shared.now));
+        let (old_earlier, new_earlier) = (give(from, &shared.earlier).media, give(to, &shared.earlier).media);
+        // The message is the one that carries them. Without words of its own it is found by its pictures.
+        let mine = |m: &&mut Message| {
+            let media = old_earlier.len() + old.media.len();
+            m.role == "user" && m.text().contains(&old.text) && (!old.text.is_empty() || (media > 0 && m.images.starts_with(&old_earlier)))
+        };
+        let Some(message) = req.messages.iter_mut().rev().find(mine) else { return };
+        if !old.text.is_empty() {
+            message.content = Some(message.text().replacen(&old.text, &new.text, 1));
+        }
+        // They were dropped when a provider refused them: then they stay out.
+        if !message.images.is_empty() || old_earlier.is_empty() && old.media.is_empty() {
+            message.images = [new_earlier, new.media].concat();
+        }
+    });
+    req
 }
 
 /// How often a failed call is repeated on the same account, of the `most` that are allowed.
@@ -245,7 +286,7 @@ fn none_works(failed: &[(String, String)]) -> NoneWorks {
     }
     let last = parts.pop().unwrap_or_default();
     let list = if parts.is_empty() { last } else { format!("{} and {last}", parts.join(", ")) };
-    NoneWorks(format!("None of your AI accounts can answer right now: {list}. You can fix this in Heron's Settings on your computer, under Model."))
+    NoneWorks(format!("None of your AI accounts can answer right now: {list}. Check their keys and sign-ins in Heron on your computer, in Settings under Model and on the Agents page."))
 }
 
 /// One call, answered by the chosen account or by the next one that works.
@@ -314,8 +355,7 @@ pub(super) async fn chat(home: &dyn Llm, chosen: Chosen<'_>, req: ChatRequest, o
                 }
             },
         };
-        // The model that was asked for is a name on the chosen account.
-        let same = ChatRequest { model: None, ..req.clone() };
+        let same = fitted(&req, chosen.cfg, &cfg);
         match TRYING.scope((), QUICK.scope((), client.chat(same, &forward))).await {
             Ok(resp) => {
                 let why = format!("{home_name} {}, so {other} answers", home_why.as_deref().unwrap_or("could not answer"));
@@ -370,7 +410,7 @@ impl Llm for OnAccount {
 mod tests {
     use super::*;
     use crate::accounts::{test_clients, Draft};
-    use crate::llm::{Message, ScriptedLlm, SwappableLlm};
+    use crate::llm::{ImagePart, ScriptedLlm, SwappableLlm};
     use std::sync::RwLock;
 
     /// Fails with these words, after saying `says`.
@@ -499,6 +539,32 @@ mod tests {
         assert_eq!(explain::for_user(&none), none);
     }
 
+    #[tokio::test]
+    async fn what_was_shared_is_told_to_each_model_as_it_can_take_it() {
+        let on = |url: &str| {
+            let mut c = Config::default();
+            (c.llm.provider, c.llm.base_url) = ("http".into(), url.into());
+            c
+        };
+        let (gpt, gemini) = (on(OPENAI), on(GEMINI));
+        let part = |mime: &str| ImagePart { mime: mime.into(), data: vec![1] };
+        let now = [Share::Audio { name: "memo.wav".into(), audio: part("audio/wav"), transcript: None }];
+        let earlier = [Share::Image { name: "desk.png".into(), image: part("image/png") }];
+        let written = |cfg: &Config| Message { images: [give(cfg, &earlier).media, give(cfg, &now).media].concat(), ..Message::user(format!("listen{}", give(cfg, &now).text)) };
+        run(HERE, async {
+            shared(&now, &earlier);
+            for (from, to) in [(&gpt, &gemini), (&gemini, &gpt)] {
+                let req = ChatRequest { messages: vec![Message::user("before"), written(from), Message::assistant("ok")], ..Default::default() };
+                assert_eq!(fitted(&req, from, to).messages, [Message::user("before"), written(to), Message::assistant("ok")]);
+            }
+            // Refused once in this turn: not sent again.
+            let mut dropped = written(&gemini);
+            dropped.images.clear();
+            assert!(fitted(&ChatRequest { messages: vec![dropped], ..Default::default() }, &gemini, &gpt).messages[0].images.is_empty());
+        })
+        .await;
+    }
+
     #[test]
     fn the_last_word_is_not_mistaken_for_a_limit() {
         let said = none_works(&[("ChatGPT".into(), "is at its limit for now".into()), ("Gemini".into(), "is out of credit".into())]).to_string();
@@ -551,7 +617,7 @@ mod tests {
         s.add("ChatGPT", OPENAI, gpt.clone());
         assert!(s.ask(HERE).await.0.is_err());
         assert!(gpt.requests.lock().unwrap().is_empty());
-        s.add("LM Studio", "http://localhost:1234/v1", says("From here."));
+        s.add("Studio", "http://localhost:1234/v1", says("From here."));
         assert_eq!(s.ask(HERE).await.0.unwrap(), "From here.");
     }
 

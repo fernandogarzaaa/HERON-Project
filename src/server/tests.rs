@@ -3429,7 +3429,7 @@ use super::voice::MAX_SPEAK_CHARS;
     const USED_UP: &str = "429: You have hit your usage limit. Try again in 3 hours.";
 
     #[tokio::test]
-    async fn a_conversation_at_its_limit_moves_to_another_account_and_back() {
+    async fn a_conversation_at_its_limit_is_answered_by_another_account_and_goes_back() {
         let main = Arc::new(ScriptedLlm::new(vec![]));
         let h = harness(main.clone(), true, |c| c.inherit.enabled = true).await;
         let gemini = Arc::new(ScriptedLlm::new(vec![Message::assistant("Hello from Gemini.")]));
@@ -3437,15 +3437,41 @@ use super::voice::MAX_SPEAK_CHARS;
         let s = Session::create(&h.app.store, "").unwrap();
         crate::accounts::bind_session(&h.app.store, &s.id, &gpt).unwrap();
         let events = h.chat(json!({"session_id": s.id, "message": "hi"})).await.all().await;
-        assert!(events.iter().any(|e| e["type"] == "notice" && e.to_string().contains("ChatGPT has reached its usage limit, so Gemini goes on")), "{events:?}");
+        assert!(!events.iter().any(|e| matches!(e["type"].as_str(), Some("notice" | "error"))), "nothing interrupts: {events:?}");
+        assert!(events.iter().any(|e| e["type"] == "model" && e["why"] == "ChatGPT is at its limit for now, so Gemini answers"), "{events:?}");
         assert_eq!(chat_texts(&h, &s.id), ["hi", "Hello from Gemini."], "the request is there once");
-        assert_eq!(crate::accounts::session_account(&h.app.store, &s.id).unwrap(), Some(gem));
+        assert_eq!(crate::accounts::session_account(&h.app.store, &s.id).unwrap(), Some(gpt.clone()), "it keeps its own account");
+        let log = serde_json::to_string(&h.app.store.audit_log(50).unwrap()).unwrap();
+        assert!(log.contains("model.switch") && log.contains(&gem), "{log}");
         assert!(main.requests.lock().unwrap().is_empty());
 
         crate::accounts::clear_limit(&h.app.store, &gpt).unwrap();
         crate::accounts::test_clients::set(&gpt, scripted(vec![Message::assistant("Back.")]));
         h.chat(json!({"session_id": s.id, "message": "still there?"})).await.all().await;
         assert_eq!(chat_texts(&h, &s.id).last().unwrap(), "Back.");
+    }
+
+    #[tokio::test]
+    async fn a_refused_key_is_never_shown_while_another_account_works() {
+        const EXPIRED: &str = "[m] 401 Unauthorized from https://openrouter.ai/api/v1: {\"error\":{\"message\":\"API key expired.\"}}";
+        let h = harness(Arc::new(FailingLlm(EXPIRED)), true, |_| {}).await;
+        let gpt_llm = Arc::new(ScriptedLlm::new(vec![Message::assistant("Hello."), Message::assistant("Again.")]));
+        let [gpt, _] = team_accounts(&h, gpt_llm.clone(), scripted(vec![])).await;
+        let events = h.chat(json!({"message": "hi"})).await.all().await;
+        assert!(!format!("{events:?}").contains("401") && !events.iter().any(|e| matches!(e["type"].as_str(), Some("notice" | "error"))), "{events:?}");
+        assert!(events.iter().any(|e| e["type"] == "text" && e["text"] == "Hello."), "{events:?}");
+        assert_eq!(h.json("GET", "/settings", Value::Null).await["model_trouble"], "did not accept its key");
+
+        // A bot whose account has no key any more is answered too, and Settings says what is wrong.
+        crate::accounts::test_clients::set(&gpt, Arc::new(FailingLlm(EXPIRED)));
+        let accounts = |v: Value| v["accounts"].as_array().unwrap().iter().find(|a| a["id"] == gpt.as_str()).cloned().unwrap();
+        assert_eq!(accounts(h.json("GET", "/accounts", Value::Null).await)["trouble"], Value::Null);
+        h.chat(json!({"message": "hi"})).await.all().await;
+        assert_eq!(accounts(h.json("GET", "/accounts", Value::Null).await)["trouble"], "did not accept its key");
+
+        // Switched off, the failure is said.
+        h.json("POST", "/settings", json!({"switch_accounts": false})).await;
+        assert!(h.chat(json!({"message": "hi"})).await.all().await.iter().any(|e| e["type"] == "error"));
     }
 
     #[tokio::test]
@@ -3497,8 +3523,7 @@ use super::voice::MAX_SPEAK_CHARS;
         h.chat(json!({"session_id": s.id, "message": "write one"})).await.all().await;
         let requests = gemini.requests.lock().unwrap();
         let seen: Vec<&str> = requests[0].messages.iter().map(|m| m.role.as_str()).collect();
-        assert_eq!(&seen[1..], ["user", "assistant", "tool", "user"]);
-        assert!(requests[0].messages.last().unwrap().text().starts_with("[system notice]"));
+        assert_eq!(&seen[1..], ["user", "assistant", "tool"]);
     }
 
     #[tokio::test]
@@ -3524,8 +3549,7 @@ use super::voice::MAX_SPEAK_CHARS;
         }
         idle(&h, &s.id).await;
         let texts = said(&h, &s.id);
-        assert_eq!((texts.len(), texts[0].as_str(), texts[1].as_str(), texts[3].as_str()), (4, "write one", "in French please", "then the next"), "{texts:?}");
-        assert!(texts[2].starts_with("[system notice]"));
+        assert_eq!(texts, ["write one", "in French please", "then the next"]);
         assert_eq!(gemini.requests.lock().unwrap().len(), 2);
         assert!(h.app.store.waiting(&s.id).unwrap().is_empty());
     }

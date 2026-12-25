@@ -1379,6 +1379,8 @@ public struct CoreSettings: Sendable, Equatable {
     public var mode: PermissionMode
     public var ruleNotices: [RuleNotice]
     public var allowSubscriptionUnattended: Bool
+    /// What keeps the main model from answering now, to follow its provider's name. nil when nothing does.
+    public var modelTrouble: String?
     public var connections: [ConnectionInfo]
     public var awareness: Bool
     public var phoneConnected: Bool

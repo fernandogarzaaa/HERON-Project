@@ -975,6 +975,7 @@ impl Agent {
             let _ = self.store.kv_set(&format!("tainted:{}", session.id), "1");
         }
         crate::senses::keep(&self.cfg, &session.id, &shared, now);
+        crate::llm::standby::shared(&shared, &earlier);
         let given = crate::senses::give(&self.cfg, &shared);
         if let Some(notice) = given.notice {
             sink(Event::Notice(notice));
@@ -4051,10 +4052,17 @@ pub(crate) mod tests {
         assert_eq!(asked, vec![Some("gemini-4-carbon".into()); 3], "the sub-agent too");
         assert!(main.requests.lock().unwrap().is_empty(), "the model in Settings is not called");
 
-        // An account with no key, or one that is gone, stops the turn. It never falls back.
+        // An account with no key is answered for by another the owner connected, unless that is off.
+        // One that is gone stops the turn. The model in Settings has no key either, so it is not called.
         let far = crate::accounts::create(&agent.cfg, &agent.store, &crate::accounts::Draft { name: "No key".into(), base_url: "https://api.openai.com/v1".into(), ..draft }).unwrap();
         crate::agents::set_account(&agent.store, "mango", &far.id).unwrap();
-        assert!(agent.run_turn(&mut s, "go", &null_sink()).await.unwrap_err().to_string().contains("no API key"));
+        own.responses.lock().unwrap().push_back(Message::assistant("gemini again"));
+        assert_eq!(agent.run_turn(&mut s, "go", &null_sink()).await.unwrap(), "gemini again");
+        let mut fixed = agent.clone();
+        let mut cfg = (*agent.cfg).clone();
+        cfg.llm.switch_accounts = false;
+        fixed.cfg = Arc::new(cfg);
+        assert!(fixed.run_turn(&mut s, "go", &null_sink()).await.unwrap_err().to_string().contains("no API key"));
         agent.store.kv_set("model_accounts", "[]").unwrap();
         assert!(agent.run_turn(&mut s, "go", &null_sink()).await.unwrap_err().to_string().contains("gone"));
         assert!(main.requests.lock().unwrap().is_empty());

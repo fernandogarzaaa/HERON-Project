@@ -1,7 +1,7 @@
 //! Which model account takes over when another is at its usage limit.
 
 use crate::accounts::{self, SETTINGS};
-use crate::config::Config;
+use crate::config::{Config, KeyFrom};
 use crate::store::Store;
 use anyhow::Result;
 
@@ -95,8 +95,7 @@ pub(crate) fn settings_ready(c: &Config) -> bool {
     if crate::cli_llm::is_cli_provider(c.llm.provider.trim()) || crate::llm::endpoint_is_local(&c.llm.base_url) {
         return true;
     }
-    let entered = c.stored_api_key().map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
-    entered.is_some() && c.api_key() == entered
+    matches!(c.api_key_from(), Some((_, KeyFrom::Saved | KeyFrom::Account)))
 }
 
 fn open(cfg: &Config, store: &Store, out: &Out, attended: bool) -> Result<Vec<(String, Config)>> {

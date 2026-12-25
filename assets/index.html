@@ -1644,7 +1644,7 @@ function renderAccounts() {
   const box = $('#m-list'); box.replaceChildren(); if (!ag.accounts.length) box.append(el('p', 'note', 'No accounts yet. Heron uses the model in Settings.'));
   for (const a of ag.accounts) {
     const c = el('div', 'src'); c.append(el('h4', '', a.name)); const st = el('p', 'st', `${a.provider_name} · ${a.model || 'default model'}`); c.append(st);
-    if (a.blocked) c.append(el('div', 'fail', a.blocked)); if (a.limited_until) c.append(el('p', 'st', `At its limit until ${fmtTime(a.limited_until)}. Another account stands in for it.`)); if (a.trouble) c.append(el('p', 'st', `${a.name} ${a.trouble}. Another connected account answers until it works.`));
+    if (a.blocked) c.append(el('div', 'fail', a.blocked)); if (a.limited_until) c.append(el('p', 'st', `At its limit until ${fmtTime(a.limited_until)}. Another account stands in for it.`)); if (a.trouble) c.append(el('p', 'st', `${a.name} ${a.trouble}. Another account answers when it can.`));
     const note = el('div'); note.setAttribute('role', 'status'); const r = el('div', 'row');
     const act = (text, fn) => { const b = el('button', 'btn quiet', text); b.onclick = async () => { b.disabled = true; note.className = 'st'; note.textContent = 'One moment…'; try { await fn(note); } catch (e) { note.className = 'fail'; note.textContent = e.message; } b.disabled = false; }; r.append(b); };
     for (const m of ag.clis.find(x => a.cli && x.id === a.provider)?.sign_in || []) act('Sign in with ' + m.label, n => signIn(a, m.id, n));
@@ -2243,7 +2243,7 @@ async function loadSettings() {
   $('#s-base').value = s.base_url; $('#s-model').value = s.model; $('#s-fallback').value = s.fallback_models; $('#s-fast').value = s.fast_model; $('#s-key').value = '';
   const prov = $('#s-provider'); if (prov.options.length === 1 && s.providers) { for (const p of s.providers) { const o = document.createElement('option'); o.value = p.id; o.textContent = `${p.name} — ${p.auth}`; prov.append(o); } }
   prov.value = s.provider || 'http'; $('#s-cli-command').value = s.cli_command || ''; $('#s-cli-model').value = s.cli_model || ''; providerFields();
-  $('#s-switch').checked = s.switch_accounts; $('#s-trouble').hidden = !s.model_trouble; $('#s-trouble').textContent = s.model_trouble ? `This model’s provider ${s.model_trouble}. ${s.switch_accounts ? 'Another connected account answers until it works.' : ''}` : '';
+  $('#s-switch').checked = s.switch_accounts; $('#s-trouble').hidden = !s.model_trouble; $('#s-trouble').textContent = s.model_trouble ? `This model’s provider ${s.model_trouble}. ${s.switch_accounts ? 'Another account you connected answers when it can.' : ''}` : '';
   $('#s-key').placeholder = s.key_source === 'none' ? 'Paste your key' : 'Leave empty to keep the current key';
   const where = s.secret_storage;
   $('#s-keynote').textContent = s.base_url === 'demo' ? 'Demo mode needs no key.' : { environment: 'Heron is using a key it found in an environment variable on this computer, not one entered here. Paste a key to use yours instead.', saved: `A key is saved in ${where}. It is never shown again or sent anywhere except to the service above.`, none: `Kept in ${where}. Not needed for models running locally, like Ollama.` }[s.key_source];

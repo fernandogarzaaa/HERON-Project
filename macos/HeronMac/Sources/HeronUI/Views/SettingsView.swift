@@ -201,6 +201,10 @@ private struct ModelTab: View {
         let store = model.settings
         VStack(alignment: .leading, spacing: Spacing.s4) {
             APIKeyModelSection(model: model)
+            if let trouble = store.settings?.modelTrouble {
+                Text("Your main model's provider \(trouble). Another account you connected answers when it can.")
+                    .font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+            }
             RowGroup {
                 ForEach(Array(store.providers.enumerated()), id: \.element.id) { i, p in
                     if i > 0 { RowDivider() }
