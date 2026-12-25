@@ -31,6 +31,8 @@ enum Delivery {
     Sent(Option<String>),
     /// Network trouble, a server error or a rate limit; `after` is Telegram's retry_after in seconds.
     Retry { after: Option<i64> },
+    /// Telegram was never reached: no connection could be made, so nothing was sent.
+    Unreached,
     /// Telegram rejected the message itself (a 4xx other than 429); sending it again cannot help.
     Refused,
 }
@@ -68,9 +70,12 @@ impl Bot {
     /// One sendMessage attempt, classified by what should happen to the queued row.
     async fn send_message(&self, chat: i64, text: &str) -> Delivery {
         let sent = self.client.post(format!("{}/sendMessage", self.base)).json(&json!({"chat_id": chat, "text": text})).send().await;
-        let Ok(resp) = sent else {
-            self.note_api(0, false);
-            return Delivery::Retry { after: None };
+        let resp = match sent {
+            Ok(resp) => resp,
+            Err(err) => {
+                self.note_api(0, false);
+                return if err.is_connect() { Delivery::Unreached } else { Delivery::Retry { after: None } };
+            }
         };
         let status = resp.status();
         let bytes = resp.content_length().unwrap_or(0) as i64;
@@ -241,6 +246,7 @@ impl Bot {
                     let now = crate::util::now_ts();
                     self.spool.retry(msg.id, &msg.identity, &msg.lease, now, after.map(|s| now.saturating_add(s)))
                 }
+                Delivery::Unreached => self.spool.retry_unreached(msg.id, &msg.identity, &msg.lease, crate::util::now_ts()),
                 Delivery::Refused => {
                     eprintln!("HERON Telegram: Telegram refused a reply; it will not be retried.");
                     self.spool.fail(msg.id, &msg.identity, &msg.lease, crate::util::now_ts())
@@ -442,7 +448,7 @@ impl Approver for TelegramApprover {
         });
         let prompt = format!(
             "Heron wants permission ({}):\n\n{}\n\nAllow once or Deny. Or Reply yes {challenge} or no {challenge}.",
-            req.tool, crate::util::truncate_middle(&req.detail, 900)
+            req.tool, req.detail
         );
         let markup = json!({"inline_keyboard": [[
             {"text": "Allow once", "callback_data": allow_data},
@@ -471,7 +477,8 @@ impl Approver for TelegramApprover {
 
 /// Take the phone turn that is waiting on this parked approval, if one is. The desktop
 /// approval handler calls this so the phone cannot answer the same request.
-pub fn take_phone_turn(app: &App, id: i64) -> Option<oneshot::Sender<bool>> {
+/// It takes where the owner said yes, or none for a no.
+pub fn take_phone_turn(app: &App, id: i64) -> Option<oneshot::Sender<Option<&'static str>>> {
     app.phone_waits.lock().unwrap_or_else(|e| e.into_inner()).remove(&id)
 }
 
@@ -493,13 +500,12 @@ impl TelegramApprover {
         }
         let wait = Duration::from_secs(self.bot.app.cfg().server.approval_timeout_secs);
         match tokio::time::timeout(wait, rx).await {
-            Ok(Ok(true)) => {
-                self.bot.app.store.audit(&req.session_id, &req.tool, "", "approved-at-mac", "once");
-                let _ = self.bot.app.store.resolve_approval(id, "approved", Some("Approved at the Mac; ran in the bot's turn"));
-                crate::capability_gate::note_approval_surface(&req.session_id, "desktop");
+            Ok(Ok(Some(surface))) => {
+                close_approved(&self.bot.app, id, req, surface);
+                crate::capability_gate::note_approval_surface(&req.session_id, surface);
                 Approval::Once
             }
-            Ok(Ok(false)) => Approval::Deny(Some("denied at the Mac".into())),
+            Ok(Ok(None)) => Approval::Deny(Some("denied at the Mac".into())),
             _ => {
                 take_phone_turn(&self.bot.app, id);
                 Approval::Deny(Some(crate::permissions::PARKED_FOR_LATER.into()))
@@ -508,25 +514,30 @@ impl TelegramApprover {
     }
 }
 
-const PHONE_APPROVAL_SECS: i64 = 600;
-
-/// Local notes and files inside the working folder can be allowed from the phone.
-/// Anything high-risk, or a turn that already read outside content, stays on the Mac.
-fn phone_approvable(req: &ApprovalRequest) -> bool {
-    remote_approvable(req.risk, req.tainted, &req.args)
+/// Note where the owner allowed a call that a bot's turn waited for, and close its request.
+pub(crate) fn close_approved(app: &App, id: i64, req: &ApprovalRequest, surface: &str) {
+    let (decision, said) = if surface == crate::capability_gate::DESKTOP { ("approved-at-mac", "Approved at the Mac; ran in the bot's turn") } else { ("approved-on-phone", "Approved on the owner's phone; ran in the bot's turn") };
+    app.store.audit(&req.session_id, &req.tool, "", decision, "once");
+    let _ = app.store.resolve_approval(id, "approved", Some(said));
 }
 
-/// What another device may allow once: a local note, or a file inside the working folder, from a
-/// run that read no outside content. Everything else is approved at the Mac.
-pub fn remote_approvable(risk: Effect, tainted: bool, args: &serde_json::Value) -> bool {
-    if tainted || risk.high() {
-        return false;
-    }
-    match risk {
-        Effect::LocalStateWrite => true,
-        Effect::WorkspaceWrite => args.get("path").and_then(|v| v.as_str()).is_none_or(|path| !path.split(['/', '\\']).any(|part| part == "..")),
-        _ => false,
-    }
+const PHONE_APPROVAL_SECS: i64 = 600;
+
+/// The longest card a chat message carries whole. Telegram takes 4,096 characters, and the question
+/// around the card needs some of them.
+const PHONE_CARD_CHARS: usize = 3_500;
+
+/// Local notes and files inside the working folder can be allowed from the phone, when the message
+/// can show all of the change. Anything high-risk, or a turn that already read outside content,
+/// stays on the Mac.
+fn phone_approvable(req: &ApprovalRequest) -> bool {
+    // Telegram counts UTF-16 units.
+    req.detail.encode_utf16().count() <= PHONE_CARD_CHARS && remote_approvable(&req.tool, req.risk, req.tainted, &req.args)
+}
+
+/// [`crate::capability_gate::remote_may_approve`]: the one rule for every other device.
+pub fn remote_approvable(tool: &str, risk: Effect, tainted: bool, args: &serde_json::Value) -> bool {
+    crate::capability_gate::remote_may_approve(tool, risk, tainted, args)
 }
 
 fn approval_id() -> String {
@@ -850,16 +861,19 @@ pub fn confirm_rebind(app: &App) -> Result<bool> {
     Ok(true)
 }
 
-pub(crate) fn purge_token_spool(app: &App, token: &str) {
-    let account = format!("{:x}", Sha256::digest(token.as_bytes()));
-    if let Ok(spool) = ChannelStore::open(&app.cfg().home.join("channels.db")) {
-        let _ = spool.purge_account(ChannelKind::Telegram, &account);
-        let _ = spool.purge_outbox_account_prefix(ChannelKind::Telegram, &format!("{account}:"));
+/// Unpairing clears every Telegram message in the queue. Heron has one Telegram bot, so this
+/// needs neither the token nor the key.
+pub(crate) fn clear_queue(app: &App) {
+    if let Err(err) = ChannelStore::remove_kind(&app.cfg().home.join("channels.db"), ChannelKind::Telegram) {
+        eprintln!("HERON Telegram: the queued messages of the removed pairing could not be deleted: {err:#}");
+        let _ = app.store.add_inbox(
+            "Telegram messages could not be cleared",
+            "Heron unpaired Telegram, but could not delete the messages it still had queued for it. They stay on this Mac, encrypted, and are not sent. Heron clears them the next time you unpair.",
+        );
     }
 }
 
 pub fn unpair(app: &App) -> Result<()> {
-    let token = app.cfg().secret("telegram_token");
     // Revoke the pairing before purging. Detached turns check this state
     // after their durable enqueue, so no old-epoch write can race in behind
     // a purge that happened while the previous pairing was still valid.
@@ -888,9 +902,7 @@ pub fn unpair(app: &App) -> Result<()> {
         ("telegram_catchup", ""),
         ("telegram_mute_until", ""),
     ])?;
-    if let Some(token) = token {
-        purge_token_spool(app, &token);
-    }
+    clear_queue(app);
     Ok(())
 }
 
@@ -1055,6 +1067,11 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
         }
         _ => {}
     }
+    // A mistyped command is answered here. Sent on, the model would take it for a request.
+    if let Some(said) = crate::slips::unknown_command(&lower, &["/new", "/resume", "/start", "/help", "/stop", "/pause", "/status", "/pending", "/mute", "/catchup"]) {
+        bot.answer(chat, &said, &accepted).await;
+        return;
+    }
     let failed = {
         // The entry is written while the lock is held, so even a reply that finishes instantly finds
         // its own entry to clear instead of leaving a stale one behind.
@@ -1072,7 +1089,7 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
         }
     };
     if let Some(e) = failed {
-        bot.answer(chat, &format!("Heron could not finish: {e:#}"), &accepted).await;
+        bot.answer(chat, &format!("Heron could not finish: {}", crate::llm::explain::for_user(&format!("{e:#}"))), &accepted).await;
         return;
     }
     bot.answer(chat, "Still working on your last message. Send /stop to halt it.", &accepted).await;
@@ -1099,7 +1116,7 @@ fn start_reply(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, mut s
         agent.policy = app.channel_policy("telegram");
         let sink = app.sink_for(&sid, &run_id);
         let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), app.workspace.clone(), app.store.clone(), sink.clone());
-        let outcome = crate::agent::in_run(frame, agent.run_turn(&mut session, &input, &sink)).await;
+        let outcome = crate::agent::in_run(frame, crate::llm::standby::run(crate::llm::standby::Rule { attended: true, ..Default::default() }, agent.run_turn(&mut session, &input, &sink))).await;
         // A stop that got here first ends the run on the bus, and settles the update it answers.
         if !shared.finish(n) {
             return;
@@ -1117,7 +1134,7 @@ fn start_reply(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, mut s
             Ok(t) if t.trim().is_empty() => "(done)".to_string(),
             Ok(t) => t,
             Err(e) if e.chain().any(|c| c.downcast_ref::<crate::risk_notice::RiskNoticeNotAccepted>().is_some()) => RISK_NOTICE_REPLY.to_string(),
-            Err(e) => format!("Heron could not finish: {e:#}"),
+            Err(e) => format!("Heron could not finish: {}", crate::llm::explain::for_user(&format!("{e:#}"))),
         };
         bot.answer(chat, &reply, &answers).await;
     });
@@ -1454,16 +1471,45 @@ pub fn run(
     }
 }
 
+const QUEUE_FIRST_WAIT: Duration = Duration::from_secs(5);
+const QUEUE_LONGEST_WAIT: Duration = Duration::from_secs(300);
+
+/// Open the message queue, trying again with growing waits for as long as this gateway is the
+/// current one. The owner is told once, in the inbox, and again when it works.
+async fn open_queue(app: &App, fence: &Fence, first_wait: Duration) -> Option<ChannelStore> {
+    let mut wait = first_wait;
+    let mut told = false;
+    loop {
+        match ChannelStore::open(&app.cfg().home.join("channels.db")) {
+            Ok(spool) => {
+                if told {
+                    let _ = app.store.add_inbox("Telegram is working again", "Heron could open its message queue again, so it answers on Telegram.");
+                }
+                return Some(spool);
+            }
+            Err(err) => {
+                if !told {
+                    told = true;
+                    eprintln!("HERON Telegram: waiting, because the secure local queue cannot open: {err:#}");
+                    let _ = app.store.add_inbox(
+                        "Telegram is paused",
+                        &format!("Heron cannot open its message queue, so it is not answering on Telegram. It keeps trying and starts again by itself. The reason: {err:#}"),
+                    );
+                }
+            }
+        }
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(QUEUE_LONGEST_WAIT);
+        if fence.superseded(app) {
+            return None;
+        }
+    }
+}
+
 async fn run_with_generation(app: Arc<App>, api_base: String, token: String, started: String) {
     let fence = Fence { started, token: token.clone(), unreadable: Default::default() };
     let Some(_gateway_lock) = take_gateway_lock(&app, &fence).await else { return };
-    let spool = match ChannelStore::open(&app.cfg().home.join("channels.db")) {
-        Ok(spool) => spool,
-        Err(err) => {
-            eprintln!("HERON Telegram: gateway disabled because its secure local queue cannot open: {err}");
-            return;
-        }
-    };
+    let Some(spool) = open_queue(&app, &fence, QUEUE_FIRST_WAIT).await else { return };
     let mut bot = Bot {
         client: reqwest::Client::builder().timeout(Duration::from_secs(40)).build().expect("http client"),
         base: format!("{}/bot{token}", api_base.trim_end_matches('/')),
@@ -1750,7 +1796,7 @@ mod tests {
         let id = parked[0].id;
         let tx = take_phone_turn(&app, id).expect("the phone turn is waiting on the Mac");
         assert!(app.store.claim_approval(id).unwrap());
-        tx.send(true).unwrap();
+        tx.send(Some("desktop")).unwrap();
         assert!(matches!(task.await.unwrap(), Approval::Once));
         assert!(app.store.pending_approvals().unwrap().is_empty());
         assert!(app.store.audit_log(5).unwrap().iter().any(|row| row.decision == "approved-at-mac"));
@@ -1812,7 +1858,7 @@ mod tests {
         assert_eq!(event["parked_id"], id);
         let tx = take_phone_turn(&app, id).unwrap();
         assert!(app.store.claim_approval(id).unwrap());
-        tx.send(true).unwrap();
+        tx.send(Some("desktop")).unwrap();
         assert!(matches!(task.await.unwrap(), Approval::Once));
         let row = app.store.get_approval(id).unwrap();
         assert_eq!(row.status, "approved", "an approved ask is not left running");
@@ -1861,7 +1907,7 @@ mod tests {
         let id = app.store.pending_approvals().unwrap()[0].id;
         let tx = take_phone_turn(&app, id).unwrap();
         assert!(app.store.dismiss_approval(id).unwrap());
-        tx.send(false).unwrap();
+        tx.send(None).unwrap();
         assert!(matches!(task.await.unwrap(), Approval::Deny(Some(reason)) if reason == "denied at the Mac"));
         assert!(app.store.pending_approvals().unwrap().is_empty());
     }
@@ -2269,6 +2315,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_gateway_waits_for_its_queue_says_so_once_and_starts_when_it_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = heron_process(dir.path()).await;
+        app.cfg().store_secret("telegram_token", "T").unwrap();
+        // Something that is not a file stands where the queue belongs, so it cannot open.
+        let queue = app.cfg().home.join("channels.db");
+        std::fs::create_dir_all(&queue).unwrap();
+        let titles = |app: &App| app.store.inbox(false, 20).unwrap().into_iter().map(|i| i.title).collect::<Vec<_>>();
+
+        let waiting = {
+            let app = app.clone();
+            tokio::spawn(async move {
+                let fence = Fence { started: generation(&app), token: "T".into(), unreadable: Default::default() };
+                open_queue(&app, &fence, Duration::from_millis(10)).await.is_some()
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!waiting.is_finished(), "it keeps trying instead of giving up");
+        assert_eq!(titles(&app), ["Telegram is paused"], "said once, however often it tried");
+
+        std::fs::remove_dir(&queue).unwrap();
+        assert!(waiting.await.unwrap(), "it starts once the queue opens");
+        assert_eq!(titles(&app), ["Telegram is working again", "Telegram is paused"]);
+    }
+
+    #[tokio::test]
+    async fn a_replaced_gateway_stops_waiting_for_its_queue() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = heron_process(dir.path()).await;
+        app.cfg().store_secret("telegram_token", "T").unwrap();
+        std::fs::create_dir_all(app.cfg().home.join("channels.db")).unwrap();
+        let fence = Fence { started: generation(&app), token: "T".into(), unreadable: Default::default() };
+        bump_generation(&app).unwrap();
+        assert!(open_queue(&app, &fence, Duration::from_millis(10)).await.is_none());
+    }
+
+    #[tokio::test]
     async fn gateway_spawned_before_replacement_cannot_adopt_the_new_generation() {
         let (base, paths) = mock_telegram(|_| (200, json!({"ok": true, "result": []}))).await;
         let dir = tempfile::tempdir().unwrap();
@@ -2335,7 +2418,7 @@ mod tests {
 
         let spool = ChannelStore::open(&app.cfg().home.join("channels.db")).unwrap();
         assert_eq!(spool.count_pending().unwrap(), 1, "the old row is not visible to the new epoch");
-        purge_token_spool(&app, token);
+        clear_queue(&app);
         assert_eq!(spool.count_pending().unwrap(), 0, "token revocation purges every pairing-scoped outbox row");
         assert_ne!(old_epoch, new_epoch);
     }
@@ -2400,7 +2483,7 @@ mod tests {
         assert_eq!(bot("BAD").send_message(42, "hi").await, Delivery::Refused);
         assert_eq!(bot("DOWN").send_message(42, "hi").await, Delivery::Retry { after: None });
         let offline = Bot { base: "http://127.0.0.1:1/botX".into(), ..bot("X") };
-        assert_eq!(offline.send_message(42, "hi").await, Delivery::Retry { after: None });
+        assert_eq!(offline.send_message(42, "hi").await, Delivery::Unreached, "no connection: kept, not counted");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

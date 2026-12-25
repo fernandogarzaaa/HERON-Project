@@ -1,0 +1,1 @@
+../../../../../macos/HeronMac/Sources/HeronUI/Voice/SpeechCollector.swift

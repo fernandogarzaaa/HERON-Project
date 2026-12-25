@@ -15,6 +15,46 @@ A model account is a provider, a model, and a way to pay for it:
   side by side.
 - **An API key**, for the listed providers or any OpenAI-compatible address. The
   key goes to the system's password store and is never shown or sent back.
+  "Connect with an API key" takes the key alone: Heron asks the provider for its
+  models, picks a good one for a middling price, has it answer once, and saves the
+  account. A key that does not work is not saved, and a key that plainly belongs to
+  another provider is not sent. If Heron had no model yet, it uses this one from
+  then on (`POST /api/accounts/key`).
+
+API keys are paid for by use. You can [limit what they may cost](spending-limits.md),
+for each bot and in total.
+
+### When an account can't answer
+
+If the account a conversation runs on can't answer, Heron sends the same request to
+the next account you connected, until one answers. You see the answer, not an error.
+This covers a refused or expired key, no credit, a usage limit, a provider that is
+down, slow or out of reach, a model that no longer exists, and a sign-in that ended.
+It holds for Heron and every bot, in chats, calls, scheduled jobs and Telegram.
+
+- The conversation keeps its own account. Heron tries it again after a minute, or
+  after 15 minutes when you have to repair something, or when its limit ends. A new
+  key is tried at once.
+- Another company's account goes first, and a model of your own last.
+- The account that answers gets the conversation and what you shared with the message,
+  in the form its model takes.
+- Only accounts you connected take part, each with its own key at its own address. A
+  key Heron found in the environment is never switched to.
+- If a model of your own can't answer, one on this computer or elsewhere on your
+  network, only another model of your own may.
+- [Spending limits](spending-limits.md) hold after a switch. A limit of yours that
+  stops the chosen model stops the reply.
+- Work nobody asked for uses a subscription only when you allowed that.
+- A reply that already began is not started again by another model. You see that it
+  was cut off.
+- With `[inherit] on_limit = "ask"`, a usage limit is not passed over by itself.
+  Teams pick the stand-in for a bot at its limit themselves.
+
+The activity log says which account answered and why (`model.switch`), and Settings
+and the Agents screen show what is wrong with an account. When none works, Heron says
+in one sentence what to fix. To turn this off, use the switch in
+Settings under Model, or set `switch_accounts = false` under `[llm]`. A stand-in may be paid by
+use where your own choice was a subscription.
 
 ## Agents
 
@@ -55,7 +95,7 @@ team works until it is done, needs you, or reaches a limit (30 turns or 1.5
 million tokens).
 
 **You are in the chat.** Write at any time and the team reads it at its next turn.
-Start with `@Name` to ask one bot. Pictures, recordings and documents you attach
+Start with `@Name` or `Name,` to ask one bot. Pictures, recordings and documents you attach
 reach every bot, each in the form its model takes
 ([Talk and share](talk-and-share.md)). Stop halts all of them. Leaving the chat does
 not stop the team.

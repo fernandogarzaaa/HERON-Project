@@ -372,6 +372,7 @@ fn tool_names(events: &[Event]) -> Vec<String> {
             | Event::Notice(_)
             | Event::MessageTaken { .. }
             | Event::Usage(_)
+            | Event::Card(_)
             | Event::Model { .. } => None,
         })
         .collect()

@@ -55,6 +55,18 @@ impl Sealer {
         Ok(format!("{PREFIX}{}", base64::engine::general_purpose::STANDARD.encode(packed)))
     }
 
+    /// Like [`try_open`]: a sealed value this key cannot open is an error.
+    pub fn try_open(&self, stored: &str) -> Result<String, ()> {
+        if !stored.starts_with(PREFIX) {
+            return Ok(stored.to_string());
+        }
+        let opened = self.open(stored);
+        if opened == stored {
+            return Err(());
+        }
+        Ok(opened)
+    }
+
     /// Plaintext rows come back unchanged, and so does a value this key cannot open.
     pub fn open(&self, stored: &str) -> String {
         let Some(rest) = stored.strip_prefix(PREFIX) else { return stored.to_string() };
@@ -116,6 +128,9 @@ mod tests {
         }
         let other = Sealer::new(&"cd".repeat(32)).unwrap();
         assert_eq!(other.open(&by_sealer), by_sealer, "another key leaves it as stored");
+        assert_eq!(other.try_open(&by_sealer), Err(()));
+        assert_eq!(sealer.try_open(&by_sealer).as_deref(), Ok("book the ferry"));
+        assert_eq!(sealer.try_open("plain text").as_deref(), Ok("plain text"));
         assert!(Sealer::new("short").is_err());
     }
 

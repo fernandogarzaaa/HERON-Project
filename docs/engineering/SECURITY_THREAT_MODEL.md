@@ -157,6 +157,8 @@ not replace per-client rate limits or a complete denial-of-service analysis.
 | T5 | One browser and one "last seen" table for all conversations. | Element numbers from one conversation could be used in another. |
 | T6 | A page listing many addresses can signal a few bits by which the user approves. | Low-bandwidth leak with user approval. |
 | T7 | Command classification is pattern based. | A cleverly written command may be rated lower than it deserves; the sandbox is the real boundary where it exists. |
+| T14 | Where Heron has no network filter (Linux and Windows), a command's output counts as outside content when the command names a program that fetches. A script that fetches under another name is not noticed. What `git log` and `git show` print from other people's commits counts as part of the working folder, like its files. | Text from elsewhere may be read as the project's own. |
+| T15 | An approval follows the files a command names, not the ones that those files use in turn (`make`, `npm test`). | A build step changed while the question waits runs as it is then. |
 | T8 | The activity log is hash-chained but lives in the same database. | Someone who can rewrite the database can rewrite the whole chain. |
 | T9 | The local API's own endpoints (the buttons in the app) are not subject to the permission mode. | By design they are the user's direct actions; a program that steals the launch token can use them. |
 | T10 | Installers are unsigned. | A user cannot verify who built them. |
@@ -213,8 +215,10 @@ file tools are refused `config.toml` and `heron.db` and the shell can't reach th
     SSH agent, a password manager) to act for it, through a socket or a mach service.
 *   **Source:** PT-E1.
 *   **Mitigation:** the local-socket rules from #79, the egress rules' denies for known daemon
-    sockets and the resolver, and PT-E1's service tests.
-*   **Left open:** a mach service that PT-E1 did not try.
+    sockets and the resolver, and PT-E1's service tests. These rules are for macOS. On Linux the
+    folders and sockets of the login session and of container and virtual machine services are covered.
+*   **Left open:** a mach service that PT-E1 did not try. On Linux, a daemon that listens somewhere
+    else, or on an abstract socket, because commands there share the computer's network.
 
 #### HS-R5. A replaced toolchain run by the owner's own tools
 

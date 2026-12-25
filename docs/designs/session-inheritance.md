@@ -72,7 +72,7 @@ The first message holds Heron's fixed words, then the old session inside an outs
 
 Built on model accounts (`src/accounts.rs`). Nothing here happens while `[inherit] enabled` is off.
 
-`[inherit] on_limit` says what Heron does at a usage limit:
+`[inherit] on_limit` says what Heron does at a usage limit (since 2026-12-25 `auto` happens without a notice, inside the model call, see `src/llm/standby.rs`; only `ask` still moves the conversation):
 
 *   `auto` (the default once inheritance is on): go on with another account at once and tell the owner, in the conversation, the inbox and a notification.
 *   `ask`: ask in the conversation first. No answer is a no. Heron starts nothing by itself.

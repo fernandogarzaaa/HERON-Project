@@ -1,2 +1,5 @@
 # Recorded schemas are compared byte for byte: keep their line endings the same on every platform.
 tests/fixtures/*.sql text eol=lf
+# Tests read these as they are in the repository, and a shell can't run a script with Windows line endings.
+*.sh text eol=lf
+*.sha256 text eol=lf

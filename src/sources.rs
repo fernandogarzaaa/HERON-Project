@@ -258,7 +258,7 @@ pub fn sync_calendar_local(app: &App, events: Vec<LocalEvent>) -> Result<usize> 
     app.store.clear_knowledge("calendar_local")?;
     let mut kept = 0;
     for e in events.iter().filter(|e| !e.uid.is_empty() && !e.title.trim().is_empty()) {
-        let event = Event { uid: clip(&e.uid, 200), title: clip(e.title.trim(), 200), start: e.start, end: e.end, all_day: e.all_day, location: clip(e.location.trim(), 200), repeats: String::new(), organizer: String::new() };
+        let event = Event { uid: clip(&e.uid, 200), title: clip(e.title.trim(), 200), start: e.start, end: e.end, all_day: e.all_day, location: preview(&e.location, 200), repeats: String::new(), organizer: String::new() };
         let marker = if e.organizer_is_self { "\nOrganizer: self".to_string() } else { organizer_marker(&e.organizer, &[]) };
         let body = format!("When: {}{}{marker}", when_text(&event), if event.location.is_empty() { String::new() } else { format!("\nWhere: {}", event.location) });
         app.store.upsert_knowledge("calendar_local", &format!("{}@{}", event.uid, event.start), &event.title, &body, event.start)?;
@@ -1021,6 +1021,7 @@ mod tests {
         assert_eq!(app.store.knowledge_count("calendar_local"), 1, "a refused sync changes nothing");
     }
 
+
     fn local_mail(id: &str, subject: &str, date: i64, account: &str) -> LocalMail {
         LocalMail { id: id.into(), from: "Dana <dana@example.com>".into(), subject: subject.into(), date, account: account.into(), body: "Please pay the invoice.".into() }
     }
@@ -1138,6 +1139,16 @@ mod tests {
         assert!(organized_by_owner("When: today\nOrganizer: self"));
         assert!(!organized_by_owner("When: today\nOrganizer: other@example.com"));
         assert!(!organized_by_owner("When: today"));
+    }
+
+    #[tokio::test]
+    async fn a_calendar_place_stays_on_one_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = app_with(ScriptedLlm::new(vec![]), dir.path()).await;
+        let event = LocalEvent { location: "Room 4\nSecond floor".into(), ..local_event("e", "Pitch", now_ts() + 600) };
+        sync_calendar_local(&app, vec![event]).unwrap();
+        let body = &events_between(&app.store, 0, i64::MAX, 5)[0].body;
+        assert!(body.lines().any(|line| line == "Where: Room 4 Second floor"), "{body}");
     }
 
     #[test]

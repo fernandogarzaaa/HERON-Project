@@ -166,6 +166,7 @@ mod tests {
             cfg: Arc::new(cfg),
             tainted: Arc::new(AtomicBool::new(tainted)),
             seen_urls: Default::default(),
+            from_phone: false,
         }
     }
 
