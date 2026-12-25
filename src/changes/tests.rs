@@ -455,3 +455,16 @@ async fn a_deleted_meeting_leaves_no_notes_behind() {
     crate::meeting::remove(s, &m.id).unwrap();
     assert!(!kept(&b).contains("Ana says hello"));
 }
+
+#[tokio::test]
+async fn taking_back_a_new_job_leaves_nothing_for_the_next_one_with_its_number() {
+    let b = bench();
+    let s = &b.ctx.store;
+    b.call("schedule_add", json!({"name": "Plan", "when": "every day at 9am", "prompt": "Plan the day"})).await.unwrap();
+    let id = s.list_schedules().unwrap()[0].id;
+    s.kv_set("hook:deploy:job", &id.to_string()).unwrap();
+    assert_eq!(s.hooks().unwrap().len(), 1);
+    assert!(b.undo(b.all()[0].row.id).undone);
+    assert!(s.list_schedules().unwrap().is_empty());
+    assert!(s.hooks().unwrap().is_empty());
+}

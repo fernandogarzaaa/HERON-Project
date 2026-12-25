@@ -114,11 +114,12 @@ final class SystemDesktop: Desktop, @unchecked Sendable {
         var elements: [ElementInfo] = []
         var map: [Int: AXUIElement] = [:]
         // Breadth-first, so a huge list doesn't starve the toolbar.
-        var queue: [(AXUIElement, Int, Int?, Bool)] = children(window).map { ($0, 1, nil, false) }
+        var queue: [(AXUIElement, Int, Int?, Bool, Bool)] = children(window).map { ($0, 1, nil, false, false) }
         var index = 0
         let windowIsPanel = isFilePanel(window)
+        let windowIsDialog = Self.isDialog(role: string(window, "AXRole"), subrole: string(window, "AXSubrole"))
         while index < queue.count, elements.count < maxNodes {
-            let (el, depth, parent, inPanel) = queue[index]
+            let (el, depth, parent, inPanel, inDialog) = queue[index]
             index += 1
             let role = string(el, "AXRole")
             let subrole = string(el, "AXSubrole")
@@ -127,17 +128,18 @@ final class SystemDesktop: Desktop, @unchecked Sendable {
             let secure = subrole == "AXSecureTextField"
             let label = [string(el, "AXTitle"), string(el, "AXPlaceholderValue")].first { !$0.isEmpty } ?? ""
             let panel = inPanel || windowIsPanel || isFilePanel(el)
+            let dialog = inDialog || windowIsDialog || Self.isDialog(role: role, subrole: subrole)
             let info = ElementInfo(n: n, role: role, subrole: subrole, label: label, identifier: string(el, "AXIdentifier"),
                                    description: string(el, "AXDescription"),
                                    // A secure field's value is never read.
                                    value: secure ? "" : String(string(el, "AXValue").prefix(400)),
                                    frame: f, actions: actions(el), focused: focused.map { CFEqual($0, el) } ?? false,
                                    onScreen: f.width > 0 && f.height > 0 && screens.contains { $0.intersects(f) },
-                                   inFilePanel: panel, inServicesMenu: false, parent: parent)
+                                   inFilePanel: panel, inDialog: dialog, inServicesMenu: false, parent: parent)
             elements.append(info)
             map[n] = el
             if depth < maxDepth {
-                queue.append(contentsOf: children(el).map { ($0, depth + 1, n, panel) })
+                queue.append(contentsOf: children(el).map { ($0, depth + 1, n, panel, dialog) })
             }
         }
         lock.lock()
@@ -146,6 +148,10 @@ final class SystemDesktop: Desktop, @unchecked Sendable {
         let appName = appInfo(bundleID: bundleID)?.name ?? bundleID
         return ElementTree(app: appName, bundleID: bundleID, window: string(window, "AXTitle"), windowCount: max(windows.count, 1),
                            windowFrame: frame(window), elements: elements)
+    }
+
+    private static func isDialog(role: String, subrole: String) -> Bool {
+        role == "AXSheet" || subrole == "AXDialog" || subrole == "AXSystemDialog"
     }
 
     /// Open and save panels rename, move and delete files as Finder does.

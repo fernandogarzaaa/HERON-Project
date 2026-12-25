@@ -11,14 +11,13 @@ use base64::Engine;
 
 const PREFIX: &str = "enc1:";
 
+/// Always encrypts, also text that itself begins with the cipher prefix. A caller going over stored
+/// values that may already be sealed asks [`is_sealed`] first.
 pub fn seal(key_hex: &str, plain: &str) -> Result<String, ()> {
-    if plain.starts_with(PREFIX) {
-        return Ok(plain.to_string());
-    }
     let key = decode_key(key_hex)?;
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| ())?;
     let mut nonce_bytes = [0u8; 12];
-    nonce_bytes.copy_from_slice(&uuid::Uuid::new_v4().as_bytes()[..12]);
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut nonce_bytes).map_err(|_| ())?;
     let ct = cipher.encrypt(Nonce::from_slice(&nonce_bytes), plain.as_bytes()).map_err(|_| ())?;
     let mut packed = nonce_bytes.to_vec();
     packed.extend(ct);
@@ -71,6 +70,17 @@ fn decode_key(text: &str) -> Result<[u8; 32], ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_that_begins_like_sealed_text_is_sealed_too() {
+        let key = "11".repeat(32);
+        let plain = "enc1: is how the note starts";
+        let sealed = seal(&key, plain).unwrap();
+        assert!(is_sealed(&sealed) && !sealed.contains("note"));
+        assert_eq!(open(&key, &sealed), plain);
+        assert_eq!(try_open(&key, &sealed), Ok(plain.to_string()));
+        assert_ne!(seal(&key, plain).unwrap(), sealed, "a new nonce each time");
+    }
 
     #[test]
     fn a_sealed_value_round_trips_and_plaintext_is_left_alone() {

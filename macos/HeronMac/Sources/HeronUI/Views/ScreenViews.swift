@@ -202,7 +202,7 @@ struct TodayView: View {
     private func finish(_ task: DueTask) async {
         guard await model.finishDueTask(task.id) else { await model.today.load(); return }
         if !reduceMotion {
-            withAnimation(Motion.std) { _ = finished.insert(task.id) }
+            withAnimation(Motion.spring) { _ = finished.insert(task.id) }
             lake.catchFish()
             try? await Task.sleep(for: .seconds(1))
         }
@@ -501,6 +501,9 @@ struct MemoryView: View {
                 }
             } else {
                 Text(m.content).foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
+                if checking, let old = m.corrects {
+                    Text("Confirming replaces “\(old)”").font(HeronFont.sub).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                }
                 HStack(spacing: Spacing.s2) {
                     if checking { HTag("Not used until you confirm", tone: .waiting) }
                     Text(sourceLine(m, checking: checking)).font(HeronFont.sub).foregroundStyle(theme.ink3)

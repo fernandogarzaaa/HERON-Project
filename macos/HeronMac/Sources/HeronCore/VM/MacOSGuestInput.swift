@@ -56,18 +56,9 @@ public final class MacOSViewDisplay: MacOSGuestDisplay {
     }
 
     public func typeText(_ text: String) throws {
-        for character in text {
-            if character == "\n" || character == "\r" {
-                try pressKey("return")
-                continue
-            }
-            let token = String(character)
-            if (try? GuestKeyParser.parse(token)) != nil {
-                try send(try GuestKeyParser.parse(token))
-            } else {
-                try send(GuestKeystroke(characters: token, keyCode: 0, command: false, option: false, control: false, shift: false))
-            }
-        }
+        // The whole text is checked first, so half of it is never typed.
+        let strokes = try text.map { try GuestKeyParser.character($0) }
+        for stroke in strokes { try send(stroke) }
     }
 
     public func pressKey(_ key: String) throws {
@@ -80,6 +71,8 @@ public final class MacOSViewDisplay: MacOSGuestDisplay {
         if stroke.option { flags.insert(.option) }
         if stroke.control { flags.insert(.control) }
         if stroke.shift { flags.insert(.shift) }
+        // A real keyboard reports its modifier keys on their own, before and after the key.
+        if !flags.isEmpty { try modifiers(flags, for: stroke) }
         for phase in [NSEvent.EventType.keyDown, NSEvent.EventType.keyUp] {
             guard let event = NSEvent.keyEvent(with: phase, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window?.windowNumber ?? 0, context: nil, characters: stroke.characters, charactersIgnoringModifiers: stroke.characters, isARepeat: false, keyCode: stroke.keyCode) else {
                 throw VMError.unavailable("could not build a guest key event")
@@ -89,6 +82,22 @@ public final class MacOSViewDisplay: MacOSGuestDisplay {
             } else {
                 view.keyUp(with: event)
             }
+        }
+        if !flags.isEmpty { try modifiers([], for: stroke) }
+    }
+
+    /// Presses the stroke's modifier keys, or lets them go when `flags` is empty.
+    private func modifiers(_ flags: NSEvent.ModifierFlags, for stroke: GuestKeystroke) throws {
+        var codes: [UInt16] = []
+        if stroke.command { codes.append(55) }
+        if stroke.shift { codes.append(56) }
+        if stroke.option { codes.append(58) }
+        if stroke.control { codes.append(59) }
+        for code in codes {
+            guard let event = NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window?.windowNumber ?? 0, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code) else {
+                throw VMError.unavailable("could not build a guest key event")
+            }
+            view.flagsChanged(with: event)
         }
     }
 

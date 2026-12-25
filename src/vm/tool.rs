@@ -88,6 +88,26 @@ fn with_target(args: &Value, ctx: &ToolCtx, mut request: VmRequest) -> Result<Vm
     Ok(request)
 }
 
+/// Keep a screenshot for the model's next turn, and say what was done with it.
+fn leave_picture(ctx: &ToolCtx, png_base64: &str) -> Result<String> {
+    use base64::Engine as _;
+    if crate::senses::sees(&ctx.cfg) == crate::senses::Can::No {
+        return Ok("The selected model can't see pictures, so the screenshot was left out.".into());
+    }
+    let png = base64::engine::general_purpose::STANDARD.decode(png_base64.trim()).unwrap_or_default();
+    // A PNG says its size in its first chunk, right after the signature.
+    let side = |at: usize| png.get(at..at + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+    let (Some(width), Some(height)) = (side(16), side(20)) else { anyhow::bail!("the VM sent no picture") };
+    if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+        anyhow::bail!("the VM sent no picture");
+    }
+    if png.len() > crate::senses::MAX_IMAGE_BYTES {
+        anyhow::bail!("the screenshot is too large for the model ({width} x {height} pixels); choose a lower resolution in the VM");
+    }
+    crate::browser::page_check::keep_vm_picture(&ctx.session_id, crate::llm::ImagePart { mime: "image/png".into(), data: png });
+    Ok(format!("A screenshot of {width} x {height} pixels follows."))
+}
+
 pub fn tools() -> Vec<FnTool> {
     vec![
         FnTool {
@@ -105,6 +125,9 @@ pub fn tools() -> Vec<FnTool> {
                     let timeout = opt_i64(args, "timeout_secs").unwrap_or(ctx.cfg.agent.tool_timeout_secs as i64).clamp(1, 1800) as u64;
                     let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::VmExec, &crate::capability_gate::target_of("vm_exec", args), ctx)?;
                     permit.ensure(crate::capability_gate::ActionKind::VmExec)?;
+                    if opt_str(args, "kind").is_some_and(|k| k != "linux") && opt_str(args, "task_id").is_none() {
+                        anyhow::bail!("vm_exec runs commands in the Linux VM only; the desktop VM has no shell");
+                    }
                     if let Some(task) = opt_str(args, "task_id") {
                         let mut request = with_target(args, ctx, VmRequest::named("exec", "linux"))?;
                         request.command = command.to_string();
@@ -146,7 +169,7 @@ pub fn tools() -> Vec<FnTool> {
                     }
                     crate::vm::note_vm_finished(&ctx.tainted);
                     if action.action == "screenshot" {
-                        Ok(format!("screenshot {} bytes", response.png_base64.len()))
+                        leave_picture(ctx, &response.png_base64)
                     } else {
                         Ok(format!("{} ok", action.summary()))
                     }

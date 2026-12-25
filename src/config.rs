@@ -110,9 +110,9 @@ pub struct EvolutionConfig {
     pub repo_path: String,
     /// Bundle to swap. Empty uses `<home>/evolution/current/Heron.app` and never touches `/Applications`.
     pub bundle_path: String,
-    /// `execute` runs the verification commands. `record` plans them. `scripted` is the test runner.
+    /// `execute` runs the verification commands. Anything else only plans them, and what was not run can't be accepted.
     pub verify: String,
-    /// `record` writes a stand-in bundle. `macos` runs `packaging/macos/build-app.sh`.
+    /// `record` writes a stand-in, and never over the app at `bundle_path`. `macos` runs `packaging/macos/build-app.sh`.
     pub driver: String,
     /// `offline` writes a local gap note. `web` searches (the `request_evolution` tool then sends the query out).
     pub research: String,
@@ -244,7 +244,7 @@ pub struct LlmConfig {
     pub max_retries: u32,
     /// The service the saved API key was entered for (scheme, host and port), written when a key is
     /// saved in the app. A key saved for this endpoint is used ahead of one from the environment, and a
-    /// key saved for another endpoint is never sent here. Empty for a key saved before this was kept.
+    /// key saved for another endpoint is never sent here. Empty for a key saved before this was kept, until Heron is pointed at another endpoint.
     pub key_saved_for: String,
     /// Model provider: "http" (an OpenAI-compatible endpoint, the default),
     /// or one of the CLI providers from `heron providers` (e.g. "claude-cli",
@@ -280,6 +280,9 @@ pub struct LlmConfig {
     /// Extra argv for "custom-cli", with {prompt} and {model} placeholders.
     /// If no arg contains {prompt}, the prompt is appended as the last arg.
     pub cli_args: Vec<String>,
+    /// Where a key from the environment was in use: the server, and a fingerprint that tells a new key from this one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub env_key_for: String,
     /// Per CLI provider: is it a subscription login? A provider that is missing counts as one. Set
     /// `false` for a CLI that routes to an API key or a local model. (Last, because it is a table.)
     pub cli_subscription: BTreeMap<String, bool>,
@@ -648,6 +651,71 @@ impl LlmConfig {
         }
         self.api_key_env = PROVIDER_KEY_VARS.iter().find(|(h, _)| *h == host).map_or("HERON_API_KEY", |(_, var)| var).to_string();
     }
+
+    /// Point at another endpoint. The keys in use until now stay with the server they were for.
+    pub fn move_to(&mut self, base_url: String) {
+        let origin = crate::accounts::origin;
+        if let Some(before) = origin(&self.base_url).filter(|b| origin(&base_url).as_ref() != Some(b)) {
+            if self.key_saved_for.is_empty() {
+                self.key_saved_for = before.clone();
+            }
+            if let Some((key, _)) = self.key_in_environment().filter(|(key, _)| !self.env_key_for.ends_with(&fingerprint(key))) {
+                self.env_key_for = format!("{before} {}", fingerprint(&key));
+            }
+        }
+        self.base_url = base_url;
+        self.align_key_env();
+    }
+
+    /// The key found in the environment, and the variable that holds it.
+    fn key_in_environment(&self) -> Option<(String, String)> {
+        ["HERON_API_KEY", &self.api_key_env].iter().find_map(|name| Some((usable_key(std::env::var(name).ok()?)?, name.to_string())))
+    }
+
+    /// The key from the environment, unless it was in use at another server.
+    fn environment_key(&self) -> Option<(String, String)> {
+        let here = crate::accounts::origin(&self.base_url).unwrap_or_default();
+        self.key_in_environment().filter(|(key, _)| match self.env_key_for.split_once(' ') {
+            Some((server, print)) => print != fingerprint(key) || server == here,
+            None => true,
+        })
+    }
+
+    /// Whether the saved key may go to the endpoint.
+    pub fn saved_key_fits(&self) -> bool {
+        self.key_saved_for.is_empty() || crate::accounts::origin(&self.base_url).is_some_and(|here| here == self.key_saved_for)
+    }
+
+    /// Whether a key may be sent to the endpoint: not in the clear over the internet.
+    pub fn endpoint_takes_a_key(&self) -> bool {
+        url::Url::parse(&self.base_url).map_or(true, |url| url.scheme() != "http" || on_the_owners_network(&url))
+    }
+}
+
+/// Tells one key from another without giving it away.
+fn fingerprint(key: &str) -> String {
+    crate::util::sha256_hex(format!("heron api key {key}").as_bytes())[..16].to_string()
+}
+
+/// An empty or blank value counts as unset, so it cannot hide the next source or be reported as a key
+/// the HTTP client can send.
+fn usable_key(key: String) -> Option<String> {
+    let key = key.trim();
+    (!key.is_empty()).then(|| key.to_string())
+}
+
+/// This computer, or one on the same private network.
+fn on_the_owners_network(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(name)) => {
+            let name = name.trim_end_matches('.').to_ascii_lowercase();
+            !name.contains('.') || [".local", ".lan", ".internal", ".home.arpa", ".localhost", ".ts.net"].iter().any(|end| name.ends_with(end))
+        }
+        // 100.64.0.0/10 is what Tailscale gives its computers.
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local() || (ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback() || ip.segments()[0] & 0xfe00 == 0xfc00 || ip.segments()[0] & 0xffc0 == 0xfe80,
+        None => false,
+    }
 }
 
 impl Default for LlmConfig {
@@ -655,6 +723,7 @@ impl Default for LlmConfig {
         LlmConfig {
             base_url: "https://openrouter.ai/api/v1".into(),
             api_key_env: "OPENROUTER_API_KEY".into(),
+            env_key_for: String::new(),
             model: "anthropic/claude-sonnet-5.5".into(),
             fallback_models: vec![],
             switch_accounts: true,
@@ -949,7 +1018,9 @@ impl Config {
             cfg.llm.model = v;
         }
         if let Ok(v) = std::env::var("HERON_BASE_URL") {
-            cfg.llm.base_url = v;
+            // An address from the environment goes with the key from there.
+            cfg.llm.move_to(v);
+            cfg.llm.env_key_for.clear();
         }
         if let Ok(v) = std::env::var("HERON_PROVIDER") {
             cfg.llm.provider = v;
@@ -1106,24 +1177,30 @@ impl Config {
         if !self.llm.account.is_empty() {
             return crate::accounts::key_for(self).map(|key| (key, KeyFrom::Account));
         }
-        // An empty or blank value counts as unset, so it cannot hide the next source
-        // or be reported as a key the HTTP client can send.
-        let usable = |k: String| {
-            let k = k.trim().to_string();
-            (!k.is_empty()).then_some(k)
-        };
-        let env = |name: &str| std::env::var(name).ok().and_then(usable).map(|key| (key, KeyFrom::Environment(name.to_string())));
-        let saved = || self.stored_api_key().and_then(usable).map(|key| (key, KeyFrom::Saved));
-        let found = || env("HERON_API_KEY").or_else(|| env(&self.llm.api_key_env));
-        let saved_for = self.llm.key_saved_for.trim();
-        if saved_for.is_empty() {
+        if !self.llm.endpoint_takes_a_key() {
+            return None;
+        }
+        let saved = || self.llm.saved_key_fits().then(|| self.stored_api_key().and_then(usable_key)).flatten().map(|key| (key, KeyFrom::Saved));
+        let found = || self.llm.environment_key().map(|(key, name)| (key, KeyFrom::Environment(name)));
+        if self.llm.key_saved_for.is_empty() {
             // Saved before Heron kept what a key was entered for: the order it always had.
             return found().or_else(saved);
         }
-        if crate::accounts::origin(&self.llm.base_url).as_deref() == Some(saved_for) {
-            return saved().or_else(found);
+        saved().or_else(found)
+    }
+
+    /// Why a key that is there is not used, for the messages that ask for one.
+    pub fn unused_key_note(&self) -> Option<String> {
+        let host = |origin: &str| origin.split("://").last().unwrap_or(origin).to_string();
+        if !self.llm.endpoint_takes_a_key() {
+            return Some("a key is never sent over plain http:// on the internet; use an https:// address".into());
         }
-        found()
+        if !self.llm.saved_key_fits() && self.stored_api_key().and_then(usable_key).is_some() {
+            return Some(format!("the saved key is for {}; save one for this endpoint in Settings", host(&self.llm.key_saved_for)));
+        }
+        let (server, print) = self.llm.env_key_for.split_once(' ')?;
+        self.llm.key_in_environment().filter(|(key, _)| fingerprint(key) == print && self.llm.environment_key().is_none())?;
+        Some(format!("the key in the environment was used with {}; save one for this endpoint in Settings", host(server)))
     }
 
     fn secrets_path(&self) -> PathBuf {
@@ -1370,11 +1447,17 @@ impl Config {
     }
 
     /// Where secrets are kept on this computer, for display.
-    pub fn secret_storage(&self) -> &'static str {
+    /// A key that the system's vault did not take is in Heron's own file, and this says so.
+    pub fn secret_storage(&self) -> String {
         if cfg!(not(any(target_os = "macos", windows))) && crate::file_vault::key_file().is_some() {
-            return "an encrypted vault in the Heron folder";
+            return "an encrypted vault in the Heron folder".to_string();
         }
-        vault::NAME
+        let in_file = cfg!(any(target_os = "macos", windows)) && self.read_file_secrets().is_ok_and(|kept| kept.values().any(|v| v.as_str().is_some_and(|v| !v.is_empty())));
+        if in_file {
+            format!("{}, or an owner-only file in the Heron folder where that refused it", vault::NAME)
+        } else {
+            vault::NAME.to_string()
+        }
     }
 
     /// Store a connector credential only in a verified OS credential vault.
@@ -2105,8 +2188,7 @@ watch_urgent_mail = false            # a note when the subject says urgent; the 
 quiet_hours = ""                     # phone hold, HH:MM-HH:MM, may cross midnight; empty = off. High alerts still send
 keep_working = false                 # when true, a bot team that a restart or sleep cut off goes on by itself
 local_reviewer = false               # when true, an allowed change or send becomes an ask. It cannot allow more
-wake_word = false                    # opt-in. The phrase is matched on this computer and never approves
-wake_phrase = "heron"
+wake_phrase = "heron"                # with Agent Link on, every agent answers to it; it never approves
 run_snapshots = false                # Mac only: an APFS snapshot at the start of a run. Off until turned on
 crash_reports = false                # a small report on this computer when Heron crashes, for you to look at. Nothing is sent
 agent_link = false                   # Mac only: camera, microphone and speakers at the desk. Nothing spoken approves anything
@@ -2157,7 +2239,10 @@ port = 7878
 # read = ["/home/me/Documents"]      # extra folders the server may read
 # write = ["/home/me/Documents"]     # extra folders the server may change
 # trust = false
-# trusted = []                       # pinned callers, e.g. ["mcp-serve"]. Empty taints every caller.
+#
+# Who may call Heron's own tools through `heron mcp-serve` without marking the turn as outside content.
+# [mcp]
+# trusted = []                       # e.g. ["mcp-serve"]. Empty marks every caller.
 "#;
 
 #[cfg(test)]
@@ -2597,6 +2682,60 @@ mod tests {
         // nothing temporary is left lying around either
         let stray: Vec<_> = std::fs::read_dir(&cfg.home).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().contains(".tmp-")).collect();
         assert!(stray.is_empty());
+    }
+
+    #[test]
+    fn a_key_stays_with_the_server_it_was_saved_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        let (ours, other) = ("https://openrouter.ai/api/v1", "https://llm.example.com/v1");
+        cfg.store_api_key("sk-ours").unwrap();
+        assert_eq!(cfg.api_key_from(), Some(("sk-ours".into(), KeyFrom::Saved)));
+        cfg.llm.move_to(other.into());
+        assert_eq!(cfg.api_key(), None);
+        assert!(cfg.unused_key_note().unwrap().contains("openrouter.ai"));
+        assert!(crate::llm::model_credential(&cfg).line.contains("openrouter.ai"));
+        // The rule is in the file, so a restart does not lose it.
+        cfg.save().unwrap();
+        assert_eq!(Config::read_saved(&cfg.home).unwrap().api_key(), None);
+        cfg.llm.move_to("https://openrouter.ai/api/v2".into());
+        assert_eq!(cfg.api_key().as_deref(), Some("sk-ours"), "the same server at another path");
+        // From the environment it is the same, and a new value there is a new key.
+        std::env::set_var("HERON_TEST_MOVING_KEY", "sk-first");
+        cfg.llm.api_key_env = "HERON_TEST_MOVING_KEY".into();
+        cfg.store_api_key("").unwrap();
+        assert_eq!(cfg.api_key_from(), Some(("sk-first".into(), KeyFrom::Environment("HERON_TEST_MOVING_KEY".into()))));
+        cfg.llm.move_to(other.into());
+        assert_eq!(cfg.api_key(), None);
+        assert!(cfg.unused_key_note().is_some());
+        cfg.llm.move_to("https://third.example/v1".into());
+        assert_eq!(cfg.api_key(), None);
+        std::env::set_var("HERON_TEST_MOVING_KEY", "sk-second");
+        assert_eq!(cfg.api_key().as_deref(), Some("sk-second"));
+        std::env::set_var("HERON_TEST_MOVING_KEY", "sk-first");
+        cfg.llm.move_to(ours.into());
+        assert_eq!(cfg.api_key().as_deref(), Some("sk-first"));
+    }
+
+    #[test]
+    fn a_key_never_crosses_the_internet_in_the_clear() {
+        for (url, takes) in [
+            ("https://llm.example.com/v1", true),
+            ("http://llm.example.com/v1", false),
+            ("http://8.8.8.8/v1", false),
+            ("http://[2001:db8::1]/v1", false),
+            ("http://localhost.example.com/v1", false),
+            ("http://localhost:11434/v1", true),
+            ("http://127.0.0.1:1/v1", true),
+            ("http://[::1]:1/v1", true),
+            ("http://192.168.1.5:11434/v1", true),
+            ("http://100.100.1.2:11434/v1", true),
+            ("http://100.128.1.2:11434/v1", false),
+            ("http://studio.local:11434/v1", true),
+            ("http://studio:11434/v1", true),
+        ] {
+            assert_eq!(LlmConfig { base_url: url.into(), ..Default::default() }.endpoint_takes_a_key(), takes, "{url}");
+        }
     }
 
     #[test]

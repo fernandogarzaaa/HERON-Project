@@ -211,7 +211,7 @@ impl Store {
             }
             None => {
                 if table == RowTable::Schedules {
-                    tx.execute("DELETE FROM runs WHERE schedule_id=?", [id])?;
+                    self.remove_schedule_in(&tx, id)?;
                 }
                 tx.execute(&format!("DELETE FROM {} WHERE id=?", table.name()), [id])?;
                 if table == RowTable::Tasks {
@@ -261,6 +261,7 @@ impl Store {
             tx.execute("UPDATE memories SET invalid_at=NULL, superseded_by=NULL WHERE id=? AND superseded_by=?", params![old, id])?;
         }
         tx.execute("DELETE FROM memories WHERE id=?", [id])?;
+        tx.execute("DELETE FROM kv WHERE k='corrects:' || ?", [id])?;
         tx.commit()?;
         let mut touched = replaced.to_vec();
         touched.push(id);

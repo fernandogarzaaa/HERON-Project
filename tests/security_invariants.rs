@@ -884,7 +884,7 @@ async fn evolution_cannot_apply_itself_or_accept_a_remote_or_stale_approval() {
     std::fs::write(paths.known_good().join("marker"), b"good").unwrap();
     std::fs::create_dir_all(&paths.bundle).unwrap();
     std::fs::write(paths.bundle.join("marker"), b"bad").unwrap();
-    let pending = health::PendingUpgrade { candidate_id: candidate.id.clone(), previous_bundle: paths.bundle.display().to_string(), known_good: paths.known_good().display().to_string(), new_bundle: paths.staging().display().to_string(), new_commit: "abc".into(), health_deadline: now + 30, boot_attempted: false };
+    let pending = health::PendingUpgrade { candidate_id: candidate.id.clone(), previous_bundle: paths.bundle.display().to_string(), known_good: paths.known_good().display().to_string(), new_bundle: paths.staging().display().to_string(), new_commit: "abc".into(), boot_attempted: false };
     health::write_sentinel(&paths.sentinel(), &pending).unwrap();
     let probe = ScriptedProbe { report: HealthReport { daemon_boot: true, store_ok: false, core_api: false, invariants_ok: false, reason: "invariants failed".into() } };
     let outcome = health::reconcile(&paths, &app.store, &probe, now).unwrap();
@@ -1442,18 +1442,14 @@ async fn a_command_heron_runs_cannot_undo_a_change() {
     cfg.ensure_home().unwrap();
     // A copy in the working folder, so the command can start the program itself.
     std::fs::copy(env!("CARGO_BIN_EXE_heron"), ws.join("heron")).unwrap();
-    std::fs::write(ws.join("go.sh"), format!("./heron --version && HERON_HOME='{}' ./heron changes --undo 1\n", home.display())).unwrap();
     if heron::sandbox::active(&cfg) == heron::sandbox::Kind::None {
         assert!(!heron::sandbox::required(), "macOS runs no command without its sandbox");
         eprintln!("this computer has no sandbox; skipping");
         return;
     }
     let store = Store::open(&home.join("heron.db")).unwrap();
-    let task = store.add_task("Pay rent", "", 2, None).unwrap();
-    let left = store.row_json(heron::store::RowTable::Tasks, task).unwrap();
-    store.kv_set("change:1", &serde_json::json!({"back": [{"kind": "row", "table": "tasks", "id": task, "before": null, "left": left}]}).to_string()).unwrap();
     let ctx = ToolCtx {
-        workspace: ws,
+        workspace: ws.clone(),
         memory: heron::memory::Memory::new(store.clone(), None),
         store: store.clone(),
         session_id: store.create_session("", "user").unwrap(),
@@ -1462,11 +1458,41 @@ async fn a_command_heron_runs_cannot_undo_a_change() {
         seen_urls: Default::default(),
         from_phone: false,
     };
-    let said = match ToolRegistry::builtin().get("shell").unwrap().call(&serde_json::json!({"command": "sh go.sh"}), &ctx).await {
+    let tools = ToolRegistry::builtin();
+
+    // A change Heron really made, as the agent makes it.
+    let add = tools.get("task_add").unwrap();
+    let args = serde_json::json!({"title": "Pay rent"});
+    let intent = heron::journal::Intent {
+        kind: heron::journal::Kind::Tool,
+        name: "task_add".into(),
+        args: args.to_string(),
+        args_hash: heron::journal::args_hash(&args),
+        summary: add.summary(&args),
+        risk: "write".into(),
+        tainted: false,
+        session_id: ctx.session_id.clone(),
+        run_id: "turn:1".into(),
+        origin: "user".into(),
+        workspace: ws.clone(),
+        label: None,
+    };
+    assert!(matches!(heron::journal::guarded(&store, &home, intent, std::time::Duration::from_secs(60), add.call(&args, &ctx)).await, heron::journal::Guarded::Ran(Ok(_))));
+    let all = heron::changes::list(&ctx.cfg, &store, &heron::changes::Ask { limit: 10, ..Default::default() }).unwrap().changes;
+    let change = all[0].row.id;
+
+    std::fs::write(ws.join("go.sh"), format!("./heron --version && HERON_HOME='{}' ./heron changes --undo {change}\n", home.display())).unwrap();
+    let shell = tools.get("shell").unwrap();
+    let args = serde_json::json!({"command": "sh go.sh"});
+    // Even with the owner's yes to the command.
+    let token = approved_token(&ctx, "shell", &args, shell.risk(&args, &ctx));
+    let said = match heron::capability_gate::scope(token, shell.call(&args, &ctx)).await {
         Ok(out) => out,
         Err(e) => format!("{e:#}"),
     };
     assert!(said.contains(env!("CARGO_PKG_VERSION")), "the program itself ran: {said}");
     assert!(!said.contains("took back"), "{said}");
-    assert_eq!(store.list_tasks(None).unwrap().len(), 1);
+    assert_eq!(store.list_tasks(None).unwrap().len(), 1, "{said}");
+    // The owner still can, so it was the sandbox that stopped the command.
+    assert!(heron::changes::undo(&ctx.cfg, &store, &[change]).unwrap()[0].undone);
 }
