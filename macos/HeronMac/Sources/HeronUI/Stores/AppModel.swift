@@ -89,6 +89,10 @@ public final class AppModel {
     public let inherit: InheritStore
     /// Conversations with their own copy of a project.
     public let copies: CopiesStore
+    /// Settings › General › Move to another Mac.
+    public let moveBackup: MoveBackupStore
+    /// Settings › General › Crash reports.
+    public let crashReports: CrashReportsStore
     public let phones: PhonesStore
     /// "Always ask" rules, opened from the Activity screen.
     public let askRules: AskRulesStore
@@ -117,14 +121,15 @@ public final class AppModel {
     public let savedLogins: SavedLoginsStore
     public let persona: PersonaStore
     public let firstRun: FirstRunStore
+    public let firstJob: FirstJobStore
 
     public var selection: Destination = .today
     public var settingsTab: SettingsTab = .general
-    /// Set when first run's "Use an API key instead" finishes: Settings › Model opens with the API key field focused.
-    public var focusAPIKeySection = false
     public private(set) var state: CoreState?
     /// True until the first bootstrap says the user is onboarded.
     public private(set) var needsFirstRun = true
+    /// "Find your way around" is open.
+    public var showsWayAround = false { didSet { if showsWayAround { preferences.sawWayAround = true } } }
     public private(set) var hasBootstrapped = false
     /// "Run setup again" (Settings › General): the setup steps show over the main window for someone already onboarded.
     /// The core's `onboarded` flag is not touched, so quitting mid-way leaves nothing half-reset.
@@ -172,7 +177,8 @@ public final class AppModel {
                 now: @escaping () -> Date = Date.init) {
         self.client = client
         self.notifier = notifier
-        self.preferences = preferences ?? DisplayPreferences()
+        let preferences = preferences ?? DisplayPreferences()
+        self.preferences = preferences
         self.now = now
         avatar = AvatarModel()
         intelligence = IntelligenceStore(client: client)
@@ -181,7 +187,8 @@ public final class AppModel {
         inbox = InboxStore(client: client, approvals: approvals)
         offers = OffersStore(client: client)
         watch = WatchStore(client: client, probe: watchProbe)
-        today = TodayStore(client: client, userFirstName: userFirstName ?? TodayStore.systemFirstName())
+        let chosenName = self.preferences.ownerName
+        today = TodayStore(client: client, userFirstName: userFirstName ?? (chosenName.isEmpty ? TodayStore.systemFirstName() : chosenName))
         memory = MemoryStore(client: client)
         tasks = TasksStore(client: client, now: now)
         schedules = SchedulesStore(client: client)
@@ -195,6 +202,8 @@ public final class AppModel {
         artifacts = ArtifactsStore(client: client)
         inherit = InheritStore(client: client)
         copies = CopiesStore(client: client)
+        moveBackup = MoveBackupStore(client: client)
+        crashReports = CrashReportsStore(client: client)
         phones = PhonesStore(client: client)
         askRules = AskRulesStore(client: client)
         memoryReview = MemoryReviewStore(client: client)
@@ -207,7 +216,7 @@ public final class AppModel {
         let shared = SharedAudioEngine()
         let voiceOut = audio ?? AudioOut(client: client, engine: SystemPlaybackEngine(shared: shared), system: SystemVoiceRenderer())
         self.audio = voiceOut
-        self.link = link ?? AgentLinkStore.system(client: client, audio: voiceOut, shared: shared)
+        self.link = link ?? AgentLinkStore.system(client: client, audio: voiceOut, shared: shared, defaults: preferences.defaults)
         voice = VoiceStore(capture: capture ?? SystemTalkCapture(shared: shared))
         call = CallStore(voice: voice, audio: voiceOut, client: client, now: now)
         self.urlOpener = urlOpener
@@ -217,6 +226,7 @@ public final class AppModel {
         settings.installer.openURL = { [urlOpener] in urlOpener.open($0) }
         persona = PersonaStore(client: client)
         firstRun = FirstRunStore(client: client)
+        firstJob = FirstJobStore(client: client, chat: chat)
         watch.onSwitched = { [weak self] in Task { await self?.offers.load() } }
         watch.isHeronPaused = { [weak self] in self?.paused ?? false }
         chat.startInCopy = { [weak self] words in try await self?.copies.startIfAsked(for: words) }
@@ -336,12 +346,20 @@ public final class AppModel {
         }
         await loadedPersona
         hasBootstrapped = true
-        if needsFirstRun { await firstRun.load() } else { await loadAll() }
+        if state != nil, !needsFirstRun, !showsRiskNoticeSheet, !preferences.sawWayAround { showsWayAround = true }
+        if needsFirstRun {
+            firstRun.greet(today.userFirstName, known: false)
+            await firstRun.load()
+        } else {
+            await loadAll()
+        }
     }
 
     /// Starts the setup steps again: from the risk notice, with what the core already holds.
     public func runSetupAgain() async {
         firstRun.restart()
+        firstJob.reset()
+        firstRun.greet(today.userFirstName, known: true)
         isRerunningSetup = true
         await firstRun.load()
         await refreshState()
@@ -350,18 +368,40 @@ public final class AppModel {
         await settings.reloadConnections()
     }
 
-    /// Leaves a re-run without finishing it.
+    /// Leaves a re-run without finishing it. A job under way goes on in its conversation.
     public func cancelSetupAgain() {
         isRerunningSetup = false
         firstRun.restart()
+        firstJob.reset()
     }
 
-    public func finishFirstRun() async {
-        await firstRun.finish(persona: persona)
+    /// What Heron calls the owner, on Today too.
+    public func keepOwnerName() {
+        let name = firstRun.ownerName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name != today.userFirstName else { return }
+        preferences.ownerName = name
+        today.userFirstName = name
+    }
+
+    /// The optional steps still open, in the guide's order.
+    public var openNextSteps: [NextStep] { NextStep.allCases.filter { !isDone($0) } }
+
+    public func isDone(_ next: NextStep) -> Bool {
+        switch next {
+        case .sources: settings.settings?.connections.contains { $0.connected && ["email", "calendar", "mail_local", "calendar_local"].contains($0.id) } ?? false
+        case .phone: !(phones.listing?.phones.isEmpty ?? true)
+        case .look: looks.look(of: NamedAgent.defaultID).map { $0 != AgentLook() } ?? false
+        case .team: agents.agents.contains { !$0.isDefault }
+        }
+    }
+
+    public func finishFirstRun(opening destination: Destination = .today) async {
+        await firstRun.finish()
+        preferences.setupLeftovers = openNextSteps
         needsFirstRun = false
         isRerunningSetup = false
-        if firstRun.wantsAPIKey { settingsTab = .model; focusAPIKeySection = true }
-        selection = .today
+        selection = destination
+        showsWayAround = destination == .today && !preferences.sawWayAround
         await refreshState()
         await loadAll()
     }
@@ -403,6 +443,14 @@ public final class AppModel {
         } catch {
             // The core may be busy starting. The keys stay, and the next launch tries again.
         }
+    }
+
+    /// A key was just connected, or Heron already thinks with one. A key connected beside an AI app stays an extra
+    /// account, and Heron goes on with the app.
+    var hasWorkingKey: Bool {
+        if teams.keyNote != nil { return true }
+        guard let s = settings.settings else { return false }
+        return ["http", "anthropic"].contains(s.provider) && s.keySource != "none"
     }
 
     public func refreshState() async {
@@ -478,7 +526,8 @@ public final class AppModel {
         }
         switch event.kind {
         case .approval:
-            if selection == .chat, chat.isStartingTurn || event.sessionID == chat.currentSessionID {
+            // The guide's first job is asked about in the guide.
+            if selection == .chat || showsSetup, chat.isStartingTurn || event.sessionID == chat.currentSessionID {
                 // A held approval that turns out not to be this conversation's comes back through `onOtherApproval`.
                 chat.handle(event)
             } else {
@@ -797,6 +846,13 @@ public final class AppModel {
     }
 
     /// "Prep my day": a new conversation titled "Prep · Tue 18 Nov" that sends the D6 prompt.
+    /// What is typed on Today starts a conversation of its own. If it can't be sent, the words wait in Chat's box.
+    public func ask(_ words: String) async {
+        newConversation()
+        chat.composer = words
+        await chat.send()
+    }
+
     public func prepMyDay() async {
         chat.startNewConversation()
         selection = .chat
@@ -880,7 +936,7 @@ public final class AppModel {
         await firstRun.accept()
         if firstRun.noticeUpdated == false && firstRun.step == .model {
             showsRiskNoticeSheet = false
-            firstRun.step = .risks
+            firstRun.step = .hello
             await refreshState()
         }
     }

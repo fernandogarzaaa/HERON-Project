@@ -3,22 +3,41 @@ import HeronCore
 
 /// The words on the approval sheet, built from the event. Public so tests check them directly.
 public enum ApprovalCopy {
-    /// A question built from the action: "Create a file in your working folder?".
+    /// A question built from the action and from where it acts: "Write “plan.md” in your working folder?".
     public static func title(_ r: ApprovalRequest) -> String {
         switch r.tool {
-        case "write_file", "edit_file": return "Create a file in your working folder?"
+        case "write_file", "edit_file":
+            let verb = r.tool == "write_file" ? "Write" : "Change"
+            switch r.risk {
+            case "write": return "\(verb) \(fileName(r)) in your working folder?"
+            case "sensitive-write": return "\(verb) \(fileName(r)), a protected file?"
+            default: return "\(verb) \(fileName(r)) outside your working folder?"
+            }
+        case "shell", "run_command": return r.isHighRisk ? "Run a risky command on this Mac?" : "Run a command on this Mac?"
         case "create_artifact": return "Keep a new artifact?"
         case "update_artifact": return "Change an artifact?"
-        case "shell", "run_command": return "Run a command on this Mac?"
         case "send_email": return "Send an email?"
         case "draft_email": return "Open an email draft in your mail app?"
-        case "read_file", "list_dir", "search_files", "find_files": return "Read outside your working folder?"
+        case "read_file", "list_dir", "search_files", "find_files":
+            return r.risk == "sensitive" ? "Read something that may hold a secret?" : "Read outside your working folder?"
+        case "remember": return "Save this to memory?"
+        case "forget": return "Forget this?"
+        case "schedule_add": return "Add a schedule?"
+        case "schedule_remove": return "Remove a schedule?"
+        case "task_add": return "Add a task?"
+        case "task_update": return "Change a task?"
         case "web_search", "fetch_url": return "Look something up on the web?"
         case let tool where tool.hasPrefix("mcp__"): return connected(r)
         default:
             let s = r.summary.trimmingCharacters(in: .whitespaces)
             return s.hasSuffix("?") ? s : (s.isEmpty ? "Allow \(r.tool)?" : s + "?")
         }
+    }
+
+    /// The file's own name, which a long path can't push out of sight.
+    private static func fileName(_ r: ApprovalRequest) -> String {
+        let name = (r.summary.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).lastPathComponent
+        return name.isEmpty || name.count > 40 || name.contains(where: \.isNewline) ? "a file" : "“\(name)”"
     }
 
     /// "Use delete_page in Notion (mcp.notion.com)?", from the two lines the core writes first.
@@ -55,9 +74,13 @@ public enum ApprovalCopy {
                     Impact(symbol: "arrow.uturn.backward", text: r.tool == "create_artifact" ? "You can delete it afterwards." : "The version from before this run is kept, and you can restore it.")]
         }
         switch r.risk {
-        case "write", "state":
-            return [Impact(symbol: "doc.text", text: "Changes a file in your working folder."),
-                    Impact(symbol: "arrow.uturn.backward", text: "You can undo it afterwards.")]
+        case "write":
+            var lines = [Impact(symbol: "doc.text", text: "Changes files in your working folder.")]
+            // Only these two keep the earlier version.
+            if ["write_file", "edit_file"].contains(r.tool) { lines.append(Impact(symbol: "arrow.uturn.backward", text: "You can undo it afterwards.")) }
+            return lines
+        case "state":
+            return [Impact(symbol: "tray.full", text: stateImpact(r.tool))]
         case "exec":
             return [Impact(symbol: "terminal", text: "Runs a command inside the macOS sandbox."),
                     Impact(symbol: "exclamationmark.triangle", text: "Files it changes can't always be restored.")]
@@ -72,6 +95,27 @@ public enum ApprovalCopy {
             return [Impact(symbol: "exclamationmark.triangle", text: r.isHighRisk ? "It can't be undone." : "Changes something on this Mac.")]
         }
     }
+
+    /// What changes when Heron writes to its own notes, which no undo covers.
+    private static func stateImpact(_ tool: String) -> String {
+        switch tool {
+        case "schedule_add": return "Heron will do this again on its own, at the times shown, until you remove the schedule."
+        case "schedule_remove": return "This schedule stops running."
+        case "remember": return "Heron uses this in later conversations until you delete it from its memory."
+        case "forget": return "Heron no longer knows this in later conversations."
+        default: return "Changes what Heron keeps for you, such as notes, tasks or schedules."
+        }
+    }
+
+    /// Whether Return may allow it. Not for a command, not after outside content, and not when the card
+    /// leaves something out: those take a click, and Return is "Don't allow".
+    public static func returnAllows(_ r: ApprovalRequest) -> Bool {
+        !r.isHighRisk && r.risk != "exec" && !r.tainted && !isIncomplete(r)
+    }
+
+    /// The core says so when an action is too long to show whole (src/tools/card.rs).
+    public static func isIncomplete(_ r: ApprovalRequest) -> Bool { r.detail.contains("NOT ALL OF THIS IS SHOWN: ") }
+    public static let incompleteLine = "This is only part of it. It was too long to show whole."
 
     /// Whether the sheet warns "Can't be undone". A draft can: it is closed without sending.
     public static func cannotBeUndone(_ r: ApprovalRequest) -> Bool { r.isHighRisk && r.tool != "draft_email" }
@@ -106,6 +150,8 @@ public struct ApprovalSheetView: View {
     @Environment(\.heronTheme) private var theme
     @State private var scope: Scope = .once
     @State private var showDetails: Bool
+    /// False for a moment after the sheet appears, so a key meant for the message box answers nothing.
+    @State private var takesKeys = false
 
     /// The tallest the action text and "Show details" get before they scroll. Short ones get no scroll view.
     static let detailMaxHeight: CGFloat = 160
@@ -123,9 +169,11 @@ public struct ApprovalSheetView: View {
 
     private var offersScope: Bool { request.canSession || request.canAlways }
 
-    /// Esc on a high-risk sheet denies. Nil otherwise: there "Don't allow" carries the cancel shortcut.
+    private var returnAllows: Bool { ApprovalCopy.returnAllows(request) }
+
+    /// Esc denies also where Return does. Nil otherwise: there "Don't allow" carries the cancel shortcut.
     private var escapeAction: (() -> Void)? {
-        guard request.isHighRisk else { return nil }
+        guard takesKeys, !returnAllows else { return nil }
         return { onAnswer(.deny) }
     }
 
@@ -150,9 +198,16 @@ public struct ApprovalSheetView: View {
         .overlay(RoundedRectangle(cornerRadius: Radius.sheet, style: .continuous).stroke(theme.cardBorder, lineWidth: theme.cardBorderWidth))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(ApprovalCopy.title(request))
-        // High risk: Return is "Don't allow" (the default button), so Esc can't be its cancel shortcut too.
-        // Esc still denies, as it does on a normal-risk sheet through "Don't allow"'s cancel shortcut.
+        // Where Return is "Don't allow" (the default button), Esc can't be its cancel shortcut too. Esc still
+        // denies, as it does through that shortcut on the other sheets.
         .onExitCommand(perform: escapeAction)
+        // The Inbox shows one request after another in the same view.
+        .task(id: request.id) {
+            takesKeys = false
+            scope = .once
+            try? await Task.sleep(for: .seconds(1))
+            if !Task.isCancelled { takesKeys = true }
+        }
     }
 
     private var header: some View {
@@ -186,6 +241,12 @@ public struct ApprovalSheetView: View {
                 HStack(alignment: .firstTextBaseline, spacing: Spacing.s2) {
                     Image(systemName: line.symbol).foregroundStyle(theme.ink2).frame(width: 18)
                     Text(line.text).foregroundStyle(theme.ink)
+                }
+            }
+            if ApprovalCopy.isIncomplete(request) {
+                HStack(alignment: .firstTextBaseline, spacing: Spacing.s2) {
+                    Image(systemName: "scissors").foregroundStyle(theme.danger).frame(width: 18)
+                    Text(ApprovalCopy.incompleteLine).foregroundStyle(theme.danger)
                 }
             }
             if request.tainted {
@@ -238,13 +299,13 @@ public struct ApprovalSheetView: View {
             Button(showDetails ? "Hide details" : "Show details") { withAnimation(Motion.fast) { showDetails.toggle() } }
                 .buttonStyle(HButtonStyle(.link))
             Spacer()
-            // High risk: "Don't allow" is the default button, so Return doesn't approve.
+            // "Don't allow" is the default button wherever Return must not approve.
             Button("Don't allow") { onAnswer(.deny) }
                 .buttonStyle(HButtonStyle(.secondary))
-                .keyboardShortcut(request.isHighRisk ? .defaultAction : .cancelAction)
+                .keyboardShortcut(takesKeys ? (returnAllows ? .cancelAction : .defaultAction) : nil)
             Button(ApprovalCopy.primaryTitle(request)) { onAnswer(decision) }
                 .buttonStyle(HButtonStyle(request.isHighRisk ? .danger : .primary))
-                .modifier(DefaultActionIf(!request.isHighRisk))
+                .keyboardShortcut(takesKeys && returnAllows ? .defaultAction : nil)
         }
     }
 
@@ -254,13 +315,5 @@ public struct ApprovalSheetView: View {
         case .session: request.canSession ? .session : .once
         case .always: request.canAlways ? .always : .once
         }
-    }
-}
-
-private struct DefaultActionIf: ViewModifier {
-    let on: Bool
-    init(_ on: Bool) { self.on = on }
-    @ViewBuilder func body(content: Content) -> some View {
-        if on { content.keyboardShortcut(.defaultAction) } else { content }
     }
 }

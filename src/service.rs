@@ -114,7 +114,15 @@ pub fn login_item_installed() -> bool {
     }
 }
 
-/// Install or remove the login item. The bool is whether it is installed afterwards.
+/// Whether `home` is another data folder than the `~/.heron` the login item runs on.
+#[cfg(any(target_os = "macos", test))]
+fn is_separate_home(home: &Path, user_home: &Path) -> bool {
+    let real = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    real(home) != real(&user_home.join(".heron"))
+}
+
+/// Install or remove the login item. There is one for the person, and it runs on `~/.heron`, so a Heron
+/// with a `HERON_HOME` of its own may not replace or remove it. The bool is whether it is installed afterwards.
 pub fn set_login_item(on: bool, log: &Path) -> Result<bool> {
     #[cfg(not(target_os = "macos"))]
     {
@@ -124,6 +132,9 @@ pub fn set_login_item(on: bool, log: &Path) -> Result<bool> {
     #[cfg(target_os = "macos")]
     {
         let dir = user_agents_dir()?;
+        if is_separate_home(&crate::config::default_home(), &dirs::home_dir().context("no home directory")?) {
+            bail!("This Heron uses its own data folder (HERON_HOME), and the login item belongs to the Heron in ~/.heron. Change it there.");
+        }
         if on {
             let binary = std::env::current_exe().context("cannot find this Heron binary")?;
             let home = dirs::home_dir().context("no home directory")?;
@@ -174,6 +185,20 @@ pub fn bootout(plist: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_heron_with_its_own_data_folder_leaves_the_login_item_alone() {
+        let user = tempfile::tempdir().unwrap();
+        let usual = user.path().join(".heron");
+        assert!(!is_separate_home(&usual, user.path()));
+        assert!(is_separate_home(&user.path().join("HeronTest/data"), user.path()));
+        #[cfg(unix)]
+        {
+            std::fs::create_dir(&usual).unwrap();
+            std::os::unix::fs::symlink(&usual, user.path().join("alias")).unwrap();
+            assert!(!is_separate_home(&user.path().join("alias"), user.path()), "another name for the same folder");
+        }
+    }
 
     #[test]
     fn the_login_item_runs_the_daemon_and_carries_no_secret() {

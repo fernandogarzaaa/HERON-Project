@@ -1,5 +1,5 @@
 //! What bots made and the owner keeps: documents, trackers and pages, with their earlier versions
-//! (data format 16). Titles, previews and content are sealed like messages.
+//! (data format 18). Titles, previews and content are sealed like messages.
 
 use super::*;
 
@@ -75,7 +75,7 @@ impl std::fmt::Display for ArtifactChanged {
 
 impl std::error::Error for ArtifactChanged {}
 
-/// To format 16: artifacts and their versions.
+/// To format 18: artifacts and their versions.
 pub(super) fn migrate(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS artifacts(
@@ -202,7 +202,7 @@ impl Store {
     }
 
     pub fn create_artifact(&self, kind: &str, session_id: &str, task_id: Option<i64>, draft: &Draft<'_>) -> Result<i64> {
-        let sealed = self.seal_draft(draft);
+        let sealed = self.seal_draft(draft)?;
         let now = now_ts();
         let mut db = self.db();
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -225,7 +225,7 @@ impl Store {
     /// Save a new version over `base`, the version the writer saw. Returns the new version's number, and
     /// `None` when there is no such artifact. Fails with [`ArtifactChanged`] when `base` is not current.
     pub fn update_artifact(&self, id: i64, base: i64, draft: &Draft<'_>) -> Result<Option<i64>> {
-        let sealed = self.seal_draft(draft);
+        let sealed = self.seal_draft(draft)?;
         let now = now_ts();
         let mut db = self.db();
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -261,8 +261,8 @@ impl Store {
         Ok(Some(next))
     }
 
-    fn seal_draft(&self, draft: &Draft<'_>) -> Sealed {
-        Sealed { title: self.seal_text(draft.title), preview: self.seal_text(draft.preview), content: self.seal_text(draft.content) }
+    fn seal_draft(&self, draft: &Draft<'_>) -> Result<Sealed> {
+        Ok(Sealed { title: self.seal_text(draft.title)?, preview: self.seal_text(draft.preview)?, content: self.seal_text(draft.content)? })
     }
 
     pub fn pin_artifact(&self, id: i64, pinned: bool) -> Result<bool> {

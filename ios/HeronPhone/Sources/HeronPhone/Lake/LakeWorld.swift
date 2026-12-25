@@ -326,7 +326,7 @@ final class LakeWorld {
 
     /// At one character, in the top `free` points of the screen.
     func look(at id: String, free: CGFloat) {
-        if let at = place(id) { aim = Aim(x: at.x, y: 1.24, z: at.y, tall: 2.9, wide: 1.5, turn: at.x < 0 ? -0.2 : 0.08, free: Float(free)) } else { aim = Aim(x: 0, y: 1.2, z: 0, tall: 3.5, wide: 1.5, turn: -0.06, free: Float(free)) }
+        if let at = place(id) { aim = Aim(x: at.x, y: 1.24, z: at.y, tall: 2.9, wide: 1.5, turn: at.x < 0 ? -0.2 : at.x > 1 ? 0.2 : 0.08, free: Float(free)) } else { aim = Aim(x: 0, y: 1.2, z: 0, tall: 3.5, wide: 1.5, turn: -0.06, free: Float(free)) }
     }
 
     /// Face to face, for a call.
@@ -352,14 +352,22 @@ final class LakeWorld {
         let h = Float(size.height), w = Float(size.width), free = max(80, nowFree)
         let tall = max(now.tall * h / free, now.wide * h / w)
         let far = tall / 2 / tan(LakeLens.half), y = now.y - (h - free) / 2 / h * tall
-        let target = SIMD3<Float>(now.x, y, now.z)
         let level = cos(LakeLens.lift) * far
+        let over = clearance(x: now.x + sin(now.turn) * level, y: y + sin(LakeLens.lift) * far, z: now.z + cos(now.turn) * level)
+        let target = SIMD3<Float>(now.x, y + over, now.z)
         eye = target + SIMD3<Float>(sin(now.turn) * level, sin(LakeLens.lift) * far, cos(now.turn) * level)
         forward = simd_normalize(target - eye)
         right = simd_normalize(simd_cross(forward, SIMD3(0, 1, 0)))
         up = simd_cross(right, forward)
         camera.simdPosition = eye
         camera.simdLook(at: target)
+    }
+
+    /// How much higher the camera flies on its way past Heron, who stands between it and the far lily pads. It keeps its angle,
+    /// so the painted hills stay where they are. Nothing at any place where the camera rests.
+    private func clearance(x: Float, y: Float, z: Float) -> Float {
+        let ahead = z > 0 ? simd_smoothstep(3.6, 1.4, z) : simd_smoothstep(-1.1, -0.3, z)
+        return max(0, 3.1 - y) * ahead * simd_smoothstep(1.9, 1.1, abs(x))
     }
 
     /// Where a point of the world is on the screen.
