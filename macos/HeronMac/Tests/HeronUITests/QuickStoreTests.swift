@@ -32,6 +32,8 @@ final class QuickStoreTests: XCTestCase {
         if accepted { try await client.acceptRiskNotice(version: 3) }
         let source = Source(reading)
         let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam", quickSource: source)
+        // Kept for the whole test, as the app does: Quick Heron asks the model which apps are excluded.
+        addTeardownBlock { withExtendedLifetime(model) {} }
         await model.watch.load()
         return (model, model.quick, client, source)
     }
