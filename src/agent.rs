@@ -882,6 +882,9 @@ impl Agent {
             let connected = if shared_room { String::new() } else { crate::sources::connected_summary(&self.store) };
             if !connected.is_empty() {
                 let mut text = format!("\n# Connected sources\nThe user connected: {connected}. Look things up with `search_knowledge` instead of asking the user for what is already there.\n");
+                if let Some(stale) = crate::sources_health::stale_line(&self.store) {
+                    text.push_str(&format!("{stale}\n"));
+                }
                 // Event titles are not copied into every prompt. `upcoming_events` trusts an event
                 // the owner organized, and taints the turn when an invite is in the list.
                 if connected.contains("calendar") {

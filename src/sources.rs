@@ -194,16 +194,35 @@ fn when_text(e: &Event) -> String {
 }
 
 pub async fn sync_calendar(app: &App) -> Result<usize> {
+    let (kept, mut failed) = sync_calendar_links(app).await?;
+    match failed.pop() {
+        Some(e) => Err(e),
+        None => Ok(kept),
+    }
+}
+
+async fn download_calendar(raw: &str) -> Result<Vec<Event>> {
+    let url = crate::permissions::check_url(&normalize_calendar_url(raw)).await?;
+    let (_, body) = crate::tools::web::get_limited(url).await.map_err(|e| anyhow!("Could not download the calendar ({e}). Check that the link is the private ICS address."))?;
+    let text = String::from_utf8_lossy(&body);
+    if !text.contains("BEGIN:VCALENDAR") {
+        bail!("That link did not return a calendar. Use the calendar's private address ending in .ics.");
+    }
+    Ok(parse_ics(&text, now_ts()))
+}
+
+/// Refresh every linked calendar, each on its own: one link that does not answer no longer keeps
+/// the others from being refreshed. Returns how many events are kept and what failed. While any
+/// link fails, events are added and updated but none is removed, because the events of the
+/// calendar that did not answer cannot be told from cancelled ones.
+pub async fn sync_calendar_links(app: &App) -> Result<(usize, Vec<anyhow::Error>)> {
     let urls = calendar_links(&app.cfg());
-    let mut all = vec![];
+    let (mut all, mut failed) = (vec![], vec![]);
     for raw in &urls {
-        let url = crate::permissions::check_url(&normalize_calendar_url(raw)).await?;
-        let (_, body) = crate::tools::web::get_limited(url).await.map_err(|e| anyhow!("Could not download the calendar ({e}). Check that the link is the private ICS address."))?;
-        let text = String::from_utf8_lossy(&body);
-        if !text.contains("BEGIN:VCALENDAR") {
-            bail!("That link did not return a calendar. Use the calendar's private address ending in .ics.");
+        match download_calendar(raw).await {
+            Ok(events) => all.extend(events),
+            Err(e) => failed.push(e),
         }
-        all.extend(parse_ics(&text, now_ts()));
     }
     // Replace rather than merge, so cancelled events disappear. Events that did not change keep
     // their place, so nothing that watches for new ones sees them again.
@@ -222,8 +241,14 @@ pub async fn sync_calendar(app: &App) -> Result<usize> {
             (format!("{}@{}", e.uid, e.start), e.title.clone(), body, e.start)
         })
         .collect();
-    app.store.replace_knowledge_snapshot("calendar", &rows)?;
-    Ok(all.len())
+    if failed.is_empty() {
+        app.store.replace_knowledge_snapshot("calendar", &rows)?;
+    } else {
+        for (reference, title, body, ts) in &rows {
+            app.store.upsert_knowledge("calendar", reference, title, body, *ts)?;
+        }
+    }
+    Ok((all.len(), failed))
 }
 
 /// One event the Mac app read from the Calendar app (EventKit) and sends to `POST /api/sources/calendar_local`.
@@ -763,26 +788,37 @@ pub async fn sync_due(app: &App) {
     }
     let _ = app.store.kv_set("sources_last", &now_ts().to_string());
     let cfg = app.cfg();
+    use crate::sources_health::note;
     if cfg.sources.email.is_some() {
-        let _ = sync_email(app).await;
+        let _ = note(&app.store, "email", sync_email(app).await);
     }
     if !calendar_links(&cfg).is_empty() {
-        let _ = sync_calendar(app).await;
+        let outcome = sync_calendar_links(app).await.and_then(|(kept, mut failed)| match failed.pop() {
+            Some(e) => Err(e),
+            None => Ok(kept),
+        });
+        let _ = note(&app.store, "calendar", outcome);
     }
     // OAuth accounts are indexed independently of legacy IMAP and private ICS feeds, each connected
     // account in turn. Signed-out accounts aren't connected. A vault read error skips this cycle.
     for provider in crate::oauth::Provider::ALL {
+        let name = if matches!(provider, crate::oauth::Provider::Google) { "google" } else { "microsoft" };
         match crate::oauth::connected_accounts(&cfg, provider) {
             Ok(accounts) => {
+                // One account that fails marks the provider; the others are still refreshed.
+                let mut outcome = Ok(());
                 for account in accounts {
-                    let _ = crate::oauth::sync(app, &account).await;
+                    if let Err(e) = crate::oauth::sync(app, &account).await {
+                        outcome = Err(e);
+                    }
                 }
+                let _ = note(&app.store, name, outcome);
             }
             Err(e) => eprintln!("HERON: background sync skipped the {} accounts this time: {e:#}", provider.name()),
         }
     }
     if !cfg.sources.folders.is_empty() {
-        let _ = sync_documents(app).await;
+        let _ = note(&app.store, "documents", sync_documents(app).await);
     }
 }
 
