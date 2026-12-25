@@ -71,7 +71,7 @@ fn old_computer() -> (Home, String) {
     store.audit(&id, "shell", "pwd", "allowed", "/home");
     store.kv_set("deny_rules", r#"["shell:rm *"]"#).unwrap();
     store.kv_set("allow_rules", r#"["shell:*"]"#).unwrap();
-    for key in ["grants:x", "mcp_pin:files", "telegram_chat", "telegram_approval_key", "channel_pair:slack", "bot:slack:on", "bot:slack:allow", "hook:deploy:token", "computer:mini", "link:enrollment", "risk_notice_version", "runfiles:run1", "copy:abc", "change:7", "phones", "phones:port", "phones:code", "observe_settings"] {
+    for key in ["grants:x", "mcp_pin:files", "telegram_chat", "telegram_approval_key", "channel_pair:slack", "bot:slack:on", "bot:slack:allow", "hook:deploy:token", "computer:mini", "link:enrollment", "risk_notice_version", "runfiles:run1", "copy:abc", "change:7", "phones", "phones:port", "phones:code", "observe_settings", "followups:settings", "money:settings"] {
         store.kv_set(key, "of the old computer").unwrap();
     }
     store.kv_set("onboarded", "1").unwrap();
@@ -169,7 +169,7 @@ fn a_restore_gives_nothing_leave_here() {
     let store = new.store();
     assert_eq!(store.kv_get("allow_rules").as_deref(), Some("[]"));
     assert_eq!(store.kv_get("deny_rules").as_deref(), Some(r#"["web_fetch:*","shell:rm *"]"#));
-    for key in ["grants:x", "mcp_pin:files", "telegram_chat", "telegram_approval_key", "channel_pair:slack", "bot:slack:on", "bot:slack:allow", "hook:deploy:token", "risk_notice_version", "runfiles:run1", "copy:abc", "change:7", "phones", "phones:port", "phones:code", "observe_settings"] {
+    for key in ["grants:x", "mcp_pin:files", "telegram_chat", "telegram_approval_key", "channel_pair:slack", "bot:slack:on", "bot:slack:allow", "hook:deploy:token", "risk_notice_version", "runfiles:run1", "copy:abc", "change:7", "phones", "phones:port", "phones:code", "observe_settings", "followups:settings", "money:settings"] {
         assert_eq!(store.kv_get(key), None, "{key}");
     }
     assert_eq!((store.kv_get("computer:mini").as_deref(), store.kv_get("link:enrollment").as_deref()), (Some("mine"), Some("my face")));
@@ -207,7 +207,7 @@ fn trust_put_into_a_made_up_file_is_dropped() {
     prepare(&new.cfg, &file, PASSWORD).unwrap();
     assert!(apply_pending(&new.cfg).unwrap().ok);
     let (store, cfg) = (new.store(), Config::read_saved(&new.cfg.home).unwrap());
-    let left: Vec<_> = ["grants:", "mcp_pin:", "telegram_", "channel_", "bot:", "hook:", "computer:", "link:", "copy:", "runfiles:", "change:", "phones", "observe_settings"].iter().flat_map(|p| store.kv_with_prefix(p).unwrap()).collect();
+    let left: Vec<_> = ["grants:", "mcp_pin:", "telegram_", "channel_", "bot:", "hook:", "computer:", "link:", "copy:", "runfiles:", "change:", "phones", "observe_settings", "followups:settings", "money:settings"].iter().flat_map(|p| store.kv_with_prefix(p).unwrap()).collect();
     assert_eq!(left, vec![]);
     assert_eq!((store.kv_get("allow_rules").as_deref(), store.channel_ceiling("telegram").unwrap()), (Some("[]"), None));
     assert!(cfg.permissions.allow.is_empty() && cfg.permissions.mode == Config::default().permissions.mode && cfg.agent.notify_command.is_empty() && cfg.mcp.trusted.is_empty());
@@ -634,7 +634,7 @@ const MOVES: &[&str] = &[
     "archived:", "pinned:", "calendar_link:", "tainted:", "words_outside:", "script_only:", "egress-gate:", "session_account:", "session_agent:", "session_covering:", "session_from:", "harness:", "check_result:",
     "team:", "team_member:", "team_phone:", "team_resumes:", "waiting:", "run:", "runs:", "call:", "calls:", "meeting:", "meetings:", "conversations_expired_at",
     // What the owner made or chose.
-    "deny_rules", "deny_rules_last_good", "deny_rules_damaged", "paused", "onboarded", "named_agents", "model_accounts", "heron_look", "harness_heron", "office_room", "place", "watch:", "spending_", "corrects:",
+    "followups:", "money:", "deny_rules", "deny_rules_last_good", "deny_rules_damaged", "paused", "onboarded", "named_agents", "model_accounts", "heron_look", "harness_heron", "office_room", "place", "show_learned", "asks_first:", "watch:", "spending_", "corrects:",
     // How far a job has read, and what was already said or counted.
     "account_limit:", "account_trouble:", "alert:", "axiom:", "bg_tokens:", "daemon:", "evolution-memory:", "gap:", "hermes_proposals", "observer_last", "page_watch:", "proactive_", "reflect_last",
     "recap:", "skill_check:", "sources_last", "trigger_cursor:", "trigger_cursor_v2:",

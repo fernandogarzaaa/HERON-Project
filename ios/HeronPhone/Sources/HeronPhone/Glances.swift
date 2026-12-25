@@ -112,7 +112,7 @@ public final class GlanceKeeper: NSObject, WCSessionDelegate {
             try? await Task.sleep(for: .seconds(2))
             for name in store.missing(glance) {
                 // iOS lets no app draw in 3D out of sight. The next time it opens will do.
-                guard !Task.isCancelled, UIApplication.shared.applicationState == .active, let sketch = sketches[name] else { return }
+                guard !Task.isCancelled, UIApplication.running?.applicationState == .active, let sketch = sketches[name] else { return }
                 guard let picture = await AvatarPicture.load(look: sketch.look, mood: sketch.mood, framing: sketch.framing, pixels: sketch.framing == .portrait ? 160 : 360),
                       let data = UIImage(cgImage: picture).pngData(), !Task.isCancelled else { continue }
                 store.add(data, named: name)

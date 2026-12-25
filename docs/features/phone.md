@@ -143,6 +143,27 @@ They show what the app last heard, from its own talks with the computer, from th
 the short moments iOS gives the app out of sight. After an hour without news they say "Open to update" and show no
 old numbers. The Watch talks to the iPhone only. Forgetting a computer or choosing another removes what they had.
 
+## Send to Heron
+
+In any app, tap Share and choose Heron. Links, pictures, PDFs, text files and selected words can go along, up to six
+at a time. Say what to do with it, or leave the box empty and Heron tells you what matters. The answer is in the app.
+
+- All of it is marked as coming from outside, a link's address too, and what it says is never taken as your words.
+  Heron asks you before it opens a link.
+- Pictures are made smaller and lose the place and camera they were taken with. A PDF goes as its words, and a scan as
+  pictures of its first four pages. This happens on the iPhone. Videos, recordings and Word files can't be sent this way.
+- It goes to the computer the app shows. When that computer doesn't answer, "Send it later" keeps it on the iPhone,
+  and it goes out when you open the app within three hours and the computer answers. What has waited longer is listed on
+  the lake with Send and Remove, and is deleted after a week. Forgetting the computer deletes it at once.
+- The share sheet reads the paired computers from a Keychain group that only it and the app are in. The key that signs
+  a yes is not in that group.
+
+## Point and ask
+
+Tap the camera in the writing box and take a picture of a bill, a letter or an error, or choose a photo. "Explain
+it" and "Deal with it" are one tap, or ask in your own words. The iPhone also reads the words in the picture and sends
+them along, for agents whose model can't see.
+
 ## Which AI gets your words
 
 What you write or say goes to your computer and from there to the AI service you set up. Before the first
@@ -289,6 +310,7 @@ certificate changes, pair again. `[server] bind` is not needed and stays as it i
 | `GET /api/artifacts`, `GET /api/artifacts/{id}` | The pages, each with how much of it is ticked off, and one of them to read. |
 | `POST /api/artifacts/{id}` | `{"base", "content"}`: a tracker or document as the owner changed it. 409 when `base` is no longer the current version. |
 | `POST /api/artifacts/{id}/pin` | `{"pinned"}`: keep it on the lake or not. |
+| `POST /api/chat` | A message, as at the Mac. With the header `idempotency-key`, a message that is sent again is done once. Heron remembers it for eight days, also over a restart. In a team's chat the name is not kept. |
 | `POST /api/phone/answer` | `{"id", "state"}` answers a `phone_ask` event: `asking` while the owner decides, `done` with `text`, or `no` with `why` (`off`, `blocked`, `unknown`, `failed`). |
 | `POST /api/approvals/ask-yes` | `{"kind": "live" or "parked", "id"}` gives the card to sign, as base64 of its JSON bytes. |
 | `POST /api/approvals/yes` | `{"nonce", "signature"}`, over `heron-approve-v1`, a zero byte and the card's bytes. |

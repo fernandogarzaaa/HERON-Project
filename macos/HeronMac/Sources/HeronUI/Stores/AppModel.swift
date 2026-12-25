@@ -4,9 +4,16 @@ import HeronAvatar
 import HeronCore
 
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
-    case today, chat, artifacts, inbox, memory, tasks, schedules, activity, agents, office, sessions, runs, evolution, calls, plugins, passwords
+    case today, chat, artifacts, inbox, memory, tasks, schedules, followUps, bills, activity, agents, office, sessions, shown, runs, evolution, calls, plugins, passwords
     public var id: String { rawValue }
-    public var title: String { self == .sessions ? "AI sessions" : rawValue.capitalized }
+    public var title: String {
+        switch self {
+        case .sessions: "AI sessions"
+        case .shown: "Show Heron"
+        case .followUps: "Follow-ups"
+        default: rawValue.capitalized
+        }
+    }
     public var symbol: String {
         switch self {
         case .today: "sun.max"
@@ -16,10 +23,13 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         case .memory: "brain"
         case .tasks: "checklist"
         case .schedules: "clock"
+        case .followUps: "arrow.left.arrow.right"
+        case .bills: "creditcard"
         case .activity: "list.bullet.rectangle"
         case .agents: "person.2"
         case .office: "building.2"
         case .sessions: "rectangle.stack"
+        case .shown: "hand.point.up.left"
         case .runs: "list.bullet.indent"
         case .evolution: "arrow.triangle.2.circlepath"
         case .calls: "video"
@@ -28,10 +38,10 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         }
     }
     /// The sidebar's two groups, in the order of `allCases`, so the ⌘ digits still count down the sidebar.
-    public static let everyday: [Destination] = [.today, .chat, .artifacts, .inbox, .memory, .tasks, .schedules]
+    public static let everyday: [Destination] = [.today, .chat, .artifacts, .inbox, .memory, .tasks, .schedules, .followUps, .bills]
     public static let behindTheScenes: [Destination] = allCases.filter { !everyday.contains($0) }
     /// Pages reached from the sidebar and the Go menu only.
-    private static let unnumbered: Set<Destination> = [.artifacts, .office, .sessions, .evolution, .calls, .plugins, .passwords]
+    private static let unnumbered: Set<Destination> = [.artifacts, .followUps, .bills, .office, .sessions, .shown, .evolution, .calls, .plugins, .passwords]
     /// ⌘1 to ⌘9 for nine of the pages.
     public var shortcutDigit: Int? {
         guard !Self.unnumbered.contains(self) else { return nil }
@@ -87,6 +97,10 @@ public final class AppModel {
     public let calls: CallsStore
     /// What the bots made and keep.
     public let artifacts: ArtifactsStore
+    /// Who owes what, from calls and mail.
+    public let followUps: FollowUpsStore
+    /// Bills and subscriptions, from mail.
+    public let bills: BillsStore
     public let office: OfficeStore
     /// "While you were away", and the year in numbers.
     public let recap: RecapStore
@@ -94,6 +108,8 @@ public final class AppModel {
     public let looks: LooksStore
     /// Sessions other AI tools left unfinished on this Mac.
     public let inherit: InheritStore
+    /// Tasks the owner shows Heron once.
+    public let show: ShowStore
     /// Conversations with their own copy of a project.
     public let copies: CopiesStore
     /// Settings › General › Move to another Mac.
@@ -185,7 +201,7 @@ public final class AppModel {
     ///     does anything until the switch is on.
     ///   - callDesk: what a call from Heron sees of this Mac and rings with. Without one it rings without a sound.
     public init(client: any CoreClientProtocol, preferences: DisplayPreferences? = nil,
-                userFirstName: String? = nil, notifier: (any NotificationPosting)? = nil, watchProbe: (any WatchProbe)? = nil, quickSource: (any QuickSource)? = nil,
+                userFirstName: String? = nil, notifier: (any NotificationPosting)? = nil, watchProbe: (any WatchProbe)? = nil, showProbe: (any ShowProbe)? = nil, quickSource: (any QuickSource)? = nil,
                 audio: AudioOut? = nil, capture: (any TalkCapture)? = nil, link: AgentLinkStore? = nil,
                 callDesk: (any CallDesk)? = nil, urlOpener: URLOpener = URLOpener(), keepWorkingSystem: (any KeepWorkingSystem)? = nil,
                 now: @escaping () -> Date = Date.init) {
@@ -211,12 +227,15 @@ public final class AppModel {
         agents = AgentsStore(client: client)
         teams = TeamsStore(client: client)
         calls = CallsStore(client: client)
+        followUps = FollowUpsStore(client: client)
+        bills = BillsStore(client: client)
         let looks = LooksStore(client: client)
         self.looks = looks
         office = OfficeStore(client: client, looks: looks)
         recap = RecapStore(client: client, now: now)
         artifacts = ArtifactsStore(client: client)
         inherit = InheritStore(client: client)
+        show = ShowStore(client: client, probe: showProbe)
         copies = CopiesStore(client: client)
         moveBackup = MoveBackupStore(client: client)
         crashReports = CrashReportsStore(client: client)
@@ -824,6 +843,8 @@ public final class AppModel {
         case .memory: await memory.load()
         case .tasks: await tasks.load()
         case .schedules: await schedules.load()
+        case .followUps: await followUps.load()
+        case .bills: await bills.load()
         case .activity: await activity.load()
         case .agents:
             await agents.load()
@@ -834,9 +855,12 @@ public final class AppModel {
             await approvals.load()
             await sortLiveApprovals()
         case .sessions: await inherit.load()
+        case .shown: await show.load()
         case .runs: await runs.load()
         case .evolution: await evolution.load()
-        case .calls: await calls.load()
+        case .calls:
+            await calls.load()
+            await followUps.load()
         case .passwords: await passwords.load()
         case .plugins: await plugins.load()
         }
@@ -874,6 +898,12 @@ public final class AppModel {
         if chat.composer.isEmpty { chat.composer = "Change artifact \(artifact.id): " }
     }
 
+    /// Follow-ups › Start on it: works on it in a new conversation, or opens the one that already does.
+    public func startFollowUp(_ item: FollowUp) async {
+        guard let id = await followUps.start(item) else { return }
+        await openConversation(id)
+    }
+
     /// Opens a chat that has been working on its own (a team's, one in a copy).
     public func openTeam(_ id: String) async { await openConversation(id) }
 
@@ -887,6 +917,31 @@ public final class AppModel {
         guard let id = await inherit.resume(session, account: account, copy: copy) else { return }
         if copy { await copies.load() }
         await openConversation(id)
+    }
+
+    /// Show Heron › Try it while I watch: opens the conversation the practice run is in.
+    public func practiseShown() async {
+        guard let id = await show.practise() else { return }
+        await openTeam(id)
+    }
+
+    /// The open conversation is the practice run of the steps being checked, and it has stopped.
+    public var asksAboutPractice: Bool {
+        selection == .chat && !chat.isRunning && chat.liveApproval == nil && show.recording?.practiceSession != nil
+            && chat.currentSessionID == show.recording?.practiceSession
+    }
+
+    /// "It worked, save it", in the practice conversation or on the page. What came of it is on the page.
+    public func saveShown() async {
+        await show.load()
+        _ = await show.save()
+        selection = .shown
+    }
+
+    /// Show Heron › Do it again.
+    public func repeatShown(_ task: LearnedTask, values: [String: String] = [:]) async {
+        guard let id = await show.run(task, values: values) else { return }
+        await openTeam(id)
     }
 
     /// Schedules › History › Open transcript. A run whose conversation was deleted has nothing to open.

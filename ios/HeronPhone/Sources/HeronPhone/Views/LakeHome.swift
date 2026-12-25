@@ -10,7 +10,7 @@ struct LakeHome: View {
     enum Panel: Equatable { case bot(String), ask(String), outfits(String), voice(String), caught(PhoneModel.Catch), hat(PhoneModel.Catch), book, everyone, place, newBot, mind(String), team(String), gather }
     /// What opens over the lake.
     enum Page: String, Identifiable {
-        case conversation, settings, pages
+        case conversation, settings, point, kept, pages
         var id: String { rawValue }
     }
 
@@ -182,6 +182,14 @@ struct LakeHome: View {
             case .conversation: ConversationView(model: model)
             case .settings: SettingsView(model: model, cards: cards, read: read)
             case .pages: PagesView(model: model, read: read)
+            case .kept: KeptView(model: model)
+            case .point:
+                let id = focus ?? "heron"
+                PointView(model: model, agent: id) {
+                    self.page = nil
+                    panel = .bot(id)
+                    if model.reply == nil { say("Let me look.", by: id) }
+                }
             }
         }
     }
@@ -584,7 +592,11 @@ struct LakeHome: View {
                     // The old one is gone at once, so two panels are never read through each other.
                     .transition(still ? .opacity : .asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity.animation(.easeOut(duration: 0.1))))
             } else if model.status != .awake, model.status != .connecting {
-                AwayNote(model: model).padding(.horizontal, 14).padding(.bottom, 10)
+                VStack(alignment: .leading, spacing: 9) {
+                    if !model.kept.isEmpty { keptQuest }
+                    AwayNote(model: model)
+                }
+                .padding(.horizontal, 14).padding(.bottom, 10)
             } else if !typing { quests }
             if isMaking { Color.clear.frame(height: 8) } else { writing }
         }
@@ -601,9 +613,16 @@ struct LakeHome: View {
         return HStack(alignment: .bottom, spacing: 10) {
             TextField(team == nil ? "Give \(model.name(of: to)) a job" : called.map { "Ask \($0)" } ?? "Write to all of them", text: $words, axis: .vertical)
                 .lineLimit(1...5).focused($typing)
-                .padding(.horizontal, 17).padding(.vertical, 12)
+                .padding(.leading, 17).padding(.trailing, empty && team == nil ? 46 : 17).padding(.vertical, 12)
                 .background(Look.window, in: .rect(cornerRadius: 24))
                 .overlay { RoundedRectangle(cornerRadius: 24).stroke(Look.hairline) }
+                // Inside the field, and gone while something is typed, so the words keep all the room. A picture goes to one agent.
+                .overlay(alignment: .trailing) {
+                    if empty, team == nil {
+                        Button { page = .point } label: { Image(systemName: "camera").foregroundStyle(Look.ink2).frame(width: 48, height: 48).contentShape(.rect) }
+                            .accessibilityLabel("Point at something and ask")
+                    }
+                }
             Button {
                 let job = words
                 words = ""
@@ -623,6 +642,7 @@ struct LakeHome: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 9) {
                 ForEach(waiting, id: \.id) { one in quest("\(one.name) has a question", one.about) { openAsk(one.id) } }
+                if !model.kept.isEmpty { keptQuest }
                 if let heron = model.workers.first(where: { $0.id == "heron" }), heron.isBusy, model.needs(of: "heron").isEmpty {
                     quest(model.title(of: heron.sessionId) ?? heron.detail ?? "Working", "Heron is on it") { visit("heron") }
                 }
@@ -647,6 +667,10 @@ struct LakeHome: View {
         }
         .scrollClipDisabled()
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+
+    private var keptQuest: some View {
+        quest(model.kept.count == 1 ? "1 thing you shared waits" : "\(model.kept.count) things you shared wait", "Send or remove") { page = .kept }
     }
 
     private var waiting: [(id: String, name: String, about: String)] {

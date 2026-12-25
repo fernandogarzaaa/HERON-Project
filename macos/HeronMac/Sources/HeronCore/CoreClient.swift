@@ -70,10 +70,31 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         return try await send(wire.method, wire.path, query: wire.query, body: body, conflict: .artifactChanged)
     }
 
+    public func followUps(_ request: FollowUpRequest) async throws -> Data {
+        let wire = request.wire
+        let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
+        return try await send(wire.method, wire.path, body: body)
+    }
+
+    public func bills(_ request: BillRequest) async throws -> Data {
+        let wire = request.wire
+        let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
+        return try await send(wire.method, wire.path, body: body)
+    }
+
     public func inherit(_ request: InheritRequest) async throws -> Data {
         let wire = request.wire
         let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
         return try await send(wire.method, wire.path, query: wire.query, body: body)
+    }
+
+    /// Writing the steps waits for the model.
+    public func show(_ request: ShowRequest) async throws -> Data {
+        let wire = request.wire
+        let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
+        let (data, response) = try await transport(try urlRequest(wire.method, wire.path, body: body, timeout: 300))
+        guard (200..<300).contains(response.statusCode) else { throw Self.error(status: response.statusCode, body: data) }
+        return data
     }
 
     public func changes(_ request: ChangeRequest) async throws -> Data {
