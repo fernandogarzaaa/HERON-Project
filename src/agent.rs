@@ -1136,10 +1136,14 @@ impl Agent {
         let route = crate::usage::route(&self.cfg, budget.level, input);
         let max_steps = budget.max_steps(self.cfg.agent.max_steps);
         let (pin, pin_why) = self.turn_pin(&session.id);
-        let system = match budget.guidance() {
+        let with_guidance = |system: String| match budget.guidance() {
             Some(g) => format!("{system}\n\n# Token allowance\n{g}"),
             None => system,
         };
+        let (mut system, mut cache_prefix) = (with_guidance(system), cache_prefix);
+        // The summary of older messages is part of the prompt. When a step shortens the
+        // conversation, the prompt is written again so the model is shown the new summary.
+        let mut summary_shown = session.summary.clone();
         if self.depth == 0 {
             if let Some(n) = budget.notice() {
                 sink(Event::Notice(n));
@@ -1165,6 +1169,11 @@ impl Agent {
                 }
             }
             self.compact_if_needed(session, sink).await;
+            if session.summary != summary_shown {
+                let (again, prefix) = self.system_prompt(session, input).await;
+                (system, cache_prefix) = (with_guidance(again), prefix);
+                summary_shown = session.summary.clone();
+            }
             if opened_app {
                 app_tools = self.app_schemas(session);
                 opened_app = false;
@@ -3633,6 +3642,29 @@ pub(crate) mod tests {
         repair_transcript(&mut copy);
         assert_eq!(copy, s.messages, "compaction must not orphan tool messages");
         assert_eq!(agent.store.session_summary(&s.id).as_deref(), Some(summary));
+    }
+
+    /// The turn that shortens the conversation still shows the model what was put aside.
+    #[tokio::test]
+    async fn the_model_is_shown_the_summary_in_the_turn_that_makes_it() {
+        let ws = tempfile::tempdir().unwrap();
+        let (mut agent, llm) = agent_with(ScriptedLlm::new(vec![Message::assistant("here you go")]), Mode::Auto, Arc::new(DenyAll), ws.path());
+        let mut cfg = (*agent.cfg).clone();
+        cfg.agent.context_tokens = 400;
+        agent.cfg = Arc::new(cfg);
+        let mut s = Session::create(&agent.store, "").unwrap();
+        for i in 0..6 {
+            s.messages.push(Message::user(format!("question {i} about the harbour {}", "x".repeat(300))));
+            s.messages.push(Message::assistant(format!("answer {i}")));
+        }
+        assert!(s.summary.is_none());
+        agent.run_turn(&mut s, "and what did I ask first?", &null_sink()).await.unwrap();
+        let summary = s.summary.clone().expect("this turn shortened the conversation");
+        let sent = &llm.requests.lock().unwrap()[0];
+        assert_eq!(sent.messages[0].role, "system");
+        assert!(sent.messages[0].text().contains("question 0 about the harbour"), "the summary is in the prompt of the same turn");
+        assert!(sent.messages.len() < 13, "older messages were put aside: {}", sent.messages.len());
+        assert!(summary.contains("question 0"));
     }
 
     #[tokio::test]
