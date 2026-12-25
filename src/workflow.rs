@@ -244,15 +244,15 @@ fn find_top_level(s: &str, needle: &str) -> Option<usize> {
             if b == q {
                 quote = None;
             }
-        } else if s[i..].starts_with("{{") {
+        } else if bytes[i..].starts_with(b"{{") {
             depth += 1;
             i += 1;
-        } else if s[i..].starts_with("}}") {
+        } else if bytes[i..].starts_with(b"}}") {
             depth = depth.saturating_sub(1);
             i += 1;
         } else if depth == 0 && (b == b'"' || b == b'\'') {
             quote = Some(b);
-        } else if depth == 0 && s[i..].starts_with(needle) {
+        } else if depth == 0 && bytes[i..].starts_with(needle.as_bytes()) {
             return Some(i);
         }
         i += 1;
@@ -1198,6 +1198,15 @@ mod tests {
         // the word "or" inside the value or inside quotes does not split the condition
         assert!(condition(&ctx, "{{ steps.page.out }} contains \"OUT or maybe\"").unwrap());
         assert!(condition(&ctx, "{{ steps.page.out }} > 3").is_err());
+    }
+
+    #[test]
+    fn a_condition_may_hold_letters_from_any_language() {
+        let ctx = json!({"steps": {"city": {"out": "Zürich"}, "note": {"out": "café ☕ offen"}}});
+        assert!(condition(&ctx, "{{ steps.city.out }} == Zürich").unwrap());
+        assert!(!condition(&ctx, "{{ steps.city.out }} == Genève").unwrap());
+        assert!(condition(&ctx, "{{ steps.note.out }} contains ☕ and {{ steps.city.out }} != Köln").unwrap());
+        assert!(condition(&ctx, "{{ steps.note.out }} contains “café” or {{ steps.city.out }} is empty").is_ok());
     }
 
     #[tokio::test]
