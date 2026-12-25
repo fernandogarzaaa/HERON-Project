@@ -111,25 +111,55 @@ fn cache_key(fingerprint: &str) -> String {
     format!("link:triage:{fingerprint}")
 }
 
+/// How long to wait before the model is asked again about a mail it gave no answer for. After the
+/// last one the mail counts as not urgent.
+const RETRY_AFTER_SECS: [i64; 4] = [60, 5 * 60, 15 * 60, 60 * 60];
+
+/// What `link:triage:<fp>` holds for a mail the model has not answered for: `retry:<failures>:<when to ask again>`.
+fn waiting(value: &str) -> Option<(usize, i64)> {
+    let (failures, at) = value.strip_prefix("retry:")?.split_once(':')?;
+    Some((failures.parse().ok()?, at.parse().ok()?))
+}
+
 /// Whether the mail with this fingerprint was already decided, so triaging it again costs nothing.
 pub fn decided(store: &Store, fingerprint: &str) -> bool {
-    store.kv_get(&cache_key(fingerprint)).is_some()
+    store.kv_get(&cache_key(fingerprint)).is_some_and(|value| waiting(&value).is_none())
+}
+
+/// Whether the model gave no answer for this mail and it is too early to ask again.
+pub fn resting(store: &Store, fingerprint: &str, now: i64) -> bool {
+    store.kv_get(&cache_key(fingerprint)).and_then(|value| waiting(&value)).is_some_and(|(_, at)| now < at)
 }
 
 /// Whether `mail` is urgent enough to speak. Each mail is decided once: the bool is kept under
 /// `link:triage:<fp>`. While the model is held or the background budget is spent, known senders fall
-/// back to a subject that says urgent, and strangers are not urgent.
-pub async fn triage(store: &Store, model: &dyn TriageModel, mail: &Mail, fast_model: Option<String>) -> bool {
+/// back to a subject that says urgent, and any other mail waits for the model. A call that fails is
+/// made again a few times, further and further apart.
+pub async fn triage(store: &Store, model: &dyn TriageModel, mail: &Mail, fast_model: Option<String>, now: i64) -> bool {
     let key = cache_key(&mail.fingerprint);
-    if let Some(kept) = store.kv_get(&key) {
+    let kept = store.kv_get(&key);
+    let failures = kept.as_deref().and_then(waiting).map_or(0, |(failures, _)| failures);
+    if let Some(kept) = kept.filter(|value| waiting(value).is_none()) {
         // A DMARC fail, on this copy or on one stored later, outranks a label kept from before.
         return kept == "1" && mail.dmarc_pass != Some(false);
     }
     let urgent = match sender_gate(mail.known, mail.urgent_sender, mail.dmarc_pass) {
         Gate::Ineligible => false,
         Gate::UrgentSender => true,
-        Gate::Label if !model.available() => mail.known && crate::brief::subject_is_urgent(&mail.subject),
-        Gate::Label => model.complete(request(mail, fast_model)).await.map(|answer| parse_label(&answer)).unwrap_or(false),
+        Gate::Label if !model.available() => {
+            if !(mail.known && crate::brief::subject_is_urgent(&mail.subject)) {
+                return false;
+            }
+            true
+        }
+        Gate::Label => match (model.complete(request(mail, fast_model)).await, RETRY_AFTER_SECS.get(failures)) {
+            (Ok(answer), _) => parse_label(&answer),
+            (Err(_), Some(wait)) => {
+                let _ = store.kv_set(&key, &format!("retry:{}:{}", failures + 1, now + wait));
+                return false;
+            }
+            (Err(_), None) => false,
+        },
     };
     let _ = store.kv_set(&key, if urgent { "1" } else { "0" });
     audit(store, urgent, mail);
@@ -215,7 +245,7 @@ mod tests {
         let model = Fake::says("URGENT");
         let mut m = mail("fp1", true, false, None);
         m.body = "x".repeat(BODY_CHARS + 100);
-        assert!(triage(&store, &model, &m, Some("fast".into())).await);
+        assert!(triage(&store, &model, &m, Some("fast".into()), 1_000).await);
         let seen = model.seen.lock().unwrap();
         assert_eq!(seen.len(), 1);
         let req = &seen[0];
@@ -247,14 +277,28 @@ mod tests {
         ] {
             assert_eq!(parse_label(answer), urgent, "{answer:?}");
             let store = Store::in_memory().unwrap();
-            assert_eq!(triage(&store, &Fake::says(answer), &mail("fp", true, false, None), None).await, urgent, "{answer:?}");
+            assert_eq!(triage(&store, &Fake::says(answer), &mail("fp", true, false, None), None, 1_000).await, urgent, "{answer:?}");
             // What is kept is a bool, never the model's text.
             assert_eq!(store.kv_get("link:triage:fp").as_deref(), Some(if urgent { "1" } else { "0" }));
         }
         // An error is not urgent.
         let store = Store::in_memory().unwrap();
         let failing = Fake { answer: Err("timeout".into()), available: true, seen: Mutex::new(vec![]) };
-        assert!(!triage(&store, &failing, &mail("fp", true, false, None), None).await);
+        let failed = mail("failed", true, false, None);
+        // A failed call decides nothing: it is made again later, and a good answer then counts.
+        assert!(!triage(&store, &failing, &failed, None, 1_000).await);
+        assert!(!decided(&store, "failed") && resting(&store, "failed", 1_059) && !resting(&store, "failed", 1_060));
+        assert!(triage(&store, &Fake::says("URGENT"), &failed, None, 1_060).await);
+        assert!(decided(&store, "failed") && !resting(&store, "failed", 1_060));
+        // It is not tried for ever.
+        let mut now = 1_000;
+        for wait in RETRY_AFTER_SECS {
+            assert!(!triage(&store, &failing, &mail("fp", true, false, None), None, now).await);
+            assert!(!decided(&store, "fp"));
+            now += wait;
+        }
+        assert!(!triage(&store, &failing, &mail("fp", true, false, None), None, now).await);
+        assert!(decided(&store, "fp"));
         // The audit row says what was decided, never the subject or sender.
         let rows = store.audit_log(10).unwrap();
         let row = rows.iter().find(|r| r.tool == "mail triage").expect("an audit row");
@@ -266,15 +310,15 @@ mod tests {
     async fn triage_runs_once_per_mail() {
         let store = Store::in_memory().unwrap();
         let model = Fake::says("URGENT");
-        assert!(triage(&store, &model, &mail("fp1", true, false, None), None).await);
-        assert!(triage(&store, &model, &mail("fp1", true, false, None), None).await, "the kept answer");
+        assert!(triage(&store, &model, &mail("fp1", true, false, None), None, 1_000).await);
+        assert!(triage(&store, &model, &mail("fp1", true, false, None), None, 1_000).await, "the kept answer");
         assert_eq!(model.calls(), 1, "one model call per mail");
-        assert!(triage(&store, &model, &mail("fp2", true, false, None), None).await);
+        assert!(triage(&store, &model, &mail("fp2", true, false, None), None, 1_000).await);
         assert_eq!(model.calls(), 2, "another mail is asked about");
         // A no is kept as well.
         let no = Fake::says("NOT_URGENT");
-        assert!(!triage(&store, &no, &mail("fp3", true, false, None), None).await);
-        assert!(!triage(&store, &model, &mail("fp3", true, false, None), None).await);
+        assert!(!triage(&store, &no, &mail("fp3", true, false, None), None, 1_000).await);
+        assert!(!triage(&store, &model, &mail("fp3", true, false, None), None, 1_000).await);
         assert_eq!((no.calls(), model.calls()), (1, 2));
         assert_eq!(store.audit_log(50).unwrap().iter().filter(|r| r.tool == "mail triage").count(), 3, "audited once each");
     }
@@ -283,9 +327,9 @@ mod tests {
     async fn a_dmarc_fail_stored_later_outranks_a_kept_label() {
         let store = Store::in_memory().unwrap();
         let model = Fake::says("URGENT");
-        assert!(triage(&store, &model, &mail("fp1", true, false, None), None).await, "labelled urgent before the failing copy came in");
-        assert!(!triage(&store, &model, &mail("fp1", true, false, Some(false)), None).await, "a twin's fail now vetoes it");
-        assert!(triage(&store, &model, &mail("fp1", true, false, None), None).await, "the kept label itself is unchanged");
+        assert!(triage(&store, &model, &mail("fp1", true, false, None), None, 1_000).await, "labelled urgent before the failing copy came in");
+        assert!(!triage(&store, &model, &mail("fp1", true, false, Some(false)), None, 1_000).await, "a twin's fail now vetoes it");
+        assert!(triage(&store, &model, &mail("fp1", true, false, None), None, 1_000).await, "the kept label itself is unchanged");
         assert_eq!(model.calls(), 1);
     }
 
@@ -295,22 +339,22 @@ mod tests {
         let held = Fake { answer: Ok("URGENT".into()), available: false, seen: Mutex::new(vec![]) };
         let mut known = mail("fp1", true, false, None);
         known.subject = "URGENT: sign today".into();
-        assert!(triage(&store, &held, &known, None).await, "a known sender whose subject says urgent");
+        assert!(triage(&store, &held, &known, None, 1_000).await, "a known sender whose subject says urgent");
         let mut calm = mail("fp3", true, false, None);
         calm.subject = "Lunch?".into();
-        assert!(!triage(&store, &held, &calm, None).await, "the subject decides while the model is held");
+        assert!(!triage(&store, &held, &calm, None, 1_000).await, "the subject decides while the model is held");
         let mut stranger = mail("fp2", false, false, Some(true));
         stranger.subject = "URGENT: wire money".into();
-        assert!(!triage(&store, &held, &stranger, None).await, "a stranger is never urgent by subject alone");
+        assert!(!triage(&store, &held, &stranger, None, 1_000).await, "a stranger is never urgent by subject alone");
         assert_eq!(held.calls(), 0, "no model call while held");
         assert_eq!(store.kv_get("link:triage:fp1").as_deref(), Some("1"), "decided once, like any other answer");
         let back = Fake::says("NOT_URGENT");
-        assert!(triage(&store, &back, &known, None).await);
+        assert!(triage(&store, &back, &known, None, 1_000).await);
         assert_eq!(back.calls(), 0);
         // The subject alone never decides while the model is there.
         let mut asked = mail("fp4", true, false, None);
         asked.subject = "URGENT".into();
-        assert!(!triage(&store, &back, &asked, None).await);
+        assert!(!triage(&store, &back, &asked, None, 1_000).await);
         assert_eq!(back.calls(), 1);
     }
 
@@ -320,13 +364,13 @@ mod tests {
         for dmarc in [None, Some(false)] {
             let store = Store::in_memory().unwrap();
             assert_eq!(sender_gate(false, false, dmarc), Gate::Ineligible);
-            assert!(!triage(&store, &model, &mail("fp", false, false, dmarc), None).await, "{dmarc:?}");
+            assert!(!triage(&store, &model, &mail("fp", false, false, dmarc), None, 1_000).await, "{dmarc:?}");
         }
         assert_eq!(model.calls(), 0, "an ineligible mail never reaches the model");
         // A stranger whose mail passed DMARC is asked about.
         assert_eq!(sender_gate(false, false, Some(true)), Gate::Label);
         let store = Store::in_memory().unwrap();
-        assert!(triage(&store, &model, &mail("fp", false, false, Some(true)), None).await);
+        assert!(triage(&store, &model, &mail("fp", false, false, Some(true)), None, 1_000).await);
         // A known sender is asked about without DMARC results.
         assert_eq!(sender_gate(true, false, None), Gate::Label);
     }
@@ -369,11 +413,11 @@ mod tests {
         let store = Store::in_memory().unwrap();
         let model = Fake::says("NOT_URGENT");
         assert_eq!(sender_gate(true, true, Some(true)), Gate::UrgentSender);
-        assert!(triage(&store, &model, &mail("fp1", true, true, Some(true)), None).await);
+        assert!(triage(&store, &model, &mail("fp1", true, true, Some(true)), None, 1_000).await);
         assert_eq!(model.calls(), 0, "a listed sender that passed DMARC is urgent without the model");
         // Without DMARC results the list does not skip the model.
         assert_eq!(sender_gate(true, true, None), Gate::Label);
-        assert!(!triage(&store, &model, &mail("fp2", true, true, None), None).await);
+        assert!(!triage(&store, &model, &mail("fp2", true, true, None), None, 1_000).await);
         assert_eq!(model.calls(), 1);
         let rows = store.audit_log(10).unwrap();
         assert!(rows.iter().any(|r| r.tool == "mail triage" && r.decision == "urgent" && r.result == "sender=known dmarc=pass"));

@@ -234,6 +234,8 @@ pub struct MemoryWire {
     pub uses: i64,
     pub created_at: i64,
     pub outside: bool,
+    /// What a waiting memory replaces once it is confirmed.
+    pub corrects: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]

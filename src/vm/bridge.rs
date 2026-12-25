@@ -15,6 +15,8 @@ use tokio::sync::{broadcast, oneshot};
 struct Waiter {
     request: VmRequest,
     tx: oneshot::Sender<VmResponse>,
+    /// Set when the host has taken the request: when its time is up.
+    until: Option<Instant>,
 }
 
 struct Inner {
@@ -66,6 +68,14 @@ pub fn for_home(home: &Path) -> Option<Arc<VmBridge>> {
         .cloned()
 }
 
+/// The app adds a few seconds of its own to a command's time, and its answer has to arrive.
+const GRACE_SECS: u64 = if cfg!(test) { 1 } else { 10 };
+
+/// How long the host may take over a request.
+fn allowed(request: &VmRequest) -> Duration {
+    Duration::from_secs(request.timeout_secs.clamp(1, 1800) + GRACE_SECS)
+}
+
 impl VmBridge {
     fn new(
         home: PathBuf,
@@ -106,6 +116,13 @@ impl VmBridge {
             .unwrap_or_else(|e| e.into_inner())
             .last_hello
             .is_some_and(|at| at.elapsed() < Duration::from_secs(3))
+            || self.busy()
+    }
+
+    /// Whether the host is at work on a request. It does one at a time and asks for the next when that is done.
+    fn busy(&self) -> bool {
+        let now = Instant::now();
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).pending.iter().any(|w| w.until.is_some_and(|until| now < until))
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<String> {
@@ -169,7 +186,7 @@ impl VmBridge {
                 "the VM host is not connected, so Heron will not run this on the host".into(),
             ));
         }
-        let (tx, rx) = oneshot::channel();
+        let (tx, mut rx) = oneshot::channel();
         let id = request.id.clone();
         self.inner
             .lock()
@@ -178,34 +195,47 @@ impl VmBridge {
             .push(Waiter {
                 request: request.clone(),
                 tx,
+                until: None,
             });
         self.publish(&json!({"type": "vm_request", "id": id, "op": request.op}).to_string());
-        let wait = Duration::from_secs(request.timeout_secs.clamp(1, 1800) + 2);
-        let response = match tokio::time::timeout(wait, rx).await {
-            Ok(Ok(response)) => response,
-            _ => {
-                self.inner
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .pending
-                    .retain(|waiter| waiter.request.id != id);
-                return Err(VmFail::Unavailable(
-                    "the VM host did not answer, so Heron will not run this on the host".into(),
-                ));
+        // The time counts from when the host takes the request, not while it is at another one.
+        let mut taken_by = Instant::now() + allowed(&request);
+        let response = loop {
+            match tokio::time::timeout(Duration::from_millis(200), &mut rx).await {
+                Ok(Ok(response)) => break Some(response),
+                Ok(Err(_)) => break None,
+                Err(_) => {}
             }
+            let until = self.inner.lock().unwrap_or_else(|e| e.into_inner()).pending.iter().find(|w| w.request.id == id).and_then(|w| w.until);
+            let now = Instant::now();
+            if until.is_none() && self.busy() {
+                taken_by = now + allowed(&request);
+            }
+            if now >= until.unwrap_or(taken_by) {
+                break None;
+            }
+        };
+        let Some(response) = response else {
+            return Err(VmFail::Unavailable(
+                "the VM host did not answer, so Heron will not run this on the host".into(),
+            ));
         };
         self.remember_response(&request, &response);
         Ok(response)
     }
 
+    /// The next request for the host. Only one, because it does them one after the other, and the ones
+    /// behind it may be called off in the meantime. A request that nobody waits for any more is dropped.
     pub fn pending(&self) -> Vec<VmRequest> {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .pending
-            .iter()
-            .map(|waiter| waiter.request.clone())
-            .collect()
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.pending.retain(|waiter| !waiter.tx.is_closed());
+        let next = inner.pending.first_mut();
+        next.map(|waiter| {
+            waiter.until = Some(Instant::now() + allowed(&waiter.request));
+            waiter.request.clone()
+        })
+        .into_iter()
+        .collect()
     }
 
     pub fn complete(&self, response: VmResponse) {
@@ -345,6 +375,54 @@ mod tests {
     use super::*;
     use crate::vm::runtime::MockRuntime;
     use std::sync::Arc;
+
+    #[tokio::test]
+    async fn a_request_waits_while_the_host_is_at_another_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, workspace) = (dir.path().join("home"), dir.path().join("ws"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&workspace).unwrap();
+        let bridge = attach(&home, &workspace, EventBus::new());
+        let ask = |command: &str| {
+            let (bridge, command) = (bridge.clone(), command.to_string());
+            tokio::spawn(async move {
+                let mut request = VmRequest::named("exec", "linux");
+                (request.command, request.timeout_secs) = (command, 1);
+                bridge.dispatch(request).await
+            })
+        };
+        let answer = |request: &VmRequest| bridge.complete(serde_json::from_value(json!({"id": request.id, "ok": true, "stdout": request.command})).unwrap());
+        let next = || async {
+            for _ in 0..100 {
+                if let Some(request) = bridge.pending().pop() {
+                    return request;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("nothing to do")
+        };
+        bridge.hello();
+        let first = ask("build");
+        let taken = next().await;
+        // The host has been at it for so long that it has not been heard from.
+        bridge.inner.lock().unwrap().last_hello = None;
+        bridge.inner.lock().unwrap().pending[0].until = Some(Instant::now() + Duration::from_secs(60));
+        assert!(bridge.host_live());
+        let (second, called_off) = (ask("ls"), ask("rm notes"));
+        tokio::time::sleep(Duration::from_millis(3_500)).await;
+        assert!(!second.is_finished(), "it has not used up its own time");
+        called_off.abort();
+        let _ = called_off.await;
+        answer(&taken);
+        assert_eq!(first.await.unwrap().unwrap().stdout, "build");
+        let taken = next().await;
+        assert_eq!(taken.command, "ls");
+        answer(&taken);
+        assert_eq!(second.await.unwrap().unwrap().stdout, "ls");
+        assert!(bridge.pending().is_empty(), "what was called off is not run");
+        bridge.inner.lock().unwrap().last_hello = None;
+        assert!(!bridge.host_live());
+    }
 
     #[tokio::test]
     async fn a_missing_host_fails_closed_and_a_secret_share_is_refused() {

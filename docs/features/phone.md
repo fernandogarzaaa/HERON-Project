@@ -208,7 +208,9 @@ be awake with Heron open for both:
   find the Mac directly. What goes through is the phone's own HTTPS, which ends at your Mac: the relay sees
   internet addresses, times and sizes, can't read or change anything, and keeps nothing. A phone paired with an
   older Heron learns this way the next time it is opened at home. Name another relay with `phone_relay` under
-  `[server]`, or set it to `""` to use none.
+  `[server]`, or set it to `""` to use none. The relay is free and carries only so much a day, in total and for
+  each computer. When that is used up, the phone and Settings › Phone on the Mac say so and when it works again,
+  which is midnight UTC. On your own network, or with Tailscale, the phone still reaches the Mac.
 - **Tailscale.** Install it on both, sign in with the same account, and open Heron on the phone once at home so
   it learns the new address.
 
