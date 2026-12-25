@@ -1,5 +1,6 @@
 #if os(iOS)
 import HeronAvatar
+import HeronGlance
 import Observation
 import SceneKit
 import UIKit

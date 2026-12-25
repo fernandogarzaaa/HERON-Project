@@ -1,4 +1,5 @@
 #if os(iOS)
+import HeronGlance
 import Observation
 
 /// What all screens of the app share: the computers, and the one call there can be. The car can start the app with nothing
@@ -14,21 +15,34 @@ public final class Stage {
     let call: PhoneCall
     /// Whom the owner asked to call from outside the app, such as with the Action button, until the phone's screen takes it.
     public var wanted: String?
+    let cards = CardKeeper()
     /// Where the owner sees the app right now.
     private(set) var screens: Set<Screen> = []
     @ObservationIgnored private var ringing: Task<Void, Never>?
     /// A call asked for from outside waits for the computer.
     private(set) var isRinging = false
 
-    init(model: PhoneModel) { (self.model, call) = (model, PhoneCall(model)) }
+    init(model: PhoneModel) {
+        (self.model, call) = (model, PhoneCall(model))
+        CardButtons.hangUp = { [weak self] in self?.call.hangUp() }
+        // The microphone is never open without a sign of it.
+        cards.onCallHidden = { [weak self] in
+            guard let self, self.screens.isEmpty else { return }
+            self.call.end("Your call ended because its card on the Lock Screen was taken away.")
+        }
+        cards.onToken = { [weak self] in self.map { $0.cards.tell($0.model) } }
+        watch()
+    }
 
     func show(_ screen: Screen) {
         screens.insert(screen)
         call.isInCar = screens.contains(.car)
+        call.isOutOfSight = false
         model.resume()
+        if screen == .phone { cards.opened(model) }
     }
 
-    /// When no screen is left, the app lets go of the computer.
+    /// When no screen is left, the app lets go of the computer, unless a call goes on.
     func hide(_ screen: Screen) {
         guard screens.remove(screen) != nil else { return }
         // Apple's rule for cars: nothing listens there without its screen.
@@ -36,9 +50,10 @@ public final class Stage {
         call.isInCar = screens.contains(.car)
         guard screens.isEmpty else { return }
         stopRinging()
-        // Nobody should be listened to who isn't looking.
+        // It goes on only where the owner can see that it does, and end it.
+        if call.isOn, cards.showsCall { return call.isOutOfSight = true }
         call.end("Your call ended when you left \(AppName.text).")
-        model.pause()
+        rest()
     }
 
     /// Another computer was chosen, or none is left.
@@ -67,6 +82,39 @@ public final class Stage {
             guard model.callable.contains(where: { $0.id == agent }) else { return model.problem = "This computer no longer has the agent you wanted to call." }
             await call.start(agent)
         }
+    }
+
+    /// Let go of the computer when nobody looks and nobody talks.
+    func rest() {
+        if screens.isEmpty, !call.isOn { model.pause() }
+    }
+
+    /// The call that went on out of sight is over.
+    private func letGo() {
+        guard call.isOutOfSight, !call.isOn else { return }
+        call.isOutOfSight = false
+        rest()
+    }
+
+    // MARK: The cards
+
+    /// The screens stand still out of sight, so the cards are told from here.
+    private func watch() {
+        withObservationTracking { tellCards() } onChange: { [weak self] in
+            // This comes just before the change, so the new state is read a moment later.
+            Task { @MainActor in
+                self?.watch()
+                self?.letGo()
+            }
+        }
+    }
+
+    private func tellCards() {
+        let isOpen = screens.contains(.phone)
+        // Read here, so a change of either comes back even while no card shows.
+        _ = (model.glance, model.address)
+        cards.keep(call, needsYou: call.isOn && !model.needs(of: call.agent).isEmpty, isOpen: isOpen)
+        cards.keep(model, isOpen: isOpen)
     }
 }
 #endif

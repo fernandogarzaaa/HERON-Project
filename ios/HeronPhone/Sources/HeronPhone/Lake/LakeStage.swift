@@ -1,4 +1,5 @@
 #if os(iOS)
+import HeronGlance
 import Metal
 import os
 import SceneKit

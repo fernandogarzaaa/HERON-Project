@@ -25,8 +25,10 @@ what it is really doing: at work, waiting for you, or at rest. Tap one to see it
 
 Open someone on the lake and choose Call. Speech is turned into words on the iPhone, the words go to your
 computer as any message does, and the answer is spoken in the voice that agent has at the Mac. When the computer
-has no voice to send, the iPhone's own is used. You can interrupt by talking, and read along. The call ends when
-the app goes to the background or after five quiet minutes. A question that needs your yes is shown on the call
+has no voice to send, the iPhone's own is used. You can interrupt by talking, and read along. The call goes
+on when you lock the phone or open another app, as long as its card shows on the Lock Screen (see below). When Live
+Activities are off for the app, or you swipe the card away, it ends. It also ends after five quiet minutes, and when
+the phone rings. A question that needs your yes is shown on the call
 and answered with a tap and Face ID, never by voice.
 
 ### Start one without opening the app
@@ -48,6 +50,37 @@ after you saw the whole address, and only addresses that were already in the con
 ### In the car
 
 See [carplay.md](carplay.md).
+
+## On the Lock Screen
+
+While your agents work, a small card with Heron stays on the Lock Screen and in the Dynamic Island: how many work, for
+how long, and in gold when something needs you. It goes away by itself ten minutes after the last one is done (up to
+four hours with a relay that doesn't know that yet). A call has a card of its own with a "Hang up" button. Nothing can
+be allowed from a card; tapping one that needs you opens the question.
+
+- iOS lets the app start a card only while it is open. So it shows work that is going on when you have the app open, and
+  not what starts at the Mac later. iOS ends a card after eight hours.
+- With the app closed, the computer keeps it up to date through the same relay as notifications, sealed with a key made
+  for that one card. This needs notifications to be on. Without news for an hour, or ten minutes when the computer can't
+  send any, the card says "Open Heron Pro for the latest".
+- It names nobody unless you turn on "Show names and titles" in Settings. Then it shows the agent's name and the
+  conversation's title. What Heron asks, commands and file names are never on it.
+- Swipe it away and it stays away until new work starts. "Show work that is going on" turns it off.
+- On iOS 18 or later it also shows on the Apple Watch.
+
+## Widgets
+
+- **The lake** (small): who needs you, how many work, or Heron asleep when all is quiet.
+- **Your team** (medium): up to three agents, and whether each needs you, works or rests.
+- **What needs you**: numbers only, for the Lock Screen.
+
+They never hold job titles, commands or file names. "Your team" has your agents' names; whether iOS covers those
+while the phone is locked is up to Settings, Face ID & Passcode. Nothing can be allowed from a widget: it
+opens the question in the app.
+
+They show what the app last heard, from its own talks with the computer, from the numbers in a notification, and from
+the short moments iOS gives the app out of sight. After an hour without news they say "Open to update" and show no
+old numbers. Forgetting a computer or choosing another removes what they had.
 
 ## Which AI gets your words
 
@@ -83,7 +116,7 @@ Mac must be awake with Heron open.
 
 ## Notifications
 
-The phone is told when Heron waits for your answer, when a job you gave from the phone is done, and what Heron would also notify you about at the Mac. A question answered at the Mac within 15 seconds is not sent. During quiet hours (`quiet_hours`) ordinary news arrives without a sound; questions and urgent news still sound.
+Each notification also carries how many agents work and how many questions wait, sealed with the rest, for the widgets. The phone is told when Heron waits for your answer, when a job you gave from the phone is done, and what Heron would also notify you about at the Mac. A question answered at the Mac within 15 seconds is not sent. During quiet hours (`quiet_hours`) ordinary news arrives without a sound; questions and urgent news still sound.
 
 Apple takes notifications only from the holder of the app's push key, so they go through a relay. Heron seals each one with a key that only your phone has: the relay and Apple see that something was sent, when, and how long it was, and not what it says. Heron's own relay is `heron-relay.heronpro.workers.dev`. Name another with `push_relay` under `[server]`, or set it to `""` to send nothing. Nothing goes there until you allow notifications on a paired phone.
 
@@ -153,6 +186,9 @@ simulator. For a real phone, put your team in `ios/Heron/Signing.local.xcconfig`
 ```
 DEVELOPMENT_TEAM = ABCDE12345
 ```
+
+The widgets and the cards (`HeronWidgets`) are built with it. What they show is in the `HeronGlance` part of
+`ios/HeronPhone`. On a real device they need an app ID with the app group: `.widgets` after the app's own.
 
 Before an upload to Apple, go through [app-review.md](../app-review.md).
 

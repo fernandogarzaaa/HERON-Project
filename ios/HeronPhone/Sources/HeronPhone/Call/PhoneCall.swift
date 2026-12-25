@@ -23,6 +23,8 @@ final class PhoneCall: AvatarVoice {
     private(set) var isConnecting = false
     /// The call goes on in the corner while the owner looks at something else.
     var isSmall = false
+    /// Nobody looks at the app, so what matters is said.
+    @ObservationIgnored var isOutOfSight = false
     private(set) var agent = "heron"
     private(set) var startedAt = Date.now
     /// The phrase the owner is saying now.
@@ -251,7 +253,7 @@ final class PhoneCall: AvatarVoice {
         asking?.cancel()
         asking = Task { [weak self] in
             do { for try await event in try await line.say(said) { self?.follow(event) } } catch {
-                if !Task.isCancelled { self?.failed(PhoneModel.describe(error)) }
+                if !Task.isCancelled { self?.failed(error) }
             }
             if !Task.isCancelled { self?.answered() }
         }
@@ -284,7 +286,7 @@ final class PhoneCall: AvatarVoice {
     /// Only the phone's screen can say yes. In the car it isn't even brought up.
     private func asksOwner() {
         guard !isInCar else { return say("I need your OK for that on your iPhone. Leave it until you've parked, and ask me again then if it's gone.") }
-        say("I need your OK for that. It's on your screen.")
+        say(isOutOfSight ? "I need your OK for that. Open \(AppName.text) to answer." : "I need your OK for that. It's on your screen.")
         onAsk?(agent)
     }
 
@@ -299,6 +301,11 @@ final class PhoneCall: AvatarVoice {
         reply.add(text)
         if let i = lines.firstIndex(where: { $0.id == answerLine }) { lines[i].text += text } else { answerLine = add(text, mine: false) }
         if let ready = reply.next() { say(ready) }
+    }
+
+    private func failed(_ error: Error) {
+        failed(PhoneModel.describe(error))
+        if isOutOfSight { say("I couldn't get an answer. Your computer may be out of reach.") }
     }
 
     private func answered() {

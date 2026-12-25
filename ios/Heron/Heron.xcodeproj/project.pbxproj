@@ -10,6 +10,10 @@
 		4E0000000000000000000001 /* HeronPhone in Frameworks */ = {isa = PBXBuildFile; productRef = 4E0000000000000000000011 /* HeronPhone */; };
 		4E0000000000000000000020 /* HeronPush in Frameworks */ = {isa = PBXBuildFile; productRef = 4E0000000000000000000021 /* HeronPush */; };
 		4E0000000000000000000022 /* HeronNotifications.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 4E0000000000000000000023 /* HeronNotifications.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		4E0000000000000000000035 /* HeronGlance in Frameworks */ = {isa = PBXBuildFile; productRef = 4E0000000000000000000034 /* HeronGlance */; };
+		4E00000000000000000000F2 /* HeronGlance in Frameworks */ = {isa = PBXBuildFile; productRef = 4E00000000000000000000F1 /* HeronGlance */; };
+		4E0000000000000000000054 /* HeronWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 4E0000000000000000000032 /* HeronWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		4E000000000000000000005C /* HeronGlance in Frameworks */ = {isa = PBXBuildFile; productRef = 4E000000000000000000005B /* HeronGlance */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -19,6 +23,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = 4E0000000000000000000025;
 			remoteInfo = HeronNotifications;
+		};
+		4E0000000000000000000057 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 4E000000000000000000000C /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 4E0000000000000000000031;
+			remoteInfo = HeronWidgets;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -30,6 +41,7 @@
 			dstSubfolderSpec = 13;
 			files = (
 				4E0000000000000000000022 /* HeronNotifications.appex in Embed Foundation Extensions */,
+				4E0000000000000000000054 /* HeronWidgets.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -44,6 +56,9 @@
 		4E0000000000000000000027 /* Heron.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Heron.entitlements; sourceTree = "<group>"; };
 		4E0000000000000000000028 /* Notifications.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Notifications.entitlements; sourceTree = "<group>"; };
 		4E0000000000000000000029 /* Notifications-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Notifications-Info.plist"; sourceTree = "<group>"; };
+		4E0000000000000000000032 /* HeronWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = HeronWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		4E000000000000000000005D /* Glance.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Glance.entitlements; sourceTree = "<group>"; };
+		4E000000000000000000005E /* Widgets-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Widgets-Info.plist"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -57,6 +72,16 @@
 			path = Notifications;
 			sourceTree = "<group>";
 		};
+		4E0000000000000000000033 /* Widgets */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Widgets;
+			sourceTree = "<group>";
+		};
+		4E00000000000000000000F0 /* Shared */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Shared;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -64,6 +89,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				4E00000000000000000000F2 /* HeronGlance in Frameworks */,
 				4E0000000000000000000001 /* HeronPhone in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -73,6 +99,15 @@
 			buildActionMask = 2147483647;
 			files = (
 				4E0000000000000000000020 /* HeronPush in Frameworks */,
+				4E000000000000000000005C /* HeronGlance in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		4E0000000000000000000037 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4E0000000000000000000035 /* HeronGlance in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -85,6 +120,10 @@
 				4E0000000000000000000005 /* App */,
 				4E000000000000000000002A /* Notifications */,
 				4E0000000000000000000027 /* Heron.entitlements */,
+				4E0000000000000000000033 /* Widgets */,
+				4E00000000000000000000F0 /* Shared */,
+				4E000000000000000000005D /* Glance.entitlements */,
+				4E000000000000000000005E /* Widgets-Info.plist */,
 				4E0000000000000000000004 /* Info.plist */,
 				4E0000000000000000000029 /* Notifications-Info.plist */,
 				4E0000000000000000000028 /* Notifications.entitlements */,
@@ -98,6 +137,7 @@
 			children = (
 				4E0000000000000000000002 /* Heron.app */,
 				4E0000000000000000000023 /* HeronNotifications.appex */,
+				4E0000000000000000000032 /* HeronWidgets.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -118,13 +158,16 @@
 			);
 			dependencies = (
 				4E000000000000000000002C /* PBXTargetDependency */,
+				4E0000000000000000000058 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				4E0000000000000000000005 /* App */,
+				4E00000000000000000000F0 /* Shared */,
 			);
 			name = Heron;
 			packageProductDependencies = (
 				4E0000000000000000000011 /* HeronPhone */,
+				4E00000000000000000000F1 /* HeronGlance */,
 			);
 			productName = Heron;
 			productReference = 4E0000000000000000000002 /* Heron.app */;
@@ -147,9 +190,33 @@
 			name = HeronNotifications;
 			packageProductDependencies = (
 				4E0000000000000000000021 /* HeronPush */,
+				4E000000000000000000005B /* HeronGlance */,
 			);
 			productName = HeronNotifications;
 			productReference = 4E0000000000000000000023 /* HeronNotifications.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		4E0000000000000000000031 /* HeronWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 4E0000000000000000000038 /* Build configuration list for PBXNativeTarget "HeronWidgets" */;
+			buildPhases = (
+				4E0000000000000000000036 /* Sources */,
+				4E0000000000000000000037 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				4E0000000000000000000033 /* Widgets */,
+				4E00000000000000000000F0 /* Shared */,
+			);
+			name = HeronWidgets;
+			packageProductDependencies = (
+				4E0000000000000000000034 /* HeronGlance */,
+			);
+			productName = HeronWidgets;
+			productReference = 4E0000000000000000000032 /* HeronWidgets.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
@@ -180,6 +247,7 @@
 			targets = (
 				4E0000000000000000000009 /* Heron */,
 				4E0000000000000000000025 /* HeronNotifications */,
+				4E0000000000000000000031 /* HeronWidgets */,
 			);
 		};
 /* End PBXProject section */
@@ -209,6 +277,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		4E0000000000000000000036 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -216,6 +291,11 @@
 			isa = PBXTargetDependency;
 			target = 4E0000000000000000000025 /* HeronNotifications */;
 			targetProxy = 4E0000000000000000000024 /* PBXContainerItemProxy */;
+		};
+		4E0000000000000000000058 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 4E0000000000000000000031 /* HeronWidgets */;
+			targetProxy = 4E0000000000000000000057 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -309,6 +389,34 @@
 			};
 			name = Release;
 		};
+		4E0000000000000000000039 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Glance.entitlements;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Widgets-Info.plist";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(HERON_PHONE_ID).widgets";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		4E000000000000000000003A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Glance.entitlements;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Widgets-Info.plist";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(HERON_PHONE_ID).widgets";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -339,6 +447,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		4E0000000000000000000038 /* Build configuration list for PBXNativeTarget "HeronWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				4E0000000000000000000039 /* Debug */,
+				4E000000000000000000003A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
@@ -357,6 +474,21 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 4E0000000000000000000010 /* XCLocalSwiftPackageReference "../HeronPhone" */;
 			productName = HeronPush;
+		};
+		4E0000000000000000000034 /* HeronGlance */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 4E0000000000000000000010 /* XCLocalSwiftPackageReference "../HeronPhone" */;
+			productName = HeronGlance;
+		};
+		4E00000000000000000000F1 /* HeronGlance */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 4E0000000000000000000010 /* XCLocalSwiftPackageReference "../HeronPhone" */;
+			productName = HeronGlance;
+		};
+		4E000000000000000000005B /* HeronGlance */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 4E0000000000000000000010 /* XCLocalSwiftPackageReference "../HeronPhone" */;
+			productName = HeronGlance;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

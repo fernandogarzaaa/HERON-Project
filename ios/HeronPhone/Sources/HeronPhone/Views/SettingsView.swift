@@ -5,10 +5,13 @@ import SwiftUI
 /// The computers this phone knows, and how it behaves.
 struct SettingsView: View {
     let model: PhoneModel
+    let cards: CardKeeper
     let read: (String) -> Void
     @AppStorage(Buzz.key) private var buzzes = true
     @AppStorage(CarRules.seen) private var carSeen = false
     @AppStorage(CarRules.whileLocked) private var carWhileLocked = false
+    @AppStorage(CardChoice.work) private var showsWork = true
+    @AppStorage(CardChoice.names) private var showsNames = false
     @State private var approves = false
     @State private var forgets: Computer?
     @Environment(\.dismiss) private var dismiss
@@ -40,6 +43,15 @@ struct SettingsView: View {
                         Text("Off, a call in the car starts only while this iPhone is unlocked. On, anyone in your car can talk to your agents while it is connected. Neither way can anything be allowed from the car.")
                     }
                 }
+                Section {
+                    Toggle(isOn: $showsWork) { Label("Show work that is going on", systemImage: "lock.iphone") }
+                    Toggle(isOn: $showsNames) { Label("Show names and titles", systemImage: "text.below.photo") }
+                } header: { Text("Lock Screen") } footer: {
+                    Text(showsNames ? "Anyone who sees your phone can read who is working and what the conversation is called. What Heron asks is never shown there."
+                         : "The Lock Screen shows how many are working and whether something needs you. It names nobody.")
+                }
+                .onChange(of: showsWork) { cards.chose(model) }
+                .onChange(of: showsNames) { cards.chose(model) }
                 Section {
                     ForEach(model.computers) { computer in
                         row(computer.id, model.label(computer), computer.hosts.first ?? "")
