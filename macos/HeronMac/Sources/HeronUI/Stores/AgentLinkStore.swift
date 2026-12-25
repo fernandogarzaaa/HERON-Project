@@ -152,8 +152,11 @@ public final class AgentLinkStore {
     /// Settings says this while Screen Recording is not allowed.
     public static let meetRuleOffLine = "Google Meet calls are not noticed: Screen Recording is off. Everything else works."
 
+    /// Settings says this while the camera and microphone are left to another app.
+    public static let steppingAsideLine = "Another app is using the camera or microphone. Heron comes back by itself when it is done."
+
     /// What the menu bar shows.
-    public enum Status: Equatable, Sendable { case off, paused, locked, watching, listening, speaking }
+    public enum Status: Equatable, Sendable { case off, paused, locked, steppingAside, watching, listening, speaking }
 
     /// What the core last said about the desk (`presence` event).
     public struct DeskPresence: Equatable, Sendable {
@@ -190,6 +193,7 @@ public final class AgentLinkStore {
     @ObservationIgnored private let audio: AudioOut?
     @ObservationIgnored private let permissions: any AgentLinkPermissions
     @ObservationIgnored private let watcher: any SessionWatching
+    @ObservationIgnored private let mac: any MacInUse
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let tickEvery: Duration?
@@ -200,7 +204,8 @@ public final class AgentLinkStore {
     /// - Parameters:
     ///   - tickEvery: how often calls and an empty desk are looked at again. Nil in tests, which call `tick()` themselves.
     public init(client: any CoreClientProtocol, observer: PresenceObserver, listener: DeskListener, audio: AudioOut?,
-                permissions: any AgentLinkPermissions, watcher: any SessionWatching, identity: IdentityStore? = nil,
+                permissions: any AgentLinkPermissions, watcher: any SessionWatching, mac: any MacInUse = IdleMac(),
+                identity: IdentityStore? = nil,
                 defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init, tickEvery: Duration? = .seconds(2)) {
         self.client = client
         self.observer = observer
@@ -210,6 +215,7 @@ public final class AgentLinkStore {
         self.audio = audio
         self.permissions = permissions
         self.watcher = watcher
+        self.mac = mac
         self.defaults = defaults
         self.now = now
         self.tickEvery = tickEvery
@@ -220,6 +226,11 @@ public final class AgentLinkStore {
             guard let faces else { self?.listener.setPresent(false, graceful: false); return }
             self?.listener.setPresent(faces > 0)
         }
+        observer.neededElsewhere = { [weak self] heronHasIt in
+            guard let self else { return false }
+            return self.listener.isOnCall || self.mac.cameraIsTaken(heronHasIt: heronHasIt)
+        }
+        listener.othersPlay = { [weak self] in self?.mac.soundIsPlaying() }
         listener.onStop = { [weak self] in self?.audio?.stop() }
         listener.onMuted = { [weak self] untilMs in self?.muted(untilMs: untilMs) }
         // Only scores leave the Mac: presence carries the latest one-face score, a phrase its face span and voice score.
@@ -236,8 +247,8 @@ public final class AgentLinkStore {
             CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
         })
         let permissions = SystemAgentLinkPermissions()
-        let listener = DeskListener(capture: SystemDeskCapture(shared: shared), calls: CoreAudioCallDetector(screenRecording: permissions),
-                                    client: client)
+        let calls = CoreAudioCallDetector(screenRecording: permissions)
+        let listener = DeskListener(capture: SystemDeskCapture(shared: shared), calls: calls, client: client)
         // Identity models ship in the app (Contents/Resources/identity). Without them nothing is scored or looked at, and
         // Settings says so.
         var scorer: CoreMLIdentityScorer?
@@ -260,7 +271,8 @@ public final class AgentLinkStore {
                                      unavailable: unavailable, shutter: { NSSound(named: "Grab")?.play() })
         store.identity = identity
         return AgentLinkStore(client: client, observer: observer, listener: listener, audio: audio,
-                              permissions: permissions, watcher: SystemSessionWatcher(), identity: identity, defaults: defaults)
+                              permissions: permissions, watcher: SystemSessionWatcher(), mac: SystemMacInUse(), identity: identity,
+                              defaults: defaults)
     }
 
     // MARK: What the menu and Settings show
@@ -270,6 +282,7 @@ public final class AgentLinkStore {
         if isLocked { return .locked }
         if isPaused { return .paused }
         if audio?.isSpeaking == true { return .speaking }
+        if observer.isSteppingAside { return .steppingAside }
         return listener.isCapturing ? .listening : .watching
     }
 
@@ -279,6 +292,7 @@ public final class AgentLinkStore {
         case .off: "Agent Link is off"
         case .paused: "Paused"
         case .locked: "Locked"
+        case .steppingAside: "Waiting for another app"
         case .watching: "Watching"
         case .listening: "Listening"
         case .speaking: "Speaking"
@@ -367,8 +381,9 @@ public final class AgentLinkStore {
         isPaused = false
         isLocked = false
         watcher.start { [weak self] locked in self?.screenLockChanged(locked) }
-        observer.start()
+        // The listener first: it finds out whether a call is on, which the camera stays out of too.
         listener.start()
+        observer.start()
         startTicking()
     }
 
@@ -452,13 +467,29 @@ public final class AgentLinkStore {
 
     /// A `speak` event: something Heron says unasked. Said once, and only while Agent Link runs and is neither paused, locked
     /// nor muted. The core has checked quiet hours, the hourly limit and its own mute; the app keeps to the screen and Pause.
-    public func speak(_ text: String, seq: Int) {
+    /// Returns false when it was kept quiet because the owner is on a call or another app plays sound: `quietLine` is
+    /// to be shown.
+    @discardableResult
+    public func speak(_ text: String, seq: Int) -> Bool {
         if seq > 0 {
-            guard seq > lastSpokenSeq else { return }
+            guard seq > lastSpokenSeq else { return true }
             lastSpokenSeq = seq
         }
-        guard isOn, !isPaused, !isLocked, mutedLine == nil else { return }
+        guard isOn, !isPaused, !isLocked, mutedLine == nil else { return true }
+        if listener.isOnCall || mac.soundIsPlaying() == true { return false }
         audio?.enqueue(text)
+        return true
+    }
+
+    /// What is shown in place of a spoken alert. Never what was to be said: that may name a meeting or a sender, for the owner
+    /// alone, and a notification stays on a screen that others may see.
+    public static func quietLine(kind: String) -> String? {
+        switch kind {
+        case "brief": "Your brief is on screen."
+        case "meeting": "Your meeting starts in 5 minutes."
+        case "urgent": "You have an urgent email."
+        default: nil
+        }
     }
 
     /// The event stream restarted its numbering.
@@ -473,9 +504,10 @@ public final class AgentLinkStore {
     public func tick() {
         // Screen Recording can be given or taken away in System Settings while Agent Link runs.
         if isOn { screenRecordingOff = !permissions.screenRecordingGranted }
-        // The camera first: a camera that went quiet is closed, and that empties the desk before the listener looks at it.
-        observer.tick()
+        // The listener first: it finds out whether a call is on, which the camera leaves too. A camera that closes empties the
+        // desk at once, and the microphone closes with it.
         listener.tick()
+        observer.tick()
     }
 
     private func startTicking() {

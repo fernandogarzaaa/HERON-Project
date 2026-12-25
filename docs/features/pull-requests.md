@@ -6,6 +6,10 @@ It is off until you turn it on, for one pull request at a time.
 
 ## Use it
 
+In the Mac app, open "Look at changes" in the copy's conversation. Under the pull request are three
+switches: fix what checks and reviewers find, send the fixes without asking, and merge when everything
+passed. In Terminal:
+
 ```bash
 heron copy publish 3f2a                       # opens the pull request
 heron copy look-after 3f2a                    # Heron prepares fixes, you send them
