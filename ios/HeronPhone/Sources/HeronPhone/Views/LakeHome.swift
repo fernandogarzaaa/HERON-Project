@@ -500,7 +500,7 @@ struct LakeHome: View {
                         .frame(minHeight: 44).contentShape(.rect)
                     }
                     .accessibilityLabel(one.ticks.map { "\(one.title), \($0.done) of \($0.of) done" } ?? one.title).accessibilityHint("Opens this page")
-                    .position(x: min(max(at.x, 72), max(72, size.width - 72)), y: at.y - 12)
+                    .position(x: min(max(at.x, 72), max(72, size.width - 72)), y: at.y - 56)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
