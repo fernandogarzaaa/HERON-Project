@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).glance</string>
+	</array>
+	<key>CFBundleDisplayName</key>
+	<string>$(APP_NAME)</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>app.heron.phone.pair</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>heron</string>
+			</array>
+		</dict>
+	</array>
+	<key>HeronGroup</key>
+	<string>group.$(HERON_PHONE_ID)</string>
+	<!-- What Siri also takes for the app's name. -->
+	<key>INAlternativeAppNames</key>
+	<array>
+		<dict>
+			<key>INAlternativeAppName</key>
+			<string>Heron</string>
+		</dict>
+	</array>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<!-- The owner's computer may be at any address, and it makes its own certificate, which iOS would refuse.
+	     The app accepts only the one certificate whose fingerprint was in the scanned code (PinnedTrust), and
+	     never uses plain HTTP. -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>When you ask about your day, $(APP_NAME) reads your events and sends them to your computer and the AI it uses. It adds an event only after you say yes to it.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>$(APP_NAME) uses the camera to scan the pairing code on your computer.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>$(APP_NAME) checks that it is you before you allow something on your computer.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>$(APP_NAME) talks to your own computer on this network.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>$(APP_NAME) starts the jobs you set for a place when you arrive there or leave, also while the app is closed. The place's coordinates stay on this iPhone.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>When you ask about what is near you, $(APP_NAME) tells your computer and the AI it uses which part of town you are in. It is also needed for jobs that start at a place.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>$(APP_NAME) listens to you while you are on a call with one of your agents. The sound is never saved.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>When you ask about your reminders, $(APP_NAME) reads the open ones and sends them to your computer and the AI it uses. It adds a reminder only after you say yes to it.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>$(APP_NAME) turns what you say on a call into words on this phone, and sends your computer the words, not the sound.</string>
+	<!-- The car's screen. It stays asleep until Apple has granted the CarPlay entitlement: docs/features/carplay.md. -->
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<true/>
+		<key>UISceneConfigurations</key>
+		<dict>
+			<key>CPTemplateApplicationSceneSessionRoleApplication</key>
+			<array>
+				<dict>
+					<key>UISceneClassName</key>
+					<string>CPTemplateApplicationScene</string>
+					<key>UISceneConfigurationName</key>
+					<string>Car</string>
+					<key>UISceneDelegateClassName</key>
+					<string>$(PRODUCT_MODULE_NAME).CarSceneDelegate</string>
+				</dict>
+			</array>
+		</dict>
+	</dict>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>UIBackgroundModes</key>
+	<array>
+		<!-- A call goes on when the phone locks, with a card on the Lock Screen that ends it. -->
+		<string>audio</string>
+		<string>fetch</string>
+	</array>
+</dict>
+</plist>

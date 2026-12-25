@@ -11,6 +11,7 @@ recordings and documents.
 - "Hey Mango", "Mango?" followed by the question, and an agent's call names work too. In Talk a name
   counts only when it sounds like calling someone, so "Mango smoothies are good" goes to the agent
   you were talking with. Hands-free, words with no name are ignored, as before.
+- To keep talking without pressing anything, [call the agent](voice-calls.md).
 - A new agent gets a voice no other agent has. Change it on the Agents screen. Voices that differ
   need Kokoro, which is in the Apple silicon app. Elsewhere all agents share the Mac's voice.
 - The reply is said sentence by sentence while it is written. Code, tables and web addresses are
