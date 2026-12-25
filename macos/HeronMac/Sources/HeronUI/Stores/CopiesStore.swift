@@ -7,7 +7,7 @@ import HeronCore
 @MainActor
 @Observable
 public final class CopiesStore {
-    public enum Work: Equatable, Sendable { case looking, saving, updating, bringingIn, publishing, discarding }
+    public enum Work: Equatable, Sendable { case looking, saving, updating, bringingIn, publishing, discarding, caring }
 
     public let client: any CoreClientProtocol
     public private(set) var copies: [ProjectCopy] = []
@@ -16,7 +16,9 @@ public final class CopiesStore {
     /// The next new conversation gets a copy of its own.
     public var startsInCopy = false
     /// The project it copies. Nil is Heron's working folder.
-    public var folder: URL?
+    public var folder: URL? { didSet { if folder != oldValue { branch = nil } } }
+    /// The branch it starts from. Nil is the one the project is on.
+    public var branch: String?
 
     /// The copy being looked at, and its changes. Every action below is about exactly these changes.
     public private(set) var openID: String?
@@ -47,8 +49,9 @@ public final class CopiesStore {
     /// The conversation a first message goes to, when the owner asked for a copy. Nil when they did not.
     public func startIfAsked(for words: String) async throws -> String? {
         guard startsInCopy else { return nil }
-        let copy = try await client.startCopy(folder: folder?.path, name: words)
+        let copy = try await client.startCopy(folder: folder?.path, name: words, branch: branch)
         startsInCopy = false
+        branch = nil
         await load()
         await look(at: copy.sessionId)
         if let left = copy.uncommitted, left > 0 {
@@ -127,6 +130,16 @@ public final class CopiesStore {
             self.pullRequest = published.url.flatMap(URL.init(string:)).flatMap { $0.scheme == "https" ? $0 : nil }
             self.done = published.note ?? (self.pullRequest == nil ? "Published \(published.branch)." : "Published, with a pull request.")
         }
+    }
+
+    /// What Heron may do with the open copy's pull request.
+    public func lookAfter(_ care: PullRequestCare) async {
+        guard work == nil, let id = openID else { return }
+        work = .caring
+        defer { work = nil }
+        forget()
+        do { try await client.lookAfterCopy(id: id, care) } catch { self.error = describe(error) }
+        await load()
     }
 
     /// Brings the project's newer commits into the copy. What is not saved yet is saved first.

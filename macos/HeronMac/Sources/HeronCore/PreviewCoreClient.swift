@@ -462,7 +462,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func inherit(_ request: InheritRequest) async throws -> Data {
         if let hook = lock.withLock({ inheritHook }), let data = try await hook(request) { return data }
-        guard request == .sessions else { throw CoreError.failed("The preview has no sessions from other tools.") }
+        guard case .sessions = request else { throw CoreError.failed("The preview has no sessions from other tools.") }
         return Data(#"{"enabled":false,"days":14,"on_limit":"auto","tools":[],"sessions":[]}"#.utf8)
     }
 
