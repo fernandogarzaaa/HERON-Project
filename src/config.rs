@@ -437,6 +437,9 @@ pub struct AgentConfig {
     /// Local quiet hours for the phone, `HH:MM-HH:MM`. Empty means the phone is not held.
     /// A high alert is still sent. The window may cross midnight (`22:00-07:00`).
     pub quiet_hours: String,
+    /// Keep working while the owner is away: a team that a restart or sleep cut off goes on by itself. In the
+    /// Mac app the same switch keeps the Mac awake. Off until the owner turns it on.
+    pub keep_working: bool,
     /// A local reviewer that can turn an Allow into an Ask, and cannot do the reverse.
     /// Off until the owner turns it on. It does not call a model.
     pub local_reviewer: bool,
@@ -527,10 +530,15 @@ pub struct ServerConfig {
     /// a server. The Mac finds its own addresses.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub phone_host: Option<String>,
-    /// The relay that hands sealed notifications to Apple . Heron's own when this is not set;
+    /// The relay that hands sealed notifications to Apple (`packaging/relay`). Heron's own when this is not set;
     /// an empty text sends none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub push_relay: Option<String>,
+    /// The relay the owner's phones come in through when they are away from home. It carries their
+    /// HTTPS and can't read it. Heron's own when this is not set; with an empty text a phone needs the
+    /// same network or Tailscale.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phone_relay: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -718,6 +726,7 @@ impl Default for AgentConfig {
             watch_calendar_conflicts: false,
             watch_urgent_mail: false,
             quiet_hours: String::new(),
+            keep_working: false,
             local_reviewer: false,
             wake_word: false,
             wake_phrase: "heron".into(),
@@ -805,7 +814,7 @@ impl Default for PermissionConfig {
 
 impl Default for ServerConfig {
     fn default() -> Self {
-        ServerConfig { bind: "127.0.0.1".into(), port: 7878, approval_timeout_secs: 900, tls_cert: None, tls_key: None, allow_plain_http: false, phone_host: None, push_relay: None }
+        ServerConfig { bind: "127.0.0.1".into(), port: 7878, approval_timeout_secs: 900, tls_cert: None, tls_key: None, allow_plain_http: false, phone_host: None, push_relay: None, phone_relay: None }
     }
 }
 
@@ -1362,6 +1371,9 @@ impl Config {
 
     /// Where secrets are kept on this computer, for display.
     pub fn secret_storage(&self) -> &'static str {
+        if cfg!(not(any(target_os = "macos", windows))) && crate::file_vault::key_file().is_some() {
+            return "an encrypted vault in the Heron folder";
+        }
         vault::NAME
     }
 
@@ -1369,12 +1381,12 @@ impl Config {
     ///
     /// Config::store_secret intentionally has a file fallback for legacy model
     /// keys. Connector/web-login credentials MUST NOT use that fallback:
-    /// on Linux, until a native Secret Service or encrypted vault backend is
-    /// implemented, storing a new connector API key is refused.
+    /// on Linux without the encrypted vault (`HERON_VAULT_KEY_FILE`, see
+    /// `file_vault.rs`), storing a new connector API key is refused.
     pub fn store_vault_only_secret(&self, name: &str, value: &str) -> Result<()> {
         let _one_at_a_time = LEGACY_SECRETS_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         if !self.vault_available() {
-            anyhow::bail!("Secure connector vault is not available on this OS. A native Secret Service or encrypted vault must be configured first.");
+            anyhow::bail!("Secure connector vault is not available on this OS. An encrypted vault must be configured first (HERON_VAULT_KEY_FILE, see docs/features/cloud-bots.md).");
         }
         let _file_lock = self.lock_legacy_secrets_file()?;
         self.ensure_home()?;
@@ -1431,7 +1443,7 @@ impl Config {
 
     /// Whether vault-only entries can be written here: an OS vault, or (tests only) the test vault.
     pub(crate) fn vault_available(&self) -> bool {
-        (cfg!(any(target_os = "macos", windows)) && crate::test_isolation::may_write_vault()) || self.test_vault_enrolled()
+        (cfg!(any(target_os = "macos", windows)) && crate::test_isolation::may_write_vault()) || crate::file_vault::key_file().is_some() || self.test_vault_enrolled()
     }
 
     /// Whether this home uses the in-memory test vault. Always false outside tests.
@@ -1861,7 +1873,7 @@ fn vault_usable(home: &Path) -> bool {
         return true;
     }
     let _ = home;
-    cfg!(any(target_os = "macos", windows))
+    cfg!(any(target_os = "macos", windows)) || crate::file_vault::key_file().is_some()
 }
 
 /// Run one credential-store call and give up if it has not answered. The Security framework waits
@@ -1982,9 +1994,15 @@ mod vault_backend {
 
 #[cfg(not(any(target_os = "macos", windows)))]
 mod vault {
+    use crate::file_vault::FileVault;
     use std::path::Path;
 
     pub const NAME: &str = "an owner-only file in the Heron folder";
+
+    /// The encrypted vault, when the owner set one up (a Heron on a server).
+    fn file_vault(home: &Path) -> Option<Result<FileVault, String>> {
+        Some(FileVault::open(home, &crate::file_vault::key_file()?).map_err(|e| format!("{e:#}")))
+    }
 
     pub fn get(home: &Path, name: &str) -> Option<String> {
         crate::test_isolation::refuse_real_data_dir(home);
@@ -1992,8 +2010,7 @@ mod vault {
         if super::test_vault::enrolled(home) {
             return super::test_vault::read(home, name).ok().flatten();
         }
-        let _ = (home, name);
-        None
+        get_checked(home, name).ok().flatten()
     }
     pub fn set(home: &Path, name: &str, value: &str) -> bool {
         set_verified(home, name, value).is_ok()
@@ -2004,8 +2021,10 @@ mod vault {
         if super::test_vault::enrolled(home) {
             return super::test_vault::read(home, name);
         }
-        let _ = (home, name);
-        Err("Secure OS vault is not available on this platform.".into())
+        match file_vault(home) {
+            Some(vault) => Ok(vault?.read(name).map_err(|e| format!("{e:#}"))?.filter(|v| !v.is_empty())),
+            None => Err("Secure OS vault is not available on this platform.".into()),
+        }
     }
     pub fn set_verified(home: &Path, name: &str, value: &str) -> Result<(), String> {
         crate::test_isolation::refuse_real_data_dir(home);
@@ -2013,8 +2032,10 @@ mod vault {
         if super::test_vault::enrolled(home) {
             return super::test_vault::write(home, name, value);
         }
-        let _ = (home, name, value);
-        Err("Secure OS vault is not available on this platform.".into())
+        match file_vault(home) {
+            Some(vault) => vault?.write(name, value).map_err(|e| format!("{e:#}")),
+            None => Err("Secure OS vault is not available on this platform.".into()),
+        }
     }
     pub fn delete(home: &Path, name: &str) -> Result<(), String> {
         crate::test_isolation::refuse_real_data_dir(home);
@@ -2022,8 +2043,10 @@ mod vault {
         if super::test_vault::enrolled(home) {
             return super::test_vault::delete(home, name);
         }
-        let _ = (home, name);
-        Ok(())
+        match file_vault(home) {
+            Some(vault) => vault?.delete(name).map_err(|e| format!("{e:#}")),
+            None => Ok(()),
+        }
     }
 }
 
@@ -2080,6 +2103,7 @@ watch_next_meeting = false           # a note before the next event; calendar te
 watch_calendar_conflicts = false
 watch_urgent_mail = false            # a note when the subject says urgent; the message is not opened
 quiet_hours = ""                     # phone hold, HH:MM-HH:MM, may cross midnight; empty = off. High alerts still send
+keep_working = false                 # when true, a bot team that a restart or sleep cut off goes on by itself
 local_reviewer = false               # when true, an allowed change or send becomes an ask. It cannot allow more
 wake_word = false                    # opt-in. The phrase is matched on this computer and never approves
 wake_phrase = "heron"
@@ -2109,6 +2133,7 @@ port = 7878
 # allow_plain_http = false           # true only on a network that encrypts by itself, such as Tailscale
 # phone_host = "heron.example.com"   # where your phone reaches a Heron on a server; your Mac needs none
 # push_relay = "https://..."          # your own relay for notifications to your phone; "" sends none
+# phone_relay = "https://..."         # your own relay for reaching this computer from anywhere; "" uses none
 
 # AXIOM, the built-in token saver, for every model provider. On by default. See docs/axiom.md.
 # [axiom]
