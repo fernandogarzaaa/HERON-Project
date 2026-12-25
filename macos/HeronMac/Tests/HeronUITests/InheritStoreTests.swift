@@ -51,7 +51,7 @@ final class InheritStoreTests: XCTestCase {
         XCTAssertEqual(store.unreadableTools, ["Cline"])
         await store.setOn(true)
         XCTAssertTrue(store.isAsking)
-        XCTAssertEqual(core.requests, [.sessions], "asking changes nothing")
+        XCTAssertEqual(core.requests, [.sessions()], "asking changes nothing")
         await store.confirm()
         XCTAssertFalse(store.isAsking)
         XCTAssertTrue(store.isOn)
@@ -99,6 +99,21 @@ final class InheritStoreTests: XCTestCase {
         core.refuse(nil)
         await model.continueInherited(session)
         XCTAssertEqual(model.selection, .chat)
+    }
+
+    func test_finishedSessionsAreAskedForAndContinuedInACopy() async throws {
+        let (store, core) = makeStore()
+        await store.confirm()
+        await store.setShowsFinished(true)
+        XCTAssertEqual(core.requests.last, .sessions(all: true))
+        var session = try XCTUnwrap(store.sessions.first)
+        _ = await store.resume(session, copy: true)
+        XCTAssertEqual(core.requests.last, .resume(key: "claude:1", account: nil, copy: true))
+        session.stop.why = "finished"
+        XCTAssertTrue(session.canContinue)
+        XCTAssertEqual(InheritStore.reason(session), "Finished its last request")
+        session.stop.why = "running"
+        XCTAssertFalse(session.canContinue)
     }
 
     func test_theReasonAndThePlaceReadAsWords() async throws {

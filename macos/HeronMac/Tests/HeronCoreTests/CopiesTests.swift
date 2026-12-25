@@ -30,5 +30,18 @@ final class CopiesTests: XCTestCase {
         XCTAssertEqual(CopyRequest.discard(id: "s", sure: true).wire.query, [URLQueryItem(name: "sure", value: "true")])
         XCTAssertTrue(CopyRequest.discard(id: "s", sure: false).wire.query.isEmpty)
         XCTAssertNil(CopyRequest.start(folder: nil, name: "x").wire.body?["folder"])
+        XCTAssertEqual(CopyRequest.start(folder: nil, name: "x", branch: "dev").wire.body?["branch"] as? String, "dev")
+        XCTAssertEqual(CopyRequest.branches(folder: "/a b").wire.query, [URLQueryItem(name: "folder", value: "/a b")])
+        let care = CopyRequest.lookAfter(id: "s", PullRequestCare(on: true, merge: "merge")).wire
+        XCTAssertEqual(care.path, "/copies/s/look-after")
+        XCTAssertEqual(care.body?["merge"] as? String, "merge")
+        XCTAssertEqual(PullRequestCare(on: false, push: true, merge: "merge"), PullRequestCare(on: false), "off is off")
+    }
+
+    func test_thePullRequestOfACopyIsRead() throws {
+        let copy = try CoreWire.decode(ProjectCopy.self, Data(#"{"session_id":"s","title":"T","project":"/p","path":"/c","branch":"heron/t","from_branch":"main","conflicts":[],"created_at":1795003200,"doing":"idle","part_of":"Ship the shop","pull_request":{"url":"https://github.com/o/shop/pull/7","on":true,"push":false,"merge":"squash","stage":"watching","note":"Checks are running.","tries":0,"outsiders":0}}"#.utf8))
+        XCTAssertEqual(copy.pullRequest?.care, PullRequestCare(on: true, merge: "squash"))
+        XCTAssertEqual(copy.pullRequest?.ended, false)
+        XCTAssertEqual(copy.partOf, "Ship the shop")
     }
 }
