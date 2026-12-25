@@ -1456,10 +1456,9 @@ impl Agent {
             }
             // Code mode: every call the program makes comes back through this function.
             if name == crate::code_mode::RUN_PROGRAM && self.cfg.agent.code_mode {
-                let (text, settled) = self.run_program(&args, ctx, &call.id, sink).await;
-                let tainted = crate::context_arch::text_is_outside(&text);
-                let text = self.present_tool_output(ctx, name, &text, tainted).await;
-                return Done::clean(text, settled);
+                let (text, settled, outside) = self.run_program(&args, ctx, &call.id, sink).await;
+                let text = self.present_tool_output(ctx, name, &text, outside).await;
+                return Done { text, settled, outside };
             }
             let Some(tool) = self.tools.get(name) else {
                 let text = crate::slips::unknown_tool(name, &self.tools.names());
