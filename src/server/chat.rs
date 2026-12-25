@@ -786,6 +786,18 @@ pub(super) struct UndoBody {
     checkpoint: Option<String>,
 }
 
+/// The conversation whose last file change an undo in `id` takes back. In a team chat each bot's
+/// changes are kept under that bot's own conversation, so it is the one with the newest change.
+fn undo_session(store: &crate::store::Store, id: &str) -> String {
+    let Ok(Some(team)) = crate::team::load(store, id) else { return id.to_string() };
+    team.members
+        .iter()
+        .filter_map(|m| store.last_checkpoint(&m.session).ok().flatten().map(|saved| (saved.0, m.session.clone())))
+        .max_by_key(|(newest, _)| *newest)
+        .map(|(_, session)| session)
+        .unwrap_or_else(|| id.to_string())
+}
+
 pub(super) async fn undo(State(st): super::S, Json(b): Json<UndoBody>) -> super::ApiResult {
     use crate::tools::fs::Undo;
     let agent = st.app.agent(Arc::new(crate::permissions::DenyAll));
@@ -794,7 +806,8 @@ pub(super) async fn undo(State(st): super::S, Json(b): Json<UndoBody>) -> super:
         (true, Some(id)) => Some(id),
         (true, None) => return Err(super::ApiError(StatusCode::BAD_REQUEST, "restoring anyway needs the checkpoint that was asked about".into())),
     };
-    Ok(Json(match crate::tools::fs::undo(&agent.tool_ctx(&b.session_id), restore_anyway)? {
+    let session = undo_session(&st.app.store, &b.session_id);
+    Ok(Json(match crate::tools::fs::undo(&agent.tool_ctx(&session), restore_anyway)? {
         Undo::Nothing => json!({"undone": null}),
         Undo::Done(said) => json!({"undone": said}),
         Undo::Conflict { id, why } => json!({"undone": null, "conflict": why, "checkpoint": id}),

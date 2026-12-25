@@ -1081,6 +1081,28 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.send("GET", &format!("/teams/{chat}"), Value::Null).await.status, 404);
     }
 
+    /// Undo in a team chat takes back the newest change any of its bots made.
+    #[tokio::test]
+    async fn undo_in_a_team_chat_restores_what_a_bot_changed_last() {
+        use crate::team::{Member, Status, Team};
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let member = |name: &str| Member { name: name.into(), agent: None, account: "settings".into(), roles: vec![], session: format!("{name}-own"), covering: None, seen: 0 };
+        crate::team::save(&h.app.store, &Team { session: "chat".into(), members: vec![member("a"), member("b")], tasks: vec![], status: Status::Done, answered: 0, turn: 0, turn_after: 0 }).unwrap();
+        let (first, second) = (h.app.workspace.join("first.txt"), h.app.workspace.join("second.txt"));
+        std::fs::write(&first, "changed by a").unwrap();
+        std::fs::write(&second, "changed by b").unwrap();
+        h.app.store.save_checkpoint("a-own", &first.to_string_lossy(), Some(b"before a"), None).unwrap();
+        h.app.store.save_checkpoint("b-own", &second.to_string_lossy(), Some(b"before b"), None).unwrap();
+        let undone = h.json("POST", "/undo", json!({"session_id": "chat"})).await;
+        assert!(undone["undone"].is_string(), "{undone}");
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "before b");
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "changed by a");
+        let undone = h.json("POST", "/undo", json!({"session_id": "chat"})).await;
+        assert!(undone["undone"].is_string(), "{undone}");
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "before a");
+        assert!(h.json("POST", "/undo", json!({"session_id": "chat"})).await["undone"].is_null());
+    }
+
     #[tokio::test]
     async fn a_team_can_work_in_one_copy_that_its_chat_owns() {
         let copies = tempfile::tempdir().unwrap();
