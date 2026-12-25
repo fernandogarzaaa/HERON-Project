@@ -1296,7 +1296,7 @@ mod tests {
 
 /// Upgrades, copies and restores, tried against a database built exactly as Heron 0.1.0 built it.
 #[cfg(test)]
-mod upgrade_tests {
+pub(crate) mod upgrade_tests {
     use super::*;
 
     const RELEASED: &str = include_str!("../../tests/fixtures/schema-v0.1.0.sql");
@@ -1690,15 +1690,16 @@ mod upgrade_tests {
         assert_eq!(kept, 1, "the unreadable row is kept, not deleted");
     }
 
-    #[test]
-    fn nothing_is_stored_unencrypted_when_the_key_cannot_be_read() {
+    /// A store on a file whose key is in a credential store that does not answer, as under a locked
+    /// Keychain, with one conversation that holds one message. Also the folder to make it answer again.
+    pub(crate) fn store_with_an_unreadable_key(dir: &std::path::Path) -> (Store, String, PathBuf) {
         use crate::config::test_vault;
-        let dir = tempfile::tempdir().unwrap();
-        let (first, second) = (dir.path().join("first"), dir.path().join("second"));
+        let (first, second) = (dir.join("first"), dir.join("second"));
         std::fs::create_dir_all(&first).unwrap();
         std::fs::create_dir_all(&second).unwrap();
         let id = {
             let s = Store::open(&first.join("heron.db")).unwrap();
+            crate::risk_notice::accept_current(&s).unwrap();
             let id = s.create_session("notes", "user").unwrap();
             s.append_message(&id, &Message::user("before")).unwrap();
             id
@@ -1708,18 +1709,31 @@ mod upgrade_tests {
                 std::fs::copy(first.join(name), second.join(name)).unwrap();
             }
         }
-        // The second folder's key is in a credential store that does not answer, as under a locked Keychain.
         let canonical = dunce::canonicalize(&second).unwrap();
         test_vault::enroll(&canonical);
         test_vault::write(&canonical, "heron_db_key", &"ab".repeat(32)).unwrap();
         test_vault::set_unreadable(&canonical, "heron_db_key", true);
-        let s = Store::open(&second.join("heron.db")).unwrap();
+        (Store::open(&second.join("heron.db")).unwrap(), id, canonical)
+    }
+
+    #[test]
+    fn nothing_is_stored_unencrypted_when_the_key_cannot_be_read() {
+        use crate::config::test_vault;
+        let dir = tempfile::tempdir().unwrap();
+        let (s, id, canonical) = store_with_an_unreadable_key(dir.path());
+        let second = canonical.clone();
         assert!(s.load_messages(&id).is_err());
         assert!(s.append_message(&id, &Message::user("a secret plan")).is_err());
         assert!(s.park_approval(&id, "shell", "echo a secret plan", "s", "d", "exec", false, "desktop").is_err());
         let plain: i64 = s.db().query_row("SELECT (SELECT COUNT(*) FROM messages WHERE json LIKE '%secret plan%') + (SELECT COUNT(*) FROM approvals WHERE args LIKE '%secret plan%')", [], |r| r.get(0)).unwrap();
         assert_eq!(plain, 0, "no plain text reached the file");
         assert!(!second.join("db.key").exists(), "and no second key was made");
+        // An action that already ran is recorded as done, with a note where its result would be.
+        s.db().execute("INSERT INTO approvals(ts, session_id, tool, args, summary, detail, risk, tainted, origin, status) VALUES (1, ?, 'shell', 'a', 's', 'd', 'exec', 0, 'desktop', 'running')", [&id]).unwrap();
+        let parked = s.db().last_insert_rowid();
+        s.resolve_approval(parked, "done", Some("a secret plan, carried out")).unwrap();
+        let (status, result): (String, String) = s.db().query_row("SELECT status, result FROM approvals WHERE id=?", [parked], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((status.as_str(), result.as_str()), ("done", AUDIT_TEXT_NOT_SAVED));
         // The activity log keeps the entry and says its text was not saved; the chain still checks.
         s.audit(&id, "shell", "echo a secret plan", "allowed", "a secret plan");
         let (tool, args, result): (String, String, String) = s.db().query_row("SELECT tool, args, result FROM audit ORDER BY id DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();

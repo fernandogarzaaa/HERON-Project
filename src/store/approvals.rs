@@ -118,7 +118,9 @@ impl Store {
 
 
     pub fn resolve_approval(&self, id: i64, status: &str, result: Option<&str>) -> Result<()> {
-        let result = result.map(|text| self.seal_text(text)).transpose()?;
+        // The action has already run or been refused: the status is always written. A result that
+        // cannot be sealed is replaced by a note, never stored as plain text.
+        let result = result.map(|text| self.seal_text(text).unwrap_or_else(|_| super::AUDIT_TEXT_NOT_SAVED.to_string()));
         self.db().execute("UPDATE approvals SET status=?, result=? WHERE id=?", params![status, result, id])?;
         Ok(())
     }
