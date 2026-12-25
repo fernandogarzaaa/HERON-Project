@@ -83,7 +83,7 @@ files, and so could switch this on.
   register that name.
 - Spending limits apply, and the activity log records everything.
 - Your phone, chat apps, shared rooms, spoken requests, scheduled jobs, work Heron
-  starts by itself, messages passed on from someone else, other programs that use
-  Heron, and bots with limits of their own
+  starts by itself, messages passed on from someone else, [jobs and bots someone else
+  wrote](share.md), other programs that use Heron, and bots with limits of their own
   keep the rules of the mode you chose before. Connected tool servers and AI programs
   Heron starts keep their own sandbox.

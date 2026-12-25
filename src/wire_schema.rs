@@ -86,6 +86,7 @@ pub struct NamedAgentWire {
     pub account: Option<String>,
     pub identity: Option<AgentIdentityWire>,
     pub senses: Option<AgentSensesWire>,
+    pub borrowed: bool,
 }
 
 #[derive(Serialize, JsonSchema)]

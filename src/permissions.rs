@@ -443,6 +443,8 @@ impl Policy {
         self.unrestricted() && narrowing.is_none() && !self.spoken && !self.phone && !ctx.from_phone && crate::capability_gate::session_surface(ctx) == crate::capability_gate::DESKTOP
             // Words in it that the owner sent but did not write. An unreadable mark counts as one.
             && matches!(ctx.store.kv_read(&format!("words_outside:{}", ctx.session_id)), Ok(None))
+            // The same for a job or a bot that came from someone else (`share.rs`).
+            && !crate::show::borrowed(&ctx.store, &ctx.session_id)
     }
 
     /// The decision in unrestricted mode, also after outside content was read. What still holds:
@@ -700,6 +702,10 @@ impl Policy {
         if effect == Effect::Refused {
             return Verdict::Deny(format!("Heron never reads or changes {summary}: it holds Heron's own data, a CLI login or a personal store, so no mode or approval opens it."));
         }
+        // 4a. A conversation that follows words someone else wrote sets up nothing for later and changes nothing in Heron.
+        if let Some(why) = crate::share::refused(tool, ctx) {
+            return Verdict::Deny(why);
+        }
         // 4b. An ask rule asks in every mode, Yolo included. It is once only: a conversation
         //     grant does not satisfy it (see [`Policy::once_only`]). A never rule above still wins.
         if self.once_only_narrowed(tool, summary, narrowing) {
@@ -715,6 +721,10 @@ impl Policy {
         if crate::show::holds(tool, effect, &ctx.store, &ctx.session_id) {
             return Verdict::Ask;
         }
+        // 4e. In such a conversation every command asks, and so does the first look at the owner's memories, mail, conversations and other folders.
+        if let Some(verdict) = crate::share::verdict(call, ctx) {
+            return verdict;
+        }
         // 5. Secrets are shown only with the user's say-so, each time. That covers
         //    reading one and acting on one: a command that copies a credential
         //    must ask in every mode, Auto and Yolo included.
@@ -727,7 +737,7 @@ impl Policy {
         //    The one exception (owner decision D2): adding a task (`task_add` via `own_state_write`),
         //    in Auto and unrestricted mode or in an unattended run. `remember` asks: a memory written
         //    here can be recalled in a later clean turn.
-        let own_state_ok = own_state_write(tool, effect) && (matches!(mode, Mode::Auto | Mode::Yolo) || unattended_run(ctx));
+        let own_state_ok = own_state_write(tool, effect) && !crate::show::borrowed(&ctx.store, &ctx.session_id) && (matches!(mode, Mode::Auto | Mode::Yolo) || unattended_run(ctx));
         if tainted && (effect.mutates() || effect.sends_out()) && !own_state_ok {
             return Verdict::Ask;
         }
@@ -1811,6 +1821,11 @@ mod tests {
         let passed_on = ctx_from(Origin::User, false);
         crate::agent::Session::mark_words_outside(&passed_on.store, &passed_on.session_id).unwrap();
         assert!(!p.unbound(&passed_on, None));
+        // The owner started it, and someone else wrote the job or the bot.
+        let borrowed = ctx_from(Origin::User, false);
+        crate::show::mark_borrowed(&borrowed.store, &borrowed.session_id).unwrap();
+        assert!(!p.unbound(&borrowed, None));
+        assert_eq!(asked(&p, &borrowed, "shell", "make", Effect::ProcessExec), Verdict::Ask);
         assert!(!p.unbound(&desk, Some(&Narrowing::new(Mode::Yolo, &[], &[]).unwrap())));
         for held in [Policy::new(Mode::Yolo, &[], &[]).spoken(), Policy::new(Mode::Yolo, &[], &[]).for_phone()] {
             held.set_unrestricted(true);

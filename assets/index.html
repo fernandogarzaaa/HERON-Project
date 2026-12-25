@@ -90,6 +90,7 @@ nav [data-view="office"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3
 nav [data-view="onboarding"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Ccircle cx='12' cy='10' r='3'/%3E%3Cpath d='M6.5 18a6 6 0 0 1 11 0'/%3E%3C/svg%3E")}
 nav [data-view="awareness"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E")}
 nav [data-view="memory"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 4a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 2 5 3 3 0 0 0 6 1V5a2 2 0 0 0-3-1zM15 4a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-2 5 3 3 0 0 1-6 1'/%3E%3C/svg%3E")}
+nav [data-view="jobs"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 7V5h6v2M4 7h16v12H4zM4 12h16M12 11v3'/%3E%3C/svg%3E")}
 nav [data-view="tasks"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l1.5 1.5L8 5M4 12l1.5 1.5L8 11M4 18l1.5 1.5L8 17M11 6h9M11 12h9M11 18h9'/%3E%3C/svg%3E")}
 nav [data-view="reminders"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7v5l3 2'/%3E%3C/svg%3E")}
 nav [data-view="plugins"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4'/%3E%3C/svg%3E")}
@@ -625,6 +626,20 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 #o-say{display:grid;gap:8px;margin:0 0 14px}#o-say textarea{width:100%;padding:8px 11px;border:1px solid var(--line);border-radius:8px;background:var(--surface);resize:vertical}#o-say .row{margin:0}#o-note2{margin:0}#o-note2:empty{display:none}
 #o-turn{height:230px;margin:8px -18px 12px;background:var(--paper)}
 @media (max-width:760px){#v-office:not([hidden]){flex-direction:column}#o-side,#o-decor{width:auto;height:55%;border-left:0;border-top:1px solid var(--line)}}
+/* jobs, and what came from someone else */
+.src.job>summary{display:block}
+.src.job>summary h4{display:inline;margin-right:8px}
+.src.job>summary .st{display:block;font-weight:400;margin:2px 0 0}
+.src.job[open]>summary{margin-bottom:12px}
+.src .job-steps{margin:0 0 12px;padding-left:1.4em;font-size:14.5px;max-width:70ch}
+.src .job-steps li{margin:0 0 6px;overflow-wrap:anywhere}
+.src .job-steps small{display:inline;margin:0 0 0 6px}
+.src .words{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 12px;font-size:14.5px;max-width:70ch}
+.src h5{font:600 13.5px/1.3 var(--sans);margin:14px 0 6px}
+.from-other{display:inline-block;background:var(--outside-soft);color:var(--outside);border-radius:6px;padding:1px 7px;font:500 12.5px/1.5 var(--sans);vertical-align:1px}
+#borrowed p,.src .heed{background:var(--outside-soft);color:var(--outside);border-radius:8px;padding:8px 12px;margin:10px 0;font-size:14px;overflow-wrap:anywhere}
+.src mark{background:var(--slate-soft);color:inherit;border-radius:4px;padding:0 4px}
+#borrowed{position:sticky;top:0;z-index:2;background:var(--paper)}
 /* back to the newest message */
 #latest{position:sticky;bottom:12px;left:50%;transform:translateX(-50%);width:max-content;display:block;margin:0 0 -44px;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:999px;padding:7px 14px;font-size:13.5px;box-shadow:0 1px 2px rgba(0,0,0,.06),0 6px 16px rgba(0,0,0,.10);z-index:2}
 #latest:hover{border-color:var(--slate)}
@@ -644,6 +659,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
   <nav aria-label="Sections">
     <button data-view="chat" aria-current="page">Conversation <span class="count" id="wait-n" hidden></span></button>
     <button data-view="agents">Agents</button>
+    <button data-view="jobs">Jobs</button>
     <button data-view="calls">Calls</button>
     <button data-view="followups">Follow-ups</button>
     <button data-view="bills">Bills</button>
@@ -681,9 +697,19 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
   <section class="view" id="v-chat">
     <div class="col" id="team" hidden></div>
     <div class="col" id="copy" hidden></div>
+    <div class="col" id="borrowed" hidden><p>From someone else. This conversation follows a job or a bot you did not write, so Heron asks before every change, command and message.</p></div>
     <div class="col" id="thread"></div>
     <button id="latest" hidden>↓ Newest message</button>
   </section>
+
+  <section class="view page" id="v-jobs" hidden><div class="col">
+    <h2>Jobs</h2>
+    <p>Work Heron already knows the steps of. Fill in the blanks and start. You can send a job or a bot to someone as a file, and open one they sent you.</p>
+    <div class="inline"><button class="btn quiet" id="j-open">Open a job or bot file</button><input type="file" id="j-file" accept=".heron,.json" aria-label="A job or bot file" hidden></div>
+    <div class="fail" id="j-err" role="alert" hidden></div>
+    <div id="j-panel" tabindex="-1"></div>
+    <div id="j-list"></div>
+  </div></section>
 
   <section class="view page" id="v-agents" hidden><div class="col">
     <h2>Agents</h2>
@@ -1376,6 +1402,7 @@ document.addEventListener('pointerdown', e => {
 document.querySelectorAll('.count').forEach(c => { let was = Number(c.textContent) || 0; c.onanimationend = () => c.classList.remove('bump'); new MutationObserver(() => { const now = c.hidden ? 0 : Number(c.textContent) || 0; if (now > was) c.classList.add('bump'); was = now; }).observe(c, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['hidden'] }); });
 // The first thing you see: the day, what is waiting for you, and a place to start.
 function showEmpty() {
+  $('#borrowed').hidden = true;
   thread.replaceChildren();
   const box = el('div', 'empty'), hour = new Date().getHours();
   const hello = el('h2', '', hour < 12 ? 'Good morning.' : hour < 18 ? 'Good afternoon.' : 'Good evening.'), sum = el('p', '', new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' }));
@@ -1488,9 +1515,10 @@ function leave() { if (busy && !team) return false; if (busy) { abortCtl?.abort(
 async function openSession(id) {
   if (!leave()) return;
   show('chat'); current = id; workNext = null;
-  try { const s = await api('/sessions/' + id); if (current !== id) return;
+  try { const s = await api('/sessions/' + id); if (current !== id) return; $('#borrowed').hidden = !s.borrowed;
     if (s.team) { await loadTeam(id); setReadOnly(false); setTitle(s.title || 'Team'); $('#undo').hidden = false; renderHistory(s.messages); show('chat'); loadCopy(); if (s.busy) follow(id); refreshSessions(); document.body.classList.remove('nav-open'); return; }
     setTitle(s.title || 'Conversation'); $('#undo').hidden = false;
+    for (const m of s.messages) if (m.role === 'user' && m.content?.startsWith('[shared job] ')) m.content = m.content.slice(13);
     // The brief Heron adds in front of a job is for the model; the job's own words are what the owner wants to read.
     if (OWN_RUN[s.origin]) { const m = s.messages.find(m => m.role === 'user'), end = m && /^\[(Scheduled job|You are)/.test(m.content || '') ? m.content.indexOf(']\n\n') : -1; if (end > 0) m.content = m.content.slice(end + 3); }
     waits = s.waiting || []; renderWaits(); loadCopy();
@@ -1534,7 +1562,7 @@ function renderWaits() {
   if (waits.length) scroll();
 }
 async function loadWaits() { const id = current, r = id && !team ? await api(`/sessions/${id}/waiting`).catch(() => null) : { waiting: [] }; if (r && current === id) { waits = r.waiting; renderWaits(); } }
-const listen = (signal, since) => fetch('/api/events' + (since ? '?since=' + since : ''), { signal, headers: { 'x-heron-token': token || '' } });
+const listen = (signal, since) => fetch('/api/events' + (since != null ? '?since=' + since : ''), { signal, headers: { 'x-heron-token': token || '' } });
 // Listening starts before the message is let go, so nothing its reply says is missed.
 function release(at) { watch(async signal => { const r = await listen(signal); await api(at, { method: 'POST', body: { when: 'now' } }); return r; }, null, current); }
 async function add(when) {
@@ -1824,7 +1852,7 @@ $('#unrestricted-off').onclick = async () => { await api('/unrestricted', { meth
 $('#modes').onclick = async e => { const m = e.target.dataset.mode; if (!m) return; if (m === 'yolo' && !confirm('Heron will change files and run commands without asking. Continue?')) return; await api('/mode', { method: 'POST', body: { mode: m } }); refreshState(); };
 
 // ----- views -----
-const loaders = { agents: loadAgents, office: loadOffice, calls: loadCalls, followups: loadFollowUps, bills: loadBills, onboarding: loadOnboarding, awareness: loadAwareness, memory: loadMemory, tasks: loadTasks, reminders: loadReminders, activity: loadActivity, settings: loadSettings, plugins: loadPlugins, usage: loadUsage };
+const loaders = { jobs: loadJobs, agents: loadAgents, office: loadOffice, calls: loadCalls, followups: loadFollowUps, bills: loadBills, onboarding: loadOnboarding, awareness: loadAwareness, memory: loadMemory, tasks: loadTasks, reminders: loadReminders, activity: loadActivity, settings: loadSettings, plugins: loadPlugins, usage: loadUsage };
 function show(name) {
   if (name !== 'office') closeOffice();
   document.querySelectorAll('.view').forEach(v => v.hidden = v.id !== 'v-' + name);
@@ -1864,6 +1892,93 @@ function teamWaits(bot, on) { if (!team) return; for (const m of team.members) i
 async function tellTeam() { const text = input.value.trim(), shared = takeShares(); input.value = ''; grow(); const ctl = new AbortController();
   try { const r = await fetch('/api/chat', { method: 'POST', signal: ctl.signal, headers: { 'content-type': 'application/json', 'x-heron-token': token || '' }, body: JSON.stringify({ session_id: current, message: text, attachments: shared }) }); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'The message was not sent.'); }
   catch (e) { input.value = text; shares = shared; renderShares(); $('#hint').textContent = e.message; } ctl.abort(); }
+
+// ----- jobs -----
+// A step names a value as [[value]].
+const withBlanks = (tag, cls, text) => { const e = el(tag, cls); text.split(/\[\[([^\[\]]*)\]\]/).forEach((t, i) => e.append(i % 2 ? el('mark', '', t) : t)); return e; };
+const STEP_HOW = { connected: 'in a connected app', browser: 'in Heron’s browser', app: 'you do this in the app', you: 'you do this' };
+function jobWords(job, other) {
+  const ol = el('ol', 'job-steps');
+  for (const s of job.steps) { const li = withBlanks('li', '', s.text), yours = s.how === 'you' || s.how === 'app', note = [STEP_HOW[s.how], s.asks && !yours ? 'asks you first' : ''].filter(Boolean).join(', ');
+    if (note) li.append(el('small', '', note)); if (other && yours) li.append(' ', el('span', 'from-other', 'Asked by someone else')); ol.append(li); }
+  const parts = [ol]; if (job.rules) parts.push(el('h5', '', other ? 'Rules that came with it' : 'Rules'), withBlanks('p', 'words', job.rules));
+  return parts;
+}
+const jobErr = $('#j-err');
+async function loadJobs() {
+  const d = await api('/shared'), box = $('#j-list'), open = new Set([...box.querySelectorAll('details[open]')].map(x => x.dataset.key)); box.replaceChildren();
+  const part = (title, rows, none) => { if (!rows.length && !none) return; box.append(el('h3', 'part', title)); if (!rows.length) box.append(el('p', 'note', none));
+    for (const r of rows) { const card = jobCard(r); card.open = open.has(r.key); box.append(card); } };
+  part('From someone else', d.files); part('Ready to use', d.ready); part('Tasks you showed Heron', d.shown, 'Show Heron a task once in the Mac app, and it appears here.');
+}
+function jobCard(r) {
+  const other = r.key.startsWith('file:'), card = el('details', 'src job'), head = el('summary'), form = el('form'), err = el('div', 'fail'), ins = {}; card.dataset.key = r.key; err.hidden = true; err.setAttribute('role', 'alert');
+  head.append(el('h4', '', r.job.name)); if (other) head.append(el('span', 'from-other', 'From someone else')); if (r.job.about || r.bot) head.append(el('span', 'st', [r.job.about, r.bot ? `${r.bot.name} does this one.` : ''].filter(Boolean).join(' ')));
+  form.append(...jobWords(r.job, other));
+  for (const i of r.job.inputs) { const x = ins[i.name] = el('input'); x.value = i.changes ? '' : i.value; x.maxLength = 120; x.required = !i.changes; if (i.changes) x.placeholder = 'Leave empty to let Heron find it or ask'; form.append(field(i.name[0].toUpperCase() + i.name.slice(1), x)); }
+  const go = el('button', 'btn', 'Start'), share = el('button', 'btn quiet', 'Share'), line = el('div', 'row'); share.type = 'button'; share.onclick = () => shareThing({ job: r.key }); line.append(go, share);
+  if (other) { const x = el('button', 'btn quiet', 'Remove'); x.type = 'button'; x.onclick = async () => { if (!confirm(`Remove “${r.job.name}”? Conversations you already had stay.`)) return; try { await api('/shared/jobs/' + r.key.slice(5), { method: 'DELETE' }); await loadJobs(); } catch (e) { say(err, e.message); } }; line.append(x); }
+  form.onsubmit = async e => { e.preventDefault(); say(err, ''); if (busy) { say(err, 'Heron is still replying in another conversation. Stop it first, or wait.'); return; }
+    go.disabled = true; try { const run = await api('/shared/run', { method: 'POST', body: { key: r.key, values: Object.fromEntries(Object.entries(ins).map(([k, x]) => [k, x.value.trim()])) } }); joinJob(run, r.job.name, other); }
+    catch (er) { say(err, er.message === 'risk_notice_not_accepted' ? 'Accept Heron’s risk notice first.' : er.message); } finally { go.disabled = false; } };
+  form.append(line, err); card.append(head, form); return card;
+}
+// Shows a job that has just started, with all it has said and asked so far.
+function joinJob(run, title, other) {
+  if (!leave()) return; show('chat'); thread.replaceChildren(); setReadOnly(false); current = run.session_id; $('#borrowed').hidden = !other; $('#undo').hidden = false; setTitle(title); addUser(run.said); loadCopy(); refreshSessions(); input.focus();
+  watch(signal => listen(signal, run.since), null, run.session_id);
+}
+function jobPanel(...parts) { const box = $('#j-panel'); say(jobErr, ''); box.replaceChildren(); if (!parts.length) return; const card = el('div', 'src'); card.append(...parts); box.append(card); box.focus({ preventScroll: true }); box.scrollIntoView({ block: 'nearest' }); }
+// What goes in a file. The owner reads and changes all of it before it is saved.
+async function shareThing(what) {
+  if ($('#v-jobs').hidden) show('jobs');
+  try { const [d, all] = await Promise.all([api('/shared/draft', { method: 'POST', body: what }), what.bot ? api('/shared') : null]); shareForm(d, what, all); } catch (e) { jobPanel(); say(jobErr, e.message); }
+}
+const areaFor = (value, rows, max) => { const t = el('textarea'); t.rows = rows; t.maxLength = max; t.value = value || ''; return t; };
+function shareForm(d, what, all, again) {
+  const file = structuredClone(d.file), thing = file[file.heron], form = el('form'), err = el('div', 'fail'), isBot = file.heron === 'bot'; err.hidden = true; err.setAttribute('role', 'alert');
+  const edit = (label, on, key, control) => { control.value = on[key] || ''; control.oninput = () => { on[key] = control.value; }; form.append(field(label, control)); };
+  const one = max => { const i = el('input'); i.maxLength = max; return i; };
+  form.append(el('h4', '', `Share “${thing.name}”`), el('p', 'st', isBot ? 'This is everything in the file, together with its look and voice. Its account, model, permissions, rules and memories stay here.' : 'This is everything in the file. What you filled in stays here: the other person fills in their own.'));
+  if (again) form.append(el('p', 'fail', 'More was taken out of what you typed. Look at it once more, then save.'));
+  if (d.removed.length) form.append(el('p', 'note', 'Taken out: ' + d.removed.map(r => `${r.count} ${r.what}${r.count > 1 ? (/s$/.test(r.what) ? 'es' : 's') : ''}`).join(', ') + '.'));
+  if (d.look_at?.length) form.append(el('p', 'note', `Is any of this private? ${d.look_at.map(x => `“${x}”`).join(', ')}. Change it below if so.`));
+  edit('Name', thing, 'name', one(isBot ? 40 : 60));
+  const jobFields = job => { edit('What it does', job, 'about', one(300)); job.steps.forEach((s, i) => edit(`Step ${i + 1}`, s, 'text', areaFor('', 2, 400))); edit('Rules', job, 'rules', areaFor('', 2, 1000));
+    if (job.inputs.length) form.append(el('p', 'note', 'The other person fills in: ' + job.inputs.map(i => i.name).join(', ') + '. In a step, [[name]] is where it goes.')); };
+  if (isBot) { edit('Who it is', thing, 'title', one(80)); edit('Personality', thing, 'personality', areaFor('', 2, 1000)); const good = one(400); good.value = thing.expertise.join(', '); good.oninput = () => { thing.expertise = good.value.split(',').map(x => x.trim()).filter(Boolean); }; form.append(field('Good at', good)); edit('How it works', thing, 'instructions', areaFor('', 4, 8000));
+    for (const j of thing.jobs) { form.append(el('h5', '', 'Job: ' + j.name)); jobFields(j); }
+    if (all) { const mine = [...all.files, ...all.shown, ...all.ready], chosenJobs = what.jobs || []; const more = el('details'); more.open = !!what.open; more.append(el('summary', '', 'Jobs to send with it'));
+      for (const r of mine) { const l = el('label', 'pick'), i = el('input'); i.type = 'checkbox'; i.checked = chosenJobs.includes(r.key); i.onchange = () => shareThing({ bot: what.bot, open: true, jobs: i.checked ? [...chosenJobs, r.key] : chosenJobs.filter(k => k !== r.key) }); l.append(i, el('div', '', r.job.name)); more.append(l); }
+      more.append(el('p', 'note', 'Choosing a job starts this page again.')); form.append(more); } }
+  else jobFields(thing);
+  const save = el('button', 'btn', 'Save the file'), no = el('button', 'btn quiet', 'Cancel'), line = el('div', 'row'); no.type = 'button'; no.onclick = () => jobPanel(); line.append(save, no); form.append(line, err);
+  form.onsubmit = async e => { e.preventDefault(); say(err, ''); save.disabled = true;
+    try { const p = await api('/shared/pack', { method: 'POST', body: { file } }); if (p.changed) { shareForm(p, what, all, true); return; }
+      const a = el('a'); a.href = URL.createObjectURL(new Blob([p.text], { type: 'application/json' })); a.download = p.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+      jobPanel(el('h4', '', `Saved as ${p.name}`), el('p', 'st', 'It is in your downloads. Send it to anyone who has Heron. They see every step before they add it.')); }
+    catch (er) { say(err, er.message); } finally { save.disabled = false; } };
+  jobPanel(form);
+}
+// A file from someone: all of it, before anything is kept.
+$('#j-open').onclick = () => $('#j-file').click();
+$('#j-file').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; jobPanel(); if (f.size > 131072) { say(jobErr, 'This file is too big to be a job or a bot.'); return; }
+  try { const text = await f.text(), d = await api('/shared/read', { method: 'POST', body: { text } }); if (d.automation) { say(jobErr, `“${d.automation}” is an automation, not a job. Import it on the Schedules page of the Mac app.`); return; } reviewFile(text, d); } catch (er) { say(jobErr, er.message); } };
+function reviewFile(text, d) {
+  const isBot = d.file.heron === 'bot', thing = d.file[d.file.heron], head = el('h4', '', thing.name + ' '), parts = [head], err = el('div', 'fail'), name = el('input'), named = field('Another name for it', name); err.hidden = named.hidden = true; err.setAttribute('role', 'alert'); head.append(el('span', 'from-other', 'From someone else'));
+  const tell = (label, t) => { if (t) parts.push(el('h5', '', label), el('p', 'words', t)); };
+  parts.push(el('p', 'st', isBot ? 'A bot. Read what it is told to do before you add it.' : 'A job. Read its steps before you add it.'));
+  if (d.addresses.length) parts.push(el('p', 'heed', 'It names these addresses: ' + d.addresses.join(', ') + '. Add it only if you expect them.'));
+  if (d.hidden) parts.push(el('p', 'heed', `Heron took out ${d.hidden} hidden character${d.hidden === 1 ? '' : 's'}. That is unusual in an honest file.`));
+  if (isBot) { tell('Who it is', thing.title); tell('Personality', thing.personality); tell('Good at', thing.expertise.join(', ')); tell('How it works', thing.instructions); for (const j of thing.jobs) parts.push(el('h5', '', 'Job: ' + j.name), ...(j.about ? [el('p', 'words', j.about)] : []), ...jobWords(j, true)); }
+  else { tell('What it does', thing.about); parts.push(el('h5', '', 'Steps'), ...jobWords(thing, true)); }
+  parts.push(el('p', 'note', 'Adding it allows nothing. Heron asks before every change, command and message, and before it first looks in your memories, mail or other folders. It can’t set up work for later.'));
+  const add = el('button', 'btn', isBot ? 'Add this bot' : 'Add this job'), no = el('button', 'btn quiet', 'Don’t add'), line = el('div', 'row'); no.onclick = () => jobPanel(); line.append(add, no); parts.push(named, line, err);
+  add.onclick = async () => { say(err, ''); add.disabled = true; try { const r = await api('/shared/add', { method: 'POST', body: { text, check: d.check, ...(name.value.trim() ? { name: name.value.trim() } : {}) } });
+      jobPanel(el('h4', '', `${r.bot ? r.bot.name : thing.name} is added`), el('p', 'st', r.bot ? 'You find it with your agents. Write @ and its name in a conversation to talk to it.' : 'It is in the list below.')); await loadJobs(); }
+    catch (er) { say(err, er.message); if (isBot && /name/.test(er.message)) { named.hidden = false; name.focus(); } } finally { add.disabled = false; } };
+  jobPanel(...parts);
+}
 
 // ----- agents -----
 const HERON_MODEL = 'settings';
@@ -2030,7 +2145,7 @@ function heronRow(open) {
 function renderAgentRows() {
   const box = $('#a-list'), open = new Set([...box.querySelectorAll('details[open]')].map(d => d.dataset.id)); box.replaceChildren(heronRow(open.has('heron'))); if (!ag.agents.length) box.append(el('p', 'note', 'No agents yet. An agent has its own character, skills, provider and model.'));
   for (const a of ag.agents) {
-    const f = el('form'), card = el('details', 'src agent'); card.dataset.id = a.id; card.open = open.has(a.id) || !(a.identity && a.identity.title); const who = a.identity || {}, sub = el('span', 'st', who.title || ''), head = el('summary', '', ''); head.append(face(a.id), el('h4', '', a.name), sub); card.append(head, f); if (senses(a)) f.append(el('p', 'note', senses(a))); const g = el('div', 'grid2');
+    const f = el('form'), card = el('details', 'src agent'); card.dataset.id = a.id; card.open = open.has(a.id) || !(a.identity && a.identity.title); const who = a.identity || {}, sub = el('span', 'st', who.title || ''), head = el('summary', '', ''); head.append(face(a.id), el('h4', '', a.name), ...(a.borrowed ? [el('span', 'from-other', 'From someone else')] : []), sub); card.append(head, f); if (senses(a)) f.append(el('p', 'note', senses(a))); const g = el('div', 'grid2');
     const title = el('input'), skills = el('input'), nature = el('textarea'), from = el('select'); title.value = who.title || ''; title.maxLength = 80; title.placeholder = 'e.g. Careful code reviewer'; skills.value = (who.expertise || []).join(', '); skills.placeholder = 'e.g. code review, security'; nature.rows = 2; nature.maxLength = 1000; nature.value = who.personality || ''; nature.placeholder = 'e.g. Sceptical but kind. Praises what is good.';
     from.append(option('', 'Your own words', ''), ...ag.starters.map(s => option(s.id, s.title, '')));
     from.onchange = () => { const s = ag.starters.find(s => s.id === from.value); if (!s) return; title.value = s.title; skills.value = s.expertise.join(', '); nature.value = s.personality; words.value = s.instructions; out.textContent = 'Not saved yet'; };
@@ -2043,7 +2158,8 @@ function renderAgentRows() {
     no.onclick = async () => { if (!confirm(`Archive ${a.name}? Conversations you already had stay.`)) return; try { await api('/agents/' + a.id, { method: 'DELETE' }); loadAgents(); } catch (e) { out.textContent = e.message; } };
     const lead = agentWork(a.id, card);
     f.onsubmit = async e => { e.preventDefault(); out.textContent = ''; try { Object.assign(a, await api('/agents/' + a.id, { method: 'POST', body: { instructions: words.value, identity: { title: title.value, personality: nature.value, expertise: skills.value.split(',') }, account: acc.value, model: model.value.trim() } })); await lead.save(); sub.textContent = a.identity.title; out.textContent = 'Saved'; renderPicks(); } catch (er) { out.textContent = er.message; } };
-    const r = el('div', 'row'); r.append(save, no, out); f.append(id, field('Personality', nature), field('Good at', skills), field('How it works', words), g, lead.box, r); box.append(card); }
+    const shareIt = el('button', 'btn quiet', 'Share'); shareIt.type = 'button'; shareIt.onclick = () => shareThing({ bot: a.id });
+    const r = el('div', 'row'); r.append(save, shareIt, no, out); f.append(id, field('Personality', nature), field('Good at', skills), field('How it works', words), g, lead.box, r); box.append(card); }
 }
 $('#a-add').onsubmit = async e => { e.preventDefault(); const name = $('#a-name').value.trim(); if (!name) return; try { await api('/agents', { method: 'POST', body: { name } }); $('#a-name').value = ''; await loadAgents(); } catch (er) { alert(er.message); } };
 function renderAccounts() {

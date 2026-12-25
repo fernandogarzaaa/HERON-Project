@@ -190,6 +190,8 @@ public final class ChatStore {
     /// What outside content the conversation has read, once known. Non-nil means the violet chip shows.
     public private(set) var outsideSource: String?
     public private(set) var isOutsideContent = false
+    /// The open conversation follows a job or a bot someone else wrote.
+    public private(set) var isBorrowed = false
     /// A scheduled or automation transcript. The composer is hidden; sending is refused.
     public private(set) var readOnlyTranscript = false
     /// The banner above a scheduled transcript.
@@ -498,6 +500,7 @@ public final class ChatStore {
             isRunning = detail.busy
             joined = detail.busy && !detail.isTeam ? JoinedReply(base: loaded.last?.text ?? "") : nil
             isOutsideContent = detail.tainted
+            isBorrowed = detail.borrowed
             outsideSource = nil
             composerError = nil
             openError = nil
@@ -550,6 +553,7 @@ public final class ChatStore {
         team = nil
         isRunning = false
         isOutsideContent = false
+        isBorrowed = false
         outsideSource = nil
         readOnlyTranscript = false
         composerError = nil
