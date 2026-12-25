@@ -67,6 +67,8 @@ public protocol HeronLink: Sendable {
     func stop(_ session: String) async throws
     /// Say how to notify this phone, or with nil that it takes no notifications.
     func notify(at address: PushAddress?) async throws
+    /// Say how to keep this phone's Lock Screen card up to date, or with nil that there is none.
+    func follow(card: CardAddress?) async throws
     /// The app goes out of sight: let go of what costs something to keep.
     func rest() async
     /// Answer what an agent asked of this phone.
@@ -78,6 +80,7 @@ public protocol HeronLink: Sendable {
 
 public extension HeronLink {
     func rest() async {}
+    func follow(card: CardAddress?) async throws {}
     func report(_ answer: PhoneAnswer) async throws {}
     func start(_ job: PlaceJob) async throws { _ = try await send(job.words, session: nil, agent: job.agent == "heron" ? nil : job.agent) }
 }
@@ -387,6 +390,14 @@ public actor ComputerLink: HeronLink {
             _ = try await call("/phone/push", body: JSONEncoder().encode(address))
         } else {
             try await delete("/phone/push")
+        }
+    }
+
+    public func follow(card: CardAddress?) async throws {
+        if let card {
+            _ = try await call("/phone/card", body: JSONEncoder().encode(card))
+        } else {
+            _ = try await Self.fetch(Self.request(try await address(), "/phone/card", method: "DELETE", key: computer.key), session)
         }
     }
 

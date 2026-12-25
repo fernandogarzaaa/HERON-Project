@@ -16,6 +16,7 @@ mod look_after;
 mod memory;
 mod move_backup;
 mod approvals;
+mod phone_card;
 mod phone_push;
 mod phones;
 mod phone_models;

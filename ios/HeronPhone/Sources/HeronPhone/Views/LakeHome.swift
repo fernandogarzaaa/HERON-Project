@@ -1,5 +1,6 @@
 #if os(iOS)
 import HeronAvatar
+import HeronGlance
 import HeronPlaces
 import SwiftUI
 
@@ -15,6 +16,7 @@ struct LakeHome: View {
 
     let model: PhoneModel
     let call: PhoneCall
+    let cards: CardKeeper
     @Binding var page: Page?
     /// A tapped notification asked to see what is waiting.
     @Binding var showsNeeds: Bool
@@ -136,12 +138,14 @@ struct LakeHome: View {
         .onChange(of: showsNeeds, initial: true) { _, now in
             guard now else { return }
             showsNeeds = false
-            if let need = model.needs.first { openAsk(model.asker(need)?.id ?? "heron") }
+            let asked = model.needs.first { $0.id == model.askedFor }
+            model.askedFor = nil
+            if let need = asked ?? model.needs.first { openAsk(model.asker(need)?.id ?? "heron") }
         }
         .sheet(item: $page) { page in
             switch page {
             case .conversation: ConversationView(model: model)
-            case .settings: SettingsView(model: model, read: read)
+            case .settings: SettingsView(model: model, cards: cards, read: read)
             }
         }
     }

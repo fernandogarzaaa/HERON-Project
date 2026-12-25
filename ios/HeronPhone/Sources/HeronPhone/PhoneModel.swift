@@ -66,6 +66,11 @@ public final class PhoneModel {
     /// What went wrong last, for the screen to say.
     public var problem: String?
 
+    /// When the chosen computer last said who works and what waits.
+    public private(set) var heardAt: Date?
+    /// The need to show first, asked for on the Watch.
+    var askedFor: String?
+
     /// Whether this phone's signed yes counts at the chosen computer.
     public private(set) var approving = Approving.off
     /// The six digits to type at the computer, while it waits for them.
@@ -94,6 +99,9 @@ public final class PhoneModel {
     public var pushToken: String? { didSet { Task { await enrol() } } }
     @ObservationIgnored private let pushKeys: any PushKeys
     @ObservationIgnored private let register: @Sendable (URL, String) async throws -> String
+    @ObservationIgnored private let registerCard: @Sendable (URL, String, String) async throws -> String
+    /// This phone's address for notifications at the relay, which vouches for the address of a card.
+    private(set) var address: String?
     /// The computers that know how to notify this phone, since the app started.
     @ObservationIgnored private var enrolled: Set<String> = []
 
@@ -101,9 +109,10 @@ public final class PhoneModel {
     public let reach: PhoneReach
 
     public init(vault: any ComputerVault = KeychainVault(), pushKeys: any PushKeys = KeychainPushKeys(), signer: any Signer = EnclaveSigner(), settings: UserDefaults = .standard, reach: PhoneReach? = nil,
-                register: @escaping @Sendable (URL, String) async throws -> String = PushRelay.register, connect: @escaping @Sendable (Computer) -> any HeronLink = { ComputerLink($0) }) {
+                register: @escaping @Sendable (URL, String) async throws -> String = PushRelay.register,
+                registerCard: @escaping @Sendable (URL, String, String) async throws -> String = PushRelay.registerCard, connect: @escaping @Sendable (Computer) -> any HeronLink = { ComputerLink($0) }) {
         (self.vault, self.pushKeys, self.signer, self.settings) = (vault, pushKeys, signer, settings)
-        (self.register, self.connect) = (register, connect)
+        (self.register, self.registerCard, self.connect) = (register, registerCard, connect)
         self.reach = reach ?? .live(settings)
         do { computers = try vault.load() } catch { problem = Self.describe(error) }
         if let first = computers.first { choose(first.id) }
@@ -150,6 +159,7 @@ public final class PhoneModel {
         (finished, knowsFinished, looks, steps, catches, reply, given) = (Finished(), false, [:], [:], [], nil, [:])
         (approving, digits) = (.off, nil)
         (voices, chosenVoices, cloning, packs) = ([], [:], nil, nil)
+        (heardAt, askedFor, address) = (nil, nil, nil)
         // Kept here too, so the place is right before the computer answers.
         place = settings.data(forKey: Self.placeKey(id)).flatMap { try? JSONDecoder().decode(HeronPlace.self, from: $0) } ?? HeronPlace()
         (ai, asksAI, allowedAI) = (nil, false, Set(settings.stringArray(forKey: Self.aiKey(id)) ?? []))
@@ -271,9 +281,22 @@ public final class PhoneModel {
         guard let id = chosen, let link, let relay = pushRelay, let token = pushToken, enrolled.insert(id).inserted else { return }
         do {
             let key = try pushKeys.key(for: id)
-            try await link.notify(at: PushAddress(address: try await register(relay, token), key: key))
+            let address = try await register(relay, token)
+            if isCurrent(link) { self.address = address }
+            try await link.notify(at: PushAddress(address: address, key: key))
         } catch { enrolled.remove(id) }
     }
+
+    /// Have the computer keep the card on the Lock Screen up to date. False when it doesn't; the next change tries again.
+    func followCard(token: String, key: Data, names: Bool) async -> Bool {
+        guard let link, let relay = pushRelay, let address else { return false }
+        do {
+            try await link.follow(card: CardAddress(address: try await registerCard(relay, token, address), key: key, names: names))
+            return true
+        } catch { return false }
+    }
+
+    func unfollowCard() async { try? await link?.follow(card: nil) }
 
     /// Go to what a tapped notification is about. False when its computer is no longer paired.
     public func open(_ target: PushTarget) async -> Bool {
@@ -303,6 +326,7 @@ public final class PhoneModel {
         if let v = got.5 { live(in: v) }
         if let v = got.6 { self.chosenVoices = v }
         await loadFinished()
+        if got.1 != nil, got.3 != nil, isCurrent(link) { heardAt = .now }
         if let openID { await load(openID) }
     }
 
@@ -321,12 +345,12 @@ public final class PhoneModel {
 
     private func loadNeeds() async {
         guard let link, let now = try? await link.needs(), isCurrent(link) else { return }
-        needs = now
+        (needs, heardAt) = (now, .now)
     }
 
     private func loadWorkers() async {
         guard let link, let now = try? await link.workers(), isCurrent(link) else { return }
-        workers = now
+        (workers, heardAt) = (now, .now)
     }
 
     /// Reads the count again. What was added since the last time are jobs that just finished.

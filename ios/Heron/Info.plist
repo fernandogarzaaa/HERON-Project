@@ -2,6 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).glance</string>
+	</array>
 	<key>CFBundleDisplayName</key>
 	<string>$(APP_NAME)</string>
 	<key>CFBundleURLTypes</key>
@@ -45,5 +49,13 @@
 	<string>When you ask about your reminders, $(APP_NAME) reads the open ones and sends them to your computer and the AI it uses. It adds a reminder only after you say yes to it.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>$(APP_NAME) turns what you say into words on this phone. Of a call, your computer gets the words and not the sound.</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>UIBackgroundModes</key>
+	<array>
+		<!-- A call goes on when the phone locks, with a card on the Lock Screen that ends it. -->
+		<string>audio</string>
+		<string>fetch</string>
+	</array>
 </dict>
 </plist>
