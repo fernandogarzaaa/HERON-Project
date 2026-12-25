@@ -16,7 +16,7 @@ Each entry says:
 
 The recap goes back seven days at most and shows the twelve latest pieces of work. An answer that used no tools is not in it. A conversation you deleted is not in it either.
 
-To stop it from opening by itself, switch off **Open the recap when I come back** in Settings › General. It is then a line on Today. **Go › While You Were Away** opens it at any time. It also waits on Today while another app uses the microphone or the camera, because others may see your screen then.
+To stop it from opening by itself, switch off **Open the recap when I come back** in Settings › General. It is then a line on Today. **Go › While You Were Away** opens it at any time. It also waits on Today while another app uses the microphone or the camera, because others may see your screen then. It can't tell when you only listen to a call in a browser, with your microphone and camera off.
 
 Heron counts you as away when its window has not been in front, or the Mac has not been touched, for half an hour. A recap you have not closed stays unread.
 
