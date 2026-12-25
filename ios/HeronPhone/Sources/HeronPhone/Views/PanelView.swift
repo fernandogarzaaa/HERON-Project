@@ -23,6 +23,7 @@ struct PanelView: View {
             }
             .scrollBounceBehavior(.basedOnSize)
         }
+        .clipShape(.rect(topLeadingRadius: 28, topTrailingRadius: 28))
         .background(Look.window, in: .rect(topLeadingRadius: 28, topTrailingRadius: 28))
         .overlay(alignment: .topTrailing) {
             Button { act(.close) } label: { Image(systemName: "xmark").fontWeight(.semibold).frame(width: 44, height: 44).background(Look.raised, in: .circle) }
@@ -67,7 +68,7 @@ struct PanelView: View {
             }
         }
         meter(id)
-        HStack(spacing: 10) {
+        SideBySide {
             Button { act(.call(id)) } label: { Label("Call", systemImage: "phone") }.buttonStyle(WideButton()).disabled(model.status != .awake)
             Button { act(.show(.outfits(id))) } label: { Label("Outfits", systemImage: "tshirt") }.buttonStyle(WideButton(quiet: true)).disabled(model.status != .awake)
         }
@@ -180,6 +181,17 @@ struct PanelView: View {
     }
 }
 
+/// Two buttons next to each other, or below each other when the text is too large for that.
+struct SideBySide<Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(alignment: .top, spacing: 10))
+        layout { content }
+    }
+}
+
 /// As tall as what is in it, up to a limit. The height is right from the first frame, so a panel comes up in one movement.
 private struct AsTallAsNeeded: Layout {
     let most: CGFloat
@@ -238,6 +250,7 @@ private struct Outfits: View {
     @State private var words = ""
     @State private var making = false
     @State private var fitting: Fitting?
+    @FocusState private var writes: Bool
 
     var body: some View {
         let look = model.look(of: agent), done = model.finished.byAgent[agent] ?? 0
@@ -247,23 +260,6 @@ private struct Outfits: View {
                 Text("Hats are earned with finished jobs. There are \(done) so far.").foregroundStyle(Look.ink2)
             }
             .padding(.trailing, 48)
-            HStack(alignment: .top, spacing: 10) {
-                ForEach(Hats.of(agent)) { hat in
-                    let earned = done >= hat.jobs, on = look.hat == hat.id
-                    Button { wear(look.with(hat: on ? "none" : hat.id)) } label: {
-                        VStack(spacing: 5) {
-                            AvatarStill(look: look.with(hat: hat.id), framing: .portrait, pixels: 240)
-                                .aspectRatio(1, contentMode: .fit)
-                                .saturation(earned ? 1 : 0).opacity(earned ? 1 : 0.3)
-                                .background(Look.raised, in: .rect(cornerRadius: 18))
-                                .overlay { if on { RoundedRectangle(cornerRadius: 18).stroke(Look.accent, lineWidth: 2.5) } }
-                            Text(earned ? hat.name : "At \(hat.jobs) jobs").font(.footnote).foregroundStyle(Look.ink2).multilineTextAlignment(.center)
-                        }
-                    }
-                    .buttonStyle(.plain).disabled(!earned)
-                    .accessibilityLabel(earned ? hat.name : "\(hat.name), at \(hat.jobs) jobs").accessibilityAddTraits(on ? .isSelected : [])
-                }
-            }
             if let fitting {
                 HStack(spacing: 14) {
                     AvatarStill(look: fitting.look, framing: .full, pixels: 420).frame(width: 120, height: 140).background(Look.raised, in: .rect(cornerRadius: 20)).accessibilityLabel("The new look")
@@ -277,9 +273,27 @@ private struct Outfits: View {
                         Button("No, thanks") { self.fitting = nil }.buttonStyle(WideButton(quiet: true))
                     }
                 }
+            } else {
+                HStack(alignment: .top, spacing: 10) {
+                    ForEach(Hats.of(agent)) { hat in
+                        let earned = done >= hat.jobs, on = look.hat == hat.id
+                        Button { wear(look.with(hat: on ? "none" : hat.id)) } label: {
+                            VStack(spacing: 5) {
+                                AvatarStill(look: look.with(hat: hat.id), framing: .portrait, pixels: 240)
+                                    .aspectRatio(1, contentMode: .fit)
+                                    .saturation(earned ? 1 : 0).opacity(earned ? 1 : 0.3)
+                                    .background(Look.raised, in: .rect(cornerRadius: 18))
+                                    .overlay { if on { RoundedRectangle(cornerRadius: 18).stroke(Look.accent, lineWidth: 2.5) } }
+                                Text(earned ? hat.name : "At \(hat.jobs) jobs").font(.footnote).foregroundStyle(Look.ink2).multilineTextAlignment(.center)
+                            }
+                        }
+                        .buttonStyle(.plain).disabled(!earned)
+                        .accessibilityLabel(earned ? hat.name : "\(hat.name), at \(hat.jobs) jobs").accessibilityAddTraits(on ? .isSelected : [])
+                    }
+                }
             }
             HStack(alignment: .bottom, spacing: 10) {
-                TextField("Describe a new look", text: $words, axis: .vertical).lineLimit(1...3)
+                TextField("Describe a new look", text: $words, axis: .vertical).lineLimit(1...3).focused($writes)
                     .padding(.horizontal, 16).padding(.vertical, 12)
                     .background(Look.raised, in: .rect(cornerRadius: 22))
                 Button { make() } label: {
@@ -292,6 +306,8 @@ private struct Outfits: View {
 
     private func make() {
         making = true
+        // The new look needs the room that the keyboard takes.
+        writes = false
         Task {
             if let made = await model.describe(words, agent: agent) { (fitting, words) = (made, "") }
             making = false
