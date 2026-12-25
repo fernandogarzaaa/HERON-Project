@@ -913,9 +913,12 @@ pub(super) mod tests {
                     tokio::spawn(async move {
                         for _ in 0..40 {
                             match crate::bot_channel::open_socket_as(&url, Some(&bearer)).await {
+                                // The relay may take a moment to notice that the computer left, and nobody answers then.
                                 Ok(mut socket) => {
-                                    assert!(socket.next().await.unwrap().unwrap().to_text().unwrap().contains("ready"));
-                                    return crate::phone_relay::carry(socket, tcp).await.unwrap();
+                                    if let Ok(Some(Ok(said))) = tokio::time::timeout(Duration::from_secs(1), socket.next()).await {
+                                        assert!(said.to_text().unwrap().contains("ready"));
+                                        return crate::phone_relay::carry(socket, tcp).await.unwrap();
+                                    }
                                 }
                                 Err(e) => *refused.lock().unwrap() = e.to_string(),
                             }
