@@ -957,7 +957,7 @@ public final class AppModel {
 
     /// Nothing else has the owner's attention, so the recap may cover the window.
     public var recapMayOpen: Bool {
-        preferences.opensRecap && hasBootstrapped && !showsSetup && !showsRiskNoticeSheet && !showsWayAround && !call.isOn && !call.isConnecting && incoming.ringing == nil
+        preferences.opensRecap && hasBootstrapped && !showsSetup && !showsRiskNoticeSheet && !showsWayAround && !call.isOn && !call.isConnecting && !practice.isActive && incoming.ringing == nil
             && chat.liveApproval == nil && !chat.isRunning && chat.composer.isEmpty
     }
 
