@@ -15,6 +15,14 @@ A model account is a provider, a model, and a way to pay for it:
   side by side.
 - **An API key**, for the listed providers or any OpenAI-compatible address. The
   key goes to the system's password store and is never shown or sent back.
+  "Connect with an API key" takes the key alone: Heron asks the provider for its
+  models, picks a good one for a middling price, has it answer once, and saves the
+  account. A key that does not work is not saved, and a key that plainly belongs to
+  another provider is not sent. If Heron had no model yet, it uses this one from
+  then on (`POST /api/accounts/key`).
+
+API keys are paid for by use. You can [limit what they may cost](spending-limits.md),
+for each bot and in total.
 
 ## Agents
 

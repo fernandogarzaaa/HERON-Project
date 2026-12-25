@@ -240,6 +240,7 @@ async fn turns(st: &Arc<super::ServerState>, chat: &str, run_id: &str, sink: &Ev
         was_tainted |= store.kv_read(&taint(sid))?.is_some();
     }
     let tainted = Arc::new(AtomicBool::new(was_tainted));
+    // A credential one bot read counts for all of them too: its post may repeat it.
     let mark = |tainted: &AtomicBool| -> Result<()> {
         if tainted.load(Ordering::SeqCst) {
             for sid in &sessions {
@@ -398,7 +399,7 @@ async fn take_turn(
             team.members[who].covering = Some(to.clone()).filter(|t| *t != me.account);
             crate::team::save(store, team)?;
             say(st, &chat, sink, &format!("{from} has reached its limit, so {} carries on with {}.", me.name, crate::team::spoken_account(store, &to)))?;
-        } else if retried {
+        } else if retried || crate::spending::is_stop(&e) {
             return Err(e.context(format!("{} could not go on", me.name)));
         } else {
             retried = true;

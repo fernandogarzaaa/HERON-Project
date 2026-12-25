@@ -10,8 +10,10 @@ mod auth;
 mod chat;
 mod computers;
 mod copies;
+mod crash_reports;
 mod look_after;
 mod memory;
+mod move_backup;
 mod approvals;
 mod phone_push;
 mod phones;
@@ -189,8 +191,10 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         // Connector directory is metadata only. Creating registrations or
         // storing API keys never activates a remote tool or exposes a key.
         .merge(settings::routes())
+        .merge(crash_reports::routes())
         .merge(chat::routes())
         .merge(copies::routes())
+        .merge(move_backup::routes())
         .merge(computers::routes())
         .merge(memory::routes())
         .merge(agents::routes())

@@ -525,7 +525,7 @@ fn peek_permissions(path: &std::path::Path) -> Result<SavedPermissions> {
 /// the copy was made does not go back: present now, it is copied over; absent now, it is removed from
 /// the copy. The three in [`STRICTER_KV`] are the exception: the copy's own value counts as well, so a
 /// restore never loosens them (see [`write_current_into`]).
-const KEPT_KV: &str = "k GLOB 'grants:*' OR k GLOB 'mcp_pin:*' OR k IN ('deny_rules_damaged', 'paused', 'telegram_chat', 'telegram_code', 'telegram_code_expires', 'telegram_wrong', 'telegram_session', 'telegram_locked', 'telegram_ever_paired', 'telegram_rebind_chat', 'telegram_rebind_expires', 'telegram_rebind_announce', 'telegram_mute_until', 'telegram_catchup')";
+const KEPT_KV: &str = "k GLOB 'grants:*' OR k GLOB 'mcp_pin:*' OR k GLOB 'phones:*' OR k IN ('phones', 'deny_rules_damaged', 'paused', 'telegram_chat', 'telegram_code', 'telegram_code_expires', 'telegram_wrong', 'telegram_session', 'telegram_locked', 'telegram_ever_paired', 'telegram_rebind_chat', 'telegram_rebind_expires', 'telegram_rebind_announce', 'telegram_mute_until', 'telegram_catchup')";
 
 /// The entries of [`KEPT_KV`] that take the stricter of the current database's value and the copy's:
 /// the pause, the pairing lock and the record of damaged "never" rules.
@@ -590,7 +590,7 @@ thread_local! {
 }
 
 /// Name of the working folder a restore makes in Heron's home (see [`restore_keeping_nevers`]).
-const RESTORING_PREFIX: &str = ".restoring-";
+pub(crate) const RESTORING_PREFIX: &str = ".restoring-";
 
 /// Remove the working folders of restores that did not finish (Heron was stopped in the middle of
 /// one). Only with the config file lock held, as a restore holds it while its folder is in use.
@@ -2460,7 +2460,7 @@ impl App {
     fn background_budget_left(&self) -> bool {
         let (used, limit) = self.background_budget();
         // Work nobody asked for stops first when the user's overall allowance is running low.
-        (limit == 0 || used < limit) && crate::usage::Budget::now(&self.store, &self.cfg()).background_allowed()
+        (limit == 0 || used < limit) && crate::usage::Budget::now(&self.store, &self.cfg()).background_allowed() && crate::spending::allows_background(&self.store)
     }
 
     fn spend_background(&self, usage: &Usage) {
@@ -4034,6 +4034,31 @@ mod tests {
         assert_eq!(nevers(), vec!["web_fetch:*", "shell:*sudo*", "write_file:*"]);
     }
 
+    #[test]
+    fn a_copy_from_before_encryption_reads_after_a_restore() {
+        for fresh in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = Config { home: dir.path().join("h"), ..Config::default() };
+            cfg.ensure_home().unwrap();
+            if !fresh {
+                current_with(&cfg, &[]);
+            }
+            let old = copy_with(dir.path(), "old", &[]);
+            {
+                let db = rusqlite::Connection::open(&old).unwrap();
+                db.execute("INSERT INTO messages(session_id, json, created_at) SELECT id, ?, 1 FROM sessions", [r#"{"role":"user","content":"book the ferry"}"#]).unwrap();
+                db.execute_batch("PRAGMA user_version = 6;").unwrap();
+            }
+            restore_keeping_nevers(&cfg, &old).unwrap();
+            let stored: String = rusqlite::Connection::open(cfg.db_path()).unwrap().query_row("SELECT json FROM messages", [], |r| r.get(0)).unwrap();
+            assert!(stored.starts_with("enc1:"), "{stored}");
+            let store = Store::open(&cfg.db_path()).unwrap();
+            let id = store.list_sessions(10, true).unwrap().into_iter().find(|s| s.title == "old").unwrap().id;
+            let texts: Vec<_> = store.load_messages(&id).unwrap().iter().map(|m| m.text().to_string()).collect();
+            assert_eq!(texts, ["book the ferry"], "fresh home: {fresh}");
+        }
+    }
+
     /// A copy to restore from, at `<dir>/<name>-copy.db`: one session titled `name`, and the given
     /// kv entries.
     fn copy_with(dir: &std::path::Path, name: &str, kv: &[(&str, &str)]) -> PathBuf {
@@ -4427,6 +4452,19 @@ mod tests {
         for k in ["telegram_chat", "telegram_code", "telegram_code_expires", "telegram_wrong", "telegram_session", "telegram_rebind_chat", "telegram_ever_paired"] {
             assert_eq!(store.kv_get(k), None, "{k} came back from the copy");
         }
+    }
+
+    /// The phones paired now stay paired, and one removed since the copy stays removed.
+    #[test]
+    fn restore_keeps_the_phones_paired_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        let copy = copy_with(dir.path(), "old", &[("phones", "[\"lost\", \"mine\"]"), ("phones:port", "1"), ("phones:code", "{}")]);
+        current_with(&cfg, &[("phones", "[\"mine\"]")]);
+        restore_keeping_nevers(&cfg, &copy).unwrap();
+        let store = Store::open(&cfg.db_path()).unwrap();
+        assert_eq!((store.kv_get("phones").as_deref(), store.kv_get("phones:port"), store.kv_get("phones:code")), (Some("[\"mine\"]"), None, None));
     }
 
     #[test]

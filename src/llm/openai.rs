@@ -237,6 +237,8 @@ impl StreamAccumulator {
         if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
             self.usage.prompt_tokens = u["prompt_tokens"].as_u64().unwrap_or(0);
             self.usage.completion_tokens = u["completion_tokens"].as_u64().unwrap_or(0);
+            // Part of the prompt that was charged at the lower cache price.
+            self.usage.cache_read_tokens = u["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0).min(self.usage.prompt_tokens);
         }
         let Some(choice) = v.get("choices").and_then(|c| c.get(0)) else { return Ok(()) };
         // Non-streaming shape (some servers ignore `stream`): choices[0].message
@@ -374,6 +376,10 @@ impl Llm for HttpLlm {
             .iter()
             .map(|d| d["embedding"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect()).unwrap_or_default())
             .collect())
+    }
+
+    fn billed_model(&self) -> Option<&str> {
+        self.models.first().map(String::as_str).filter(|_| !crate::llm::endpoint_is_local(&self.base_url))
     }
 
     fn audit_identity(&self) -> (String, String) {

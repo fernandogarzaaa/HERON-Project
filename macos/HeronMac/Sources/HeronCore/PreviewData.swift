@@ -411,7 +411,11 @@ struct PreviewData {
         d.usage = UsageReport(days: [
             UsageDay(day: "2026-11-18", model: "Claude Code", promptTokens: 18_400, completionTokens: 3_100),
             UsageDay(day: "2026-11-17", model: "Claude Code", promptTokens: 22_900, completionTokens: 4_800),
-        ], monthTokens: 412_000, axiom: TokenSaver(enabled: true, savedToday: 9_600, savedMonth: 143_000))
+        ], monthTokens: 412_000, axiom: TokenSaver(enabled: true, savedToday: 9_600, savedMonth: 143_000),
+           spending: Spending(today: 0.42, month: 7.9, monthLimit: 20, bots: [
+               Spending.Bot(id: "heron", name: "Heron", month: 6.1),
+               Spending.Bot(id: "account:openai", name: "ChatGPT", month: 1.8, limit: 5),
+           ], unpriced: ["my-own-model"], pricesRead: "2026-12-24"))
         var s = PreviewSession(id: "s-friday", title: "Friday summary", now: h(-5))
         s.append(role: "user", content: "Summarise the week for the team.", now: h(-5))
         s.append(role: "assistant", content: "Three things shipped and one is blocked on review.", now: h(-5))

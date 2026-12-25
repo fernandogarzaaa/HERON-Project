@@ -80,7 +80,9 @@ struct TodayView: View {
                     Text(today.greeting(now: now)).font(HeronFont.large).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
                     Text(today.subtitle(now: now)).foregroundStyle(theme.ink2)
                 }
+                AskBar(model: model)
                 OffersPanel(model: model)
+                SetupLeftoversPanel(model: model)
                 prepCard
                 HStack(alignment: .top, spacing: Spacing.s5) {
                     eventsPanel.frame(maxWidth: .infinity, alignment: .topLeading)
@@ -340,6 +342,7 @@ struct InboxView: View {
                 ForEach(Array(ApprovalCopy.impact(request).enumerated()), id: \.offset) { _, line in
                     Label(line.text, systemImage: line.symbol).foregroundStyle(theme.ink)
                 }
+                if ApprovalCopy.isIncomplete(request) { Label(ApprovalCopy.incompleteLine, systemImage: "scissors").foregroundStyle(theme.danger) }
                 if p.tainted {
                     Label(ApprovalCopy.taintedLine(request), systemImage: "globe").foregroundStyle(theme.outside)
                         .fixedSize(horizontal: false, vertical: true)
