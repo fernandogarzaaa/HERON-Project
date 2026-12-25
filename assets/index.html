@@ -624,9 +624,10 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
       <button data-mode="readonly" title="Heron can look, search and read — never change anything">Read only</button>
       <button data-mode="ask" title="Heron asks before changing files or running commands">Ask first</button>
       <button data-mode="auto" title="Heron edits files and runs commands in your folder, and asks only before risky actions">Auto</button>
-      <button data-mode="yolo" title="Heron never asks. Only catastrophic commands are blocked.">Unrestricted</button>
+      <button data-mode="yolo" title="Heron rarely asks: for secrets, and after it has read outside content">Don't ask</button>
     </div>
   </header>
+  <div class="paused" id="unrestricted" role="status" hidden><p><b>Unrestricted mode is on.</b> In conversations typed on this computer Heron asks only before paying, signing in with a saved login and a few other things, and its commands run without the sandbox.</p><button type="button" class="btn quiet" id="unrestricted-off">Turn off</button></div>
 
   <section class="view" id="v-chat">
     <div class="col" id="team" hidden></div>
@@ -931,7 +932,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
         <label><input type="radio" name="mode" value="readonly"><div><b>Read only</b><span>Look, search and read. Never change anything.</span></div></label>
         <label><input type="radio" name="mode" value="ask"><div><b>Ask first</b><span>Asks before changing files or running commands.</span></div></label>
         <label><input type="radio" name="mode" value="auto"><div><b>Auto</b><span>Edits files and runs commands in your folder. Asks before anything risky.</span></div></label>
-        <label><input type="radio" name="mode" value="yolo"><div><b>Unrestricted</b><span>Never asks. Only catastrophic commands stay blocked.</span></div></label>
+        <label><input type="radio" name="mode" value="yolo"><div><b>Don't ask</b><span>Rarely asks: for secrets, and after it has read outside content. Commands stay in the sandbox.</span></div></label>
       </div>
       <label class="field"><span>During scheduled reminders</span><select id="s-daemon"><option value="ask">Ask for approval</option><option value="readonly">Read only</option><option value="auto">Auto (files and commands without asking)</option></select><small>Nobody is there to answer, so anything that needs your OK is not done. It waits for you in Approvals.</small></label>
       <p class="note" id="s-sandbox"></p>
@@ -1076,7 +1077,7 @@ const label = n => toolLabel[n] || n.replace(/^mcp__/, '').replace(/__/g, ' → 
 
 async function refreshState() {
   state = await api('/state');
-  document.querySelectorAll('#modes button').forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === state.mode));
+  document.querySelectorAll('#modes button').forEach(b => b.setAttribute('aria-pressed', !state.unrestricted && b.dataset.mode === state.mode)); $('#unrestricted').hidden = !state.unrestricted;
   const u = $('#unread'); u.hidden = !state.unread; u.textContent = state.unread || '';
   const o = $('#offers-n'); o.hidden = !state.suggestions; o.textContent = state.suggestions || '';
   const w = $('#wait-n'); w.hidden = !state.waiting; w.textContent = state.waiting || '';
@@ -1613,7 +1614,9 @@ async function undoLast(confirmed) {
   scroll(true);
 }
 $('#undo').onclick = () => undoLast(false);
-$('#modes').onclick = async e => { const m = e.target.dataset.mode; if (!m) return; if (m === 'yolo' && !confirm('Unrestricted means Heron changes files and runs commands without asking. Continue?')) return; await api('/mode', { method: 'POST', body: { mode: m } }); refreshState(); };
+// It is turned on in the Mac app only, or in config.toml.
+$('#unrestricted-off').onclick = async () => { await api('/unrestricted', { method: 'POST', body: { on: false } }); refreshState(); };
+$('#modes').onclick = async e => { const m = e.target.dataset.mode; if (!m) return; if (m === 'yolo' && !confirm('Heron will change files and run commands without asking. Continue?')) return; await api('/mode', { method: 'POST', body: { mode: m } }); refreshState(); };
 
 // ----- views -----
 const loaders = { agents: loadAgents, office: loadOffice, calls: loadCalls, onboarding: loadOnboarding, awareness: loadAwareness, memory: loadMemory, tasks: loadTasks, reminders: loadReminders, activity: loadActivity, settings: loadSettings, plugins: loadPlugins, usage: loadUsage };
@@ -2420,7 +2423,7 @@ async function loadSettings() {
   const where = s.secret_storage;
   $('#s-keynote').textContent = s.base_url === 'demo' ? 'Demo mode needs no key.' : { environment: 'Heron is using a key it found in an environment variable on this computer, not one entered here. Paste a key to use yours instead.', saved: `A key is saved in ${where}. It is never shown again or sent anywhere except to the service above.`, none: `Kept in ${where}. Not needed for models running locally, like Ollama.` }[s.key_source];
   document.querySelectorAll('#s-mode input').forEach(r => r.checked = r.value === s.mode); daemonMode(s.daemon_mode);
-  $('#s-sandbox').textContent = state.sandbox && state.sandbox !== 'none' ? 'Commands run inside a sandbox on this computer: they can change files only in your working folder, and cannot read Heron\'s own data or your key folders, whatever the command says.' : (state.os === 'windows' ? 'Commands are not sandboxed on Windows yet, so the approval settings above are the safeguard.' : 'No sandbox is available on this computer (on Linux, install bubblewrap), so the approval settings above are the safeguard.');
+  $('#s-sandbox').textContent = state.unrestricted ? 'Unrestricted mode is on: commands in conversations you type on this computer run without the sandbox. Choosing one of the modes above ends it.' : state.sandbox && state.sandbox !== 'none' ? 'Commands run inside a sandbox on this computer: they can change files only in your working folder, and cannot read Heron\'s own data or your key folders, whatever the command says.' : (state.os === 'windows' ? 'Commands are not sandboxed on Windows yet, so the approval settings above are the safeguard.' : 'No sandbox is available on this computer (on Linux, install bubblewrap), so the approval settings above are the safeguard.');
   loadPhone().catch(() => {});
   api('/persona').then(p => { $('#s-name').value = p.name; $('#s-persona').value = p.text; $('#s-persona-reset').hidden = p.is_default; }).catch(() => {});
   api('/tools').then(tools => { const box = $('#s-tools'); box.replaceChildren(); const t = el('table'); const tb = el('tbody');
@@ -2455,7 +2458,7 @@ $('#s-persona-reset').onclick = async () => { if (!confirm('Put Heron back to it
 $('#presets').onclick = e => { const b = e.target.closest('button'); if (!b) return; $('#s-base').value = b.dataset.url; $('#s-model').value = b.dataset.model; };
 // The saved mode is shown as it is, and sent back only when the owner chose another one.
 function daemonMode(saved) { const pick = $('#s-daemon'); pick.querySelector('[data-saved]')?.remove();
-  if (![...pick.options].some(o => o.value === saved)) { const o = el('option', '', saved === 'yolo' ? 'Unrestricted' : saved); o.value = saved; o.dataset.saved = ''; pick.append(o); }
+  if (![...pick.options].some(o => o.value === saved)) { const o = el('option', '', saved === 'yolo' ? 'Don’t ask' : saved); o.value = saved; o.dataset.saved = ''; pick.append(o); }
   pick.value = saved; pick.dataset.was = saved; }
 const chosenDaemonMode = () => { const pick = $('#s-daemon'); return pick.value === pick.dataset.was ? undefined : pick.value; };
 $('#settings').onsubmit = async e => { e.preventDefault(); const err = $('#s-err'); err.hidden = true; $('#s-saved').textContent = '';

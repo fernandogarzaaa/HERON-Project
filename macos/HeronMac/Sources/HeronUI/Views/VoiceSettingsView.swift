@@ -194,6 +194,7 @@ struct VoiceTab: View {
                 .font(HeronFont.callout)
                 .foregroundStyle(theme.ink3)
                 .fixedSize(horizontal: false, vertical: true)
+            IncomingCallSettings(store: model.incoming)
             pronunciation
             if let error = store.voiceError {
                 Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)

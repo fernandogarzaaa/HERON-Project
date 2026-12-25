@@ -41,6 +41,12 @@ public struct CoreEvent: Sendable, Equatable {
         /// Something Heron should say out loud now, unasked: the morning brief, a meeting in 5 minutes, urgent mail.
         /// `kind` is `brief`, `meeting` or `urgent`; `key` names the alert, so one is never said twice.
         case speak(kind: String, key: String, text: String)
+        /// Heron is about to call. The app has a moment to say that the owner is busy (`IncomingCallRequest.busy`).
+        case ringAsk(id: String)
+        /// Heron calls: it rings until `ringEnd`.
+        case ring(IncomingCall)
+        /// The call is over. `how` says who ended it, or that nobody did.
+        case ringEnd(id: String, how: IncomingCall.End)
         case learned([String])
         /// The ruling on a spoken turn, first in its stream: the owner's, or outside content with the reason.
         /// The event's `sessionID` is the conversation the turn went to.
