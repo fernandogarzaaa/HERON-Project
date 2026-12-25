@@ -156,8 +156,9 @@ impl Transport for Teams {
             url.push_str(&format!("/{reply}"));
             body["replyToId"] = json!(reply_to);
         }
-        let Ok(resp) = self.client.post(url).bearer_auth(token).json(&body).send().await else {
-            return Delivery::Retry { after: None };
+        let resp = match self.client.post(url).bearer_auth(token).json(&body).send().await {
+            Ok(resp) => resp,
+            Err(err) => return Delivery::after_failed_request(&err),
         };
         let status = resp.status();
         let after = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<i64>().ok());
