@@ -503,6 +503,8 @@ pub fn model_credential(cfg: &Config) -> ModelCredential {
         "found".to_string()
     } else if local {
         "not needed for a local endpoint".to_string()
+    } else if let Some(why) = cfg.unused_key_note() {
+        format!("missing — {why}")
     } else {
         format!("missing — set {} or save one in the app's Settings", cfg.llm.api_key_env)
     };

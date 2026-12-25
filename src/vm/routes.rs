@@ -26,7 +26,8 @@ pub fn api() -> Router<Arc<ServerState>> {
         .route("/vm/events", get(events))
         .route("/vm/host", post(host_hello))
         .route("/vm/pending", get(pending))
-        .route("/vm/result", post(result))
+        // A screenshot comes with the result.
+        .route("/vm/result", post(result).layer(axum::extract::DefaultBodyLimit::max(crate::senses::MAX_BODY_BYTES)))
         .route("/vm/chunk", post(chunk))
         .route("/vm/report", post(report))
         .route("/vm/create", post(create))

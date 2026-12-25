@@ -81,7 +81,8 @@ pub fn gate(candidate: &EvolutionCandidate, request: &AcceptRequest, now: i64) -
 
 pub trait UpgradeDriver: Send + Sync {
     fn build(&self, worktree: &Path, staging: &Path) -> Result<()>;
-    fn relaunch(&self, bundle: &Path) -> Result<()>;
+    /// Whether what it builds is a working app. A stand-in never takes the place of one.
+    fn builds_an_app(&self) -> bool;
 }
 
 /// Writes a stand-in bundle under the staging path. Used by tests and by the default driver so a
@@ -94,12 +95,8 @@ impl UpgradeDriver for RecordingDriver {
         write_marker(staging, b"recorded-heron")
     }
 
-    fn relaunch(&self, bundle: &Path) -> Result<()> {
-        if let Some(parent) = bundle.parent() {
-            std::fs::create_dir_all(parent)?;
-            std::fs::write(parent.join("relaunch-requested"), bundle.display().to_string())?;
-        }
-        Ok(())
+    fn builds_an_app(&self) -> bool {
+        false
     }
 }
 
@@ -119,9 +116,8 @@ impl UpgradeDriver for MacDriver {
         Ok(())
     }
 
-    fn relaunch(&self, bundle: &Path) -> Result<()> {
-        Command::new("open").arg(bundle).spawn().context("relaunch")?;
-        Ok(())
+    fn builds_an_app(&self) -> bool {
+        true
     }
 }
 
@@ -149,15 +145,35 @@ pub(crate) fn accept(permit: &crate::capability_gate::Permit, store: &Store, pat
         return Err(GateFailure { status: 404, message: "That evolution does not exist.".into() });
     };
     gate(&candidate, request, now)?;
+    if !driver.builds_an_app() && paths.bundle != EvolutionPaths::own_bundle(&paths.home) {
+        return Err(GateFailure { status: 409, message: "Heron is not set up to build itself, so it did not touch the app. Set `driver = \"macos\"` under [evolution] first.".into() });
+    }
+    let Ok(_applying) = APPLYING.try_lock() else {
+        return Err(GateFailure { status: 409, message: "Another change is being applied. Try again when it is done.".into() });
+    };
     if !crate::capability_gate::claim_evolution_nonce(&request.nonce, candidate.approval_expires_at, now) {
         return Err(GateFailure { status: 403, message: "this approval was already used".into() });
     }
+    let done = apply_accepted(store, paths, &candidate, now, runner, driver);
+    // The commit stays on its branch. A checkout with its build is gigabytes, and nothing uses it any more.
+    worktree::discard(&paths.repo, &paths.worktree(&candidate.id), &candidate.id, done.is_err());
+    if let Err(failure) = &done {
+        let _ = persist::set_status(store, &candidate.id, CandidateStatus::Failed, &failure.message, None);
+        let _ = persist::add_event(store, &ProgressEvent { candidate_id: candidate.id.clone(), ts: crate::util::now_ts(), kind: "failed".into(), message: failure.message.clone() });
+    }
+    done
+}
+
+/// Held while a change is being applied, so that one that was left half done can be told from it.
+pub(crate) static APPLYING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Build, swap and leave the note for the next start. The caller cleans up and records a failure.
+fn apply_accepted(store: &Store, paths: &EvolutionPaths, candidate: &EvolutionCandidate, now: i64, runner: &dyn CommandRunner, driver: &dyn UpgradeDriver) -> Result<EvolutionCandidate, GateFailure> {
     persist::set_status(store, &candidate.id, CandidateStatus::Accepted, "", None).map_err(internal)?;
     persist::add_event(store, &ProgressEvent { candidate_id: candidate.id.clone(), ts: now, kind: "accepted".into(), message: "the owner accepted on this Mac".into() }).ok();
 
     let prepared = worktree::prepare(&paths.repo, &paths.worktree(&candidate.id), &candidate.id, &candidate.diff_patch, runner).map_err(|e| GateFailure { status: 409, message: format!("could not rebuild the worktree: {e:#}") })?;
     if prepared.diff_hash != candidate.approval_diff_hash || !prepared.receipt.allows_accept() {
-        persist::set_status(store, &candidate.id, CandidateStatus::Failed, "verification changed", None).ok();
         return Err(GateFailure { status: 409, message: "The change no longer matches the accepted diff, or verification failed.".into() });
     }
     persist::set_status(store, &candidate.id, CandidateStatus::Applying, "", None).map_err(internal)?;
@@ -178,13 +194,18 @@ pub(crate) fn accept(permit: &crate::capability_gate::Permit, store: &Store, pat
         known_good: paths.known_good().display().to_string(),
         new_bundle: paths.staging().display().to_string(),
         new_commit: sha,
-        health_deadline: now + 120,
         boot_attempted: false,
     };
     super::health::write_sentinel(&paths.sentinel(), &pending).map_err(internal)?;
-    snapshot_and_swap(&paths.bundle, &paths.staging()).map_err(|e| GateFailure { status: 409, message: format!("swap failed: {e:#}") })?;
-    driver.relaunch(&paths.bundle).map_err(|e| GateFailure { status: 409, message: format!("relaunch failed: {e:#}") })?;
-    persist::add_event(store, &ProgressEvent { candidate_id: candidate.id.clone(), ts: now, kind: "restarting".into(), message: "swapped the bundle; health check runs on the next boot".into() }).ok();
+    if let Err(e) = snapshot_and_swap(&paths.bundle, &paths.staging()) {
+        // The old app is still in place, so the next start has nothing to check.
+        let _ = std::fs::remove_file(paths.sentinel());
+        return Err(GateFailure { status: 409, message: format!("swap failed: {e:#}") });
+    }
+    persist::add_event(store, &ProgressEvent { candidate_id: candidate.id.clone(), ts: crate::util::now_ts(), kind: "restarting".into(), message: "the new version is in place and starts when Heron is quit and opened again".into() }).ok();
+    if driver.builds_an_app() {
+        let _ = store.add_inbox("Heron was rebuilt", &format!("\"{}\" is in place. Quit Heron and open it again to start the new version. If it does not start well, the version before comes back.", candidate.title));
+    }
     persist::get_candidate(store, &candidate.id).map_err(internal)?.ok_or_else(|| GateFailure { status: 500, message: "candidate disappeared".into() })
 }
 
@@ -363,6 +384,58 @@ mod tests {
         }
     }
 
+    /// [`accept`], when no other test is at it.
+    fn accept_in_turn(permit: &crate::capability_gate::Permit, store: &Store, paths: &EvolutionPaths, request: &AcceptRequest, now: i64, runner: &dyn CommandRunner, driver: &dyn UpgradeDriver) -> Result<EvolutionCandidate, GateFailure> {
+        loop {
+            match accept(permit, store, paths, request, now, runner, driver) {
+                Err(e) if e.message.starts_with("Another change") => std::thread::sleep(std::time::Duration::from_millis(20)),
+                done => return done,
+            }
+        }
+    }
+
+    struct BrokenDriver;
+
+    impl UpgradeDriver for BrokenDriver {
+        fn build(&self, _worktree: &Path, _staging: &Path) -> Result<()> {
+            bail!("no compiler")
+        }
+
+        fn builds_an_app(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn a_failed_accept_says_so_and_cleans_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        for args in [&["init"][..], &["commit", "--allow-empty", "-m", "init"]] {
+            crate::evolution::worktree::run_git(&repo, &args.iter().map(|a| a.to_string()).collect::<Vec<_>>()).unwrap();
+        }
+        let home = dir.path().join("home");
+        let paths = EvolutionPaths { bundle: dir.path().join("Heron.app"), home, repo };
+        std::fs::create_dir_all(&paths.bundle).unwrap();
+        let store = Store::in_memory().unwrap();
+        let mut candidate = sample(false, true);
+        candidate.diff_patch = worktree::new_file_diff("tests/evolution_regressions/gap.md", "note\n");
+        let runner = worktree::ScriptedRunner { passed: true };
+        let made = worktree::prepare(&paths.repo, &paths.worktree("cand"), "cand", &candidate.diff_patch, &runner).unwrap();
+        worktree::discard(&paths.repo, &paths.worktree("cand"), "cand", true);
+        (candidate.diff_patch, candidate.approval_diff_hash, candidate.approval_nonce) = (made.diff, made.diff_hash, "failed-accept".into());
+        persist::save_candidate(&store, &candidate).unwrap();
+        let request = good(&candidate, 1_000);
+        let token = crate::capability_gate::issue_evolution(&request.diff_hash, "cand", &request.nonce, crate::util::now_ts() + 900).unwrap();
+        let permit = crate::capability_gate::take_evolution(&token, &request.diff_hash).unwrap();
+        let failure = accept_in_turn(&permit, &store, &paths, &request, 1_000, &runner, &BrokenDriver).unwrap_err();
+        assert!(failure.message.contains("no compiler"), "{failure:?}");
+        let after = persist::get_candidate(&store, "cand").unwrap().unwrap();
+        assert_eq!(after.status, CandidateStatus::Failed);
+        assert!(after.rollback_reason.contains("no compiler"));
+        assert!(!paths.worktree("cand").exists() && !paths.sentinel().exists() && paths.bundle.exists());
+    }
+
     #[test]
     fn accept_swaps_a_stand_in_and_a_failed_boot_rolls_it_back() {
         let dir = tempfile::tempdir().unwrap();
@@ -404,7 +477,11 @@ mod tests {
         };
         let token = crate::capability_gate::issue_evolution(&request.diff_hash, &request.approval_id, &request.nonce, now + 900).unwrap();
         let permit = crate::capability_gate::take_evolution(&token, &request.diff_hash).unwrap();
-        let applied = accept(&permit, &store, &paths, &request, now, &crate::evolution::worktree::ScriptedRunner { passed: true }, &RecordingDriver).unwrap();
+        // A stand-in never takes the place of the app the owner named.
+        let named = crate::evolution::EvolutionPaths { bundle: dir.path().join("Heron.app"), home: paths.home.clone(), repo: paths.repo.clone() };
+        let refused = accept(&permit, &store, &named, &request, now, &crate::evolution::worktree::ScriptedRunner { passed: true }, &RecordingDriver).unwrap_err();
+        assert!(refused.message.contains("did not touch the app"), "{refused:?}");
+        let applied = accept_in_turn(&permit, &store, &paths, &request, now, &crate::evolution::worktree::ScriptedRunner { passed: true }, &RecordingDriver).unwrap();
         assert_eq!(applied.status, CandidateStatus::Verifying);
         assert_eq!(std::fs::read(paths.known_good().join("Contents/marker")).unwrap(), b"old");
         assert_eq!(std::fs::read(paths.bundle.join("Contents/MacOS/Heron")).unwrap(), b"recorded-heron");
