@@ -1,4 +1,5 @@
 #if os(iOS)
+import HeronGlance
 import HeronPlaces
 import SwiftUI
 
@@ -14,7 +15,7 @@ struct PlaceBackdrop: View {
 
     var body: some View {
         TimelineView(.animation(minimumInterval: moves() ? 1.0 / 60 : 1.0 / 30, paused: still || phase != .active)) { context in
-            let painter = PlacePainter(place, hour: sky.rawValue, t: still ? 0 : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 100_000), pan: pan(), horizon: LakePainter.horizon)
+            let painter = PlacePainter(place, hour: sky.rawValue, t: still ? 0 : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 100_000), pan: pan(), horizon: LakeBackdrop.horizon)
             Canvas { ctx, size in painter.draw(ctx, size) }
         }
         .accessibilityHidden(true)
