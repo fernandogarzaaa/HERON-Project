@@ -111,7 +111,7 @@ jobs:
         working-directory: eval
         # test_eve_driver is left out: its adapter never starts on the hosted runner (it passes on the
         # owner's Mac), and EVE is the optional usability harness, not a release gate.
-        run: python -m unittest tests.test_adapter tests.test_check_gate tests.test_check_tasks tests.test_g7 tests.test_genesis_verifier tests.test_pass_rules tests.test_runner tests.test_scripts
+        run: python -m unittest tests.test_adapter tests.test_check_gate tests.test_check_tasks tests.test_g7 tests.test_genesis_verifier tests.test_pass_rules tests.test_runner tests.test_scripts score.tests.test_score
       - name: Containment check tests
         if: runner.os == 'macOS'
         working-directory: eval

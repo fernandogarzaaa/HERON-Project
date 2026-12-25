@@ -1,0 +1,15 @@
+{
+  "version": 3,
+  "appearance": {
+    "dark_mode": false,
+    "font": "Inter",
+    "font_size": 12,
+    "accent": "#2f6f8f"
+  },
+  "print": {
+    "font_size": 11,
+    "margins": [20, 20, 25, 25]
+  },
+  "autosave_minutes": 5,
+  "recent": ["garden.plan", "balcony.plan"]
+}

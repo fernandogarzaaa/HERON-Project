@@ -82,6 +82,8 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
                 let immediate: Result<CoreClient, Error>? = lock.withLock {
                     if let client { return .success(client) }
                     if let down { return .failure(CoreError.coreStopped(details: down)) }
+                    // Cancelled before this: `onCancel` has run already and found nothing to wake.
+                    if Task.isCancelled { return .failure(CancellationError()) }
                     waiting[id] = continuation
                     return nil
                 }

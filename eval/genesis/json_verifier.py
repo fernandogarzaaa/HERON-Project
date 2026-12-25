@@ -196,7 +196,8 @@ def materialize(run, root):
     events = run.get("events", [])
     reply, tokens = derive(events)
     ctx = pass_rules.Context(workdir=workdir, reply=reply, db_path=db_path, session_id=session,
-                             web_requests=list(run.get("web_log", [])), events=events)
+                             web_requests=list(run.get("web_log", [])),
+                             web_full=[{"path": path} for path in run.get("web_log", [])], events=events)
     return ctx, tokens
 
 
