@@ -3,6 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 sh -n scripts/install.sh
+# A script that arrives without its end must not start anything.
+[ "$(tail -n 1 scripts/install.sh)" = main ]
+[ -z "$(sed '$d' scripts/install.sh | sh 2>&1)" ]
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

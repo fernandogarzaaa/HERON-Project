@@ -7,6 +7,8 @@
 # Set HERON_VERSION to install a different release (default below). On a Mac it installs only a Heron signed by
 # its developer and notarized by Apple.
 set -eu
+# Everything is in a function that the last line calls, so a script that arrives cut short does nothing.
+main() {
 VERSION="${HERON_VERSION:-v0.4.1}"
 BASE="${HERON_DOWNLOAD_BASE:-https://github.com/fernandogarzaaa/HERON-Project/releases/download/$VERSION}"
 TMP=$(mktemp -d)
@@ -31,8 +33,8 @@ case "$(uname -s)" in
 esac
 
 echo "Downloading Heron $VERSION ($ASSET)..."
-curl -fL --progress-bar -o "$TMP/$ASSET" "$BASE/$ASSET"
-curl -fsSL -o "$TMP/SHA256SUMS.txt" "$BASE/SHA256SUMS.txt"
+curl -fL --proto-redir '=https' --progress-bar -o "$TMP/$ASSET" "$BASE/$ASSET"
+curl -fsSL --proto-redir '=https' -o "$TMP/SHA256SUMS.txt" "$BASE/SHA256SUMS.txt"
 
 echo "Checking the download..."
 EXPECTED=$(grep " $ASSET\$" "$TMP/SHA256SUMS.txt" | awk '{print $1}')
@@ -83,3 +85,5 @@ else
   tar -xzf "$TMP/$ASSET" -C "$TMP"
   sh "$TMP/Heron-linux-x64/install.sh"
 fi
+}
+main

@@ -96,9 +96,11 @@ build() {
   version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
   rm -f "dist/$MANIFEST"
 
-  # First compile, with the keychain still locked and Apple's key not named: this runs the build scripts of
-  # every package Heron uses. Only then open the keychain, and sign.
+  # First compile, with the keychain still locked and Apple's key not named. Only then open the keychain, and sign.
+  # That is one layer, not a wall: a build runs as you and can read what you can read, $DIR included.
   bash packaging/macos/build-app.sh --build-only
+  # The signing half runs scripts from this checkout, so it must still be the commit that was asked for.
+  [ "$(git rev-parse HEAD)" = "$commit" ] && [ -z "$(git status --porcelain)" ] || die "The checkout changed during the build, so nothing was signed."
 
   KEYCHAINS=()
   while IFS= read -r line; do
