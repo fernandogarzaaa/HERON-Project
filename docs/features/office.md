@@ -17,6 +17,7 @@ the room itself and needs no browser.
 | celebrating with confetti | just finished |
 | slumped, with "Stopped by a problem" | in a run that failed |
 | in the lounge or by the pond | free |
+| facing another one, with a speech bubble | free, and making small talk |
 
 The whiteboard lists the tasks of the team that is working. Nothing in the room
 is made up: with no work running, everyone is free.
@@ -55,6 +56,28 @@ too, but it cannot be changed.
 
 The room shows up to twelve characters.
 
+## Levels
+
+Heron counts the jobs each agent finishes, by kind: email, writing, code,
+research and so on. The kind an agent does most is what it is known for. Its
+title, such as "Postmaster", stands over its name while it is free, and its
+level is on its card. Level 2 takes three finished jobs, level 3 six, level 4
+ten.
+
+Levels are for fun. They change a title and nothing else: an agent of any level
+asks for the same permissions.
+
+## Small talk
+
+Now and then two free agents walk over to each other and say one line each.
+Every agent has a way of talking: cheerful, dry, calm, curious or careful.
+Change it on the agent's card. The lines are written in advance, so small talk
+never asks a model and costs nothing. Numbers in them are real counts.
+
+An agent that gets work, or that you click, leaves the talk at once. To turn
+small talk off, open the lake's line on the home page. With **Reduce motion**
+on there is none.
+
 ## Cost
 
 The office draws only while it is on screen. It stops when the window is hidden
@@ -66,6 +89,11 @@ stand still and the picture changes only when something happens.
 - `GET /api/office` answers with `agents` (id, name, look, state, session, tool)
   and the team's `board`. States come from running runs, open and parked
   approvals and the latest events. Code: `src/server/office.rs`.
+- Levels are in `src/levels.rs`, and the lines and ways of talking in
+  `src/small_talk.rs`. `rank` and `manner` of an agent and the `talk` going on
+  come with `GET /api/office`; `POST /api/office/manner/{id}` changes a manner.
+  The room says where two agents can stand together (`chats`), and the scene
+  decides when they walk and speak.
 - `shared/HeronAvatar/Characters/room.js` is the one description of the room:
   styles, furniture, what fits where, the spots agents use and where they can
   walk. The browser runs it, and the Mac app runs it through JavaScriptCore

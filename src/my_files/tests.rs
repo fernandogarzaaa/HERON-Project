@@ -112,6 +112,21 @@ fn a_file_that_cannot_be_read_says_why() {
 }
 
 #[test]
+fn a_second_opinion_reads_the_answer_as_the_owner_saw_it() {
+    use crate::llm::Message;
+    let desk = Desk::new();
+    desk.write("notes.md", "# Garden\n\nThe willow needs water in July.\n");
+    desk.index();
+    let session = crate::agent::Session::create(&desk.store, "").unwrap();
+    assert!(search(&desk.store, &desk.cfg, &session.id, "willow", 6).unwrap().unwrap().starts_with("[f1] "));
+    for m in [Message::user("When does the willow need water?"), Message::assistant("In July [f1].")] {
+        desk.store.append_message(&session.id, &m).unwrap();
+    }
+    let (question, voice) = crate::opinion::last_answer(&desk.cfg, &desk.store, &session.id).unwrap();
+    assert_eq!((question.as_str(), voice.said[0].text.as_str()), ("When does the willow need water?", "In July [1]."));
+}
+
+#[test]
 fn an_answer_names_the_file_and_the_place() {
     let desk = Desk::new();
     desk.write("Home/manual.pdf", sample("manual.pdf")).write("lease.docx", sample("lease.docx")).write("notes.md", "# Garden\n\nThe willow needs water in July.\n");

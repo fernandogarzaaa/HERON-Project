@@ -86,6 +86,12 @@ pub fn turn<F: Future>(work: F) -> impl Future<Output = F::Output> {
     run(rule(), work)
 }
 
+/// Do `work` with no account standing in for another: a second opinion is shown under the name of the AI
+/// that gave it, and goes to nobody the owner did not pick.
+pub fn as_chosen<F: Future>(work: F) -> impl Future<Output = F::Output> {
+    TRYING.scope((), work)
+}
+
 fn rule() -> Rule {
     RUN.try_with(|r| r.rule).unwrap_or_default()
 }
@@ -521,6 +527,19 @@ mod tests {
     const OPENAI: &str = "https://api.openai.com/v1";
     const GEMINI: &str = "https://generativelanguage.googleapis.com/v1beta/openai";
     const HERE: Rule = Rule { attended: true, own_limits: false };
+
+    #[tokio::test]
+    async fn an_ai_asked_for_its_own_opinion_is_not_replaced() {
+        let set = set(Fails::new(EXPIRED), |_| {});
+        let other = Fails::new(DOWN);
+        set.add("Other", "https://api.openai.com/v1", other.clone());
+        let attended = Rule { attended: true, ..Default::default() };
+        let (reply, by) = as_chosen(set.ask(attended)).await;
+        assert!(format!("{:#}", reply.unwrap_err()).contains("401"), "the owner sees why this one did not answer");
+        assert_eq!((other.asked(), by), (0, None));
+        let _ = set.ask(attended).await;
+        assert_eq!(other.asked(), 1, "an ordinary call does go on to it");
+    }
 
     #[tokio::test]
     async fn an_expired_key_is_answered_by_the_next_account_and_not_tried_again_at_once() {

@@ -404,6 +404,14 @@ private struct MessageRow: View {
     let expandSteps: Bool
     @Environment(\.heronTheme) private var theme
 
+    /// Other AIs can judge Heron's newest answer. A team has its own reviewers.
+    private var secondOpinionSession: String? {
+        let chat = model.chat
+        guard chat.team == nil, !chat.readOnlyTranscript, !chat.isRunning, message.finished, message.error == nil, !message.text.isEmpty,
+              !message.text.hasPrefix(Opinion.messageStart), chat.messages.last?.id == message.id else { return nil }
+        return chat.currentSessionID
+    }
+
     var body: some View {
         switch message.role {
         case .user:
@@ -422,7 +430,7 @@ private struct MessageRow: View {
                            image: model.preferences.avatarStyle == .image ? NSImage(contentsOf: DisplayPreferences.avatarImageURL) : nil)
                 VStack(alignment: .leading, spacing: Spacing.s2) {
                     if !message.steps.isEmpty { ActivityTrack(steps: message.steps, finished: message.finished, startsExpanded: expandSteps) }
-                    if !message.shownText.isEmpty, model.chat.team != nil {
+                    if !message.shownText.isEmpty, model.chat.team != nil || message.text.hasPrefix(Opinion.messageStart) {
                         MarkdownText(markdown: message.shownText, font: HeronFont.reading(scale: scale))
                     } else if !message.shownText.isEmpty {
                         Text(message.shownText).font(HeronFont.reading(scale: scale)).foregroundStyle(theme.ink)
@@ -432,6 +440,11 @@ private struct MessageRow: View {
                         SourceList(sources: message.sources, session: model.chat.currentSessionID, client: model.chat.client)
                     }
                     if let error = message.error { ErrorCardView(card: error, model: model) }
+                    if let session = secondOpinionSession {
+                        Button("Second opinion") { Task { await model.opinions.ask(about: session) } }
+                            .buttonStyle(.plain).font(HeronFont.sub).foregroundStyle(theme.ink2)
+                            .help("Ask other AIs the same question and see where they disagree")
+                    }
                 }
             }
             .accessibilityElement(children: .contain)

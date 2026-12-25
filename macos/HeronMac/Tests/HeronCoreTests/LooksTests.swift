@@ -15,6 +15,10 @@ final class LooksTests: XCTestCase {
         XCTAssertEqual(more.wire.body, .object(["words": .string("a hat too"), "look": AgentLook().json]))
         XCTAssertNotNil(ask.timeout, "a model may take a while")
         XCTAssertNil(OfficeRequest.now.timeout)
+        XCTAssertEqual(OfficeRequest.manner(agent: "a b", "dry").wire.path, "/office/manner/a%20b")
+        XCTAssertEqual(LakeRequest.place(nil).wire.body, .object(["place": .null]))
+        XCTAssertEqual(LakeRequest.focus(minutes: 25).wire.body, .object(["minutes": .number(25)]))
+        XCTAssertEqual(LakeRequest.stopFocus.wire.method, "DELETE")
 
         XCTAssertEqual(OfficeRequest.wear(agent: "ada", nil).wire.path, "/looks/ada")
         XCTAssertEqual(OfficeRequest.wear(agent: "ada", nil).wire.body, .object(["look": .null]))
