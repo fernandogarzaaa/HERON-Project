@@ -78,11 +78,12 @@ async fn a_signed_delivery_starts_its_job_once() {
     assert!(!h.app.workspace.join("out.txt").exists(), "a delivery is outside content, so the job asks before it writes");
     assert_eq!(deliver(&h, "ci", &good).await.0, 409, "the same delivery again");
 
+    // Made long enough before `good` that a slow run can't give both the same second, which would be a repeat.
     h.app.store.set_schedule_enabled(job, false).unwrap();
-    assert_eq!(deliver(&h, "ci", &hook.headers(1)).await.0, 409, "the job is off");
+    assert_eq!(deliver(&h, "ci", &hook.headers(120)).await.0, 409, "the job is off");
     h.app.store.set_schedule_enabled(job, true).unwrap();
     assert_eq!(runs(&h).await, 1);
-    assert_eq!(deliver(&h, "ci", &hook.headers(1)).await.0, 200);
+    assert_eq!(deliver(&h, "ci", &hook.headers(120)).await.0, 200);
     settled(&h, 2).await;
 }
 
