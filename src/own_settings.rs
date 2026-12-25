@@ -101,6 +101,7 @@ static SETTINGS: &[Setting] = &[
     set("fast_model", "model", "a cheaper model of the same provider for short, simple requests", Kind::Words("none"), Goes::Usage("fast_model"), |n| json!(n.cfg.llm.fast_model)),
     set("routing", "model", "send short, simple requests to fast_model", Kind::OnOff, Goes::Usage("routing"), |n| json!(!n.cfg.agent.routing.eq_ignore_ascii_case("off"))),
     set("answers_here", "model", "which connected model account answers in this conversation; \"settings\" is the model above", Kind::Account, Goes::Account, |n| json!(accounts::session_account(n.store, n.session).ok().flatten().unwrap_or_else(|| accounts::SETTINGS.into()))),
+    set("switch_accounts", "model", "use the next connected model account when the chosen one can't answer", Kind::OnOff, Goes::Settings("switch_accounts"), |n| json!(n.cfg.llm.switch_accounts)),
     set("axiom", "model", "send fewer tokens to the model (AXIOM)", Kind::OnOff, Goes::Usage("axiom"), |n| json!(n.cfg.axiom.enabled)),
     set("quiet_hours", "alerts", "when the phone is left alone, as 22:00-07:00", Kind::Words("off"), Goes::Settings("quiet_hours"), agent!(quiet_hours)),
     set("morning_brief", "alerts", "a brief of the day each morning", Kind::OnOff, Goes::Settings("morning_brief"), agent!(morning_brief)),
@@ -333,7 +334,7 @@ fn loosens(step: &Step) -> bool {
     let on = new.as_bool() == Some(true);
     match s.key {
         "name" | "auto_memory" | "browser_visible" | "browser_minimized" | "routing" | "axiom" | "quiet_hours" | "morning_brief_at" | "voice" | "read_replies_aloud" => false,
-        "notice_activity" | "reflect" | "wake_word" | "neural_memory" => on,
+        "notice_activity" | "reflect" | "wake_word" | "neural_memory" | "switch_accounts" => on,
         // Heron then reads the calendar or mail by itself.
         "morning_brief" | "watch_next_meeting" | "watch_calendar_conflicts" | "watch_urgent_mail" => on,
         // A common word opens the microphone more often.
@@ -366,6 +367,7 @@ fn caution(step: &Step) -> &'static str {
         "tokens_per_day" | "tokens_per_month" | "background_tokens_per_day" => "Heron may use more tokens before it stops.",
         "conversations_expire_after_days" => "Older conversations are deleted for good.",
         "model" | "fast_model" | "answers_here" => "Your messages go to this model, which may cost more or less.",
+        "switch_accounts" => "Your messages may go to another company you connected, which may cost money by use.",
         "wake_word" => "The microphone listens for the wake phrase.",
         "wake_phrase" => "The microphone opens when it hears this, so a common word opens it more often.",
         "morning_brief" => "Heron reads your calendar, tasks and mail each morning to write it.",

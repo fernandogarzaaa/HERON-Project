@@ -74,6 +74,10 @@ pub fn model(cfg: &Config, store: &Store, session: Option<&str>) -> String {
     out
 }
 
+fn accounts_name(store: &Store, id: &str) -> String {
+    crate::accounts::get(store, id).map(|a| format!(" (the account called {})", name(&a.name))).unwrap_or_default()
+}
+
 /// Where the person this turn answers is. None when nobody is there: a schedule's run, or work Heron
 /// began by itself.
 pub fn speaking_from(store: &Store, session: &str, from_phone: bool) -> Option<&'static str> {
@@ -133,6 +137,10 @@ fn switched_off(cfg: &Config) -> Vec<&'static str> {
 pub fn lines(cfg: &Config, store: &Store, ask: Ask<'_>) -> Vec<Line> {
     let mut out = vec![];
     out.push(line("model", format!("I answer with {}.", model(cfg, store, ask.session)), "settings", "model", None));
+    if let Some(now) = crate::llm::standby::acting() {
+        let called = accounts_name(store, &now.account);
+        out.push(line("model", format!("Right now {} answers instead{called}, because the chosen account could not.", model_name(&now.model)), "accounts", "acting", None));
+    }
     if let Ok(accounts) = crate::accounts::list(store) {
         let others: Vec<String> = accounts.iter().filter(|a| a.id != cfg.llm.account).map(|a| name(&a.name)).collect();
         if !others.is_empty() {

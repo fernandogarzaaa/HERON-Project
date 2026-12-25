@@ -602,7 +602,9 @@ pub fn note_limited(store: &Store, account: &str, until: i64) -> Result<()> {
     store.kv_set(&format!("account_limit:{account}"), &until.to_string())
 }
 
+/// Forget what kept an account from answering: its limit is over, or its key, sign-in or model was changed.
 pub fn clear_limit(store: &Store, account: &str) -> Result<()> {
+    store.kv_delete(&crate::llm::standby::key(account))?;
     store.kv_delete(&format!("account_limit:{account}"))
 }
 
