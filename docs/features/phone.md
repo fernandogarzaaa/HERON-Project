@@ -26,6 +26,18 @@ what it is really doing: at work, waiting for you, or at rest. Tap one to see it
 - Allowing or refusing something earns nothing, and a day without jobs loses nothing.
 - Vibration can be switched off in Settings, and with Reduce Motion the lake is calm.
 
+## Little pages
+
+Say "a checklist for the trip" under Your pages (in the catch book) and Heron makes it: a list to tick off, a plan,
+or a designed page. The ones you keep float on the lake as paper boats, the newest two of them, and a tap opens one.
+
+- Tick lines, change them, or add your own. What you do is kept on the computer, and shows at the Mac too. If Heron
+  changed the page meanwhile, both changes stay. Without a connection your ticks wait on the open app.
+- "Tell Heron what to change" and "Keep it up to date" are ordinary messages to Heron, in the words you can read in
+  the conversation. A repeating job asks for your yes before it starts.
+- A designed page runs no code and loads nothing. Its links show where they go and ask first.
+- Renaming, earlier versions, exporting and deleting are done at the Mac. See [artifacts.md](artifacts.md).
+
 ## Several bots in one chat
 
 Tap "Bring bots together" on the lake, pick two to four of Heron and your agents, and say what they should do.
@@ -331,6 +343,9 @@ certificate changes, pair again. `[server] bind` is not needed and stays as it i
 | Route, at the phone's door | What it does |
 |---|---|
 | `POST /api/phone/approve-key` | The phone's public key (`public`) and a signature made with it (`proof`), with `"salted": true`. It then waits for its six numbers, which are made with the `salt` in the answer. `GET /api/phone` has it too while the key waits (`approve_salt`), and says which public key is on or waits (`approve_key`). |
+| `GET /api/artifacts`, `GET /api/artifacts/{id}` | The pages, each with how much of it is ticked off, and one of them to read. |
+| `POST /api/artifacts/{id}` | `{"base", "content"}`: a tracker or document as the owner changed it. 409 when `base` is no longer the current version. |
+| `POST /api/artifacts/{id}/pin` | `{"pinned"}`: keep it on the lake or not. |
 | `POST /api/chat` | A message, as at the Mac. With the header `idempotency-key`, a message that is sent again is done once. Heron remembers it for eight days, also over a restart. |
 | `POST /api/approvals/ask-yes` | `{"kind": "live", "parked" or "job", "id"}` gives the card to sign, as base64 of its JSON bytes. |
 | `POST /api/phone/answer` | `{"id", "state"}` answers a `phone_ask` event: `asking` while the owner decides, `done` with `text`, or `no` with `why` (`off`, `blocked`, `unknown`, `failed`). |

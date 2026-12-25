@@ -898,6 +898,7 @@ public enum CoreWire {
         case "team_message": return make(.teamMessage(try str("text")))
         case "team_said": return make(.teamSaid(bot: try str("bot"), speaker: try str("speaker"), text: try str("text")))
         case "team_tasks": return make(.teamTasks)
+        case "artifact_changed": return make(.artifactChanged)
         case "feedback_tick":
             return make(.feedbackTick(iteration: optionalInt("iteration") ?? 0, verdict: o["verdict"] as? String ?? "", status: o["status"] as? String ?? ""))
         case "context_pressure":

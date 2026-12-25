@@ -1,8 +1,7 @@
 import SwiftUI
 import WebKit
-import HeronCore
 
-// The one place in the app that shows HTML. A bot wrote the page, so it gets a web view that can draw and
+// The one place that shows HTML, in the Mac app and, through a link to this file, in the iPhone app. A bot wrote the page, so it gets a web view that can draw and
 // nothing else: no code, no network, no storage, no navigation. No other file may make a web view.
 
 /// The rule list every page is shown under: refuse each load, except pictures written into the page itself.
@@ -18,7 +17,7 @@ enum ArtifactPageRules {
     }
 }
 
-/// A web view with nothing to drop on and only Copy in its menu.
+/// A web view with nothing to drop on, and only Copy in its menu on the Mac and no menu on the iPhone.
 final class ArtifactWebView: WKWebView {
     @MainActor
     static func make(rules: WKContentRuleList) -> ArtifactWebView {
@@ -29,15 +28,24 @@ final class ArtifactWebView: WKWebView {
         c.preferences.isElementFullscreenEnabled = false
         c.mediaTypesRequiringUserActionForPlayback = .all
         c.allowsAirPlayForMediaPlayback = false
+        #if os(iOS)
+        c.allowsPictureInPictureMediaPlayback = false
+        c.dataDetectorTypes = []
+        // No selecting, so no menu that looks words up or shares them.
+        c.preferences.isTextInteractionEnabled = false
+        #endif
         c.userContentController.add(rules)
         let view = ArtifactWebView(frame: .zero, configuration: c)
         view.allowsLinkPreview = false
         view.allowsBackForwardNavigationGestures = false
         view.isInspectable = false
+        #if os(macOS)
         view.unregisterDraggedTypes()
+        #endif
         return view
     }
 
+    #if os(macOS)
     override func registerForDraggedTypes(_ newTypes: [NSPasteboard.PasteboardType]) {}
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation { [] }
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool { false }
@@ -48,6 +56,15 @@ final class ArtifactWebView: WKWebView {
         menu.allowsContextMenuPlugIns = false
         menu.items = menu.items.filter { $0.identifier?.rawValue == "WKMenuItemIdentifierCopy" }
     }
+    #else
+    /// Nothing can be dragged out of a page or dropped on it. WebKit adds these when the page is on screen.
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        for part in ([self, scrollView] as [UIView]) + scrollView.subviews {
+            for one in part.interactions where one is UIDragInteraction || one is UIDropInteraction { part.removeInteraction(one) }
+        }
+    }
+    #endif
 }
 
 /// Allows the one load the app starts. A click on a link is told to the app, and everything else is refused.
@@ -93,31 +110,53 @@ final class ArtifactPageGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? { nil }
 
     func webView(_ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin, initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType) async -> WKPermissionDecision { .deny }
+
+    #if os(iOS)
+    /// No menu and no preview for a link or a picture that is held.
+    func webView(_ webView: WKWebView, contextMenuConfigurationForElement elementInfo: WKContextMenuElementInfo, completionHandler: @escaping @MainActor (UIContextMenuConfiguration?) -> Void) { completionHandler(nil) }
+    #endif
 }
 
-private struct ArtifactWeb: NSViewRepresentable {
+struct ArtifactWeb {
     let html: String
     let rules: WKContentRuleList
     let onLink: (Int) -> Void
     let onStopped: () -> Void
 
+    @MainActor
     func makeCoordinator() -> ArtifactPageGuard { ArtifactPageGuard(onLink: onLink, onStopped: onStopped) }
 
-    func makeNSView(context: Context) -> ArtifactWebView {
+    @MainActor
+    private func make(_ policy: ArtifactPageGuard) -> ArtifactWebView {
         let view = ArtifactWebView.make(rules: rules)
-        view.navigationDelegate = context.coordinator
-        view.uiDelegate = context.coordinator
+        view.navigationDelegate = policy
+        view.uiDelegate = policy
         view.loadHTMLString(html, baseURL: nil)
         return view
     }
 
-    /// Other content is another view (`ArtifactPageView` gives each its own identity).
-    func updateNSView(_ view: ArtifactWebView, context: Context) {
-        context.coordinator.onLink = onLink
-        context.coordinator.onStopped = onStopped
+    /// Other content is another view: whoever shows this gives each its own identity.
+    @MainActor
+    private func follow(_ policy: ArtifactPageGuard) {
+        policy.onLink = onLink
+        policy.onStopped = onStopped
     }
 }
 
+#if os(macOS)
+extension ArtifactWeb: NSViewRepresentable {
+    func makeNSView(context: Context) -> ArtifactWebView { make(context.coordinator) }
+    func updateNSView(_ view: ArtifactWebView, context: Context) { follow(context.coordinator) }
+}
+#else
+extension ArtifactWeb: UIViewRepresentable {
+    func makeUIView(context: Context) -> ArtifactWebView { make(context.coordinator) }
+    func updateUIView(_ view: ArtifactWebView, context: Context) { follow(context.coordinator) }
+}
+#endif
+
+// The Mac app's frame around it. The iPhone app has its own.
+#if canImport(HeronCore)
 /// A page a bot made. `html` is the core's safe document, never the bot's own text.
 struct ArtifactPageView: View {
     let html: String
@@ -149,3 +188,4 @@ struct ArtifactPageView: View {
 
     private func again() { phase = .preparing; attempt += 1 }
 }
+#endif

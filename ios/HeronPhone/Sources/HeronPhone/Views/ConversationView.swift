@@ -33,7 +33,7 @@ struct ConversationView: View {
             .background(Look.window)
             .foregroundStyle(Look.ink)
             .safeAreaInset(edge: .bottom, spacing: 0) { composer }
-            .navigationTitle(model.transcript.map(\.title).flatMap { $0.isEmpty ? nil : $0 } ?? "Conversation").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(model.transcript.map { PageWish.short($0.title) }.flatMap { $0.isEmpty ? nil : $0 } ?? "Conversation").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         .modifier(Around(model: model))
@@ -148,7 +148,7 @@ struct HistoryView: View {
                 read(chat.id)
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(chat.title.isEmpty ? "New conversation" : chat.title).foregroundStyle(Look.ink).lineLimit(2)
+                    Text(chat.title.isEmpty ? "New conversation" : PageWish.short(chat.title)).foregroundStyle(Look.ink).lineLimit(2)
                     Text(Date(timeIntervalSince1970: chat.updatedAt), format: .relative(presentation: .named)).font(.footnote).foregroundStyle(Look.ink2)
                 }
             }

@@ -61,6 +61,10 @@ extension HeronLink {
     func switchModel(of bot: String, to pick: ModelPick) async throws { throw LinkError.unreachable }
     func speak(_ text: String, agent: String) async throws -> Data? { throw LinkError.unreachable }
     func say(_ said: Said) async throws -> AsyncThrowingStream<HeronEvent, Error> { throw LinkError.unreachable }
+    func pages() async throws -> [LittlePage] { throw LinkError.unreachable }
+    func page(_ id: Int) async throws -> PageReading { throw LinkError.unreachable }
+    func change(page id: Int, base: Int, content: String) async throws -> Int { throw LinkError.unreachable }
+    func keep(page id: Int, _ kept: Bool) async throws { throw LinkError.unreachable }
 }
 
 @MainActor
@@ -223,7 +227,7 @@ final class PhoneModelTests: XCTestCase {
         XCTAssertEqual(model.digits, digits, "both sides show the same six numbers")
         await link.type()
         await again(model)
-        XCTAssertEqual(model.approving, .on)
+        await until("on") { model.approving == .on }
         let need = try XCTUnwrap(model.needs.first)
         await model.answer(need, allow: true) { XCTFail("a passcode is not enough for this"); return true }
         XCTAssertEqual(model.needs.count, 1)
