@@ -1109,6 +1109,26 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
+    public func deleteSchedule(id: Int) async throws { with { $0.schedules.removeAll { $0.id == id } } }
+
+    public func lookAtPage(url: String) async throws -> PagePreview {
+        guard url.hasPrefix("https://") else { throw CoreError.failed("That is not a web address. Paste the page's full link, starting with https://.") }
+        return PagePreview(title: "Desk lamp", text: "Desk lamp", cut: false, prices: [
+            PagePrice(shown: "$60.00", currency: "$", from: "text", label: "Our price:", nth: 0),
+            PagePrice(shown: "$35.00", currency: "$", from: "text", label: "Free delivery over", nth: 0),
+        ])
+    }
+
+    public func addPageWatch(_ draft: PageWatchDraft) async throws {
+        with { d in
+            let id = (d.schedules.map(\.id).max() ?? 0) + 1
+            let trigger = "When \(draft.condition.words)"
+            d.schedules.append(ScheduleItem(id: id, name: trigger, prompt: draft.prompt, trigger: trigger, enabled: true, nextRun: nil, lastRun: nil, lastResult: nil, tokens: 0,
+                                            heldReason: nil, permissionsNote: "May only read and look things up",
+                                            page: PageWatch(url: draft.url, once: draft.once, tellsOnly: draft.prompt.isEmpty, shows: draft.price?.shown ?? "")))
+        }
+    }
+
     public func audit() async throws -> AuditLog { with { AuditLog(entries: $0.audit, intact: true) } }
     public func egress() async throws -> [EgressEntry] { with { $0.egressLog } }
 

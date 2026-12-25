@@ -658,6 +658,7 @@ struct SchedulesView: View {
     @Environment(\.heronTheme) private var theme
     @State private var showsRecipes = false
     @State private var showsTrigger = false
+    @State private var showsPageWatch = false
 
     private var schedules: SchedulesStore { model.schedules }
 
@@ -670,6 +671,9 @@ struct SchedulesView: View {
         .sheet(isPresented: $showsTrigger, onDismiss: { Task { await schedules.load() } }) {
             IntelligenceTriggerView(client: model.client)
         }
+        .sheet(isPresented: $showsPageWatch, onDismiss: { Task { await schedules.load() } }) {
+            PageWatchSheet(client: model.client)
+        }
         .sheet(isPresented: $showsRecipes, onDismiss: { Task { await schedules.load() } }) {
             RecipesView(store: model.recipes, onDone: { showsRecipes = false })
         }
@@ -678,11 +682,11 @@ struct SchedulesView: View {
     private var header: some View {
         HStack {
             Spacer()
+            Button("Watch a page…") { showsPageWatch = true }.help("Hear when a web page changes or a price drops.")
             Button("Event trigger…") { showsTrigger = true }
-            Button("Recipes…") { showsRecipes = true }
+            Button("Recipes…") { showsRecipes = true }.help("Import a shared automation, or start from an example.")
         }
         .buttonStyle(HButtonStyle(.secondary))
-        .help("Import a shared automation, or start from an example.")
         .padding(.horizontal, Spacing.s4).padding(.vertical, Spacing.s2)
     }
 
@@ -698,6 +702,17 @@ struct SchedulesView: View {
                     Text(problem).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
                 }
                 group("Active", schedules.active)
+                if !schedules.pages.isEmpty {
+                    VStack(alignment: .leading, spacing: Spacing.s2) {
+                        SectionLabel("Web pages")
+                        RowGroup {
+                            ForEach(Array(schedules.pages.enumerated()), id: \.element.id) { i, s in
+                                if i > 0 { RowDivider() }
+                                if let page = s.page { PageWatchRow(model: model, schedule: s, page: page) }
+                            }
+                        }
+                    }
+                }
                 group("Held", schedules.held)
             }
         }

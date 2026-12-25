@@ -25,6 +25,16 @@ fn state(_: &Value, _: &ToolCtx) -> Effect {
     Effect::LocalStateWrite
 }
 
+/// A page watch asks a site for an address again and again. An address the model put together could
+/// carry anything out with it, and so could one from this conversation once a secret was read.
+fn schedule_effect(a: &Value, c: &ToolCtx) -> Effect {
+    let watch = opt_str(a, "when").and_then(crate::page_watch::parse_phrase);
+    match watch {
+        Some(w) if !c.seen_urls.contains(&w.url) || crate::egress::gate::holds_secret(c) => Effect::ExternalWrite,
+        _ => Effect::LocalStateWrite,
+    }
+}
+
 /// Every field a task change would write, for the approval card.
 fn task_detail(what: &str, a: &Value) -> String {
     let mut out = what.to_string();
@@ -261,6 +271,18 @@ async fn schedule_add(args: &Value, ctx: &ToolCtx) -> Result<String> {
         if let Some(why) = crate::sources::trigger_problem(&ctx.cfg, &ctx.store, &trigger) {
             anyhow::bail!("this job would never start. {why}");
         }
+        crate::page_watch::may_add(&ctx.store, &trigger).await?;
+        if let Some(watch) = crate::page_watch::Watch::of(&trigger) {
+            let id = ctx.store.add_trigger(&name, &trigger, prompt, "")?;
+            ctx.store.finish_or_remove_schedule(id, ctx.store.set_schedule_quiet(id, quiet))?;
+            changes::note_row(&ctx.store, RowTable::Schedules, id, None);
+            return Ok(format!(
+                "set up #{id} '{name}': {}, checked {}{}. Heron looks at the page while it is running, without using the AI model. The user can change or stop it under Schedules (called Reminders in the browser).",
+                watch.describe(),
+                watch.how_often(),
+                if watch.once { ", one time only" } else { "" }
+            ));
+        }
         let id = ctx.store.add_trigger(&name, &trigger, prompt, "")?;
         ctx.store.finish_or_remove_schedule(id, ctx.store.set_schedule_quiet(id, quiet))?;
         changes::note_row(&ctx.store, RowTable::Schedules, id, None);
@@ -348,7 +370,10 @@ async fn save_automation(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let steps = opts.store_with(&workflow)?;
     // Like any job the agent creates, it starts with no extra permissions; the user grants those in the app.
     let (id, runs) = match crate::schedule::parse_trigger(&when_text) {
-        Some(trigger) => (ctx.store.add_trigger(&name, &trigger, "automation", "")?, crate::schedule::describe_trigger(&trigger)),
+        Some(trigger) => {
+            crate::page_watch::may_add(&ctx.store, &trigger).await?;
+            (ctx.store.add_trigger(&name, &trigger, "automation", "")?, crate::schedule::describe_trigger(&trigger))
+        }
         None => {
             let when = parse_when(&when_text, chrono::Local::now())?;
             (ctx.store.add_schedule(&name, &when.cron, "automation", when.next_run, "")?, format!("next at {}", fmt_ts(when.next_run)))
@@ -602,10 +627,10 @@ pub fn tools() -> Vec<FnTool> {
         },
         FnTool {
             name: "schedule_add",
-            description: "Schedule a reminder or a recurring job. At the scheduled time, `prompt` is given to you as a new task and the result is delivered to the user's inbox. `when` accepts a time ('in 30m', 'tomorrow 9:00', 'daily 08:00', 'weekdays 9:00', 'every monday at 8am', 'every 2h', '2026-12-01 14:00', or a 5-field cron expression) or an event ('when notes/*.md changes', 'when a file changes in Drafts', 'when an email arrives from Maria'). For standing watches ('keep an eye on...') set only_if_needed so the user hears from you only when something needs them. Write `prompt` so it is fully self-contained.",
+            description: "Schedule a reminder or a recurring job. At the scheduled time, `prompt` is given to you as a new task and the result is delivered to the user's inbox. `when` accepts a time ('in 30m', 'tomorrow 9:00', 'daily 08:00', 'weekdays 9:00', 'every monday at 8am', 'every 2h', '2026-12-01 14:00', or a 5-field cron expression) or an event ('when notes/*.md changes', 'when a file changes in Drafts', 'when an email arrives from Maria', 'when https://... changes', 'when https://... says sold out', 'when the price at https://... drops below $50, every 30 minutes'). For standing watches ('keep an eye on...') set only_if_needed so the user hears from you only when something needs them. Write `prompt` so it is fully self-contained.",
             parameters: schema(json!({"when": {"type": "string"}, "prompt": {"type": "string"}, "name": {"type": "string"}, "only_if_needed": {"type": "boolean", "description": "Stay silent when there is nothing worth the user's attention"}}), &["when", "prompt"]),
             summary: |a| format!("{} — {}", field("when")(a), field("prompt")(a)),
-            risk: state,
+            risk: schedule_effect,
             detail: Some(|a, _| {
                 let name = opt_str(a, "name").map(|n| format!("{}\n", super::card::field("name", &json!(n)))).unwrap_or_default();
                 let quiet = if super::opt_bool(a, "only_if_needed") { "It tells you only when something needs you.\n" } else { "" };
@@ -782,6 +807,29 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A watched address is asked for again and again, so one the model put together is something it
+    /// sends out, and is asked about like a post. The owner's own address is a plain reminder.
+    #[test]
+    fn a_page_watch_on_an_address_the_owner_did_not_give_asks() {
+        use crate::permissions::{test_ctx, Call, Mode, Policy, Verdict};
+        use crate::tools::Tool as _;
+        let tool = tools().into_iter().find(|t| t.name == "schedule_add").unwrap();
+        let args = json!({"when": "when https://shop.example/lamp changes", "prompt": "tell me"});
+        let decide = |ctx: &ToolCtx| {
+            let p = Policy::new(Mode::Auto, &["schedule_add:*".to_string()], &[]);
+            p.decide(&Call { tool: "schedule_add", summary: "", effect: tool.risk(&args, ctx), read_target: None }, ctx)
+        };
+        let ctx = test_ctx(false);
+        assert_eq!(tool.risk(&args, &ctx), Effect::ExternalWrite);
+        ctx.seen_urls.note("keep an eye on https://shop.example/lamp.");
+        assert_eq!((tool.risk(&args, &ctx), decide(&ctx)), (Effect::LocalStateWrite, Verdict::Allow));
+        crate::egress::gate::note_secret(&ctx);
+        assert_eq!(tool.risk(&args, &ctx), Effect::ExternalWrite);
+        let tainted = test_ctx(true);
+        tainted.seen_urls.note("https://shop.example/lamp");
+        assert_eq!(decide(&tainted), Verdict::Ask);
     }
 
     #[test]
