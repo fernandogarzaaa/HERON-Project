@@ -433,14 +433,14 @@ impl App {
         if !was_missed || end == End::Answered {
             self.events.publish("", "", json!({"type": "ring_end", "id": ring.id, "how": end.as_str(), "name": ring.name, "by": by}));
         }
-        let text = if end == End::Answered { self.opening(&ring, clock) } else { String::new() };
+        let opening = if end == End::Answered { self.opening(&ring, clock) } else { String::new().into() };
         if end == End::Answered {
             self.rings.on_call(clock.now);
-            if let Err(e) = self.remember_opening(&ring, &text, clock.now) {
+            if let Err(e) = self.remember_opening(&ring, &opening, clock.now) {
                 eprintln!("heron: what a call began with could not be kept: {e:#}");
             }
         }
-        Some(Opening { agent: ring.agent, text })
+        Some(Opening { agent: ring.agent, text: opening.text })
     }
 
     /// The call that rings now, for an app that was not listening when it began.
@@ -453,7 +453,7 @@ impl App {
     }
 
     /// What is said when the owner picks up.
-    fn opening(&self, ring: &Ring, clock: &Clock) -> String {
+    fn opening(&self, ring: &Ring, clock: &Clock) -> crate::brief::Opening {
         match ring.kind {
             Kind::Morning | Kind::Test => crate::brief::morning_call(&self.store, &ring.name, clock),
             Kind::Waiting => {
@@ -463,18 +463,18 @@ impl App {
                     1 => format!("Hi, it's {}. I'm waiting for your answer on one thing before I can go on. You can see it on your screen, and only a tap or a click there allows it. Do you want to ask me about it first?", ring.name),
                     n => format!("Hi, it's {}. {n} things are waiting for your answer. You can see them on your screen, and only a tap or a click there allows them. Do you want to ask me about them first?", ring.name),
                 }
+                .into()
             }
             Kind::Mail => {
                 let mail = crate::brief::recent_mail(&self.store, clock).into_iter().find(|m| ring.keys.contains(&mail_key(m)));
-                let about = mail.map(|m| crate::brief::urgent_alert(&m).details).unwrap_or_default();
-                format!("Hi, it's {}. An email came in that looks urgent. {about} I haven't answered it. What would you like to do?", ring.name)
+                crate::brief::mail_call(mail.as_ref(), &ring.name)
             }
         }
     }
 
     /// Put the opening into the conversation a call goes on in, so the agent knows what it just said.
-    /// It quotes titles that others wrote, and that conversation counts as outside content anyway.
-    fn remember_opening(&self, ring: &Ring, text: &str, now: i64) -> Result<()> {
+    /// Titles that others wrote stay out of the agent's own words: they come before them, marked as outside content.
+    fn remember_opening(&self, ring: &Ring, opening: &crate::brief::Opening, now: i64) -> Result<()> {
         use crate::agent::{Origin, Session};
         use crate::llm::Message;
         let open = crate::link::open_heard_session(&self.store, Origin::Talk, &ring.agent, now)?.filter(|id| !self.runs.contains(id));
@@ -487,8 +487,14 @@ impl App {
             }
         };
         // A conversation with a model begins with the other side.
-        self.store.append_message(&id, &Message::user(format!("[You called the owner. Reason: {}. They picked up.]", ring.kind.why())))?;
-        self.store.append_message(&id, &Message::assistant(text))?;
+        let mut note = format!("[You called the owner. Reason: {}. They picked up.]", ring.kind.why());
+        if !opening.quotes.is_empty() {
+            let quotes: Vec<String> = opening.quotes.iter().enumerate().map(|(i, q)| format!("[{}] {q}", i + 1)).collect();
+            note.push_str("\n[You read these out where the numbers are:]\n");
+            note.push_str(&crate::util::wrap_untrusted("calendar, tasks and mail", &quotes.join("\n")));
+        }
+        self.store.append_message(&id, &Message::user(note))?;
+        self.store.append_message(&id, &Message::assistant(&opening.fixed))?;
         self.store.touch_session(&id)?;
         Ok(())
     }

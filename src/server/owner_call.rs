@@ -97,7 +97,7 @@ mod tests {
         let id = store.sessions_by_origin("talk").unwrap();
         assert_eq!(id.len(), 1);
         let texts: Vec<String> = store.load_messages(&id[0].0).unwrap().iter().map(|m| m.text().to_string()).collect();
-        assert_eq!(texts[1], said);
+        assert_eq!(texts[1], said, "with nothing to quote, all of it is Heron's");
         assert!(texts[2].contains("move the first one") && texts[3] == "Moved.", "{texts:?}");
         assert!(store.kv_get(&format!("tainted:{}", id[0].0)).is_some());
     }
