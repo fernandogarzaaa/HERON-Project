@@ -81,20 +81,61 @@ async fn download_calendar(raw: &str) -> Result<Vec<Event>> {
     if !text.contains("BEGIN:VCALENDAR") {
         bail!("That link did not return a calendar. Use the calendar's private address ending in .ics.");
     }
-    Ok(parse_ics(&text, now_ts()))
+    // Reading a large feed takes a while: off the threads that serve everything else.
+    let text = text.into_owned();
+    Ok(tokio::task::spawn_blocking(move || parse_ics(&text, now_ts())).await?)
+}
+
+const LINK_EVENTS: &str = "calendar_link:";
+
+/// Save the events of the links that answered (`answered`: each link's mark and its events'
+/// references). The events last seen in a link that did not answer (`silent`) stay as they are;
+/// everything else is replaced, so an event that was cancelled, or belongs to a link that is no
+/// longer connected, goes. A silent link Heron has no record of yet keeps every event in place.
+fn save_calendar(store: &crate::store::Store, mut rows: Vec<(String, String, String, i64)>, answered: &[(String, Vec<String>)], silent: &[String]) -> Result<()> {
+    let records: Vec<Option<Vec<String>>> = silent.iter().map(|k| store.kv_get(k).and_then(|v| serde_json::from_str(&v).ok())).collect();
+    if records.iter().any(Option::is_none) {
+        for (reference, title, body, ts) in &rows {
+            store.upsert_knowledge("calendar", reference, title, body, *ts)?;
+        }
+    } else {
+        let fresh: std::collections::HashSet<String> = rows.iter().map(|r| r.0.clone()).collect();
+        let waiting: std::collections::HashSet<String> = records.into_iter().flatten().flatten().collect();
+        let held = store.knowledge_of("calendar", false, 20_000)?.into_iter().filter(|k| waiting.contains(&k.reference) && !fresh.contains(&k.reference));
+        rows.extend(held.map(|k| (k.reference, k.title, k.body, k.ts)));
+        store.replace_knowledge_snapshot("calendar", &rows)?;
+    }
+    for (key, references) in answered {
+        store.kv_set(key, &serde_json::to_string(references)?)?;
+    }
+    // A link that is no longer connected needs no record.
+    for (key, _) in store.kv_with_prefix(LINK_EVENTS)? {
+        if !silent.contains(&key) && !answered.iter().any(|(k, _)| *k == key) {
+            store.kv_delete(&key)?;
+        }
+    }
+    Ok(())
 }
 
 /// Refresh every linked calendar, each on its own: one link that does not answer no longer keeps
-/// the others from being refreshed. Returns how many events are kept and what failed. While any
-/// link fails, events are added and updated but none is removed, because the events of the
-/// calendar that did not answer cannot be told from cancelled ones.
+/// the others from being refreshed. Returns how many events are kept and what failed.
+
 pub async fn sync_calendar_links(app: &App) -> Result<(usize, Vec<anyhow::Error>)> {
     let urls = calendar_links(&app.cfg());
     let (mut all, mut failed) = (vec![], vec![]);
+    // Which events came from which link, by a mark that does not give the link away.
+    let mark = |raw: &str| format!("{LINK_EVENTS}{}", &crate::util::sha256_hex(normalize_calendar_url(raw).as_bytes())[..16]);
+    let (mut answered, mut silent) = (vec![], vec![]);
     for raw in &urls {
         match download_calendar(raw).await {
-            Ok(events) => all.extend(events),
-            Err(e) => failed.push(e),
+            Ok(events) => {
+                answered.push((mark(raw), events.iter().map(|e| format!("{}@{}", e.uid, e.start)).collect::<Vec<_>>()));
+                all.extend(events);
+            }
+            Err(e) => {
+                silent.push(mark(raw));
+                failed.push(e);
+            }
         }
     }
     // Replace rather than merge, so cancelled events disappear. Events that did not change keep
@@ -114,13 +155,7 @@ pub async fn sync_calendar_links(app: &App) -> Result<(usize, Vec<anyhow::Error>
             (format!("{}@{}", e.uid, e.start), e.title.clone(), body, e.start)
         })
         .collect();
-    if failed.is_empty() {
-        app.store.replace_knowledge_snapshot("calendar", &rows)?;
-    } else {
-        for (reference, title, body, ts) in &rows {
-            app.store.upsert_knowledge("calendar", reference, title, body, *ts)?;
-        }
-    }
+    save_calendar(&app.store, rows, &answered, &silent)?;
     Ok((all.len(), failed))
 }
 
@@ -846,6 +881,42 @@ mod tests {
 
     fn utc(s: &str) -> i64 {
         chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap().and_utc().timestamp()
+    }
+
+    #[test]
+    fn a_link_that_does_not_answer_keeps_its_events_and_a_removed_link_loses_them() {
+        let store = crate::store::Store::in_memory().unwrap();
+        let row = |r: &str| (r.to_string(), "Title".to_string(), "When".to_string(), 10);
+        let (work, home) = (format!("{LINK_EVENTS}work"), format!("{LINK_EVENTS}home"));
+        let listed = |store: &crate::store::Store| {
+            let mut refs: Vec<String> = store.knowledge_of("calendar", false, 100).unwrap().into_iter().map(|k| k.reference).collect();
+            refs.sort();
+            refs
+        };
+        save_calendar(&store, vec![row("w1"), row("w2"), row("h1")], &[(work.clone(), vec!["w1".into(), "w2".into()]), (home.clone(), vec!["h1".into()])], &[]).unwrap();
+        // Home does not answer; work cancelled one event. Home's event stays, the cancelled one goes.
+        save_calendar(&store, vec![row("w1")], &[(work.clone(), vec!["w1".into()])], &[home.clone()]).unwrap();
+        assert_eq!(listed(&store), ["h1", "w1"]);
+        // Work is disconnected while home still does not answer: its events go, home's stay.
+        save_calendar(&store, vec![], &[], &[home.clone()]).unwrap();
+        assert_eq!(listed(&store), ["h1"]);
+        assert!(store.kv_get(&work).is_none() && store.kv_get(&home).is_some());
+        // A link Heron has no record of yet removes nothing while it is silent.
+        save_calendar(&store, vec![row("w1")], &[(work.clone(), vec!["w1".into()])], &[format!("{LINK_EVENTS}new")]).unwrap();
+        assert_eq!(listed(&store), ["h1", "w1"]);
+    }
+
+    #[test]
+    fn a_feed_with_endless_old_rules_is_read_in_bounded_time() {
+        let mut feed = String::from("BEGIN:VCALENDAR\r\n");
+        for i in 0..400 {
+            feed.push_str(&format!("BEGIN:VEVENT\r\nUID:old{i}\r\nSUMMARY:Old\r\nDTSTART:19660103T090000Z\r\nRRULE:FREQ=MONTHLY;BYDAY=MO;BYSETPOS=9;COUNT=9;BYMONTHDAY=-2147483648\r\nEND:VEVENT\r\n"));
+        }
+        feed.push_str("BEGIN:VEVENT\r\nUID:real\r\nSUMMARY:Lunch\r\nDTSTART:20260110T120000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+        let began = std::time::Instant::now();
+        let events = parse_ics(&feed, utc("2026-01-04 00:00"));
+        assert!(began.elapsed() < std::time::Duration::from_secs(20), "{:?}", began.elapsed());
+        assert!(events.iter().any(|e| e.uid == "real"), "an event with no rule is still read");
     }
 
     #[test]

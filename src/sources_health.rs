@@ -19,7 +19,7 @@ pub fn note<T>(store: &Store, name: &str, outcome: anyhow::Result<T>) -> anyhow:
             let _ = store.kv_delete(&format!("{PREFIX}{name}"));
         }
         Err(e) => {
-            let why = crate::util::clean_preview(&format!("{e:#}"), 300);
+            let why = crate::util::clean_preview(&without_addresses(&format!("{e:#}")), 300);
             // Keep the time of the first failure in a row: "not refreshed since".
             let since = problem(store, name).map(|(since, _)| since).unwrap_or_else(crate::util::now_ts);
             eprintln!("HERON: could not refresh {name}: {why}");
@@ -27,6 +27,22 @@ pub fn note<T>(store: &Store, name: &str, outcome: anyhow::Result<T>) -> anyhow:
         }
     }
     outcome
+}
+
+/// The reason with every web address taken out: a calendar's private link is its password.
+fn without_addresses(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("://") {
+        // Back over the scheme's letters, forward to the end of the address.
+        let begin = rest[..at].rfind(|c: char| !c.is_ascii_alphanumeric() && c != '+' && c != '.' && c != '-').map_or(0, |i| i + rest[i..].chars().next().map_or(1, char::len_utf8));
+        let end = rest[at..].find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')' | '(')).map_or(rest.len(), |i| at + i);
+        out.push_str(&rest[..begin]);
+        out.push_str("[address]");
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn problem(store: &Store, name: &str) -> Option<(i64, String)> {
@@ -64,6 +80,11 @@ mod tests {
         assert_eq!(first.len(), 1);
         assert_eq!(first[0].0, "email");
         assert!(first[0].2.contains("sign-in refused") && !first[0].2.contains("hunter2"), "{}", first[0].2);
+        // An address in the reason is not kept: a calendar's link lets anyone read the calendar.
+        let _ = note::<()>(&store, "calendar", Err(anyhow::anyhow!("Could not download the calendar (error sending request for url (https://calendar.example/private-9f3a/basic.ics?key=abc)). Check the link.")));
+        let kept = problems(&store).into_iter().find(|p| p.0 == "calendar").unwrap().2;
+        assert!(!kept.contains("calendar.example") && !kept.contains("9f3a") && kept.contains("[address]") && kept.contains("Check the link"), "{kept}");
+        let _ = note(&store, "calendar", Ok(()));
         // A second failure keeps the first time.
         let since = first[0].1;
         store.kv_set("sources_problem:email", &json!({"since": since - 500, "why": "x"}).to_string()).unwrap();

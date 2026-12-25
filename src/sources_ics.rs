@@ -20,6 +20,9 @@ const BACK_DAYS: i64 = 7;
 const MOST_EVENTS: usize = 5000;
 /// The most days one rule is followed for. A rule older than this many days shows nothing new.
 const MOST_DAYS: i64 = 366 * 60;
+/// The most days all the rules of one feed are followed for together. A feed that needs more
+/// gives the events found up to there.
+const MOST_DAYS_A_FEED: i64 = 400_000;
 
 #[derive(Clone, Copy)]
 enum Zone {
@@ -152,7 +155,7 @@ fn rule(raw: &str, zone: Zone) -> Option<Rule> {
         until,
         count: get("COUNT").and_then(|v| v.parse().ok()),
         days,
-        month_days: list("BYMONTHDAY").iter().filter_map(|d| d.parse().ok()).filter(|d: &i32| (1..=31).contains(&d.abs())).collect(),
+        month_days: list("BYMONTHDAY").iter().filter_map(|d| d.parse().ok()).filter(|d: &i32| (1..=31).contains(&d.unsigned_abs())).collect(),
         months: list("BYMONTH").iter().filter_map(|d| d.parse().ok()).filter(|m| (1..=12).contains(m)).collect(),
         positions: list("BYSETPOS").iter().filter_map(|d| d.parse().ok()).filter(|p: &i32| *p != 0).collect(),
     })
@@ -219,7 +222,7 @@ impl Rule {
 }
 
 /// The moments a series happens at that fall in the window, oldest first.
-fn occurrences(r: &Rule, start: &Time, without: &HashSet<i64>, from: i64, to: i64, every_until: i64) -> Vec<i64> {
+fn occurrences(r: &Rule, start: &Time, without: &HashSet<i64>, from: i64, to: i64, every_until: i64, days_left: &mut i64) -> Vec<i64> {
     let first = start.reading.date();
     let clock = start.reading.time();
     let mut out = vec![];
@@ -232,6 +235,10 @@ fn occurrences(r: &Rule, start: &Time, without: &HashSet<i64>, from: i64, to: i6
     let mut seen = 0i64;
     let mut day = begin;
     for _ in 0..MOST_DAYS {
+        if *days_left <= 0 {
+            break;
+        }
+        *days_left -= 1;
         if r.falls_on(first, day) {
             if r.count.is_some_and(|c| seen >= c) {
                 break;
@@ -298,6 +305,7 @@ pub(super) fn parse(feed: &str, now: i64) -> Vec<Event> {
     let replaced: HashSet<(String, i64)> = raws.iter().filter_map(|e| e.replaces.map(|at| (e.uid.clone(), at))).collect();
     let (from, to) = (now - BACK_DAYS * DAY, now + AHEAD_DAYS * DAY);
     let mut events = vec![];
+    let mut days_left = MOST_DAYS_A_FEED;
     for e in &raws {
         let Some(start) = &e.start else { continue };
         if e.cancelled {
@@ -310,7 +318,7 @@ pub(super) fn parse(feed: &str, now: i64) -> Vec<Event> {
                 let mut without: HashSet<i64> = e.without.iter().copied().collect();
                 without.extend(replaced.iter().filter(|(uid, _)| *uid == e.uid).map(|(_, at)| *at));
                 // An occurrence that has begun today still belongs to today's list.
-                let found = occurrences(&r, start, &without, now - DAY, to, now + EVERY_OCCURRENCE_DAYS * DAY);
+                let found = occurrences(&r, start, &without, now - DAY, to, now + EVERY_OCCURRENCE_DAYS * DAY, &mut days_left);
                 let repeats = r.freq.to_lowercase();
                 // Keep what is still to come, and the one that has begun if it is today's or still going.
                 let today = Zone::Own.reading(now).map(|t| t.date());

@@ -1425,10 +1425,10 @@ const rejoin = id => watch(signal => fetch('/api/events', { signal, headers: { '
 async function showRiskNotice(turn) {
   try {
     const n = await api('/risk-notice'), box = el('div', 'ask'); box.setAttribute('role', 'alertdialog'); box.setAttribute('aria-label', 'Before Heron does anything');
-    const text = el('pre', '', n.text); text.style.cssText = 'white-space:pre-wrap;max-height:40vh;overflow:auto;font:inherit';
+    const text = el('pre', '', n.text); text.style.cssText = 'white-space:pre-wrap;max-height:40vh;overflow:auto;font:inherit'; text.tabIndex = 0;
     const row = el('div', 'row'), go = el('button', 'btn', 'I have read this and accept');
     go.onclick = async () => { go.disabled = true; try { await api('/risk-notice', { method: 'POST', body: { version: n.version } }); box.remove(); turn.note('Accepted. Send your message again.'); refreshState(); input.focus(); } catch (e) { go.disabled = false; turn.fail(e.message); } };
-    row.append(go); box.append(el('h3', '', 'Before Heron does anything'), el('p', 'why', 'Heron can change files and run commands on this computer. Read what that means, then accept to go on.'), text, row); turn.el.append(box); scroll(true); go.focus();
+    row.append(go); box.append(el('h3', '', 'Before Heron does anything'), el('p', 'why', 'Heron can change files and run commands on this computer. Read what that means, then accept to go on.'), text, row); turn.el.append(box); scroll(true); text.focus();
   } catch (e) { turn.fail('Heron’s risk notice has to be accepted first, and it could not be loaded: ' + e.message); }
 }
 // Shows one run as it streams. `only`: the stream carries every conversation, and this one is meant.
