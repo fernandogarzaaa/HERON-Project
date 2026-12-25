@@ -4,7 +4,7 @@ import HeronAvatar
 import HeronCore
 
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
-    case today, chat, inbox, memory, tasks, schedules, followUps, activity, agents, office, sessions, runs, evolution, calls, plugins
+    case today, chat, artifacts, inbox, memory, tasks, schedules, followUps, activity, agents, office, sessions, runs, evolution, calls, plugins
     public var id: String { rawValue }
     public var title: String {
         switch self {
@@ -17,6 +17,7 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         switch self {
         case .today: "sun.max"
         case .chat: "bubble.left"
+        case .artifacts: "square.on.square"
         case .inbox: "tray"
         case .memory: "brain"
         case .tasks: "checklist"
@@ -33,10 +34,10 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         }
     }
     /// The sidebar's two groups, in the order of `allCases`, so the ⌘ digits still count down the sidebar.
-    public static let everyday: [Destination] = [.today, .chat, .inbox, .memory, .tasks, .schedules, .followUps]
+    public static let everyday: [Destination] = [.today, .chat, .artifacts, .inbox, .memory, .tasks, .schedules, .followUps]
     public static let behindTheScenes: [Destination] = allCases.filter { !everyday.contains($0) }
     /// Pages reached from the sidebar and the Go menu only.
-    private static let unnumbered: Set<Destination> = [.followUps, .office, .sessions, .evolution, .calls, .plugins]
+    private static let unnumbered: Set<Destination> = [.artifacts, .followUps, .office, .sessions, .evolution, .calls, .plugins]
     /// ⌘1 to ⌘9 for nine of the pages.
     public var shortcutDigit: Int? {
         guard !Self.unnumbered.contains(self) else { return nil }
@@ -88,6 +89,8 @@ public final class AppModel {
     public let calls: CallsStore
     /// Who owes what, from calls and mail.
     public let followUps: FollowUpsStore
+    /// What the bots made and keep.
+    public let artifacts: ArtifactsStore
     public let office: OfficeStore
     /// How Heron and the agents look.
     public let looks: LooksStore
@@ -208,6 +211,7 @@ public final class AppModel {
         let looks = LooksStore(client: client)
         self.looks = looks
         office = OfficeStore(client: client, looks: looks)
+        artifacts = ArtifactsStore(client: client)
         inherit = InheritStore(client: client)
         copies = CopiesStore(client: client)
         moveBackup = MoveBackupStore(client: client)
@@ -434,7 +438,8 @@ public final class AppModel {
         async let h: Void = runs.load()
         async let i: Void = offers.load()
         async let j: Void = looks.load()
-        _ = await (a, b, c, d, e, f, g, h, i, j)
+        async let k: Void = artifacts.load()
+        _ = await (a, b, c, d, e, f, g, h, i, j, k)
         await carryVoiceToCore()
         await settings.loadVoice()
         await link.load()
@@ -531,6 +536,8 @@ public final class AppModel {
             call.asks(run: event.runID)
         case .runEnd:
             if let run = event.runID { call.ended(run: run) }
+        case .toolEnd(_, let name, true, _) where ["create_artifact", "update_artifact"].contains(name):
+            Task { await artifacts.refresh() }
         case .teamSaid(_, let speaker, let text):
             if settings.readRepliesAloud, !link.isLocked, event.sessionID == chat.currentSessionID { audio.enqueue(text, agent: speaker) }
         case .done(let text, _): replyFinished(event, text: text)
@@ -553,7 +560,7 @@ public final class AppModel {
         case .runEnd, .approvalParked:
             chat.handle(event)
             approvals.handle(event)
-            Task { await refreshState(); await today.load() }
+            Task { await refreshState(); await today.load(); await artifacts.refresh() }
         default:
             chat.handle(event)
             approvals.handle(event)
@@ -759,13 +766,18 @@ public final class AppModel {
 
     public func go(_ destination: Destination) {
         selection = destination
-        Task { await load(destination) }
+        Task {
+            // The page itself is the cards. `openArtifact` is the way to one of them.
+            if destination == .artifacts { await artifacts.close() }
+            await load(destination)
+        }
     }
 
     public func load(_ destination: Destination) async {
         switch destination {
         case .today: await today.load()
         case .chat: await chat.loadSessions()
+        case .artifacts: await artifacts.refresh()
         case .inbox: await inbox.load()
         case .memory: await memory.load()
         case .tasks: await tasks.load()
@@ -814,6 +826,18 @@ public final class AppModel {
     public func startFollowUp(_ item: FollowUp) async {
         guard let id = await followUps.start(item) else { return }
         await openConversation(id)
+    }
+
+    public func openArtifact(_ id: Int) async {
+        selection = .artifacts
+        await artifacts.open(id)
+    }
+
+    /// Opens the conversation that made it, with the start of a message. The number stands for it: its title is a bot's
+    /// words, and what is in the box is sent as the owner's.
+    public func askToChange(_ artifact: Artifact) async {
+        if chat.sessions.contains(where: { $0.id == artifact.sessionID }) { await openConversation(artifact.sessionID) } else { newConversation() }
+        if chat.composer.isEmpty { chat.composer = "Change artifact \(artifact.id): " }
     }
 
     /// Opens a chat that has been working on its own (a team's, one in a copy).

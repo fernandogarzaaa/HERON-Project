@@ -269,6 +269,7 @@ struct DestinationView: View {
         switch model.selection {
         case .today: TodayView(model: model)
         case .chat: ChatView(model: model)
+        case .artifacts: ArtifactsView(model: model)
         case .inbox: InboxView(model: model)
         case .memory: MemoryView(model: model)
         case .tasks: TasksView(model: model)
@@ -318,6 +319,7 @@ struct SidebarView: View {
         List(selection: Binding(get: { Optional(model.selection) }, set: { if let d = $0 { model.go(d) } })) {
             Section { ForEach(Destination.everyday) { destinationRow($0) } }
             Section { ForEach(Destination.behindTheScenes) { destinationRow($0) } } header: { SectionLabel(Self.behindTheScenesTitle) }
+            PinnedArtifacts(model: model)
             if !model.chat.conversations.isEmpty || model.chat.showsArchived {
                 Section {
                     ForEach(model.chat.sidebarConversations) { s in conversationRow(s) }
