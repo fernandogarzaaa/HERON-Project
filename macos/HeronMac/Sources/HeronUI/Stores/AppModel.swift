@@ -347,6 +347,7 @@ public final class AppModel {
 
     /// "Sandbox on · Ask first", from `/api/state`.
     public var footerLine: String {
+        if state?.unrestricted == true { return "Unrestricted · No sandbox" }
         let mode = state?.mode.title ?? PermissionMode.ask.title
         let sandbox = state?.sandboxOn == false ? "Sandbox off" : "Sandbox on"
         return "\(sandbox) · \(mode)"
@@ -925,6 +926,17 @@ public final class AppModel {
             actionError = nil
         } catch { actionError = "The permission mode didn't change. \(describe(error))" }
         await refreshState()
+        await settings.reloadSettings()
+    }
+
+    /// "Turn off", in the banner and in Settings. Turning it on is `SettingsStore.turnOnUnrestricted`, after the explanation.
+    public func endUnrestricted() async {
+        do {
+            try await client.setUnrestricted(false)
+            actionError = nil
+        } catch { actionError = "Unrestricted mode is still on. \(describe(error))" }
+        await refreshState()
+        await settings.reloadSettings()
     }
 
     /// Nothing else has the owner's attention, so the recap may cover the window.

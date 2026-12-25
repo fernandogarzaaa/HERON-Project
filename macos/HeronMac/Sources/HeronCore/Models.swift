@@ -37,7 +37,7 @@ public enum PermissionMode: String, Sendable, CaseIterable, Equatable {
         case .readonly: "Heron can look and search, and changes nothing."
         case .ask: "Heron asks before it writes, sends or runs anything."
         case .auto: "Heron does safe things on its own and asks before anything risky."
-        case .yolo: "Heron does everything without asking. Only for a folder you can lose."
+        case .yolo: "Heron rarely asks. It still does for secrets, and after it has read outside content. Commands stay in the sandbox."
         }
     }
 
@@ -301,6 +301,8 @@ public struct CoreState: Sendable, Equatable {
     /// The core serves the sandbox kind as a name: `seatbelt`, `bubblewrap` or `none`.
     public var sandbox: String
     public var hasKey: Bool
+    /// Unrestricted mode: in conversations typed on this Mac nothing asks, and commands run without the sandbox.
+    public var unrestricted: Bool = false
 
     /// On macOS the sandbox is on when the core reports anything but `none`.
     public var sandboxOn: Bool { sandbox != "none" }
@@ -1434,6 +1436,11 @@ public struct CoreSettings: Sendable, Equatable {
     public var handoffThreshold: Double
     /// `organism_max_iterations`: how many feedback-loop passes one persistent run may take.
     public var organismMaxIterations: Int
+    /// Folders besides the working folder where Heron may read and change files.
+    public var workFolders: [String] = []
+    /// Heron may ask to run one command outside the sandbox. It asks every time.
+    public var askOutsideSandbox: Bool = false
+    public var unrestricted: Bool = false
 
     public init(workspace: String, mode: PermissionMode, ruleNotices: [RuleNotice], allowSubscriptionUnattended: Bool, connections: [ConnectionInfo], awareness: Bool, phoneConnected: Bool,
                 cliModel: String = "", egress: String = "allowlist", egressAllow: [String] = [], denyLocalPorts: [Int] = [], maxRepeats: Int = 4,
