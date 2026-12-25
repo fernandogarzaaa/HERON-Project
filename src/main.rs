@@ -834,7 +834,7 @@ async fn turn(app: &App, agent: &Agent, session: &mut Session, input: &str) -> R
     // What another Heron on this home granted or revoked since the last turn applies to this one.
     app.reload_rules();
     let result = tokio::select! {
-        r = agent.run_turn(session, input, &sink) => r,
+        r = heron::llm::standby::run(heron::llm::standby::Rule { attended: true, ..Default::default() }, agent.run_turn(session, input, &sink)) => r,
         _ = tokio::signal::ctrl_c() => {
             println!("\n{}", style().dim("  stopped"));
             return Ok(String::new());

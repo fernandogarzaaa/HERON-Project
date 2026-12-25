@@ -68,6 +68,8 @@ pub(super) async fn get_settings(State(st): super::S) -> super::ApiResult {
         "rule_notices": st.app.policy.rule_notices().into_iter().map(|(rule, notice)| json!({"rule": rule, "notice": notice})).collect::<Vec<_>>(),
         "mcp": st.app.mcp_status, "mcp_changed": st.app.mcp_pending.keys().collect::<Vec<_>>(),
     });
+    settings["switch_accounts"] = json!(cfg.llm.switch_accounts);
+    settings["model_trouble"] = json!(crate::llm::standby::trouble_now(&st.app.store, crate::accounts::SETTINGS, &cfg));
     settings["browser_minimized"] = json!(cfg.agent.browser_minimized);
     settings["model_context_limit"] = json!(cfg.agent.model_context_limit);
     settings["handoff_threshold"] = json!(cfg.agent.handoff_threshold);
@@ -253,6 +255,9 @@ pub(super) fn apply_settings(body: &Value, cfg: &mut Config) -> std::result::Res
             subs.insert(id.clone(), flag);
         }
         cfg.llm.cli_subscription = subs;
+    }
+    if let Some(v) = body.get("switch_accounts").and_then(|v| v.as_bool()) {
+        cfg.llm.switch_accounts = v;
     }
     if let Some(v) = body.get("allow_unattended_subscription").and_then(|v| v.as_bool()) {
         cfg.llm.allow_unattended_subscription = v;

@@ -540,6 +540,8 @@ pub struct CoreSettingsWire {
     pub model_context_limit: i64,
     pub handoff_threshold: f64,
     pub organism_max_iterations: i64,
+    pub model_trouble: Option<String>,
+    pub switch_accounts: bool,
 }
 
 #[derive(Serialize, JsonSchema)]

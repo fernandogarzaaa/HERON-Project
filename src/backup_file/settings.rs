@@ -18,7 +18,7 @@ const CARRIED: [(&str, &[&str]); 5] = [
             "urgent_senders", "code_mode", "model_context_limit", "handoff_threshold", "organism_max_iterations",
         ],
     ),
-    ("llm", &["base_url", "model", "fallback_models", "fast_model", "embedding_model", "max_tokens", "request_timeout_secs", "max_retries", "provider", "cli_model", "thinking"]),
+    ("llm", &["base_url", "model", "fallback_models", "switch_accounts", "fast_model", "embedding_model", "max_tokens", "request_timeout_secs", "max_retries", "provider", "cli_model", "thinking"]),
     ("sources", &["calendars"]),
     ("conversations", &["expire_after_days"]),
     ("axiom", &["enabled", "tools", "results", "history"]),
