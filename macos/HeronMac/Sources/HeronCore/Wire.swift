@@ -618,11 +618,12 @@ public enum CoreWire {
             var modelContextLimit: Int?
             var handoffThreshold: Double?
             var organismMaxIterations: Int?
+            var modelTrouble: String?; var switchAccounts: Bool?
         }
         let d = try decode(DTO.self, data)
         struct Awareness: Decodable { var enabled: Bool }
         struct Telegram: Decodable { var paired: Bool }
-        return CoreSettings(workspace: d.workspace, mode: try mode(d.mode), ruleNotices: d.ruleNotices.map { RuleNotice(rule: $0.rule, notice: $0.notice) },
+        var settings = CoreSettings(workspace: d.workspace, mode: try mode(d.mode), ruleNotices: d.ruleNotices.map { RuleNotice(rule: $0.rule, notice: $0.notice) },
                             allowSubscriptionUnattended: d.allowUnattendedSubscription,
                             connections: sources.map(connections) ?? [],
                             awareness: (try? awareness.map { try decode(Awareness.self, $0).enabled }) ?? false,
@@ -637,6 +638,9 @@ public enum CoreWire {
                             conversationsExpireAfterDays: d.conversationsExpireAfterDays ?? 0,
                             modelContextLimit: d.modelContextLimit ?? 0, handoffThreshold: d.handoffThreshold ?? 0.82,
                             organismMaxIterations: d.organismMaxIterations ?? 8)
+        settings.modelTrouble = d.modelTrouble
+        settings.switchAccounts = d.switchAccounts
+        return settings
     }
 
     // MARK: Agent Link
