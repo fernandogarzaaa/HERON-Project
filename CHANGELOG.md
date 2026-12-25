@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: a team chat that is used for a long time can go on planning. Only open tasks count toward the limit of 40, and the oldest finished ones leave the list. Accepting a skill imported from Hermes no longer replaces a skill of yours with the same name; Heron says so and keeps yours. On a Mac, the helper that keeps the computer awake during a scheduled job now ends when Heron does.
 - Fixed: a reply queued for Telegram or another chat app is kept for a day while its server cannot be reached at all. Before, it was given up after about 13 minutes. Other failures are still tried ten times. A mail server that refuses the app password is asked once, and Heron tells you in the inbox.
 - Fixed: after a long time away the email bot reads its mailbox in parts and goes on where it stopped; with a very long backlog it reads the newest 300 messages and says so in the inbox. The Discord bot waits longer each time its connection closes early. A connected tool that used up the built-in number of calls can be called again an hour later, without restarting Heron; a limit you set yourself with `max_calls` stays a stop until Heron restarts.
 - Corrected two sentences in the browser page about connected email, calendar and documents: Heron looks things up there when a request needs it, and what it finds goes to your AI model. “Learn from it” is the extra step that sends excerpts to remember lasting facts.
