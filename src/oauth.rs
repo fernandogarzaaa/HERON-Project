@@ -985,6 +985,8 @@ pub fn disconnect(app: &App, account: &AccountRef) -> Result<(usize, usize)> {
     let cfg = app.cfg();
     cfg.delete_vault_only_secret(&account.record_key())?;
     let (mut items, mut memories) = clear_sources(app, &[&account.mail_source(), &account.calendar_source()])?;
+    crate::followups::forget_origin(&app.store, &account.mail_source())?;
+    crate::money::forget_origin(&app.store, &account.mail_source())?;
     registry_remove(&cfg, account)?;
     if legacy_entry(&cfg, account.provider)?.is_some_and(|legacy| legacy.target(account.provider) == *account) {
         let (i, m) = remove_old_data(app, account.provider)?;
@@ -1202,6 +1204,11 @@ async fn microsoft_calendar(http: &ProviderHttp, token: &str) -> Result<Vec<Reco
     }
     Ok(out)
 }
+
+mod sent;
+pub(crate) use sent::{answered, sent, Sent};
+mod bills;
+pub(crate) use bills::bills;
 
 fn sync_lock(account: &AccountRef) -> Arc<tokio::sync::Mutex<()>> {
     SYNC_LOCKS.lock().unwrap_or_else(|e| e.into_inner()).entry(account.lock_key()).or_default().clone()

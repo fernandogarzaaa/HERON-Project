@@ -70,6 +70,8 @@ const HINTS: &[(&str, &[&str])] = &[
     ("recent_activity", &["recently", "lately", "working", "activity", "yesterday", "continue", "resume"]),
     ("session_search", &["earlier", "previous", "before", "last", "conversation", "chat", "discussed", "talked", "said"]),
     ("read_meeting", &["meeting", "transcript", "minutes", "call"]),
+    ("list_follow_ups", &["owe", "owes", "owed", "promise", "promised", "promises", "waiting", "nudge", "replied", "answered", "follow"]),
+    ("list_bills", &["bill", "bills", "subscription", "subscriptions", "renew", "renews", "renewal", "trial", "paying", "spend", "spending", "cost"]),
     ("join_call", &["join", "meet", "zoom", "meeting"]),
     ("save_meeting_notes", &["meeting", "transcript", "minutes"]),
     ("task_update", &["task", "todo", "done", "finished", "complete", "completed", "mark"]),
@@ -390,6 +392,8 @@ mod tests {
             ("cancel that reminder", "schedule_remove"),
             ("mark the milk task as done", "task_update"),
             ("automate this for me", "save_automation"),
+            ("who still owes me a reply?", "list_follow_ups"),
+            ("what subscriptions am I paying for?", "list_bills"),
             ("go to https://meet.google.com/abc-defg-hij and take notes", "join_call"),
         ] {
             assert!(names(&select(&all, &[Message::user(said)])).contains(&tool.to_string()), "{said:?} did not load {tool}");

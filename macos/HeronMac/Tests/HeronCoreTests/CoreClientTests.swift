@@ -866,6 +866,25 @@ final class CoreClientTests: XCTestCase {
         } catch { XCTAssertEqual(error as? CoreError, .failed(sentence)) }
     }
 
+    func testAPageWatchSendsTheConditionAndThePriceTheOwnerPicked() async throws {
+        let client = makeClient { _ in .init(200, json: #"{"id":3}"#) }
+        try await client.addPageWatch(PageWatchDraft(url: "https://shop.example/lamp", condition: .priceAtMost, amount: "49,90",
+                                                     price: PagePrice(shown: "$60.00", currency: "$", from: "text", label: "Our price:", nth: 0), once: true))
+        let seen = try XCTUnwrap(StubProtocol.seen.first)
+        XCTAssertEqual(seen.path, "/api/page-watches")
+        let body = try XCTUnwrap(seen.body.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] })
+        XCTAssertEqual(body["when"] as? [String: String], ["kind": "price_at_most", "amount": "49,90", "currency": "$"])
+        XCTAssertEqual((body["price"] as? [String: Any])?["label"] as? String, "Our price:")
+        XCTAssertEqual(body["every"] as? Int, 60)
+    }
+
+    func testRemovingASchedule() async throws {
+        let client = makeClient { _ in .init(200, json: "{}") }
+        try await client.deleteSchedule(id: 1)
+        XCTAssertEqual(StubProtocol.seen.map(\.path), ["/api/schedules/1"])
+        XCTAssertEqual(StubProtocol.seen.map(\.method), ["DELETE"])
+    }
+
     func testPausingAndTurningOnASingleSchedule() async throws {
         let client = makeClient { _ in .init(200, json: #"{"ok":true,"enabled":false}"#) }
         try await client.setScheduleEnabled(id: 1, enabled: false)

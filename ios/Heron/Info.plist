@@ -19,6 +19,8 @@
 			</array>
 		</dict>
 	</array>
+	<key>HeronComputers</key>
+	<string>$(AppIdentifierPrefix)$(HERON_PHONE_ID).computers</string>
 	<key>HeronGroup</key>
 	<string>group.$(HERON_PHONE_ID)</string>
 	<!-- What Siri also takes for the app's name. -->
@@ -42,7 +44,7 @@
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>When you ask about your day, $(APP_NAME) reads your events and sends them to your computer and the AI it uses. It adds an event only after you say yes to it.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>$(APP_NAME) uses the camera to scan the pairing code on your computer.</string>
+	<string>$(APP_NAME) uses the camera to scan the pairing code on your computer, and to take the pictures you send to your agents.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>$(APP_NAME) checks that it is you before you allow something on your computer.</string>
 	<key>NSLocalNetworkUsageDescription</key>

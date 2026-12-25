@@ -38,7 +38,9 @@ mod channels;
 mod organism;
 mod evolution;
 mod files;
+mod followups;
 mod inherit;
+mod money;
 mod providers;
 mod watchers;
 mod passwords;
@@ -228,6 +230,8 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(work::routes())
         .merge(team::routes())
         .merge(calls::routes())
+        .merge(followups::routes())
+        .merge(money::routes())
         .merge(looks::routes())
         .merge(office::routes())
         .merge(schedules::routes())
@@ -275,6 +279,7 @@ where
     let _ = tokio::task::spawn_blocking(move || crate::oauth::migrate_legacy_accounts(&migrating)).await;
     tokio::spawn(app.clone().scheduler_loop());
     tokio::spawn(app.clone().observer_loop());
+    tokio::spawn(app.clone().page_watch_loop());
     crate::calls::attach(&app).resume();
     tokio::spawn(app.clone().browser_wait_loop());
     crate::telegram::spawn_if_configured(&app);

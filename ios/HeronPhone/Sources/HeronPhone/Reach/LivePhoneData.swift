@@ -168,7 +168,7 @@ private final class ContactPicker: NSObject, CNContactPickerDelegate, UIAdaptive
     private var done: CheckedContinuation<Person?, Never>?
 
     func pick() async -> Person? {
-        let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+        let window = UIApplication.running?.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
         guard var top = window?.rootViewController else { return nil }
         while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
         let contacts = CNContactPickerViewController()
@@ -332,7 +332,7 @@ final class PlaceWatch: NSObject, CLLocationManagerDelegate, PlaceWatching {
         var asked = false
         while clock.now - start < .seconds(120) {
             if done(manager.authorizationStatus) { return }
-            let active = UIApplication.shared.applicationState == .active
+            let active = UIApplication.running?.applicationState == .active
             if !active { asked = true } else if asked || clock.now - start > patience { return }
             try? await Task.sleep(for: .milliseconds(100))
         }
@@ -394,9 +394,9 @@ final class PlaceWatch: NSObject, CLLocationManagerDelegate, PlaceWatching {
             return
         }
         // Another start of the same job is at least ten minutes away, so its id is free.
-        running[id] = UIApplication.shared.beginBackgroundTask(withName: "place") { MainActor.assumeIsolated { self.end(id) } }
+        running[id] = UIApplication.running?.beginBackgroundTask(withName: "place") { MainActor.assumeIsolated { self.end(id) } }
         Task {
-            let taken = await PlaceStart.start(job, vault: KeychainVault(), settings: .standard) { ComputerLink($0) }
+            let taken = await PlaceStart.start(job, vault: KeychainVault(), settings: AppGroup.settings) { ComputerLink($0) }
             if !taken {
                 jobs.miss(job)
                 await tell(job)
@@ -406,7 +406,7 @@ final class PlaceWatch: NSObject, CLLocationManagerDelegate, PlaceWatching {
     }
 
     private func end(_ id: String) {
-        if let task = running.removeValue(forKey: id) { UIApplication.shared.endBackgroundTask(task) }
+        if let task = running.removeValue(forKey: id) { UIApplication.running?.endBackgroundTask(task) }
     }
 
     /// The computer didn't answer. The owner can start it by opening the app.

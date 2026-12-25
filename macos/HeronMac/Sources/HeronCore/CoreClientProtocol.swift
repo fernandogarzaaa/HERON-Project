@@ -14,6 +14,10 @@ public protocol CoreClientProtocol: Sendable {
     func passwords(_ request: PasswordRequest) async throws -> Data
     /// What the bots made and keep (`ArtifactRequest` names the routes).
     func artifacts(_ request: ArtifactRequest) async throws -> Data
+    /// Who owes what (`FollowUpRequest` names the routes).
+    func followUps(_ request: FollowUpRequest) async throws -> Data
+    /// Bills and subscriptions (`BillRequest` names the routes).
+    func bills(_ request: BillRequest) async throws -> Data
     /// The agents' office and their looks.
     func office(_ request: OfficeRequest) async throws -> Data
     /// What happened while the owner was away, and the year in numbers.
@@ -114,6 +118,9 @@ public protocol CoreClientProtocol: Sendable {
     /// `GET /api/schedules/{id}/runs?limit=`: the newest runs first, each with the conversation it wrote to (nil once deleted).
     func scheduleRuns(id: Int, limit: Int) async throws -> [ScheduleRun]
     func setScheduleEnabled(id: Int, enabled: Bool) async throws             // POST /api/schedules/{id}
+    func deleteSchedule(id: Int) async throws                                // DELETE /api/schedules/{id}
+    func lookAtPage(url: String) async throws -> PagePreview                 // POST /api/page-watches/look
+    func addPageWatch(_ draft: PageWatchDraft) async throws                  // POST /api/page-watches
     // Recipes: shareable automation templates. Import needs a dry run's `check` and saves the automation off,
     // with no permissions.
     func recipes() async throws -> [RecipeSummary]                           // GET /api/recipes
@@ -383,6 +390,14 @@ public extension CoreClientProtocol {
 
     func artifacts(_ request: ArtifactRequest) async throws -> Data {
         throw CoreError.failed("This client keeps no artifacts.")
+    }
+
+    func followUps(_ request: FollowUpRequest) async throws -> Data {
+        throw CoreError.failed("This client does not keep follow-ups.")
+    }
+
+    func bills(_ request: BillRequest) async throws -> Data {
+        throw CoreError.failed("This client does not keep bills.")
     }
 
     func inherit(_ request: InheritRequest) async throws -> Data {

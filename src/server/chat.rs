@@ -224,7 +224,7 @@ pub(super) struct ChatBody {
     #[serde(default)]
     while_busy: Option<When>,
     /// Pictures, recordings and documents shared with the message: `{name, data, text}`, `data` in
-    /// base64 ([`crate::senses::parse`]).
+    /// base64, and web pages: `{link}` ([`crate::senses::parse`]).
     #[serde(default)]
     attachments: Vec<Value>,
     /// The words may be someone else's: a job at a place that an agent proposed after it read
@@ -236,6 +236,10 @@ pub(super) struct ChatBody {
     #[serde(skip)]
     pub(super) phone: Option<String>,
 }
+
+/// The conversation a message went to, on [`send_message`]'s answer.
+#[derive(Clone)]
+pub(super) struct InSession(pub(super) String);
 
 pub(super) fn session_busy() -> Response {
     (StatusCode::CONFLICT, Json(json!({"error": "session_busy", "message": "Heron is still replying in this conversation. Stop it first, or wait."}))).into_response()
@@ -296,7 +300,8 @@ pub(super) fn send_message(st: &Arc<super::ServerState>, body: ChatBody, turn: T
     }
     let mut session = Session::load(&st.app.store, &route.session_id).map_err(|e| super::ApiError(StatusCode::NOT_FOUND, e.to_string()))?;
     session.shared = shared;
-    let answer = launch_run(st, session, route.text.clone(), turn, None);
+    let mut answer = launch_run(st, session, route.text.clone(), turn, None);
+    answer.extensions_mut().insert(InSession(route.session_id.clone()));
     // Another message got in first, after the check above.
     if let (StatusCode::CONFLICT, Some(when)) = (answer.status(), while_busy) {
         if let Some(kept) = keep_waiting(st, &route.session_id, &route.text, when)? {

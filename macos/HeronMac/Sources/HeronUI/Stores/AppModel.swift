@@ -4,9 +4,15 @@ import HeronAvatar
 import HeronCore
 
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
-    case today, chat, artifacts, inbox, memory, tasks, schedules, activity, agents, office, sessions, runs, evolution, calls, plugins, passwords
+    case today, chat, artifacts, inbox, memory, tasks, schedules, followUps, bills, activity, agents, office, sessions, runs, evolution, calls, plugins, passwords
     public var id: String { rawValue }
-    public var title: String { self == .sessions ? "AI sessions" : rawValue.capitalized }
+    public var title: String {
+        switch self {
+        case .sessions: "AI sessions"
+        case .followUps: "Follow-ups"
+        default: rawValue.capitalized
+        }
+    }
     public var symbol: String {
         switch self {
         case .today: "sun.max"
@@ -16,6 +22,8 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         case .memory: "brain"
         case .tasks: "checklist"
         case .schedules: "clock"
+        case .followUps: "arrow.left.arrow.right"
+        case .bills: "creditcard"
         case .activity: "list.bullet.rectangle"
         case .agents: "person.2"
         case .office: "building.2"
@@ -28,10 +36,10 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         }
     }
     /// The sidebar's two groups, in the order of `allCases`, so the ⌘ digits still count down the sidebar.
-    public static let everyday: [Destination] = [.today, .chat, .artifacts, .inbox, .memory, .tasks, .schedules]
+    public static let everyday: [Destination] = [.today, .chat, .artifacts, .inbox, .memory, .tasks, .schedules, .followUps, .bills]
     public static let behindTheScenes: [Destination] = allCases.filter { !everyday.contains($0) }
     /// Pages reached from the sidebar and the Go menu only.
-    private static let unnumbered: Set<Destination> = [.artifacts, .office, .sessions, .evolution, .calls, .plugins, .passwords]
+    private static let unnumbered: Set<Destination> = [.artifacts, .followUps, .bills, .office, .sessions, .evolution, .calls, .plugins, .passwords]
     /// ⌘1 to ⌘9 for nine of the pages.
     public var shortcutDigit: Int? {
         guard !Self.unnumbered.contains(self) else { return nil }
@@ -87,6 +95,10 @@ public final class AppModel {
     public let calls: CallsStore
     /// What the bots made and keep.
     public let artifacts: ArtifactsStore
+    /// Who owes what, from calls and mail.
+    public let followUps: FollowUpsStore
+    /// Bills and subscriptions, from mail.
+    public let bills: BillsStore
     public let office: OfficeStore
     /// "While you were away", and the year in numbers.
     public let recap: RecapStore
@@ -211,6 +223,8 @@ public final class AppModel {
         agents = AgentsStore(client: client)
         teams = TeamsStore(client: client)
         calls = CallsStore(client: client)
+        followUps = FollowUpsStore(client: client)
+        bills = BillsStore(client: client)
         let looks = LooksStore(client: client)
         self.looks = looks
         office = OfficeStore(client: client, looks: looks)
@@ -823,6 +837,8 @@ public final class AppModel {
         case .memory: await memory.load()
         case .tasks: await tasks.load()
         case .schedules: await schedules.load()
+        case .followUps: await followUps.load()
+        case .bills: await bills.load()
         case .activity: await activity.load()
         case .agents:
             await agents.load()
@@ -835,7 +851,9 @@ public final class AppModel {
         case .sessions: await inherit.load()
         case .runs: await runs.load()
         case .evolution: await evolution.load()
-        case .calls: await calls.load()
+        case .calls:
+            await calls.load()
+            await followUps.load()
         case .passwords: await passwords.load()
         case .plugins: await plugins.load()
         }
@@ -871,6 +889,12 @@ public final class AppModel {
     public func askToChange(_ artifact: Artifact) async {
         if chat.sessions.contains(where: { $0.id == artifact.sessionID }) { await openConversation(artifact.sessionID) } else { newConversation() }
         if chat.composer.isEmpty { chat.composer = "Change artifact \(artifact.id): " }
+    }
+
+    /// Follow-ups › Start on it: works on it in a new conversation, or opens the one that already does.
+    public func startFollowUp(_ item: FollowUp) async {
+        guard let id = await followUps.start(item) else { return }
+        await openConversation(id)
     }
 
     /// Opens a chat that has been working on its own (a team's, one in a copy).

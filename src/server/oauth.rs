@@ -476,6 +476,8 @@ pub(super) async fn disconnect_source(State(st): super::S, Path(name): Path<Stri
     if name == "calendar_local" || name == "mail_local" {
         st.app.store.kv_delete(&name)?;
     }
+    crate::followups::forget_origin(&st.app.store, &name)?;
+    crate::money::forget_origin(&st.app.store, &name)?;
     let items = st.app.store.clear_knowledge(&name)?;
     if name == crate::my_files::SOURCE {
         // With no folders left, this empties the index and what conversations quoted from it.

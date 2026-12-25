@@ -359,7 +359,7 @@ private final class RemovedLink: HeronLink {
     func transcript(_ id: String) async throws -> Transcript { throw no }
     func needs() async throws -> [Need] { throw no }
     func answer(_ need: Need, allow: Bool) async throws { throw no }
-    func send(_ text: String, session: String?, agent: String?) async throws -> String { throw no }
+    func send(_ message: Outgoing) async throws -> String { throw no }
     func stop(_ session: String) async throws { throw no }
     func notify(at address: PushAddress?) async throws { throw no }
     func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error> { AsyncThrowingStream { $0.finish(throwing: no) } }
@@ -379,7 +379,7 @@ private actor SigningLink: HeronLink {
     func transcript(_ id: String) -> Transcript { Transcript(id: id, title: "", messages: [], busy: false, team: false) }
     func needs() -> [Need] { waits ? [Need(kind: .parked(4), tool: "shell", summary: "rm old.txt", phoneMayAllow: false, phoneMaySign: true)] : [] }
     func answer(_ need: Need, allow: Bool) throws { throw LinkError.refused("Only with a signature.") }
-    func send(_ text: String, session: String?, agent: String?) -> String { "s" }
+    func send(_ message: Outgoing) -> String { "s" }
     func stop(_ session: String) {}
     func notify(at address: PushAddress?) {}
     nonisolated func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error> { AsyncThrowingStream { _ in } }

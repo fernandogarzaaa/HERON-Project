@@ -99,6 +99,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var passwordsHook: (@Sendable (PasswordRequest) async throws -> Data?)?
     private var artifactsHook: (@Sendable (ArtifactRequest) async throws -> Data?)?
     private var callsHook: (@Sendable (CallRequest) async throws -> Data?)?
+    private var followUpsHook: (@Sendable (FollowUpRequest) async throws -> Data?)?
+    private var billsHook: (@Sendable (BillRequest) async throws -> Data?)?
     private var inheritHook: (@Sendable (InheritRequest) async throws -> Data?)?
     private var phonesHook: (@Sendable (PhoneRequest) async throws -> Data?)?
     private var incomingCallsHook: (@Sendable (IncomingCallRequest) async throws -> Data?)?
@@ -368,6 +370,16 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { callsHook = hook }
     }
 
+    /// Tests: answers follow-up requests before the preview does. Returning nil falls through to it.
+    public func interceptFollowUps(_ hook: (@Sendable (FollowUpRequest) async throws -> Data?)?) {
+        lock.withLock { followUpsHook = hook }
+    }
+
+    /// Tests: answers bill requests before the preview does. Returning nil falls through to it.
+    public func interceptBills(_ hook: (@Sendable (BillRequest) async throws -> Data?)?) {
+        lock.withLock { billsHook = hook }
+    }
+
     /// Tests: answers session-inheritance requests before the preview does. Returning nil falls through to it.
     public func interceptInherit(_ hook: (@Sendable (InheritRequest) async throws -> Data?)?) {
         lock.withLock { inheritHook = hook }
@@ -506,6 +518,18 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         if let hook = lock.withLock({ callsHook }), let data = try await hook(request) { return data }
         guard request == .calls else { throw CoreError.failed("The preview joins no calls.") }
         return Data(#"{"server":{"address":"http://localhost:8000","has_key":false},"calls":[]}"#.utf8)
+    }
+
+    public func followUps(_ request: FollowUpRequest) async throws -> Data {
+        if let hook = lock.withLock({ followUpsHook }), let data = try await hook(request) { return data }
+        guard request == .list else { throw CoreError.failed("The preview has no follow-ups.") }
+        return Data(#"{"open":[],"closed":[],"me":[],"mail":false,"wait_days":3,"can_read_mail":false,"has_mail":false,"looked_at":0,"note":""}"#.utf8)
+    }
+
+    public func bills(_ request: BillRequest) async throws -> Data {
+        if let hook = lock.withLock({ billsHook }), let data = try await hook(request) { return data }
+        guard request == .list else { throw CoreError.failed("The preview has no bills.") }
+        return Data(#"{"bills":[],"a_month":[],"on":false,"days":3,"can_read_mail":false,"looked_at":0,"note":""}"#.utf8)
     }
 
     public func inherit(_ request: InheritRequest) async throws -> Data {
@@ -1095,6 +1119,26 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
             guard let i = d.schedules.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
             d.schedules[i].enabled = enabled
             d.schedules[i].heldReason = enabled ? nil : d.schedules[i].heldReason
+        }
+    }
+
+    public func deleteSchedule(id: Int) async throws { with { $0.schedules.removeAll { $0.id == id } } }
+
+    public func lookAtPage(url: String) async throws -> PagePreview {
+        guard url.hasPrefix("https://") else { throw CoreError.failed("That is not a web address. Paste the page's full link, starting with https://.") }
+        return PagePreview(title: "Desk lamp", text: "Desk lamp", cut: false, prices: [
+            PagePrice(shown: "$60.00", currency: "$", from: "text", label: "Our price:", nth: 0),
+            PagePrice(shown: "$35.00", currency: "$", from: "text", label: "Free delivery over", nth: 0),
+        ])
+    }
+
+    public func addPageWatch(_ draft: PageWatchDraft) async throws {
+        with { d in
+            let id = (d.schedules.map(\.id).max() ?? 0) + 1
+            let trigger = "When \(draft.condition.words)"
+            d.schedules.append(ScheduleItem(id: id, name: trigger, prompt: draft.prompt, trigger: trigger, enabled: true, nextRun: nil, lastRun: nil, lastResult: nil, tokens: 0,
+                                            heldReason: nil, permissionsNote: "May only read and look things up",
+                                            page: PageWatch(url: draft.url, once: draft.once, tellsOnly: draft.prompt.isEmpty, shows: draft.price?.shown ?? "")))
         }
     }
 

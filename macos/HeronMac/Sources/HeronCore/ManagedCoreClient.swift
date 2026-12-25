@@ -128,6 +128,8 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func passwords(_ request: PasswordRequest) async throws -> Data { try await current().passwords(request) }
     public func artifacts(_ request: ArtifactRequest) async throws -> Data { try await current().artifacts(request) }
     public func calls(_ request: CallRequest) async throws -> Data { try await current().calls(request) }
+    public func followUps(_ request: FollowUpRequest) async throws -> Data { try await current().followUps(request) }
+    public func bills(_ request: BillRequest) async throws -> Data { try await current().bills(request) }
     public func inherit(_ request: InheritRequest) async throws -> Data { try await current().inherit(request) }
     public func phones(_ request: PhoneRequest) async throws -> Data { try await current().phones(request) }
     public func incomingCalls(_ request: IncomingCallRequest) async throws -> Data { try await current().incomingCalls(request) }
@@ -193,6 +195,9 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func schedules() async throws -> [ScheduleItem] { try await current().schedules() }
     public func runSchedule(id: Int) async throws { try await current().runSchedule(id: id) }
     public func setScheduleEnabled(id: Int, enabled: Bool) async throws { try await current().setScheduleEnabled(id: id, enabled: enabled) }
+    public func deleteSchedule(id: Int) async throws { try await current().deleteSchedule(id: id) }
+    public func lookAtPage(url: String) async throws -> PagePreview { try await current().lookAtPage(url: url) }
+    public func addPageWatch(_ draft: PageWatchDraft) async throws { try await current().addPageWatch(draft) }
     public func audit() async throws -> AuditLog { try await current().audit() }
     public func egress() async throws -> [EgressEntry] { try await current().egress() }
     public func runs() async throws -> [RunSummary] { try await current().runs() }

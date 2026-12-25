@@ -60,6 +60,9 @@ may have to let it in from the lobby.
 It speaks with its own voice where Heron can make one, and writes in the call's chat
 otherwise. It never uses a copy of your voice in a call.
 
+After the call, the notes say who promised what. The same promises are on the
+[Follow-ups](follow-ups.md) page, where Heron can draft a nudge or start on yours.
+
 ## What the others see and can do
 
 - Its name always ends in "(AI, listening)". You cannot turn that off.
@@ -83,8 +86,8 @@ nothing until you add them.
   If nothing is written down, check that the host allows captions.
 - No audio or video is recorded. When the call ends, Heron saves the text and tells the
   server to delete its copy. The Calls screen says so if that did not work.
-- **Delete** on a finished call removes its notes, suggested tasks and transcript from this computer. Tasks you
-  already added stay. If the meeting server may still have its own copy, the screen says so.
+- **Delete** on a finished call removes its notes, suggested tasks, promises and transcript from this computer.
+  Tasks you already added stay. If the meeting server may still have its own copy, the screen says so.
 - Heron keeps the newest 100 calls. An older one is deleted, with what was said in it.
 - It answers at most 40 times an hour, and not while Heron is paused.
 - It does not see shared screens yet.

@@ -884,10 +884,12 @@ public struct ScheduleItem: Sendable, Equatable, Identifiable {
     public var heldReason: String?
     /// "May only read and look things up".
     public var permissionsNote: String
+    /// Set when this schedule watches a web page.
+    public var page: PageWatch?
     /// A saved automation, whose steps a dry run can list. False for a plain request.
     public var hasSteps: Bool
 
-    public init(id: Int, name: String, prompt: String, trigger: String, enabled: Bool, nextRun: Date?, lastRun: Date?, lastResult: String?, tokens: Int, heldReason: String?, permissionsNote: String, hasSteps: Bool = false) {
+    public init(id: Int, name: String, prompt: String, trigger: String, enabled: Bool, nextRun: Date?, lastRun: Date?, lastResult: String?, tokens: Int, heldReason: String?, permissionsNote: String, page: PageWatch? = nil, hasSteps: Bool = false) {
         self.id = id
         self.name = name
         self.prompt = prompt
@@ -899,6 +901,7 @@ public struct ScheduleItem: Sendable, Equatable, Identifiable {
         self.tokens = tokens
         self.heldReason = heldReason
         self.permissionsNote = permissionsNote
+        self.page = page
         self.hasSteps = hasSteps
     }
 }
