@@ -215,6 +215,19 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(seen.path, "/api/memories/12/history")
     }
 
+    func testAForgottenMemoryIsPutBackThroughItsRoute() async throws {
+        let client = makeClient { _ in .init(200, json: #"{"id":7}"#) }
+        try await client.restoreMemory(id: 7)
+        let seen = try XCTUnwrap(StubProtocol.seen.first)
+        XCTAssertEqual(seen.method, "POST")
+        XCTAssertEqual(seen.path, "/api/memories/7/restore")
+        let late = makeClient { _ in .init(404, json: #"{"error":"That memory can no longer be brought back."}"#) }
+        do {
+            try await late.restoreMemory(id: 7)
+            XCTFail("a memory the core no longer has was restored")
+        } catch CoreError.notFound {}
+    }
+
     func testRecipeImportSendsTheValuesAndTheDryRunCheck() async throws {
         let client = makeClient { _ in .init(200, json: #"{"id":9,"name":"Watch","enabled":false,"allow":""}"#) }
         let id = try await client.importRecipe(.bundled("ticket-watch"), values: ["url": "https://example.com"], check: "abc123")

@@ -9,6 +9,7 @@ pub mod offload;
 pub mod personal;
 pub mod office;
 pub mod shell;
+pub mod show_card;
 pub mod web;
 
 use crate::config::Config;
@@ -214,6 +215,7 @@ impl ToolRegistry {
         }
         r.register(Arc::new(crate::evolution::tool::tool()));
         r.register(Arc::new(offload::tool()));
+        r.register(Arc::new(show_card::ShowCard));
         r.register(Arc::new(crate::computers::tool()));
         r.register(Arc::new(crate::link::look::tool()));
         r.register(Arc::new(crate::own_settings::tool()));
