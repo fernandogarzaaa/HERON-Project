@@ -43,7 +43,7 @@ public final class CrashReportsStore {
         error = nil
         defer { sending = nil }
         do {
-            try await client.sendCrashReport(id: report.id)
+            try await client.sendCrashReport(report)
             sent.insert(report.id)
         } catch { self.error = describe(error) }
     }

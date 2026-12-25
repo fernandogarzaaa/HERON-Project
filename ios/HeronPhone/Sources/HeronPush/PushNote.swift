@@ -16,6 +16,9 @@ public struct PushNote: Codable, Equatable, Sendable {
     public var computer: String
     /// When it was sealed, in seconds. Nil from a computer too old to say.
     public var at: Double?
+    /// How many agents work and how many questions wait. Nil when the computer didn't count, which is not zero.
+    public var working: Int?
+    public var waiting: Int?
 
     /// Open the box with the key of each paired computer. Nil when none of them sealed it.
     public static func open(_ box: String, keys: [String: Data]) -> PushNote? {
