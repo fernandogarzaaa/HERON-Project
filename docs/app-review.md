@@ -19,7 +19,7 @@ October 16, 2026. Read them again when that date on Apple's page changes.
 - [ ] 2.3.6 The age questions are answered as below, and the age is set to 16+ or higher.
 - [ ] 5.2.1 A lawyer has looked at the name, or its owner accepts the risk.
 - [ ] 5.1.1(i) A lawyer has checked the sentence in docs/privacy.html that Cloudflare and Apple protect data as well as the policy does. Neither agreement has been checked for it, nor whether Cloudflare's covers the free plan.
-- [ ] 2.3 The build reaches the Mac through the relay, as the description says. Without the relay, the description has to change back.
+- [ ] 2.3 The store text and the help page promise use away from home only if this build and the public Mac version both use the relay. The wording for that is at the end of this page.
 - [ ] The trader question for the EU is answered. A trader's address, phone and email are shown in the store there.
 - [ ] The relay was up all day, and stays up while Apple looks.
 
@@ -74,3 +74,15 @@ messages and mail from their own computer, and answers from the AI they chose.
 
 By Apple's table these answers give 13+. Set it to 16+ by hand: the owner chooses the AI, so its answers can't be
 filtered by the app. The privacy page says Heron is not for children under 13.
+
+## Wording for when the relay works
+
+Use this only when the public Mac version and the build being sent both reach each other through the relay.
+
+- Promotional text: "Give your computer a job from anywhere, watch your agents work, and answer when they need you."
+- Description, second paragraph: "Give Heron a job while you are out, and it carries on after you close the app."
+- Description, first list: "Start work on your computer while you are away."
+- Description, "Private by design": "The connection between your phone and your computer is encrypted, at home and away."
+- Description, "You need": "An internet connection on both."
+- Beta description: "give it work while you are away". Beta test step: "Leave your Wi-Fi and try again."
+- Help page, "My phone can't find my computer": "If you are away from home, open Heron on the phone once at home first, so it learns how to reach your computer from outside."
