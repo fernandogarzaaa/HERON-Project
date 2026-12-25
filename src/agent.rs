@@ -991,7 +991,7 @@ impl Agent {
         let agent = bound.as_ref().unwrap_or(self);
         let result = if self.depth == 0 {
             let bot = crate::spending::bot_of(&self.store, &session.id, &agent.cfg);
-            crate::spending::as_bot(bot, agent.run_turn_here(session, input, sink)).await
+            crate::spending::as_bot(bot, crate::llm::standby::turn(agent.run_turn_here(session, input, sink))).await
         } else {
             agent.run_turn_here(session, input, sink).await
         };
@@ -1007,8 +1007,8 @@ impl Agent {
 
     /// This agent on the model account the conversation is bound to, or else on the one its named
     /// agent uses. None: no account is named, or this already is that agent (a sub-agent works on its
-    /// parent's account). An account that is gone or has no key is an error: the turn never falls
-    /// back to another provider.
+    /// parent's account). An account that is gone or has no key is an error, unless another account
+    /// the owner connected can stand in for one without a key ([`crate::llm::standby`]).
     fn on_account(&self, session_id: &str) -> Result<Option<Agent>> {
         if self.depth > 0 || !self.cfg.llm.account.is_empty() {
             return Ok(None);
@@ -1023,14 +1023,15 @@ impl Agent {
             return Ok(None);
         }
         let account = crate::accounts::get(&self.store, &id).map_err(|_| anyhow::anyhow!("{who}'s model account is gone. Choose another one for it."))?;
-        if let Some(why) = crate::accounts::blocker(&account) {
-            anyhow::bail!("{who} cannot answer: {why}");
-        }
         // The agent's model is a name on its own account's provider.
         let model = named.as_ref().and_then(|n| n.model.as_deref()).filter(|_| own.as_deref() == Some(id.as_str()));
         let cfg = crate::accounts::config_for(&self.cfg, &account, model);
-        let llm = crate::accounts::client(&cfg, &self.store)?;
-        Ok(Some(Agent { cfg: Arc::new(cfg), llm, ..self.clone() }))
+        if let Some(why) = crate::accounts::blocker(&account).filter(|_| !crate::llm::standby::covers(&self.cfg, &self.store, &id, &cfg)) {
+            anyhow::bail!("{who} cannot answer: {why}");
+        }
+        let (own, cfg) = (crate::accounts::client(&cfg, &self.store)?, Arc::new(cfg));
+        let llm = Arc::new(crate::llm::standby::OnAccount { own, cfg: cfg.clone(), settings: self.cfg.clone(), main: self.llm.clone(), store: self.store.clone() });
+        Ok(Some(Agent { cfg, llm, ..self.clone() }))
     }
 
     async fn run_turn_here(&self, session: &mut Session, input: &str, sink: &EventSink) -> Result<String> {
@@ -1100,6 +1101,8 @@ impl Agent {
         if let Some(run) = current_run() {
             let _ = crate::runs::identify(&self.store, &run.run_id, &session.id);
         }
+        // Said once a turn: which other account answers, and why.
+        let mut stood_in: Option<String> = None;
         let mut saved = crate::axiom::ledger::Saved { history: self.axiom_trim_history(session).await, ..Default::default() };
         let message = self.with_shared(session, input, sink);
         self.push_or_stop(session, message)?;
@@ -1209,6 +1212,13 @@ impl Agent {
                 u.cache_creation_tokens += resp.usage.cache_creation_tokens;
                 u.cache_read_tokens += resp.usage.cache_read_tokens;
                 sink(Event::Usage(u.clone()));
+            }
+            if let Some(now) = crate::llm::standby::acting().filter(|_| self.depth == 0) {
+                if stood_in.as_ref() != Some(&now.why) {
+                    self.store.audit(&session.id, "model.switch", &now.account, "auto", &format!("{} ({})", now.why, now.model));
+                    sink(Event::Model { name: now.model, why: now.why.clone() });
+                    stood_in = Some(now.why);
+                }
             }
             for warning in crate::spending::news(&self.store) {
                 sink(Event::Notice(warning));

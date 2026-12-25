@@ -702,7 +702,8 @@ impl super::Llm for AnthropicLlm {
             on_delta(text);
         };
         for model in &models {
-            for attempt in 0..=self.max_retries {
+            let max_retries = super::standby::retries(self.max_retries);
+            for attempt in 0..=max_retries {
                 match self.chat_once(model, &req, &forward).await {
                     Ok(r) => return Ok(r),
                     Err(e) => {
@@ -716,8 +717,8 @@ impl super::Llm for AnthropicLlm {
                         if !e.retryable {
                             break;
                         }
-                        if attempt < self.max_retries {
-                            tokio::time::sleep(retry_delay(attempt, e.retry_after)).await;
+                        if attempt < max_retries {
+                            tokio::time::sleep(super::standby::wait(retry_delay(attempt, e.retry_after))).await;
                         }
                     }
                 }

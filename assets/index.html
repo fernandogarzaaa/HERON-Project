@@ -883,6 +883,8 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
       <label class="field" data-for="http"><span>API key</span><input id="s-key" type="password" autocomplete="off"><small id="s-keynote"></small></label>
       <label class="field" data-for="http"><span>Backup models</span><input id="s-fallback" placeholder="none"><small>Used in order if the main model is unavailable. Separate with commas.</small></label>
       <label class="field"><span>Model for background work</span><input id="s-fast" placeholder="same as main model"><small>A cheaper model for summaries and learning about you.</small></label>
+      <label class="pick"><input type="checkbox" id="s-switch"><div>Use another account when one can’t answer<span>If a key expires, credit runs out or a provider is down, the next AI account you connected answers instead. That account’s provider may charge you for it.</span></div></label>
+      <p class="st" id="s-trouble" role="status" hidden></p>
       </section>
       <section class="sec" id="set-persona">
       <h3>Personality</h3>
@@ -1456,7 +1458,7 @@ async function watch(open, only, next) {
         else if (ev.type === 'approval') { if (asked.has(ev.id)) continue; turn.ask(ev); teamWaits(ev.bot, true); }
         else if (ev.type === 'approval_resolved' || ev.type === 'approval_parked') teamWaits(null, false);
         else if (ev.type === 'notice') turn.note(ev.text);
-        else if (ev.type === 'model' && !team) turn.note(`Using ${ev.name}: ${ev.why}.`);
+        else if (ev.type === 'model' && !team) turn.note(`Using ${ev.name || 'another model'}: ${ev.why}.`);
         else if (ev.type === 'learned') turn.note('Saved to memory: ' + ev.items.join(' / '));
         else if (ev.type === 'error') { turn.done(); turn.fail(ev.message); mood('error'); finished = stopped = true; if (abortCtl === requestCtl) setBusy(false); }
         else if (ev.type === 'cancelled') { turn.done(); turn.note('Stopped.'); finished = stopped = true; if (abortCtl === requestCtl) setBusy(false); }
@@ -1642,7 +1644,7 @@ function renderAccounts() {
   const box = $('#m-list'); box.replaceChildren(); if (!ag.accounts.length) box.append(el('p', 'note', 'No accounts yet. Heron uses the model in Settings.'));
   for (const a of ag.accounts) {
     const c = el('div', 'src'); c.append(el('h4', '', a.name)); const st = el('p', 'st', `${a.provider_name} · ${a.model || 'default model'}`); c.append(st);
-    if (a.blocked) c.append(el('div', 'fail', a.blocked)); if (a.limited_until) c.append(el('p', 'st', `At its limit until ${fmtTime(a.limited_until)}. Another account stands in for it.`));
+    if (a.blocked) c.append(el('div', 'fail', a.blocked)); if (a.limited_until) c.append(el('p', 'st', `At its limit until ${fmtTime(a.limited_until)}. Another account stands in for it.`)); if (a.trouble) c.append(el('p', 'st', `${a.name} ${a.trouble}. Another connected account answers until it works.`));
     const note = el('div'); note.setAttribute('role', 'status'); const r = el('div', 'row');
     const act = (text, fn) => { const b = el('button', 'btn quiet', text); b.onclick = async () => { b.disabled = true; note.className = 'st'; note.textContent = 'One moment…'; try { await fn(note); } catch (e) { note.className = 'fail'; note.textContent = e.message; } b.disabled = false; }; r.append(b); };
     for (const m of ag.clis.find(x => a.cli && x.id === a.provider)?.sign_in || []) act('Sign in with ' + m.label, n => signIn(a, m.id, n));
@@ -2241,6 +2243,7 @@ async function loadSettings() {
   $('#s-base').value = s.base_url; $('#s-model').value = s.model; $('#s-fallback').value = s.fallback_models; $('#s-fast').value = s.fast_model; $('#s-key').value = '';
   const prov = $('#s-provider'); if (prov.options.length === 1 && s.providers) { for (const p of s.providers) { const o = document.createElement('option'); o.value = p.id; o.textContent = `${p.name} — ${p.auth}`; prov.append(o); } }
   prov.value = s.provider || 'http'; $('#s-cli-command').value = s.cli_command || ''; $('#s-cli-model').value = s.cli_model || ''; providerFields();
+  $('#s-switch').checked = s.switch_accounts; $('#s-trouble').hidden = !s.model_trouble; $('#s-trouble').textContent = s.model_trouble ? `This model’s provider ${s.model_trouble}. ${s.switch_accounts ? 'Another connected account answers until it works.' : ''}` : '';
   $('#s-key').placeholder = s.key_source === 'none' ? 'Paste your key' : 'Leave empty to keep the current key';
   const where = s.secret_storage;
   $('#s-keynote').textContent = s.base_url === 'demo' ? 'Demo mode needs no key.' : { environment: 'A key is already set through an environment variable on this computer.', saved: `A key is saved in ${where}. It is never shown again or sent anywhere except to the service above.`, none: `Kept in ${where}. Not needed for models running locally, like Ollama.` }[s.key_source];
@@ -2284,7 +2287,7 @@ function daemonMode(saved) { const pick = $('#s-daemon'); pick.querySelector('[d
   pick.value = saved; pick.dataset.was = saved; }
 const chosenDaemonMode = () => { const pick = $('#s-daemon'); return pick.value === pick.dataset.was ? undefined : pick.value; };
 $('#settings').onsubmit = async e => { e.preventDefault(); const err = $('#s-err'); err.hidden = true; $('#s-saved').textContent = '';
-  try { await api('/settings', { method: 'POST', body: { base_url: $('#s-base').value, model: $('#s-model').value, fallback_models: $('#s-fallback').value, fast_model: $('#s-fast').value, provider: $('#s-provider').value, cli_command: $('#s-cli-command').value, cli_model: $('#s-cli-model').value, api_key: $('#s-key').value, mode: $('#s-mode input:checked')?.value, daemon_mode: chosenDaemonMode(), auto_memory: $('#s-auto').checked, neural_memory: $('#s-neural').checked, browser_visible: $('#s-browser').checked, workspace: $('#s-ws').value } });
+  try { await api('/settings', { method: 'POST', body: { base_url: $('#s-base').value, model: $('#s-model').value, fallback_models: $('#s-fallback').value, fast_model: $('#s-fast').value, provider: $('#s-provider').value, cli_command: $('#s-cli-command').value, cli_model: $('#s-cli-model').value, switch_accounts: $('#s-switch').checked, api_key: $('#s-key').value, mode: $('#s-mode input:checked')?.value, daemon_mode: chosenDaemonMode(), auto_memory: $('#s-auto').checked, neural_memory: $('#s-neural').checked, browser_visible: $('#s-browser').checked, workspace: $('#s-ws').value } });
     $('#s-saved').textContent = 'Settings saved'; await refreshState(); loadSettings(); }
   catch (er) { err.textContent = er.message; err.hidden = false; } };
 

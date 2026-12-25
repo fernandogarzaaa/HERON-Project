@@ -327,6 +327,8 @@ async fn take_turn(
     let mut input = brief;
     let mut retried = false;
     let mut shared = vec![];
+    // The team picks the stand-in for a bot at its limit itself, by what each model is good at.
+    let rule = crate::llm::standby::Rule { attended: store.session_origin(&chat).as_deref() == Some("user"), own_limits: true };
     team.turn = who;
     team.turn_after = st.app.events.last_seq();
     crate::team::save(store, team)?;
@@ -350,7 +352,7 @@ async fn take_turn(
         // The owner's own team does what they asked. One HERON proposed does not count as that.
         let _asked = (store.session_origin(&chat).as_deref() == Some("user")).then(|| crate::mcp::AskedTurn::begin(&me.session));
         let (events, flush) = bot_sink(sink, crate::team::heading(&me, &model));
-        let result = agent.run_turn(&mut session, &input, &events).await;
+        let result = crate::llm::standby::run(rule, agent.run_turn(&mut session, &input, &events)).await;
         flush();
         sink(Event::Text("\n\n".into()));
         let e = match result {
