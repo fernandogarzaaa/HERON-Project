@@ -125,6 +125,8 @@ public final class AppModel {
     public let evolution: EvolutionStore
     /// Persistent-run continuity: context pressure, handoffs, and the feedback loop.
     public let organism: OrganismStore
+    /// The panel a shortcut opens over any app.
+    public let quick: QuickStore
     public let voice: VoiceStore
     /// A voice call with an agent.
     public let call: CallStore
@@ -192,7 +194,7 @@ public final class AppModel {
     ///     does anything until the switch is on.
     ///   - callDesk: what a call from Heron sees of this Mac and rings with. Without one it rings without a sound.
     public init(client: any CoreClientProtocol, preferences: DisplayPreferences? = nil,
-                userFirstName: String? = nil, notifier: (any NotificationPosting)? = nil, watchProbe: (any WatchProbe)? = nil, showProbe: (any ShowProbe)? = nil,
+                userFirstName: String? = nil, notifier: (any NotificationPosting)? = nil, watchProbe: (any WatchProbe)? = nil, showProbe: (any ShowProbe)? = nil, quickSource: (any QuickSource)? = nil,
                 audio: AudioOut? = nil, capture: (any TalkCapture)? = nil, link: AgentLinkStore? = nil,
                 callDesk: (any CallDesk)? = nil, urlOpener: URLOpener = URLOpener(), keepWorkingSystem: (any KeepWorkingSystem)? = nil,
                 now: @escaping () -> Date = Date.init) {
@@ -237,6 +239,7 @@ public final class AppModel {
         runs = RunsStore(client: client)
         evolution = EvolutionStore(client: client, poster: notifier)
         organism = OrganismStore()
+        quick = QuickStore(client: client, preferences: self.preferences, source: quickSource)
         // One engine for Heron's voice and for Talk: the echo canceller needs to know what is playing.
         let shared = SharedAudioEngine()
         let voiceOut = audio ?? AudioOut(client: client, engine: SystemPlaybackEngine(shared: shared), system: SystemVoiceRenderer())
@@ -257,6 +260,13 @@ public final class AppModel {
         watch.onSwitched = { [weak self] in Task { await self?.offers.load() } }
         watch.isHeronPaused = { [weak self] in self?.paused ?? false }
         chat.startInCopy = { [weak self] words in try await self?.copies.startIfAsked(for: words) }
+        quick.excluded = { [weak self] in
+            guard let watch = self?.watch else { return nil }
+            // Not loaded yet, or the core didn't answer: known by the next press.
+            if watch.settings == nil { Task { await watch.load() } }
+            return watch.settings?.exclude
+        }
+        quick.onSent = { [weak self] in await self?.chat.loadSessions() }
         chat.onOtherApproval = { [weak self] event in self?.addToFeed(event) }
         chat.onApprovalLeft = { [weak self] request in self?.approvals.add(request) }
         organism.onFollow = { [weak self] session in
@@ -545,6 +555,7 @@ public final class AppModel {
             browserHandoff.apply(waiting)
             return
         }
+        quick.handle(event)
         organism.apply(event, openSession: chat.currentSessionID)
         avatar.handle(event)
         switch event.kind {
@@ -781,6 +792,7 @@ public final class AppModel {
         if let id = chat.openOrOpeningID { await chat.open(id: id) }
         await approvals.load()
         await sortLiveApprovals()
+        if quick.chat.currentSessionID != nil { await quick.resynchronize(live: try? await client.liveApprovals()) }
     }
 
     /// Shows what the open conversation waits on as its sheet, and the rest in the feed.

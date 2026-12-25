@@ -128,12 +128,15 @@ public protocol WatchProbe: Sendable {
 public enum WatchExclusions {
     public static let bundles: Set<String> = [
         "com.1password.1password", "com.agilebits.onepassword7", "com.bitwarden.desktop", "com.lastpass.lastpass",
-        "com.apple.keychainaccess", "com.apple.passwords", "com.apple.systempreferences",
+        "com.apple.keychainaccess", "com.apple.passwords", "com.apple.systempreferences", "com.dashlane.dashlanephonefinal",
+        "org.keepassxc.keepassxc", "com.nordsec.nordpass", "me.proton.pass.electron", "in.sinew.enpass-desktop.app",
     ]
     /// Other password managers, by a part of the app's id: their small pop-up windows are apps of their own.
     static let passwordManagers = ["1password", "bitwarden", "lastpass", "dashlane", "keepass", "enpass", "nordpass", "strongbox", "protonpass", "proton.pass"]
     static let titles = ["private browsing", "incognito", "inprivate", "navigation privée", "navegación privada", "navegação privada", "navigazione privata",
                          "incógnito", "inkognito", "privates surfen", "privates fenster", "プライベート", "シークレット", "시크릿", "无痕", "無痕", "隐身", "bank", "health", "patient", "pharmacy", "1password", "bitwarden", "lastpass", "paypal"]
+    /// Password apps by name, for the ones with several bundle ids.
+    static let names = ["1password", "bitwarden", "lastpass", "dashlane", "nordpass", "proton pass", "keepass", "strongbox", "enpass", "keeper password", "roboform"]
     /// Apps with a terminal or another computer inside: a password typed there is in no password field, so macOS can't
     /// tell Heron to look away. The keyboard is never listened to while one of them is in front.
     static let silentBundles: Set<String> = [
@@ -152,9 +155,15 @@ public enum WatchExclusions {
     }
 
     public static func excludes(_ window: FrontWindow, extra: [String]) -> Bool {
-        let bundle = window.bundle.lowercased(), title = window.title.lowercased()
+        let title = window.title.lowercased()
+        return excludes(app: window.app, bundle: window.bundle, extra: extra) || titles.contains { title.contains($0) }
+    }
+
+    /// The app alone, whatever its window. `extra` is the owner's own list.
+    public static func excludes(app: String, bundle: String, extra: [String]) -> Bool {
+        let app = app.lowercased(), bundle = bundle.lowercased()
         return bundles.contains(bundle) || passwordManagers.contains { bundle.contains($0) } || extra.contains { $0.lowercased() == bundle } || bundle.contains("bank")
-            || window.app.lowercased().contains("bank") || titles.contains { title.contains($0) }
+            || app.contains("bank") || names.contains { app.contains($0) }
     }
 }
 
