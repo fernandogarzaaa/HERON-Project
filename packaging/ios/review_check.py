@@ -99,6 +99,10 @@ def check(root):
             bad("5.1.1(ii)", f"{key} is missing or too short to say what it is for")
         if words and not used:
             bad("5.1.1(iii)", f"{key} is in Info.plist, and nothing in the app uses it")
+    # The Watch asks its own question for its own microphone.
+    watch = "\n".join(file.read_text(encoding="utf-8") for file in sorted((root / APP / "Watch").glob("*.swift")))
+    if re.search(PURPOSES["NSMicrophoneUsageDescription"], watch) and len(plist(root / APP / "Watch-Info.plist").get("NSMicrophoneUsageDescription", "")) < 40:
+        bad("5.1.1(ii)", "NSMicrophoneUsageDescription is missing for the Watch, or too short to say what it is for")
     if "ITSAppUsesNonExemptEncryption" not in info:
         bad("Upload", "Info.plist doesn't answer the encryption question")
 

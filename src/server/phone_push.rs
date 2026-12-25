@@ -176,13 +176,16 @@ fn text(event: &Value, field: &str) -> String {
     event[field].as_str().unwrap_or_default().to_string()
 }
 
-/// "Willow", or "Heron" for a conversation with no agent of its own.
+/// "Willow", "Your team", or "Heron" for a conversation with no agent of its own.
 fn who(st: &super::ServerState, sid: &str) -> String {
+    if crate::team::is_team(&st.app.store, sid) {
+        return "Your team".into();
+    }
     crate::agents::agent_label(&st.app.store, &crate::agents::session_agent(&st.app.store, sid))
 }
 
 fn needs(st: &super::ServerState, sid: &str, event: &Value) -> Note {
-    Note { kind: "needs", title: format!("{} needs your answer", who(st, sid)), body: text(event, "summary"), session: sid.into(), level: level(Priority::High, false), ..Note::default() }
+    Note { kind: "needs", title: format!("{} needs your answer", event["bot"].as_str().map_or_else(|| who(st, sid), String::from)), body: text(event, "summary"), session: sid.into(), level: level(Priority::High, false), ..Note::default() }
 }
 
 /// What an event is worth telling a phone about, right away.
@@ -191,6 +194,13 @@ fn note_for(st: &super::ServerState, e: &crate::events::BusEvent) -> Option<Note
     match e.kind() {
         // A live one that nobody answered in time was told about when it was asked.
         "approval_parked" if !st.phones.was_told(e.json["id"].as_str().unwrap_or_default()) => Some(needs(st, &e.session_id, &e.json)),
+        // A team that asked something, or reached a limit, has ended its run too.
+        "done" if st.phones.asked_from_phone(&e.run_id) && crate::team::load(&st.app.store, &e.session_id).ok().flatten().is_some_and(|t| t.status == crate::team::Status::Waiting) => {
+            Some(Note { kind: "done", title: "Your team is waiting for you".into(), body: text(&e.json, "text"), session: e.session_id.clone(), level: level(Priority::High, quiet), ..Note::default() })
+        }
+        "error" if st.phones.asked_from_phone(&e.run_id) && crate::team::is_team(&st.app.store, &e.session_id) => {
+            Some(Note { kind: "done", title: "Your team could not finish".into(), body: super::phones::TEAM_FAILED.into(), session: e.session_id.clone(), level: level(Priority::Normal, quiet), ..Note::default() })
+        }
         "done" | "error" if st.phones.asked_from_phone(&e.run_id) => {
             let (title, body) = if e.kind() == "done" { (format!("{} is done", who(st, &e.session_id)), "text") } else { (format!("{} could not finish", who(st, &e.session_id)), "message") };
             Some(Note { kind: "done", title, body: text(&e.json, body), session: e.session_id.clone(), level: level(Priority::Normal, quiet), ..Note::default() })

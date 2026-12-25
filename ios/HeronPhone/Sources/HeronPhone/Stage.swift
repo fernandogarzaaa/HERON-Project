@@ -21,6 +21,8 @@ public final class Stage {
     @ObservationIgnored private var ringing: Task<Void, Never>?
     /// A call asked for from outside waits for the computer.
     private(set) var isRinging = false
+    /// The owner talks to an agent on the Watch, which needs the computer too.
+    var isTalkingOnWatch = false { didSet { if !isTalkingOnWatch { rest() } } }
     private var wasAsking = false
 
     init(model: PhoneModel) {
@@ -87,7 +89,7 @@ public final class Stage {
 
     /// Let go of the computer when nobody looks and nobody talks.
     func rest() {
-        if screens.isEmpty, !call.isOn { model.pause() }
+        if screens.isEmpty, !call.isOn, !isTalkingOnWatch { model.pause() }
     }
 
     /// The call that went on out of sight is over.
