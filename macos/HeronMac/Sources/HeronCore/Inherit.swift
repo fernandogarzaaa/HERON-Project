@@ -2,24 +2,27 @@ import Foundation
 
 /// Sessions other AI tools keep on this Mac: the routes under `/api/inherit`.
 public enum InheritRequest: Sendable, Equatable {
-    case sessions
+    /// `all`: the finished ones too.
+    case sessions(all: Bool = false)
     /// Nil leaves that switch as it is.
     case set(enabled: Bool?, onLimit: InheritedSessions.OnLimit?)
     /// `account`: a model account's id, or "settings" for Heron's own model. Nil: Heron chooses.
-    case resume(key: String, account: String?)
+    /// `copy`: work in a new copy of the session's project, from its branch.
+    case resume(key: String, account: String?, copy: Bool = false)
 
-    var wire: (method: String, path: String, body: IntelligenceJSON?) {
+    var wire: (method: String, path: String, query: [URLQueryItem], body: IntelligenceJSON?) {
         switch self {
-        case .sessions: return ("GET", "/inherit", nil)
+        case .sessions(let all): return ("GET", "/inherit", all ? [URLQueryItem(name: "all", value: "true")] : [], nil)
         case let .set(enabled, onLimit):
             var body: [String: IntelligenceJSON] = [:]
             if let enabled { body["enabled"] = .bool(enabled) }
             if let onLimit { body["on_limit"] = .string(onLimit.rawValue) }
-            return ("POST", "/inherit", .object(body))
-        case let .resume(key, account):
+            return ("POST", "/inherit", [], .object(body))
+        case let .resume(key, account, copy):
             var body: [String: IntelligenceJSON] = ["key": .string(key)]
             if let account { body["account"] = .string(account) }
-            return ("POST", "/inherit/continue", .object(body))
+            if copy { body["copy"] = .bool(true) }
+            return ("POST", "/inherit/continue", [], .object(body))
         }
     }
 }
@@ -47,7 +50,8 @@ public struct InheritedSessions: Sendable, Equatable, Decodable {
 }
 
 public struct InheritedSession: Sendable, Equatable, Decodable, Identifiable {
-    /// How it ended. `why` is `limited`, `interrupted` or `failed` for a session with work left.
+    /// How it ended. `why` is `limited`, `interrupted` or `failed` for a session with work left, and
+    /// `finished`, `running` or `refused` for the others.
     public struct Stop: Sendable, Equatable, Decodable {
         public var why: String
         public var resetsAt: Int?
@@ -64,6 +68,8 @@ public struct InheritedSession: Sendable, Equatable, Decodable, Identifiable {
     public var lastActivity: Int
 
     public var id: String { key }
+    /// Heron doesn't take over from a tool that still works, or what a provider declined.
+    public var canContinue: Bool { !["running", "refused"].contains(stop.why) }
     public var changed: Date { CoreWire.date(lastActivity) }
     /// When a usage limit ends, if the tool recorded it.
     public var resets: Date? { stop.resetsAt.map(CoreWire.date) }
@@ -76,14 +82,14 @@ public struct ContinuedSession: Sendable, Equatable, Decodable {
 }
 
 public extension CoreClientProtocol {
-    func inheritedSessions() async throws -> InheritedSessions {
-        try CoreWire.decode(InheritedSessions.self, try await inherit(.sessions))
+    func inheritedSessions(all: Bool = false) async throws -> InheritedSessions {
+        try CoreWire.decode(InheritedSessions.self, try await inherit(.sessions(all: all)))
     }
     func setInherit(enabled: Bool? = nil, onLimit: InheritedSessions.OnLimit? = nil) async throws {
         _ = try await inherit(.set(enabled: enabled, onLimit: onLimit))
     }
     /// The run's events arrive on `events(since:)`.
-    func continueInherited(key: String, account: String?) async throws -> ContinuedSession {
-        try CoreWire.decode(ContinuedSession.self, try await inherit(.resume(key: key, account: account)))
+    func continueInherited(key: String, account: String?, copy: Bool = false) async throws -> ContinuedSession {
+        try CoreWire.decode(ContinuedSession.self, try await inherit(.resume(key: key, account: account, copy: copy)))
     }
 }
