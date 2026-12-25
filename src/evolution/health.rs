@@ -15,7 +15,6 @@ pub struct PendingUpgrade {
     pub known_good: String,
     pub new_bundle: String,
     pub new_commit: String,
-    pub health_deadline: i64,
     pub boot_attempted: bool,
 }
 
@@ -92,9 +91,6 @@ pub fn reconcile(paths: &EvolutionPaths, store: &Store, probe: &dyn HealthProbe,
     if pending.boot_attempted {
         return Ok(Some(rollback(paths, store, &pending, "the previous boot did not finish its health check")?));
     }
-    if now > pending.health_deadline {
-        return Ok(Some(rollback(paths, store, &pending, "the health-check deadline passed")?));
-    }
     pending.boot_attempted = true;
     write_sentinel(&paths.sentinel(), &pending)?;
     let report = probe.check(store);
@@ -128,8 +124,10 @@ fn rollback(paths: &EvolutionPaths, store: &Store, pending: &PendingUpgrade, rea
 pub fn reconcile_on_boot(store: &Store, cfg: &crate::config::Config) -> Result<Option<BootOutcome>> {
     let paths = EvolutionPaths::from_config(cfg);
     let outcome = reconcile(&paths, store, &LiveProbe, crate::util::now_ts())?;
-    if matches!(outcome, Some(BootOutcome::RolledBack { .. })) && cfg.evolution.driver == "macos" {
-        let _ = super::apply::driver_from_config("macos", &cfg.evolution.signing).relaunch(&paths.bundle);
+    if let Some(BootOutcome::RolledBack { reason }) = &outcome {
+        if cfg.evolution.driver == "macos" {
+            let _ = store.add_inbox("Heron went back to the version before", &format!("The rebuilt Heron did not start well ({reason}), so the version before is in place again. Quit Heron and open it again to start it."));
+        }
     }
     Ok(outcome)
 }
@@ -161,7 +159,6 @@ mod tests {
             known_good: paths.known_good().display().to_string(),
             new_bundle: paths.staging().display().to_string(),
             new_commit: "abc".into(),
-            health_deadline: 5_000,
             boot_attempted: false,
         }
     }
