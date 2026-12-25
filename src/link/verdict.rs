@@ -76,6 +76,10 @@ pub struct UtteranceInput {
     pub last_playback_end_ms: Option<i64>,
     /// True if any of Heron's playback overlapped `[start - 500, end]`.
     pub heron_speaking: bool,
+    /// Heron's own voice was playing during the utterance itself, with no margin around it.
+    pub overlaps_playback: bool,
+    /// Another app was playing sound, or could have been, so the words may be a video's.
+    pub others_playing: bool,
     /// Absent when Agent Link is off or before enrollment.
     pub evidence: Option<Evidence>,
     /// How it was said. It changes only how the agent is told to answer, never whose words they are.
@@ -245,6 +249,8 @@ pub(crate) mod tests {
             session_id: None,
             utterance,
             last_playback_end_ms: None,
+            overlaps_playback: false,
+            others_playing: false,
             heron_speaking: false,
             evidence: Some(Evidence {
                 faces_min: 1,

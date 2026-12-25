@@ -495,8 +495,10 @@ public final class AppModel {
             return
         }
         // What the core says about the desk, and what Heron should say unasked, belong to no conversation and no avatar state.
-        if case .speak(_, _, let text) = event.kind {
-            link.speak(text, seq: event.seq)
+        if case .speak(let kind, _, let text) = event.kind {
+            if !link.speak(text, seq: event.seq), let line = AgentLinkStore.quietLine(kind: kind) {
+                postNotification(seq: event.seq, title: agentName, body: line, suggestion: nil)
+            }
             return
         }
         if case .presence(let faces, let owner) = event.kind {
