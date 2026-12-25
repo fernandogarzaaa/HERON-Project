@@ -138,12 +138,18 @@ pub(super) fn message(st: &Arc<super::ServerState>, chat: &str, text: &str, shar
         }
         None => match launch(st, chat, phone, None) {
             Some(run_id) => run_id,
-            None => return Ok(super::chat::session_busy()),
+            // Another message started a run in between. It reads this one too.
+            None => match st.running.lock().unwrap().get(chat).map(|(run_id, _)| run_id.clone()) {
+                Some(run_id) => run_id,
+                None => return Ok(super::chat::session_busy()),
+            },
         },
     };
     let st = st.clone();
     let stream = super::chat::run_view(events, run_id).map(move |item| Ok::<_, std::convert::Infallible>(if phone { super::phones::told(&st, &item) } else { super::chat::sse(&item) }));
-    Ok(Sse::new(futures_util::stream::iter(opening).chain(stream)).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))).into_response())
+    let mut answer = Sse::new(futures_util::stream::iter(opening).chain(stream)).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))).into_response();
+    answer.extensions_mut().insert(super::chat::InSession(chat.to_string()));
+    Ok(answer)
 }
 
 /// How often a team may go on by itself in a day. A team whose work brings Heron down would

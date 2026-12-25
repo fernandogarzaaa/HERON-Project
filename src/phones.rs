@@ -26,6 +26,8 @@ const MAX_NAME_CHARS: usize = 40;
 /// How long a phone's new key waits for its six numbers, and how often they may be typed wrong.
 pub const KEY_WAITS_SECS: i64 = 300;
 const MAX_TYPED: u8 = 3;
+/// New keys a phone may offer in [`KEY_WAITS_SECS`].
+const MAX_OFFERED: u8 = 5;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Phone {
@@ -79,6 +81,14 @@ struct WaitingKey {
     key: ApproveKey,
     digits: String,
     tries: u8,
+    /// What the numbers were made with, besides the key (base64).
+    #[serde(default)]
+    salt: String,
+    /// The keys this phone offered in a row, and when the first of them came.
+    #[serde(default)]
+    offered: u8,
+    #[serde(default)]
+    since: i64,
 }
 
 /// Whether a phone may say yes to more than the small things, with a signature.
@@ -97,6 +107,20 @@ impl Phone {
             (Some(w), _) if now < w.key.added + KEY_WAITS_SECS => Approving::Waiting,
             (_, Some(_)) => Approving::On,
             _ => Approving::Off,
+        }
+    }
+
+    /// What the phone makes the six numbers with, while its key waits for them.
+    pub fn salt(&self, now: i64) -> Option<&str> {
+        self.waiting_key.as_ref().filter(|_| self.approving(now) == Approving::Waiting).map(|w| w.salt.as_str())
+    }
+
+    /// The public key that is on, or that waits for its numbers, so the phone knows which of its keys is meant.
+    pub fn key_now(&self, now: i64) -> Option<&str> {
+        match self.approving(now) {
+            Approving::Off => None,
+            Approving::Waiting => self.waiting_key.as_ref().map(|w| w.key.public.as_str()),
+            Approving::On => self.approve_key.as_ref().map(|k| k.public.as_str()),
         }
     }
 
@@ -196,9 +220,17 @@ fn change_one<T>(store: &Store, id: &str, edit: impl FnOnce(&mut Phone) -> T) ->
     change(store, |phones| Ok(edit(phones.iter_mut().find(|p| p.id == id).ok_or_else(|| anyhow::anyhow!("that phone is no longer paired"))?)))
 }
 
-/// Keep a phone's new key until the owner types its six numbers. A key in use stays in the record.
-pub fn wait_for_digits(store: &Store, id: &str, public: String, digits: String, now: i64) -> Result<()> {
-    change_one(store, id, |p| p.waiting_key = Some(WaitingKey { key: ApproveKey { public, added: now }, digits, tries: 0 }))
+/// Keep a phone's new key until the owner types its six numbers. A key in use stays in the record. False
+/// when the phone offered too many in a row; the one that waits then stays.
+pub fn wait_for_digits(store: &Store, id: &str, public: String, digits: String, salt: String, now: i64) -> Result<bool> {
+    change_one(store, id, |p| {
+        let (offered, since) = p.waiting_key.as_ref().filter(|w| now < w.since + KEY_WAITS_SECS).map_or((0, now), |w| (w.offered, w.since));
+        if offered >= MAX_OFFERED {
+            return false;
+        }
+        p.waiting_key = Some(WaitingKey { key: ApproveKey { public, added: now }, digits, tries: 0, salt, offered: offered + 1, since });
+        true
+    })
 }
 
 /// The owner typed what their phone shows. The right numbers turn the key on, in place of an older one.
@@ -446,21 +478,31 @@ mod tests {
         let state = |at| list(&store).unwrap()[0].approving(at);
         let key = |at| list(&store).unwrap()[0].signing_key(at).map(String::from);
         assert_eq!((state(now), type_digits(&store, &phone.id, "", now).unwrap()), (Approving::Off, Typed::Nothing));
-        wait_for_digits(&store, &phone.id, "one".into(), "000123".into(), now).unwrap();
+        assert!(wait_for_digits(&store, &phone.id, "one".into(), "000123".into(), "salt".into(), now).unwrap());
         assert_eq!((state(now), key(now)), (Approving::Waiting, None));
         assert_eq!(type_digits(&store, &phone.id, "123", now).unwrap(), Typed::Wrong(2));
         assert_eq!(type_digits(&store, &phone.id, "000123", now).unwrap(), Typed::Right);
         assert_eq!((state(now), key(now).as_deref()), (Approving::On, Some("one")));
 
         // Three wrong tries throw the new key away, and so do five minutes.
-        wait_for_digits(&store, &phone.id, "two".into(), "555555".into(), now).unwrap();
+        assert!(wait_for_digits(&store, &phone.id, "two".into(), "555555".into(), "salt".into(), now).unwrap());
         assert_eq!((state(now), key(now)), (Approving::Waiting, None));
         assert_eq!([(); 3].map(|_| type_digits(&store, &phone.id, "000000", now).unwrap()), [Typed::Wrong(2), Typed::Wrong(1), Typed::Wrong(0)]);
         assert_eq!(type_digits(&store, &phone.id, "555555", now).unwrap(), Typed::Nothing);
         assert_eq!(key(now).as_deref(), Some("one"));
-        wait_for_digits(&store, &phone.id, "two".into(), "555555".into(), now).unwrap();
+        assert!(wait_for_digits(&store, &phone.id, "two".into(), "555555".into(), "salt".into(), now).unwrap());
         assert_eq!(state(now + KEY_WAITS_SECS), Approving::On);
         assert_eq!(type_digits(&store, &phone.id, "555555", now + KEY_WAITS_SECS).unwrap(), Typed::Nothing);
+
+        // Only so many keys in a row. The last one taken still waits then.
+        let later = now + KEY_WAITS_SECS;
+        let offer = |digits: &str, at| wait_for_digits(&store, &phone.id, "three".into(), digits.into(), digits.into(), at).unwrap();
+        assert_eq!([1, 2, 3, 4, 5, 6].map(|n| offer(&n.to_string(), later)), [true, true, true, true, true, false]);
+        assert_eq!(list(&store).unwrap()[0].salt(later), Some("5"));
+        assert_eq!(list(&store).unwrap()[0].key_now(later), Some("three"));
+        assert_eq!(list(&store).unwrap()[0].key_now(later + KEY_WAITS_SECS), Some("one"), "the old one is on again");
+        assert!(offer("7", later + KEY_WAITS_SECS));
+        assert_eq!(list(&store).unwrap()[0].salt(later + 2 * KEY_WAITS_SECS), None);
 
         stop_approving(&store, &phone.id).unwrap();
         assert_eq!((state(now), key(now)), (Approving::Off, None));

@@ -42,6 +42,27 @@ struct PairView: View {
     }
 }
 
+/// The phone has computers, or may have, and can't read them yet. Pairing here would be the wrong way out.
+struct UnreadView: View {
+    let model: PhoneModel
+    let why: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Spacer(minLength: 0)
+            Text("Your computers can't be read yet").font(Look.title)
+            Text("They are still saved on this phone. This can happen just after the phone starts.")
+            Text(why).font(.subheadline).foregroundStyle(Look.ink2)
+            Spacer(minLength: 0)
+            Button("Try again") { model.resume() }.buttonStyle(WideButton())
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .foregroundStyle(Look.ink)
+        .background(Look.window)
+    }
+}
+
 /// Asks before this phone gives itself to a computer, whichever way the code came in. Nil when there is nothing to ask.
 struct PairQuestion: ViewModifier {
     let model: PhoneModel

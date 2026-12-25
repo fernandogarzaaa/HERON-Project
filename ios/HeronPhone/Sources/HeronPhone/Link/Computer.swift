@@ -44,7 +44,16 @@ public struct KeychainVault: ComputerVault {
         let status = SecItemCopyMatching(item.merging([kSecReturnData: true, kSecMatchLimit: kSecMatchLimitOne]) { $1 } as CFDictionary, &found)
         if status == errSecItemNotFound { return [] }
         guard status == errSecSuccess, let data = found as? Data else { throw Failed(status: status) }
-        return try JSONDecoder().decode([Computer].self, from: data)
+        return Self.computers(in: data)
+    }
+
+    /// One that can't be read doesn't take the others with it.
+    static func computers(in data: Data) -> [Computer] {
+        struct Entry: Decodable {
+            var computer: Computer?
+            init(from decoder: any Decoder) { computer = try? Computer(from: decoder) }
+        }
+        return ((try? JSONDecoder().decode([Entry].self, from: data)) ?? []).compactMap(\.computer)
     }
 
     public func save(_ computers: [Computer]) throws {

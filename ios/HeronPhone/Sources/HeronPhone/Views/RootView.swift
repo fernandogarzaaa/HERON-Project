@@ -24,7 +24,7 @@ public struct RootView: View {
 
     public var body: some View {
         Group {
-            if model.chosen == nil { PairView(model: model) } else { LakeHome(model: model, call: call, cards: stage.cards, page: $page, showsNeeds: $showsNeeds).modifier(Around(model: model)) }
+            if model.chosen == nil { if let why = model.unread { UnreadView(model: model, why: why) } else { PairView(model: model) } } else { LakeHome(model: model, call: call, cards: stage.cards, page: $page, showsNeeds: $showsNeeds).modifier(Around(model: model)) }
         }
         .modifier(Rings(model: model, notifier: notifier, isClear: isClear, shows: showsRinging, pickUp: pickUp))
         .tint(Look.accent)

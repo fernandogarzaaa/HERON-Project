@@ -108,6 +108,9 @@ public final class PhoneModel {
     /// The question whether that is all right is on screen.
     public var asksAI = false
 
+    /// Why the paired computers can't be read yet. They are still there, so this is not a phone without a computer.
+    public private(set) var unread: String?
+    @ObservationIgnored private var hasRead = false
     @ObservationIgnored private let vault: any ComputerVault
     @ObservationIgnored private let signer: any Signer
     @ObservationIgnored let settings: UserDefaults
@@ -146,8 +149,7 @@ public final class PhoneModel {
         (self.vault, self.pushKeys, self.signer, self.settings, self.outbox) = (vault, pushKeys, signer, settings, outbox)
         (self.register, self.registerCard, self.connect) = (register, registerCard, connect)
         self.reach = reach ?? .live(settings)
-        do { computers = try vault.load() } catch { problem = Self.describe(error) }
-        if let first = computers.first { choose(first.id) }
+        try? read()
     }
 
     public var isDemo: Bool { chosen == Self.demoID }
@@ -164,18 +166,38 @@ public final class PhoneModel {
 
     // MARK: Computers
 
+    /// Read the paired computers, unless that worked before. Right after the phone starts it can't be done until the owner has unlocked it.
+    private func read() throws {
+        guard !hasRead else { return }
+        do { computers = try vault.load() } catch {
+            unread = Self.describe(error)
+            throw error
+        }
+        (hasRead, unread) = (true, nil)
+        if chosen == nil, let first = computers.first { choose(first.id) }
+    }
+
+    /// Never over a list that was not read, which would lose the computers in it.
+    private func save(_ list: [Computer]) throws {
+        try read()
+        try vault.save(list)
+    }
+
     public func pair(_ code: PairLink, phoneName: String) async throws {
+        // First, because a code works only once.
+        try read()
         try keep(try await ComputerLink.pair(code, phoneName: phoneName))
     }
 
     /// Save a newly paired computer and switch to it. One paired again replaces its old self.
     func keep(_ made: Computer) throws {
+        try read()
         for old in computers where old.fingerprint == made.fingerprint && old.id != made.id {
             signer.forget(old.id)
             outbox.move(from: old.id, to: made.id)
         }
         let list = [made] + computers.filter { $0.fingerprint != made.fingerprint }
-        try vault.save(list)
+        try save(list)
         computers = list
         choose(made.id)
     }
@@ -185,7 +207,7 @@ public final class PhoneModel {
         // The chosen computer goes first, because the app opens the first one next time.
         if let i = computers.firstIndex(where: { $0.id == id }), i > 0 {
             computers.insert(computers.remove(at: i), at: 0)
-            try? vault.save(computers)
+            try? save(computers)
         }
         chosen = id
         link = id == Self.demoID ? DemoLink() : computers.first { $0.id == id }.map(connect)
@@ -207,10 +229,11 @@ public final class PhoneModel {
 
     /// Forget a computer here. The computer still lists this phone until it is removed there too.
     public func forget(_ id: String) {
+        try? read()
         let left = computers.filter { $0.id != id }
         let old = computers.first { $0.id == id }.map(connect)
         if id != Self.demoID {
-            do { try vault.save(left) } catch {
+            do { try save(left) } catch {
                 problem = Self.describe(error)
                 return
             }
@@ -239,6 +262,7 @@ public final class PhoneModel {
 
     /// Follow the computer while the app is open.
     public func resume() {
+        try? read()
         reach.places.reread()
         guard listening == nil, let link else { return }
         Task { await lookAtKept() }
@@ -295,7 +319,7 @@ public final class PhoneModel {
             fading?.cancel()
             status = .awake
             pushRelay = hello.pushRelay
-            follow(hello.approving ?? .off)
+            follow(hello)
             ai = Self.readers(hello)
             // The share sheet may have asked meanwhile.
             if let chosen { allowedAI = Self.allowed(chosen, settings) }
@@ -331,7 +355,7 @@ public final class PhoneModel {
         list[i].hosts = Array((hosts + list[i].hosts.filter { !hosts.contains($0) }).prefix(12))
         if let relay = hello.relay, relay.isUsable { list[i].relay = relay }
         guard list != computers else { return }
-        do { try vault.save(list); computers = list } catch { problem = Self.describe(error) }
+        do { try save(list); computers = list } catch { problem = Self.describe(error) }
     }
 
     /// Tell the chosen computer how to notify this phone. When it fails, the next connection tries again.
@@ -492,6 +516,8 @@ public final class PhoneModel {
             if let ask = event.ask { reach.takeBack(ask.id) }
         case "phone_approving":
             follow(event.approving ?? .off)
+            // The answer to the offer brings the digits. If it got lost, the computer says them again. It also says which key is on.
+            if approving == .on || (approving == .waiting && digits == nil), let link, let hello = try? await link.hello(), isCurrent(link) { follow(hello) }
             await loadNeeds()
         case "error":
             if id == openID { problem = event.message ?? "Heron could not finish this reply." }
@@ -1041,8 +1067,20 @@ public final class PhoneModel {
     private func follow(_ now: Approving) {
         approving = now
         if now != .waiting { digits = nil }
-        guard now == .waiting, digits == nil, let computer = computers.first(where: { $0.id == chosen }) else { return }
-        digits = signer.publicKey(for: computer.id).map { SigningKey.digits(publicKey: $0, computer: computer) }
+    }
+
+    private func follow(_ hello: Hello) {
+        follow(hello.approving ?? .off)
+        // A computer too old to say which key it means has the only one there is.
+        guard let key = hello.approveKey, let computer = computers.first(where: { $0.id == chosen }) else { return }
+        switch approving {
+        case .off: break
+        case .waiting: digits = signer.has(key, for: computer.id) ? hello.approveSalt.map { SigningKey.digits(publicKey: key, computer: computer, salt: $0) } : nil
+        case .on:
+            // With a key this phone doesn't have it can sign nothing, so it is set up again.
+            // While the phone is locked it can't tell, and asks again the next time.
+            if (try? signer.use(key, for: computer.id)) == false { approving = .off }
+        }
     }
 
     /// Whether this phone can sign with a face or a finger at all.
@@ -1053,9 +1091,11 @@ public final class PhoneModel {
         guard let link, let computer = computers.first(where: { $0.id == chosen }) else { return }
         do {
             guard let key = try await signer.make(for: computer) else { return }
-            try await link.offer(key)
+            // Those on screen were for the key before this one.
+            if isCurrent(link) { digits = nil }
+            let salt = try await link.offer(key)
             guard isCurrent(link) else { return }
-            (approving, digits) = (.waiting, SigningKey.digits(publicKey: key.publicKey, computer: computer))
+            (approving, digits) = (.waiting, SigningKey.digits(publicKey: key.publicKey, computer: computer, salt: salt))
         } catch { if isCurrent(link) { problem = Self.describe(error) } }
     }
 

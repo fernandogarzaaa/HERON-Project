@@ -452,6 +452,31 @@ final class VMTests: XCTestCase {
         }
     }
 
+    private actor Core {
+        var got: [VMHostResult] = []
+        var refusals: Int
+        init(refusals: Int) { self.refusals = refusals }
+        func take(_ result: VMHostResult) throws {
+            if refusals > 0 { refusals -= 1; throw VMError.unavailable("no") }
+            got.append(result)
+        }
+    }
+
+    func testAResultIsSentAgainAndTheWorkIsNotDoneAgain() async {
+        let result = VMHostResult(id: "a", ok: true, stdout: "done")
+        for (refusals, ok) in [(0, true), (2, true), (3, false)] {
+            let core = Core(refusals: refusals)
+            let told = await VMHost.deliver(result, pause: .zero) { try await core.take($0) }
+            XCTAssertTrue(told)
+            let got = await core.got
+            XCTAssertEqual(got.map(\.id), ["a"])
+            XCTAssertEqual(got.first?.ok, ok, "after \(refusals) refusals")
+        }
+        let gone = Core(refusals: 9)
+        let told = await VMHost.deliver(result, pause: .zero) { try await gone.take($0) }
+        XCTAssertFalse(told)
+    }
+
     func testRealBootIsLocalOnly() async throws {
         guard ProcessInfo.processInfo.environment["HERON_VM_BOOT"] == "1" else {
             throw XCTSkip("Set HERON_VM_BOOT=1 on a Mac with a cloud image to boot a real VM")
