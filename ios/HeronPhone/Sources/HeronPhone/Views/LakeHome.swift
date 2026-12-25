@@ -35,6 +35,7 @@ struct LakeHome: View {
     @State private var warmsUp = false
     @FocusState private var typing: Bool
     @Environment(\.accessibilityReduceMotion) private var still
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private final class Foothold { var top: CGFloat = 0 }
 
@@ -335,16 +336,23 @@ struct LakeHome: View {
                 Button { page = .settings } label: { StatusPill(model: model) }.accessibilityHint("Shows your computers and settings")
             }
         }
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .padding(.horizontal, 14).padding(.top, 6)
+    }
+
+    private struct Placed: Identifiable, Equatable {
+        let bot: Worker, at: CGPoint
+        var id: String { bot.id }
     }
 
     /// Names and real work above the bots. They follow the camera.
     private var marks: some View {
         LakePaced(world: world, still: still) {
+            // The places are part of what is listed. SwiftUI doesn't work a row out again when only the world behind it moved.
+            let here = Set(world?.here ?? []), placed = bots.filter { here.contains($0.id) }.map { Placed(bot: $0, at: world?.spot($0.id, up: 1.72) ?? .zero) }
             ZStack {
-                ForEach(bots.filter { world?.here.contains($0.id) == true }) { bot in
-                    let at = world?.spot(bot.id, up: 1.72) ?? .zero
-                    mark(bot).position(x: min(max(at.x, 84), max(84, size.width - 84)), y: at.y - 16)
+                ForEach(placed) { one in
+                    mark(one.bot).position(x: min(max(one.at.x, 84), max(84, size.width - 84)), y: one.at.y - 16)
                 }
                 if let at = world?.spot("heron", up: 1.98) {
                     Group { if model.needs(of: "heron").isEmpty { mark("Heron", "heron", nil) } else { waits("Heron", "heron") } }.position(x: at.x, y: at.y - 16)
@@ -352,6 +360,7 @@ struct LakeHome: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .ignoresSafeArea()
         .ignoresSafeArea(.keyboard)
     }
@@ -412,7 +421,7 @@ struct LakeHome: View {
     private var foot: some View {
         VStack(spacing: 0) {
             if let panel {
-                PanelView(model: model, panel: panel, most: size.height * (typing ? 0.3 : 0.5), act: act).id(focus ?? "none")
+                PanelView(model: model, panel: panel, most: size.height * (typing ? 0.3 : typeSize.isAccessibilitySize ? 0.7 : 0.5), act: act).id(focus ?? "none")
                     // The old one is gone at once, so two panels are never read through each other.
                     .transition(still ? .opacity : .asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity.animation(.easeOut(duration: 0.1))))
             } else if model.status != .awake, model.status != .connecting {
@@ -472,6 +481,7 @@ struct LakeHome: View {
             .padding(.horizontal, 14).padding(.bottom, 8)
         }
         .scrollClipDisabled()
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     private var waiting: [(id: String, name: String, about: String)] {
