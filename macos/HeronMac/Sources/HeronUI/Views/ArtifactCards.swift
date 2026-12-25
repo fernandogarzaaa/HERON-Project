@@ -123,6 +123,8 @@ struct TaskArtifacts: View {
                 ArtifactCardRow(artifacts: made, model: model)
             }
             .padding(.leading, Spacing.s4 + 8).padding(.trailing, Spacing.s4).padding(.bottom, Spacing.s3)
+            // The rows around it are centred.
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
