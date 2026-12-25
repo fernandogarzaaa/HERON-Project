@@ -205,20 +205,24 @@ pub async fn sync_calendar(app: &App) -> Result<usize> {
         }
         all.extend(parse_ics(&text, now_ts()));
     }
-    // Replace rather than merge, so cancelled events disappear.
-    app.store.clear_knowledge("calendar")?;
+    // Replace rather than merge, so cancelled events disappear. Events that did not change keep
+    // their place, so nothing that watches for new ones sees them again.
     // Read once: each call reads every account's record from the vault.
     let owners = owner_emails(&app.cfg());
-    for e in &all {
-        let body = format!(
-            "When: {}{}{}{}",
-            when_text(e),
-            if e.location.is_empty() { String::new() } else { format!("\nWhere: {}", e.location) },
-            if e.repeats.is_empty() { String::new() } else { format!("\nRepeats: {}", e.repeats) },
-            organizer_marker(&e.organizer, &owners)
-        );
-        app.store.upsert_knowledge("calendar", &format!("{}@{}", e.uid, e.start), &e.title, &body, e.start)?;
-    }
+    let rows: Vec<(String, String, String, i64)> = all
+        .iter()
+        .map(|e| {
+            let body = format!(
+                "When: {}{}{}{}",
+                when_text(e),
+                if e.location.is_empty() { String::new() } else { format!("\nWhere: {}", e.location) },
+                if e.repeats.is_empty() { String::new() } else { format!("\nRepeats: {}", e.repeats) },
+                organizer_marker(&e.organizer, &owners)
+            );
+            (format!("{}@{}", e.uid, e.start), e.title.clone(), body, e.start)
+        })
+        .collect();
+    app.store.replace_knowledge_snapshot("calendar", &rows)?;
     Ok(all.len())
 }
 
@@ -255,15 +259,15 @@ pub fn sync_calendar_local(app: &App, events: Vec<LocalEvent>) -> Result<usize> 
         bail!("That is more than {LOCAL_EVENT_LIMIT} events. Send a shorter date range.");
     }
     let clip = |s: &str, n: usize| s.chars().take(n).collect::<String>();
-    app.store.clear_knowledge("calendar_local")?;
-    let mut kept = 0;
+    let mut rows: Vec<(String, String, String, i64)> = vec![];
     for e in events.iter().filter(|e| !e.uid.is_empty() && !e.title.trim().is_empty()) {
         let event = Event { uid: clip(&e.uid, 200), title: clip(e.title.trim(), 200), start: e.start, end: e.end, all_day: e.all_day, location: preview(&e.location, 200), repeats: String::new(), organizer: String::new() };
         let marker = if e.organizer_is_self { "\nOrganizer: self".to_string() } else { organizer_marker(&e.organizer, &[]) };
         let body = format!("When: {}{}{marker}", when_text(&event), if event.location.is_empty() { String::new() } else { format!("\nWhere: {}", event.location) });
-        app.store.upsert_knowledge("calendar_local", &format!("{}@{}", event.uid, event.start), &event.title, &body, event.start)?;
-        kept += 1;
+        rows.push((format!("{}@{}", event.uid, event.start), event.title, body, event.start));
     }
+    let kept = rows.len();
+    app.store.replace_knowledge_snapshot("calendar_local", &rows)?;
     app.store.kv_set("calendar_local", "1")?;
     Ok(kept)
 }
@@ -314,12 +318,17 @@ pub fn sync_mail_local(app: &App, mail: Vec<LocalMail>) -> Result<usize> {
     }
     unique.sort_by_key(|(_, m)| std::cmp::Reverse(m.date));
     unique.truncate(LOCAL_MAIL_KEEP);
-    app.store.clear_knowledge("mail_local")?;
+    let rows: Vec<(String, String, String, i64)> = unique
+        .iter()
+        .map(|(id, m)| {
+            let subject = clip(m.subject.trim(), 200);
+            let body = format!("From: {}\nAccount: {}\nDate: {}\n\n{}", clip(m.from.trim(), 200), clip(m.account.trim(), 200),
+                crate::util::fmt_ts(m.date), clip(m.body.trim(), LOCAL_MAIL_BODY_CHARS));
+            (id.clone(), if subject.is_empty() { "(no subject)".to_string() } else { subject }, body, m.date)
+        })
+        .collect();
+    app.store.replace_knowledge_snapshot("mail_local", &rows)?;
     for (id, m) in &unique {
-        let subject = clip(m.subject.trim(), 200);
-        let body = format!("From: {}\nAccount: {}\nDate: {}\n\n{}", clip(m.from.trim(), 200), clip(m.account.trim(), 200),
-            crate::util::fmt_ts(m.date), clip(m.body.trim(), LOCAL_MAIL_BODY_CHARS));
-        app.store.upsert_knowledge("mail_local", id, if subject.is_empty() { "(no subject)" } else { &subject }, &body, m.date)?;
         // The Mail app gives no authentication results, so DMARC stays unknown.
         app.store.set_mail_auth("mail_local", id, crate::mail::sender_address(&m.from).as_deref(), None)?;
     }
@@ -1006,6 +1015,27 @@ mod tests {
         assert!(search(&app.store, "Dentist", Some("calendar"), 3).unwrap().starts_with("nothing found"));
         assert!(search(&app.store, "Standup", Some("calendar"), 3).unwrap().contains("[calendar_local] Standup"));
         assert_eq!(connected_summary(&app.store), "1 calendar events");
+    }
+
+    /// A sync that brings the same events again leaves them where they were, so "new since last
+    /// time" holds only what was really added.
+    #[tokio::test]
+    async fn a_second_sync_shows_only_what_was_added_as_new() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = app_with(ScriptedLlm::new(vec![]), dir.path()).await;
+        let soon = now_ts() + 3600;
+        sync_calendar_local(&app, vec![local_event("a", "Dentist", soon), local_event("b", "Standup", soon + 60)]).unwrap();
+        let seen = app.store.knowledge_after("calendar_local", 0, 50).unwrap();
+        let cursor = seen.last().unwrap().id;
+        sync_calendar_local(&app, vec![local_event("b", "Standup", soon + 60), local_event("a", "Dentist", soon), local_event("c", "Lunch", soon + 120)]).unwrap();
+        let new: Vec<String> = app.store.knowledge_after("calendar_local", cursor, 50).unwrap().into_iter().map(|k| k.title).collect();
+        assert_eq!(new, ["Lunch"]);
+        let now = now_ts();
+        sync_mail_local(&app, vec![local_mail("<a@x>", "Invoice", now - 60, "iCloud")]).unwrap();
+        let cursor = app.store.knowledge_after("mail_local", 0, 50).unwrap().last().unwrap().id;
+        sync_mail_local(&app, vec![local_mail("<b@x>", "Lunch?", now, "iCloud"), local_mail("<a@x>", "Invoice", now - 60, "iCloud")]).unwrap();
+        let new: Vec<String> = app.store.knowledge_after("mail_local", cursor, 50).unwrap().into_iter().map(|k| k.title).collect();
+        assert_eq!(new, ["Lunch?"]);
     }
 
     #[tokio::test]
