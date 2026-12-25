@@ -70,11 +70,16 @@ pub fn planned_commands(files: &[String]) -> Vec<Vec<String>> {
     if files.iter().any(|f| f.replace('\\', "/").starts_with("macos/HeronMac/") || f.contains("macos/HeronMac/")) {
         commands.push(vec!["swift".into(), "test".into(), "--package-path".into(), "macos/HeronMac".into()]);
     }
-    if files.iter().any(|f| f.replace('\\', "/").contains("shared/HeronAvatar/")) {
-        for package in ["shared/HeronAvatar", "macos/HeronMac"] {
-            commands.push(vec!["swift".into(), "test".into(), "--package-path".into(), package.into()]);
+    for package in ["shared/HeronAvatar", "shared/HeronLake"] {
+        if files.iter().any(|f| f.replace('\\', "/").contains(&format!("{package}/"))) {
+            // The Mac app draws with both, so its own tests run too, once.
+            for package in [package, "macos/HeronMac"] {
+                let command: Vec<String> = ["swift", "test", "--package-path", package].map(String::from).into();
+                if !commands.contains(&command) {
+                    commands.push(command);
+                }
+            }
         }
-        commands.dedup();
     }
     commands
 }
@@ -286,5 +291,7 @@ mod tests {
     fn swift_is_planned_only_when_macos_files_change() {
         assert!(planned_commands(&["src/lib.rs".into()]).len() == 2);
         assert_eq!(planned_commands(&["macos/HeronMac/Sources/HeronUI/Evolution/EvolutionView.swift".into()]).len(), 3);
+        let both = planned_commands(&["macos/HeronMac/Package.swift".into(), "shared/HeronAvatar/Package.swift".into(), "shared/HeronLake/Package.swift".into()]);
+        assert_eq!(both.iter().filter_map(|c| c.get(3)).collect::<Vec<_>>(), ["security_invariants", "macos/HeronMac", "shared/HeronAvatar", "shared/HeronLake"]);
     }
 }

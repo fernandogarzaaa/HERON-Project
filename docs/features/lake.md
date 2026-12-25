@@ -1,7 +1,8 @@
 # The living lake
 
 The lake at the top of the home page shows what your day is like. It is there in
-the Mac app and the browser. Open the line under it to read why it looks the way
+the Mac app and the browser. The iPhone has [places of its own](phone.md), which
+do not follow your day. Open the line under it to read why it looks the way
 it does.
 
 ## What you see
