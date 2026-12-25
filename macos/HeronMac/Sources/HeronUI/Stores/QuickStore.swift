@@ -330,7 +330,7 @@ public final class QuickStore {
 
     /// Only this conversation's events, and all of them while a question is on its way.
     func handle(_ event: CoreEvent) {
-        if chat.isStartingTurn || chat.accepts(event) { chat.handle(event) }
+        if chat.isHoldingEvents || chat.accepts(event) { chat.handle(event) }
     }
 
     /// After the event stream lost its place.

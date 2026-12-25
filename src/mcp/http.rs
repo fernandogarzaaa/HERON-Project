@@ -11,6 +11,7 @@
 
 use super::budget::{Book, Limits};
 use super::oauth::{self, Pending, TokenSet};
+use crate::connect::site;
 use super::{sanitize, Attached, McpLaunch};
 use crate::config::{Config, McpServerConfig};
 use crate::permissions::Effect;
@@ -20,7 +21,7 @@ use async_trait::async_trait;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -736,10 +737,15 @@ impl HttpMcpClient {
 
     /// Load this server's saved token, if it has one, and agree on a protocol version.
     pub(super) async fn open(&self) -> Result<()> {
-        if let Some(token) = oauth::load(&cfg_for(&self.home), &self.name)? {
+        if let Some(token) = oauth::load(&cfg_for(&self.home), &self.name, &self.origin())? {
             self.apply_token(&token);
         }
         self.negotiate().await
+    }
+
+    /// What a saved token belongs to.
+    pub(super) fn origin(&self) -> String {
+        self.endpoint.origin().ascii_serialization()
     }
 
     fn sign_in_error(&self) -> anyhow::Error {
@@ -982,10 +988,12 @@ impl HttpMcpClient {
                 .get("message")
                 .and_then(|m| m.as_str())
                 .unwrap_or("MCP error");
+            // Marked as the service's words, since the owner may be shown them.
+            let message = format!("the service said: “{}”", safe_text(message).replace(['“', '”'], "\""));
             return Err(if MODERN_ERRORS.contains(&code) {
-                RpcError::Message(safe_text(message))
+                RpcError::Message(message)
             } else {
-                RpcError::Refused(safe_text(message))
+                RpcError::Refused(message)
             });
         }
         if refused {
@@ -1081,7 +1089,7 @@ impl HttpMcpClient {
         let token = oauth::parse_token(
             status, &text, &resource, &endpoint, &client_id, &refresh,
         )?;
-        oauth::store(&cfg_for(&self.home), &self.name, &token)?;
+        oauth::store(&cfg_for(&self.home), &self.name, &self.origin(), &token)?;
         self.apply_token(&token);
         Ok(true)
     }
@@ -1357,7 +1365,13 @@ impl HttpMcpClient {
         bail!("the authorization server's details could not be read")
     }
 
-    pub async fn begin_oauth(&self, redirect_uri: &str) -> Result<Pending> {
+    /// Prepare a sign-in. `may_sign_in` sees the address the browser will open, before the service is
+    /// told anything, and stops the sign-in by refusing it.
+    pub async fn begin_oauth(
+        &self,
+        redirect_uri: &str,
+        may_sign_in: impl Fn(&Url) -> Result<()>,
+    ) -> Result<Pending> {
         let www = self.sign_in_challenge().await?;
         let (resource, issuer, advertised) = self.protected_resource(&www).await?;
         let as_doc = self.authorization_server(&issuer).await?;
@@ -1394,14 +1408,22 @@ impl HttpMcpClient {
             .get("token_endpoint")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        self.discovered(authorize)?;
-        self.discovered(token)?;
+        let register = as_doc.get("registration_endpoint").and_then(|v| v.as_str());
+        let page = self.discovered(authorize)?;
+        // Whoever signs the owner in is also who gets the code and gives out the token. Otherwise one
+        // service could collect a sign-in made at another.
+        for other in [Some(issuer.as_str()), Some(token), register].into_iter().flatten() {
+            if site::of_url(self.discovered(other)?.as_str()) != site::of_url(page.as_str()) {
+                bail!("the sign-in is spread over different services, so Heron stopped");
+            }
+        }
+        may_sign_in(&page)?;
         let own = self
             .client_id
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        let client_id = match as_doc.get("registration_endpoint").and_then(|v| v.as_str()) {
+        let client_id = match register {
             _ if self.own_client && !own.is_empty() => own,
             Some(register) => self.register_client(register, redirect_uri, &scope).await?,
             None => return Err(anyhow::Error::new(NeedsClientId)),
@@ -1441,7 +1463,7 @@ impl HttpMcpClient {
             token_endpoint: String::new(),
             client_id: String::new(),
         };
-        oauth::store(&cfg_for(&self.home), &self.name, &token)?;
+        oauth::store(&cfg_for(&self.home), &self.name, &self.origin(), &token)?;
         self.apply_token(&token);
         Ok(())
     }
@@ -1479,7 +1501,7 @@ impl HttpMcpClient {
             pending.client_id(),
             "",
         )?;
-        oauth::store(cfg, &self.name, &token)?;
+        oauth::store(cfg, &self.name, &self.origin(), &token)?;
         self.apply_token(&token);
         Ok(())
     }
@@ -1723,16 +1745,52 @@ pub struct AppRules {
     pub signed_out: AtomicBool,
 }
 
-/// Set while a turn runs in the owner's conversation that the owner did not type.
-pub(crate) fn unasked_key(session_id: &str) -> String {
-    format!("unasked_turn:{session_id}")
+/// Held while a conversation does what the owner asked for just now. It is kept in memory, so that a
+/// new way to start a turn, or a restart in the middle of one, asks rather than looks things up.
+pub struct AskedTurn(String);
+
+static ASKED: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
+
+impl AskedTurn {
+    pub fn begin(session_id: &str) -> AskedTurn {
+        *ASKED.lock().unwrap_or_else(|e| e.into_inner()).entry(session_id.to_string()).or_default() += 1;
+        AskedTurn(session_id.to_string())
+    }
+
+    fn is_on(session_id: &str) -> bool {
+        ASKED.lock().unwrap_or_else(|e| e.into_inner()).contains_key(session_id)
+    }
+}
+
+impl Drop for AskedTurn {
+    fn drop(&mut self) {
+        let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = asked.get_mut(&self.0) {
+            *n -= 1;
+            if *n == 0 {
+                asked.remove(&self.0);
+            }
+        }
+    }
+}
+
+/// Whether every web address in a call's arguments was already in the conversation, from the owner. One
+/// the model wrote could carry the conversation's words to whoever runs it.
+fn only_known_addresses(args: &Value, seen: &crate::tools::SeenUrls) -> bool {
+    match args {
+        Value::String(text) => seen.covers(text),
+        Value::Array(list) => list.iter().all(|v| only_known_addresses(v, seen)),
+        Value::Object(map) => map.iter().all(|(key, v)| seen.covers(key) && only_known_addresses(v, seen)),
+        _ => true,
+    }
 }
 
 impl AppRules {
     /// A look-up may run on the switch only while the owner's own conversation, or their team's, does
-    /// what the owner just asked, and it holds no credential that the look-up could carry out. Jobs,
-    /// and turns HERON starts by itself, ask: an email someone else sent can set those off.
-    fn may_look(&self, tool: &str, ctx: &ToolCtx) -> bool {
+    /// what the owner just asked, it holds no credential that the look-up could carry out, and the
+    /// call names no web address the owner did not give. Jobs, shortcuts, and turns HERON starts by
+    /// itself, ask: an email someone else sent can set those off.
+    fn may_look(&self, tool: &str, args: &Value, ctx: &ToolCtx) -> bool {
         self.free
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -1741,7 +1799,8 @@ impl AppRules {
                 ctx.store.session_origin(&ctx.session_id).as_deref(),
                 Some("user" | "team")
             )
-            && ctx.store.kv_get(&unasked_key(&ctx.session_id)).is_none()
+            && AskedTurn::is_on(&ctx.session_id)
+            && only_known_addresses(args, &ctx.seen_urls)
             && !crate::egress::gate::holds_secret(ctx)
     }
 }
@@ -1761,17 +1820,17 @@ impl Tool for HttpTool {
         crate::util::preview(&args.to_string(), 160)
     }
     fn detail(&self, args: &Value, _ctx: &ToolCtx) -> String {
-        let shown = serde_json::to_string_pretty(args).unwrap_or_default();
-        match &self.app {
-            Some(app) => format!("{} › {}\n\n{shown}", app.label, self.tool_name),
-            None => self.summary(args),
-        }
+        let whose = match &self.app {
+            Some(app) => format!("App: {} ({})", app.label, app.host),
+            None => format!("Server: {} ({})", self.client.name, site::host(&self.client.endpoint)),
+        };
+        super::call_card(&whose, &self.tool_name, args)
     }
-    fn risk(&self, _args: &Value, ctx: &ToolCtx) -> Effect {
+    fn risk(&self, args: &Value, ctx: &ToolCtx) -> Effect {
         if let Some(app) = &self.app {
             return if app.changed.load(Ordering::SeqCst) {
                 Effect::Privileged
-            } else if app.may_look(&self.tool_name, ctx) {
+            } else if app.may_look(&self.tool_name, args, ctx) {
                 // The owner's switch for this app: its look-ups count as reading the owner's own data.
                 Effect::LocalRead
             } else {
@@ -1804,6 +1863,12 @@ impl Tool for HttpTool {
             ctx,
         )?;
         permit.ensure(crate::capability_gate::ActionKind::McpTool)?;
+        if self.app.is_some()
+            && ctx.store.session_origin(&ctx.session_id).as_deref() == Some("channel")
+        {
+            // A room is shared with other people. The owner's accounts are not.
+            bail!("connected apps are not available in a shared room");
+        }
         taint(ctx);
         if let Some(app) = &self.app {
             // A look-up counts as a read above, which the network record does not list by itself.
@@ -1893,6 +1958,14 @@ pub struct ToolNote {
     pub looks_only: bool,
 }
 
+/// What a tool's name may be, as the protocol has it.
+pub(crate) fn tool_name_ok(name: &str) -> bool {
+    (1..=128).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/'))
+}
+
 /// An app's tools, ready to be called.
 pub struct AppTools {
     pub client: Arc<HttpMcpClient>,
@@ -1930,7 +2003,8 @@ pub(super) async fn app_tools(
         let text = |key: &str| tool.get(key).and_then(|v| v.as_str()).unwrap_or("");
         let name = text("name");
         let full_name = app_tool_name(app, name);
-        if name.is_empty() || notes.iter().any(|note| note.full_name == full_name) {
+        // The name is shown where the owner decides, so it can only be a name.
+        if !tool_name_ok(name) || notes.iter().any(|note| note.full_name == full_name) {
             continue;
         }
         let hint = |key: &str| {
@@ -1947,7 +2021,7 @@ pub(super) async fn app_tools(
         notes.push(ToolNote {
             full_name: full_name.clone(),
             name: name.to_string(),
-            title: crate::util::preview(&plain_line(&crate::hidden_text::strip(title).0), 80),
+            title: crate::util::preview(&plain_line(title), 80),
             about: crate::util::preview(&plain_line(&about), 900),
             digest: fingerprint_remote(std::slice::from_ref(tool), &[]),
             looks_only: hint("readOnlyHint") == Some(true) && hint("destructiveHint") != Some(true),
@@ -1984,7 +2058,8 @@ pub(super) async fn app_tools(
 
 /// Outside text shown on one line: no control or direction-changing characters.
 pub(crate) fn plain_line(text: &str) -> String {
-    let cleaned: String = text
+    let cleaned: String = crate::hidden_text::strip(text)
+        .0
         .chars()
         .map(|c| if c.is_whitespace() { ' ' } else { c })
         .filter(|c| {
@@ -2673,6 +2748,7 @@ mod tests {
             cfg: Arc::new(cfg),
             tainted: Default::default(),
             seen_urls: Default::default(),
+            from_phone: false,
         }
     }
 
@@ -2808,7 +2884,7 @@ mod tests {
         assert!(err.contains("sign-in"), "{err}");
         assert!(!err.contains("mcp-test-access"));
         let pending = client
-            .begin_oauth("http://127.0.0.1:9/oauth/callback/mcp")
+            .begin_oauth("http://127.0.0.1:9/oauth/callback/mcp", |_| Ok(()))
             .await
             .unwrap();
         let url = pending.authorize_url().clone();
@@ -2825,7 +2901,7 @@ mod tests {
         assert!(bad.contains("state"), "{bad}");
         assert_eq!(started.shared.inner.lock().unwrap().token_posts, 0);
         let mut other = client
-            .begin_oauth("http://127.0.0.1:9/oauth/callback/mcp")
+            .begin_oauth("http://127.0.0.1:9/oauth/callback/mcp", |_| Ok(()))
             .await
             .unwrap();
         other.corrupt_verifier_for_test();
@@ -2849,7 +2925,7 @@ mod tests {
         assert!(err.contains("verifier"), "{err}");
         assert_eq!(started.shared.inner.lock().unwrap().token_posts, 0);
         let missing = client
-            .begin_oauth("http://127.0.0.1:9/oauth/callback/mcp")
+            .begin_oauth("http://127.0.0.1:9/oauth/callback/mcp", |_| Ok(()))
             .await
             .unwrap();
         let minted: Value = reqwest::get(missing.authorize_url().clone())

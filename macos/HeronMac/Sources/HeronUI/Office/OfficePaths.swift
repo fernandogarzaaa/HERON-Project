@@ -1,4 +1,5 @@
 import simd
+import HeronAvatar
 
 /// Points with one exact type, so the compiler never has to guess it in the middle of a sum.
 func v2(_ x: Float, _ y: Float) -> SIMD2<Float> { SIMD2<Float>(x, y) }

@@ -23,6 +23,7 @@ public struct QuickView: View {
                 .padding(Self.margin)
                 .frame(maxHeight: .infinity, alignment: .top)
         }
+        .environment(\.agentFaces, model.looks.shown)
     }
 }
 

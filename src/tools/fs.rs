@@ -1,6 +1,6 @@
 //! File tools: read, write, edit, list, search. Writes are checkpointed so they can be undone.
 
-use super::{arg_str, opt_bool, opt_i64, opt_str, schema, FnTool, ToolCtx};
+use super::{arg_str, card, opt_bool, opt_i64, opt_str, schema, FnTool, ToolCtx};
 use crate::config::Config;
 use crate::permissions::{classify_path, resolve_path, stricter, unresolvable, without_data_volume, Effect, ReadRoots};
 use crate::util::preview;
@@ -573,9 +573,10 @@ pub(crate) fn restore_checkpoint(store: &crate::store::Store, session_id: &str, 
             None => format!("{path} was already removed"),
         }));
     }
-    // Checkpoints from before this check existed have no hash and are restored as they always were.
+    // A checkpoint from before this check existed has no hash, so Heron cannot tell whether the
+    // file was changed since. It asks, and keeps a copy, as for a file it knows was changed.
     let untouched = match (&after, &current) {
-        (None, _) => true,
+        (None, _) => false,
         (Some(hash), Some(bytes)) => *hash == content_hash(bytes),
         (Some(_), None) => false,
     };
@@ -586,6 +587,7 @@ pub(crate) fn restore_checkpoint(store: &crate::store::Store, session_id: &str, 
                 return Ok(Undo::Conflict {
                     id: name,
                     why: match current {
+                        Some(_) if after.is_none() => format!("This change is from an older version of Heron, which did not note what it wrote, so Heron cannot tell whether {path} has been changed since. Undoing replaces the file as it is now. Nothing was restored."),
                         Some(_) => format!("{path} has been changed since Heron edited it, so undoing would overwrite those changes. Nothing was restored."),
                         None => format!("{path} has been removed or moved since Heron edited it. Nothing was restored."),
                     },
@@ -641,16 +643,33 @@ pub fn undo_last(ctx: &ToolCtx) -> Result<Option<String>> {
     }
 }
 
-async fn read_file(args: &Value, ctx: &ToolCtx) -> Result<String> {
-    let path = resolve_path(&ctx.workspace, arg_str(args, "path")?);
-    let meta = std::fs::metadata(&path).with_context(|| format!("cannot read {}", path.display()))?;
+/// The whole of a regular file, at most `MAX_READ_BYTES`. A folder, device, pipe or socket is
+/// refused before it is opened, and the limit holds on what is read, whatever size was reported.
+async fn read_regular_file(path: &Path) -> Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let meta = std::fs::metadata(path).with_context(|| format!("cannot read {}", path.display()))?;
     if meta.is_dir() {
         bail!("{} is a directory; use list_dir", path.display());
     }
-    if meta.len() > MAX_READ_BYTES {
-        bail!("file is {} bytes — too large to read whole; use search_files or shell tools to inspect it", meta.len());
+    if !meta.is_file() {
+        bail!("{} is not a regular file (a device, pipe or socket), so it is not read", path.display());
     }
-    let bytes = tokio::fs::read(&path).await?;
+    let too_large = |bytes: u64| anyhow::anyhow!("file is {bytes} bytes — too large to read whole; use search_files or shell tools to inspect it");
+    if meta.len() > MAX_READ_BYTES {
+        return Err(too_large(meta.len()));
+    }
+    let file = tokio::fs::File::open(path).await.with_context(|| format!("cannot read {}", path.display()))?;
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(MAX_READ_BYTES + 1).read_to_end(&mut bytes).await.with_context(|| format!("cannot read {}", path.display()))?;
+    if bytes.len() as u64 > MAX_READ_BYTES {
+        bail!("file is more than {MAX_READ_BYTES} bytes — too large to read whole; use search_files or shell tools to inspect it");
+    }
+    Ok(bytes)
+}
+
+async fn read_file(args: &Value, ctx: &ToolCtx) -> Result<String> {
+    let path = resolve_path(&ctx.workspace, arg_str(args, "path")?);
+    let bytes = read_regular_file(&path).await?;
     if bytes.iter().take(8192).any(|b| *b == 0) {
         bail!("{} appears to be a binary file ({} bytes)", path.display(), bytes.len());
     }
@@ -692,7 +711,7 @@ async fn edit_file(args: &Value, ctx: &ToolCtx) -> Result<String> {
     if old == new {
         bail!("old_string and new_string are identical");
     }
-    let text = tokio::fs::read_to_string(&path).await.with_context(|| format!("cannot read {}", path.display()))?;
+    let text = String::from_utf8(read_regular_file(&path).await?).map_err(|_| anyhow::anyhow!("cannot read {}: it is not text", path.display()))?;
     let count = text.matches(old).count();
     if count == 0 {
         bail!("old_string was not found in {}. Read the file again and copy the exact text, including whitespace.", path.display());
@@ -945,19 +964,23 @@ pub(crate) fn shown(path: &Path, ctx: &ToolCtx) -> String {
     path.strip_prefix(&ctx.workspace).map(|p| p.display().to_string()).unwrap_or_else(|_| path.display().to_string())
 }
 
+/// A change is shown whole, with the version of the file it was written for.
 fn write_detail(args: &Value, ctx: &ToolCtx) -> String {
     let path = resolve_path(&ctx.workspace, &path_summary(args));
     let content = args.get("content").and_then(|c| c.as_str()).unwrap_or("");
-    let head: String = content.lines().take(12).collect::<Vec<_>>().join("\n");
-    format!("{} {} ({} bytes)\n{}{}", if path.exists() { "Replace the contents of" } else { "Create" }, shown(&path, ctx), content.len(), head, if content.lines().count() > 12 { "\n…" } else { "" })
+    let what = match card::version(&path) {
+        Some(version) => format!("Replace the contents of {} (now at version {version})", shown(&path, ctx)),
+        None => format!("Create {}", shown(&path, ctx)),
+    };
+    format!("{what} ({} bytes)\n{}", content.len(), card::whole(content))
 }
 
 fn edit_detail(args: &Value, ctx: &ToolCtx) -> String {
     let path = resolve_path(&ctx.workspace, &path_summary(args));
-    let fmt = |key: &str, sign: char| {
-        args.get(key).and_then(|c| c.as_str()).unwrap_or("").lines().take(10).map(|l| format!("{sign} {l}")).collect::<Vec<_>>().join("\n")
-    };
-    format!("Edit {}\n{}\n{}", shown(&path, ctx), fmt("old_string", '-'), fmt("new_string", '+'))
+    let part = |key: &str, sign: char| card::marked(args.get(key).and_then(|c| c.as_str()).unwrap_or(""), sign);
+    let every = if super::opt_bool(args, "replace_all") { ", everywhere this text appears" } else { "" };
+    let version = card::version(&path).map(|v| format!(" (now at version {v})")).unwrap_or_default();
+    format!("Edit {}{version}{every}\n{}\n{}", shown(&path, ctx), part("old_string", '-'), part("new_string", '+'))
 }
 
 pub fn tools() -> Vec<FnTool> {
@@ -1051,7 +1074,25 @@ mod undo_tests {
 
     fn ctx(ws: &Path) -> ToolCtx {
         let store = Store::in_memory().unwrap();
-        ToolCtx { workspace: dunce::canonicalize(ws).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "s".into(), cfg: Arc::new(Config::default()), tainted: Default::default(), seen_urls: Default::default() }
+        ToolCtx { workspace: dunce::canonicalize(ws).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "s".into(), cfg: Arc::new(Config::default()), tainted: Default::default(), seen_urls: Default::default(), from_phone: false }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reading_and_editing_refuse_what_is_not_a_regular_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ctx(dir.path());
+        let pipe = c.workspace.join("pipe");
+        assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        for path in ["/dev/zero".to_string(), pipe.display().to_string()] {
+            let read = tokio::time::timeout(std::time::Duration::from_secs(10), super::read_file(&json!({"path": path}), &c)).await.expect("the read must not wait on a device or a pipe");
+            assert!(read.unwrap_err().to_string().contains("not a regular file"), "{path}");
+            let edit = tokio::time::timeout(std::time::Duration::from_secs(10), super::edit_file(&json!({"path": path, "old_string": "a", "new_string": "b"}), &c)).await.expect("the edit must not wait on a device or a pipe");
+            assert!(edit.unwrap_err().to_string().contains("not a regular file"), "{path}");
+        }
+        let file = c.workspace.join("notes.md");
+        std::fs::write(&file, "one\ntwo\n").unwrap();
+        assert!(super::read_file(&json!({"path": "notes.md"}), &c).await.unwrap().contains("two"));
     }
 
     #[tokio::test]
@@ -1215,6 +1256,26 @@ mod undo_tests {
         // Asked properly, it gets its own question with its own name.
         let Undo::Conflict { id: new_question, .. } = undo(&c, None).unwrap() else { panic!("expected to be asked") };
         assert_ne!(new_question, old_question);
+    }
+
+    #[tokio::test]
+    async fn undoing_a_change_from_an_older_heron_asks_first_and_keeps_what_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ctx(dir.path());
+        let file = c.workspace.join("notes.md");
+        // An older Heron noted the file as it was, but not what it wrote.
+        c.store.save_checkpoint("s", &file.to_string_lossy(), Some(b"original"), None).unwrap();
+        std::fs::write(&file, "rewritten by the owner since").unwrap();
+
+        let Undo::Conflict { id, why } = undo(&c, None).unwrap() else { panic!("it must ask first") };
+        assert!(why.contains("cannot tell") && why.contains("Nothing was restored"), "{why}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "rewritten by the owner since");
+
+        let Undo::Done(said) = undo(&c, Some(&id)).unwrap() else { panic!("a yes restores") };
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "original");
+        let kept: Vec<_> = std::fs::read_dir(&c.workspace).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p != &file).collect();
+        assert_eq!(kept.len(), 1, "{said}");
+        assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), "rewritten by the owner since");
     }
 
     #[tokio::test]
@@ -1384,7 +1445,7 @@ mod read_gate_tests {
     fn ctx(ws: &Path, home: &Path) -> ToolCtx {
         let store = Store::in_memory().unwrap();
         let cfg = Config { home: home.to_path_buf(), ..Default::default() };
-        ToolCtx { workspace: dunce::canonicalize(ws).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "s".into(), cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default() }
+        ToolCtx { workspace: dunce::canonicalize(ws).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "s".into(), cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default(), from_phone: false }
     }
 
     fn dirs() -> (tempfile::TempDir, PathBuf, PathBuf) {
@@ -1450,7 +1511,7 @@ mod tier_tests {
     fn ctx(ws: &Path, home: &Path) -> ToolCtx {
         let store = Store::in_memory().unwrap();
         let cfg = Config { home: home.to_path_buf(), ..Default::default() };
-        ToolCtx { workspace: dunce::canonicalize(ws).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "s".into(), cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default() }
+        ToolCtx { workspace: dunce::canonicalize(ws).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "s".into(), cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default(), from_phone: false }
     }
 
     fn dirs_for_test() -> (tempfile::TempDir, PathBuf, PathBuf) {

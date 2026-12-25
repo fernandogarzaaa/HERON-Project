@@ -411,6 +411,7 @@ fn tool_ctx(org: &Organism, run: &PersistentRun) -> ToolCtx {
         cfg: Arc::clone(&org.cfg),
         tainted: Arc::new(AtomicBool::new(run.tainted)),
         seen_urls: crate::tools::SeenUrls::default(),
+        from_phone: false,
     }
 }
 

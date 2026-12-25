@@ -1,0 +1,16 @@
+// The one place for the app's identity and name. The team is empty on purpose: set it in Signing.local.xcconfig,
+// which git ignores, or on the command line (DEVELOPMENT_TEAM=...).
+HERON_PHONE_ID = app.heron.phone
+// The name people see, under the icon and in the app's texts.
+APP_NAME = Heron Pro
+PRODUCT_BUNDLE_IDENTIFIER = $(HERON_PHONE_ID)
+DEVELOPMENT_TEAM =
+CODE_SIGN_STYLE = Automatic
+MARKETING_VERSION = 0.4.2
+CURRENT_PROJECT_VERSION = 1
+// Where Apple sends notifications from. A build signed for TestFlight or the App Store sets "production".
+APS_ENVIRONMENT = development
+// HeronCar.entitlements adds CarPlay. Signing for a device fails with it until Apple has granted it: docs/features/carplay.md.
+HERON_ENTITLEMENTS = Heron.entitlements
+
+#include? "Signing.local.xcconfig"

@@ -4,14 +4,25 @@
 mod accounts;
 mod calls;
 mod team;
+mod looks;
 mod office;
 mod auth;
 mod chat;
 mod computers;
 mod copies;
+mod crash_reports;
 mod look_after;
 mod memory;
+mod move_backup;
 mod approvals;
+mod phone_away;
+mod phone_card;
+mod phone_push;
+mod phones;
+mod phone_models;
+mod phone_team;
+mod places;
+mod signed;
 mod voice;
 mod settings;
 mod schedules;
@@ -36,7 +47,7 @@ use crate::app::{App, ConfigChange, Lift};
 use crate::config::Config;
 use crate::events::Item;
 use crate::permissions::{Approval, ApprovalRequest, Approver, Mode};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use async_trait::async_trait;
 use axum::extract::{ConnectInfo, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -48,7 +59,7 @@ use axum::{Json, Router};
 use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::oneshot;
@@ -59,7 +70,9 @@ struct PendingApproval {
     run_id: String,
     /// The `approval` event as published, so a client that missed it can get it back (`GET /api/approvals/live`).
     event: Value,
-    tx: oneshot::Sender<Approval>,
+    call: approvals::AskedCall,
+    /// The answer, and where it was given.
+    tx: oneshot::Sender<(Approval, &'static str)>,
 }
 pub struct ServerState {
     pub app: Arc<App>,
@@ -77,13 +90,21 @@ pub struct ServerState {
     /// Runs in progress, by conversation, with their run id: a run that is finishing can never
     /// clear the entry of the one that followed it. Only `POST /api/cancel` aborts a run.
     running: Mutex<HashMap<String, (String, tokio::task::JoinHandle<()>)>>,
+    /// Which of them answer something said out loud, by run id. A call takes the place of these only.
+    spoken: Mutex<HashSet<String>>,
     /// The one CLI install job (owner routes only).
     installs: crate::install::Installs,
+    /// The memory deleted last, for a moment, so Undo can put it back.
+    forgotten: Mutex<Option<(i64, crate::store::ForgottenMemory)>>,
+    /// The one voice download.
+    voice_packs: crate::voice_packs::VoicePacks,
     /// The one CLI sign-in (owner routes only).
     logins: crate::cli_login::Logins,
     skill_checks: team::SkillChecks,
     /// Shared things a team's bots have not had a turn to take yet, by the bot's own conversation.
     shared: Mutex<HashMap<String, Vec<crate::senses::Share>>>,
+    /// The door paired phones come in by.
+    phones: phones::Door,
 }
 impl ServerState {
     fn new(app: Arc<App>, token: String, loopback_only: bool, oauth_http: crate::oauth::ProviderHttp) -> Arc<ServerState> {
@@ -91,12 +112,13 @@ impl ServerState {
         if let Err(e) = app.store.hold_all_waiting() {
             eprintln!("could not hold the waiting messages: {e:#}");
         }
-        Arc::new(ServerState { app, token, loopback_only, approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default(), installs: crate::install::Installs::real(), logins: Default::default(), skill_checks: Default::default(), shared: Default::default() })
+        Arc::new(ServerState { app, token, loopback_only, approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default(), spoken: Default::default(), forgotten: Default::default(), installs: crate::install::Installs::real(), voice_packs: Default::default(), logins: Default::default(), skill_checks: Default::default(), shared: Default::default(), phones: Default::default() })
     }
 
     /// The run is over: clear its entry. False when a cancel got there first, in which case the
     /// cancel has published the run's last events.
     fn finish(&self, sid: &str, run_id: &str) -> bool {
+        self.spoken.lock().unwrap().remove(run_id);
         let mut running = self.running.lock().unwrap();
         if running.get(sid).is_some_and(|(id, _)| id == run_id) {
             running.remove(sid);
@@ -173,14 +195,17 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         // Connector directory is metadata only. Creating registrations or
         // storing API keys never activates a remote tool or exposes a key.
         .merge(settings::routes())
+        .merge(crash_reports::routes())
         .merge(chat::routes())
         .merge(copies::routes())
+        .merge(move_backup::routes())
         .merge(computers::routes())
         .merge(memory::routes())
         .merge(agents::routes())
         .merge(accounts::routes())
         .merge(team::routes())
         .merge(calls::routes())
+        .merge(looks::routes())
         .merge(office::routes())
         .merge(schedules::routes())
         .merge(watchers::routes())
@@ -190,6 +215,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(plugins_api::routes())
         .merge(voice::routes())
         .merge(approvals::routes())
+        .merge(phones::routes())
         .merge(channels::routes())
         .merge(oauth::routes())
         .merge(providers::routes())
@@ -218,7 +244,12 @@ pub async fn serve(app: Arc<App>, listener: tokio::net::TcpListener, token: Stri
     crate::organism::Organism::recover(&app.store)?;
     run_server(app.clone(), listener, router(app, token)).await
 }
-async fn run_server(app: Arc<App>, listener: tokio::net::TcpListener, router: Router) -> Result<()> {
+async fn run_server<L>(app: Arc<App>, listener: L, router: Router) -> Result<()>
+where
+    // A plain `TcpListener`, or the HTTPS one from `server_tls`.
+    L: axum::serve::Listener<Addr = std::net::SocketAddr>,
+    for<'a> std::net::SocketAddr: axum::extract::connect_info::Connected<axum::serve::IncomingStream<'a, L>>,
+{
     // After the endpoint line. A Keychain prompt here does not block `heron serve --print-endpoint`.
     let migrating = app.clone();
     let _ = tokio::task::spawn_blocking(move || crate::oauth::migrate_legacy_accounts(&migrating)).await;
@@ -273,11 +304,44 @@ pub async fn start_endpoint(app: Arc<App>, bind: &str, port: u16) -> Result<Star
         // The preferred port is taken (perhaps another Heron window): fall back to any free port.
         Err(_) => tokio::net::TcpListener::bind((bind, 0)).await?,
     };
+    start_on(app, listener, new_token()).await
+}
+/// A Heron on a server (`heron serve --server`): loopback only, always the same port, and a token kept
+/// in the Heron folder, so a link through ssh works again after a restart.
+pub async fn start_server(app: Arc<App>, port: u16) -> Result<Started> {
+    let token = kept_token(&app.cfg().home)?;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.with_context(|| format!("port {port} is in use on this computer"))?;
+    start_on(app, listener, token).await
+}
+/// The token of a Heron on a server. Made on first use; delete the file and restart for a new one.
+pub fn kept_token(home: &std::path::Path) -> Result<String> {
+    use std::io::Write;
+    crate::test_isolation::refuse_real_data_dir(home);
+    let path = home.join("server.token");
+    match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            let token = text.trim();
+            if token.len() < 32 || !token.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                anyhow::bail!("{} is damaged. Delete it and restart Heron for a new link.", path.display());
+            }
+            Ok(token.to_string())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(home)?;
+            let token = new_token();
+            crate::file_vault::private_file(&path, true)?.write_all(token.as_bytes())?;
+            Ok(token)
+        }
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
+}
+async fn start_on(app: Arc<App>, listener: tokio::net::TcpListener, token: String) -> Result<Started> {
     let addr = listener.local_addr()?;
+    let tls = crate::server_tls::prepare(&app.cfg().server, &app.cfg().home, addr.ip())?;
     note_bound_port(addr.port());
-    let token = new_token();
     let host = if addr.ip().is_unspecified() || addr.ip().is_loopback() { "127.0.0.1".to_string() } else { addr.ip().to_string() };
-    let url = format!("http://{host}:{}/?token={token}", addr.port());
+    let scheme = if tls.is_some() { "https" } else { "http" };
+    let url = format!("{scheme}://{host}:{}/?token={token}", addr.port());
     // Before anything can be started from the app: if this Heron is to own background work, it takes
     // ownership (and reports what the previous one left unfinished) now, never in the middle of its own work.
     let background_owner = app.own_background_work();
@@ -285,8 +349,20 @@ pub async fn start_endpoint(app: Arc<App>, bind: &str, port: u16) -> Result<Star
         eprintln!("heron: upgrade health check could not finish: {err:#}");
     }
     let (router, state) = build(app.clone(), token.clone(), addr.ip().is_loopback(), crate::oauth::ProviderHttp::Live, crate::install::Installs::real());
+    // Only the Heron that owns background work: another one here may be running that team now.
+    if background_owner {
+        tokio::spawn(team::resume_cut_off(state.clone()));
+    }
+    phones::resume(&state).await;
+    phone_push::start(&state)?;
     tokio::spawn(inherit::watch(state));
-    let task = tokio::spawn(run_server(app, listener, router));
+    let task = match tls {
+        Some(tls) => {
+            eprintln!("{}", crate::server_tls::pairing_line(&tls.fingerprint));
+            tokio::spawn(run_server(app, crate::server_tls::served(crate::server_tls::TlsListener::new(listener, tls.acceptor)?), router))
+        }
+        None => tokio::spawn(run_server(app, listener, router)),
+    };
     Ok(Started { url, port: addr.port(), token, background_owner, task })
 }
 /// The one line `heron serve --print-endpoint` prints for the Mac app.

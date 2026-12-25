@@ -18,6 +18,16 @@ pub struct ParkedApproval {
     pub origin: String,
     pub status: String,
     pub result: Option<String>,
+    /// A name for what the card says now. A yes carries it, so that it counts for the card that was
+    /// on the screen and no other.
+    pub card: String,
+}
+
+impl ParkedApproval {
+    pub(super) fn name_card(&mut self) {
+        let said = serde_json::json!([self.tool, self.risk, self.tainted, self.summary, self.detail]).to_string();
+        self.card = crate::util::sha256_hex(said.as_bytes())[..32].to_string();
+    }
 }
 
 
@@ -27,15 +37,20 @@ impl Store {
 
     #[allow(clippy::too_many_arguments)]
     pub fn park_approval(&self, session_id: &str, tool: &str, args: &str, summary: &str, detail: &str, risk: &str, tainted: bool, origin: &str) -> Result<i64> {
-        // The same request from the same piece of work is kept once. Compared after opening,
-        // because the stored text is encrypted with a fresh nonce.
-        if let Some(found) = self.pending_approvals().ok().and_then(|rows| rows.into_iter().find(|row| row.tool == tool && row.origin == origin && row.args == args)) {
-            return Ok(found.id);
+        // The same request from the same piece of work is kept once: one conversation, or the runs of
+        // one job. Another conversation has its own folder and may hold outside content, and a card
+        // that reads differently is another question. Compared after opening, because the stored
+        // text is encrypted with a fresh nonce.
+        let same = |row: &ParkedApproval| row.tool == tool && row.origin == origin && row.tainted == tainted && row.risk == risk && row.args == args && row.detail == detail;
+        for row in self.pending_approvals().unwrap_or_default().into_iter().filter(same) {
+            if row.session_id == session_id || self.same_job(&row.session_id, session_id)? {
+                return Ok(row.id);
+            }
         }
         let db = self.db();
         db.execute(
             "INSERT INTO approvals(ts, session_id, tool, args, summary, detail, risk, tainted, origin) VALUES (?,?,?,?,?,?,?,?,?)",
-            params![now_ts(), session_id, tool, self.seal_text(args), self.seal_text(summary), self.seal_text(detail), risk, tainted as i64, origin],
+            params![now_ts(), session_id, tool, self.seal_text(args)?, self.seal_text(summary)?, self.seal_text(detail)?, risk, tainted as i64, origin],
         )?;
         Ok(db.last_insert_rowid())
     }
@@ -74,6 +89,23 @@ impl Store {
     }
 
 
+    /// Whether two conversations are runs of the same scheduled job.
+    fn same_job(&self, a: &str, b: &str) -> Result<bool> {
+        Ok(self.read().query_row(
+            "SELECT EXISTS(SELECT 1 FROM job_runs a JOIN job_runs b ON a.schedule_id=b.schedule_id WHERE a.session_id=? AND b.session_id=?)",
+            [a, b],
+            |r| r.get(0),
+        )?)
+    }
+
+
+    /// Put a claimed request back to waiting with a new card, when what it would do has changed.
+    pub fn ask_again(&self, id: i64, risk: &str, summary: &str, detail: &str) -> Result<bool> {
+        let (summary, detail) = (self.seal_text(summary)?, self.seal_text(detail)?);
+        Ok(self.db().execute("UPDATE approvals SET status='new', risk=?, summary=?, detail=?, result=NULL WHERE id=? AND status='running'", params![risk, summary, detail, id])? == 1)
+    }
+
+
     /// Put a claimed request back to waiting, with `reason` in its result, when nothing ran.
     pub fn requeue_approval(&self, id: i64, reason: &str) -> Result<bool> {
         Ok(self.db().execute("UPDATE approvals SET status='new', result=? WHERE id=? AND status='running'", params![reason, id])? == 1)
@@ -86,7 +118,9 @@ impl Store {
 
 
     pub fn resolve_approval(&self, id: i64, status: &str, result: Option<&str>) -> Result<()> {
-        let result = result.map(|text| self.seal_text(text));
+        // The action has already run or been refused: the status is always written. A result that
+        // cannot be sealed is replaced by a note, never stored as plain text.
+        let result = result.map(|text| self.seal_text(text).unwrap_or_else(|_| super::AUDIT_TEXT_NOT_SAVED.to_string()));
         self.db().execute("UPDATE approvals SET status=?, result=? WHERE id=?", params![status, result, id])?;
         Ok(())
     }

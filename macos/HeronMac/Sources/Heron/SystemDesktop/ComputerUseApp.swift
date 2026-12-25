@@ -23,7 +23,7 @@ enum ComputerUseApp {
     /// The core started or restarted on `endpoint`. Every permit from before is dropped (CUJ 6).
     static func coreChanged(_ endpoint: CoreEndpoint) {
         stop()
-        guard UserDefaults.standard.bool(forKey: enabledKey) else { return }
+        guard HeronHome.defaults().bool(forKey: enabledKey) else { return }
         let connection = DriverConnection.live(endpoint: endpoint)
         self.connection = connection
         task = Task { @MainActor in
@@ -37,15 +37,15 @@ enum ComputerUseApp {
             self.presenter = presenter
             let desktop = SystemDesktop()
             let bridge = DriverBridge(desktop: desktop, book: book, presenter: presenter,
-                                      policy: { AppPolicy(defaults: .standard) })
+                                      policy: { AppPolicy(defaults: HeronHome.defaults()) })
             self.bridge = bridge
             var overlays: [DriverOverlay] = []
-            if GhostCursor.enabled(.standard) {
+            if GhostCursor.enabled(HeronHome.defaults()) {
                 overlays.append(GhostCursorOverlay(view: GhostCursorPanel(), primaryHeight: { CGDisplayBounds(CGMainDisplayID()).height }))
             }
             // The dedicated display, when the owner chose one and it is connected.
             var frame: DisplayFramePanel?
-            if let id = DisplayChoice.chosen(.standard), DisplayFramePanel.screen(for: id) != nil {
+            if let id = DisplayChoice.chosen(HeronHome.defaults()), DisplayFramePanel.screen(for: id) != nil {
                 overlays.append(DedicatedDisplayOverlay(desktop: desktop, policy: DisplayPolicy(bounds: CGDisplayBounds(id))))
                 let panel = DisplayFramePanel(displayID: id)
                 panel.onStop = { stopDriving() }

@@ -77,7 +77,7 @@ impl Tool for OpenConnector {
         }
         let wanted = arg_str(args, "app")?;
         let Some(app) = self.0.named(wanted) else {
-            let ready: Vec<String> = self.0.ready().into_iter().map(|a| a.name).collect();
+            let ready: Vec<String> = self.0.ready().iter().map(|a| a.full_name()).collect();
             let known = super::catalog::CATALOG.iter().find(|e| e.id.eq_ignore_ascii_case(wanted.trim()) || e.name.eq_ignore_ascii_case(wanted.trim()));
             bail!(
                 "{} is not connected. {} Connected now: {}.",

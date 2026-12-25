@@ -7,7 +7,7 @@ import Foundation
 enum GlobalHotKeys {
     enum ID: UInt32 { case talk = 1, quick = 2 }
 
-    private static let signature = OSType(0x48726E54)
+    fileprivate nonisolated static let signature = OSType(0x48726E54)
     private static var keys: [ID: EventHotKeyRef] = [:]
     private static var actions: [ID: @MainActor () -> Void] = [:]
     private static var handler: EventHandlerRef?
@@ -43,7 +43,8 @@ private func hotKeyPressed(_ call: EventHandlerCallRef?, _ event: EventRef?, _ u
     var id = EventHotKeyID()
     let status = GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil,
                                    MemoryLayout<EventHotKeyID>.size, nil, &id)
-    guard status == noErr else { return status }
+    // The key that stops Heron driving the Mac has a handler of its own. A press that isn't ours goes on to it.
+    guard status == noErr, id.signature == GlobalHotKeys.signature else { return OSStatus(eventNotHandledErr) }
     let raw = id.id
     Task { @MainActor in GlobalHotKeys.pressed(raw) }
     return noErr

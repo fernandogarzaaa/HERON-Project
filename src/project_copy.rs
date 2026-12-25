@@ -223,7 +223,7 @@ fn copies_dir(cfg: &Config) -> Result<PathBuf> {
 
 // ---------------- git ----------------
 
-fn git_command() -> Command {
+pub(crate) fn git_command() -> Command {
     let mut cmd = Command::new("git");
     // Another git's leftovers (Heron started from a hook, say) must not redirect this one.
     for (name, _) in std::env::vars_os() {
@@ -236,7 +236,16 @@ fn git_command() -> Command {
     cmd
 }
 
-fn finish(mut cmd: Command, input: Option<&[u8]>) -> Result<Output> {
+/// Longer than any honest fetch or push, short enough that a remote which went quiet does not
+/// hold a button, or the watcher of every pull request, for ever.
+const GIT_WAIT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+fn finish(cmd: Command, input: Option<&[u8]>) -> Result<Output> {
+    finish_within(cmd, input, GIT_WAIT)
+}
+
+fn finish_within(mut cmd: Command, input: Option<&[u8]>, wait: std::time::Duration) -> Result<Output> {
+    use std::io::Read;
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     if input.is_some() {
         cmd.stdin(Stdio::piped());
@@ -246,11 +255,34 @@ fn finish(mut cmd: Command, input: Option<&[u8]>) -> Result<Output> {
         let (mut stdin, bytes) = (child.stdin.take().expect("piped"), bytes.to_vec());
         std::thread::spawn(move || stdin.write_all(&bytes))
     });
-    let out = child.wait_with_output()?;
+    let read = |mut pipe: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut all = Vec::new();
+            let _ = pipe.read_to_end(&mut all);
+            all
+        })
+    };
+    let stdout = read(Box::new(child.stdout.take().expect("piped")));
+    let stderr = read(Box::new(child.stderr.take().expect("piped")));
+    let deadline = std::time::Instant::now() + wait;
+    let mut nap = std::time::Duration::from_millis(1);
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            // The readers are left behind on purpose: a helper git started may still hold the pipes.
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("git did not finish within {} minutes and was stopped. Check the connection to the remote and try again.", wait.as_secs().max(60) / 60);
+        }
+        std::thread::sleep(nap);
+        nap = (nap * 2).min(std::time::Duration::from_millis(40));
+    };
     if let Some(w) = writer {
         let _ = w.join();
     }
-    Ok(out)
+    Ok(Output { status, stdout: stdout.join().unwrap_or_default(), stderr: stderr.join().unwrap_or_default() })
 }
 
 fn text(out: &Output) -> String {
@@ -269,6 +301,35 @@ fn in_project(project: &Path, args: &[&str]) -> Result<Output> {
     let mut cmd = git_command();
     cmd.arg("-C").arg(project).args(args);
     finish(cmd, None)
+}
+
+/// The same for a command that reads or writes the project's files, or merges. A file is taken as it is,
+/// and lines are merged git's own way.
+fn in_project_plainly(project: &Path, args: &[&str]) -> Result<Output> {
+    let listing = checked("git config", in_project(project, &LIST_CONFIG)?)?.stdout;
+    let mut settings = filters_off(&filters(&listing)?, "false");
+    for entry in listing.split(|b| *b == 0).filter(|e| e.starts_with(b"merge.")) {
+        let key = std::str::from_utf8(entry).context("a git merge driver has a name Heron cannot read")?.lines().next().unwrap_or_default();
+        if key.ends_with(".driver") {
+            settings.push((key.into(), "git merge-file --marker-size=%L %A %O %B"));
+        }
+    }
+    let mut cmd = git_command();
+    with_settings(&mut cmd, &settings);
+    cmd.arg("-C").arg(project).args(args);
+    finish(cmd, None)
+}
+
+/// Settings go in the environment, because a filter's name may hold a `=`, which `-c` can't carry.
+fn with_settings(cmd: &mut Command, settings: &[(String, &str)]) {
+    cmd.env("GIT_CONFIG_COUNT", settings.len().to_string());
+    for (i, (key, value)) in settings.iter().enumerate() {
+        cmd.env(format!("GIT_CONFIG_KEY_{i}"), key).env(format!("GIT_CONFIG_VALUE_{i}"), value);
+    }
+}
+
+fn filters_off<'a>(names: &[String], required: &'a str) -> Vec<(String, &'a str)> {
+    names.iter().flat_map(|n| [("clean", ""), ("smudge", ""), ("process", ""), ("required", required)].map(|(k, v)| (format!("filter.{n}.{k}"), v))).collect()
 }
 
 fn project_text(project: &Path, args: &[&str]) -> Result<String> {
@@ -350,8 +411,7 @@ impl ProjectCopy {
     /// With `strict` off, a file that needs another filter is taken as it is.
     fn git_filtering(&self, strict: bool, index: Option<&Path>, args: &[&str], input: Option<&[u8]>) -> Result<Output> {
         let names = filters(&checked("git config", self.run(&[], None, &LIST_CONFIG, None)?)?.stdout)?;
-        let required = if strict { "true" } else { "false" };
-        let mut off: Vec<(String, &str)> = names.iter().flat_map(|n| [("clean", ""), ("smudge", ""), ("process", ""), ("required", required)].map(|(k, v)| (format!("filter.{n}.{k}"), v))).collect();
+        let mut off = filters_off(&names, if strict { "true" } else { "false" });
         off.push(("lfs.url".into(), "file:///dev/null"));
         let out = self.run(&off, index, args, input)?;
         if !out.status.success() {
@@ -363,13 +423,10 @@ impl ProjectCopy {
         Ok(out)
     }
 
-    /// `settings` go in the environment, because a filter's name may hold a `=`, which `-c` can't carry.
     fn run(&self, settings: &[(String, &str)], index: Option<&Path>, args: &[&str], input: Option<&[u8]>) -> Result<Output> {
         let mut cmd = git_command();
-        cmd.env("GIT_LFS_SKIP_DOWNLOAD_ERRORS", "1").env("GIT_CONFIG_COUNT", settings.len().to_string());
-        for (i, (key, value)) in settings.iter().enumerate() {
-            cmd.env(format!("GIT_CONFIG_KEY_{i}"), key).env(format!("GIT_CONFIG_VALUE_{i}"), value);
-        }
+        cmd.env("GIT_LFS_SKIP_DOWNLOAD_ERRORS", "1");
+        with_settings(&mut cmd, settings);
         if let Some(index) = index {
             cmd.env("GIT_INDEX_FILE", index);
         }
@@ -529,7 +586,7 @@ pub fn create(store: &Store, cfg: &Config, session_id: &str, folder: &Path, name
     let base = text(&head);
     let from_branch = in_project(&project, &["symbolic-ref", "--short", "-q", "HEAD"]).map(|o| text(&o)).unwrap_or_default();
     check_filters(&project, &base, None)?;
-    let uncommitted = checked("git status", in_project(&project, &["status", "--porcelain", "-z", "--no-renames", "--ignore-submodules=all"])?)?.stdout.split(|b| *b == 0).filter(|l| !l.is_empty()).count();
+    let uncommitted = checked("git status", in_project_plainly(&project, &["status", "--porcelain", "-z", "--no-renames", "--ignore-submodules=all"])?)?.stdout.split(|b| *b == 0).filter(|l| !l.is_empty()).count();
 
     let id = uuid::Uuid::new_v4().simple().to_string()[..6].to_string();
     let branch = format!("heron/{}-{id}", slug(name));
@@ -543,7 +600,7 @@ pub fn create(store: &Store, cfg: &Config, session_id: &str, folder: &Path, name
     let path = parent.join(format!("{}-{}-{id}", slug(&project_name), slug(name)));
     crate::permissions::check_workspace(&path, cfg)?;
     let shown = path.to_string_lossy().into_owned();
-    checked("Making the copy", in_project(&project, &["worktree", "add", "--quiet", "-b", &branch, &shown, &base])?)?;
+    checked("Making the copy", in_project_plainly(&project, &["worktree", "add", "--quiet", "-b", &branch, &shown, &base])?)?;
     let git_dir = dunce::canonicalize(project_text(&path, &["rev-parse", "--absolute-git-dir"])?)?;
     let copy = ProjectCopy { session_id: session_id.into(), project, path: dunce::canonicalize(&path)?, git_dir, branch, from_branch, base, merging: None, conflicts: vec![], state: State::Open, created_at: crate::util::now_ts() };
     save(store, &copy)?;
@@ -602,7 +659,7 @@ fn has_conflict_marks(bytes: &[u8]) -> bool {
 /// Merge two commits without touching any folder. Gives the merged tree and the files in conflict,
 /// whose text in that tree carries the usual conflict marks.
 fn trial_merge(project: &Path, ours: &str, theirs: &str) -> Result<(String, Vec<String>)> {
-    let out = in_project(project, &["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ours, theirs])?;
+    let out = in_project_plainly(project, &["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ours, theirs])?;
     if !matches!(out.status.code(), Some(0 | 1)) {
         bail!("git could not compare the two versions (git 2.38 or later is needed): {}", String::from_utf8_lossy(&out.stderr).trim());
     }
@@ -706,7 +763,7 @@ pub fn merge(store: &Store, session_id: &str, seen: &str, message: &str) -> Resu
     let note = format!("Merge {}", copy.branch);
     let mut args = identity(&copy.project);
     args.extend(["merge", "--quiet", "--no-gpg-sign", "-m", &note, &head]);
-    let out = in_project(&copy.project, &args)?;
+    let out = in_project_plainly(&copy.project, &args)?;
     if !out.status.success() {
         // git refuses before it writes anything when files not committed in the project are in the way.
         return refuse(format!("The project was left as it was: {}", String::from_utf8_lossy(&out.stderr).trim()));
@@ -839,6 +896,21 @@ pub fn discard(store: &Store, session_id: &str, sure: bool) -> Result<Option<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_git_that_never_finishes_is_stopped_and_said_so() {
+        let mut stuck = Command::new("sleep");
+        stuck.arg("30");
+        let started = std::time::Instant::now();
+        let err = finish_within(stuck, None, std::time::Duration::from_millis(200)).unwrap_err().to_string();
+        assert!(err.contains("did not finish") && err.contains("was stopped"), "{err}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "it does not wait for the program");
+        let mut quick = Command::new("sh");
+        quick.args(["-c", "cat; echo err >&2"]);
+        let out = finish_within(quick, Some(b"in and out"), std::time::Duration::from_secs(20)).unwrap();
+        assert_eq!((out.stdout.as_slice(), out.stderr.as_slice()), (&b"in and out"[..], &b"err\n"[..]));
+    }
 
     #[test]
     fn a_patch_is_split_into_its_files() {

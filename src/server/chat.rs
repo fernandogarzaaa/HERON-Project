@@ -125,7 +125,10 @@ pub(super) struct WebApprover {
     pub(super) run_id: String,
     /// The bot that asks, in a team chat.
     pub(super) bot: Option<String>,
+    /// Where the last yes was given. Taken as it is used, so it stands for that one call.
+    pub(super) allowed_at: Mutex<Option<&'static str>>,
 }
+
 
 impl WebApprover {
     /// Show the request and wait for the answer. None: nobody answered in time.
@@ -134,21 +137,31 @@ impl WebApprover {
         let (tx, mut rx) = oneshot::channel();
         let event = json!({"type": "approval", "id": id, "tool": req.tool, "summary": req.summary, "risk": req.risk.label(), "detail": req.detail,
             "always_rule": req.always_rule, "can_always": req.can_always(), "can_session": req.can_session(), "tainted": req.tainted, "bot": self.bot});
-        self.state.approvals.lock().unwrap().insert(id.to_string(), super::PendingApproval { session_id: self.session_id.clone(), run_id: self.run_id.clone(), event: event.clone(), tx });
+        self.state.approvals.lock().unwrap().insert(id.to_string(), super::PendingApproval { session_id: self.session_id.clone(), run_id: self.run_id.clone(), event: event.clone(), call: super::approvals::AskedCall::of(req), tx });
         // The approval waits on the bus, not on one connection: any client can answer it.
         app.events.publish(&self.session_id, &self.run_id, event);
         let wait = Duration::from_secs(app.cfg().server.approval_timeout_secs);
         match tokio::time::timeout(wait, &mut rx).await {
-            Ok(Ok(answer)) => return Some(answer),
+            Ok(Ok((answer, surface))) => return Some(self.said(answer, surface)),
             // Cancelled: `cancel` cleared it and published `approval_resolved`.
             Ok(Err(_)) => return Some(Approval::Deny(Some("the reply was stopped".into()))),
             Err(_) => {}
         }
         // Nobody answered in time. If an answer or a cancel took the entry at this very moment, it wins.
         if self.state.approvals.lock().unwrap().remove(id).is_none() {
-            return Some(rx.await.unwrap_or(Approval::Deny(Some("the reply was stopped".into()))));
+            return Some(match rx.await {
+                Ok((answer, surface)) => self.said(answer, surface),
+                Err(_) => Approval::Deny(Some("the reply was stopped".into())),
+            });
         }
         None
+    }
+
+    fn said(&self, answer: Approval, surface: &'static str) -> Approval {
+        if !matches!(answer, Approval::Deny(_)) {
+            *self.allowed_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(surface);
+        }
+        answer
     }
 }
 
@@ -158,7 +171,8 @@ impl Approver for WebApprover {
         true
     }
     fn approval_surface(&self) -> Option<&'static str> {
-        Some("desktop")
+        // What was allowed for the conversation was allowed at the Mac.
+        Some(self.allowed_at.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or(crate::capability_gate::DESKTOP))
     }
     async fn approve(&self, req: &ApprovalRequest) -> Approval {
         let app = &self.state.app;
@@ -198,6 +212,14 @@ pub(super) struct ChatBody {
     /// base64 ([`crate::senses::parse`]).
     #[serde(default)]
     attachments: Vec<Value>,
+    /// The words may be someone else's: a job at a place that an agent proposed after it read
+    /// something from outside. The new conversation is marked before its first turn. This only ever
+    /// adds the mark.
+    #[serde(default)]
+    outside: bool,
+    /// The phone it was written on. Never read from the message itself.
+    #[serde(skip)]
+    pub(super) phone: Option<String>,
 }
 
 pub(super) fn session_busy() -> Response {
@@ -205,6 +227,15 @@ pub(super) fn session_busy() -> Response {
 }
 
 pub(super) async fn chat(State(st): super::S, Json(body): Json<ChatBody>) -> std::result::Result<Response, super::ApiError> {
+    send_message(&st, body, Turn::Typed)
+}
+
+/// A message the owner typed, here (`Turn::Typed`) or on a paired phone (`Turn::Phone`).
+pub(super) fn send_message(st: &Arc<super::ServerState>, body: ChatBody, turn: Turn) -> std::result::Result<Response, super::ApiError> {
+    let phone = turn == Turn::Phone;
+    if body.outside && body.session_id.is_some() {
+        return Err(super::bad("A job from outside starts a conversation of its own."));
+    }
     let shared = crate::senses::parse(&body.attachments).map_err(|e| super::bad(&e))?;
     let mut message = body.message.trim().to_string();
     if message.is_empty() {
@@ -218,9 +249,13 @@ pub(super) async fn chat(State(st): super::S, Json(body): Json<ChatBody>) -> std
         return Err(super::ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
     }
     if let Some(id) = body.session_id.as_deref().filter(|id| crate::team::is_team(&st.app.store, id)) {
-        return super::team::message(&st, id, &message, shared);
+        return super::team::message(st, id, &message, shared, phone);
     }
-    let route = crate::agents::route_chat(&st.app.store, body.session_id.as_deref(), &message, body.agent.as_deref()).map_err(|e| {
+    if phone && body.session_id.as_deref().is_some_and(|id| crate::team::is_member(&st.app.store, id)) {
+        return Err(super::bad("This belongs to a team. Write in the team's chat."));
+    }
+    let from = if phone { crate::agent::Origin::Phone } else { crate::agent::Origin::User };
+    let route = crate::agents::route_chat(&st.app.store, body.session_id.as_deref(), &message, body.agent.as_deref(), from).map_err(|e| {
         let msg = e.to_string();
         if msg == "empty" {
             super::bad("Type a message first.")
@@ -230,9 +265,14 @@ pub(super) async fn chat(State(st): super::S, Json(body): Json<ChatBody>) -> std
             super::ApiError(StatusCode::BAD_REQUEST, msg)
         }
     })?;
-    let while_busy = body.while_busy.filter(|_| shared.is_empty());
+    if body.outside {
+        Session::mark_words_outside(&st.app.store, &route.session_id)?;
+    }
+    crate::reach::for_home(&st.app.cfg().home).message_from(&route.session_id, body.phone.as_deref());
+    // A waiting message is read by the run in progress, at that run's settings, so a phone's never waits.
+    let while_busy = body.while_busy.filter(|_| shared.is_empty() && !phone);
     if let Some(when) = while_busy {
-        if let Some(kept) = keep_waiting(&st, &route.session_id, &route.text, when)? {
+        if let Some(kept) = keep_waiting(st, &route.session_id, &route.text, when)? {
             return Ok(kept);
         }
     }
@@ -241,10 +281,10 @@ pub(super) async fn chat(State(st): super::S, Json(body): Json<ChatBody>) -> std
     }
     let mut session = Session::load(&st.app.store, &route.session_id).map_err(|e| super::ApiError(StatusCode::NOT_FOUND, e.to_string()))?;
     session.shared = shared;
-    let answer = launch_run(&st, session, route.text.clone(), Turn::Typed, None);
+    let answer = launch_run(st, session, route.text.clone(), turn, None);
     // Another message got in first, after the check above.
     if let (StatusCode::CONFLICT, Some(when)) = (answer.status(), while_busy) {
-        if let Some(kept) = keep_waiting(&st, &route.session_id, &route.text, when)? {
+        if let Some(kept) = keep_waiting(st, &route.session_id, &route.text, when)? {
             return Ok(kept);
         }
     }
@@ -360,6 +400,9 @@ pub(super) fn begin(st: &Arc<super::ServerState>, running: &mut HashMap<String, 
         st.app.events.publish(&sid, &run_id, first);
     }
     st.app.publish_run_start(&sid, &run_id);
+    if turn == Turn::Spoken {
+        st.spoken.lock().unwrap().insert(run_id.clone());
+    }
     // Boxed, because a run can start the one after it.
     let run: futures_util::future::BoxFuture<'static, ()> = Box::pin(run_chat(st.clone(), session, message, run_id.clone(), turn));
     running.insert(sid, (run_id.clone(), tokio::spawn(run)));
@@ -425,8 +468,13 @@ pub(super) enum RunStage {
 pub(super) enum Turn {
     /// The owner typed it, or approved the work.
     Typed,
+    /// The owner typed it on a paired phone: the phone's ceiling applies, and the computer is not
+    /// offered to drive.
+    Phone,
     /// Runs under the `room` policy.
     Spoken,
+    /// Said on a paired phone's call: the `room` policy, held at the phone's ceiling as well.
+    PhoneCall,
     /// Heron, looking after the conversation's pull request (`look_after.rs`).
     PullRequest,
     /// Heron started it by itself: `App::self_started_policy` and a token allowance apply.
@@ -477,28 +525,40 @@ pub(super) async fn run_chat(st: Arc<super::ServerState>, session: Session, mess
 
 /// The turn's policy is built here, after the rules are reloaded.
 pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Session, message: String, run_id: String, stage: Arc<Mutex<RunStage>>, turn: Turn) {
-    let spoken = turn == Turn::Spoken;
+    let spoken = matches!(turn, Turn::Spoken | Turn::PhoneCall);
     let sid = session.id.clone();
     // Rules another Heron on this home revoked or added since this one last looked apply from here.
     st.app.reload_rules();
-    let mut agent = st.app.agent(Arc::new(WebApprover { state: st.clone(), session_id: sid.clone(), run_id: run_id.clone(), bot: None }));
+    let mut agent = st.app.agent(Arc::new(WebApprover { state: st.clone(), session_id: sid.clone(), run_id: run_id.clone(), bot: None, allowed_at: Default::default() }));
     if spoken {
         agent.policy = st.app.channel_policy(crate::link::ROOM);
+    }
+    if turn == Turn::PhoneCall {
+        agent.policy = st.app.phone_call_policy();
+    }
+    if turn == Turn::Phone {
+        st.phones.note_run(&run_id);
+        agent.policy = st.app.channel_policy(crate::permissions::PHONE_CALL);
+        // A conversation begun at the Mac keeps the Mac's own standing in the egress and desktop
+        // checks, so a phone's message in it is held at ask, whatever ceiling is saved.
+        if st.app.store.session_origin(&sid).as_deref() != Some(crate::agent::Origin::Phone.as_str()) {
+            agent.policy.set_mode(crate::permissions::cap_mode(agent.policy.mode(), Mode::Ask));
+        }
     }
     if turn == Turn::SelfStarted {
         agent.policy = st.app.self_started_policy();
         agent.token_limit = Some(crate::team::MAX_TOKENS);
     }
     // Connected apps' look-ups run without asking only in a turn the owner typed (`AppRules::may_look`).
-    let unasked = crate::mcp::unasked_key(&sid);
-    let _ = if turn == Turn::Typed { st.app.store.kv_delete(&unasked) } else { st.app.store.kv_set(&unasked, "1") };
+    let asked = (turn == Turn::Typed).then(|| crate::mcp::AskedTurn::begin(&sid));
     agent.takes_messages = true;
     // The frame ends before the outcome is published, so a protected-file notice reaches the stream.
     let sink = st.app.sink_for(&sid, &run_id);
     let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.folder_for(&sid).unwrap_or_else(|_| st.app.workspace.clone()), st.app.store.clone(), sink.clone());
     st.app.snapshot_run(&run_id);
-    let turned = super::inherit::run_turn(&st, &agent, &mut session, &message, &sink, &run_id, matches!(turn, Turn::Typed | Turn::Spoken));
+    let turned = super::inherit::run_turn(&st, &agent, &mut session, &message, &sink, &run_id, matches!(turn, Turn::Typed | Turn::Phone | Turn::Spoken | Turn::PhoneCall));
     let outcome = crate::agent::in_run(frame, turned).await;
+    drop(asked);
     if turn == Turn::PullRequest {
         // Before the conversation is free, so nothing written after this can go out with the fix.
         super::look_after::after_fix(&st, &sid, outcome.is_ok()).await;
@@ -514,9 +574,20 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
         // What broke this reply would likely break the next one too.
         hold_waiting(&st, &sid, &run_id);
     }
-    st.app.publish_outcome(&sid, &run_id, outcome.as_deref());
+    // On a phone's call the reply is heard, so a model that could not be used is said in one sentence.
+    let on_call = match (&outcome, turn) {
+        (Err(e), Turn::PhoneCall) => crate::events::call_failure_json(e, st.app.events.has_said(&run_id)),
+        _ => None,
+    };
+    match on_call {
+        Some((say, error)) => {
+            st.app.events.publish(&sid, &run_id, say);
+            st.app.events.publish(&sid, &run_id, error);
+        }
+        None => st.app.publish_outcome(&sid, &run_id, outcome.as_deref()),
+    }
     // Nothing is learned from a spoken turn or from a pull request's findings: neither is the owner's typing.
-    if let (Ok(text), Turn::Typed | Turn::SelfStarted) = (&outcome, turn) {
+    if let (Ok(text), Turn::Typed | Turn::Phone | Turn::SelfStarted) = (&outcome, turn) {
         let learned = agent.learn(&session, &message, text).await;
         if !learned.is_empty() {
             st.app.events.publish(&sid, &run_id, json!({"type": "learned", "items": learned}));
@@ -558,7 +629,7 @@ pub(super) async fn ask(State(st): super::S, peer: Option<axum::Extension<Connec
     let sink = st.app.sink_for(&sid, &run_id);
     let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.workspace.clone(), st.app.store.clone(), sink.clone());
     st.app.snapshot_run(&run_id);
-    let outcome = crate::agent::in_run(frame, agent.run_turn(&mut session, &message, &sink)).await;
+    let outcome = crate::agent::in_run(frame, crate::llm::standby::run(crate::llm::standby::Rule { attended: true, ..Default::default() }, agent.run_turn(&mut session, &message, &sink))).await;
     st.app.publish_outcome(&sid, &run_id, outcome.as_deref());
     st.app.publish_run_end(&sid, &run_id);
     let reply = outcome.map_err(|e| super::ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
@@ -567,11 +638,30 @@ pub(super) async fn ask(State(st): super::S, peer: Option<axum::Extension<Connec
 
 #[derive(Deserialize)]
 pub(super) struct ApproveBody {
-    id: String,
-    decision: String,
+    pub(super) id: String,
+    pub(super) decision: String,
 }
 
 pub(super) async fn approve(State(st): super::S, Json(b): Json<ApproveBody>) -> super::ApiResult {
+    settle(&st, b, crate::capability_gate::DESKTOP)
+}
+
+/// The same from a paired phone: no, or yes to this one call when a phone may allow it.
+pub(super) fn approve_from_phone(st: &Arc<super::ServerState>, b: ApproveBody) -> super::ApiResult {
+    if b.decision != "deny" {
+        // An id is never reused and its call never changes, so the check still holds when it is taken.
+        let call = st.approvals.lock().unwrap().get(&b.id).map(|p| (p.session_id.clone(), p.call.clone()));
+        if let Some((sid, call)) = call {
+            if b.decision != "once" || !super::approvals::phone_may_allow(st, &sid, &call) {
+                return Err(super::auth::approve_at_the_mac());
+            }
+        }
+    }
+    settle(st, b, crate::capability_gate::PHONE)
+}
+
+/// Give the answer to the run that waits for it. `surface` is where a yes was given.
+pub(super) fn settle(st: &super::ServerState, b: ApproveBody, surface: &'static str) -> super::ApiResult {
     let Some(pending) = st.approvals.lock().unwrap().remove(&b.id) else {
         return Err(super::ApiError(StatusCode::NOT_FOUND, "That request is no longer waiting for an answer.".into()));
     };
@@ -582,7 +672,7 @@ pub(super) async fn approve(State(st): super::S, Json(b): Json<ApproveBody>) -> 
         _ => (Approval::Deny(None), "deny"),
     };
     st.app.events.publish(&pending.session_id, &pending.run_id, json!({"type": "approval_resolved", "id": b.id, "decision": decision}));
-    let _ = pending.tx.send(answer);
+    let _ = pending.tx.send((answer, surface));
     Ok(Json(json!({"ok": true})))
 }
 
@@ -592,11 +682,22 @@ pub(super) struct SessionBody {
 }
 
 pub(super) async fn cancel(State(st): super::S, Json(b): Json<SessionBody>) -> super::ApiResult {
+    let cancelled = stop_run(&st, &b.session_id, false).await;
+    Ok(Json(json!({"ok": true, "cancelled": cancelled})))
+}
+
+/// Stop a conversation's run and wait until it has. False when none was going. `for_a_call`, only
+/// the answer to something said out loud is stopped, never typed work, and what it had written is
+/// saved, so the next turn knows what was already said.
+pub(super) async fn stop_run(st: &Arc<super::ServerState>, sid: &str, for_a_call: bool) -> bool {
     let (entry, cleared) = {
         let mut running = st.running.lock().unwrap();
-        let entry = running.remove(&b.session_id);
+        if for_a_call && !running.get(sid).is_some_and(|(run_id, _)| st.spoken.lock().unwrap().contains(run_id)) {
+            return false;
+        }
+        let entry = running.remove(sid);
         // Stop means stop: nothing that was waiting starts on its own after this.
-        hold_waiting(&st, &b.session_id, entry.as_ref().map(|(run_id, _)| run_id.as_str()).unwrap_or_default());
+        hold_waiting(st, sid, entry.as_ref().map(|(run_id, _)| run_id.as_str()).unwrap_or_default());
         // Stopped before its approvals are dropped, so a refused approval cannot wake the run for one
         // more step.
         if let Some((run_id, handle)) = &entry {
@@ -606,7 +707,7 @@ pub(super) async fn cancel(State(st): super::S, Json(b): Json<SessionBody>) -> s
         // A new chat must not register its approval between removing the
         // previous run and clearing that previous run's approvals.
         let mut approvals = st.approvals.lock().unwrap();
-        let ids: Vec<String> = approvals.iter().filter(|(_, p)| p.session_id == b.session_id).map(|(id, _)| id.clone()).collect();
+        let ids: Vec<String> = approvals.iter().filter(|(_, p)| p.session_id == sid).map(|(id, _)| id.clone()).collect();
         let cleared: Vec<(String, super::PendingApproval)> = ids.into_iter().filter_map(|id| approvals.remove(&id).map(|p| (id, p))).collect();
         (entry, cleared)
     };
@@ -614,14 +715,18 @@ pub(super) async fn cancel(State(st): super::S, Json(b): Json<SessionBody>) -> s
         st.app.events.publish(&p.session_id, &p.run_id, json!({"type": "approval_resolved", "id": id, "decision": "cancelled"}));
     }
     let Some((run_id, handle)) = entry else {
-        return Ok(Json(json!({"ok": true, "cancelled": false})));
+        return false;
     };
+    st.spoken.lock().unwrap().remove(&run_id);
     // The task may be in the middle of a step on another thread. Once it has stopped it publishes
     // nothing more, so waiting for that keeps `run_end` the run's last event. The run has left
     // `running`, so its end is published by a task of its own: a client that drops this request
     // while it waits cannot leave the run without `run_end`.
+    let (st, sid) = (st.clone(), sid.to_string());
     let ended = tokio::spawn(async move {
         let _ = handle.await;
+        // A team the owner stopped must not count as one a restart cut off.
+        super::team::note_stopped(&st, &sid);
         // An approval that step registered after the ones above were cleared goes too.
         let late: Vec<(String, super::PendingApproval)> = {
             let mut approvals = st.approvals.lock().unwrap();
@@ -631,11 +736,20 @@ pub(super) async fn cancel(State(st): super::S, Json(b): Json<SessionBody>) -> s
         for (id, p) in late {
             st.app.events.publish(&p.session_id, &p.run_id, json!({"type": "approval_resolved", "id": id, "decision": "cancelled"}));
         }
-        st.app.events.publish(&b.session_id, &run_id, json!({"type": "cancelled"}));
-        st.app.publish_run_end(&b.session_id, &run_id);
+        if for_a_call {
+            let said = st.app.events.unfinished_text(&run_id);
+            let saved = said.trim().is_empty() || st.app.store.load_messages(&sid).is_ok_and(|m| m.last().is_some_and(|m| m.role == "assistant" && m.text() == said));
+            if !saved {
+                if let Err(e) = st.app.store.append_message(&sid, &crate::llm::Message::assistant(said)) {
+                    eprintln!("the start of a stopped answer was not saved: {e:#}");
+                }
+            }
+        }
+        st.app.events.publish(&sid, &run_id, json!({"type": "cancelled"}));
+        st.app.publish_run_end(&sid, &run_id);
     });
     let _ = ended.await;
-    Ok(Json(json!({"ok": true, "cancelled": true})))
+    true
 }
 
 // ---------- the event bus, the risk notice, providers and grants ----------
