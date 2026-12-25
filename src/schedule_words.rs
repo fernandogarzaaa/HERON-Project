@@ -5,7 +5,7 @@
 //! page. Nothing here changes what an already accepted phrase means: a phrase is rewritten only when
 //! it uses a word the parser did not know, and anything else is passed through untouched.
 
-use chrono::{DateTime, Datelike, Duration, Local, NaiveTime, Timelike};
+use chrono::{DateTime, Datelike, Duration, Local, NaiveTime, TimeZone, Timelike};
 
 /// Day names and the short forms people type, as cron's day number.
 const DAYS: &[(&str, u32)] = &[
@@ -219,6 +219,33 @@ pub(super) fn plain(expr: &str, now: DateTime<Local>) -> Option<String> {
     changed.then(|| words.join(" "))
 }
 
+/// A task's due date as the to-do list keeps and sorts it: `YYYY-MM-DD`, or `YYYY-MM-DD HH:MM` when
+/// a time was said. "tomorrow", "friday", "next monday 9am" and "in 3 days" are turned into that;
+/// anything else is refused, because a due date kept as loose words is never due, or always overdue.
+pub fn due_date(said: &str, now: DateTime<Local>) -> anyhow::Result<String> {
+    let text = said.trim();
+    let date_only = chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok();
+    let with_time = ["%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"].iter().find_map(|f| chrono::NaiveDateTime::parse_from_str(text, f).ok());
+    if date_only {
+        return Ok(text.to_string());
+    }
+    if let Some(at) = with_time {
+        return Ok(at.format("%Y-%m-%d %H:%M").to_string());
+    }
+    let lower = text.to_lowercase();
+    // A day on its own is that day, not every week: "friday" is due this coming Friday.
+    let first = lower.split_whitespace().next().unwrap_or("");
+    let phrase = if day(first).is_some() { format!("on {lower}") } else if lower == "today" { "today 23:59".to_string() } else { lower.clone() };
+    let refused = || anyhow::anyhow!("could not understand the due date \"{said}\". Give it as YYYY-MM-DD or YYYY-MM-DD HH:MM, or say it like \"tomorrow\", \"friday\", \"next monday 9am\" or \"in 3 days\"");
+    let when = super::parse_when(&phrase, now).map_err(|_| refused())?;
+    if !when.cron.is_empty() {
+        return Err(refused());
+    }
+    let at = Local.timestamp_opt(when.next_run, 0).single().ok_or_else(refused)?;
+    let timed = lower.contains(':') || lower.split_whitespace().any(|w| w.ends_with("am") || w.ends_with("pm") || part_of_day(w).is_some() || matches!(w, "noon" | "midday" | "midnight" | "minutes" | "minute" | "hour" | "hours" | "min" | "mins"));
+    Ok(at.format(if timed { "%Y-%m-%d %H:%M" } else { "%Y-%m-%d" }).to_string())
+}
+
 /// What to say when a phrase after "every" is not understood.
 pub(super) fn every_help(rest: &str) -> String {
     format!("could not understand 'every {rest}'. Try \"every day at 8:00\", \"every morning\", \"every monday at 9\", \"every 2 hours\", \"every month on the 1st\", or a cron line such as \"30 7 * * 1-5\"")
@@ -330,6 +357,28 @@ mod tests {
         assert_eq!(once("2027-01-05"), "2027-01-05 09:00");
         assert_eq!(once("today 23:00").len(), 16);
         assert_eq!(now().hour(), 14);
+    }
+
+    #[test]
+    fn a_due_date_is_kept_as_a_date_the_list_can_sort() {
+        let due = |said: &str| super::due_date(said, now()).unwrap_or_else(|e| panic!("{said}: {e}"));
+        assert_eq!(due("2026-12-30"), "2026-12-30");
+        assert_eq!(due("2026-12-30 14:00"), "2026-12-30 14:00");
+        assert_eq!(due("2026-12-30T14:00:00"), "2026-12-30 14:00");
+        assert_eq!(due("today"), "2026-12-24");
+        assert_eq!(due("tomorrow"), "2026-12-25");
+        assert_eq!(due("Tomorrow at 5pm"), "2026-12-25 17:00");
+        assert_eq!(due("friday"), "2026-12-25");
+        assert_eq!(due("next friday"), "2026-12-25");
+        assert_eq!(due("monday 9am"), "2026-12-28 09:00");
+        assert_eq!(due("in 3 days"), "2026-12-27");
+        assert_eq!(due("in a week"), "2026-12-31");
+        assert_eq!(due("in 2 hours"), "2026-12-24 16:30");
+        assert_eq!(due("tonight"), "2026-12-24 21:00");
+        for loose in ["soon", "every friday", "daily", "end of the month", "30 December", ""] {
+            let err = super::due_date(loose, now()).expect_err(loose).to_string();
+            assert!(err.contains("YYYY-MM-DD"), "{loose}: {err}");
+        }
     }
 
     #[test]

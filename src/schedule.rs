@@ -126,6 +126,7 @@ impl Cron {
 
 #[path = "schedule_words.rs"]
 mod words;
+pub use words::due_date;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct When {
