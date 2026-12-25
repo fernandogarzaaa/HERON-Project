@@ -46,7 +46,7 @@ struct PlacePanel: View {
                     Tile(name: book.scenes[id]?.name ?? id, isOn: place.scene == id, size: CGSize(width: 104, height: 128)) { go(place.moved(to: id)) } picture: { SceneThumb(scene: id) }
                 }
             }
-            HStack(spacing: 10) {
+            SideBySide {
                 Button("Put back") { go(model.place) }.buttonStyle(WideButton(quiet: true))
                 Button("Live here") { keep(place) }.buttonStyle(WideButton())
             }
