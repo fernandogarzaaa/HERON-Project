@@ -381,15 +381,24 @@ impl Memory {
                 echo.or(named).or(nearest)
             }
         };
+        // The confirmed fact the caller says this one corrects. When the new one has to wait for the user,
+        // it is remembered there, and shown with it.
+        let corrects = replaces.and_then(|rid| self.store.get_memory(rid).ok().flatten()).filter(|r| r.confirmed && !other_account(source, &r.source) && !same_words(&content, &r.content));
+        let waits_for = |id: i64| corrects.as_ref().map_or(Ok(()), |r| self.store.set_correction(id, r.id));
         if let Some(old) = target {
             if !confirmed && old.confirmed {
                 // Outside material never rewrites what the user vouched for, not its text, not its
                 // importance. Only the very same words count as a restatement (the loose comparison
                 // below ignores punctuation, so "$1,500" and "$15.00" would pass as one fact).
-                if content == old.content.trim() {
+                if same_words(&content, &old.content) {
                     return Ok(Saved::settled(SaveOutcome::Unchanged(old.id)));
                 }
+                if let Some((waiting, _)) = near.iter().find(|(r, _)| !r.confirmed && same_words(&content, &r.content)) {
+                    waits_for(waiting.id)?;
+                    return Ok(Saved::settled(SaveOutcome::Unchanged(waiting.id)));
+                }
                 let id = self.store.insert_memory(kind, &content, tags, importance, source, Some(&to_blob(&emb)), false, embedder)?;
+                waits_for(id)?;
                 return Ok(Saved::settled(SaveOutcome::Created(id)));
             }
             if !old.confirmed && model_save {
@@ -403,6 +412,7 @@ impl Memory {
                     return Ok(Saved { outcome: SaveOutcome::Updated(old.id), standing: Standing::AlreadyUnconfirmed });
                 }
                 let id = self.store.insert_memory(kind, &content, tags, importance, source, Some(&to_blob(&emb)), false, embedder)?;
+                waits_for(id)?;
                 return Ok(Saved { outcome: SaveOutcome::Created(id), standing: Standing::Unconfirmed });
             }
             let merged_tags = merge_tags(&old.tags, tags);

@@ -84,6 +84,18 @@ final class PhonesTests: XCTestCase {
         XCTAssertEqual(PhoneRequest.stopApproving(id: "a").wire.body, ["on": .flag(false)])
     }
 
+    func test_theWayInFromAwayIsSaidOnlyWhenSomethingIsWrongWithIt() throws {
+        func note(_ relay: String) throws -> String? {
+            try CoreWire.decode(PhoneListing.self, Data(#"{"phones":[],"problem":null,"hosts":["mac.local"],"relay":\#(relay)}"#.utf8)).awayNote
+        }
+        XCTAssertNil(try note(#"{"host":"relay.example","on":true,"problem":null,"full_until":null}"#))
+        let full = try note(#"{"host":"relay.example","on":false,"problem":null,"full_until":1798243200}"#)
+        XCTAssertTrue(try XCTUnwrap(full).contains(Date(timeIntervalSince1970: 1_798_243_200).formatted(date: .omitted, time: .shortened)))
+        XCTAssertTrue(try XCTUnwrap(note(#"{"host":"relay.example","on":false,"problem":"no","full_until":null}"#)).contains("keeps trying"))
+        XCTAssertTrue(try XCTUnwrap(note(#"{"host":null,"on":false,"problem":null,"full_until":null}"#)).contains("Tailscale"))
+        XCTAssertTrue(try XCTUnwrap(note("null")).contains("Tailscale"), "an older core")
+    }
+
     func test_thePictureReadsAsTheLink() throws {
         let link = "heron://pair?v=1&h=mac.local&p=7879&f=\(String(repeating: "AB", count: 32))&c=\(String(repeating: "c", count: 64))"
         let filter = CIFilter(name: "CIQRCodeGenerator", parameters: ["inputMessage": Data(link.utf8), "inputCorrectionLevel": "M"])

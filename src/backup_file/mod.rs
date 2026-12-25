@@ -44,7 +44,7 @@ const FOLDERS: [&str; 2] = ["skills", "plugins"];
 /// is in `MOVES` in tests.rs instead, and a test that writes one of neither kind fails.
 const THIS_COMPUTER: &str = "k GLOB 'grants:*' OR k GLOB 'mcp_pin:*' OR k GLOB 'mcp_off:*' OR k GLOB 'telegram_*' OR k GLOB 'channel_*' OR k GLOB 'bot:*' \
      OR k GLOB 'hook:*' OR k GLOB 'computer:*' OR k GLOB 'link:*' OR k GLOB 'copy:*' OR k GLOB 'copy_of:*' OR k GLOB 'pull:*' OR k GLOB 'runfiles:*' \
-     OR k GLOB 'toolchain:*' OR k GLOB 'cli_version_ok:*' OR k GLOB 'inherit:*' OR k GLOB 'backup:*' OR k GLOB 'phones:*' \
+     OR k GLOB 'toolchain:*' OR k GLOB 'cli_version_ok:*' OR k GLOB 'inherit:*' OR k GLOB 'backup:*' OR k GLOB 'phones:*' OR k GLOB 'job_proc:*' \
      OR k IN ('phones', 'observe_settings', 'followups:settings', 'money:settings', 'allow_rules', 'calls:server', 'risk_notice_version', 'voice_owner_recorded', 'voice_clones', 'mail_local', 'calendar_local', 'wake_listening', 'browser_handoff_paused')";
 const PENDING: &str = ".restore-pending";
 const WORK_PREFIX: &str = ".moving-";
