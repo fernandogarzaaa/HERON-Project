@@ -53,6 +53,7 @@ public struct ApprovalCard: Equatable, Sendable {
         let (kind, id) = switch need.kind {
         case .live(let id): ("live", id)
         case .parked(let id): ("parked", "\(id)")
+        case .job(let id): ("job", "\(id)")
         }
         guard card.v == 2, card.computer == computer.uppercased(), card.phone == phone, card.kind == kind, card.id == id, !card.text.isEmpty else {
             throw LinkError.refused("Your computer sent a question this app doesn't understand. Answer it at your computer.")

@@ -33,6 +33,7 @@ pub use memory::{ForgottenMemory, MemoryItem};
 pub use tasks::Task;
 pub use approvals::ParkedApproval;
 pub use schedules::Schedule;
+pub(crate) use schedules::PHONE_PAUSED_JOBS;
 pub use inbox::InboxItem;
 pub use knowledge::KnowledgeItem;
 pub use suggestions::{Card, NewCard, Suggestion, SuggestionRule};
