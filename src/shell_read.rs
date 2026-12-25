@@ -200,6 +200,11 @@ struct Reader<'a> {
     rules: Rules,
 }
 
+/// An unquoted pattern that begins with `*`, `?` or `[`: the shell can put a name that begins with `-` in its place.
+fn open_glob(word: &Word) -> bool {
+    word.glob && word.text.starts_with(['*', '?', '['])
+}
+
 /// Whether the folder commands start in holds a name that begins with `-`. True when that cannot be told.
 fn has_option_like_names(ctx: &ToolCtx) -> bool {
     let Ok(entries) = std::fs::read_dir(resolve_path(&ctx.workspace, ".")) else { return true };
@@ -237,7 +242,7 @@ impl<'a> Reader<'a> {
                 break;
             }
             if text == "-" || !text.starts_with('-') {
-                open_pattern |= word.glob && text.starts_with(['*', '?', '[']);
+                open_pattern |= open_glob(word);
                 operands.push(word);
                 continue;
             }
@@ -247,8 +252,12 @@ impl<'a> Reader<'a> {
             }
             options.push(text);
             // Which word is the pattern, and whether a folder follows it, depends on this.
+            // An unquoted wildcard here is expanded the same way as a pattern operand.
             if rules.operands == Operands::Pattern && rules.takes_next(name, text) {
-                values.extend(words.next());
+                if let Some(value) = words.next() {
+                    open_pattern |= open_glob(value);
+                    values.push(value);
+                }
             }
         }
         let reader = Reader { name, sub, operands, options, values, open_pattern, rules };
@@ -552,6 +561,31 @@ mod tests {
         }
         // The name cannot stand first in these, so they stay a read.
         for c in ["sort src/*.txt", "cat ./*.txt", "sort -- *.txt", "cat a.txt"] {
+            assert_eq!(reach(c, &ctx), Effect::LocalRead, "{c}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_option_value_pattern_is_no_plain_read_where_a_file_name_could_pass_as_an_option() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        std::fs::create_dir(ws.join("src")).unwrap();
+        for name in ["a.txt", "b.txt", "src/c.txt"] {
+            std::fs::write(ws.join(name), "x").unwrap();
+        }
+        let ctx = ctx(ws);
+        for c in ["rg -e *", "grep --regexp *", "rg -g *", "rg -e foo", "rg -e '*.rs'", "grep --regexp '*.rs'", "rg -g '*.rs' foo"] {
+            assert_eq!(reach(c, &ctx), Effect::LocalRead, "{c}");
+        }
+        // The whole word holds the wildcard, so this is not a plain read.
+        assert_eq!(reach("rg --regexp=*", &ctx), Effect::ProcessExec);
+        std::fs::write(ws.join("-o.txt"), "x").unwrap();
+        for c in ["rg -e *", "grep --regexp *", "rg -g *", "rg --glob *", "grep -e *", "rg --regexp=*"] {
+            assert_eq!(reach(c, &ctx), Effect::ProcessExec, "{c}");
+        }
+        // Quoted or plain values are not expanded by the shell.
+        for c in ["rg -e foo", "rg -e '*.rs'", "grep --regexp '*.rs'", "rg -g '*.rs' foo"] {
             assert_eq!(reach(c, &ctx), Effect::LocalRead, "{c}");
         }
     }
