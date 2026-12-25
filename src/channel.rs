@@ -17,6 +17,8 @@ const MAX_ID_LEN: usize = 160;
 const MAX_TEXT_BYTES: usize = 32 * 1024;
 const MAX_PENDING: i64 = 1000;
 const MAX_ATTEMPTS: i64 = 10;
+/// A message is given up only once it is also this old, so an evening without network loses nothing.
+const GIVE_UP_AFTER_SECS: i64 = 24 * 60 * 60;
 /// Keep terminal deduplication keys long enough to cover ordinary provider replay windows.
 /// Adapters with a longer replay horizon must increase this before they become active.
 const TERMINAL_HISTORY_RETENTION_SECS: i64 = 30 * 24 * 60 * 60;
@@ -880,7 +882,7 @@ impl ChannelStore {
 
     /// Reschedule a delivery that failed for a reason that may pass (network, 5xx, 429).
     /// `not_before` carries the provider's own retry-after, when it gave one. After
-    /// `MAX_ATTEMPTS` the whole logical message is given up together.
+    /// `MAX_ATTEMPTS`, and once it is a day old, the whole logical message is given up together.
     pub fn retry(&self, id: i64, identity: &ChannelIdentity, lease: &str, now: i64, not_before: Option<i64>) -> Result<RetryOutcome> {
         identity.validate()?;
         let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
@@ -888,8 +890,9 @@ impl ChannelStore {
         let Some(previous) = Self::held_attempts(&tx, id, identity, lease)? else {
             return Ok(RetryOutcome::NotHeld);
         };
+        let queued_at: i64 = tx.query_row("SELECT queued_at FROM channel_outbox WHERE id=?1", params![id], |row| row.get(0))?;
         let next = previous + 1;
-        let outcome = if next >= MAX_ATTEMPTS {
+        let outcome = if next >= MAX_ATTEMPTS && now.saturating_sub(queued_at) >= GIVE_UP_AFTER_SECS {
             Self::fail_message(&tx, id, now)?;
             RetryOutcome::GaveUp
         } else {
@@ -1046,6 +1049,26 @@ mod tests {
     }
 
     #[test]
+    fn an_evening_without_network_does_not_lose_a_queued_reply() {
+        let store = ChannelStore::in_memory().unwrap();
+        store.enqueue(&owner(), None, "still here", "reply", 100).unwrap();
+        // Three hours of failed sends, many more than the attempt limit.
+        let mut at = 100;
+        while at < 100 + 3 * 60 * 60 {
+            let claim = store.due(ChannelKind::Telegram, "bot-1", at, 10).unwrap();
+            if let Some(msg) = claim.first() {
+                assert_eq!(store.retry(msg.id, &owner(), &msg.lease, at, None).unwrap(), RetryOutcome::Scheduled);
+            }
+            at += 60;
+        }
+        assert_eq!(store.count_failed().unwrap(), 0);
+        let claim = store.due(ChannelKind::Telegram, "bot-1", at + 300, 10).unwrap();
+        assert_eq!(claim[0].text, "still here", "it is sent when the network is back");
+        // A day later it is given up, as before.
+        assert_eq!(store.retry(claim[0].id, &owner(), &claim[0].lease, 100 + GIVE_UP_AFTER_SECS, None).unwrap(), RetryOutcome::GaveUp);
+    }
+
+    #[test]
     fn a_reply_that_keeps_failing_is_given_up_whole_and_never_sent_tail_first() {
         let store = ChannelStore::in_memory().unwrap();
         store.enqueue_parts(&owner(), None, &["head".into(), "tail".into()], "reply", 100).unwrap();
@@ -1056,7 +1079,7 @@ mod tests {
             assert_eq!(claim.len(), 1, "only the head is ever offered");
             assert_eq!(claim[0].text, "head");
             outcome = store.retry(claim[0].id, &owner(), &claim[0].lease, at, None).unwrap();
-            at += 1000;
+            at += 10_000;
         }
         assert_eq!(outcome, RetryOutcome::GaveUp);
         assert!(store.due(ChannelKind::Telegram, "bot-1", at, 10).unwrap().is_empty());
@@ -1332,7 +1355,7 @@ mod tests {
         assert_eq!(store.count_pending().unwrap(), 0);
         let second = store.enqueue(&expected, None, "Reply", "reply-2", 100).unwrap();
         for i in 0..MAX_ATTEMPTS {
-            let at = 100 + i * 1000;
+            let at = 100 + i * 10_000;
             let claimed = store.due(ChannelKind::Telegram, "bot-1", at, 10).unwrap();
             assert_eq!(claimed.len(), 1);
             assert_eq!(claimed[0].id, second);
