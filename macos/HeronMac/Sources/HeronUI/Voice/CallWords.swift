@@ -30,7 +30,7 @@ enum CallWords {
     /// Said while listening. They don't ask the agent to stop.
     private static let nods: Set<String> = ["ah", "aha", "cool", "hm", "hmm", "huh", "mhm", "mm", "nice", "oh", "ok", "okay", "right", "sure",
                                             "uh", "um", "wow", "yeah", "yep", "yes"]
-    private static let stops: Set<String> = ["be quiet", "hang on", "hold on", "no", "quiet", "stop", "wait"]
+    static let stops: Set<String> = ["be quiet", "hang on", "hold on", "no", "quiet", "stop", "wait"]
     private static let assents: Set<String> = ["absolutely", "ahead", "allow", "always", "approve", "approved", "confirm", "definitely", "do", "fine", "go",
                                                "good", "it", "once", "please", "sounds", "that", "that's"]
     private static let farewells: Set<String> = ["bye", "bye bye", "end call", "end the call", "goodbye", "hang up"]

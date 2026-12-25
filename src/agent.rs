@@ -378,6 +378,8 @@ pub(crate) const DELEGATE: &str = "delegate";
 pub const GATE_RUNNING: &str = "Not run: the same call is being run again from Approvals right now.";
 /// Why a call whose interrupted copy waits is not run when no person can answer now.
 pub const GATE_WAITING: &str = "Not run: an interrupted copy of this call is waiting for the user in Approvals.";
+/// Outside content came in between the moment the owner's phone showed a call and their yes.
+const CHANGED_SINCE_SHOWN: &str = "This changed after the user looked at it on their phone, so it was not done.";
 /// Why a call the owner allowed is not run after all.
 pub(crate) const CHANGED_WHILE_ASKED: &str = "the user allowed this, but what it would change is no longer what the question showed, so it was not done. Look at the current state and ask again if it is still needed";
 /// The start of the forced ask's detail.
@@ -634,7 +636,7 @@ fn seal_untrusted_preview(tool: &str, original: &str, preview: String, tainted: 
 
 impl Agent {
     fn ctx(&self, session_id: &str) -> ToolCtx {
-        ToolCtx { workspace: self.workspace.clone(), store: self.store.clone(), memory: self.memory.clone(), session_id: session_id.to_string(), cfg: self.cfg.clone(), tainted: Default::default(), seen_urls: Default::default() }
+        ToolCtx { workspace: self.workspace.clone(), store: self.store.clone(), memory: self.memory.clone(), session_id: session_id.to_string(), cfg: self.cfg.clone(), tainted: Default::default(), seen_urls: Default::default(), from_phone: self.policy.is_for_phone() }
     }
 
     pub fn tool_ctx(&self, session_id: &str) -> ToolCtx {
@@ -1496,6 +1498,10 @@ impl Agent {
                 if let Some(surface) = self.approver.approval_surface() {
                     crate::capability_gate::note_approval_surface(&ctx.session_id, surface);
                 }
+                if crate::capability_gate::changed_since_signed(ctx) {
+                    deny(credential_decision(risk, "denied-by-policy"), CHANGED_SINCE_SHOWN, format!("blocked: {CHANGED_SINCE_SHOWN}"));
+                    return Done::clean(format!("Permission denied: {CHANGED_SINCE_SHOWN} Ask for it again if it is still needed."), Settled::Refused);
+                }
             }
             let capability = match crate::capability_gate::token_for_execution(self.policy.as_ref(), narrowing.as_ref(), &Call { tool: name, summary: &summary, effect: risk, read_target: target.as_deref() }, &args, ctx, decision, None) {
                 Ok(token) => token,
@@ -2121,6 +2127,7 @@ pub(crate) mod tests {
             cfg: agent.cfg.clone(),
             tainted: session.tainted.clone(),
             seen_urls: Default::default(),
+            from_phone: false,
         };
         let verdict = Policy::new(Mode::Auto, &["*".into()], &[]).decide(&Call { tool: "remember", summary: "save a fact", effect: Effect::LocalStateWrite, read_target: None }, &ctx);
         assert!(matches!(verdict, Verdict::Ask), "{verdict:?}");

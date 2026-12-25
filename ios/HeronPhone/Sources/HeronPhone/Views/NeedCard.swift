@@ -1,0 +1,183 @@
+#if os(iOS)
+import SwiftUI
+
+/// One thing to answer, shown whole: nobody should allow what they could not read. For a signed yes everything here comes
+/// from the card that is signed, and nothing from anywhere else.
+struct NeedCard: View {
+    let model: PhoneModel
+    let need: Need
+    @State private var card: ApprovalCard?
+    @State private var cardAt = Date.distantPast
+    @State private var changed = false
+    /// The computer didn't send the card.
+    @State private var failed = false
+    @State private var setsUp = false
+    @State private var signing = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label { Text(card?.title ?? need.title(who: model.who(need))).font(.headline) } icon: { Image(systemName: symbol).foregroundStyle(Look.waiting) }
+            if changed { Text("This changed. Look at it again.").font(.subheadline.weight(.semibold)).foregroundStyle(Look.waiting) }
+            if let card { signed(card) } else { plain }
+            HStack(alignment: .top, spacing: 10) {
+                Button("Don't allow") { Task { await model.answer(need, allow: false) } }.buttonStyle(WideButton(quiet: true))
+                if let card {
+                    Button("Allow once with \(Owner.face)") { allow(card) }.buttonStyle(WideButton())
+                } else if need.phoneMayAllow, !need.phoneMaySign, let way = Owner.way {
+                    Button("Allow once with \(way)") { Task { await model.answer(need, allow: true) { await Owner.confirm("Allow this on your computer") } } }.buttonStyle(WideButton())
+                } else if model.isDemo {
+                    // Nothing real happens in the demo, so it also works on a phone without a passcode.
+                    Button("Allow once") { Task { await model.answer(need, allow: true) } }.buttonStyle(WideButton())
+                }
+            }
+        }
+        .disabled(signing || model.answering.contains(need.id))
+        .padding(16)
+        .background(Look.window, in: .rect(cornerRadius: 20))
+        .overlay { RoundedRectangle(cornerRadius: 20).stroke(Look.waitingMark, lineWidth: 1.5) }
+        .task(id: "\(need.id) \(need.phoneMaySign)") { if need.phoneMaySign { await draw() } }
+        .sheet(isPresented: $setsUp) { ApproveSetup(model: model) }
+    }
+
+    @ViewBuilder
+    private func signed(_ card: ApprovalCard) -> some View {
+        if card.tainted { outside }
+        ForEach(card.warnings, id: \.self) { warning in
+            Label(warning, systemImage: "exclamationmark.triangle").font(.subheadline.weight(.medium)).foregroundStyle(Look.danger)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                .background(Look.dangerSoft, in: .rect(cornerRadius: 12))
+        }
+        if let says = card.says {
+            Text("What Heron says this does").font(.subheadline.weight(.medium))
+            CodeBox(text: says, wraps: true)
+            Text("Exactly what it asks for").font(.subheadline.weight(.medium))
+        }
+        CodeBox(text: card.text, wraps: true)
+        VStack(alignment: .leading, spacing: 3) {
+            Text("Tool: \(card.tool)")
+            if let target = card.target { Text("Reaches: \(target)") }
+            if let folder = card.folder { Text("In: \(folder)") }
+        }
+        .font(.footnote).foregroundStyle(Look.ink2)
+    }
+
+    @ViewBuilder
+    private var plain: some View {
+        Text(need.summary).font(need.tool == "shell" ? .callout.monospaced() : .callout)
+        if !need.detail.isEmpty && need.detail != need.summary { CodeBox(text: need.detail, wraps: true) }
+        if need.tainted { outside }
+        if need.phoneMaySign, failed {
+            Text("Your computer didn't send all of it.").font(.subheadline).foregroundStyle(Look.ink2)
+            Button("Try again") { Task { await draw() } }.fontWeight(.semibold)
+        } else if need.phoneMaySign {
+            HStack(spacing: 10) { ProgressView(); Text("Asking your computer for all of it").foregroundStyle(Look.ink2) }.font(.subheadline)
+        } else if !need.phoneMayAllow {
+            if model.canSign, model.approving != .on {
+                Button(model.approving == .waiting ? "Show the six numbers" : "Allow things from this iPhone") { setsUp = true }.fontWeight(.semibold)
+            }
+            Label("Allow this at your computer. From the phone you can only say no.", systemImage: "laptopcomputer").font(.subheadline).foregroundStyle(Look.ink2)
+        } else if Owner.way == nil, !model.isDemo {
+            Text("Set a passcode on this phone to allow things from here.").font(.footnote).foregroundStyle(Look.ink2)
+        }
+    }
+
+    private var outside: some View {
+        Label("Heron read something from outside before asking this.", systemImage: "exclamationmark.circle")
+            .font(.subheadline).foregroundStyle(Look.outside)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+            .background(Look.outsideSoft, in: .rect(cornerRadius: 12))
+    }
+
+    private var symbol: String {
+        switch card?.tool ?? need.tool {
+        case "shell": "terminal"
+        case "write_file", "edit_file": "doc.badge.ellipsis"
+        case let t where t.contains("mail"): "envelope"
+        case let t where t.contains("calendar"): "calendar"
+        default: "hand.raised"
+        }
+    }
+
+    private func draw() async {
+        failed = false
+        guard let new = await model.card(for: need) else {
+            (card, failed) = (nil, true)
+            return
+        }
+        if let card, !card.shows(new) { changed = true }
+        (card, cardAt) = (new, .now)
+    }
+
+    private func allow(_ shown: ApprovalCard) {
+        signing = true
+        Task {
+            defer { signing = false }
+            var card = shown
+            // The computer takes a card for two minutes. A fresh one that says the same is as good.
+            if Date.now.timeIntervalSince(cardAt) > 80 {
+                await draw()
+                guard let new = self.card, shown.shows(new) else { return }
+                card = new
+            }
+            if await !model.allow(need, card), model.needs.contains(where: { $0.id == need.id }) { await draw() }
+        }
+    }
+}
+
+/// Turning on yes with Face ID: a key on this phone, and six numbers typed at the computer.
+struct ApproveSetup: View {
+    let model: PhoneModel
+    @State private var working = false
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            switch model.approving {
+            case .on:
+                Text("This iPhone can allow things").font(Look.panelTitle)
+                Text("Heron shows you all of what it wants to do, and waits for your face each time. You can switch this off on your computer, in Settings, then Phone.").foregroundStyle(Look.ink2)
+                Spacer(minLength: 0)
+                Button("Done") { dismiss() }.buttonStyle(WideButton())
+            case .waiting where model.digits != nil:
+                Text("Type these at your computer").font(Look.panelTitle)
+                Text("Open \(AppName.text) on \(model.computerName), then Settings, then Phone. The numbers work for five minutes.").foregroundStyle(Look.ink2)
+                Text(spaced).font(.system(size: 46, weight: .semibold, design: .rounded).monospacedDigit()).frame(maxWidth: .infinity).padding(.vertical, 18)
+                    .minimumScaleFactor(0.6).lineLimit(1)
+                    .accessibilityLabel((model.digits ?? "").map(String.init).joined(separator: " "))
+                Spacer(minLength: 0)
+                Button("Later") { dismiss() }.buttonStyle(WideButton(quiet: true))
+                Button("Make new numbers") { start() }.fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 44)
+            case .off, .waiting:
+                Text("Allow things from this iPhone?").font(Look.panelTitle)
+                Text("When Heron needs your yes, such as to send an email, run a command or delete a file, you can give it here with \(Owner.face).")
+                Text("You always see all of it first, and one yes is for one thing. Without this, you give your yes at the computer.").foregroundStyle(Look.ink2)
+                Spacer(minLength: 0)
+                if model.canSign { Button("Turn on with \(Owner.face)") { start() }.buttonStyle(WideButton()) } else {
+                    Text("Set up Face ID or Touch ID on this phone first.").font(.subheadline).foregroundStyle(Look.ink2)
+                }
+                Button("Not now") { dismiss() }.buttonStyle(WideButton(quiet: true))
+            }
+        }
+        .disabled(working)
+        .padding(24)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .foregroundStyle(Look.ink)
+        .background(Look.window)
+        .modifier(Around(model: model))
+        .presentationDetents([.medium, .large])
+    }
+
+    private var spaced: String {
+        let digits = model.digits ?? ""
+        return "\(digits.prefix(3)) \(digits.dropFirst(3))"
+    }
+
+    private func start() {
+        working = true
+        Task {
+            await model.startApproving()
+            working = false
+        }
+    }
+}
+#endif

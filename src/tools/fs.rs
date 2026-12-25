@@ -1055,7 +1055,7 @@ mod undo_tests {
 
     fn ctx(ws: &Path) -> ToolCtx {
         let store = Store::in_memory().unwrap();
-        ToolCtx { workspace: dunce::canonicalize(ws).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "s".into(), cfg: Arc::new(Config::default()), tainted: Default::default(), seen_urls: Default::default() }
+        ToolCtx { workspace: dunce::canonicalize(ws).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "s".into(), cfg: Arc::new(Config::default()), tainted: Default::default(), seen_urls: Default::default(), from_phone: false }
     }
 
     #[tokio::test]
@@ -1388,7 +1388,7 @@ mod read_gate_tests {
     fn ctx(ws: &Path, home: &Path) -> ToolCtx {
         let store = Store::in_memory().unwrap();
         let cfg = Config { home: home.to_path_buf(), ..Default::default() };
-        ToolCtx { workspace: dunce::canonicalize(ws).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "s".into(), cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default() }
+        ToolCtx { workspace: dunce::canonicalize(ws).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "s".into(), cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default(), from_phone: false }
     }
 
     fn dirs() -> (tempfile::TempDir, PathBuf, PathBuf) {
@@ -1454,7 +1454,7 @@ mod tier_tests {
     fn ctx(ws: &Path, home: &Path) -> ToolCtx {
         let store = Store::in_memory().unwrap();
         let cfg = Config { home: home.to_path_buf(), ..Default::default() };
-        ToolCtx { workspace: dunce::canonicalize(ws).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "s".into(), cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default() }
+        ToolCtx { workspace: dunce::canonicalize(ws).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "s".into(), cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default(), from_phone: false }
     }
 
     fn dirs_for_test() -> (tempfile::TempDir, PathBuf, PathBuf) {

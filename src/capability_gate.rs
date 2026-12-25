@@ -97,8 +97,9 @@ pub(crate) struct ApprovalProof {
     nonce: String,
     expires_at: i64,
     tainted: bool,
-    /// High-risk work from a phone session is approved at the Mac, not on the phone.
-    approved_on_desktop: bool,
+    /// High-risk work from a phone session is approved at the Mac, or on a paired phone with its
+    /// owner's signature.
+    by_the_owner: bool,
 }
 
 pub(crate) enum Grant<'a> {
@@ -313,6 +314,7 @@ pub(crate) fn admit_owner_undo(store: &crate::store::Store, session_id: &str, pa
         cfg: std::sync::Arc::new(crate::config::Config::default()),
         tainted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(store.kv_get(&format!("tainted:{session_id}")).is_some())),
         seen_urls: Default::default(),
+        from_phone: false,
     };
     let args = serde_json::json!({ "path": path });
     let policy = Policy::new(crate::permissions::Mode::Yolo, &[], &[]);
@@ -336,6 +338,7 @@ pub(crate) fn admit_owner_restore(store: &crate::store::Store, session_id: &str,
         cfg: std::sync::Arc::new(crate::config::Config::default()),
         tainted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(store.kv_get(&format!("tainted:{session_id}")).is_some())),
         seen_urls: Default::default(),
+        from_phone: false,
     };
     let args = serde_json::json!({ "path": path });
     let policy = Policy::new(crate::permissions::Mode::Yolo, &[], &[]);
@@ -368,14 +371,14 @@ pub struct CapabilityGate;
 impl CapabilityGate {
     /// Record the binding on an approval that has already been given. Does not
     /// spend the nonce; [`CapabilityGate::mint`] does, so a proof mints once.
-    pub(crate) fn bind(approval_id: &str, action_hash: &str, surface: &str, nonce: &str, expires_at: i64, tainted: bool, approved_on_desktop: bool) -> Result<ApprovalProof, GateError> {
+    pub(crate) fn bind(approval_id: &str, action_hash: &str, surface: &str, nonce: &str, expires_at: i64, tainted: bool, by_the_owner: bool) -> Result<ApprovalProof, GateError> {
         if approval_id.is_empty() || action_hash.is_empty() || surface.is_empty() || nonce.is_empty() {
             return Err(GateError::Unbound);
         }
         if expires_at <= now_ts() {
             return Err(GateError::Expired);
         }
-        Ok(ApprovalProof { approval_id: approval_id.to_string(), action_hash: action_hash.to_string(), surface: surface.to_string(), nonce: nonce.to_string(), expires_at, tainted, approved_on_desktop })
+        Ok(ApprovalProof { approval_id: approval_id.to_string(), action_hash: action_hash.to_string(), surface: surface.to_string(), nonce: nonce.to_string(), expires_at, tainted, by_the_owner })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -392,7 +395,7 @@ impl CapabilityGate {
         if desktop_only(call.tool, call.effect) && surface != "desktop" {
             match grant {
                 Grant::Auto => return Err(GateError::DesktopOnly),
-                Grant::Approved(proof) if !proof.approved_on_desktop => return Err(GateError::DesktopOnly),
+                Grant::Approved(proof) if !proof.by_the_owner => return Err(GateError::DesktopOnly),
                 Grant::Approved(_) => {}
             }
         }
@@ -441,6 +444,29 @@ pub(crate) fn bound_hash(kind: ActionKind, target: &str, tool: &str, args_hash: 
     crate::util::sha256_hex(material.as_bytes())
 }
 
+/// Where a yes was given: at this computer.
+pub(crate) const DESKTOP: &str = "desktop";
+/// On another device, with nothing that proves its owner was there.
+pub(crate) const PHONE: &str = "phone";
+/// On a paired phone, signed after Face ID, for a call that was shown with or without outside content.
+const SIGNED_CLEAN: &str = "phone, signed";
+const SIGNED_TAINTED: &str = "phone, signed after outside content";
+
+pub(crate) fn signed_on_phone(tainted: bool) -> &'static str {
+    if tainted { SIGNED_TAINTED } else { SIGNED_CLEAN }
+}
+
+/// Whether a signed yes was just recorded for this conversation, and outside content came into it
+/// since the owner was shown the call. Such a yes is for something else, so the call is asked again.
+pub(crate) fn changed_since_signed(ctx: &ToolCtx) -> bool {
+    let shown = match approval_surfaces().get(&ctx.session_id).map(String::as_str) {
+        Some(SIGNED_CLEAN) => false,
+        Some(SIGNED_TAINTED) => true,
+        _ => return false,
+    };
+    shown != ctx.tainted.load(Ordering::SeqCst)
+}
+
 /// Record the surface that approved the call about to run. Missing means it was not the Mac.
 pub(crate) fn note_approval_surface(session_id: &str, surface: &str) {
     approval_surfaces().insert(session_id.to_string(), surface.to_string());
@@ -458,9 +484,11 @@ fn approval_surfaces() -> std::sync::MutexGuard<'static, HashMap<String, String>
 /// Mint the token for a call the agent has already decided to run.
 /// `decision == "allowed"` is an auto grant. Any other executing decision is an approval.
 ///
-/// An approval counts as given at the Mac only when the approver recorded that surface.
+/// An approval counts as the owner's own only when the approver recorded the Mac, or a phone's signature.
 /// A missing record does not. A high-risk call from a session with no origin is not desktop.
 pub fn token_for_execution(policy: &Policy, narrowing: Option<&Narrowing>, call: &Call<'_>, args: &Value, ctx: &ToolCtx, decision: &str, approval_id: Option<&str>) -> Result<Option<ApprovedToken>, GateError> {
+    // Taken for every approved call, so it never stands in for a later one.
+    let recorded = if decision == "allowed" { None } else { take_approval_surface(&ctx.session_id) };
     let Some(kind) = ActionKind::for_tool(call.tool) else {
         return Ok(None);
     };
@@ -473,9 +501,8 @@ pub fn token_for_execution(policy: &Policy, narrowing: Option<&Narrowing>, call:
     let id = approval_id.filter(|id| !id.is_empty()).map(str::to_string).unwrap_or_else(fresh_id);
     let nonce = fresh_id();
     let hash = bound_hash(kind, &target, call.tool, &crate::journal::args_hash(args), &surface, tainted);
-    let recorded = take_approval_surface(&ctx.session_id);
-    let on_desktop = recorded.as_deref() == Some("desktop");
-    let proof = CapabilityGate::bind(&id, &hash, &surface, &nonce, now_ts() + APPROVAL_TTL_SECS, tainted, on_desktop)?;
+    let by_the_owner = matches!(recorded.as_deref(), Some(DESKTOP | SIGNED_CLEAN | SIGNED_TAINTED));
+    let proof = CapabilityGate::bind(&id, &hash, &surface, &nonce, now_ts() + APPROVAL_TTL_SECS, tainted, by_the_owner)?;
     CapabilityGate::mint(policy, call, args, ctx, kind, &target, Grant::Approved(&proof), narrowing).map(Some)
 }
 
@@ -640,6 +667,13 @@ mod tests {
         note_approval_surface(&ctx.session_id, "desktop");
         let mac = token_for_execution(&policy, None, &call, &args, &ctx, "approved", None);
         assert!(mac.is_ok(), "{mac:?}");
+        note_approval_surface(&ctx.session_id, PHONE);
+        assert!(matches!(token_for_execution(&policy, None, &call, &args, &ctx, "approved", None), Err(GateError::DesktopOnly)), "a phone's yes without a signature");
+        for tainted in [false, true] {
+            note_approval_surface(&ctx.session_id, signed_on_phone(tainted));
+            assert_eq!(changed_since_signed(&ctx), tainted, "the conversation is clean");
+            assert!(token_for_execution(&policy, None, &call, &args, &ctx, "approved", None).is_ok());
+        }
     }
 
     #[test]
