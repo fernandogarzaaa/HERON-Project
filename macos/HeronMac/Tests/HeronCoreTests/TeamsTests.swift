@@ -11,11 +11,17 @@ final class TeamsTests: XCTestCase {
             "members": .array([.object(["agent": .string("mango")]), .object(["account": .string("settings")])]),
             "roles": .object(["lead": .number(1), "builder": .number(0), "reviewer": .number(1), "researcher": .number(1)])
         ]))
+        guard case .object(let copied)? = TeamRequest.start(goal: "Add tests", [.heron], nil, copy: TeamCopy(folder: "/work/site")).wire.body else { return XCTFail("a start is an object") }
+        XCTAssertEqual(copied["copy"], .bool(true))
+        XCTAssertEqual(copied["folder"], .string("/work/site"))
         XCTAssertEqual(TeamRequest.signInCode("work", "abc").wire.path, "/accounts/work/login/code")
         XCTAssertEqual(TeamRequest.removeAccount("a/b").wire.path, "/accounts/a%2Fb")
         let keyless = TeamRequest.addAccount(ModelAccountDraft(name: "Work", provider: "claude-cli", model: "")).wire.body
         guard case .object(let fields)? = keyless else { return XCTFail("a draft is an object") }
         XCTAssertNil(fields["key"], "no key typed, so none is sent")
+        let connect = TeamRequest.connectKey("k", provider: "openai", model: "").wire
+        XCTAssertEqual(connect.path, "/accounts/key")
+        XCTAssertEqual(connect.body, .object(["key": .string("k"), "provider": .string("openai"), "model": .string("")]))
     }
 
     func test_aPlanSaysWhyABotSuitsARole() async throws {

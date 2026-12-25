@@ -4,7 +4,7 @@ import HeronCore
 import Speech
 
 /// The Mac's microphone and on-device speech recognition.
-/// Buffers live in the recognition request. Nothing is written to a file.
+/// Buffers live in the recognition request (`CallEars`). Nothing is written to a file.
 ///
 /// With a `SharedAudioEngine` the microphone is read on the engine Heron speaks on, with voice processing on, so
 /// Heron's own voice is taken out of what Talk hears. Without one it has an engine of its own.
@@ -12,8 +12,7 @@ public final class SystemTalkCapture: TalkCapture, @unchecked Sendable {
     private let lock = NSLock()
     private let shared: SharedAudioEngine?
     private var engine: AVAudioEngine?
-    private var request: SFSpeechAudioBufferRecognitionRequest?
-    private var task: SFSpeechRecognitionTask?
+    private var ears: CallEars?
 
     public init(shared: SharedAudioEngine? = nil) { self.shared = shared }
 
@@ -33,58 +32,56 @@ public final class SystemTalkCapture: TalkCapture, @unchecked Sendable {
     }
 
     public func start(onUtterance: @escaping @Sendable (HeardPhrase) -> Void) throws {
+        try startCall(onWords: { _ in }, onUtterance: onUtterance, onProblem: { _ in })
+    }
+
+    public func startCall(onWords: @escaping @Sendable (String) -> Void, onUtterance: @escaping @Sendable (HeardPhrase) -> Void,
+                          onProblem: @escaping @Sendable (String) -> Void) throws {
         guard let recognizer = SFSpeechRecognizer(), recognizer.supportsOnDeviceRecognition else {
             throw VoiceSessionError.unavailable
         }
-        let request = SFSpeechAudioBufferRecognitionRequest()
-        request.requiresOnDeviceRecognition = true
-        request.shouldReportPartialResults = true
-        // The buffer is appended to the in-memory request and then dropped. There is no file.
-        let audioStart = AudioStart()
-        let append: @Sendable (AVAudioPCMBuffer) -> Void = { buffer in
-            audioStart.mark(buffer)
-            request.append(buffer)
+        // One listener at a time: whatever was open closes first.
+        if lock.withLock({ self.ears }) != nil { stop() }
+        let ears = CallEars(recognizer: recognizer, onWords: onWords, onUtterance: onUtterance, onProblem: onProblem)
+        let engine = try openMicrophone { ears.hear($0) }
+        ears.open()
+        lock.withLock {
+            self.engine = engine
+            self.ears = ears
         }
-        var engine: AVAudioEngine?
+    }
+
+    public var level: Float { lock.withLock { ears }?.level ?? 0 }
+
+    public func setMuted(_ on: Bool) { lock.withLock { ears }?.setMuted(on) }
+
+    /// The microphone, on the engine Heron speaks on when there is one. Returns the engine that was opened just for it.
+    private func openMicrophone(_ deliver: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws -> AVAudioEngine? {
         if let shared {
-            try shared.startCapture(append)
-        } else {
-            try SystemSideEffects.refuse("the microphone")
-            let own = AVAudioEngine()
-            let input = own.inputNode
-            let format = input.outputFormat(forBus: 0)
-            input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in append(buffer) }
-            own.prepare()
-            try own.start()
-            engine = own
+            try shared.startCapture(deliver)
+            return nil
         }
-        let task = recognizer.recognitionTask(with: request) { result, _ in
-            guard let result, result.isFinal else { return }
-            let transcription = result.bestTranscription
-            let first = transcription.segments.first.flatMap { $0.duration > 0 ? $0.timestamp : nil }
-            onUtterance(HeardPhrase(words: transcription.formattedString, startMs: audioStart.hostMs(after: first)))
-        }
-        lock.lock()
-        self.engine = engine
-        self.request = request
-        self.task = task
-        lock.unlock()
+        try SystemSideEffects.refuse("the microphone")
+        let own = AVAudioEngine()
+        let input = own.inputNode
+        input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in deliver(buffer) }
+        own.prepare()
+        try own.start()
+        return own
     }
 
     public func stop() {
-        lock.lock()
-        let engine = self.engine
-        let request = self.request
-        let task = self.task
-        self.engine = nil
-        self.request = nil
-        self.task = nil
-        lock.unlock()
+        let (engine, ears) = lock.withLock { () -> (AVAudioEngine?, CallEars?) in
+            defer {
+                self.engine = nil
+                self.ears = nil
+            }
+            return (self.engine, self.ears)
+        }
         shared?.stopCapture()
         engine?.inputNode.removeTap(onBus: 0)
         engine?.stop()
-        request?.endAudio()
-        task?.cancel()
+        ears?.close()
     }
 
     private enum Answer { case granted, denied }
@@ -111,25 +108,5 @@ public final class SystemTalkCapture: TalkCapture, @unchecked Sendable {
         case .denied, .restricted, .notDetermined: return .denied
         @unknown default: return .denied
         }
-    }
-}
-
-/// When the recognizer's audio began on the host clock. Segment timestamps count from the request's first buffer.
-private final class AudioStart: @unchecked Sendable {
-    private let lock = NSLock()
-    private var startMs: Int64?
-
-    /// The first buffer arrives once it has been recorded, so its length is taken off.
-    func mark(_ buffer: AVAudioPCMBuffer) {
-        lock.withLock {
-            guard startMs == nil else { return }
-            let lengthMs = Int64(Double(buffer.frameLength) / max(buffer.format.sampleRate, 1) * 1_000)
-            startMs = HostClock.nowMs() - lengthMs
-        }
-    }
-
-    func hostMs(after offset: TimeInterval?) -> Int64? {
-        guard let offset else { return nil }
-        return lock.withLock { startMs.map { $0 + Int64(offset * 1_000) } }
     }
 }

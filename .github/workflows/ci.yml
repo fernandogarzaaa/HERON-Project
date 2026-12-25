@@ -50,6 +50,11 @@ jobs:
         # Exercise the real OS backend with disposable, profile-isolated keys.
         # Keep this required: a locked/unavailable backend is not a passing gate.
         run: cargo test --locked --lib -- --ignored --exact config::tests::connector_vault_live_round_trip oauth::tests::reconnecting_the_same_account_keeps_its_data_vault_live
+      - name: What Apple would refuse in the iPhone app
+        if: runner.os == 'Linux'
+        run: |
+          python3 packaging/ios/review_check.py
+          python3 -m unittest discover -s packaging/ios
       - name: Linux installer smoke test
         if: runner.os == 'Linux'
         run: bash tests/linux-install-smoke.sh
@@ -76,8 +81,15 @@ jobs:
         if: runner.os == 'macOS' && github.event_name == 'pull_request'
         timeout-minutes: 20
         run: |
+          swift test --package-path shared/HeronAvatar
+          swift test --package-path shared/HeronPlaces
           swift test --package-path macos/HeronMac
           swift test --package-path ios/HeronPhone
+      - name: Build the iPhone app
+        # Unsigned, for the simulator: the screens compile only for iOS, so the Swift tests don't cover them.
+        if: runner.os == 'macOS' && github.event_name == 'pull_request'
+        timeout-minutes: 10
+        run: xcodebuild -project ios/Heron/Heron.xcodeproj -scheme Heron -destination 'generic/platform=iOS Simulator' -quiet CODE_SIGNING_ALLOWED=NO build
       - name: Build the unsigned app
         if: runner.os == 'macOS' && github.event_name == 'pull_request'
         run: bash packaging/macos/build-app.sh --unsigned

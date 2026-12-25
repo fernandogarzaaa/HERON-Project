@@ -4,7 +4,7 @@
 #   ./packaging/linux/build.sh
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-cargo build --release --bins
+cargo build --locked --release --bins
 OUT=dist/Heron-linux-x64
 rm -rf "$OUT" dist/Heron-linux-x64.tar.gz
 mkdir -p "$OUT"

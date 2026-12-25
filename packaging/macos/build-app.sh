@@ -8,6 +8,7 @@
 #   --unsigned  ad-hoc signature only (Apple silicon needs one to run). No identity, no notarization.
 #   --sign      Developer ID signature with the hardened runtime, then notarize and staple the app
 #               and the DMG. Needs CODESIGN_IDENTITY, ASC_KEY_PATH, ASC_KEY_ID and ASC_ISSUER_ID.
+#               NOTARY_TIMEOUT (default 90m) limits each wait for Apple. See docs/apple-signing.md.
 #   --self-signed  signs the app, heron-cli and Sparkle's code with the one stable self-signed
 #               certificate (CODESIGN_IDENTITY, made by make-signing-cert.sh), hardened runtime and
 #               entitlements as in --sign, but no timestamp and no notarization. The designated
@@ -53,6 +54,11 @@ if [ "$MODE" = sign ]; then
     exit 2
   fi
   [ -f "$ASC_KEY_PATH" ] || { echo "ASC_KEY_PATH ($ASC_KEY_PATH) is not a file" >&2; exit 2; }
+  # Apple notarizes only Developer ID signatures, so any other certificate would fail an hour from now.
+  identities=$(security find-identity -v -p codesigning)
+  matching=$(grep -F -- "$CODESIGN_IDENTITY" <<<"$identities" || true)
+  grep -q '"Developer ID Application: ' <<<"$matching" \
+    || { echo "--sign needs a valid 'Developer ID Application' certificate and its private key in the keychain; CODESIGN_IDENTITY names none" >&2; exit 2; }
 fi
 
 VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
@@ -72,11 +78,11 @@ else
 fi
 TARGETS="aarch64-apple-darwin x86_64-apple-darwin"
 
-# 0. Kokoro's model and default voice, fetched once and checked against packaging/macos/kokoro.sha256.
-# The pins must equal KOKORO_SHA256 and KOKORO_HEART_SHA256 in src/speech.rs, which the core checks at
-# startup. Failing here, before the long build, beats shipping files the core would refuse.
+# 0. Kokoro's model and voices, fetched once and checked against packaging/macos/kokoro.sha256, the
+# list the core checks them against too. Two of its pins must also equal KOKORO_SHA256 and
+# KOKORO_HEART_SHA256 in src/speech.rs, which the core uses by name. Failing here, before the long build, beats shipping files the core would refuse.
 KOKORO_REPO=onnx-community/Kokoro-82M-v1.0-ONNX
-# The commit of that repo whose model_q8f16.onnx and voices/af_heart.bin match the pins. Override it
+# The commit of that repo whose files match the pins. Override it
 # only to try another revision; the SHA-256 check below holds either way.
 KOKORO_REVISION=${KOKORO_REVISION:-1939ad2a8e416c0acfeecc08a694d14ef25f2231}
 KOKORO_CACHE=target/kokoro-cache
@@ -98,26 +104,39 @@ file_sha() {
 [ "$(pin_sha af_heart.bin)" = "$(const_sha KOKORO_HEART_SHA256)" ] \
   || { echo "$KOKORO_PINS and KOKORO_HEART_SHA256 in src/speech.rs differ" >&2; exit 1; }
 
-# fetch_kokoro REMOTE_PATH FILE: download into the cache unless a copy there already matches its pin.
-fetch_kokoro() {
-  local want
-  want=$(pin_sha "$2")
-  mkdir -p "$KOKORO_CACHE"
-  if [ -f "$KOKORO_CACHE/$2" ] && [ "$(file_sha "$KOKORO_CACHE/$2")" = "$want" ]; then
-    return 0
+# The app comes with the model and a starter set of voices; people download the rest in Settings
+# (src/voice_packs.rs, which reads the same list). Download, in one go, every one of these files the
+# cache has no good copy of. A .bin is a voice, the .onnx the model.
+KOKORO_FILES=$(cat packaging/macos/kokoro-starter.txt)
+[ -n "$KOKORO_FILES" ] || { echo "packaging/macos/kokoro-starter.txt is empty" >&2; exit 1; }
+mkdir -p "$KOKORO_CACHE"
+KOKORO_WANTED=""
+for file in $KOKORO_FILES; do
+  if [ ! -f "$KOKORO_CACHE/$file" ] || [ "$(file_sha "$KOKORO_CACHE/$file")" != "$(pin_sha "$file")" ]; then
+    KOKORO_WANTED="$KOKORO_WANTED $file"
   fi
-  curl --fail --location --silent --show-error --retry 3 \
-    --output "$KOKORO_CACHE/$2.part" \
-    "https://huggingface.co/$KOKORO_REPO/resolve/$KOKORO_REVISION/$1"
-  if [ "$(file_sha "$KOKORO_CACHE/$2.part")" != "$want" ]; then
-    rm -f "$KOKORO_CACHE/$2.part"
-    echo "$2 from $KOKORO_REPO@$KOKORO_REVISION does not match its pin in $KOKORO_PINS" >&2
-    exit 1
-  fi
-  mv "$KOKORO_CACHE/$2.part" "$KOKORO_CACHE/$2"
-}
-fetch_kokoro onnx/model_q8f16.onnx model_q8f16.onnx
-fetch_kokoro voices/af_heart.bin af_heart.bin
+done
+if [ -n "$KOKORO_WANTED" ]; then
+  for file in $KOKORO_WANTED; do
+    case "$file" in
+      *.bin) folder=voices ;;
+      *) folder=onnx ;;
+    esac
+    printf 'url = "https://huggingface.co/%s/resolve/%s/%s/%s"\noutput = "%s/%s.part"\n' \
+      "$KOKORO_REPO" "$KOKORO_REVISION" "$folder" "$file" "$KOKORO_CACHE" "$file"
+  done > "$KOKORO_CACHE/downloads"
+  curl --parallel --parallel-max 6 --fail --fail-early --location --silent --show-error --retry 3 \
+    --config "$KOKORO_CACHE/downloads"
+  rm -f "$KOKORO_CACHE/downloads"
+  for file in $KOKORO_WANTED; do
+    if [ "$(file_sha "$KOKORO_CACHE/$file.part")" != "$(pin_sha "$file")" ]; then
+      rm -f "$KOKORO_CACHE/$file.part"
+      echo "$file from $KOKORO_REPO@$KOKORO_REVISION does not match its pin in $KOKORO_PINS" >&2
+      exit 1
+    fi
+    mv "$KOKORO_CACHE/$file.part" "$KOKORO_CACHE/$file"
+  done
+fi
 
 # 1. The core: the heron CLI and daemon. The Mac window is the SwiftUI app below.
 installed=$(rustup target list --installed)
@@ -249,7 +268,10 @@ echo "App Intents constants: $INTENT_OBJECTS"
 packaging/macos/extract-appintents.sh "$APP" "$INTENT_OBJECTS" 14.0
 # Kokoro's files, already checked against the pins. CoreProcess.swift passes this folder to the core as HERON_KOKORO_DIR.
 mkdir -p "$APP/Contents/Resources/kokoro"
-cp "$KOKORO_CACHE/model_q8f16.onnx" "$KOKORO_CACHE/af_heart.bin" "$APP/Contents/Resources/kokoro/"
+for file in $KOKORO_FILES; do
+  cp "$KOKORO_CACHE/$file" "$APP/Contents/Resources/kokoro/"
+done
+cp packaging/macos/kokoro-NOTICE.txt "$APP/Contents/Resources/kokoro/NOTICE.txt"
 # Agent Link identity models (U10p), compiled and committed by convert-identity-models.sh. CoreMLIdentity.swift
 # looks in Contents/Resources/identity and reports identity.sha256's folder hashes to the core with the templates,
 # so a changed model makes the enrollment stale.
@@ -276,6 +298,18 @@ sign_sparkle() {
   codesign "$@" "$v/Autoupdate"
   codesign "$@" "$v/Updater.app"
   codesign "$@" "$fw"
+}
+# A Developer ID signature needs Apple's timestamp server, and on a very busy Mac codesign can fail once with
+# errSecInternalComponent and work a moment later. Try again before giving up a long build.
+codesign() {
+  local try
+  case " $* " in *" --timestamp "*) ;; *) command codesign "$@"; return ;; esac
+  for try in 1 2 3 4; do
+    if command codesign "$@"; then return 0; fi
+    echo "codesign failed (try $try of 4)" >&2
+    [ "$try" = 4 ] || sleep $((try * 10))
+  done
+  return 1
 }
 case "$MODE" in
   unsigned)
@@ -315,9 +349,30 @@ if [ "$MODE" = selfsigned ]; then
     || { echo "The designated requirement is not certificate-based; grants would not survive an update" >&2; exit 1; }
 fi
 
+# notarize FILE: FILE is a zip, dmg or pkg. notarytool's exit status is not documented, so read the verdict
+# itself, and print Apple's log when it is anything but Accepted.
 notarize() {
-  # $1: a file notarytool accepts (zip, dmg or pkg)
-  xcrun notarytool submit "$1" --key "$ASC_KEY_PATH" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID" --wait
+  local auth=(--key "$ASC_KEY_PATH" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID")
+  local result id status
+  echo "Notarizing $1"
+  result=$(mktemp)
+  xcrun notarytool submit "$1" "${auth[@]}" --wait --timeout "${NOTARY_TIMEOUT:-90m}" \
+    --output-format plist > "$result" || true
+  id=$(plutil -extract id raw -o - "$result" 2>/dev/null || true)
+  status=$(plutil -extract status raw -o - "$result" 2>/dev/null || true)
+  if [ "$status" = Accepted ]; then
+    rm -f "$result"
+    echo "Apple accepted $1 (submission $id)"
+    return 0
+  fi
+  echo "Apple did not accept $1 (status: ${status:-none}, submission: ${id:-none})" >&2
+  cat "$result" >&2
+  rm -f "$result"
+  case "$status" in
+    Invalid|Rejected) xcrun notarytool log "$id" "${auth[@]}" >&2 || true ;;
+    *) [ -z "$id" ] || echo "Apple may still be checking it. The first submissions of a new account can take a day or two; try again later." >&2 ;;
+  esac
+  return 1
 }
 
 # 5. Notarize the app (--sign only), then staple the ticket to it.
@@ -326,6 +381,8 @@ if [ "$MODE" = sign ]; then
   notarize "$ZIP"
   rm -f "$ZIP"
   xcrun stapler staple "$APP"
+  # What Gatekeeper will say on someone else's Mac.
+  spctl --assess --type execute --verbose=2 "$APP"
 fi
 
 # 6. Disk image with the usual "drag the app onto Applications" layout.
@@ -342,6 +399,7 @@ if [ "$MODE" = sign ]; then
   codesign --force --timestamp --sign "$CODESIGN_IDENTITY" "$DMG"
   notarize "$DMG"
   xcrun stapler staple "$DMG"
+  spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG"
 fi
 
 # 7. The Sparkle update archive: the app alone, symlinks kept (Sparkle's recommended ditto form).

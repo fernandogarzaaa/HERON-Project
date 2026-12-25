@@ -24,8 +24,8 @@ fn failed(e: anyhow::Error) -> super::ApiError {
 /// bots from the accounts that can work now; without `roles` it assigns them by strength.
 /// `owner_asked` is false when the goal is Heron's own proposal, even one the owner accepted: its
 /// words are then not taken as the owner's typing. With `copy` the team works in its own copy of the
-/// project, which its chat owns; when one can't be made, no team is started.
-pub(crate) async fn start(st: &Arc<super::ServerState>, goal: &str, picks: Option<Vec<Pick>>, roles: Option<[usize; 4]>, owner_asked: bool, copy: bool) -> Result<(String, String)> {
+/// git project at that folder, which its chat owns; when one can't be made, no team is started.
+pub(crate) async fn start(st: &Arc<super::ServerState>, goal: &str, picks: Option<Vec<Pick>>, roles: Option<[usize; 4]>, owner_asked: bool, copy: Option<std::path::PathBuf>) -> Result<(String, String)> {
     let cfg = st.app.cfg();
     let picks = match picks.filter(|p| !p.is_empty()) {
         Some(p) => p,
@@ -33,12 +33,12 @@ pub(crate) async fn start(st: &Arc<super::ServerState>, goal: &str, picks: Optio
     };
     let team = crate::team::create(&cfg, &st.app.store, goal, &picks, roles, owner_asked)?;
     let note = match copy {
-        true => {
+        Some(folder) => {
             let (state, team, goal) = (st.clone(), team.clone(), goal.to_string());
             // git can take seconds on a large project.
-            tokio::task::spawn_blocking(move || own_copy(&state, &team, &goal)).await.context("Heron hit an internal error while making the copy.")??
+            tokio::task::spawn_blocking(move || own_copy(&state, &team, &folder, &goal)).await.context("Heron hit an internal error while making the copy.")??
         }
-        false => None,
+        None => None,
     };
     st.app.store.audit(&team.session, "team.start", &team.members.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", "), if owner_asked { "user-local" } else { "accepted" }, "");
     st.app.store.append_message(&team.session, &Message::user(goal))?;
@@ -51,9 +51,9 @@ pub(crate) async fn start(st: &Arc<super::ServerState>, goal: &str, picks: Optio
 
 /// Give a new team one copy of the project: the team chat owns it, and the bots only work there. On
 /// an error the team is removed again. Returns what the owner should know about the copy, if anything.
-fn own_copy(st: &super::ServerState, team: &Team, goal: &str) -> Result<Option<String>> {
+fn own_copy(st: &super::ServerState, team: &Team, folder: &std::path::Path, goal: &str) -> Result<Option<String>> {
     let store = &st.app.store;
-    let made = crate::project_copy::create(store, &st.app.cfg(), &team.session, &st.app.workspace, &crate::util::preview(goal, 40)).and_then(|(_, uncommitted)| {
+    let made = crate::project_copy::create(store, &st.app.cfg(), &team.session, folder, &crate::util::preview(goal, 40)).and_then(|(_, uncommitted)| {
         for m in &team.members {
             crate::project_copy::attach(store, &m.session, &team.session)?;
         }
@@ -340,13 +340,14 @@ async fn turns(st: &Arc<super::ServerState>, chat: &str, run_id: &str, sink: &Ev
         was_tainted |= store.kv_read(&taint(sid))?.is_some();
     }
     let tainted = Arc::new(AtomicBool::new(was_tainted));
+    // A credential one bot read counts for all of them too: its post may repeat it.
     let mark = |tainted: &AtomicBool| -> Result<()> {
         if tainted.load(Ordering::SeqCst) {
             for sid in &sessions {
                 store.kv_set(&taint(sid), "1")?;
             }
         }
-        Ok(())
+        crate::egress::gate::share_secret_mark(store, &sessions)
     };
     mark(&tainted)?;
     loop {
@@ -464,7 +465,7 @@ async fn take_turn(
             _ => None,
         };
         st.app.events.publish(&chat, run_id, json!({"type": "team_turn", "bot": me.name, "roles": me.roles, "model": model, "account": me.current_account(), "task": task, "reviewing": matches!(step, Step::Review(_))}));
-        let mut agent = st.app.agent(Arc::new(super::chat::WebApprover { state: st.clone(), session_id: chat.clone(), run_id: run_id.to_string(), bot: Some(me.name.clone()) }));
+        let mut agent = st.app.agent(Arc::new(super::chat::WebApprover { state: st.clone(), session_id: chat.clone(), run_id: run_id.to_string(), bot: Some(me.name.clone()), allowed_at: Default::default() }));
         if away {
             agent.policy = st.app.away_policy();
         }
@@ -476,6 +477,8 @@ async fn take_turn(
         session.seen_urls = seen_urls.clone();
         shared.extend(st.shared.lock().unwrap_or_else(|e| e.into_inner()).remove(&me.session).unwrap_or_default());
         session.shared = shared.clone();
+        // The owner's own team does what they asked. One HERON proposed does not count as that.
+        let _asked = (store.session_origin(&chat).as_deref() == Some("user")).then(|| crate::mcp::AskedTurn::begin(&me.session));
         let (events, flush) = bot_sink(sink, crate::team::heading(&me, &model));
         let result = agent.run_turn(&mut session, &input, &events).await;
         flush();
@@ -494,7 +497,7 @@ async fn take_turn(
             team.members[who].covering = Some(to.clone()).filter(|t| *t != me.account);
             crate::team::save(store, team)?;
             say(st, &chat, sink, &format!("{from} has reached its limit, so {} carries on with {}.", me.name, crate::team::account_name(store, &to)))?;
-        } else if retried {
+        } else if retried || crate::spending::is_stop(&e) {
             return Err(e.context(format!("{} could not go on", me.name)));
         } else {
             retried = true;
@@ -519,6 +522,8 @@ struct TeamBody {
     /// Work in the team's own copy of the project, which stays as it is until the owner brings the
     /// changes in.
     copy: bool,
+    /// A folder in the git project to copy. Heron's own working folder when left out.
+    folder: Option<String>,
 }
 
 #[derive(Deserialize, Clone, Copy)]
@@ -553,7 +558,8 @@ async fn start_team(State(st): super::S, Json(b): Json<TeamBody>) -> std::result
     if crate::risk_notice::blocks(&st.app.store) {
         return Err(super::ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
     }
-    let (session_id, run_id) = start(&st, goal, Some(b.members), b.roles.map(Into::into), true, b.copy).await.map_err(failed)?;
+    let copy = b.copy.then(|| b.folder.as_deref().map(str::trim).filter(|f| !f.is_empty()).map(crate::permissions::expand_tilde).unwrap_or_else(|| st.app.workspace.clone()));
+    let (session_id, run_id) = start(&st, goal, Some(b.members), b.roles.map(Into::into), true, copy).await.map_err(failed)?;
     Ok((StatusCode::CREATED, Json(json!({"session_id": session_id, "run_id": run_id}))))
 }
 

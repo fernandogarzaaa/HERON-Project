@@ -194,7 +194,7 @@ public final class ChatStore {
     @ObservationIgnored private var awaitingStart = false
     /// The run this conversation is waiting on, once known. The end of an earlier run (its `run_end` comes
     /// after the core has learned from it, which can be well into the next turn) must not end this one.
-    @ObservationIgnored private var currentRunID: String?
+    @ObservationIgnored public private(set) var currentRunID: String?
     /// The agent each recent run was started with, so its reply is read in that agent's voice.
     @ObservationIgnored private var runAgents: [(runID: String, agent: String)] = []
     /// Events that arrived while `sendMessage` was in flight. The core starts the run before it answers
@@ -1000,6 +1000,10 @@ public final class ApprovalsStore {
 
     /// Approving a parked item runs this one step now; dismissing drops it.
     public func answerParked(_ item: ParkedApproval, _ action: ParkedAction) async {
-        do { try await client.answerParked(id: item.id, action: action); parked.removeAll { $0.id == item.id } } catch { self.error = describe(error) }
+        do { try await client.answerParked(id: item.id, card: item.card, action: action); parked.removeAll { $0.id == item.id } } catch {
+            self.error = describe(error)
+            // It may wait again with a new card.
+            if let now = try? await client.approvals() { parked = now }
+        }
     }
 }

@@ -43,6 +43,17 @@ impl Decision {
     }
 }
 
+/// A proxy's decisions, as they are made.
+#[derive(Clone)]
+pub struct ProxyLog(Arc<Mutex<Vec<Decision>>>);
+
+impl ProxyLog {
+    /// Whether the command has reached a host, so that what it prints may come from there.
+    pub fn reached_any(&self) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).iter().any(Decision::allowed)
+    }
+}
+
 pub struct EgressProxy {
     pub port: u16,
     decisions: Arc<Mutex<Vec<Decision>>>,
@@ -50,6 +61,11 @@ pub struct EgressProxy {
 }
 
 impl EgressProxy {
+    /// What it has decided so far, to be read while it runs.
+    pub fn log(&self) -> ProxyLog {
+        ProxyLog(self.decisions.clone())
+    }
+
     pub fn decisions(&self) -> Vec<Decision> {
         self.decisions.lock().unwrap().clone()
     }

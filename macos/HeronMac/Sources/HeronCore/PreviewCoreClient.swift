@@ -16,8 +16,14 @@ public struct PreviewSandboxRequest: Sendable, Equatable {
 public struct PreviewSpeakRequest: Sendable, Equatable {
     public var text: String
     public var agent: String?
+    /// The voice asked for instead of the saved one.
+    public var voice: AgentVoice?
 
-    public init(text: String, agent: String?) { self.text = text; self.agent = agent }
+    public init(text: String, agent: String?, voice: AgentVoice? = nil) {
+        self.text = text
+        self.agent = agent
+        self.voice = voice
+    }
 }
 
 /// One `POST /api/voice/played` the preview client took (a test hook).
@@ -65,6 +71,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var seq = 0
     private var ring: [CoreEvent] = []
     private var subscribers: [UUID: AsyncStream<CoreEvent>.Continuation] = [:]
+    /// What each scripted run left in the working folder, as `runDiff` tells it.
+    private var runFiles: [String: [RunFileDiff]] = [:]
     private var waiters: [String: (sid: String, continuation: CheckedContinuation<ApprovalDecision, Never>)] = [:]
     private var activeRuns: Set<String> = []
     /// Approvals a run is waiting on, as `GET /api/approvals/live` returns them.
@@ -85,7 +93,10 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var teamsHook: (@Sendable (TeamRequest) async throws -> Data?)?
     private var callsHook: (@Sendable (CallRequest) async throws -> Data?)?
     private var inheritHook: (@Sendable (InheritRequest) async throws -> Data?)?
+    private var phonesHook: (@Sendable (PhoneRequest) async throws -> Data?)?
     private var copiesHook: (@Sendable (CopyRequest) async throws -> Data?)?
+    private var moveBackupHook: (@Sendable (MoveBackupRequest) async throws -> Data?)?
+    private var crashReportsHook: (@Sendable (CrashReportRequest) async throws -> Data?)?
     private var slowProposal = false
     private var slowDrafts: [Int: IntelligenceExecution] = [:]
     private var slowPending: Set<Int> = []
@@ -330,9 +341,24 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { inheritHook = hook }
     }
 
+    /// Tests: answers paired-phone requests before the preview does. Returning nil falls through to it.
+    public func interceptPhones(_ hook: (@Sendable (PhoneRequest) async throws -> Data?)?) {
+        lock.withLock { phonesHook = hook }
+    }
+
     /// Tests: answers project-copy requests before the preview does. Returning nil falls through to it.
     public func interceptCopies(_ hook: (@Sendable (CopyRequest) async throws -> Data?)?) {
         lock.withLock { copiesHook = hook }
+    }
+
+    /// Tests: answers backup requests before the preview does. Returning nil falls through to it.
+    public func interceptMoveBackup(_ hook: (@Sendable (MoveBackupRequest) async throws -> Data?)?) {
+        lock.withLock { moveBackupHook = hook }
+    }
+
+    /// Tests: answers crash-report requests before the preview does. Returning nil falls through to it.
+    public func interceptCrashReports(_ hook: (@Sendable (CrashReportRequest) async throws -> Data?)?) {
+        lock.withLock { crashReportsHook = hook }
     }
 
     /// Tests and proofs: a model proposal answers 202 like a core whose model is slow, and the draft only
@@ -387,7 +413,14 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func office(_ request: OfficeRequest) async throws -> Data {
         if let hook = lock.withLock({ officeHook }), let data = try await hook(request) { return data }
-        return Data(#"{"agents":[{"id":"heron","name":"Heron","look":{},"saved":true,"state":"idle","team":false,"outside":false}],"board":null}"#.utf8)
+        switch request {
+        case .now: return Data(#"{"agents":[{"id":"heron","name":"Heron","look":{},"saved":true,"state":"idle","team":false,"outside":false}],"board":null}"#.utf8)
+        case .looks: return Data(#"{"looks":[{"id":"heron","name":"Heron","look":{}}]}"#.utf8)
+        case .describe: throw CoreError.failed("The preview has no model to ask.")
+        case let .wear(agent, look):
+            let row: IntelligenceJSON = .object(["id": .string(agent), "name": .string(agent), "look": (look ?? AgentLook()).json])
+            return try JSONEncoder().encode(row)
+        }
     }
 
     public func teams(_ request: TeamRequest) async throws -> Data {
@@ -411,10 +444,28 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         return Data(#"{"enabled":false,"days":14,"on_limit":"auto","tools":[],"sessions":[]}"#.utf8)
     }
 
+    public func phones(_ request: PhoneRequest) async throws -> Data {
+        if let hook = lock.withLock({ phonesHook }), let data = try await hook(request) { return data }
+        guard request == .list else { throw CoreError.failed("The preview can't pair a phone.") }
+        return Data(#"{"on":false,"port":null,"fingerprint":null,"hosts":[],"pairing":false,"problem":null,"phones":[]}"#.utf8)
+    }
+
     public func copies(_ request: CopyRequest) async throws -> Data {
         if let hook = lock.withLock({ copiesHook }), let data = try await hook(request) { return data }
         guard request == .list else { throw CoreError.failed("The preview has no project copies.") }
         return Data(#"{"copies":[]}"#.utf8)
+    }
+
+    public func moveBackup(_ request: MoveBackupRequest) async throws -> Data {
+        if let hook = lock.withLock({ moveBackupHook }), let data = try await hook(request) { return data }
+        guard request == .status else { throw CoreError.failed("The preview makes no backups.") }
+        return Data(#"{"last_made":null,"left_out":[],"extension":"heronbackup","min_password":10,"pending":false,"report":null}"#.utf8)
+    }
+
+    public func crashReports(_ request: CrashReportRequest) async throws -> Data {
+        if let hook = lock.withLock({ crashReportsHook }), let data = try await hook(request) { return data }
+        guard request == .list else { throw CoreError.failed("The preview keeps no crash reports.") }
+        return Data(#"{"enabled":false,"can_send":false,"reports":[]}"#.utf8)
     }
 
     public func evolution(_ request: EvolutionRequest) async throws -> Data {
@@ -650,7 +701,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { liveRequests.values.sorted { $0.id < $1.id } }
     }
 
-    public func answerParked(id: Int, action: ParkedAction) async throws {
+    public func answerParked(id: Int, card: String, action: ParkedAction) async throws {
         try with { d in
             guard let i = d.parked.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
             d.parked[i].status = action == .approve ? "approved" : "dismissed"
@@ -781,8 +832,9 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         RunUndoResult(undone: ["notes.md"], conflict: nil, confirm: nil)
     }
 
-    public func runDiff(id _: String) async throws -> [RunFileDiff] {
-        [RunFileDiff(path: "notes.md", status: "changed",
+    public func runDiff(id: String) async throws -> [RunFileDiff] {
+        if let files = lock.withLock({ runFiles[id] }) { return files }
+        return [RunFileDiff(path: "notes.md", status: "changed",
                      lines: ["@@ -1,3 +1,3 @@", " # Trip", "-Ferry at 10", "+Ferry at 9", " Pack the charger"],
                      added: 1, removed: 1, truncated: false, note: nil)]
     }
@@ -860,7 +912,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         return with { d in
             let id = (d.schedules.map(\.id).max() ?? 0) + 1
             d.schedules.append(ScheduleItem(id: id, name: r.name, prompt: "automation", trigger: r.when, enabled: false, nextRun: nil, lastRun: nil,
-                                            lastResult: nil, tokens: 0, heldReason: "Imported recipe: off until you turn it on", permissionsNote: "May only read and look things up"))
+                                            lastResult: nil, tokens: 0, heldReason: "Imported recipe: off until you turn it on", permissionsNote: "May only read and look things up", hasSteps: true))
             return id
         }
     }
@@ -869,6 +921,18 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         try with { d in
             guard let s = d.schedules.first(where: { $0.id == scheduleID }) else { throw CoreError.notFound }
             return "{\"recipe\": 1, \"name\": \"\(s.name)\", \"when\": \"\(s.trigger)\", \"steps\": []}"
+        }
+    }
+
+    public func dryRunSchedule(id: Int) async throws -> ScheduleDryRun {
+        try with { d in
+            guard let s = d.schedules.first(where: { $0.id == id }) else { throw CoreError.notFound }
+            guard s.hasSteps else { throw CoreError.failed("This job is a request in your words, not a list of steps, so there is nothing to list.") }
+            return ScheduleDryRun(steps: [
+                .init(id: 0, stepID: "page", what: "Would use web_fetch: https://example.com/tickets", decision: .allowed),
+                .init(id: 1, stepID: "save", what: "Would wait for your approval to use write_file: tickets.md", input: "{\"path\":\"tickets.md\"}", decision: .asks),
+                .init(id: 2, stepID: "tell", what: "Would tell you this.", input: "Saved.", reached: false),
+            ], endsAt: "save", ends: "The run ends here until you approve. Approving carries out this step only.", wouldAsk: 1)
         }
     }
 
@@ -1328,6 +1392,25 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
             return d.usage
         }
     }
+    public func setSpending(_ change: SpendingChange) async throws -> UsageReport {
+        with { d in
+            guard var spending = d.usage.spending else { return d.usage }
+            spending.dayLimit = change.day
+            spending.monthLimit = change.month
+            for index in spending.bots.indices {
+                if let limit = change.bots[spending.bots[index].id] { spending.bots[index].limit = limit }
+            }
+            for (model, price) in change.prices {
+                spending.ownPrices.removeAll { $0.model == model }
+                if let price {
+                    spending.unpriced.removeAll { $0 == model }
+                    spending.ownPrices.append(Spending.OwnPrice(model: model, input: price.input, output: price.output))
+                }
+            }
+            d.usage.spending = spending
+            return d.usage
+        }
+    }
 
     // MARK: Sandbox
 
@@ -1394,9 +1477,26 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func voices() async throws -> VoiceListing { with { $0.voiceListing } }
 
-    public func speak(text: String, agent: String?) async throws -> AsyncThrowingStream<Data, Error> {
+    /// Sets what `GET /api/voices/packs` answers, one after the other; the last one stays (a test hook).
+    public func setVoicePacks(_ answers: [VoicePackListing]) { with { $0.voicePacks = answers } }
+    /// What was asked to be downloaded, and how often a download was cancelled (a test hook).
+    public var voiceWants: [VoiceWant] { with { $0.voiceWants } }
+    public var voiceCancels: Int { with { $0.voiceCancels } }
+
+    public func voicePacks() async throws -> VoicePackListing {
+        with { d in d.voicePacks.count > 1 ? d.voicePacks.removeFirst() : d.voicePacks[0] }
+    }
+
+    public func downloadVoices(_ want: VoiceWant) async throws -> VoicePackListing {
+        with { $0.voiceWants.append(want) }
+        return try await voicePacks()
+    }
+
+    public func cancelVoiceDownload() async throws { with { $0.voiceCancels += 1 } }
+
+    public func speak(text: String, agent: String?, voice: AgentVoice?) async throws -> AsyncThrowingStream<Data, Error> {
         let speech = with { d -> PreviewSpeech in
-            d.speakRequests.append(PreviewSpeakRequest(text: text, agent: agent))
+            d.speakRequests.append(PreviewSpeakRequest(text: text, agent: agent, voice: voice))
             return d.speech
         }
         switch speech {
@@ -1586,6 +1686,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     private func run(script: Script, sid: String, runID: String) async {
         func alive() -> Bool { lock.withLock { activeRuns.contains(sid) } }
+        lock.withLock { runFiles[runID] = [] }
         await pause()
         guard alive() else { return }
         publish(sid, runID, .toolStart(id: "t1", name: "upcoming_events", summary: "Reading your calendar…", risk: "safe"))
@@ -1602,7 +1703,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         case .approval:
             let request = ApprovalRequest(
                 id: "a-\(UUID().uuidString.prefix(8).lowercased())", tool: "write_file",
-                summary: "Create a file in your working folder", risk: "write",
+                summary: "~/Work/drafts/northwind-reply.md", risk: "write",
                 detail: "~/Work/drafts/northwind-reply.md", alwaysRule: "write_file:~/Work/drafts/**",
                 canAlways: true, canSession: true, tainted: false, outsideSource: nil,
                 reason: "Heron wants to save the reply draft for Northwind.", sessionID: sid)
@@ -1619,6 +1720,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
             }
             publish(sid, runID, .toolStart(id: "t2", name: "write_file", summary: "Saving the draft", risk: "write"))
             await pause()
+            lock.withLock {
+                runFiles[runID] = [RunFileDiff(path: "northwind-reply.md", status: "created",
+                                               lines: ["@@ -0,0 +1,3 @@", "+# Reply to Northwind", "+Thank you, Maria.", "+Would Thursday at 14:00 suit you?"],
+                                               added: 3, removed: 0, truncated: false, note: nil)]
+            }
             publish(sid, runID, .toolEnd(id: "t2", name: "write_file", ok: true, preview: "Saved northwind-reply.md"))
             fallthroughReply(sid: sid, runID: runID, text: "I saved the draft in ~/Work/drafts. It thanks Maria and offers Thursday.")
         case .plain:
