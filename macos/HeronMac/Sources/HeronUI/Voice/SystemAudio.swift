@@ -27,6 +27,10 @@ public final class SharedAudioEngine: @unchecked Sendable {
     /// What the microphone heard, kept for scoring the owner's voice (U10). Memory only.
     public let heard = VoiceRing()
     private var voiceProcessingError: String?
+    /// Watches for the sound device changing under an open capture, such as headphones connecting during a call.
+    private var deviceWatch: (any NSObjectProtocol)?
+    /// When the engine was last rebuilt for that, on the host clock.
+    private var rebuiltAtMs: [Int64] = []
     /// Held only to touch `pending` and `lastTicket`, never while a node is stopped.
     private let lock = NSLock()
     private var pending: [UInt64: @Sendable (Bool) -> Void] = [:]
@@ -83,6 +87,9 @@ public final class SharedAudioEngine: @unchecked Sendable {
         let dropped = lifecycle.withLock { capture == nil ? tearDownLocked() : [] }
         dropped.forEach { $0(false) }
     }
+
+    /// How long the open output takes to be heard.
+    public var outputDelay: TimeInterval { lifecycle.withLock { engine?.outputNode.presentationLatency ?? 0 } }
 
     // MARK: Capture
 
@@ -152,12 +159,42 @@ public final class SharedAudioEngine: @unchecked Sendable {
         engine.connect(player, to: engine.mainMixerNode, format: Self.playbackFormat)
         self.engine = engine
         self.player = player
+        guard capture != nil else { return }
+        // Posted on a thread of AVFoundation's, which must not be the one that rebuilds the engine.
+        let id = ObjectIdentifier(engine)
+        deviceWatch = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
+            DispatchQueue.global(qos: .userInitiated).async { self?.deviceChanged(under: id) }
+        }
+    }
+
+    /// A new input or output device stops the engine. Without a fresh one a call would go deaf and mute.
+    private func deviceChanged(under old: ObjectIdentifier) {
+        let dropped = lifecycle.withLock { () -> [@Sendable (Bool) -> Void] in
+            guard capture != nil, let engine, ObjectIdentifier(engine) == old, !engine.isRunning else { return [] }
+            let now = HostClock.nowMs()
+            rebuiltAtMs = rebuiltAtMs.filter { now - $0 < 10_000 }
+            guard rebuiltAtMs.count < 3 else {
+                Self.logger.error("The sound device keeps changing, so the microphone stays closed until listening starts again")
+                return []
+            }
+            rebuiltAtMs.append(now)
+            let dropped = tearDownLocked()
+            do {
+                try ensureRunningLocked()
+            } catch {
+                Self.logger.error("The microphone did not reopen after the sound device changed: \(error.localizedDescription, privacy: .public)")
+            }
+            return dropped
+        }
+        dropped.forEach { $0(false) }
     }
 
     /// Stops and forgets the engine. Returns what was waiting on it, to be answered false once `lifecycle` is let go.
     /// `pending` is emptied before the player stops, so the handlers its stop fires find nothing to answer.
     private func tearDownLocked() -> [@Sendable (Bool) -> Void] {
         let dropped = takePending()
+        if let deviceWatch { NotificationCenter.default.removeObserver(deviceWatch) }
+        deviceWatch = nil
         if let engine {
             if tapped { engine.inputNode.removeTap(onBus: 0) }
             player?.stop()
@@ -193,6 +230,7 @@ public final class SystemPlaybackEngine: PlaybackEngine, @unchecked Sendable {
     public func schedule(_ samples: [Float], finished: @escaping @Sendable (Bool) -> Void) { shared.schedule(samples, finished: finished) }
     public func stop() { shared.stopPlayback() }
     public func idle() { shared.idle() }
+    public var delay: TimeInterval { shared.outputDelay }
 }
 
 /// The Mac's voice, rendered with `AVSpeechSynthesizer.write` into samples at 24 kHz. They are played by the shared

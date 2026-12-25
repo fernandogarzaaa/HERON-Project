@@ -360,6 +360,9 @@ pub(super) fn begin(st: &Arc<super::ServerState>, running: &mut HashMap<String, 
         st.app.events.publish(&sid, &run_id, first);
     }
     st.app.publish_run_start(&sid, &run_id);
+    if turn == Turn::Spoken {
+        st.spoken.lock().unwrap().insert(run_id.clone());
+    }
     // Boxed, because a run can start the one after it.
     let run: futures_util::future::BoxFuture<'static, ()> = Box::pin(run_chat(st.clone(), session, message, run_id.clone(), turn));
     running.insert(sid, (run_id.clone(), tokio::spawn(run)));
@@ -592,11 +595,22 @@ pub(super) struct SessionBody {
 }
 
 pub(super) async fn cancel(State(st): super::S, Json(b): Json<SessionBody>) -> super::ApiResult {
+    let cancelled = stop_run(&st, &b.session_id, false).await;
+    Ok(Json(json!({"ok": true, "cancelled": cancelled})))
+}
+
+/// Stop a conversation's run and wait until it has. False when none was going. `for_a_call`, only
+/// the answer to something said out loud is stopped, never typed work, and what it had written is
+/// saved, so the next turn knows what was already said.
+pub(super) async fn stop_run(st: &Arc<super::ServerState>, sid: &str, for_a_call: bool) -> bool {
     let (entry, cleared) = {
         let mut running = st.running.lock().unwrap();
-        let entry = running.remove(&b.session_id);
+        if for_a_call && !running.get(sid).is_some_and(|(run_id, _)| st.spoken.lock().unwrap().contains(run_id)) {
+            return false;
+        }
+        let entry = running.remove(sid);
         // Stop means stop: nothing that was waiting starts on its own after this.
-        hold_waiting(&st, &b.session_id, entry.as_ref().map(|(run_id, _)| run_id.as_str()).unwrap_or_default());
+        hold_waiting(st, sid, entry.as_ref().map(|(run_id, _)| run_id.as_str()).unwrap_or_default());
         // Stopped before its approvals are dropped, so a refused approval cannot wake the run for one
         // more step.
         if let Some((run_id, handle)) = &entry {
@@ -606,7 +620,7 @@ pub(super) async fn cancel(State(st): super::S, Json(b): Json<SessionBody>) -> s
         // A new chat must not register its approval between removing the
         // previous run and clearing that previous run's approvals.
         let mut approvals = st.approvals.lock().unwrap();
-        let ids: Vec<String> = approvals.iter().filter(|(_, p)| p.session_id == b.session_id).map(|(id, _)| id.clone()).collect();
+        let ids: Vec<String> = approvals.iter().filter(|(_, p)| p.session_id == sid).map(|(id, _)| id.clone()).collect();
         let cleared: Vec<(String, super::PendingApproval)> = ids.into_iter().filter_map(|id| approvals.remove(&id).map(|p| (id, p))).collect();
         (entry, cleared)
     };
@@ -614,12 +628,14 @@ pub(super) async fn cancel(State(st): super::S, Json(b): Json<SessionBody>) -> s
         st.app.events.publish(&p.session_id, &p.run_id, json!({"type": "approval_resolved", "id": id, "decision": "cancelled"}));
     }
     let Some((run_id, handle)) = entry else {
-        return Ok(Json(json!({"ok": true, "cancelled": false})));
+        return false;
     };
+    st.spoken.lock().unwrap().remove(&run_id);
     // The task may be in the middle of a step on another thread. Once it has stopped it publishes
     // nothing more, so waiting for that keeps `run_end` the run's last event. The run has left
     // `running`, so its end is published by a task of its own: a client that drops this request
     // while it waits cannot leave the run without `run_end`.
+    let (st, sid) = (st.clone(), sid.to_string());
     let ended = tokio::spawn(async move {
         let _ = handle.await;
         // An approval that step registered after the ones above were cleared goes too.
@@ -631,11 +647,20 @@ pub(super) async fn cancel(State(st): super::S, Json(b): Json<SessionBody>) -> s
         for (id, p) in late {
             st.app.events.publish(&p.session_id, &p.run_id, json!({"type": "approval_resolved", "id": id, "decision": "cancelled"}));
         }
-        st.app.events.publish(&b.session_id, &run_id, json!({"type": "cancelled"}));
-        st.app.publish_run_end(&b.session_id, &run_id);
+        if for_a_call {
+            let said = st.app.events.unfinished_text(&run_id);
+            let saved = said.trim().is_empty() || st.app.store.load_messages(&sid).is_ok_and(|m| m.last().is_some_and(|m| m.role == "assistant" && m.text() == said));
+            if !saved {
+                if let Err(e) = st.app.store.append_message(&sid, &crate::llm::Message::assistant(said)) {
+                    eprintln!("the start of a stopped answer was not saved: {e:#}");
+                }
+            }
+        }
+        st.app.events.publish(&sid, &run_id, json!({"type": "cancelled"}));
+        st.app.publish_run_end(&sid, &run_id);
     });
     let _ = ended.await;
-    Ok(Json(json!({"ok": true, "cancelled": true})))
+    true
 }
 
 // ---------- the event bus, the risk notice, providers and grants ----------

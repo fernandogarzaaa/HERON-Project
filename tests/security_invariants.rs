@@ -484,6 +484,7 @@ fn passing(source: Source) -> UtteranceInput {
             face_samples: 4,
             enrollment_version: "v1".into(),
         }),
+        manner: Default::default(),
     }
 }
 
