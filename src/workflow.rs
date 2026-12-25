@@ -387,8 +387,8 @@ impl Workflow {
                         if !tools.contains(tool) && !tool.starts_with("mcp__") {
                             bail!("step \"{}\" uses a tool that does not exist: {tool}", step.id);
                         }
-                        if tool == "save_automation" || tool == "update_persona" || tool == "save_skill" {
-                            bail!("step \"{}\": an automation cannot change Heron's own skills, character or automations", step.id);
+                        if tool == "save_automation" || tool == "update_persona" || tool == "save_skill" || tool == crate::own_settings::TOOL {
+                            bail!("step \"{}\": an automation cannot change Heron's own skills, character, settings or automations", step.id);
                         }
                         collect_strings(args, &mut texts);
                     }
