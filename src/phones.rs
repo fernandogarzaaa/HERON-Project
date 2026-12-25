@@ -9,9 +9,11 @@ use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 
+// A restore keeps this computer's own: these names are in `KEPT_KV` (app.rs) and `THIS_COMPUTER` (backup_file).
 const KEY: &str = "phones";
 const PORT: &str = "phones:port";
 const CODE: &str = "phones:code";
+const ROOM: &str = "phones:room";
 /// How long a pairing code works.
 pub const CODE_SECS: i64 = 300;
 /// Wrong codes before the waiting one is thrown away.
@@ -287,6 +289,35 @@ pub fn stop_code(store: &Store) -> Result<()> {
     store.kv_set(CODE, "")
 }
 
+/// What the waiting code is called at the relay, in place of a phone's id.
+pub fn code_id(store: &Store, now: i64) -> Option<String> {
+    read_code(store.kv_get(CODE).as_deref()).filter(|c| now < c.until).map(|c| format!("code:{}", c.hash))
+}
+
+/// The relay for phones away from home: the owner's, or Heron's own. Tests reach none by themselves.
+pub fn relay(cfg: &crate::config::ServerConfig) -> Option<&str> {
+    cfg.phone_relay.as_deref().or((!crate::test_isolation::isolation_enabled()).then_some(crate::phone_relay::OWN))
+}
+
+/// This computer's room at the relay, or None when no relay is set. The secret that opens the room is
+/// made on first use. It lets its holder answer for this computer at the relay and no further: a phone
+/// still accepts only this computer's certificate.
+pub fn room(store: &Store, relay: Option<&str>) -> Result<Option<crate::phone_relay::Room>> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let Some(relay) = relay.map(str::trim).filter(|r| !r.is_empty()) else { return Ok(None) };
+    let saved = match store.kv_read(ROOM)? {
+        Some(saved) => saved,
+        // Whoever comes second takes what the first one made.
+        None => {
+            let mut made = [0u8; 32];
+            aes_gcm::aead::rand_core::RngCore::fill_bytes(&mut aes_gcm::aead::OsRng, &mut made);
+            store.kv_update(ROOM, |old| old.unwrap_or_else(|| STANDARD.encode(made)))?
+        }
+    };
+    let secret = STANDARD.decode(saved)?.try_into().map_err(|_| anyhow::anyhow!("this computer's key for the relay is damaged"))?;
+    crate::phone_relay::Room::new(relay, secret).map(Some)
+}
+
 pub fn code_waits(store: &Store, now: i64) -> bool {
     read_code(store.kv_get(CODE).as_deref()).is_some_and(|c| now < c.until)
 }
@@ -388,14 +419,18 @@ fn addresses() -> Vec<std::net::Ipv4Addr> {
     }
 }
 
-/// What the Mac's code says: where to find Heron, the certificate to accept, and the one-time code.
-pub fn link(hosts: &[String], port: u16, fingerprint: &str, code: &str) -> String {
+/// What the Mac's code says: where to find Heron, the certificate to accept, the one-time code, and the
+/// way in through the relay when there is one.
+pub fn link(hosts: &[String], port: u16, fingerprint: &str, code: &str, room: Option<&crate::phone_relay::Room>) -> String {
     let mut query = url::form_urlencoded::Serializer::new(String::new());
     query.append_pair("v", "1");
     for host in hosts {
         query.append_pair("h", host);
     }
     query.append_pair("p", &port.to_string()).append_pair("f", &fingerprint.replace(':', "")).append_pair("c", code);
+    if let Some((room, host)) = room.and_then(|r| Some((r, r.plain_host()?))) {
+        query.append_pair("r", host).append_pair("m", &room.name()).append_pair("j", &room.key(&format!("code:{}", hash(code))));
+    }
     format!("heron://pair?{}", query.finish())
 }
 
@@ -497,8 +532,23 @@ mod tests {
 
     #[test]
     fn the_link_carries_every_address_and_no_colons() {
-        let link = link(&["mac.local".into(), "100.64.0.7".into()], 7879, "AB:CD", "secret");
+        let link = link(&["mac.local".into(), "100.64.0.7".into()], 7879, "AB:CD", "secret", None);
         assert_eq!(link, "heron://pair?v=1&h=mac.local&h=100.64.0.7&p=7879&f=ABCD&c=secret");
+    }
+
+    #[test]
+    fn the_link_opens_the_relay_for_the_waiting_code_only() {
+        let store = Store::in_memory().unwrap();
+        assert!(room(&store, None).unwrap().is_none() && room(&store, Some(" ")).unwrap().is_none());
+        assert!(room(&store, Some("http://relay.example")).is_err(), "only HTTPS");
+        let at = room(&store, Some("https://relay.example/")).unwrap().unwrap();
+        assert_eq!((at.name(), at.url().as_str()), (room(&store, Some("https://relay.example")).unwrap().unwrap().name(), "https://relay.example"));
+        let (code, until) = start_code(&store, 100).unwrap();
+        let id = code_id(&store, 101).unwrap();
+        assert!(link(&[], 1, "AB", &code, Some(&at)).ends_with(&format!("&r=relay.example&m={}&j={}", at.name(), at.key(&id))));
+        assert_eq!(code_id(&store, until), None);
+        let odd = room(&store, Some("https://relay.example:8443")).unwrap().unwrap();
+        assert!(!link(&[], 1, "AB", &code, Some(&odd)).contains("&r="), "a code holds a host name only");
     }
 
     #[test]

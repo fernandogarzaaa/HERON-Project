@@ -53,6 +53,17 @@ final class LinkTests: XCTestCase {
         XCTAssertFalse(PinnedTrust.matches(certificateDER: der, fingerprint: ""))
     }
 
+    /// As `get_today` in src/server/watchers.rs answers.
+    func testTodayIsReadWithItsMeetings() throws {
+        let today = try Wire.decode(Today.self, Data("""
+        {"events":["(invite) [Google Calendar] Design review — Thu 14:00","[Draft] Lunch — 12:30","Walk"],"due_tasks":[{"id":3,"title":"Write the invoice","due":"2026-12-24","overdue":false}],
+        "open_tasks":1,"heron_tasks":0,"waiting":0,"unconfirmed":0,"new_mail":2,"unread":0,"paused":false}
+        """.utf8))
+        XCTAssertEqual(today.events.map(\.title), ["Design review", "[Draft] Lunch", "Walk"])
+        XCTAssertEqual(today.dueTasks.map(\.title), ["Write the invoice"])
+        XCTAssertEqual(today.newMail, 2)
+    }
+
     func testAnEventStreamIsSplitOnlyAtNewLines() {
         var lines = EventLines()
         let text = ": keep-alive\n\nid: 7\ndata: {\"type\":\"text\",\"seq\":7,\"session_id\":\"s\",\"text\":\"one\u{2028}two\"}\n\ndata: not json\n\n"
@@ -68,7 +79,22 @@ final class LinkTests: XCTestCase {
         XCTAssertEqual(needs.map(\.phoneMayAllow), [false, true])
         XCTAssertEqual(needs[0].title(who: "Willow"), "Willow wants to run a command")
 
+        XCTAssertNil(needs[1].bot)
+
         let chat = try Wire.decode(Transcript.self, Data(#"{"id":"s","title":"T","busy":false,"team":false,"messages":[{"role":"user","content":"Save it"},{"role":"assistant","tool_calls":[{"id":"1","type":"function","function":{"name":"write_file","arguments":"{}"}}]},{"role":"tool","content":"wrote","tool_call_id":"1"},{"role":"assistant","content":"Done."}]}"#.utf8))
         XCTAssertEqual(chat.lines, [ChatLine(id: "0", mine: true, text: "Save it"), ChatLine(id: "3", mine: false, text: "Done.", steps: 1)])
+    }
+
+    /// As `for_phone` in src/server/team.rs answers.
+    func testATeamAndItsPostsAreRead() throws {
+        let team = try XCTUnwrap(try Wire.decode(TeamList.self, Data("""
+        {"teams":[{"session_id":"t","title":"Write the news","status":"working","busy":true,"turn":1,
+        "members":[{"name":"Willow","character":"willow","look":{"body":"fox"},"roles":["lead","reviewer"]},{"name":"Heron's model","character":"heron","look":{"body":"heron"},"roles":["builder"]}],
+        "tasks":[{"id":1,"title":"Draft it","owner":"Willow","state":"review"}]}]}
+        """.utf8)).teams.first)
+        XCTAssertEqual([team.id, team.speaker?.character, team.members[0].look.body, team.tasks[0].state], ["t", "heron", "fox", "review"])
+        XCTAssertEqual(team.post("**Willow** · lead and reviewer · m\n\nI **split** it.\n\n**Heron's model** · builder\n\nNot from them."), .init(name: "Willow", about: "lead and reviewer · m", text: "I **split** it.\n\n**Heron's model** · builder\n\nNot from them."))
+        XCTAssertEqual(team.post("**Heron**\n\nThey reached the limit."), .init(name: "Heron", about: "", text: "They reached the limit."))
+        for plain in ["Hello", "**Bold** words first", "**Willow** went home", "**Willow"] { XCTAssertNil(team.post(plain), plain) }
     }
 }

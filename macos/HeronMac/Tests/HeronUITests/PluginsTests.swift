@@ -82,6 +82,20 @@ final class PluginsTests: XCTestCase {
         XCTAssertEqual(store.step, .connect(target, needsKey: true))
     }
 
+    func testASignInAtAnotherSiteIsAskedAboutFirst() async throws {
+        let (store, client, opener) = await loaded()
+        let target = AppTarget(name: "Team wiki", url: "https://elsewhere.example.com/mcp")
+        await store.connect(target)
+        guard case let .otherSite(asked, site, message, _) = store.step else { return XCTFail("\(String(describing: store.step))") }
+        XCTAssertEqual(asked, target)
+        XCTAssertTrue(message.contains(site))
+        XCTAssertTrue(opener.recorded.isEmpty, "nothing opens before the owner agrees")
+        await store.connect(target, signInAt: site)
+        XCTAssertEqual(opener.recorded.map { $0.host() }, [site])
+        XCTAssertTrue(client.pluginsRequests.contains(.connect(id: "", name: "Team wiki", url: target.url, key: "", clientID: "", signInAt: site)))
+        store.close()
+    }
+
     func testTheSwitchesShowWhatTheCoreSaved() async throws {
         let (store, client, _) = await loaded()
         await store.openApp("notion")
@@ -127,6 +141,7 @@ final class PluginsTests: XCTestCase {
         XCTAssertEqual(wire.method, "POST")
         XCTAssertEqual(wire.path, "/apps/connect")
         XCTAssertEqual(wire.body?["key"] as? String, "k")
+        XCTAssertEqual(wire.body?["sign_in_at"] as? String, "")
         XCTAssertEqual(PluginsRequest.app("a/b").wire.path, "/apps/a%2Fb")
         XCTAssertEqual(PluginsRequest.directory("a b").wire.query, [URLQueryItem(name: "q", value: "a b")])
     }

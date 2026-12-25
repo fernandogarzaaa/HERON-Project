@@ -27,7 +27,7 @@ public struct SigningKey: Equatable, Sendable {
 public struct ApprovalCard: Equatable, Sendable {
     private struct Text: Decodable {
         var v: Int, computer: String, phone: String, kind: String, id: String, nonce: String, until: Double
-        var tool: String, tainted: Bool, folder: String?, target: String?, who: String, text: String, warnings: [String]?
+        var tool: String, tainted: Bool, folder: String?, target: String?, who: String, says: String?, text: String, warnings: [String]?
     }
 
     public let bytes: Data
@@ -40,6 +40,8 @@ public struct ApprovalCard: Equatable, Sendable {
     public let folder: String?
     public let target: String?
     public let who: String
+    /// What Heron says this does. The rest may be only a number that stands for something.
+    public let says: String?
     /// Everything that will be run or sent.
     public let text: String
     /// What is lost, sent or installed, in plain sentences.
@@ -52,11 +54,11 @@ public struct ApprovalCard: Equatable, Sendable {
         case .live(let id): ("live", id)
         case .parked(let id): ("parked", "\(id)")
         }
-        guard card.v == 1, card.computer == computer.uppercased(), card.phone == phone, card.kind == kind, card.id == id, !card.text.isEmpty else {
+        guard card.v == 2, card.computer == computer.uppercased(), card.phone == phone, card.kind == kind, card.id == id, !card.text.isEmpty else {
             throw LinkError.refused("Your computer sent a question this app doesn't understand. Answer it at your computer.")
         }
         (self.bytes, nonce, until, tool, tainted) = (bytes, card.nonce, card.until, card.tool, card.tainted)
-        (folder, target, who, text, warnings) = (card.folder, card.target, card.who, card.text, card.warnings ?? [])
+        (folder, target, who, says, text, warnings) = (card.folder, card.target, card.who, card.says, card.text, card.warnings ?? [])
     }
 
     /// What is signed.
@@ -66,7 +68,7 @@ public struct ApprovalCard: Equatable, Sendable {
 
     /// Whether the other card asks for the same thing in the same words.
     func shows(_ other: ApprovalCard) -> Bool {
-        (tool, who, text, tainted, warnings) == (other.tool, other.who, other.text, other.tainted, other.warnings) && (folder, target) == (other.folder, other.target)
+        (tool, who, text, tainted, warnings) == (other.tool, other.who, other.text, other.tainted, other.warnings) && (folder, target, says) == (other.folder, other.target, other.says)
     }
 
     /// What Face ID says it is for.
@@ -183,6 +185,8 @@ public struct EnclaveSigner: Signer {
             case .biometryLockout, .biometryNotEnrolled, .biometryNotAvailable, .passcodeNotSet: throw Problem.noFace
             default: throw Problem.lost
             }
+        } catch let problem as NSError where problem.domain == NSOSStatusErrorDomain && problem.code == Int(errSecUserCanceled) {
+            return nil
         } catch { throw Problem.lost }
     }
 }
