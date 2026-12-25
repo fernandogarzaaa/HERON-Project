@@ -1,6 +1,6 @@
 import Virtualization
 import XCTest
-import HeronCore
+@testable import HeronCore
 
 /// Leaves half an install behind.
 private final class FailingInstaller: MacOSGuestInstaller {
