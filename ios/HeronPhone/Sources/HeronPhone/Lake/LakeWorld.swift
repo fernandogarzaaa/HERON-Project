@@ -1,11 +1,12 @@
 #if os(iOS)
 import HeronAvatar
+import HeronGlance
 import HeronPlaces
 import Observation
 import SceneKit
 import UIKit
 
-/// The camera's numbers. It looks down a little, and the painted horizon follows from that (`LakePainter.horizon`).
+/// The camera's numbers. It looks down a little, and the painted horizon follows from that (`LakeBackdrop.horizon`).
 enum LakeLens {
     static let half: Float = 18 * .pi / 180
     static let lift: Float = 0.17
