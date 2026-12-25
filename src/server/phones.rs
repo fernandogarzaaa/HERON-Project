@@ -687,7 +687,15 @@ pub(super) mod tests {
         assert!(is_open(false).await, "no phone and no code: the door closes");
         // Another program takes the port meanwhile. No phone knows it any more, so the door moves.
         let old = phones::port(store).unwrap();
-        let _other = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, old)).await.unwrap();
+        // The closed door lets go of its port a moment later. A port that stays taken is another test's, which does too.
+        let mut _other = None;
+        for _ in 0..40 {
+            _other = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, old)).await.ok();
+            if _other.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         phones::start_code(store, crate::util::now_ts()).unwrap();
         assert!(is_open(true).await, "a code made elsewhere opens it");
         assert_ne!(phones::port(store), Some(old));
