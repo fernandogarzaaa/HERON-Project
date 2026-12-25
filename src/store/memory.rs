@@ -26,6 +26,12 @@ pub struct MemoryItem {
     pub matched: Vec<&'static str>,
 }
 
+/// A deleted memory and its earlier wordings, row by row, for Undo. Kept in the process only.
+pub struct ForgottenMemory {
+    ids: Vec<i64>,
+    columns: Vec<String>,
+    rows: Vec<Vec<rusqlite::types::Value>>,
+}
 
 impl Store {
 
@@ -129,6 +135,57 @@ impl Store {
         let db = self.db();
         db.execute("UPDATE memories SET invalid_at=?, superseded_by=? WHERE id=? AND invalid_at IS NULL", params![now_ts(), new_id, old_id])?;
         self.note_memory_ids(&db, &[old_id]);
+        self.settle_correction(&db, old_id, new_id)
+    }
+
+
+    /// Remembers that a waiting memory was meant to correct a confirmed one. Nothing is retired until the
+    /// user confirms the new one.
+    pub fn set_correction(&self, waiting_id: i64, corrects_id: i64) -> Result<()> {
+        // The times say which rows were meant, should an id ever be used again.
+        self.db().execute(
+            "INSERT OR REPLACE INTO kv(k,v) SELECT 'corrects:' || w.id, c.id || ':' || c.created_at || ':' || w.created_at FROM memories w, memories c
+             WHERE w.id=?1 AND c.id=?2 AND w.confirmed=0 AND c.confirmed=1 AND c.invalid_at IS NULL",
+            [waiting_id, corrects_id],
+        )?;
+        Ok(())
+    }
+
+
+    /// The confirmed memory that confirming `waiting_id` would replace, if it is still current.
+    pub fn correction_of(&self, waiting_id: i64) -> Result<Option<MemoryItem>> {
+        let target = Self::correction_target(&self.read(), waiting_id)?;
+        target.map_or(Ok(None), |id| self.get_memory(id))
+    }
+
+
+    fn correction_target(db: &Connection, waiting_id: i64) -> Result<Option<i64>> {
+        Ok(db
+            .query_row(
+                "SELECT c.id FROM kv, memories w, memories c WHERE kv.k='corrects:' || ?1 AND w.id=?1 AND c.invalid_at IS NULL AND c.confirmed=1
+                 AND kv.v = c.id || ':' || c.created_at || ':' || w.created_at",
+                [waiting_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+
+    /// `now` holds what the waiting memory `was` said (the same row, or the one that took its place). Once
+    /// it is confirmed, the memory it corrects is retired. Until then the link goes with it.
+    fn settle_correction(&self, db: &Connection, was: i64, now: i64) -> Result<()> {
+        let Some(target) = Self::correction_target(db, was)?.filter(|t| *t != now) else { return Ok(()) };
+        db.execute(
+            "INSERT OR REPLACE INTO kv(k,v) SELECT 'corrects:' || w.id, c.id || ':' || c.created_at || ':' || w.created_at FROM memories w, memories c WHERE w.id=?1 AND c.id=?2 AND w.confirmed=0",
+            [now, target],
+        )?;
+        let retired = db.execute("UPDATE memories SET invalid_at=?1, superseded_by=?2 WHERE id=?3 AND (SELECT confirmed FROM memories WHERE id=?2)=1", params![now_ts(), now, target])? > 0;
+        if retired || was != now {
+            db.execute("DELETE FROM kv WHERE k='corrects:' || ?1", [was])?;
+        }
+        if retired {
+            self.note_memory_ids(db, &[target]);
+        }
         Ok(())
     }
 
@@ -149,6 +206,7 @@ impl Store {
         if retired == 0 {
             return Err(anyhow::anyhow!("This memory changed; reload and try again."));
         }
+        self.settle_correction(&tx, old_id, new_id)?;
         tx.commit()?;
         self.note_memory_ids(&db, &[old_id, new_id]);
         Ok(new_id)
@@ -186,10 +244,14 @@ impl Store {
     }
 
 
-    /// The user vouches for a fact that came from an outside source.
+    /// The user vouches for a fact that came from an outside source. A fact it was meant to correct is
+    /// retired with it, so the two are never both current.
     pub fn confirm_memory(&self, id: i64) -> Result<bool> {
-        let db = self.db();
-        let changed = db.execute("UPDATE memories SET confirmed=1, importance=MAX(importance, 0.7) WHERE id=?", [id])? > 0;
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let changed = tx.execute("UPDATE memories SET confirmed=1, importance=MAX(importance, 0.7) WHERE id=?", [id])? > 0;
+        self.settle_correction(&tx, id, id)?;
+        tx.commit()?;
         if changed {
             self.note_memory_ids(&db, &[id]);
         }
@@ -199,21 +261,57 @@ impl Store {
 
     /// Forgets a fact and every earlier version of it, so no text of it stays in the database.
     pub fn delete_memory(&self, id: i64) -> Result<bool> {
+        Ok(self.forget_memory(id)?.is_some())
+    }
+
+
+    /// As `delete_memory`, handing back what was deleted so it can be put back. None when there was nothing.
+    pub fn forget_memory(&self, id: i64) -> Result<Option<ForgottenMemory>> {
         let mut db = self.db();
         let tx = db.transaction()?;
         let mut st = tx.prepare("WITH RECURSIVE chain(id) AS (SELECT id FROM memories WHERE id=?1 UNION SELECT m.id FROM memories m JOIN chain c ON m.superseded_by=c.id) SELECT id FROM chain")?;
         let ids: Vec<i64> = st.query_map([id], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+        drop(st);
+        let marks = vec!["?"; ids.len()].join(",");
+        let mut st = tx.prepare(&format!("SELECT * FROM memories WHERE id IN ({marks})"))?;
+        let columns: Vec<String> = st.column_names().map(|c| c.to_string()).collect();
+        let rows = st
+            .query_map(rusqlite::params_from_iter(&ids), |row| (0..columns.len()).map(|i| row.get(i)).collect::<rusqlite::Result<Vec<rusqlite::types::Value>>>())?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         drop(st);
         let changed = tx.execute(
             "WITH RECURSIVE chain(id) AS (SELECT id FROM memories WHERE id=?1 UNION SELECT m.id FROM memories m JOIN chain c ON m.superseded_by=c.id)
              DELETE FROM memories WHERE id IN (SELECT id FROM chain)",
             [id],
         )? > 0;
+        for id in &ids {
+            tx.execute("DELETE FROM kv WHERE k='corrects:' || ?1", [id])?;
+        }
         tx.commit()?;
         if changed {
             self.note_memory_ids(&db, &ids);
         }
-        Ok(changed)
+        Ok(changed.then_some(ForgottenMemory { ids, columns, rows }))
+    }
+
+
+    /// Put back what `forget_memory` took: the same row, with its dates, uses, standing and earlier wordings.
+    /// False when its place has been taken since.
+    pub fn restore_memory(&self, gone: &ForgottenMemory) -> Result<bool> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let marks = vec!["?"; gone.ids.len()].join(",");
+        let taken: i64 = tx.query_row(&format!("SELECT count(*) FROM memories WHERE id IN ({marks})"), rusqlite::params_from_iter(&gone.ids), |r| r.get(0))?;
+        if taken > 0 {
+            return Ok(false);
+        }
+        let marks = vec!["?"; gone.columns.len()].join(",");
+        for row in &gone.rows {
+            tx.execute(&format!("INSERT INTO memories({}) VALUES ({marks})", gone.columns.join(",")), rusqlite::params_from_iter(row))?;
+        }
+        tx.commit()?;
+        self.note_memory_ids(&db, &gone.ids);
+        Ok(true)
     }
 
 

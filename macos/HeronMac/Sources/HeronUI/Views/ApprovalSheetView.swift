@@ -160,6 +160,7 @@ public struct ApprovalSheetView: View {
     let agentName: String
     /// Names the account of a sign-in.
     let passwords: PasswordsStore?
+    let problem: String?
     let onAnswer: (ApprovalDecision) -> Void
 
     @Environment(\.heronTheme) private var theme
@@ -173,13 +174,15 @@ public struct ApprovalSheetView: View {
     static let detailMaxHeight: CGFloat = 160
 
     /// - Parameter showDetails: whether "Show details" starts open.
+    /// - Parameter problem: why the last answer did not arrive.
     public init(request: ApprovalRequest, avatarStyle: AvatarStyle = .ripple, agentName: String = "Heron",
-                showDetails: Bool = false, passwords: PasswordsStore? = nil,
+                showDetails: Bool = false, passwords: PasswordsStore? = nil, problem: String? = nil,
                 onAnswer: @escaping (ApprovalDecision) -> Void) {
         self.request = request
         self.avatarStyle = avatarStyle
         self.agentName = agentName
         self.passwords = passwords
+        self.problem = problem
         self._showDetails = State(initialValue: showDetails)
         self.onAnswer = onAnswer
     }
@@ -209,6 +212,9 @@ public struct ApprovalSheetView: View {
             }
             impact
             scopeSection
+            if let problem {
+                Text(problem).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+            }
             footer
         }
         .padding(Spacing.s6)

@@ -73,6 +73,8 @@ public extension HeronLink {
 
 public enum LinkError: LocalizedError, Equatable {
     case unreachable
+    /// The only way in from here is the relay, which carries nothing more before this moment.
+    case relayFull(until: Date)
     /// The computer removed this phone.
     case notPaired(String)
     case busy
@@ -81,6 +83,7 @@ public enum LinkError: LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .unreachable: "Your computer doesn't answer. Check that it is awake and online, and that Heron is open there."
+        case .relayFull(let until): "Heron's free connection is full for today. It works again at \(until.formatted(date: .omitted, time: .shortened)). On the same Wi-Fi as your computer, Heron still works."
         case .notPaired(let why), .refused(let why): why
         case .busy: "Heron is still replying in this conversation. Stop it first, or wait."
         }
@@ -127,7 +130,7 @@ public actor ComputerLink: HeronLink {
         // The code works once, so it goes to one address that is known to answer.
         let tunnel = link.relay.map { RelayTunnel($0) }
         defer { tunnel?.close() }
-        guard let host = await reach(link.hosts, port: link.port, tunnel: tunnel, session: session) else { throw LinkError.unreachable }
+        guard let host = await reach(link.hosts, port: link.port, tunnel: tunnel, session: session) else { throw silence(tunnel) }
         let body = try JSONEncoder().encode(["code": link.code, "name": phoneName])
         let data = try await fetch(request(host, "/pair", key: "", body: body), session)
         let made = try Wire.decode(Paired.self, data)
@@ -194,9 +197,12 @@ public actor ComputerLink: HeronLink {
         }
     }
 
+    /// Why nothing answered.
+    private static func silence(_ tunnel: RelayTunnel?) -> LinkError { tunnel?.fullUntil.map { .relayFull(until: $0) } ?? .unreachable }
+
     private func address() async throws -> Address {
         if let good { return good }
-        guard let found = await Self.reach(computer.hosts, port: computer.port, tunnel: tunnel, session: session) else { throw LinkError.unreachable }
+        guard let found = await Self.reach(computer.hosts, port: computer.port, tunnel: tunnel, session: session) else { throw Self.silence(tunnel) }
         good = found
         return found
     }
@@ -357,11 +363,11 @@ public actor ComputerLink: HeronLink {
     private struct Utterance: Encodable {
         struct Span: Encodable { var start_ms: Int64; var end_ms: Int64 }
         var text: String; var source = "talk"; var agent_id: String; var session_id: String?
-        var utterance: Span; var heron_speaking = false; var call = true; var interrupted: Bool
+        var utterance: Span; var heron_speaking = false; var call = true; var interrupted: Bool; var screen: String
     }
 
     public func say(_ said: Said) async throws -> AsyncThrowingStream<HeronEvent, Error> {
-        let body = Utterance(text: said.text, agent_id: said.agent, session_id: said.session, utterance: .init(start_ms: said.start, end_ms: said.end), interrupted: said.interrupted)
+        let body = Utterance(text: said.text, agent_id: said.agent, session_id: said.session, utterance: .init(start_ms: said.start, end_ms: said.end), interrupted: said.interrupted, screen: said.inCar ? "car" : "phone")
         var request = Self.request(try await address(), "/voice/utterance", key: computer.key, body: try JSONEncoder().encode(body))
         // An answer may take a while to begin. The computer keeps the connection alive meanwhile.
         request.timeoutInterval = 120

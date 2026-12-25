@@ -69,6 +69,19 @@ pub(super) fn detail(a: &Value, home: &Path) -> String {
     }
 }
 
+/// Which field of a plain sign-in form for `site` the page shows first.
+async fn form_on(b: &Live, site: &Origin) -> Result<String> {
+    if !b.tab.opened {
+        bail!("no page is open yet. Open one with browser_open first");
+    }
+    let now = step(b, "look", site, None).await?;
+    match now.state.as_str() {
+        "username" | "password" => Ok(now.state),
+        "none" => bail!("There is no sign-in form on this page. Open the site's sign-in page first."),
+        _ => bail!(refusal(&now.why)),
+    }
+}
+
 pub(super) async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
     crate::login_fill::reject_secret_args(args).map_err(|e| anyhow!(e))?;
     let id = LoginRef::parse(arg_str(args, "login")?).map_err(|e| anyhow!(e))?;
@@ -80,30 +93,29 @@ pub(super) async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
         bail!(Refusal::SiteMismatch);
     }
     let limit = max_chars(args);
+    // The page as it is now, before the vault is asked for anything.
+    with_browser(ctx, |b| {
+        let site = site.clone();
+        Box::pin(async move { form_on(b, &site).await })
+    })
+    .await?;
+    // The vault can wait for the owner to unlock it. The browser is free meanwhile, for another conversation.
     let cfg = ctx.cfg.clone();
+    let login = tokio::task::spawn_blocking(move || vault(&cfg).read(&entry)).await.map_err(|_| anyhow!("the login lookup stopped. Nothing was typed."))?.map_err(|e| anyhow!(e))?;
+    if login.password.expose().chars().count() < SHORTEST {
+        bail!(TOO_SHORT);
+    }
     with_browser(ctx, move |b| {
         Box::pin(async move {
             permit.ensure(ActionKind::Login)?;
-            if !b.tab.opened {
-                bail!("no page is open yet. Open one with browser_open first");
-            }
-            // The page as it is now, before the vault is asked for anything.
-            let first = step(b, "look", &site, None).await?;
-            match first.state.as_str() {
-                "username" | "password" => {}
-                "none" => bail!("There is no sign-in form on this page. Open the site's sign-in page first."),
-                _ => bail!(refusal(&first.why)),
-            }
-            let login = tokio::task::spawn_blocking(move || vault(&cfg).read(&entry)).await.map_err(|_| anyhow!("the login lookup stopped. Nothing was typed."))?.map_err(|e| anyhow!(e))?;
-            if login.password.expose().chars().count() < SHORTEST {
-                bail!(TOO_SHORT);
-            }
+            // The page may have changed while the vault was asked.
+            let state = form_on(b, &site).await?;
             {
                 let mut typed = typed_secrets().lock().unwrap_or_else(|e| e.into_inner());
                 typed.remember(&login.password);
                 typed.remember(&login.username);
             }
-            let done = fill(b, &first.state, &site, &login).await;
+            let done = fill(b, &state, &site, &login).await;
             let note = done.map_err(|e| anyhow!("{}", scrub(&format!("{e:#}"))))?;
             settle(b).await?;
             let page = look(b, limit).await?;

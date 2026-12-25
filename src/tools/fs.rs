@@ -573,9 +573,10 @@ pub(crate) fn restore_checkpoint(store: &crate::store::Store, session_id: &str, 
             None => format!("{path} was already removed"),
         }));
     }
-    // Checkpoints from before this check existed have no hash and are restored as they always were.
+    // A checkpoint from before this check existed has no hash, so Heron cannot tell whether the
+    // file was changed since. It asks, and keeps a copy, as for a file it knows was changed.
     let untouched = match (&after, &current) {
-        (None, _) => true,
+        (None, _) => false,
         (Some(hash), Some(bytes)) => *hash == content_hash(bytes),
         (Some(_), None) => false,
     };
@@ -586,6 +587,7 @@ pub(crate) fn restore_checkpoint(store: &crate::store::Store, session_id: &str, 
                 return Ok(Undo::Conflict {
                     id: name,
                     why: match current {
+                        Some(_) if after.is_none() => format!("This change is from an older version of Heron, which did not note what it wrote, so Heron cannot tell whether {path} has been changed since. Undoing replaces the file as it is now. Nothing was restored."),
                         Some(_) => format!("{path} has been changed since Heron edited it, so undoing would overwrite those changes. Nothing was restored."),
                         None => format!("{path} has been removed or moved since Heron edited it. Nothing was restored."),
                     },
@@ -1265,6 +1267,26 @@ mod undo_tests {
         // Asked properly, it gets its own question with its own name.
         let Undo::Conflict { id: new_question, .. } = undo(&c, None).unwrap() else { panic!("expected to be asked") };
         assert_ne!(new_question, old_question);
+    }
+
+    #[tokio::test]
+    async fn undoing_a_change_from_an_older_heron_asks_first_and_keeps_what_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ctx(dir.path());
+        let file = c.workspace.join("notes.md");
+        // An older Heron noted the file as it was, but not what it wrote.
+        c.store.save_checkpoint("s", &file.to_string_lossy(), Some(b"original"), None).unwrap();
+        std::fs::write(&file, "rewritten by the owner since").unwrap();
+
+        let Undo::Conflict { id, why } = undo(&c, None).unwrap() else { panic!("it must ask first") };
+        assert!(why.contains("cannot tell") && why.contains("Nothing was restored"), "{why}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "rewritten by the owner since");
+
+        let Undo::Done(said) = undo(&c, Some(&id)).unwrap() else { panic!("a yes restores") };
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "original");
+        let kept: Vec<_> = std::fs::read_dir(&c.workspace).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p != &file).collect();
+        assert_eq!(kept.len(), 1, "{said}");
+        assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), "rewritten by the owner since");
     }
 
     #[tokio::test]

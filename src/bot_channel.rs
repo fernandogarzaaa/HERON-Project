@@ -1047,7 +1047,7 @@ impl Gateway {
             agent.token_limit = Some(limits.turn_tokens);
             let sink = app.sink_for(&task_sid, &task_run);
             let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&task_run), app.workspace.clone(), app.store.clone(), sink.clone());
-            let outcome = crate::agent::in_run(frame, agent.run_turn(&mut session, &input, &sink)).await;
+            let outcome = crate::agent::in_run(frame, crate::llm::standby::run(crate::llm::standby::Rule { attended: owner, ..Default::default() }, agent.run_turn(&mut session, &input, &sink))).await;
             if !gateway.finish(n) {
                 return; // stopped: the stop ends the run on the bus
             }
@@ -1255,6 +1255,37 @@ pub async fn tls_stream(host: &str, port: u16) -> Result<Box<dyn Io>> {
 /// Open a WebSocket. `wss://` uses TLS; `ws://` is allowed only to this computer (tests).
 /// The URL can hold a ticket or token, so errors never repeat it.
 pub async fn open_socket(url: &str) -> Result<Socket> {
+    open_socket_as(url, None).await
+}
+
+/// The server answered and said no.
+#[derive(Debug)]
+pub struct SocketRefused {
+    pub status: u16,
+    /// It is Heron's relay, and it carries nothing more today.
+    pub full: bool,
+}
+
+impl SocketRefused {
+    /// The relay says so itself. When Cloudflare stops it for the day it can't, and Cloudflare answers 429;
+    /// the relay's own 429 says when to try again.
+    fn new(status: u16, headers: &tokio_tungstenite::tungstenite::http::HeaderMap) -> Self {
+        let full = headers.get("x-heron-relay").is_some_and(|v| v == "full") || (status == 429 && !headers.contains_key("retry-after"));
+        SocketRefused { status, full }
+    }
+}
+
+impl std::fmt::Display for SocketRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the socket was refused ({})", self.status)
+    }
+}
+
+impl std::error::Error for SocketRefused {}
+
+/// [`open_socket`] with an `authorization` header.
+pub async fn open_socket_as(url: &str, authorization: Option<&str>) -> Result<Socket> {
+    use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Error};
     let parsed = url::Url::parse(url).map_err(|_| anyhow!("the platform gave an unusable socket address"))?;
     let host = parsed.host_str().ok_or_else(|| anyhow!("the socket address has no host"))?.to_string();
     let io: Box<dyn Io> = match parsed.scheme() {
@@ -1268,8 +1299,15 @@ pub async fn open_socket(url: &str) -> Result<Socket> {
         }
         _ => bail!("the platform gave an unusable socket address"),
     };
-    let work = tokio_tungstenite::client_async(url, io);
-    let (socket, _) = tokio::time::timeout(Duration::from_secs(20), work).await.map_err(|_| anyhow!("the socket did not open in time"))?.map_err(|_| anyhow!("the socket handshake failed"))?;
+    let mut request = url.into_client_request().map_err(|_| anyhow!("the platform gave an unusable socket address"))?;
+    if let Some(value) = authorization {
+        request.headers_mut().insert("authorization", value.parse().map_err(|_| anyhow!("that key can't be sent"))?);
+    }
+    let work = tokio_tungstenite::client_async(request, io);
+    let (socket, _) = tokio::time::timeout(Duration::from_secs(20), work).await.map_err(|_| anyhow!("the socket did not open in time"))?.map_err(|e| match e {
+        Error::Http(answer) => anyhow!(SocketRefused::new(answer.status().as_u16(), answer.headers())),
+        _ => anyhow!("the socket handshake failed"),
+    })?;
     Ok(socket)
 }
 

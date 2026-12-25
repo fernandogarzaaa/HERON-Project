@@ -69,6 +69,26 @@ Activities are off for the app, or you swipe the card away, it ends. It also end
 the phone rings. A question that needs your yes is shown on the call
 and answered with a tap and Face ID, never by voice.
 
+### Start one without opening the app
+
+- **Action button** (iPhone 15 Pro and later): in the iPhone's Settings, open Action Button, choose Shortcut, then
+  **Call Heron**. For a bot, choose **Call an Agent** and pick it.
+- **Siri**: "Hey Siri, talk to Heron", or "talk to Willow in Heron" for a bot. Nothing has to be set up.
+- **Shortcuts**: both are there for your own shortcuts, a Home Screen icon or a Back Tap.
+
+A locked iPhone asks for you first, and then the app opens and calls. Siri is told the names of your agents, and
+nothing else.
+
+### Cards
+
+While you talk, an agent can show a card: a hotel, a page, a file on your computer. It slides in over the call, and
+it is still in the conversation after you hang up. A card is plain text and approves nothing. Its link opens only
+after you saw the whole address, and only addresses that were already in the conversation can be on one.
+
+### In the car
+
+See [carplay.md](carplay.md).
+
 ## On the Lock Screen
 
 While your agents work, a small card with Heron stays on the Lock Screen and in the Dynamic Island: how many work, for
@@ -176,9 +196,19 @@ phone_host = "heron.example.com"
 
 ## Away from home
 
-At home the phone finds the Mac on your own network. To reach it from anywhere, install Tailscale on both and
-sign in with the same account, then open Heron on the phone once at home so it learns the new address. The
-Mac must be awake with Heron open.
+At home the phone finds the Mac on your own network. From anywhere else there are two ways, and the Mac must
+be awake with Heron open for both:
+
+- **Heron's relay**, with nothing to set up. While a phone is paired, or a code waits to be scanned, Heron keeps
+  one connection open to `heron-relay.heronpro.workers.dev`, and the phone comes in through it when it can't
+  find the Mac directly. What goes through is the phone's own HTTPS, which ends at your Mac: the relay sees
+  internet addresses, times and sizes, can't read or change anything, and keeps nothing. A phone paired with an
+  older Heron learns this way the next time it is opened at home. Name another relay with `phone_relay` under
+  `[server]`, or set it to `""` to use none. The relay is free and carries only so much a day, in total and for
+  each computer. When that is used up, the phone and Settings › Phone on the Mac say so and when it works again,
+  which is midnight UTC. On your own network, or with Tailscale, the phone still reaches the Mac.
+- **Tailscale.** Install it on both, sign in with the same account, and open Heron on the phone once at home so
+  it learns the new address.
 
 ## Notifications
 

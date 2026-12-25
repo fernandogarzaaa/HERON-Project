@@ -22,7 +22,7 @@ leaves passkeys, one-time codes, notes, cards and logins for apps alone.
 
 Ask for something that needs an account, such as "download my last invoice from
 shop.example". When Heron reaches the sign-in page, it asks you. The question names
-the site and the account. One yes covers one sign-in.
+the site and the account. One yes covers one sign-in, and no mode skips the question.
 
 - A login is used only on the site it was saved for, over https. The site with and
   without `www.` counts as the same one.

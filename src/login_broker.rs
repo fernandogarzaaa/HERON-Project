@@ -465,6 +465,39 @@ impl<V: Vault> Vault for &'static V {
     }
 }
 
+/// How long the vault may take, which includes the owner unlocking it.
+#[cfg(not(test))]
+const VAULT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The output of a command, or None when it took longer than `limit` and was stopped.
+fn output_within(mut command: std::process::Command, limit: std::time::Duration) -> std::io::Result<Option<std::process::Output>> {
+    use std::process::Stdio;
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let until = std::time::Instant::now() + limit;
+    fn read(from: Option<impl std::io::Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            if let Some(mut from) = from {
+                let _ = std::io::Read::read_to_end(&mut from, &mut out);
+            }
+            out
+        })
+    }
+    let (stdout, stderr) = (read(child.stdout.take()), read(child.stderr.take()));
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if std::time::Instant::now() >= until {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(None);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    Ok(Some(std::process::Output { status, stdout: stdout.join().unwrap_or_default(), stderr: stderr.join().unwrap_or_default() }))
+}
+
 /// The real vault: Heron's own, the Keychain or 1Password on this computer, in Heron's own process.
 pub struct HostVault(pub std::sync::Arc<crate::config::Config>);
 
@@ -476,17 +509,15 @@ impl Vault for HostVault {
             return crate::login_vault::read(&self.0, entry).map_err(|e| format!("{e}. Nothing was typed."));
         }
         let command = crate::login_fill::vault_command(item).map_err(str::to_string)?;
-        let output = std::process::Command::new(command.program)
-            .args(&command.args)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .output()
-            .map_err(|_| format!("{} could not be asked for the login. Nothing was typed.", item.source()))?;
+        let mut asked = std::process::Command::new(command.program);
+        asked.args(&command.args);
+        let output = output_within(asked, VAULT_WAIT)
+            .map_err(|_| format!("{} could not be asked for the login. Nothing was typed.", item.source()))?
+            .ok_or_else(|| format!("{} did not answer within a minute. It may be waiting for the owner to unlock it. Nothing was typed.", item.source()))?;
         let stdout = Zeroizing::new(String::from_utf8_lossy(&output.stdout).into_owned());
         let stderr = Zeroizing::new(String::from_utf8_lossy(&output.stderr).into_owned());
         let parsed = match item {
-            VaultItem::Keychain { .. } if output.status.success() => crate::login_fill::parse_keychain(&stderr),
+            VaultItem::Keychain { .. } if output.status.success() => crate::login_fill::parse_keychain(&stdout, &stderr),
             VaultItem::Keychain { .. } => None,
             VaultItem::OnePassword { .. } => crate::login_fill::parse_onepassword(&stdout),
             VaultItem::Heron { .. } => None,
@@ -652,6 +683,20 @@ mod tests {
 
     fn live(page: &str) -> LiveField {
         LiveField { page: page.into(), frame: page.into(), top: true, ancestors: 0, kind: "password field".into(), auto: "current-password".into(), form_action: String::new(), ..Default::default() }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_vault_that_does_not_answer_is_given_up() {
+        let run = |script: &str, ms| {
+            let mut command = std::process::Command::new("/bin/sh");
+            command.args(["-c", script]);
+            output_within(command, std::time::Duration::from_millis(ms)).unwrap()
+        };
+        let began = std::time::Instant::now();
+        assert!(run("exec sleep 30", 200).is_none() && began.elapsed() < std::time::Duration::from_secs(10));
+        let answer = run("echo out; echo err >&2", 10_000).unwrap();
+        assert_eq!((answer.stdout.as_slice(), answer.stderr.as_slice()), (b"out\n".as_slice(), b"err\n".as_slice()));
     }
 
     #[test]

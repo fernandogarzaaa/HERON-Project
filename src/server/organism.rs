@@ -20,10 +20,6 @@ pub(super) async fn list_organism_runs(State(st): super::S) -> super::ApiResult 
     organism_result(crate::organism::routes::list_runs(&organism_of(&st.app)))
 }
 
-pub(super) async fn create_organism_run(State(st): super::S, Json(body): Json<Value>) -> super::ApiResult {
-    organism_result(crate::organism::routes::create_run(&organism_of(&st.app), &body))
-}
-
 pub(super) async fn get_organism_run(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
     organism_result(crate::organism::routes::get_run(&organism_of(&st.app), &id))
 }
@@ -44,10 +40,6 @@ pub(super) async fn organism_iterations(State(st): super::S, Path(id): Path<Stri
     organism_result(crate::organism::routes::iterations(&organism_of(&st.app), &id))
 }
 
-pub(super) async fn tick_organism_run(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
-    organism_result(crate::organism::routes::tick(&organism_of(&st.app), &id).await)
-}
-
 pub(super) async fn handoff_organism_run(State(st): super::S, Path(id): Path<String>, Json(body): Json<Value>) -> super::ApiResult {
     organism_result(crate::organism::routes::handoff(&organism_of(&st.app), &id, &body).await)
 }
@@ -64,15 +56,16 @@ pub(super) async fn organism_usage(State(st): super::S, Path(id): Path<String>, 
     organism_result(crate::organism::routes::note_usage(&organism_of(&st.app), &id, &body).await)
 }
 
+/// Runs can be looked at and stopped here, not started or advanced: a step is not carried out by a tool yet,
+/// it only repeats the output it was given, so nothing may call it verified.
 pub(super) fn routes() -> Router<Arc<super::ServerState>> {
     Router::new()
-        .route("/organism/runs", get(list_organism_runs).post(create_organism_run))
+        .route("/organism/runs", get(list_organism_runs))
         .route("/organism/runs/{id}", get(get_organism_run))
         .route("/organism/runs/{id}/pause", post(pause_organism_run))
         .route("/organism/runs/{id}/resume", post(resume_organism_run))
         .route("/organism/runs/{id}/cancel", post(cancel_organism_run))
         .route("/organism/runs/{id}/iterations", get(organism_iterations))
-        .route("/organism/runs/{id}/tick", post(tick_organism_run))
         .route("/organism/runs/{id}/handoff", post(handoff_organism_run))
         .route("/organism/runs/{id}/handoffs", get(organism_handoffs))
         .route("/organism/runs/{id}/pressure", get(organism_pressure))

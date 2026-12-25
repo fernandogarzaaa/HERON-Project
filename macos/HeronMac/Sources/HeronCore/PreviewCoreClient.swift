@@ -80,6 +80,9 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var beforeSendReturns: (@Sendable (String) async -> Void)?
     private var beforeStateReturns: (@Sendable () async -> Void)?
     private var sendFailure: CoreError?
+    private var writeFailure: CoreError?
+    private var beforeSessionReturns: (@Sendable (String) async -> Void)?
+    private var forgotten: Memory?
     /// The install the preview is "running" (test hook state): its lines, and whether it waits for Cancel.
     private var installJob: (providerID: String, holds: Bool, cancelled: Bool)?
     private var installOutput: [String] = ["added 1 package in 2s"]
@@ -173,6 +176,13 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     /// Every `sendMessage` throws `error` until it is set back to nil.
     public func failSends(with error: CoreError?) { lock.withLock { sendFailure = error } }
+
+    /// Every answer to an approval, and every change to the Inbox, memories, tasks, schedules, the mode, the pause, the name and
+    /// the setup state throws `error` until it is set back to nil.
+    public func failWrites(with error: CoreError?) { lock.withLock { writeFailure = error } }
+
+    /// Runs `body` after `session(id:)` has read a conversation and before it answers.
+    public func runBeforeSessionReturns(_ body: (@Sendable (String) async -> Void)?) { lock.withLock { beforeSessionReturns = body } }
 
     /// Every `cancel` throws `error` until it is set back to nil.
     public func failCancels(with error: CoreError?) { lock.withLock { cancelFailure = error } }
@@ -408,10 +418,10 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
         if case .sessionProject(let id) = request {
             if let failure = lock.withLock({ () -> CoreError? in defer { projectLookupFailure = nil }; return projectLookupFailure }) { throw failure }
-            _ = try await session(id: id)
+            _ = try readSession(id: id)
         }
         if case .bindProject(let id, _) = request {
-            let detail = try await session(id: id)
+            let detail = try readSession(id: id)
             guard detail.messages.isEmpty else { throw CoreError.failed("Start a new conversation to change its project.") }
         }
         return try await intelligenceState.request(request)
@@ -539,6 +549,12 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func session(id: String) async throws -> SessionDetail {
+        let read = try readSession(id: id)
+        if let hook = lock.withLock({ beforeSessionReturns }) { await hook(id) }
+        return read
+    }
+
+    private func readSession(id: String) throws -> SessionDetail {
         let busy = lock.withLock { activeRuns.contains(id) }
         return try with { d in
             guard let s = d.sessions[id] else { throw CoreError.notFound }
@@ -702,6 +718,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     // MARK: Approvals
 
     public func approve(id: String, decision: ApprovalDecision) async throws {
+        if let failure = lock.withLock({ writeFailure }) { throw failure }
         resolveWaiter(id, decision, event: decision.rawValue)
     }
 
@@ -722,8 +739,14 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     // MARK: Mode, pause, today, inbox
 
-    public func setMode(_ mode: PermissionMode) async throws { with { $0.mode = mode } }
-    public func setPaused(_ paused: Bool) async throws { with { $0.paused = paused } }
+    public func setMode(_ mode: PermissionMode) async throws {
+        if let failure = lock.withLock({ writeFailure }) { throw failure }
+        with { $0.mode = mode }
+    }
+    public func setPaused(_ paused: Bool) async throws {
+        if let failure = lock.withLock({ writeFailure }) { throw failure }
+        with { $0.paused = paused }
+    }
     public func setOrganismPaused(_ id: String, _ paused: Bool) async throws { _ = (id, paused) }
 
     public func today() async throws -> TodaySummary {
@@ -739,7 +762,10 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func inbox() async throws -> [InboxItem] { with { $0.inbox } }
-    public func markInboxRead() async throws { with { d in for i in d.inbox.indices { d.inbox[i].read = true } } }
+    public func markInboxRead() async throws {
+        if let failure = lock.withLock({ writeFailure }) { throw failure }
+        with { d in for i in d.inbox.indices { d.inbox[i].read = true } }
+    }
     public func suggestions() async throws -> [Suggestion] { with { $0.suggestions } }
 
     @discardableResult
@@ -767,7 +793,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func addMemory(content: String, kind: String, source: String, confirmed: Bool) async throws -> Int {
-        with { d in
+        if let failure = lock.withLock({ writeFailure }) { throw failure }
+        return with { d in
             let id = (d.memories.map(\.id).max() ?? 0) + 1
             let trusted = confirmed && ["user", "onboarding", "about", "agent", "auto"].contains(source)
             d.memories.append(Memory(id: id, kind: kind, content: content, source: source, confirmed: trusted, uses: 0, createdAt: now,
@@ -783,6 +810,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func confirmMemory(id: Int) async throws {
+        if let failure = lock.withLock({ writeFailure }) { throw failure }
         try with { d in
             guard let i = d.memories.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
             d.memories[i].confirmed = true
@@ -790,10 +818,19 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func deleteMemory(id: Int) async throws {
+        if let failure = lock.withLock({ writeFailure }) { throw failure }
         try with { d in
-            guard d.memories.contains(where: { $0.id == id }) else { throw CoreError.notFound }
+            guard let memory = d.memories.first(where: { $0.id == id }) else { throw CoreError.notFound }
+            forgotten = memory
             d.memories.removeAll { $0.id == id }
         }
+    }
+
+    public func restoreMemory(id: Int) async throws {
+        if let failure = lock.withLock({ writeFailure }) { throw failure }
+        guard let memory = lock.withLock({ forgotten }), memory.id == id else { throw CoreError.notFound }
+        lock.withLock { forgotten = nil }
+        with { $0.memories.append(memory) }
     }
 
     /// As the core does: the new wording gets a new row, the old one becomes history, and the standing is kept.
@@ -852,7 +889,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func addTask(title: String, due: String?) async throws -> Int {
-        with { d in
+        if let failure = lock.withLock({ writeFailure }) { throw failure }
+        return with { d in
             let id = (d.tasks.map(\.id).max() ?? 0) + 1
             d.tasks.append(TaskItem(id: id, title: title, notes: "", status: "open", due: due, owner: "user", progress: nil, completedAt: nil))
             return id
@@ -860,6 +898,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func setTaskDone(id: Int, done: Bool) async throws {
+        if let failure = lock.withLock({ writeFailure }) { throw failure }
         try with { d in
             guard let i = d.tasks.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
             d.tasks[i].status = done ? "done" : "open"
@@ -967,6 +1006,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public var conversationsExpireAfterDays: Int { lock.withLock { data.conversationsExpireAfterDays } }
 
     public func runSchedule(id: Int) async throws {
+        if let failure = lock.withLock({ writeFailure }) { throw failure }
         try with { d in
             guard let i = d.schedules.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
             d.schedules[i].lastRun = now
@@ -975,6 +1015,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func setScheduleEnabled(id: Int, enabled: Bool) async throws {
+        if let failure = lock.withLock({ writeFailure }) { throw failure }
         try with { d in
             guard let i = d.schedules.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
             d.schedules[i].enabled = enabled
@@ -1049,7 +1090,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func persona() async throws -> Persona { with { $0.persona } }
 
     public func setPersona(name: String?, text: String?) async throws -> Persona {
-        with { d in
+        if let failure = lock.withLock({ writeFailure }) { throw failure }
+        return with { d in
             if let name = name?.trimmingCharacters(in: .whitespaces), !name.isEmpty, name.count <= 40 { d.persona.name = name }
             if let text { d.persona.text = text; d.persona.isDefault = false }
             return d.persona
@@ -1119,14 +1161,17 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
-    public func setOnboarded() async throws { with { $0.onboarded = true } }
+    public func setOnboarded() async throws {
+        if let failure = lock.withLock({ writeFailure }) { throw failure }
+        with { $0.onboarded = true }
+    }
 
     // MARK: Settings
 
     public func settings() async throws -> CoreSettings {
         try with { d in
             if let failure = d.settingsFailure { d.settingsFailure = nil; throw failure }
-            return CoreSettings(workspace: d.workspace, mode: d.mode, ruleNotices: d.ruleNotices,
+            var settings = CoreSettings(workspace: d.workspace, mode: d.mode, ruleNotices: d.ruleNotices,
                          allowSubscriptionUnattended: d.allowSubscriptionUnattended, connections: d.connections,
                          awareness: d.awareness, phoneConnected: false, cliModel: d.cliModel,
                          egress: d.egress, egressAllow: d.egressAllow, denyLocalPorts: d.denyLocalPorts, maxRepeats: d.maxRepeats,
@@ -1134,7 +1179,9 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
                          agentLink: d.agentLink, urgentSenders: d.urgentSenders,
                          provider: d.providers.first(where: \.isActive)?.id ?? "http", baseURL: d.baseURL, model: d.httpModel,
                          keySource: d.apiKeySaved ? "saved" : "none",
-                         conversationsExpireAfterDays: d.conversationsExpireAfterDays)
+                         conversationsExpireAfterDays: d.conversationsExpireAfterDays, keepWorking: d.keepWorking)
+            settings.switchAccounts = d.switchAccounts
+            return settings
         }
     }
 
@@ -1160,6 +1207,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public var apiKeyModelSaves: [PreviewAPIKeySave] { with { $0.apiKeyModelSaves } }
 
     public func setUnattendedSubscription(_ allowed: Bool) async throws { with { $0.allowSubscriptionUnattended = allowed } }
+    public func setSwitchAccounts(_ on: Bool) async throws { with { $0.switchAccounts = on } }
     public func setCLIModel(_ model: String) async throws { with { $0.cliModel = model } }
     public func setAwareness(_ enabled: Bool) async throws { with { $0.awareness = enabled } }
     public func watching() async throws -> WatchSettings { with { $0.watching } }
@@ -1578,6 +1626,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     /// Publishes a `presence` or `speak` event, as the core does (a test hook).
     public func publishSpeak(kind: String, key: String, text: String) { publish("", "", .speak(kind: kind, key: key, text: text)) }
     public func publishPresence(faces: Int, owner: Bool) { publish("", "", .presence(faces: faces, owner: owner)) }
+
+    public func setKeepWorking(_ on: Bool) async throws { with { $0.keepWorking = on } }
 
     /// As the core does: 0, 7, 30 or 90, and anything else is refused with nothing changed.
     public func setConversationsExpireAfterDays(_ days: Int) async throws {
