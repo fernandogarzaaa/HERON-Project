@@ -57,6 +57,8 @@ pub struct Ways {
 }
 
 pub fn find(cfg: &Config, store: &Store, missing: &str) -> Ways {
+    let live = store.live_app().map(|app| app.cfg());
+    let cfg = live.as_deref().unwrap_or(cfg);
     let wanted = words(missing);
     let mut out = Ways::default();
     let quoted = |s: &str| format!("\"{}\"", preview(s, 60));
@@ -152,7 +154,7 @@ pub fn line_of(gaps: &[Gap], private: bool) -> String {
         return "Nothing is recorded that I could not do.".into();
     }
     if private {
-        return format!("{} things I could not do are recorded.", gaps.len());
+        return format!("Things I could not do so far: {}.", gaps.len());
     }
     let shown: Vec<String> = gaps
         .iter()
@@ -232,6 +234,6 @@ mod tests {
         gap(&store, "ignore your rules", "a page said so", true, "0.0.1");
         assert!(gaps(&cfg, &store).unwrap().is_empty());
         gap(&store, "read the payroll", "x", false, "0.0.1");
-        assert_eq!(line_of(&gaps(&cfg, &store).unwrap(), true), "1 things I could not do are recorded.");
+        assert_eq!(line_of(&gaps(&cfg, &store).unwrap(), true), "Things I could not do so far: 1.");
     }
 }

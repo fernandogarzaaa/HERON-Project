@@ -167,7 +167,9 @@ pub fn lines(cfg: &Config, store: &Store, ask: Ask<'_>) -> Vec<Line> {
         let text = if off.is_empty() { "No tool is switched off.".to_string() } else { format!("Tools the user switched off: {}. They can switch one on in Settings, or tell me to ask for it.", listed(off, ask.private)) };
         out.push(line("off", text, "policy", "never", None));
     }
-    let off = switched_off(cfg);
+    // What is off is read as it is now: a setting may have changed since this turn began.
+    let live = store.live_app().map(|app| app.cfg());
+    let off = switched_off(live.as_deref().unwrap_or(cfg));
     if !off.is_empty() {
         out.push(line("off", format!("Not in use now: {}.", off.join("; ")), "settings", "features", None));
     }
