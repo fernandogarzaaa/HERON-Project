@@ -39,6 +39,7 @@ mod inherit;
 mod money;
 mod providers;
 mod watchers;
+mod passwords;
 mod vm;
 
 #[cfg(test)]
@@ -227,6 +228,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(schedules::routes())
         .merge(if crate::webhook::offered() { schedules::hook_routes() } else { Router::new() })
         .merge(watchers::routes())
+        .merge(passwords::routes())
         .merge(observe::routes())
         .merge(connectors::routes())
         .merge(apps_api::routes())

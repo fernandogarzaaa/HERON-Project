@@ -99,6 +99,13 @@ pub(super) async fn answer(st: &Arc<ServerState>, card: Card, b: Value) -> ApiRe
                 _ => card.prompt.clone(),
             };
             let session = outside_session(store, &card.title)?;
+            if crate::proactive::offer::is_own_code(&card) {
+                let cfg = st.app.cfg();
+                if let Err(e) = crate::project_copy::create(store, &cfg, &session.id, std::path::Path::new(cfg.evolution.repo_path.trim()), &card.title) {
+                    store.delete_session(&session.id)?;
+                    return Err(bad(&format!("Heron could not make a copy of its code: {e:#}")));
+                }
+            }
             let sid = session.id.clone();
             // A bot's offer is done by that bot, under its own instructions and limits. Heron does it
             // when the bot is gone.

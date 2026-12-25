@@ -26,8 +26,8 @@ and personality, and the settings that say how Heron works.
 
 ## What is not in it
 
-- Sign-ins, passwords and API keys that your computer keeps for Heron, and so the apps on the Plugins page.
-  Sign in and connect them again.
+- Sign-ins, passwords and API keys that your computer keeps for Heron, and so the apps on the Plugins page
+  and the logins on the Passwords page. Sign in, connect and import them again.
 - Your "always allow" answers, allowed folders and safety settings. A restore never loosens what Heron may do
   on a computer: it asks again there. "Never" rules from both computers count, and of two spending limits the
   lower one. Schedules and MCP servers wait

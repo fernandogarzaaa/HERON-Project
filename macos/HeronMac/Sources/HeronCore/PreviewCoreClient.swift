@@ -94,6 +94,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var intelligenceHook: (@Sendable (IntelligenceRequest) async throws -> Data?)?
     private var officeHook: (@Sendable (OfficeRequest) async throws -> Data?)?
     private var teamsHook: (@Sendable (TeamRequest) async throws -> Data?)?
+    private var passwordsHook: (@Sendable (PasswordRequest) async throws -> Data?)?
     private var artifactsHook: (@Sendable (ArtifactRequest) async throws -> Data?)?
     private var callsHook: (@Sendable (CallRequest) async throws -> Data?)?
     private var followUpsHook: (@Sendable (FollowUpRequest) async throws -> Data?)?
@@ -345,6 +346,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { teamsHook = hook }
     }
 
+    /// Tests: answers password requests before the preview does. Returning nil falls through to it.
+    public func interceptPasswords(_ hook: (@Sendable (PasswordRequest) async throws -> Data?)?) {
+        lock.withLock { passwordsHook = hook }
+    }
+
     /// Tests: answers artifact requests before the preview does. Returning nil falls through to it.
     public func interceptArtifacts(_ hook: (@Sendable (ArtifactRequest) async throws -> Data?)?) {
         lock.withLock { artifactsHook = hook }
@@ -464,6 +470,12 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         case .accounts: return Data(#"{"accounts":[],"presets":[],"clis":[]}"#.utf8)
         default: throw CoreError.failed("The preview has no teams.")
         }
+    }
+
+    public func passwords(_ request: PasswordRequest) async throws -> Data {
+        if let hook = lock.withLock({ passwordsHook }), let data = try await hook(request) { return data }
+        guard request == .list else { throw CoreError.failed("The preview keeps no passwords.") }
+        return Data(#"{"logins":[],"vault":{"available":true,"problem":null}}"#.utf8)
     }
 
     public func artifacts(_ request: ArtifactRequest) async throws -> Data {
