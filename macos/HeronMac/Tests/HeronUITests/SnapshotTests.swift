@@ -13,7 +13,7 @@ final class SnapshotTests: XCTestCase {
                                    detail: "To: team@northwind.example\nSubject: Friday summary", alwaysRule: nil, canAlways: false, canSession: false,
                                    tainted: false, outsideSource: nil, reason: "Heron wants to send the weekly summary you asked for.", sessionID: "s1")
         }
-        return ApprovalRequest(id: "a1", tool: "write_file", summary: "Create a file in your working folder", risk: "write",
+        return ApprovalRequest(id: "a1", tool: "write_file", summary: "~/Work/drafts/northwind-reply.md", risk: "write",
                                detail: "~/Work/drafts/northwind-reply.md", alwaysRule: scopes ? "write_file:~/Work/drafts/**" : nil,
                                canAlways: scopes, canSession: scopes, tainted: tainted,
                                outsideSource: tainted ? "an email from billing@northwind.example" : nil,

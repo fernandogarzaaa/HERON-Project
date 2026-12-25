@@ -9,6 +9,7 @@ use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 
+// A restore keeps this computer's own: these names are in `KEPT_KV` (app.rs) and `THIS_COMPUTER` (backup_file).
 const KEY: &str = "phones";
 const PORT: &str = "phones:port";
 const CODE: &str = "phones:code";

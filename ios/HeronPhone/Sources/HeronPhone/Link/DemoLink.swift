@@ -1,5 +1,6 @@
 import Foundation
 import HeronAvatar
+import HeronPlaces
 
 /// A made-up computer, to try the app without one. Nothing leaves the phone.
 public actor DemoLink: HeronLink {
@@ -29,6 +30,9 @@ public actor DemoLink: HeronLink {
     /// What works in each conversation, and on what.
     private var working = ["demo-pictures": ("willow", "site/pictures.md"), "demo-dark": ("reed", "Comparing colours"), "demo-mail": ("mango", "Reading 12 emails")]
     private var clothes: [String: AgentLook]
+    private var team = [("heron", "Heron"), ("willow", "Willow"), ("mango", "Mango"), ("reed", "Reed")]
+    private var home = HeronPlace()
+    private var minds: [String: ModelPick] = ["willow": ModelPick(account: "chatgpt")]
     private var listeners: [UUID: AsyncThrowingStream<HeronEvent, Error>.Continuation] = [:]
 
     public init() {
@@ -50,7 +54,7 @@ public actor DemoLink: HeronLink {
     }
 
     public func workers() -> [Worker] {
-        [("heron", "Heron"), ("willow", "Willow"), ("mango", "Mango"), ("reed", "Reed")].map { id, name in
+        team.map { id, name in
             let job = working.first { $0.value.0 == id }
             let waits = asks.contains { $0.sessionId == job?.key }
             return Worker(id: id, name: name, state: waits ? .waiting : job == nil ? .idle : .working, saved: true, sessionId: job?.key, tool: nil, detail: job?.value.1)
@@ -74,6 +78,46 @@ public actor DemoLink: HeronLink {
         made.body = look.body
         return Fitting(look: made, note: "The demo has no AI, so this look is a surprise.")
     }
+
+    public func place() -> HeronPlace { home }
+    public func settle(in place: HeronPlace) { home = place }
+
+    public func imagine(_ words: String, from place: HeronPlace) -> ImaginedPlace {
+        var made = place.moved(to: PlaceBook.sceneOrder.filter { $0 != place.scene }.randomElement() ?? place.scene)
+        made.things = Array(PlaceBook.thingOrder.shuffled().prefix(2))
+        return ImaginedPlace(place: made, note: "The demo has no AI, so this place is a surprise.")
+    }
+
+    public func starters() -> [Starter] {
+        [Starter(id: "planner", title: "Calm planner", personality: "Calm and organized.", expertise: ["planning"]),
+         Starter(id: "researcher", title: "Curious researcher", personality: "Curious and exact.", expertise: ["finding sources"]),
+         Starter(id: "writer", title: "Warm writer", personality: "Warm, with a light sense of humour.", expertise: ["writing"])]
+    }
+
+    public func drawUp(_ words: String, from draft: BotDraft?) -> DrawnBot {
+        var made = draft ?? BotDraft(name: "Robin", title: "New teammate", personality: "Friendly and to the point.")
+        made.look = .random()
+        return DrawnBot(draft: made, note: "The demo has no AI, so this one is a surprise.")
+    }
+
+    public func add(_ bot: BotDraft) throws -> String {
+        guard !team.contains(where: { $0.1.caseInsensitiveCompare(bot.name) == .orderedSame }) else { throw LinkError.refused("Someone on the team already has that name.") }
+        let id = "bot-\(team.count)"
+        team.append((id, bot.name))
+        clothes[id] = bot.look
+        return id
+    }
+
+    public func models() -> ModelMenu {
+        ModelMenu(choices: [
+            .init(id: "", name: "Claude", company: "Anthropic", model: "", models: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"], more: false, ready: true),
+            .init(id: "chatgpt", name: "ChatGPT", company: "OpenAI", model: "", models: ["gpt-6.3-astra", "gpt-6-astra"], more: false, ready: true),
+            .init(id: "ollama", name: "Ollama", model: "small", models: ["small"], more: true, ready: true),
+        ], bots: minds)
+    }
+
+    public func models(of account: String) -> [String] { ["small", "medium", "large"] }
+    public func switchModel(of bot: String, to pick: ModelPick) { minds[bot] = pick }
 
     public func offer(_ key: SigningKey) {}
     public func card(for need: Need) throws -> ApprovalCard { throw LinkError.refused("The demo has nothing to sign.") }

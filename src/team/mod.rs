@@ -7,7 +7,8 @@
 //! the reply changes the task list. Heron, not a model, decides whose turn is next ([`Team::next`]),
 //! so a team always moves towards an end. The server runs the turns (`server/team.rs`).
 //!
-//! What one bot reads from outside counts for all of them: they share one taint mark.
+//! What one bot reads from outside counts for all of them: they share one taint mark. So does a
+//! credential one of them read.
 
 pub mod check;
 pub mod roles;
