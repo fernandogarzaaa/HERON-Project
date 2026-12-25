@@ -17,6 +17,8 @@ public final class OpinionStore {
     // Asking
     public var question = ""
     public private(set) var picks: [TeamPick] = []
+    /// The one whose answer in the conversation is judged. It takes part already.
+    public private(set) var given: TeamPick?
     public private(set) var rounds = 1
     public private(set) var plan: OpinionPlan?
     public private(set) var isStarting = false
@@ -61,12 +63,14 @@ public final class OpinionStore {
         close()
         question = ""
         picks = []
+        given = nil
         rounds = 1
         step = .asking(session: session)
         do {
             let first = try await client.planOpinion(OpinionAsk(question: "", members: [], session: session))
             guard step == .asking(session: session), picks.isEmpty else { return }
             plan = first
+            given = first.voices.first(where: \.given)?.pick
             picks = first.voices.filter { !$0.given }.map(\.pick)
             if question.isEmpty { question = first.question }
         } catch {
@@ -77,6 +81,14 @@ public final class OpinionStore {
     public func setPicked(_ pick: TeamPick, _ on: Bool) async {
         picks.removeAll { $0 == pick }
         if on { picks.append(pick) }
+        await replan()
+    }
+
+    /// Drops picks that the form doesn't list, so nobody is asked unseen.
+    public func keepPicks(among candidates: [TeamsStore.Candidate]) async {
+        let usable = candidates.filter { $0.blocked == nil }.map(\.pick)
+        guard !picks.allSatisfy(usable.contains) else { return }
+        picks.removeAll { !usable.contains($0) }
         await replan()
     }
 

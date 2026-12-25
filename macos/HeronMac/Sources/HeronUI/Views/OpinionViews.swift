@@ -77,13 +77,15 @@ struct OpinionSheet: View {
 private struct OpinionForm: View {
     let model: AppModel
     let session: String?
+    /// The accounts and agents have been read, so a pick that isn't listed is not one the owner can see.
+    @State private var hasCandidates = false
     @Environment(\.heronTheme) private var theme
 
     private var store: OpinionStore { model.opinions }
 
-    /// In a conversation, the bot that answered takes part already.
+    /// Everyone who can be asked. In a conversation, the one that answered takes part already.
     private var candidates: [TeamsStore.Candidate] {
-        model.teams.candidates(agents: model.agents.agents, heronModel: model.state?.model ?? "").filter { session == nil || $0.pick != .heron }
+        model.teams.candidates(agents: model.agents.agents, heronModel: model.state?.model ?? "").filter { $0.pick != store.given }
     }
 
     var body: some View {
@@ -122,11 +124,17 @@ private struct OpinionForm: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             Button(store.isStarting ? "Starting…" : "Ask them") { Task { await store.start() } }
-                .buttonStyle(HButtonStyle(.primary)).disabled(!store.canStart)
+                .buttonStyle(HButtonStyle(.primary))
+                .disabled(!store.canStart || !store.picks.allSatisfy { pick in candidates.contains { $0.pick == pick && $0.blocked == nil } })
         }
         .task {
             await model.agents.load()
             await model.teams.load()
+            hasCandidates = true
+            await store.keepPicks(among: candidates)
+        }
+        .onChange(of: store.picks) { _, _ in
+            if hasCandidates { Task { await store.keepPicks(among: candidates) } }
         }
         .task(id: store.question) {
             // A long question changes the price. Wait until the typing pauses.

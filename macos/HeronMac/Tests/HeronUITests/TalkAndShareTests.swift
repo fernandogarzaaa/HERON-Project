@@ -139,6 +139,88 @@ final class TalkAndShareTests: XCTestCase {
         XCTAssertThrowsError(try AttachmentReader.image(Data("no".utf8), name: "x.png"))
     }
 
+    // MARK: Pasting
+
+    private func pasteboard() -> NSPasteboard {
+        let board = NSPasteboard(name: NSPasteboard.Name("heron-paste-\(UUID().uuidString)"))
+        board.clearContents()
+        addTeardownBlock { board.releaseGlobally() }
+        return board
+    }
+
+    private func picture(_ type: NSBitmapImageRep.FileType = .png) throws -> Data {
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 4, bitsPerSample: 8, samplesPerPixel: 4,
+                                                    hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        return try XCTUnwrap(bitmap.representation(using: type, properties: [:]))
+    }
+
+    private func key(_ letter: String, code: UInt16, _ flags: NSEvent.ModifierFlags = .command, isARepeat: Bool = false) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+                                       characters: letter, charactersIgnoringModifiers: letter, isARepeat: isARepeat, keyCode: code))
+    }
+
+    func test_commandVSharesAScreenshotAndLeavesWordsToTheBox() throws {
+        let board = pasteboard()
+        var shared = 0
+        let take = { (event: NSEvent) in PasteKeys.take(event, from: board) { shared += 1 } }
+        board.setData(try picture(), forType: .png)
+        XCTAssertTrue(take(try key("v", code: 9)))
+        XCTAssertEqual(shared, 1)
+        XCTAssertTrue(take(try key("v", code: 9, isARepeat: true)))
+        XCTAssertFalse(take(try key("c", code: 8)))
+        XCTAssertFalse(take(try key("v", code: 9, [])))
+        XCTAssertFalse(take(try key("v", code: 9, [.command, .shift])), "the paperclip menu has that one")
+        board.clearContents()
+        board.setString("hello", forType: .string)
+        XCTAssertFalse(take(try key("v", code: 9)))
+        XCTAssertEqual(shared, 1)
+    }
+
+    func test_wordsWinOverThePictureOfThem() throws {
+        let board = pasteboard()
+        board.setData(try picture(), forType: .png)
+        board.setString("Total\t12", forType: .string)
+        XCTAssertFalse(AttachmentReader.isToShare(board), "cells of a spreadsheet")
+        let address = "https://example.com/cat.png"
+        board.clearContents()
+        board.setData(try picture(), forType: .png)
+        board.setString(address, forType: .string)
+        board.setString(address, forType: .URL)
+        XCTAssertTrue(AttachmentReader.isToShare(board), "a picture copied in Safari")
+    }
+
+    func test_photosAndFilesArePasted() async throws {
+        let board = pasteboard()
+        board.setData(try picture(.jpeg), forType: .init("public.jpeg"))
+        XCTAssertTrue(AttachmentReader.isToShare(board))
+        var items = try await AttachmentReader.clipboard(board)
+        XCTAssertEqual(items.map(\.name), ["Pasted picture"])
+        XCTAssertEqual(items.map(\.kind), [.picture])
+
+        let file = folder.appendingPathComponent("desk.png")
+        try picture().write(to: file)
+        board.clearContents()
+        XCTAssertTrue(board.writeObjects([file as NSURL]))
+        XCTAssertTrue(AttachmentReader.isToShare(board))
+        items = try await AttachmentReader.clipboard(board)
+        XCTAssertEqual(items.map(\.name), ["desk.png"])
+
+        board.clearContents()
+        XCTAssertTrue(board.writeObjects([folder as NSURL]))
+        XCTAssertFalse(AttachmentReader.isToShare(board), "a folder is pasted as before")
+    }
+
+    func test_aPhotoWhoseFileIsClosedToHeronIsStillPasted() async throws {
+        let board = pasteboard()
+        let item = NSPasteboardItem()
+        item.setString(folder.appendingPathComponent("gone.jpeg").absoluteString, forType: .fileURL)
+        item.setData(try picture(.jpeg), forType: .init("public.jpeg"))
+        XCTAssertTrue(board.writeObjects([item]))
+        let items = try await AttachmentReader.clipboard(board)
+        XCTAssertEqual(items.map(\.name), ["gone.jpeg"])
+        XCTAssertEqual(items.map(\.kind), [.picture])
+    }
+
     func test_documentsBecomeTheirTextAndOtherFilesAreRefused() async throws {
         let note = folder.appendingPathComponent("plan.md")
         try Data("# Plan\n".utf8).write(to: note)

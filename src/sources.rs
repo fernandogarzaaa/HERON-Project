@@ -9,7 +9,7 @@ use crate::permissions::{classify_path, Effect};
 use crate::store::{KnowledgeItem, Store};
 use crate::util::{now_ts, preview, truncate_middle};
 use anyhow::{anyhow, bail, Result};
-use chrono::{Local, NaiveDate, NaiveDateTime, TimeZone};
+use chrono::{Local, TimeZone};
 use serde::Deserialize;
 use std::path::Path;
 
@@ -66,140 +66,13 @@ pub struct Event {
     pub organizer: String,
 }
 
-fn ics_time(value: &str) -> Option<(i64, bool)> {
-    let v = value.trim();
-    if v.len() == 8 {
-        let d = NaiveDate::parse_from_str(v, "%Y%m%d").ok()?;
-        return Local.from_local_datetime(&d.and_hms_opt(0, 0, 0)?).earliest().map(|t| (t.timestamp(), true));
-    }
-    let utc = v.ends_with('Z');
-    let dt = NaiveDateTime::parse_from_str(v.trim_end_matches('Z'), "%Y%m%dT%H%M%S").ok()?;
-    if utc {
-        Some((dt.and_utc().timestamp(), false))
-    } else {
-        // Floating or TZID times are read as local time: right for the user's own events, approximate for others.
-        Local.from_local_datetime(&dt).earliest().map(|t| (t.timestamp(), false))
-    }
-}
+#[path = "sources_ics.rs"]
+mod ics;
 
-fn ics_text(v: &str) -> String {
-    v.replace("\\n", " ").replace("\\N", " ").replace("\\,", ",").replace("\\;", ";").replace("\\\\", "\\").trim().to_string()
-}
-
-/// Parse an iCalendar feed. Repeating events are moved to their next occurrence (daily/weekly/monthly/yearly rules).
+/// Parse an iCalendar feed: times in the zone the feed names, and a repeating event as one event
+/// for each coming occurrence.
 pub fn parse_ics(text: &str, now: i64) -> Vec<Event> {
-    let mut lines: Vec<String> = vec![];
-    for raw in text.lines() {
-        let raw = raw.trim_end_matches('\r');
-        if raw.starts_with([' ', '\t']) && !lines.is_empty() {
-            lines.last_mut().unwrap().push_str(&raw[1..]);
-        } else {
-            lines.push(raw.to_string());
-        }
-    }
-    let mut events = vec![];
-    let mut cur: Option<Event> = None;
-    let mut rule = String::new();
-    // Single occurrences of a repeating event that were cancelled (EXDATE).
-    let mut cancelled: Vec<i64> = vec![];
-    for line in lines {
-        if line == "BEGIN:VEVENT" {
-            cancelled.clear();
-            cur = Some(Event { uid: String::new(), title: String::new(), start: 0, end: None, all_day: false, location: String::new(), repeats: String::new(), organizer: String::new() });
-            rule.clear();
-            continue;
-        }
-        if line == "END:VEVENT" {
-            if let Some(mut e) = cur.take() {
-                if e.start == 0 || e.title.is_empty() {
-                    continue;
-                }
-                let get = |k: &str| rule.split(';').find_map(|p| p.strip_prefix(k).and_then(|v| v.strip_prefix('=')));
-                if let Some(freq) = get("FREQ") {
-                    let interval: i64 = get("INTERVAL").and_then(|v| v.parse().ok()).unwrap_or(1).clamp(1, 1000);
-                    let until = get("UNTIL").and_then(ics_time).map(|(t, _)| t).unwrap_or(i64::MAX);
-                    // A series can also end after a number of occurrences.
-                    let count: Option<i64> = get("COUNT").and_then(|v| v.parse().ok());
-                    e.repeats = freq.to_lowercase();
-                    let duration = e.end.map(|end| end - e.start);
-                    let first = e.start;
-                    // The n-th occurrence, counted in calendar days and months on the local clock, so a
-                    // 14:00 meeting stays at 14:00 when the clocks change. (Adding 86,400 seconds per day
-                    // would move it by an hour for half the year.)
-                    let occurrence = |n: i64| -> Option<i64> {
-                        let local = Local.timestamp_opt(first, 0).single()?;
-                        match freq {
-                            "DAILY" | "WEEKLY" => {
-                                let days = n * interval * if freq == "DAILY" { 1 } else { 7 };
-                                let moved = local.naive_local().checked_add_days(chrono::Days::new(days as u64))?;
-                                // A time skipped that day by the clocks going forward happens an hour later.
-                                Local.from_local_datetime(&moved).earliest().or_else(|| Local.from_local_datetime(&(moved + chrono::Duration::hours(1))).earliest()).map(|t| t.timestamp())
-                            }
-                            "MONTHLY" | "YEARLY" => {
-                                let months = n * interval * if freq == "MONTHLY" { 1 } else { 12 };
-                                local.checked_add_months(chrono::Months::new(u32::try_from(months).ok()?)).map(|t| t.timestamp())
-                            }
-                            _ => None,
-                        }
-                    };
-                    let longest_step = interval * match freq {
-                        "DAILY" => DAY,
-                        "WEEKLY" => 7 * DAY,
-                        "MONTHLY" => 31 * DAY,
-                        "YEARLY" => 366 * DAY,
-                        _ => 0,
-                    };
-                    if longest_step > 0 {
-                        // Start a little before where "now" must fall and walk forward to the first
-                        // occurrence that is still to come, has not been cancelled, and is within the series.
-                        let start = if first < now { ((now - first) / longest_step - 1).max(0) } else { 0 };
-                        let mut next = None;
-                        for n in (start..).take(2000) {
-                            if count.map(|c| n >= c).unwrap_or(false) {
-                                break;
-                            }
-                            let Some(t) = occurrence(n) else { break };
-                            if t > until {
-                                break;
-                            }
-                            if t >= now && !cancelled.contains(&t) {
-                                next = Some(t);
-                                break;
-                            }
-                        }
-                        let Some(t) = next else { continue }; // the series has ended
-                        e.start = t;
-                        e.end = duration.map(|d| t + d);
-                    } else if e.start > until {
-                        continue;
-                    }
-                }
-                events.push(e);
-            }
-            continue;
-        }
-        let Some(e) = cur.as_mut() else { continue };
-        let Some((name, value)) = line.split_once(':') else { continue };
-        match name.split(';').next().unwrap_or("") {
-            "SUMMARY" => e.title = ics_text(value),
-            "LOCATION" => e.location = ics_text(value),
-            "UID" => e.uid = value.trim().to_string(),
-            "RRULE" => rule = value.trim().to_string(),
-            "EXDATE" => cancelled.extend(value.split(',').filter_map(ics_time).map(|(t, _)| t)),
-            "DTSTART" => {
-                if let Some((t, all_day)) = ics_time(value) {
-                    e.start = t;
-                    e.all_day = all_day;
-                }
-            }
-            "DTEND" => e.end = ics_time(value).map(|(t, _)| t),
-            "ORGANIZER" => e.organizer = organizer_email(value),
-            _ => {}
-        }
-    }
-    events.retain(|e| e.start >= now - 7 * DAY && e.start <= now + 120 * DAY);
-    events.sort_by_key(|e| e.start);
-    events
+    ics::parse(text, now)
 }
 
 fn when_text(e: &Event) -> String {
@@ -212,32 +85,95 @@ fn when_text(e: &Event) -> String {
 }
 
 pub async fn sync_calendar(app: &App) -> Result<usize> {
-    let urls = calendar_links(&app.cfg());
-    let mut all = vec![];
-    for raw in &urls {
-        let url = crate::permissions::check_url(&normalize_calendar_url(raw)).await?;
-        let (_, body) = crate::tools::web::get_limited(url).await.map_err(|e| anyhow!("Could not download the calendar ({e}). Check that the link is the private ICS address."))?;
-        let text = String::from_utf8_lossy(&body);
-        if !text.contains("BEGIN:VCALENDAR") {
-            bail!("That link did not return a calendar. Use the calendar's private address ending in .ics.");
-        }
-        all.extend(parse_ics(&text, now_ts()));
+    let (kept, mut failed) = sync_calendar_links(app).await?;
+    match failed.pop() {
+        Some(e) => Err(e),
+        None => Ok(kept),
     }
-    // Replace rather than merge, so cancelled events disappear.
-    app.store.clear_knowledge("calendar")?;
+}
+
+async fn download_calendar(raw: &str) -> Result<Vec<Event>> {
+    let url = crate::permissions::check_url(&normalize_calendar_url(raw)).await?;
+    let (_, body) = crate::tools::web::get_limited(url).await.map_err(|e| anyhow!("Could not download the calendar ({e}). Check that the link is the private ICS address."))?;
+    let text = String::from_utf8_lossy(&body);
+    if !text.contains("BEGIN:VCALENDAR") {
+        bail!("That link did not return a calendar. Use the calendar's private address ending in .ics.");
+    }
+    // Reading a large feed takes a while: off the threads that serve everything else.
+    let text = text.into_owned();
+    Ok(tokio::task::spawn_blocking(move || parse_ics(&text, now_ts())).await?)
+}
+
+const LINK_EVENTS: &str = "calendar_link:";
+
+/// Save the events of the links that answered (`answered`: each link's mark and its events'
+/// references). The events last seen in a link that did not answer (`silent`) stay as they are;
+/// everything else is replaced, so an event that was cancelled, or belongs to a link that is no
+/// longer connected, goes. A silent link Heron has no record of yet keeps every event in place.
+fn save_calendar(store: &crate::store::Store, mut rows: Vec<(String, String, String, i64)>, answered: &[(String, Vec<String>)], silent: &[String]) -> Result<()> {
+    let records: Vec<Option<Vec<String>>> = silent.iter().map(|k| store.kv_get(k).and_then(|v| serde_json::from_str(&v).ok())).collect();
+    if records.iter().any(Option::is_none) {
+        for (reference, title, body, ts) in &rows {
+            store.upsert_knowledge("calendar", reference, title, body, *ts)?;
+        }
+    } else {
+        let fresh: std::collections::HashSet<String> = rows.iter().map(|r| r.0.clone()).collect();
+        let waiting: std::collections::HashSet<String> = records.into_iter().flatten().flatten().collect();
+        let held = store.knowledge_of("calendar", false, 20_000)?.into_iter().filter(|k| waiting.contains(&k.reference) && !fresh.contains(&k.reference));
+        rows.extend(held.map(|k| (k.reference, k.title, k.body, k.ts)));
+        store.replace_knowledge_snapshot("calendar", &rows)?;
+    }
+    for (key, references) in answered {
+        store.kv_set(key, &serde_json::to_string(references)?)?;
+    }
+    // A link that is no longer connected needs no record.
+    for (key, _) in store.kv_with_prefix(LINK_EVENTS)? {
+        if !silent.contains(&key) && !answered.iter().any(|(k, _)| *k == key) {
+            store.kv_delete(&key)?;
+        }
+    }
+    Ok(())
+}
+
+/// Refresh every linked calendar, each on its own: one link that does not answer no longer keeps
+/// the others from being refreshed. Returns how many events are kept and what failed.
+pub async fn sync_calendar_links(app: &App) -> Result<(usize, Vec<anyhow::Error>)> {
+    let urls = calendar_links(&app.cfg());
+    let (mut all, mut failed) = (vec![], vec![]);
+    // Which events came from which link, by a mark that does not give the link away.
+    let mark = |raw: &str| format!("{LINK_EVENTS}{}", &crate::util::sha256_hex(normalize_calendar_url(raw).as_bytes())[..16]);
+    let (mut answered, mut silent) = (vec![], vec![]);
+    for raw in &urls {
+        match download_calendar(raw).await {
+            Ok(events) => {
+                answered.push((mark(raw), events.iter().map(|e| format!("{}@{}", e.uid, e.start)).collect::<Vec<_>>()));
+                all.extend(events);
+            }
+            Err(e) => {
+                silent.push(mark(raw));
+                failed.push(e);
+            }
+        }
+    }
+    // Replace rather than merge, so cancelled events disappear. Events that did not change keep
+    // their place, so nothing that watches for new ones sees them again.
     // Read once: each call reads every account's record from the vault.
     let owners = owner_emails(&app.cfg());
-    for e in &all {
-        let body = format!(
-            "When: {}{}{}{}",
-            when_text(e),
-            if e.location.is_empty() { String::new() } else { format!("\nWhere: {}", e.location) },
-            if e.repeats.is_empty() { String::new() } else { format!("\nRepeats: {}", e.repeats) },
-            organizer_marker(&e.organizer, &owners)
-        );
-        app.store.upsert_knowledge("calendar", &format!("{}@{}", e.uid, e.start), &e.title, &body, e.start)?;
-    }
-    Ok(all.len())
+    let rows: Vec<(String, String, String, i64)> = all
+        .iter()
+        .map(|e| {
+            let body = format!(
+                "When: {}{}{}{}",
+                when_text(e),
+                if e.location.is_empty() { String::new() } else { format!("\nWhere: {}", e.location) },
+                if e.repeats.is_empty() { String::new() } else { format!("\nRepeats: {}", e.repeats) },
+                organizer_marker(&e.organizer, &owners)
+            );
+            (format!("{}@{}", e.uid, e.start), e.title.clone(), body, e.start)
+        })
+        .collect();
+    save_calendar(&app.store, rows, &answered, &silent)?;
+    Ok((all.len(), failed))
 }
 
 /// One event the Mac app read from the Calendar app (EventKit) and sends to `POST /api/sources/calendar_local`.
@@ -273,15 +209,15 @@ pub fn sync_calendar_local(app: &App, events: Vec<LocalEvent>) -> Result<usize> 
         bail!("That is more than {LOCAL_EVENT_LIMIT} events. Send a shorter date range.");
     }
     let clip = |s: &str, n: usize| s.chars().take(n).collect::<String>();
-    app.store.clear_knowledge("calendar_local")?;
-    let mut kept = 0;
+    let mut rows: Vec<(String, String, String, i64)> = vec![];
     for e in events.iter().filter(|e| !e.uid.is_empty() && !e.title.trim().is_empty()) {
         let event = Event { uid: clip(&e.uid, 200), title: clip(e.title.trim(), 200), start: e.start, end: e.end, all_day: e.all_day, location: preview(&e.location, 200), repeats: String::new(), organizer: String::new() };
         let marker = if e.organizer_is_self { "\nOrganizer: self".to_string() } else { organizer_marker(&e.organizer, &[]) };
         let body = format!("When: {}{}{marker}", when_text(&event), if event.location.is_empty() { String::new() } else { format!("\nWhere: {}", event.location) });
-        app.store.upsert_knowledge("calendar_local", &format!("{}@{}", event.uid, event.start), &event.title, &body, event.start)?;
-        kept += 1;
+        rows.push((format!("{}@{}", event.uid, event.start), event.title, body, event.start));
     }
+    let kept = rows.len();
+    app.store.replace_knowledge_snapshot("calendar_local", &rows)?;
     app.store.kv_set("calendar_local", "1")?;
     Ok(kept)
 }
@@ -332,12 +268,17 @@ pub fn sync_mail_local(app: &App, mail: Vec<LocalMail>) -> Result<usize> {
     }
     unique.sort_by_key(|(_, m)| std::cmp::Reverse(m.date));
     unique.truncate(LOCAL_MAIL_KEEP);
-    app.store.clear_knowledge("mail_local")?;
+    let rows: Vec<(String, String, String, i64)> = unique
+        .iter()
+        .map(|(id, m)| {
+            let subject = clip(m.subject.trim(), 200);
+            let body = format!("From: {}\nAccount: {}\nDate: {}\n\n{}", clip(m.from.trim(), 200), clip(m.account.trim(), 200),
+                crate::util::fmt_ts(m.date), clip(m.body.trim(), LOCAL_MAIL_BODY_CHARS));
+            (id.clone(), if subject.is_empty() { "(no subject)".to_string() } else { subject }, body, m.date)
+        })
+        .collect();
+    app.store.replace_knowledge_snapshot("mail_local", &rows)?;
     for (id, m) in &unique {
-        let subject = clip(m.subject.trim(), 200);
-        let body = format!("From: {}\nAccount: {}\nDate: {}\n\n{}", clip(m.from.trim(), 200), clip(m.account.trim(), 200),
-            crate::util::fmt_ts(m.date), clip(m.body.trim(), LOCAL_MAIL_BODY_CHARS));
-        app.store.upsert_knowledge("mail_local", id, if subject.is_empty() { "(no subject)" } else { &subject }, &body, m.date)?;
         // The Mail app gives no authentication results, so DMARC stays unknown.
         app.store.set_mail_auth("mail_local", id, crate::mail::sender_address(&m.from).as_deref(), None)?;
     }
@@ -772,26 +713,37 @@ pub async fn sync_due(app: &App) {
     }
     let _ = app.store.kv_set("sources_last", &now_ts().to_string());
     let cfg = app.cfg();
+    use crate::sources_health::note;
     if cfg.sources.email.is_some() {
-        let _ = sync_email(app).await;
+        let _ = note(&app.store, "email", sync_email(app).await);
     }
     if !calendar_links(&cfg).is_empty() {
-        let _ = sync_calendar(app).await;
+        let outcome = sync_calendar_links(app).await.and_then(|(kept, mut failed)| match failed.pop() {
+            Some(e) => Err(e),
+            None => Ok(kept),
+        });
+        let _ = note(&app.store, "calendar", outcome);
     }
     // OAuth accounts are indexed independently of legacy IMAP and private ICS feeds, each connected
     // account in turn. Signed-out accounts aren't connected. A vault read error skips this cycle.
     for provider in crate::oauth::Provider::ALL {
+        let name = if matches!(provider, crate::oauth::Provider::Google) { "google" } else { "microsoft" };
         match crate::oauth::connected_accounts(&cfg, provider) {
             Ok(accounts) => {
+                // One account that fails marks the provider; the others are still refreshed.
+                let mut outcome = Ok(());
                 for account in accounts {
-                    let _ = crate::oauth::sync(app, &account).await;
+                    if let Err(e) = crate::oauth::sync(app, &account).await {
+                        outcome = Err(e);
+                    }
                 }
+                let _ = note(&app.store, name, outcome);
             }
             Err(e) => eprintln!("HERON: background sync skipped the {} accounts this time: {e:#}", provider.name()),
         }
     }
     if !cfg.sources.folders.is_empty() {
-        let _ = sync_documents(app).await;
+        let _ = note(&app.store, "documents", sync_documents(app).await);
     }
 }
 
@@ -845,7 +797,7 @@ mod tests {
     use std::sync::Arc;
 
     fn ts(s: &str) -> i64 {
-        Local.from_local_datetime(&NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap()).unwrap().timestamp()
+        Local.from_local_datetime(&chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap()).unwrap().timestamp()
     }
 
     /// Knowledge-source indexing and ambient observation skip Refused locations and secret-looking
@@ -900,12 +852,23 @@ mod tests {
                    BEGIN:VEVENT\r\nUID:4\r\nSUMMARY:Old meeting\r\nDTSTART:20250101T100000Z\r\nEND:VEVENT\r\n\
                    BEGIN:VEVENT\r\nUID:5\r\nSUMMARY:Ended series\r\nDTSTART:20260101T100000Z\r\nRRULE:FREQ=DAILY;UNTIL=20260201T000000Z\r\nEND:VEVENT\r\nEND:VCALENDAR";
         let ev = parse_ics(ics, now);
+        // One event for each coming occurrence: the first of each series is checked here.
+        let all = ev;
+        let mut ev: Vec<Event> = vec![];
+        for e in &all {
+            if !ev.iter().any(|seen| seen.uid == e.uid) {
+                ev.push(e.clone());
+            }
+        }
         assert_eq!(ev.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), vec!["Dentist, Dr. Lee", "Team sync with a very long folded title", "Mum's birthday"]);
+        assert!(all.iter().filter(|e| e.uid == "2").count() >= 5, "the weekly meeting is listed week by week");
+        assert_eq!(all.iter().filter(|e| e.uid == "3").count(), 1);
         assert_eq!(ev[0].start, ts("2026-11-13 09:00"));
         assert_eq!(ev[0].location, "12 Main St");
         // the weekly Monday meeting moves to the next Monday, keeping its length
-        assert_eq!(ev[1].start, ts("2026-11-16 14:00"));
-        assert_eq!(ev[1].end, Some(ts("2026-11-16 15:00")));
+        let lisbon = |s: &str| chrono_tz::Europe::Lisbon.from_local_datetime(&chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap()).unwrap().timestamp();
+        assert_eq!(ev[1].start, lisbon("2026-11-16 14:00"));
+        assert_eq!(ev[1].end, Some(lisbon("2026-11-16 15:00")));
         assert_eq!(ev[2].start, ts("2026-11-20 00:00"));
         assert!(ev[2].all_day);
         assert_eq!(normalize_calendar_url("webcal://example.com/a.ics"), "https://example.com/a.ics");
@@ -927,6 +890,98 @@ mod tests {
         // Month ends do not drift: the 31st stays the 31st in months that have one.
         let monthly = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:2\r\nSUMMARY:Rent\r\nDTSTART:20260131T090000\r\nRRULE:FREQ=MONTHLY\r\nEND:VEVENT\r\nEND:VCALENDAR";
         assert_eq!(parse_ics(monthly, ts("2026-03-05 10:00"))[0].start, ts("2026-03-31 09:00"));
+    }
+
+    fn feed(events: &[&str]) -> String {
+        format!("BEGIN:VCALENDAR\r\n{}END:VCALENDAR", events.iter().map(|e| format!("BEGIN:VEVENT\r\n{}\r\nEND:VEVENT\r\n", e.replace('\n', "\r\n"))).collect::<String>())
+    }
+
+    fn utc(s: &str) -> i64 {
+        chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap().and_utc().timestamp()
+    }
+
+    #[test]
+    fn a_link_that_does_not_answer_keeps_its_events_and_a_removed_link_loses_them() {
+        let store = crate::store::Store::in_memory().unwrap();
+        let row = |r: &str| (r.to_string(), "Title".to_string(), "When".to_string(), 10);
+        let (work, home) = (format!("{LINK_EVENTS}work"), format!("{LINK_EVENTS}home"));
+        let listed = |store: &crate::store::Store| {
+            let mut refs: Vec<String> = store.knowledge_of("calendar", false, 100).unwrap().into_iter().map(|k| k.reference).collect();
+            refs.sort();
+            refs
+        };
+        save_calendar(&store, vec![row("w1"), row("w2"), row("h1")], &[(work.clone(), vec!["w1".into(), "w2".into()]), (home.clone(), vec!["h1".into()])], &[]).unwrap();
+        // Home does not answer; work cancelled one event. Home's event stays, the cancelled one goes.
+        save_calendar(&store, vec![row("w1")], &[(work.clone(), vec!["w1".into()])], std::slice::from_ref(&home)).unwrap();
+        assert_eq!(listed(&store), ["h1", "w1"]);
+        // Work is disconnected while home still does not answer: its events go, home's stay.
+        save_calendar(&store, vec![], &[], std::slice::from_ref(&home)).unwrap();
+        assert_eq!(listed(&store), ["h1"]);
+        assert!(store.kv_get(&work).is_none() && store.kv_get(&home).is_some());
+        // A link Heron has no record of yet removes nothing while it is silent.
+        save_calendar(&store, vec![row("w1")], &[(work.clone(), vec!["w1".into()])], &[format!("{LINK_EVENTS}new")]).unwrap();
+        assert_eq!(listed(&store), ["h1", "w1"]);
+    }
+
+    #[test]
+    fn a_feed_with_endless_old_rules_is_read_in_bounded_time() {
+        let mut feed = String::from("BEGIN:VCALENDAR\r\n");
+        for i in 0..400 {
+            feed.push_str(&format!("BEGIN:VEVENT\r\nUID:old{i}\r\nSUMMARY:Old\r\nDTSTART:19660103T090000Z\r\nRRULE:FREQ=MONTHLY;BYDAY=MO;BYSETPOS=9;COUNT=9;BYMONTHDAY=-2147483648\r\nEND:VEVENT\r\n"));
+        }
+        feed.push_str("BEGIN:VEVENT\r\nUID:real\r\nSUMMARY:Lunch\r\nDTSTART:20260110T120000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+        let began = std::time::Instant::now();
+        let events = parse_ics(&feed, utc("2026-01-04 00:00"));
+        assert!(began.elapsed() < std::time::Duration::from_secs(20), "{:?}", began.elapsed());
+        assert!(events.iter().any(|e| e.uid == "real"), "an event with no rule is still read");
+    }
+
+    #[test]
+    fn a_time_is_read_in_the_zone_the_feed_names() {
+        // 14:00 in New York is 19:00 UTC in winter and 18:00 UTC in summer, wherever this machine is.
+        let ics = feed(&["UID:1\nSUMMARY:Call\nDTSTART;TZID=America/New_York:20260105T140000\nDTEND;TZID=America/New_York:20260105T143000\nRRULE:FREQ=WEEKLY"]);
+        let winter = parse_ics(&ics, utc("2026-01-04 00:00"));
+        assert_eq!(winter[0].start, utc("2026-01-05 19:00"));
+        assert_eq!(winter[0].end, Some(utc("2026-01-05 19:30")));
+        let summer = parse_ics(&ics, utc("2026-07-01 00:00"));
+        assert_eq!(summer[0].start, utc("2026-07-06 18:00"));
+        // A quoted zone name reads the same; a name no list knows falls back to the owner's clock.
+        let quoted = feed(&["UID:2\nSUMMARY:Call\nDTSTART;TZID=\"Asia/Tokyo\":20260105T090000"]);
+        assert_eq!(parse_ics(&quoted, utc("2026-01-04 00:00"))[0].start, utc("2026-01-05 00:00"));
+        let unknown = feed(&["UID:3\nSUMMARY:Call\nDTSTART;TZID=Nowhere Standard Time:20260105T090000"]);
+        assert_eq!(parse_ics(&unknown, utc("2026-01-04 00:00"))[0].start, ts("2026-01-05 09:00"));
+    }
+
+    #[test]
+    fn a_repeating_event_is_listed_once_for_each_coming_occurrence() {
+        let starts = |ics: &str, now: &str| parse_ics(ics, utc(now)).into_iter().map(|e| chrono::DateTime::from_timestamp(e.start, 0).unwrap().format("%m-%d %H:%M").to_string()).collect::<Vec<_>>();
+        // Tuesdays and Thursdays, both listed.
+        let two_days = feed(&["UID:1\nSUMMARY:Gym\nDTSTART;TZID=Etc/UTC:20260106T070000\nRRULE:FREQ=WEEKLY;BYDAY=TU,TH;UNTIL=20260115"]);
+        assert_eq!(starts(&two_days, "2026-01-05 00:00"), ["01-06 07:00", "01-08 07:00", "01-13 07:00", "01-15 07:00"], "an end given as a day includes that day");
+        // Today's stand-up is still on the list after it began.
+        let daily = feed(&["UID:2\nSUMMARY:Stand-up\nDTSTART;TZID=Etc/UTC:20260105T090000\nDTEND;TZID=Etc/UTC:20260105T091500\nRRULE:FREQ=DAILY;COUNT=4"]);
+        assert_eq!(starts(&daily, "2026-01-07 09:05"), ["01-07 09:00", "01-08 09:00"]);
+        // The first Monday of the month, and the last working day of the month.
+        let first_monday = feed(&["UID:3\nSUMMARY:Review\nDTSTART;TZID=Etc/UTC:20260105T100000\nRRULE:FREQ=MONTHLY;BYDAY=1MO;COUNT=3"]);
+        assert_eq!(starts(&first_monday, "2026-01-01 00:00"), ["01-05 10:00", "02-02 10:00", "03-02 10:00"]);
+        let last_workday = feed(&["UID:4\nSUMMARY:Payroll\nDTSTART;TZID=Etc/UTC:20260130T100000\nRRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;COUNT=2"]);
+        assert_eq!(starts(&last_workday, "2026-01-01 00:00"), ["01-30 10:00", "02-27 10:00"]);
+        // The 31st happens only in months that have one.
+        let on_31st = feed(&["UID:5\nSUMMARY:Rent\nDTSTART;TZID=Etc/UTC:20260131T090000\nRRULE:FREQ=MONTHLY;COUNT=3"]);
+        assert_eq!(starts(&on_31st, "2026-01-01 00:00"), ["01-31 09:00", "03-31 09:00"], "past the weeks listed in full only the next one is shown");
+    }
+
+    #[test]
+    fn a_moved_or_cancelled_occurrence_is_shown_once_or_not_at_all() {
+        let series = "UID:1\nSUMMARY:Sync\nDTSTART;TZID=Etc/UTC:20260105T140000\nRRULE:FREQ=WEEKLY;COUNT=4";
+        // The second week is moved to Tuesday 16:00, the third is cancelled.
+        let moved = "UID:1\nSUMMARY:Sync (moved)\nRECURRENCE-ID;TZID=Etc/UTC:20260112T140000\nDTSTART;TZID=Etc/UTC:20260113T160000";
+        let dropped = "UID:1\nSUMMARY:Sync\nRECURRENCE-ID;TZID=Etc/UTC:20260119T140000\nDTSTART;TZID=Etc/UTC:20260119T140000\nSTATUS:CANCELLED";
+        let got: Vec<(String, i64)> = parse_ics(&feed(&[moved, series, dropped]), utc("2026-01-01 00:00")).into_iter().map(|e| (e.title, e.start)).collect();
+        assert_eq!(got, [("Sync".to_string(), utc("2026-01-05 14:00")), ("Sync (moved)".to_string(), utc("2026-01-13 16:00")), ("Sync".to_string(), utc("2026-01-26 14:00"))]);
+        // A whole event that was cancelled is not shown.
+        let gone = feed(&["UID:9\nSUMMARY:Offsite\nDTSTART:20260110T100000Z\nSTATUS:CANCELLED"]);
+        assert!(parse_ics(&gone, utc("2026-01-01 00:00")).is_empty());
     }
 
     async fn app_with(llm: ScriptedLlm, dir: &Path) -> (App, Arc<ScriptedLlm>) {
@@ -1024,6 +1079,27 @@ mod tests {
         assert!(search(&app.store, "Dentist", Some("calendar"), 3).unwrap().starts_with("nothing found"));
         assert!(search(&app.store, "Standup", Some("calendar"), 3).unwrap().contains("[calendar_local] Standup"));
         assert_eq!(connected_summary(&app.store), "1 calendar events");
+    }
+
+    /// A sync that brings the same events again leaves them where they were, so "new since last
+    /// time" holds only what was really added.
+    #[tokio::test]
+    async fn a_second_sync_shows_only_what_was_added_as_new() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = app_with(ScriptedLlm::new(vec![]), dir.path()).await;
+        let soon = now_ts() + 3600;
+        sync_calendar_local(&app, vec![local_event("a", "Dentist", soon), local_event("b", "Standup", soon + 60)]).unwrap();
+        let seen = app.store.knowledge_after("calendar_local", 0, 50).unwrap();
+        let cursor = seen.last().unwrap().id;
+        sync_calendar_local(&app, vec![local_event("b", "Standup", soon + 60), local_event("a", "Dentist", soon), local_event("c", "Lunch", soon + 120)]).unwrap();
+        let new: Vec<String> = app.store.knowledge_after("calendar_local", cursor, 50).unwrap().into_iter().map(|k| k.title).collect();
+        assert_eq!(new, ["Lunch"]);
+        let now = now_ts();
+        sync_mail_local(&app, vec![local_mail("<a@x>", "Invoice", now - 60, "iCloud")]).unwrap();
+        let cursor = app.store.knowledge_after("mail_local", 0, 50).unwrap().last().unwrap().id;
+        sync_mail_local(&app, vec![local_mail("<b@x>", "Lunch?", now, "iCloud"), local_mail("<a@x>", "Invoice", now - 60, "iCloud")]).unwrap();
+        let new: Vec<String> = app.store.knowledge_after("mail_local", cursor, 50).unwrap().into_iter().map(|k| k.title).collect();
+        assert_eq!(new, ["Lunch?"]);
     }
 
     #[tokio::test]
