@@ -28,6 +28,8 @@ public protocol CoreClientProtocol: Sendable {
     /// What Heron changed, and taking it back (`ChangeRequest` names the routes).
     func changes(_ request: ChangeRequest) async throws -> Data
     func phones(_ request: PhoneRequest) async throws -> Data
+    /// Calls from Heron to the owner (`/api/ring`), and when it may make them.
+    func incomingCalls(_ request: IncomingCallRequest) async throws -> Data
     /// Connected apps and plugins (`/api/apps`, `/api/plugins`).
     func plugins(_ request: PluginsRequest) async throws -> Data
     /// One encrypted file that carries Heron to another Mac (`MoveBackupRequest` names the routes).
@@ -76,6 +78,8 @@ public protocol CoreClientProtocol: Sendable {
 
     // Mode and pause
     func setMode(_ mode: PermissionMode) async throws                        // POST /api/mode
+    /// `POST /api/unrestricted`: only after the owner read what it does and proved it's them.
+    func setUnrestricted(_ on: Bool) async throws
     func setPaused(_ paused: Bool) async throws                              // POST /api/pause
 
     // Today and inbox
@@ -217,6 +221,9 @@ public protocol CoreClientProtocol: Sendable {
     func trustToolchain(since: Int?) async throws -> ToolchainStatus
     /// `POST /api/settings`: replaces the egress mode, the allowed hosts, the denied local ports and the repeat limit.
     func setSandbox(egress: String, hosts: [String], denyPorts: [Int], maxRepeats: Int) async throws
+    /// `POST /api/settings`: the folders besides the working folder. The core refuses one it can't work in, with its reason.
+    func setWorkFolders(_ folders: [String]) async throws
+    func setAskOutsideSandbox(_ on: Bool) async throws
 
     // Speech
     /// `GET /api/voices`: the engines (with whether each can speak and why not) and the voices to pick from.
@@ -408,6 +415,9 @@ public extension CoreClientProtocol {
 
     func phones(_ request: PhoneRequest) async throws -> Data {
         throw CoreError.failed("This client can't pair phones.")
+    }
+    func incomingCalls(_ request: IncomingCallRequest) async throws -> Data {
+        throw CoreError.failed("This client can't be called.")
     }
 }
 

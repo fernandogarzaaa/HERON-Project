@@ -7,22 +7,28 @@ use super::*;
 use crate::accounts::SETTINGS;
 use crate::events::BusEvent;
 use crate::looks::Look;
+use crate::office_room as plans;
 use crate::small_talk;
 use crate::team::{Status, Team};
 use std::collections::HashSet;
 
-/// Three.js (MIT), the characters and the office itself, as one script. The page puts it in an inline element, so
-/// the page's content policy stays as strict as it was: no script is ever loaded from an address. The characters'
-/// shapes, movement and surface pictures are the ones the Mac and iPhone apps draw.
+/// Three.js (MIT), the characters, the room and the office itself, as one script. The page puts it in an inline
+/// element, so the page's content policy stays as strict as it was: no script is ever loaded from an address. The
+/// characters, the room and its furniture are the ones the Mac app draws.
 const SCENE_JS: &str = concat!(
     include_str!("../../assets/office/three.min.js"),
     "\nglobalThis.HeronPictures = ",
     include_str!("../../shared/HeronAvatar/Characters/pictures.json"),
     ";\n",
     include_str!("../../shared/HeronAvatar/Characters/characters.js"),
+    include_str!("../../shared/HeronAvatar/Characters/room.js"),
     include_str!("../../assets/office/figure.js"),
     include_str!("../../assets/office/office.js"),
+    include_str!("../../assets/office/decorate.js"),
 );
+
+/// Longer than any model should take over a sofa.
+const PATIENCE: Duration = Duration::from_secs(120);
 
 /// How long a finished run shows as done, and a failed one as failed.
 const DONE: Duration = Duration::from_secs(20);
@@ -297,10 +303,60 @@ pub(super) async fn finished(State(st): super::S) -> super::ApiResult {
     Ok(Json(json!({"total": by_agent.values().sum::<i64>(), "by_agent": by_agent, "latest": st.app.store.finished_jobs(60)?})))
 }
 
+/// The room as the owner arranged it. What a plan leaves out comes from its style.
+async fn get_room(State(st): super::S) -> super::ApiResult {
+    Ok(Json(json!({"plan": plans::load(&st.app.store)})))
+}
+
+/// Keep a whole plan (`plan`), or only change the style (`style`), which leaves the owner's furniture where it is.
+async fn set_room(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
+    let store = &st.app.store;
+    let plan = match b["style"].as_str() {
+        Some(style) if b["plan"].is_null() => plans::set_style(store, style),
+        _ => plans::save(store, &b["plan"]),
+    };
+    Ok(Json(json!({"plan": plan.map_err(|e| bad(&e.to_string()))?})))
+}
+
+/// Turn the owner's words into a change to try, made of choices from fixed lists. It starts from `plan` when one is
+/// sent, or from the saved one, and saves nothing.
+async fn describe_room(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
+    let words = b["words"].as_str().unwrap_or("").trim();
+    if words.is_empty() {
+        return Err(bad("Say what you want to change."));
+    }
+    if words.chars().count() > plans::MAX_WORDS {
+        return Err(bad(&format!("Keep it under {} characters.", plans::MAX_WORDS)));
+    }
+    let now = if b["plan"].is_null() { plans::load(&st.app.store) } else { plans::checked(&b["plan"]).map_err(|e| bad(&e.to_string()))? };
+    if crate::risk_notice::blocks(&st.app.store) {
+        return Err(ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
+    }
+    let model = st.app.cfg().fast_model().to_string();
+    let made = tokio::time::timeout(PATIENCE, plans::describe(&*st.app.llm, &model, &now, words)).await;
+    let made = made.map_err(|_| ApiError(StatusCode::GATEWAY_TIMEOUT, "The model took too long. Try again.".into()))?;
+    let made = made.map_err(|e| ApiError(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    {
+        let mut total = st.app.usage.lock().unwrap();
+        total.prompt_tokens += made.usage.prompt_tokens;
+        total.completion_tokens += made.usage.completion_tokens;
+    }
+    Ok(Json(json!({"change": made.change, "note": made.note})))
+}
+
 async fn scene() -> Response {
     ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], SCENE_JS).into_response()
 }
 
 pub(super) fn routes() -> Router<Arc<super::ServerState>> {
-    Router::new().route("/office", get(get_office)).route("/office/manner/{id}", post(set_manner)).route("/lake", get(get_lake).post(set_lake)).route("/lake/focus", post(start_focus).delete(stop_focus)).route("/lake/pictures", get(lake_pictures)).route("/jobs/finished", get(finished)).route("/office/scene.js", get(scene))
+    Router::new()
+        .route("/office", get(get_office))
+        .route("/jobs/finished", get(finished))
+        .route("/office/scene.js", get(scene))
+        .route("/office/room", get(get_room).post(set_room))
+        .route("/office/room/describe", post(describe_room))
+        .route("/office/manner/{id}", post(set_manner))
+        .route("/lake", get(get_lake).post(set_lake))
+        .route("/lake/focus", post(start_focus).delete(stop_focus))
+        .route("/lake/pictures", get(lake_pictures))
 }

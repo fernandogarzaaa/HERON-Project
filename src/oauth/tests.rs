@@ -1073,3 +1073,27 @@ async fn the_bare_subject_rule_holds_while_the_upgrade_is_still_pending() {
     // The pending entry of another user doesn't stop this one.
     assert_eq!(install(&cfg, M, "cid", &ms_token("refresh-other", "user-8"), None).unwrap().outcome, Admission::Added);
 }
+
+#[tokio::test]
+async fn what_the_owner_answered_to_an_invite_comes_with_it() {
+    use crate::sources::{attendance, Attendance};
+    let fake = Arc::new(FakeProvider::default());
+    let google = |id: &str, organizer: Value, me: Value| json!({"id": id, "summary": id, "description": "x\nReply: going", "start": {"dateTime": "2030-01-01T10:00:00Z"}, "organizer": organizer, "attendees": [{"email": "sam@example.com", "responseStatus": "accepted"}, me]});
+    let sam = json!({"email": "sam@example.com"});
+    fake.api("g", GOOGLE_EVENTS, json!({"items": [
+        google("own", json!({"self": true}), json!({"self": true, "responseStatus": "needsAction"})),
+        google("open", sam.clone(), json!({"self": true, "responseStatus": "needsAction"})),
+        google("maybe", sam.clone(), json!({"self": true, "responseStatus": "tentative"})),
+        google("no", sam.clone(), json!({"self": true, "responseStatus": "declined"})),
+        google("unsaid", sam, json!({"email": "kim@example.com"})),
+    ]}));
+    let microsoft = |id: &str, answer: &str| json!({"id": id, "subject": id, "start": {"dateTime": "2030-01-01T10:00:00.0000000", "timeZone": "UTC"}, "isOrganizer": answer == "organizer", "organizer": {"emailAddress": {"address": "sam@example.com"}}, "responseStatus": {"response": answer}});
+    fake.api("m", "https://graph.microsoft.com/v1.0/me/calendarView", json!({"value": [
+        microsoft("own", "organizer"), microsoft("open", "notResponded"), microsoft("maybe", "tentativelyAccepted"), microsoft("no", "declined"), microsoft("unsaid", "none"),
+    ]}));
+    let http = ProviderHttp::Fake(fake);
+    let is = [Attendance::Going, Attendance::Invited, Attendance::Going, Attendance::Declined, Attendance::Unknown];
+    for events in [google_calendar(&http, "g").await.unwrap(), microsoft_calendar(&http, "m").await.unwrap()] {
+        assert_eq!(events.iter().map(|e| attendance(&e.body)).collect::<Vec<_>>(), is);
+    }
+}

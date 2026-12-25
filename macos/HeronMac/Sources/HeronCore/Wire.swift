@@ -41,12 +41,14 @@ public enum CoreWire {
         struct DTO: Decodable {
             var name: String; var version: String; var model: String; var modelLabel: String?; var mode: String; var workspace: String
             var paused: Bool; var waiting: Int; var unread: Int; var memories: Int; var onboarded: Bool
-            var riskNoticeAccepted: Bool; var sandbox: String; var hasKey: Bool
+            var riskNoticeAccepted: Bool; var sandbox: String; var hasKey: Bool; var unrestricted: Bool?
         }
         let d = try decode(DTO.self, data)
-        return CoreState(name: d.name, version: d.version, model: d.model, modelLabel: d.modelLabel, mode: try mode(d.mode), workspace: d.workspace,
+        var state = CoreState(name: d.name, version: d.version, model: d.model, modelLabel: d.modelLabel, mode: try mode(d.mode), workspace: d.workspace,
                          paused: d.paused, waiting: d.waiting, unread: d.unread, memories: d.memories, onboarded: d.onboarded,
                          riskNoticeAccepted: d.riskNoticeAccepted, sandbox: d.sandbox, hasKey: d.hasKey)
+        state.unrestricted = d.unrestricted ?? false
+        return state
     }
 
     static func mode(_ name: String) throws -> PermissionMode {
@@ -623,6 +625,7 @@ public enum CoreWire {
             var handoffThreshold: Double?
             var organismMaxIterations: Int?
             var modelTrouble: String?; var switchAccounts: Bool?
+            var workFolders: [String]?; var askOutsideSandbox: Bool?; var unrestricted: Bool?
         }
         let d = try decode(DTO.self, data)
         struct Awareness: Decodable { var enabled: Bool }
@@ -644,6 +647,9 @@ public enum CoreWire {
                             organismMaxIterations: d.organismMaxIterations ?? 8)
         settings.modelTrouble = d.modelTrouble
         settings.switchAccounts = d.switchAccounts
+        settings.workFolders = d.workFolders ?? []
+        settings.askOutsideSandbox = d.askOutsideSandbox ?? false
+        settings.unrestricted = d.unrestricted ?? false
         return settings
     }
 
@@ -865,6 +871,13 @@ public enum CoreWire {
         case "presence": return make(.presence(faces: try int("faces"), owner: o["owner"] as? Bool ?? false))
         case "look_request": return make(.lookRequest(id: try str("id")))
         case "speak": return make(.speak(kind: o["kind"] as? String ?? "other", key: o["key"] as? String ?? "", text: try str("text")))
+        case "ring_ask": return make(.ringAsk(id: try str("id")))
+        case "ring":
+            return make(.ring(IncomingCall(id: try str("id"), kind: o["kind"] as? String ?? "", agentID: filled(o["agent_id"] as? String) ?? NamedAgent.defaultID,
+                                           name: try str("name"), why: o["why"] as? String ?? "", secs: optionalInt("secs") ?? IncomingCall.usualSecs)))
+        case "ring_end":
+            guard let how = IncomingCall.End(rawValue: try str("how")) else { return Envelope(seq: seq, event: nil) }
+            return make(.ringEnd(id: try str("id"), how: how))
         case "learned": return make(.learned(o["items"] as? [String] ?? []))
         case "verdict": return make(.verdict(isOwner: try str("verdict") == "owner", reason: o["reason"] as? String ?? "", agentID: o["agent_id"] as? String))
         case "agent_voice":
