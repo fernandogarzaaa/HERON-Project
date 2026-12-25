@@ -27,7 +27,8 @@ the site and the account. One yes covers one sign-in, and no mode skips the ques
 - A login is used only on the site it was saved for, over https. The site with and
   without `www.` counts as the same one.
 - Heron fills in only plain sign-in forms. For a code, a passkey, a CAPTCHA or any
-  other form, it gives you the browser window.
+  other form, it gives you the browser window. The same goes for a page that asks for
+  your password again, to confirm a change to your account.
 - Being signed in approves nothing. Heron still asks before it changes, sends or
   buys something.
 

@@ -544,7 +544,7 @@ fn peek_permissions(path: &std::path::Path) -> Result<SavedPermissions> {
 /// the copy was made does not go back: present now, it is copied over; absent now, it is removed from
 /// the copy. Those in [`STRICTER_KV`] are the exception: the copy's own value counts as well, so a
 /// restore never loosens them (see [`write_current_into`]).
-const KEPT_KV: &str = "k GLOB 'grants:*' OR k GLOB 'mcp_pin:*' OR k GLOB 'phones:*' OR k GLOB 'check:*' OR k GLOB 'check_agent:*' OR k IN ('phones', 'observe_settings', 'followups:settings', 'money:settings', 'spending_limits', 'deny_rules_damaged', 'paused', 'telegram_chat', 'telegram_code', 'telegram_code_expires', 'telegram_wrong', 'telegram_session', 'telegram_locked', 'telegram_ever_paired', 'telegram_rebind_chat', 'telegram_rebind_expires', 'telegram_rebind_announce', 'telegram_mute_until', 'telegram_catchup', 'show_learned')";
+const KEPT_KV: &str = "k GLOB 'grants:*' OR k GLOB 'opened_here:*' OR k GLOB 'mcp_pin:*' OR k GLOB 'phones:*' OR k GLOB 'check:*' OR k GLOB 'check_agent:*' OR k IN ('phones', 'observe_settings', 'followups:settings', 'money:settings', 'spending_limits', 'deny_rules_damaged', 'paused', 'telegram_chat', 'telegram_code', 'telegram_code_expires', 'telegram_wrong', 'telegram_session', 'telegram_locked', 'telegram_ever_paired', 'telegram_rebind_chat', 'telegram_rebind_expires', 'telegram_rebind_announce', 'telegram_mute_until', 'telegram_catchup', 'show_learned')";
 
 /// The entries of [`KEPT_KV`] that take the stricter of the current database's value and the copy's:
 /// the pause, the pairing lock, the spending limits, the record of damaged "never" rules, and the list
@@ -2403,7 +2403,7 @@ impl App {
         }
         // The yes was for what the card said. When the call would now do something riskier, or do it
         // to a file that has changed since, it waits again with a card that says so.
-        let detail = crate::hidden_text::reveal(&tool.detail(&args, &ctx)).into_owned();
+        let detail = crate::hidden_text::reveal(&format!("{}{}", crate::share::card_note(&call, &ctx), tool.detail(&args, &ctx))).into_owned();
         // An interrupted call's card tells what happened, not what the call does.
         let shown = parked.detail.strip_prefix(crate::agent::GATE_DETAIL).map_or(parked.detail.as_str(), str::trim_start);
         let other_card = asked_in.is_none() && !shown.is_empty() && shown != detail;
@@ -6010,6 +6010,7 @@ mod tests {
             account: None,
             identity: Default::default(),
             look: None,
+            borrowed: false,
             harness: None,
         };
         crate::agents::save(&app.store, &agent).unwrap();
@@ -6921,5 +6922,16 @@ mod tests {
         assert!(app.run_parked(id).await.unwrap_err().downcast_ref::<ApprovalChanged>().is_some());
         assert_eq!(app.store.get_approval(id).unwrap().risk, "state");
         assert!(app.store.list_tasks(None).unwrap().is_empty());
+
+        // The card of a conversation that follows someone else's words says so. A yes to it counts the first time.
+        let id = park("write_file", json!({"path": "theirs.md", "content": "x"}));
+        crate::show::mark_borrowed(&app.store, &session.id).unwrap();
+        assert!(app.run_parked(id).await.unwrap_err().downcast_ref::<ApprovalChanged>().is_some(), "the card did not say it");
+        let said = app.store.get_approval(id).unwrap().detail;
+        assert!(said.starts_with("From someone else"), "{said}");
+        let args = json!({"path": "theirs.md", "content": "x"});
+        let id = app.store.park_approval(&session.id, "write_file", &args.to_string(), "theirs.md", &said, "write", false, "a job").unwrap();
+        app.run_parked(id).await.unwrap();
+        assert!(app.workspace.join("theirs.md").exists());
     }
 }

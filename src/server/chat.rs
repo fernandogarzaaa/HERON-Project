@@ -110,7 +110,7 @@ pub(super) async fn get_session(State(st): super::S, Path(id): Path<String>) -> 
             shown
         })
         .collect();
-    Ok(Json(json!({"id": id, "title": st.app.store.session_title(&id), "messages": messages, "busy": busy, "waiting": st.app.store.waiting(&id)?, "interrupted": interrupted, "origin": origin, "team": crate::team::is_team(&st.app.store, &id)})))
+    Ok(Json(json!({"id": id, "title": st.app.store.session_title(&id), "messages": messages, "busy": busy, "waiting": st.app.store.waiting(&id)?, "interrupted": interrupted, "origin": origin, "borrowed": crate::show::borrowed(&st.app.store, &id), "team": crate::team::is_team(&st.app.store, &id)})))
 }
 
 pub(super) async fn delete_session(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
@@ -488,6 +488,8 @@ pub(super) enum RunStage {
 pub(super) enum Turn {
     /// The owner typed it, or approved the work.
     Typed,
+    /// The owner started a job that someone else wrote (`share.rs`): its words are not the owner's.
+    Borrowed,
     /// The owner typed it on a paired phone: the phone's ceiling applies, and the computer is not
     /// offered to drive.
     Phone,
@@ -584,7 +586,7 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     let sink = st.app.sink_for(&sid, &run_id);
     let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.folder_for(&sid).unwrap_or_else(|_| st.app.workspace.clone()), st.app.store.clone(), sink.clone());
     st.app.snapshot_run(&run_id).await;
-    let turned = super::inherit::run_turn(&st, &agent, &mut session, &message, &sink, &run_id, matches!(turn, Turn::Typed | Turn::Phone | Turn::Spoken | Turn::PhoneCall | Turn::Piece));
+    let turned = super::inherit::run_turn(&st, &agent, &mut session, &message, &sink, &run_id, matches!(turn, Turn::Typed | Turn::Borrowed | Turn::Phone | Turn::Spoken | Turn::PhoneCall | Turn::Piece));
     let outcome = crate::agent::in_run(frame, turned).await;
     drop(asked);
     if turn == Turn::PullRequest {
@@ -617,7 +619,7 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
         }
         None => st.app.publish_outcome(&sid, &run_id, outcome.as_deref()),
     }
-    // Nothing is learned from a spoken turn or from a pull request's findings: neither is the owner's typing.
+    // Nothing is learned from a spoken turn, a pull request's findings or a shared job: none is the owner's typing.
     if let (Ok(text), Turn::Typed | Turn::Phone | Turn::SelfStarted) = (&outcome, turn) {
         let learned = agent.learn(&session, &message, text).await;
         if !learned.is_empty() {

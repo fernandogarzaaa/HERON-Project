@@ -230,10 +230,12 @@ public struct NamedAgent: Sendable, Equatable, Identifiable, Hashable {
     public var identity: AgentIdentity
     /// Whether it can see and hear. nil from a core that doesn't say.
     public var senses: AgentSenses?
+    /// It came from a file someone else made.
+    public var borrowed: Bool
 
     public var isDefault: Bool { id == Self.defaultID }
 
-    public init(id: String, name: String, callNames: [String], instructions: String, modeCeiling: PermissionMode, voice: AgentVoice = .kokoroDefault, model: String? = nil, account: String? = nil, identity: AgentIdentity = AgentIdentity(), senses: AgentSenses? = nil) {
+    public init(id: String, name: String, callNames: [String], instructions: String, modeCeiling: PermissionMode, voice: AgentVoice = .kokoroDefault, model: String? = nil, account: String? = nil, identity: AgentIdentity = AgentIdentity(), senses: AgentSenses? = nil, borrowed: Bool = false) {
         self.id = id
         self.name = name
         self.callNames = callNames
@@ -244,6 +246,7 @@ public struct NamedAgent: Sendable, Equatable, Identifiable, Hashable {
         self.account = account
         self.identity = identity
         self.senses = senses
+        self.borrowed = borrowed
     }
 
     /// The same id the core makes from a display name: lowercase letters, digits and single hyphens.
@@ -512,8 +515,10 @@ public struct SessionDetail: Sendable, Equatable {
     public var isTeam: Bool
     /// Messages the owner sent that Heron has not read yet.
     public var waiting: [WaitingMessage]
+    /// It follows a job or a bot someone else wrote.
+    public var borrowed: Bool
 
-    public init(id: String, title: String, messages: [SessionMessage], busy: Bool, interrupted: Bool, tainted: Bool, origin: String = SessionSummary.typedOrigin, isTeam: Bool = false, waiting: [WaitingMessage] = []) {
+    public init(id: String, title: String, messages: [SessionMessage], busy: Bool, interrupted: Bool, tainted: Bool, origin: String = SessionSummary.typedOrigin, isTeam: Bool = false, waiting: [WaitingMessage] = [], borrowed: Bool = false) {
         self.id = id
         self.title = title
         self.messages = messages
@@ -523,6 +528,7 @@ public struct SessionDetail: Sendable, Equatable {
         self.origin = origin
         self.isTeam = isTeam
         self.waiting = waiting
+        self.borrowed = borrowed
     }
 
     /// A conversation a schedule or an automation wrote. Opening one is read-only.

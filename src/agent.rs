@@ -503,9 +503,10 @@ fn credential_decision(risk: Effect, decision: &str) -> &str {
 /// query goes to the search provider, not to an address the page chose. Everything else that changes
 /// or sends something is then asked about each time.
 /// A user message the owner typed. A spoken turn in the owner's conversation is not: its words came
-/// through a microphone, so an address in it is not one the owner gave.
+/// through a microphone, so an address in it is not one the owner gave. Nor is a shared job, which
+/// someone else wrote.
 fn typed_by_owner(msg: &Message) -> bool {
-    msg.role == "user" && !msg.text().starts_with(crate::link::SPOKEN_MARK)
+    msg.role == "user" && ![crate::link::SPOKEN_MARK, crate::share::MARK].iter().any(|mark| msg.text().starts_with(mark))
 }
 
 /// The addresses the owner gave in a message: typed ones, and the pages shared with it. The words of a
@@ -718,7 +719,13 @@ impl LiveText {
 
 impl Agent {
     fn ctx(&self, session_id: &str) -> ToolCtx {
-        ToolCtx { workspace: self.workspace.clone(), store: self.store.clone(), memory: self.memory.clone(), session_id: session_id.to_string(), cfg: self.cfg.clone(), tainted: Default::default(), seen_urls: Default::default(), from_phone: self.policy.is_for_phone() }
+        // The owner's other work folders are for their own work: what someone else wrote asks about them as
+        // about any folder.
+        let mut cfg = self.cfg.clone();
+        if !cfg.agent.work_folders.is_empty() && crate::show::borrowed(&self.store, session_id) {
+            Arc::make_mut(&mut cfg).agent.work_folders.clear();
+        }
+        ToolCtx { workspace: self.workspace.clone(), store: self.store.clone(), memory: self.memory.clone(), session_id: session_id.to_string(), cfg, tainted: Default::default(), seen_urls: Default::default(), from_phone: self.policy.is_for_phone() }
     }
 
     pub fn tool_ctx(&self, session_id: &str) -> ToolCtx {
@@ -911,10 +918,13 @@ impl Agent {
             // Memory gets a fixed share of the prompt however large it grows: who the user is first, then
             // what is relevant to this message, each band stopping when its budget is spent. Only
             // confirmed memories are rendered: unconfirmed ones were taken from outside content.
-            let core = if shared_room { vec![] } else { self.memory.core(40).unwrap_or_default() };
+            // Where someone else's words steer the conversation, memories and tasks wait for `recall` and
+            // `task_list`, which ask the owner first.
+            let kept_back = shared_room || crate::show::borrowed(&self.store, &session.id);
+            let core = if kept_back { vec![] } else { self.memory.core(40).unwrap_or_default() };
             // Confirmed memories only, chosen in the query: unconfirmed ones are not rendered, and must not
             // use up the twelve places either.
-            let relevant = if shared_room { vec![] } else { self.memory.search_filtered(input, 12, Some(true)).await.unwrap_or_default() };
+            let relevant = if kept_back { vec![] } else { self.memory.search_filtered(input, 12, Some(true)).await.unwrap_or_default() };
             let mut seen = vec![];
             let (mut core_budget, mut relevant_budget) = (MEMORY_CORE_CHARS, MEMORY_RELEVANT_CHARS);
             if !core.is_empty() {
@@ -944,9 +954,9 @@ impl Agent {
                 blocks.push(PromptBlock { source: PromptSource::RelevantConfirmed, text });
             }
             if core.is_empty() && !relevant.iter().any(|m| m.confirmed) {
-                blocks.push(PromptBlock { source: PromptSource::CoreMemories, text: "\n(No memories yet.)\n".into() });
+                blocks.push(PromptBlock { source: PromptSource::CoreMemories, text: if kept_back { "\n(Not shown in this conversation.)\n" } else { "\n(No memories yet.)\n" }.into() });
             }
-            let tasks = if shared_room { vec![] } else { self.store.list_tasks(Some("open")).unwrap_or_default() };
+            let tasks = if kept_back { vec![] } else { self.store.list_tasks(Some("open")).unwrap_or_default() };
             if !tasks.is_empty() {
                 let mut text = format!("\n# Open tasks ({})\n", tasks.len());
                 // Titles that may come from outside content are not instructions, so they are only
@@ -1216,6 +1226,11 @@ impl Agent {
         crate::permissions::check_workspace(&self.workspace, &self.cfg)?;
         // Before anything is written: no turn runs until the risk notice is accepted (B2).
         crate::risk_notice::check(&self.store)?;
+        // An agent that someone else wrote brings their words into every prompt.
+        if self.depth == 0 && crate::agents::runs_borrowed(&self.store, &session.id) {
+            session.tainted.store(true, std::sync::atomic::Ordering::SeqCst);
+            crate::show::mark_borrowed(&self.store, &session.id)?;
+        }
         let before = session.messages.len();
         repair_transcript(&mut session.messages);
         if session.persist && session.messages.len() != before {
@@ -1708,7 +1723,8 @@ impl Agent {
             let tainted = ctx.tainted.load(std::sync::atomic::Ordering::SeqCst);
             let args_hash = crate::journal::args_hash(&args);
             let gate = if risk.mutates() { crate::journal::pending_ask_again(&ctx.store, &ctx.cfg.home, &ctx.session_id, name, &args_hash) } else { None };
-            let verdict = self.policy.decide_narrowed(&Call { tool: name, summary: &summary, effect: risk, read_target: target.as_deref() }, ctx, narrowing.as_ref());
+            let call_seen = Call { tool: name, summary: &summary, effect: risk, read_target: target.as_deref() };
+            let verdict = self.policy.decide_narrowed(&call_seen, ctx, narrowing.as_ref());
             // A call that leaves out a field the tool cannot work without is stopped here, before
             // anyone is asked, so the owner never gets a card for something that cannot run. A call
             // the rules deny is still denied as such. A connected app's tools are left to the app.
@@ -1746,9 +1762,9 @@ impl Agent {
                         deny("denied-by-policy", text, format!("blocked: {text}"));
                         return Done::clean(format!("Permission denied: {text} Do not retry or work around this; tell the user."), Settled::Refused);
                     }
-                    let detail = format!("{GATE_DETAIL}\n\n{}", tool.detail(&args, ctx));
-                    let req = ApprovalRequest { tool: name.into(), summary: reveal(&summary).into_owned(), risk, detail: reveal(&detail).into_owned(), tainted, args: args.clone(), session_id: ctx.session_id.clone(), always_rule: None, once_only: false };
-                    if let Approval::Deny(reason) = self.ask(&req, tool.as_ref(), ctx).await {
+                    let lead = format!("{GATE_DETAIL}\n\n{}", crate::share::card_note(&call_seen, ctx));
+                    let req = ApprovalRequest { tool: name.into(), summary: reveal(&summary).into_owned(), risk, detail: reveal(&format!("{lead}{}", tool.detail(&args, ctx))).into_owned(), tainted, args: args.clone(), session_id: ctx.session_id.clone(), always_rule: None, once_only: false };
+                    if let Approval::Deny(reason) = self.ask(&req, &lead, tool.as_ref(), ctx).await {
                         let reason = reason.unwrap_or_else(|| "the user declined this action".into());
                         deny("denied-by-user", &reason, "Not allowed, so this was not done.".into());
                         return Done::clean(format!("Permission denied: {reason}. Do not retry or work around this; ask the user how they want to proceed."), Settled::Refused);
@@ -1771,8 +1787,9 @@ impl Agent {
                     // Nor for a command that reads outside the working folder: only a folder grant opens that.
                     let outside_read = name == "shell" && risk == Effect::OutsideRead;
                     let standing = if once_only || outside_read || shown != summary { None } else { always_rule(name, &summary, target.as_deref()) };
-                    let req = ApprovalRequest { tool: name.into(), summary: shown.into_owned(), risk, detail: reveal(&tool.detail(&args, ctx)).into_owned(), tainted, args: args.clone(), session_id: ctx.session_id.clone(), always_rule: standing, once_only };
-                    match self.ask(&req, tool.as_ref(), ctx).await {
+                    let lead = crate::share::card_note(&call_seen, ctx);
+                    let req = ApprovalRequest { tool: name.into(), summary: shown.into_owned(), risk, detail: reveal(&format!("{lead}{}", tool.detail(&args, ctx))).into_owned(), tainted, args: args.clone(), session_id: ctx.session_id.clone(), always_rule: standing, once_only };
+                    match self.ask(&req, &lead, tool.as_ref(), ctx).await {
                         Approval::Once => "approved",
                         Approval::Always => {
                             // A standing rule is never created from a request that outside content may have
@@ -1825,6 +1842,7 @@ impl Agent {
             }
 
             if decision != "allowed" {
+                crate::share::note_opened(&call_seen, ctx);
                 if let Some(surface) = self.approver.approval_surface() {
                     crate::capability_gate::note_approval_surface(&ctx.session_id, surface);
                 }
@@ -1950,14 +1968,13 @@ impl Agent {
 
     /// Ask the owner about one call. A yes counts for what the card said: when the call would by now
     /// do something riskier, or to a file that has changed, it is not run.
-    async fn ask(&self, req: &ApprovalRequest, tool: &dyn crate::tools::Tool, ctx: &ToolCtx) -> Approval {
+    async fn ask(&self, req: &ApprovalRequest, lead: &str, tool: &dyn crate::tools::Tool, ctx: &ToolCtx) -> Approval {
         let answer = self.approver.approve(req).await;
         if matches!(answer, Approval::Deny(_)) {
             return answer;
         }
-        let shown = req.detail.strip_prefix(GATE_DETAIL).map_or(req.detail.as_str(), str::trim_start);
         let riskier = crate::permissions::stricter(req.risk, tool.risk(&req.args, ctx)) != req.risk;
-        if riskier || reveal(&tool.detail(&req.args, ctx)) != shown {
+        if riskier || reveal(&format!("{lead}{}", tool.detail(&req.args, ctx))) != req.detail {
             return Approval::Deny(Some(CHANGED_WHILE_ASKED.into()));
         }
         answer
@@ -2193,7 +2210,8 @@ impl Agent {
     async fn learn_here(&self, session: &Session, user: &str, assistant: &str) -> Vec<String> {
         // Learning costs a model call of its own, so it is among the first things to stop when the
         // allowance runs low.
-        if !self.cfg.agent.auto_memory || self.depth > 0 || !crate::usage::Budget::now(&self.store, &self.cfg).background_allowed() {
+        // Nor is anything learned where someone else's words steer the conversation.
+        if !self.cfg.agent.auto_memory || self.depth > 0 || crate::show::borrowed(&self.store, &session.id) || !crate::usage::Budget::now(&self.store, &self.cfg).background_allowed() {
             return vec![];
         }
         // Once outside content is in the conversation the reply may repeat what a web page or email
@@ -4411,6 +4429,7 @@ pub(crate) mod tests {
             account: None,
             identity: Default::default(),
             look: None,
+            borrowed: false,
             harness: None,
         };
         crate::agents::save(store, &agent).unwrap();
@@ -4801,6 +4820,43 @@ pub(crate) mod tests {
         assert!(s.messages[2].text().contains(GATE_RUNNING), "{}", s.messages[2].text());
         assert!(!ws.path().join("a.txt").exists());
         assert_eq!(agent.store.get_approval(waiting).unwrap().status, "running");
+    }
+
+    #[tokio::test]
+    async fn work_folders_are_not_open_to_what_someone_else_wrote() {
+        let (ws, side) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let file = dunce::canonicalize(side.path()).unwrap().join("a.txt");
+        let (mut agent, _) = agent_with(ScriptedLlm::new(vec![]), Mode::Yolo, Answers::new(Approval::Once, true), ws.path());
+        Arc::make_mut(&mut agent.cfg).agent.work_folders = vec![side.path().to_string_lossy().into_owned()];
+        // A temporary folder lies in nobody's home, where reading is free anyway, so the test looks at a change.
+        let change = |sid: &str| {
+            let ctx = agent.tool_ctx(sid);
+            crate::permissions::classify_path(&file, &ctx.workspace, &ctx.cfg, true)
+        };
+        let sid = Session::create(&agent.store, "").unwrap().id;
+        assert_eq!(change(&sid), Effect::WorkspaceWrite);
+        crate::show::mark_borrowed(&agent.store, &sid).unwrap();
+        assert_eq!(change(&sid), Effect::Privileged, "a folder like any other");
+    }
+
+    #[tokio::test]
+    async fn a_yes_counts_where_the_card_says_someone_else_wrote_it() {
+        for interrupted in [false, true] {
+            let ws = tempfile::tempdir().unwrap();
+            let (args, call) = write_call("a.txt");
+            let answers = Answers::new(Approval::Once, true);
+            let (agent, _) = agent_with(ScriptedLlm::new(vec![call, Message::assistant("ok")]), Mode::Ask, answers.clone(), ws.path());
+            let mut s = Session::create(&agent.store, "").unwrap();
+            crate::show::mark_borrowed(&agent.store, &s.id).unwrap();
+            if interrupted {
+                waiting_ask_again(&agent, &s.id, "write_file", &args);
+            }
+            agent.run_turn(&mut s, "write a", &null_sink()).await.unwrap();
+            let asked = answers.asked();
+            assert_eq!(asked.len(), 1);
+            assert!(asked[0].detail.contains("From someone else") && asked[0].detail.starts_with(GATE_DETAIL) == interrupted, "{}", asked[0].detail);
+            assert!(ws.path().join("a.txt").exists(), "interrupted: {interrupted}");
+        }
     }
 
     #[tokio::test]

@@ -1014,7 +1014,7 @@ fn tail(text: &str, most: usize) -> &str {
 }
 
 fn answer_rules(app: &App, call: &Call) -> String {
-    let instructions = crate::agents::list(&app.store).ok().and_then(|all| all.into_iter().find(|a| a.id == call.agent_id)).map(|a| a.instructions).unwrap_or_default();
+    let (instructions, borrowed) = crate::agents::list(&app.store).ok().and_then(|all| all.into_iter().find(|a| a.id == call.agent_id)).map(|a| (a.instructions, a.borrowed)).unwrap_or_default();
     let mut rules = format!(
         "You are {name}, an AI agent taking part in a live {place} call. The person you work for sent you. Everyone in the call hears or reads your answer.\n\
          - Answer the last thing asked of you by name, in one to three short spoken sentences. No lists, headings, links or symbols.\n\
@@ -1028,7 +1028,7 @@ fn answer_rules(app: &App, call: &Call) -> String {
         place = call.place.name()
     );
     if !instructions.trim().is_empty() {
-        rules.push_str(&format!("\n\nHow the person you work for wants you to be:\n{}", instructions.trim()));
+        rules.push_str(&format!("\n\n{}\n{}", if borrowed { crate::agents::BORROWED } else { "How the person you work for wants you to be:" }, instructions.trim()));
     }
     if !call.brief.is_empty() {
         rules.push_str(&format!("\n\nWhat they told you for this call, which you may share in it:\n{}", call.brief));
