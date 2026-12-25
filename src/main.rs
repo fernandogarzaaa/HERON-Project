@@ -1772,8 +1772,14 @@ async fn real_main() -> Result<()> {
     let uses_app_folder = matches!(command, Cmd::Serve { .. } | Cmd::Daemon | Cmd::McpServe);
     let workspace = match cli.workspace {
         Some(w) => w,
-        None if uses_app_folder && !cfg.agent.workspace.is_empty() => cfg.app_workspace(),
-        None => std::env::current_dir().context("cannot determine current directory")?,
+        None => {
+            let started_in = std::env::current_dir().context("cannot determine current directory")?;
+            let chosen = default_workspace(uses_app_folder, &cfg, started_in.clone());
+            if chosen != started_in && cfg.agent.workspace.is_empty() {
+                eprintln!("heron: started in {}, which is too broad to work in; using {} (set another with -C or in Settings)", started_in.display(), chosen.display());
+            }
+            chosen
+        }
     };
     if matches!(command, Cmd::McpServe) {
         cfg.mcp.servers.clear(); // acting as a server: do not spawn our own MCP clients
@@ -1995,9 +2001,44 @@ async fn real_main() -> Result<()> {
     }
 }
 
+/// The working folder when none was named on the command line. The app, the background service and
+/// the MCP server use the folder from Settings. With none set they keep the folder they were started
+/// in, unless that is the disk, the home folder or a parent of it: an app opened from Finder or by
+/// launchd starts in `/`, and the working folder is the line between what is read and changed
+/// freely and what is asked about first. Then it is the app's own folder.
+fn default_workspace(uses_app_folder: bool, cfg: &Config, started_in: PathBuf) -> PathBuf {
+    if !uses_app_folder {
+        return started_in;
+    }
+    if !cfg.agent.workspace.is_empty() || heron::permissions::too_broad(&started_in) {
+        return cfg.app_workspace();
+    }
+    started_in
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_app_never_takes_the_disk_or_the_home_folder_as_its_working_folder() {
+        let mut cfg = Config::default();
+        let own = cfg.app_workspace();
+        let home = dirs::home_dir().unwrap();
+        assert!(own.starts_with(&home) && own != home, "{}", own.display());
+        // Opened from Finder or started by launchd, with no folder chosen yet.
+        for broad in [PathBuf::from("/"), home.clone(), home.parent().unwrap().to_path_buf()] {
+            assert_eq!(default_workspace(true, &cfg, broad.clone()), own, "{}", broad.display());
+        }
+        // Started in a project folder: that folder, as before.
+        let project = tempfile::tempdir().unwrap();
+        assert_eq!(default_workspace(true, &cfg, project.path().to_path_buf()), project.path());
+        // A folder chosen in Settings wins wherever the app started.
+        cfg.agent.workspace = project.path().display().to_string();
+        assert_eq!(default_workspace(true, &cfg, PathBuf::from("/")), project.path());
+        // `heron chat` and `heron run` work where they are started.
+        assert_eq!(default_workspace(false, &cfg, home.clone()), home);
+    }
     use heron::store::Store;
 
     #[test]
