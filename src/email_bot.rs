@@ -543,6 +543,20 @@ async fn starttls(host: &str, tcp: tokio::net::TcpStream) -> Result<tokio_rustls
     tokio_rustls::TlsConnector::from(Arc::new(config)).connect(name, tcp).await.with_context(|| format!("could not establish a secure connection to {host}"))
 }
 
+/// Whether this app password differs from the one seen last while Heron runs. Kept in memory only.
+fn password_changed(password: &str) -> bool {
+    static LAST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    differs_from_last(&LAST, password)
+}
+
+fn differs_from_last(last: &std::sync::Mutex<Option<String>>, password: &str) -> bool {
+    let now = Some(crate::util::sha256_hex(password.as_bytes()));
+    let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+    let changed = *last != now;
+    *last = now;
+    changed
+}
+
 #[async_trait]
 impl Transport for Smtp {
     async fn post(&self, chat_id: &str, thread_id: Option<&str>, text: &str) -> Delivery {
@@ -578,8 +592,11 @@ impl Transport for Smtp {
 }
 
 async fn run(app: Arc<App>, mailbox: Mailbox, password: String) -> Result<()> {
-    // A start may come with a new app password, so a refusal is said again.
-    let _ = app.store.kv_set(SIGN_IN_NOTED, "");
+    // A refusal is said again only for another app password than the one this process saw last,
+    // not after every reconnect.
+    if password_changed(&password) {
+        let _ = app.store.kv_set(SIGN_IN_NOTED, "");
+    }
     let smtp = Smtp { mailbox: mailbox.clone(), password: password.clone(), store: app.store.clone() };
     let gateway = Gateway::new(app, Surface::Email, &mailbox.address, Arc::new(smtp))?;
     let _outbox = gateway.start_outbox();
@@ -801,6 +818,15 @@ mod tests {
         // A server that is only busy at sign-in is not a refusal.
         let busy = smtp_at(scripted_smtp("454 try later\r\n", true, Arc::new(Mutex::new(0))).await);
         assert_eq!(busy.post("sam@example.org", None, "Friday.").await, Delivery::Retry { after: Some(60) });
+    }
+
+    #[test]
+    fn a_reconnect_with_the_same_password_does_not_say_a_refusal_again() {
+        let last = Mutex::new(None);
+        assert!(differs_from_last(&last, "one"), "the first start");
+        assert!(!differs_from_last(&last, "one"), "a reconnect");
+        assert!(differs_from_last(&last, "two"), "a new app password");
+        assert!(!differs_from_last(&last, "two"));
     }
 
     #[tokio::test]
