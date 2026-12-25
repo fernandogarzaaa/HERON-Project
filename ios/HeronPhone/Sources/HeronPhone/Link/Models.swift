@@ -12,6 +12,8 @@ public struct Hello: Decodable, Equatable, Sendable {
     public var pushRelay: URL?
     /// Whether this phone's signed yes counts at the computer.
     public var approving: Approving?
+    /// For the six digits, while the computer waits for them.
+    public var approveSalt: Data?
     /// The companies whose AI reads what is written here. Nil from a computer too old to say.
     public var ai: [String]?
     /// The way in when none of the addresses answers.

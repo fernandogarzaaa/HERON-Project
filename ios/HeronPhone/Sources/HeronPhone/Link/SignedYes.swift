@@ -17,8 +17,9 @@ public struct SigningKey: Equatable, Sendable {
     }
 
     /// Six digits that phone and computer work out by themselves. The owner carries them over by hand, so nobody in between can.
-    static func digits(publicKey: Data, computer: Computer) -> String {
-        let number = SHA256.hash(data: message(publicKey: publicKey, computer: computer)).prefix(8).reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+    /// The computer draws the salt once it has the key, so nobody knows the digits before.
+    static func digits(publicKey: Data, computer: Computer, salt: Data) -> String {
+        let number = SHA256.hash(data: message(publicKey: publicKey, computer: computer) + salt).prefix(8).reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
         return String(format: "%06d", Int(number % 1_000_000))
     }
 }

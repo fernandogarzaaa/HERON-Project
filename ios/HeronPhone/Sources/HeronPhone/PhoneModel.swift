@@ -295,7 +295,7 @@ public final class PhoneModel {
             fading?.cancel()
             status = .awake
             pushRelay = hello.pushRelay
-            follow(hello.approving ?? .off)
+            follow(hello.approving ?? .off, salt: hello.approveSalt)
             ai = Self.readers(hello)
             // The share sheet may have asked meanwhile.
             if let chosen { allowedAI = Self.allowed(chosen, settings) }
@@ -492,6 +492,8 @@ public final class PhoneModel {
             if let ask = event.ask { reach.takeBack(ask.id) }
         case "phone_approving":
             follow(event.approving ?? .off)
+            // The answer to the offer brings the digits. If it got lost, the computer says them again.
+            if approving == .waiting, digits == nil, let link, let hello = try? await link.hello(), isCurrent(link) { follow(hello.approving ?? .off, salt: hello.approveSalt) }
             await loadNeeds()
         case "error":
             if id == openID { problem = event.message ?? "Heron could not finish this reply." }
@@ -1038,11 +1040,11 @@ public final class PhoneModel {
 
     // MARK: Answering
 
-    private func follow(_ now: Approving) {
+    private func follow(_ now: Approving, salt: Data? = nil) {
         approving = now
         if now != .waiting { digits = nil }
-        guard now == .waiting, digits == nil, let computer = computers.first(where: { $0.id == chosen }) else { return }
-        digits = signer.publicKey(for: computer.id).map { SigningKey.digits(publicKey: $0, computer: computer) }
+        guard now == .waiting, let salt, let computer = computers.first(where: { $0.id == chosen }) else { return }
+        digits = signer.publicKey(for: computer.id).map { SigningKey.digits(publicKey: $0, computer: computer, salt: salt) }
     }
 
     /// Whether this phone can sign with a face or a finger at all.
@@ -1053,9 +1055,11 @@ public final class PhoneModel {
         guard let link, let computer = computers.first(where: { $0.id == chosen }) else { return }
         do {
             guard let key = try await signer.make(for: computer) else { return }
-            try await link.offer(key)
+            // Those on screen were for the key before this one.
+            if isCurrent(link) { digits = nil }
+            let salt = try await link.offer(key)
             guard isCurrent(link) else { return }
-            (approving, digits) = (.waiting, SigningKey.digits(publicKey: key.publicKey, computer: computer))
+            (approving, digits) = (.waiting, SigningKey.digits(publicKey: key.publicKey, computer: computer, salt: salt))
         } catch { if isCurrent(link) { problem = Self.describe(error) } }
     }
 
