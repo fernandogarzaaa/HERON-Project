@@ -383,7 +383,7 @@ public final class SettingsStore {
     }
 
     public func revoke(_ grant: Grant) async {
-        do { try await client.revokeGrant(rule: grant.rule); grants.removeAll { $0.rule == grant.rule } } catch { self.error = describe(error) }
+        do { try await client.revokeGrant(rule: grant.rule); grants.removeAll { $0.rule == grant.rule }; error = nil } catch { self.error = describe(error) }
     }
 
     // MARK: "Never" rules (heron-v1.md item 35h)
@@ -705,7 +705,7 @@ public final class SettingsStore {
     }
 
     public func setMode(_ mode: PermissionMode) async {
-        do { try await client.setMode(mode); settings?.mode = mode; state?.mode = mode } catch { self.error = describe(error) }
+        do { try await client.setMode(mode); settings?.mode = mode; state?.mode = mode; error = nil } catch { self.error = describe(error) }
     }
 
     /// Reads `/api/providers` again, so a CLI installed outside Heron (or by the Install sheet) shows as installed.
@@ -717,12 +717,12 @@ public final class SettingsStore {
     }
 
     public func select(provider: ProviderStatus) async {
-        do { try await client.selectProvider(id: provider.id); await load() } catch { self.error = describe(error) }
+        do { try await client.selectProvider(id: provider.id); error = nil; await load() } catch { self.error = describe(error) }
     }
 
     public func acceptVersion(_ provider: ProviderStatus) async {
         guard let version = provider.version else { return }
-        do { try await client.acceptProviderVersion(id: provider.id, version: version); await load() } catch { self.error = describe(error) }
+        do { try await client.acceptProviderVersion(id: provider.id, version: version); error = nil; await load() } catch { self.error = describe(error) }
     }
 
     /// The CLI provider in use, if one is: the Model field applies to it.
@@ -732,15 +732,15 @@ public final class SettingsStore {
     public func setCLIModel(_ model: String) async {
         let model = model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard model != settings?.cliModel else { return }
-        do { try await client.setCLIModel(model); settings?.cliModel = model } catch { self.error = describe(error) }
+        do { try await client.setCLIModel(model); settings?.cliModel = model; error = nil } catch { self.error = describe(error) }
     }
 
     public func setUnattended(_ allowed: Bool) async {
-        do { try await client.setUnattendedSubscription(allowed); settings?.allowSubscriptionUnattended = allowed } catch { self.error = describe(error) }
+        do { try await client.setUnattendedSubscription(allowed); settings?.allowSubscriptionUnattended = allowed; error = nil } catch { self.error = describe(error) }
     }
 
     public func setAwareness(_ enabled: Bool) async {
-        do { try await client.setAwareness(enabled); settings?.awareness = enabled } catch { self.error = describe(error) }
+        do { try await client.setAwareness(enabled); settings?.awareness = enabled; error = nil } catch { self.error = describe(error) }
     }
 }
 
@@ -865,7 +865,20 @@ public final class FirstRunStore {
     /// now does not start the guide again.
     public func continueToNext() async {
         step = .next
-        try? await client.setOnboarded()
+        await saveName()
+        _ = await setOnboarded()
+    }
+
+    /// False, with the reason in `error`, when the core did not note that Heron is set up: the guide would come back.
+    private func setOnboarded() async -> Bool {
+        do {
+            try await client.setOnboarded()
+            error = nil
+            return true
+        } catch {
+            self.error = "Heron couldn't save that setup is done. \(describe(error))"
+            return false
+        }
     }
 
     private func saveName() async {
@@ -947,9 +960,12 @@ public final class FirstRunStore {
         } catch { self.error = describe(error) }
     }
 
-    public func finish() async {
-        try? await client.setOnboarded()
+    /// False, with the reason in `error`, when the core did not take it. The guide stays, so the owner can press again.
+    @discardableResult
+    public func finish() async -> Bool {
+        guard await setOnboarded() else { return false }
         isFinished = true
+        return true
     }
 }
 

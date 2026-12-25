@@ -674,6 +674,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
       <div class="fail" id="c-err" role="alert" hidden></div>
     </form>
     <h3 class="part">Past calls</h3>
+    <p class="note" id="c-past-note" role="status" hidden></p>
     <div id="c-past"></div>
     <h3 class="part" id="c-server-h">Your meeting server</h3>
     <form class="src" id="c-server">
@@ -1744,7 +1745,9 @@ function pastCall(c) {
     if (!c.notes) box.append(act(el('button', 'btn quiet', 'Write the notes again'), 'notes'));
     if (!c.server_copy_deleted) box.append(el('small', '', 'Your meeting server still has its own copy of this call.'));
   }
-  box.append(err); return box;
+  const del = el('button', 'btn quiet stop', 'Delete'); del.type = 'button'; del.setAttribute('aria-label', `Delete the ${c.place} call from ${fmtTime(c.started_at)}`);
+  del.onclick = async () => { if (!confirm('Delete this call? Its notes, suggested tasks and what was said go from this computer. Tasks you already added stay.')) return; del.disabled = true; say(err, ''); try { const r = await api('/calls/' + c.id, { method: 'DELETE' }); await loadCalls(); if (!r.server_copy_deleted) say($('#c-past-note'), 'Deleted here. Your meeting server may still have its own copy.'); } catch (er) { say(err, er.message); del.disabled = false; } };
+  box.append(del, err); return box;
 }
 $('#c-join').onsubmit = async e => { e.preventDefault(); const err = $('#c-err'), go = $('#c-go'); say(err, ''); go.disabled = true;
   try { await api('/calls', { method: 'POST', body: { link: $('#c-link').value.trim(), agent_id: $('#c-agent').value, brief: $('#c-brief').value.trim() } }); $('#c-link').value = $('#c-brief').value = ''; } catch (er) { say(err, er.message); }
