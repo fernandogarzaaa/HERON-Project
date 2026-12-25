@@ -40,7 +40,9 @@ Do this after the version bump is merged, before pushing the tag.
    login and the virtual machine, because the hardened runtime can block any of them. To keep your own data out
    of it, copy the app to the Desktop and run
    `open -n --env HERON_HOME="$HOME/HeronTest" ~/Desktop/Heron.app`. Without that it uses `~/.heron` and runs your
-   scheduled jobs.
+   scheduled jobs. A copy with its own `HERON_HOME` has its own Keychain entries and preferences, leaves the
+   installed Heron's core running and can't change the login item. It still shares macOS's privacy permissions, and
+   the work folders `~/Heron` and `~/HeronCopies` unless `config.toml` in the new folder names others.
 3. Run `packaging/macos/developer-id.sh upload`. It puts the files in a draft release, which only people who can
    edit the repository see.
 4. Push the `v*` tag at the same commit. `.github/workflows/release.yml` takes the Mac files from the draft, checks

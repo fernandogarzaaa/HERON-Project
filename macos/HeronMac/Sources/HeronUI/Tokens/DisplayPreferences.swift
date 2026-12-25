@@ -24,7 +24,7 @@ public final class DisplayPreferences {
         public static let voiceID = "voiceID"
     }
 
-    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored let defaults: UserDefaults
 
     public var avatarStyle: AvatarStyle { didSet { defaults.set(avatarStyle.rawValue, forKey: Key.avatarStyle) } }
     public var theme: ThemeName { didSet { defaults.set(theme.rawValue, forKey: Key.theme) } }
