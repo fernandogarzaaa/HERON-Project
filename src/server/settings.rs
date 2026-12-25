@@ -101,6 +101,9 @@ pub(crate) fn save_settings(app: &App, body: &Value) -> std::result::Result<bool
     apply_settings(body, &mut preview)?;
     super::voice::check_voice_settings(app, body, &preview.agent)?;
     let text = |k: &str| body.get(k).and_then(|v| v.as_str()).map(|s| s.trim().to_string());
+    // Read before the key is touched, so a bad value here changes nothing.
+    let ceilings = channel_ceilings_from(body)?;
+    let mode = text("mode").map(|v| Mode::parse(&v)).transpose()?;
     // `"remove_api_key": true` deletes the saved key (the Mac's Settings › Model › Remove). An empty
     // `api_key` still keeps it, so a form that never touched the field cannot clear it by accident.
     // The key as it was, so that a save that fails leaves it with the address it was entered for.
@@ -120,8 +123,6 @@ pub(crate) fn save_settings(app: &App, body: &Value) -> std::result::Result<bool
     // the user's explicit choice, so it is written even when `--mode` already set the same one.
     // Channel ceilings are stored for the desktop settings screen only. A channel turn
     // cannot raise its own ceiling; it reads the row this endpoint writes.
-    let ceilings = channel_ceilings_from(body)?;
-    let mode = text("mode").map(|v| Mode::parse(&v)).transpose()?;
     let chosen: &[&str] = if mode.is_some() { &["permissions.mode"] } else { &[] };
     let mut restart_browser = false;
     let saved = app.update_config_choosing(ConfigChange::try_edit(|cfg| {

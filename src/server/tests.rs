@@ -950,6 +950,8 @@ use super::voice::MAX_SPEAK_CHARS;
         // Settings that are refused leave the key as it was.
         assert_eq!(h.send("POST", "/settings", json!({"api_key": "sk-not-kept", "base_url": "not an address"})).await.status, 400);
         assert_eq!(h.app.cfg().stored_api_key().as_deref(), Some("sk-saved-long-ago"));
+        assert_eq!(h.send("POST", "/settings", json!({"api_key": "sk-not-kept", "mode": "no such mode"})).await.status, 400);
+        assert_eq!(h.app.cfg().stored_api_key().as_deref(), Some("sk-saved-long-ago"));
         std::env::remove_var("HERON_TEST_STRAY_KEY");
     }
 
