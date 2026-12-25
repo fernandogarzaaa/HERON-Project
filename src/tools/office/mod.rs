@@ -14,7 +14,7 @@ pub mod pdf;
 pub mod pptx;
 
 use super::fs::{read_risk, shown, write_risk, write_with_checkpoint};
-use super::{arg_str, opt_str, schema, FnTool, ToolCtx};
+use super::{arg_str, card, opt_str, schema, FnTool, ToolCtx};
 use crate::permissions::{resolve_path, stricter, Effect};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
@@ -89,12 +89,11 @@ fn summary(args: &Value) -> String {
 
 fn detail(args: &Value, ctx: &ToolCtx) -> String {
     let path = resolve_path(&ctx.workspace, &summary(args));
-    let verb = if path.exists() { "Replace" } else { "Create" };
+    let verb = card::version(&path).map_or("Create".into(), |v| format!("Replace (now at version {v})"));
     let from = match (opt_str(args, "source"), opt_str(args, "markdown")) {
-        (Some(source), _) => format!("from {source}"),
+        (Some(source), _) => format!("from {source}{}", card::version(&resolve_path(&ctx.workspace, source)).map(|v| format!(" (now at version {v})")).unwrap_or_default()),
         (_, Some(md)) => {
-            let head: String = md.lines().take(12).collect::<Vec<_>>().join("\n");
-            format!("from Markdown ({} bytes)\n{head}{}", md.len(), if md.lines().count() > 12 { "\n…" } else { "" })
+            format!("from Markdown ({} bytes)\n{}", md.len(), card::whole(md))
         }
         _ => String::new(),
     };
@@ -184,7 +183,7 @@ mod tests {
         std::fs::create_dir_all(&ws).unwrap();
         std::fs::create_dir_all(&cfg.home).unwrap();
         let store = crate::store::Store::in_memory().unwrap();
-        ToolCtx { workspace: dunce::canonicalize(&ws).unwrap(), memory: crate::memory::Memory::new(store.clone(), None), store, session_id: "s".into(), cfg: std::sync::Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default() }
+        ToolCtx { workspace: dunce::canonicalize(&ws).unwrap(), memory: crate::memory::Memory::new(store.clone(), None), store, session_id: "s".into(), cfg: std::sync::Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default(), from_phone: false }
     }
 
     #[tokio::test]

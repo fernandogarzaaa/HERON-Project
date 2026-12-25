@@ -7,8 +7,10 @@ extension SettingsStore {
     /// The engines and voices the core offers, and the speech keys of its settings.
     public func loadVoice() async {
         if let listing = try? await client.voices() { voiceListing = listing }
+        await voicePacks.load()
         guard let core = try? await client.settings() else { return }
-        voice = AgentVoice(engine: core.voiceEngine, voiceID: core.voiceID)
+        voice = AgentVoice(engine: core.voiceEngine, // "af" was the default of an older Kokoro; the core speaks with Heart for it.
+                           voiceID: core.voiceEngine == AgentVoice.kokoro && core.voiceID == "af" ? AgentVoice.defaultVoiceID : core.voiceID)
         readRepliesAloud = core.readRepliesAloud
         espeakPath = core.espeakPath
     }

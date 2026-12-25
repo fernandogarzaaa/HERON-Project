@@ -3,7 +3,7 @@ pub mod proxy;
 
 use std::path::{Path, PathBuf};
 
-pub use proxy::{start, Decision, EgressProxy, Refusal};
+pub use proxy::{start, Decision, EgressProxy, ProxyLog, Refusal};
 
 tokio::task_local! {
     static APPROVAL_ID: String;
