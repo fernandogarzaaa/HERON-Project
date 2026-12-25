@@ -11,6 +11,7 @@ struct ConversationView: View {
     @State private var atEnd = true
 
     private var working: Bool { model.transcript?.busy == true || model.sending != nil }
+    private var team: TeamChat? { model.team(model.openID) }
     private var worker: Worker? { model.workers.first { $0.sessionId == model.openID } }
 
     var body: some View {
@@ -41,14 +42,14 @@ struct ConversationView: View {
     private var talk: some View {
         VStack(alignment: .leading, spacing: 18) {
             ForEach(model.transcript?.lines ?? []) { line in
-                if line.mine { mine(line.text) } else { theirs(line.text, line.steps) }
+                if line.mine { mine(line.text) } else if let post = team?.post(line.text) { theirs(post) } else { theirs(line.text, line.steps) }
             }
             if let text = model.sending, model.transcript?.lines.last?.text != text { mine(text) }
             if working {
-                if let text = model.incoming { theirs(text, 0) }
+                if let text = model.incoming { if let post = team?.post(text) { theirs(post) } else { theirs(text, 0) } }
                 HStack(spacing: 10) {
                     ProgressView()
-                    Text(model.openID.flatMap { model.live[$0]?.doing } ?? "Working on it").foregroundStyle(Look.ink2).lineLimit(1)
+                    Text(model.openID.flatMap { model.live[$0]?.doing } ?? team?.speaker.map { "\($0.name) has the word" } ?? "Working on it").foregroundStyle(Look.ink2).lineLimit(1)
                 }
                 .font(.subheadline)
             }
@@ -78,16 +79,30 @@ struct ConversationView: View {
         }
     }
 
+    /// What one bot said in a team's chat, with its face and name.
+    private func theirs(_ post: TeamChat.Post) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Face(look: team?.members.first { $0.name == post.name }?.look ?? model.look(of: "heron"), size: 32)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(post.name).font(.subheadline.weight(.semibold)) + Text(post.about.isEmpty ? "" : "  \(post.about)").font(.footnote).foregroundStyle(Look.ink2)
+                ReplyText(text: post.text)
+            }
+            .padding(.top, 4)
+        }
+    }
+
     private var composer: some View {
         HStack(alignment: .bottom, spacing: 10) {
-            TextField("Write here", text: $words, axis: .vertical)
+            TextField(team.map { "Write to \($0.names)" } ?? "Write here", text: $words, axis: .vertical)
                 .lineLimit(1...6).focused($typing)
                 .padding(.horizontal, 16).padding(.vertical, 12)
                 .background(Look.window, in: .rect(cornerRadius: 23))
                 .overlay { RoundedRectangle(cornerRadius: 23).stroke(Look.hairline) }
             if working && model.sending == nil {
                 round("stop.fill", "Stop") { Task { await model.stop() } }
-            } else {
+            }
+            // A team reads along while it works.
+            if !working || model.sending != nil || (team != nil && !words.isEmpty) {
                 round("arrow.up", "Send", action: send).disabled(words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.status != .awake || model.sending != nil)
             }
         }

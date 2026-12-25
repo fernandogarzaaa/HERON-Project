@@ -7,6 +7,7 @@ On the phone you can:
 - call Heron or an agent and talk,
 - see who is working on what, and open it,
 - give the computer a new job, which goes on after you close the app,
+- bring a few bots together in one chat and watch them work it out,
 - answer what is waiting for you,
 - let Heron use your calendar, reminders, contacts and location, each only if you switch it on.
 
@@ -22,6 +23,20 @@ what it is really doing: at work, waiting for you, or at rest. Tap one to see it
   A look is the same at the Mac.
 - Allowing or refusing something earns nothing, and a day without jobs loses nothing.
 - Vibration can be switched off in Settings, and with Reduce Motion the lake is calm.
+
+## Several bots in one chat
+
+Tap "Bring bots together" on the lake, pick two to four of Heron and your agents, and say what they should do.
+They come to lily pads around Heron, turn to whoever has the word, and what each one says to the others stands
+above it. Tap one, or its name, to call it: your next message is for that bot, and it answers first. You can write
+while they work. "Read along" shows the whole chat with every bot's face. Teams you started at the Mac are there too.
+
+Heron gives out the roles, as described in [agent teams](agent-teams.md). Each one works
+with its own model. The folder and a separate copy of a project are chosen at the Mac.
+
+A team you start or write to from the phone is held to what a phone may do: every bot asks first, whatever the
+Mac's own mode and the phone ceiling are. When you write from the phone to a team that works on something from the
+Mac, this holds from the next bot's turn until that round of work ends.
 
 ## Another place
 
