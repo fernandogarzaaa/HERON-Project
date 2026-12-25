@@ -53,6 +53,8 @@ public protocol HeronLink: Sendable {
     func endRing(_ id: String, _ how: Ringing.End) async throws -> Opening
     /// Say how to notify this phone, or with nil that it takes no notifications.
     func notify(at address: PushAddress?) async throws
+    /// Say how to keep this phone's Lock Screen card up to date, or with nil that there is none.
+    func follow(card: CardAddress?) async throws
     /// The app goes out of sight: let go of what costs something to keep.
     func rest() async
     /// Answer what an agent asked of this phone.
@@ -66,6 +68,7 @@ public extension HeronLink {
     func rest() async {}
     func ringing() async throws -> Ringing? { nil }
     func endRing(_ id: String, _ how: Ringing.End) async throws -> Opening { throw LinkError.refused("This call is already over.") }
+    func follow(card: CardAddress?) async throws {}
     func report(_ answer: PhoneAnswer) async throws {}
     func start(_ job: PlaceJob) async throws { _ = try await send(job.words, session: nil, agent: job.agent == "heron" ? nil : job.agent) }
 }
@@ -350,11 +353,11 @@ public actor ComputerLink: HeronLink {
     private struct Utterance: Encodable {
         struct Span: Encodable { var start_ms: Int64; var end_ms: Int64 }
         var text: String; var source = "talk"; var agent_id: String; var session_id: String?
-        var utterance: Span; var heron_speaking = false; var call = true; var interrupted: Bool
+        var utterance: Span; var heron_speaking = false; var call = true; var interrupted: Bool; var screen: String
     }
 
     public func say(_ said: Said) async throws -> AsyncThrowingStream<HeronEvent, Error> {
-        let body = Utterance(text: said.text, agent_id: said.agent, session_id: said.session, utterance: .init(start_ms: said.start, end_ms: said.end), interrupted: said.interrupted)
+        let body = Utterance(text: said.text, agent_id: said.agent, session_id: said.session, utterance: .init(start_ms: said.start, end_ms: said.end), interrupted: said.interrupted, screen: said.inCar ? "car" : "phone")
         var request = Self.request(try await address(), "/voice/utterance", key: computer.key, body: try JSONEncoder().encode(body))
         // An answer may take a while to begin. The computer keeps the connection alive meanwhile.
         request.timeoutInterval = 120
@@ -375,6 +378,14 @@ public actor ComputerLink: HeronLink {
             _ = try await call("/phone/push", body: JSONEncoder().encode(address))
         } else {
             _ = try await Self.fetch(Self.request(try await self.address(), "/phone/push", method: "DELETE", key: computer.key), session)
+        }
+    }
+
+    public func follow(card: CardAddress?) async throws {
+        if let card {
+            _ = try await call("/phone/card", body: JSONEncoder().encode(card))
+        } else {
+            _ = try await Self.fetch(Self.request(try await address(), "/phone/card", method: "DELETE", key: computer.key), session)
         }
     }
 

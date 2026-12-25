@@ -31,6 +31,14 @@ public final class PhoneModel {
     /// An answer to something given from the lake that was no job: a plain reply.
     public struct Reply: Equatable, Sendable { public var agent: String; public var session: String; public var text: String }
 
+    /// An agent that can be called, for what stands outside the app's screens: Siri, the Action button and the car.
+    public struct Callable: Codable, Equatable, Identifiable, Sendable {
+        public var id: String
+        public var name: String
+
+        public init(id: String, name: String) { (self.id, self.name) = (id, name) }
+    }
+
     /// The id of the made-up computer.
     public nonisolated static let demoID = "demo"
 
@@ -54,6 +62,8 @@ public final class PhoneModel {
     /// Jobs that finished while the owner could see it, for the lake to show, the oldest first.
     public private(set) var catches: [Catch] = []
     public var reply: Reply?
+    /// Heron and the bots of the chosen computer. Only their names are remembered, so they are known before it answers.
+    public private(set) var callable = PhoneModel.onlyHeron
     /// The needs being answered right now.
     public private(set) var answering: Set<String> = []
 
@@ -68,6 +78,11 @@ public final class PhoneModel {
     @ObservationIgnored private var ringsUntil: Task<Void, Never>?
     /// What went wrong last, for the screen to say.
     public var problem: String?
+
+    /// When the chosen computer last said who works and what waits.
+    public private(set) var heardAt: Date?
+    /// The need to show first, asked for on the Watch.
+    var askedFor: String?
 
     /// Whether this phone's signed yes counts at the chosen computer.
     public private(set) var approving = Approving.off
@@ -97,6 +112,9 @@ public final class PhoneModel {
     public var pushToken: String? { didSet { Task { await enrol() } } }
     @ObservationIgnored private let pushKeys: any PushKeys
     @ObservationIgnored private let register: @Sendable (URL, String) async throws -> String
+    @ObservationIgnored private let registerCard: @Sendable (URL, String, String) async throws -> String
+    /// This phone's address for notifications at the relay, which vouches for the address of a card.
+    private(set) var address: String?
     /// The computers that know how to notify this phone, since the app started.
     @ObservationIgnored private var enrolled: Set<String> = []
 
@@ -104,9 +122,10 @@ public final class PhoneModel {
     public let reach: PhoneReach
 
     public init(vault: any ComputerVault = KeychainVault(), pushKeys: any PushKeys = KeychainPushKeys(), signer: any Signer = EnclaveSigner(), settings: UserDefaults = .standard, reach: PhoneReach? = nil,
-                register: @escaping @Sendable (URL, String) async throws -> String = PushRelay.register, connect: @escaping @Sendable (Computer) -> any HeronLink = { ComputerLink($0) }) {
+                register: @escaping @Sendable (URL, String) async throws -> String = PushRelay.register,
+                registerCard: @escaping @Sendable (URL, String, String) async throws -> String = PushRelay.registerCard, connect: @escaping @Sendable (Computer) -> any HeronLink = { ComputerLink($0) }) {
         (self.vault, self.pushKeys, self.signer, self.settings) = (vault, pushKeys, signer, settings)
-        (self.register, self.connect) = (register, connect)
+        (self.register, self.registerCard, self.connect) = (register, registerCard, connect)
         self.reach = reach ?? .live(settings)
         do { computers = try vault.load() } catch { problem = Self.describe(error) }
         if let first = computers.first { choose(first.id) }
@@ -153,9 +172,11 @@ public final class PhoneModel {
         (finished, knowsFinished, looks, steps, catches, reply, given) = (Finished(), false, [:], [:], [], nil, [:])
         (approving, digits) = (.off, nil)
         ring(nil)
+        (heardAt, askedFor, address) = (nil, nil, nil)
         // Kept here too, so the place is right before the computer answers.
         place = settings.data(forKey: Self.placeKey(id)).flatMap { try? JSONDecoder().decode(HeronPlace.self, from: $0) } ?? HeronPlace()
         (ai, asksAI, allowedAI) = (nil, false, Set(settings.stringArray(forKey: Self.aiKey(id)) ?? []))
+        callable = settings.data(forKey: Self.namesKey(id)).flatMap { try? JSONDecoder().decode([Callable].self, from: $0) } ?? Self.onlyHeron
     }
 
     /// Forget a computer here. The computer still lists this phone until it is removed there too.
@@ -171,6 +192,7 @@ public final class PhoneModel {
             pushKeys.forget(id)
             signer.forget(id)
             settings.removeObject(forKey: Self.aiKey(id))
+            settings.removeObject(forKey: Self.namesKey(id))
             reach.forget(id)
             settings.removeObject(forKey: Self.placeKey(id))
             enrolled.remove(id)
@@ -180,7 +202,7 @@ public final class PhoneModel {
         guard chosen == id else { return }
         if let next = left.first { choose(next.id); resume() } else {
             pause()
-            (chosen, link) = (nil, nil)
+            (chosen, link, callable) = (nil, nil, Self.onlyHeron)
         }
     }
 
@@ -211,6 +233,16 @@ public final class PhoneModel {
         // The relay's addresses end after some weeks, so each time the app opens a new one is sent.
         if let chosen { enrolled.remove(chosen) }
         if let link { Task { await link.rest() } }
+    }
+
+    /// Whether the computer answers within some seconds. It goes on trying after that.
+    func wakes(within seconds: Double) async -> Bool {
+        let end = Date.now.addingTimeInterval(seconds)
+        while status != .awake, chosen != nil, Date.now < end, !Task.isCancelled {
+            if case .notPaired = status { return false }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return status == .awake
     }
 
     public func retry() {
@@ -274,9 +306,22 @@ public final class PhoneModel {
         guard let id = chosen, let link, let relay = pushRelay, let token = pushToken, enrolled.insert(id).inserted else { return }
         do {
             let key = try pushKeys.key(for: id)
-            try await link.notify(at: PushAddress(address: try await register(relay, token), key: key))
+            let address = try await register(relay, token)
+            if isCurrent(link) { self.address = address }
+            try await link.notify(at: PushAddress(address: address, key: key))
         } catch { enrolled.remove(id) }
     }
+
+    /// Have the computer keep the card on the Lock Screen up to date. False when it doesn't; the next change tries again.
+    func followCard(token: String, key: Data, names: Bool) async -> Bool {
+        guard let link, let relay = pushRelay, let address else { return false }
+        do {
+            try await link.follow(card: CardAddress(address: try await registerCard(relay, token, address), key: key, names: names))
+            return true
+        } catch { return false }
+    }
+
+    func unfollowCard() async { try? await link?.follow(card: nil) }
 
     /// Go to what a tapped notification is about. False when its computer is no longer paired.
     public func open(_ target: PushTarget) async -> Bool {
@@ -298,13 +343,14 @@ public final class PhoneModel {
         let got = await (today, workers, conversations, needs, looks, place)
         guard isCurrent(link) else { return }
         if let v = got.0 { self.today = v }
-        if let v = got.1 { self.workers = v }
+        if let v = got.1 { meet(v) }
         if let v = got.2 { self.conversations = v }
         if let v = got.3 { self.needs = v }
         if let v = got.4 { self.looks = v }
         if let v = got.5 { live(in: v) }
         await loadRinging()
         await loadFinished()
+        if got.1 != nil, got.3 != nil, isCurrent(link) { heardAt = .now }
         if let openID { await load(openID) }
     }
 
@@ -323,12 +369,24 @@ public final class PhoneModel {
 
     private func loadNeeds() async {
         guard let link, let now = try? await link.needs(), isCurrent(link) else { return }
-        needs = now
+        (needs, heardAt) = (now, .now)
     }
 
     private func loadWorkers() async {
         guard let link, let now = try? await link.workers(), isCurrent(link) else { return }
+        meet(now)
+        heardAt = .now
+    }
+
+    private static let onlyHeron = [Callable(id: "heron", name: "Heron")]
+    private static func namesKey(_ computer: String) -> String { "names-\(computer)" }
+
+    private func meet(_ now: [Worker]) {
         workers = now
+        let names = now.filter { $0.id == "heron" || $0.saved }.map { Callable(id: $0.id, name: $0.name) }
+        guard !names.isEmpty, names != callable, let chosen else { return }
+        callable = names
+        settings.set(try? JSONEncoder().encode(names), forKey: Self.namesKey(chosen))
     }
 
     /// Reads the count again. What was added since the last time are jobs that just finished.
@@ -355,7 +413,7 @@ public final class PhoneModel {
         await loadFinished()
         guard let agent = given.removeValue(forKey: id), let link else { return }
         if finished.total > total, finished.latest.contains(where: { $0.sessionId == id }) { return }
-        guard let read = try? await link.transcript(id), isCurrent(link), let last = read.lines.last, !last.mine else { return }
+        guard let read = try? await link.transcript(id), isCurrent(link), let last = read.lines.last(where: { $0.card == nil }), !last.mine else { return }
         reply = Reply(agent: agent, session: id, text: last.text)
     }
 
@@ -699,7 +757,7 @@ public final class PhoneModel {
     /// The last thing an agent wrote in a conversation.
     public func lastWords(in session: String) async -> String? {
         guard let link, let read = try? await link.transcript(session) else { return nil }
-        return read.lines.last { !$0.mine }?.text
+        return read.lines.last { !$0.mine && $0.card == nil }?.text
     }
 
     // MARK: Answering
@@ -766,7 +824,7 @@ public final class PhoneModel {
         await loadNeeds()
     }
 
-    public func name(of agent: String) -> String { workers.first { $0.id == agent }?.name ?? "Heron" }
+    public func name(of agent: String) -> String { workers.first { $0.id == agent }?.name ?? callable.first { $0.id == agent }?.name ?? "Heron" }
 
     /// Two computers with one name are told apart by where they are.
     public func label(_ computer: Computer) -> String {
