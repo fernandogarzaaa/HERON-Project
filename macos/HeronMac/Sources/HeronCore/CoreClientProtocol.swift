@@ -12,6 +12,8 @@ public protocol CoreClientProtocol: Sendable {
     func calls(_ request: CallRequest) async throws -> Data
     /// The practice room (`PracticeRequest` names the routes).
     func practice(_ request: PracticeRequest) async throws -> Data
+    /// What the bots made and keep (`ArtifactRequest` names the routes).
+    func artifacts(_ request: ArtifactRequest) async throws -> Data
     /// The agents' office and their looks.
     func office(_ request: OfficeRequest) async throws -> Data
     /// Sessions other AI tools keep on this Mac (`InheritRequest` names the routes).
@@ -357,6 +359,10 @@ public extension CoreClientProtocol {
 
     func practice(_ request: PracticeRequest) async throws -> Data {
         throw CoreError.failed("This client has no practice room.")
+    }
+
+    func artifacts(_ request: ArtifactRequest) async throws -> Data {
+        throw CoreError.failed("This client keeps no artifacts.")
     }
 
     func inherit(_ request: InheritRequest) async throws -> Data {
