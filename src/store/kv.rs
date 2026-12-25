@@ -166,6 +166,12 @@ impl Store {
     /// Read a value and write what `change` makes of it, holding the database's write lock from the
     /// read to the write, so another program on the same database cannot write in between. Returns
     /// what was written.
+    /// Set `k` to `new` only while it is still `old`. False when it was not.
+    pub fn kv_replace(&self, k: &str, old: &str, new: &str) -> Result<bool> {
+        Ok(self.db().execute("UPDATE kv SET v=? WHERE k=? AND v=?", params![new, k, old])? > 0)
+    }
+
+
     pub fn kv_update(&self, k: &str, change: impl FnOnce(Option<String>) -> String) -> Result<String> {
         #[cfg(test)]
         crate::backup_file::tests::has_a_place(k);

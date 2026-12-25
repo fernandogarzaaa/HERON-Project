@@ -104,7 +104,7 @@ struct MainView: View {
         }
         .animation(reduceMotion ? Motion.crossfade : Motion.std, value: showsCall)
         .sheet(item: Binding(get: { model.chat.liveApproval }, set: { _ in })) { request in
-            ApprovalSheetView(request: request, avatarStyle: model.preferences.avatarStyle, agentName: model.agentName, problem: model.chat.answerProblem) { decision in
+            ApprovalSheetView(request: request, avatarStyle: model.preferences.avatarStyle, agentName: model.agentName, passwords: model.passwords, problem: model.chat.answerProblem) { decision in
                 Task { await model.chat.answer(decision) }
             }
             .interactiveDismissDisabled(true)
@@ -269,6 +269,7 @@ struct DestinationView: View {
         switch model.selection {
         case .today: TodayView(model: model)
         case .chat: ChatView(model: model)
+        case .artifacts: ArtifactsView(model: model)
         case .inbox: InboxView(model: model)
         case .memory: MemoryView(model: model)
         case .tasks: TasksView(model: model)
@@ -280,6 +281,7 @@ struct DestinationView: View {
         case .runs: RunsView(model: model)
         case .evolution: EvolutionView(model: model)
         case .calls: CallsView(model: model)
+        case .passwords: PasswordsView(model: model)
         case .plugins: PluginsView(model: model)
         }
     }
@@ -317,6 +319,7 @@ struct SidebarView: View {
         List(selection: Binding(get: { Optional(model.selection) }, set: { if let d = $0 { model.go(d) } })) {
             Section { ForEach(Destination.everyday) { destinationRow($0) } }
             Section { ForEach(Destination.behindTheScenes) { destinationRow($0) } } header: { SectionLabel(Self.behindTheScenesTitle) }
+            PinnedArtifacts(model: model)
             if !model.chat.conversations.isEmpty || model.chat.showsArchived {
                 Section {
                     ForEach(model.chat.sidebarConversations) { s in conversationRow(s) }

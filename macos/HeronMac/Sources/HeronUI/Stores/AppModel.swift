@@ -4,13 +4,14 @@ import HeronAvatar
 import HeronCore
 
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
-    case today, chat, inbox, memory, tasks, schedules, activity, agents, office, sessions, runs, evolution, calls, plugins
+    case today, chat, artifacts, inbox, memory, tasks, schedules, activity, agents, office, sessions, runs, evolution, calls, plugins, passwords
     public var id: String { rawValue }
     public var title: String { self == .sessions ? "AI sessions" : rawValue.capitalized }
     public var symbol: String {
         switch self {
         case .today: "sun.max"
         case .chat: "bubble.left"
+        case .artifacts: "square.on.square"
         case .inbox: "tray"
         case .memory: "brain"
         case .tasks: "checklist"
@@ -22,14 +23,15 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         case .runs: "list.bullet.indent"
         case .evolution: "arrow.triangle.2.circlepath"
         case .calls: "video"
+        case .passwords: "key"
         case .plugins: "puzzlepiece.extension"
         }
     }
     /// The sidebar's two groups, in the order of `allCases`, so the ⌘ digits still count down the sidebar.
-    public static let everyday: [Destination] = [.today, .chat, .inbox, .memory, .tasks, .schedules]
+    public static let everyday: [Destination] = [.today, .chat, .artifacts, .inbox, .memory, .tasks, .schedules]
     public static let behindTheScenes: [Destination] = allCases.filter { !everyday.contains($0) }
     /// Pages reached from the sidebar and the Go menu only.
-    private static let unnumbered: Set<Destination> = [.office, .sessions, .evolution, .calls, .plugins]
+    private static let unnumbered: Set<Destination> = [.artifacts, .office, .sessions, .evolution, .calls, .plugins, .passwords]
     /// ⌘1 to ⌘9 for nine of the pages.
     public var shortcutDigit: Int? {
         guard !Self.unnumbered.contains(self) else { return nil }
@@ -69,6 +71,8 @@ public final class AppModel {
     public let tasks: TasksStore
     public let schedules: SchedulesStore
     public let activity: ActivityStore
+    /// What Heron changed, with Undo.
+    public let changes: ChangesStore
     /// Whether Heron looks for work to offer, and from what.
     public let offers: OffersStore
     /// Watching the apps and the screen of this Mac.
@@ -77,8 +81,12 @@ public final class AppModel {
     public private(set) var startedOffers: [StartedOffer] = []
     public let agents: AgentsStore
     public let teams: TeamsStore
+    /// The logins Heron signs in to websites with.
+    public let passwords: PasswordsStore
     /// Agents in video calls.
     public let calls: CallsStore
+    /// What the bots made and keep.
+    public let artifacts: ArtifactsStore
     public let office: OfficeStore
     /// How Heron and the agents look.
     public let looks: LooksStore
@@ -192,12 +200,14 @@ public final class AppModel {
         tasks = TasksStore(client: client, now: now)
         schedules = SchedulesStore(client: client)
         activity = ActivityStore(client: client)
+        changes = ChangesStore(client: client)
         agents = AgentsStore(client: client)
         teams = TeamsStore(client: client)
         calls = CallsStore(client: client)
         let looks = LooksStore(client: client)
         self.looks = looks
         office = OfficeStore(client: client, looks: looks)
+        artifacts = ArtifactsStore(client: client)
         inherit = InheritStore(client: client)
         copies = CopiesStore(client: client)
         moveBackup = MoveBackupStore(client: client)
@@ -222,6 +232,7 @@ public final class AppModel {
         keepWorking = KeepWorkingStore(client: client, system: keepWorkingSystem)
         browserHandoff = BrowserHandoffStore(client: client)
         savedLogins = SavedLoginsStore(client: client)
+        passwords = PasswordsStore(client: client)
         settings.installer.openURL = { [urlOpener] in urlOpener.open($0) }
         persona = PersonaStore(client: client)
         firstRun = FirstRunStore(client: client)
@@ -424,7 +435,8 @@ public final class AppModel {
         async let h: Void = runs.load()
         async let i: Void = offers.load()
         async let j: Void = looks.load()
-        _ = await (a, b, c, d, e, f, g, h, i, j)
+        async let k: Void = artifacts.load()
+        _ = await (a, b, c, d, e, f, g, h, i, j, k)
         await carryVoiceToCore()
         await settings.loadVoice()
         await link.load()
@@ -487,8 +499,10 @@ public final class AppModel {
             return
         }
         // What the core says about the desk, and what Heron should say unasked, belong to no conversation and no avatar state.
-        if case .speak(_, _, let text) = event.kind {
-            link.speak(text, seq: event.seq)
+        if case .speak(let kind, _, let text) = event.kind {
+            if !link.speak(text, seq: event.seq), let line = AgentLinkStore.quietLine(kind: kind) {
+                postNotification(seq: event.seq, title: agentName, body: line, suggestion: nil)
+            }
             return
         }
         if case .presence(let faces, let owner) = event.kind {
@@ -521,6 +535,8 @@ public final class AppModel {
             call.asks(run: event.runID)
         case .runEnd:
             if let run = event.runID { call.ended(run: run) }
+        case .toolEnd(_, let name, true, _) where ["create_artifact", "update_artifact"].contains(name):
+            Task { await artifacts.refresh() }
         case .teamSaid(_, let speaker, let text):
             if settings.readRepliesAloud, !link.isLocked, event.sessionID == chat.currentSessionID { audio.enqueue(text, agent: speaker) }
         case .done(let text, _): replyFinished(event, text: text)
@@ -543,7 +559,7 @@ public final class AppModel {
         case .runEnd, .approvalParked:
             chat.handle(event)
             approvals.handle(event)
-            Task { await refreshState(); await today.load() }
+            Task { await refreshState(); await today.load(); await artifacts.refresh() }
         default:
             chat.handle(event)
             approvals.handle(event)
@@ -749,13 +765,26 @@ public final class AppModel {
 
     public func go(_ destination: Destination) {
         selection = destination
-        Task { await load(destination) }
+        Task {
+            // The page itself is the cards. `openArtifact` is the way to one of them.
+            if destination == .artifacts { await artifacts.close() }
+            await load(destination)
+        }
+    }
+
+    /// Opens the undo timeline, at one job when its run id is given.
+    public func showChanges(run: String? = nil) {
+        changes.run = run
+        if run != nil { changes.onlyUndoable = false }
+        activity.filter = .changes
+        go(.activity)
     }
 
     public func load(_ destination: Destination) async {
         switch destination {
         case .today: await today.load()
         case .chat: await chat.loadSessions()
+        case .artifacts: await artifacts.refresh()
         case .inbox: await inbox.load()
         case .memory: await memory.load()
         case .tasks: await tasks.load()
@@ -773,6 +802,7 @@ public final class AppModel {
         case .runs: await runs.load()
         case .evolution: await evolution.load()
         case .calls: await calls.load()
+        case .passwords: await passwords.load()
         case .plugins: await plugins.load()
         }
     }
@@ -797,6 +827,18 @@ public final class AppModel {
         await sortLiveApprovals()
     }
 
+    public func openArtifact(_ id: Int) async {
+        selection = .artifacts
+        await artifacts.open(id)
+    }
+
+    /// Opens the conversation that made it, with the start of a message. The number stands for it: its title is a bot's
+    /// words, and what is in the box is sent as the owner's.
+    public func askToChange(_ artifact: Artifact) async {
+        if chat.sessions.contains(where: { $0.id == artifact.sessionID }) { await openConversation(artifact.sessionID) } else { newConversation() }
+        if chat.composer.isEmpty { chat.composer = "Change artifact \(artifact.id): " }
+    }
+
     /// Opens a chat that has been working on its own (a team's, one in a copy).
     public func openTeam(_ id: String) async { await openConversation(id) }
 
@@ -806,8 +848,9 @@ public final class AppModel {
     }
 
     /// AI sessions › Continue: goes on with the session in a new conversation and opens it.
-    public func continueInherited(_ session: InheritedSession, account: String? = nil) async {
-        guard let id = await inherit.resume(session, account: account) else { return }
+    public func continueInherited(_ session: InheritedSession, account: String? = nil, copy: Bool = false) async {
+        guard let id = await inherit.resume(session, account: account, copy: copy) else { return }
+        if copy { await copies.load() }
         await openConversation(id)
     }
 

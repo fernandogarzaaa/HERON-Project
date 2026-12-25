@@ -150,9 +150,13 @@ public final class VoiceStore {
         microphoneIsOn && lastVerdict?.isOwner != true ? LiveVoiceSession.outsideContentLine : nil
     }
 
+    /// The echo canceller is off on purpose, to leave a headset at music quality: nothing went wrong.
+    public var sparesHeadset: Bool { echoProblem == SharedAudioEngine.headsetSpared }
+
     /// Said while Talk listens without the echo canceller: Heron's own voice reaches the microphone at full strength.
     public var echoLine: String? {
-        echoProblem.map { "Echo cancelling is off (\($0)), so Talk may hear Heron's own voice." }
+        if sparesHeadset { return "Heron listens through the Mac's own microphone, so your headset keeps its sound quality." }
+        return echoProblem.map { "Echo cancelling is off (\($0)), so Talk may hear Heron's own voice." }
     }
 
     public func toggle() async {

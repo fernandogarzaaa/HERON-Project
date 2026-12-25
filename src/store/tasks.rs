@@ -53,7 +53,12 @@ impl Store {
     }
 
 
-    fn mark_task(db: &Connection, id: i64, outside: bool) -> Result<()> {
+    pub(super) fn task_marked(db: &Connection, id: i64) -> Result<bool> {
+        Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM kv WHERE k=?)", [outside_key(id)], |r| r.get(0))?)
+    }
+
+
+    pub(super) fn mark_task(db: &Connection, id: i64, outside: bool) -> Result<()> {
         if outside {
             db.execute("INSERT OR REPLACE INTO kv(k,v) VALUES (?,'1')", [outside_key(id)])?;
         } else {
@@ -125,6 +130,7 @@ impl Store {
             if !pinned { Self::delete_session_in(&tx, &session)?; }
         }
         tx.execute("DELETE FROM tasks WHERE id=?", [id])?;
+        crate::changes::row_deleted(&tx, crate::store::RowTable::Tasks, id)?;
         Self::mark_task(&tx, id, false)?;
         tx.commit()?;
         Ok(Some(removed))

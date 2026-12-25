@@ -402,6 +402,10 @@ public struct SpokenUtterance: Sendable, Equatable {
     public var endMs: Int64
     public var heronSpeaking: Bool
     public var lastPlaybackEndMs: Int64?
+    /// Heron's own voice was playing during the phrase itself, with no margin around it.
+    public var overlapsPlayback: Bool = false
+    /// Another app was playing sound, or could have been, so the words may be a video's.
+    public var othersPlaying: Bool = false
     /// Face and voice scores for this phrase, once the owner is enrolled. Numbers only.
     public var evidence: UtteranceEvidence?
     /// What was in the message box when Talk heard this. Hands-free phrases carry nothing.
@@ -963,7 +967,7 @@ public struct AuditEntry: Sendable, Equatable, Identifiable {
     public var tainted: Bool
 
     public var isRefused: Bool { decision.contains("refus") || decision.contains("denied") }
-    public var isChange: Bool { !["read_file", "list_dir", "search_files", "find_files", "web_search"].contains(tool) }
+    public var isChange: Bool { !["read_file", "list_dir", "search_files", "find_files", "web_search", "read_artifact", "list_artifacts"].contains(tool) }
 
     public init(id: Int, timestamp: Date, sessionID: String, tool: String, args: String, decision: String, result: String, provider: String, cliVersion: String, agentID: String = NamedAgent.defaultID, agentName: String = "Heron", tainted: Bool = false) {
         self.id = id
