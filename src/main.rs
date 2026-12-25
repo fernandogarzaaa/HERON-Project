@@ -51,6 +51,9 @@ enum Cmd {
         /// Work in a new copy of this git project, so the project itself does not change
         #[arg(long, conflicts_with = "session")]
         copy: bool,
+        /// Start the copy from this branch, here or on the project's remote
+        #[arg(long, requires = "copy", value_name = "BRANCH")]
+        from: Option<String>,
     },
     /// Copies of a project that conversations work in: see, save, bring in, publish, throw away
     Copy {
@@ -1843,7 +1846,7 @@ async fn real_main() -> Result<()> {
             };
             repl(app, session).await
         }
-        Cmd::Run { prompt, session, copy } => {
+        Cmd::Run { prompt, session, copy, from } => {
             let mut text = prompt.join(" ");
             if !std::io::stdin().is_terminal() {
                 let mut piped = String::new();
@@ -1860,7 +1863,7 @@ async fn real_main() -> Result<()> {
                 None => Session::create(&app.store, "")?,
             };
             if copy {
-                let (made, uncommitted) = heron::project_copy::create(&app.store, &app.cfg(), &session.id, &app.workspace, &heron::util::preview(&text, 40))?;
+                let (made, uncommitted) = heron::project_copy::create_from(&app.store, &app.cfg(), &session.id, &app.workspace, &heron::util::preview(&text, 40), from.as_deref())?;
                 app.store.set_session_title(&session.id, &heron::util::preview(&text, 60))?;
                 eprintln!("Working in a copy: {}\nConversation {}. See its changes with `heron copy show {}`.", made.path.display(), session.id, &session.id[..8]);
                 if uncommitted > 0 {

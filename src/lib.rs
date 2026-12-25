@@ -72,6 +72,7 @@ pub mod own_settings;
 pub mod permissions;
 pub mod phone_relay;
 pub mod phones;
+pub mod pieces;
 pub mod places;
 pub mod plugins;
 pub mod pocket;

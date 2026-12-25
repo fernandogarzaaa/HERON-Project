@@ -3,6 +3,7 @@
     mod look_after;
     #[cfg(unix)]
     mod show;
+    mod pieces;
     mod move_backup;
     use super::*;
 use super::channels::TELEGRAM_CREDENTIAL_TRANSITION;
@@ -3855,14 +3856,24 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
-    async fn a_finished_or_declined_session_is_not_continued() {
-        for end in [json!({"type": "task_complete"}), json!({"type": "task_complete", "error": {"message": "no", "codex_error_info": "cyber_policy"}})] {
-            let llm = Arc::new(ScriptedLlm::new(vec![]));
-            let h = inherit_harness(llm.clone(), end).await;
-            assert!(h.json("GET", "/inherit", Value::Null).await["sessions"].as_array().unwrap().is_empty());
-            assert_eq!(h.send("POST", "/inherit/continue", json!({"key": "codex:s1"})).await.status, 409);
-            assert!(llm.requests.lock().unwrap().is_empty());
-        }
+    async fn a_declined_session_is_never_continued_and_a_finished_one_only_when_the_owner_asks() {
+        let llm = Arc::new(ScriptedLlm::new(vec![]));
+        let h = inherit_harness(llm.clone(), json!({"type": "task_complete", "error": {"message": "no", "codex_error_info": "cyber_policy"}})).await;
+        assert_eq!(h.send("POST", "/inherit/continue", json!({"key": "codex:s1"})).await.status, 409);
+        assert!(llm.requests.lock().unwrap().is_empty());
+
+        let llm = Arc::new(ScriptedLlm::new(vec![Message::assistant("What comes next?")]));
+        let h = inherit_harness(llm.clone(), json!({"type": "task_complete"})).await;
+        assert!(h.json("GET", "/inherit", Value::Null).await["sessions"].as_array().unwrap().is_empty());
+        assert_eq!(h.json("GET", "/inherit?all=true", Value::Null).await["sessions"][0]["stop"]["why"], "finished");
+        let st = ServerState::new(h.app.clone(), "t".into(), true, crate::oauth::ProviderHttp::Live);
+        assert!(super::inherit::continue_unfinished(&st, "codex:s1").await.is_err(), "an old offer of it is not work any more");
+        // Its folder is not on this computer, so it can't have a copy, and nothing is left behind.
+        assert_eq!(h.send("POST", "/inherit/continue", json!({"key": "codex:s1", "copy": true})).await.status, 409);
+        assert!(h.app.store.kv_read("inherit:codex:s1").unwrap().is_none());
+        h.json("POST", "/inherit/continue", json!({"key": "codex:s1"})).await;
+        asked(&llm, 1).await;
+        assert!(llm.requests.lock().unwrap()[0].messages.iter().any(|m| m.text().contains("Ask me what comes next")));
         let h = inherit_harness(Arc::new(ScriptedLlm::new(vec![])), at_the_limit()).await;
         assert_eq!(h.send("POST", "/inherit/continue", json!({"key": "codex:gone"})).await.status, 404);
     }
@@ -6990,4 +7001,14 @@ use super::voice::MAX_SPEAK_CHARS;
         bridge.set_permit("s", crate::computer::bridge::Permit { id: "p1".into(), goal: "g".into(), apps: vec!["com.apple.Notes".into()], allow_typing: true, max_steps: 60, expires_at: u64::MAX });
         assert_eq!(h.send("POST", "/computer/end", json!({"permit": "p1", "reason": "owner_stopped"})).await.status, 204);
         assert!(bridge.permit("s").is_none());
+    }
+
+    #[test]
+    fn a_port_is_herons_only_while_a_server_listens_on_it() {
+        // No test's server gets port 1.
+        let (first, second) = (BoundPort::note(1), BoundPort::note(1));
+        drop(first);
+        assert!(bound_ports().contains(&1), "the other server still listens");
+        drop(second);
+        assert!(!bound_ports().contains(&1));
     }
