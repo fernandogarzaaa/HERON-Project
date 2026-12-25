@@ -41,6 +41,8 @@ struct AgentsView: View {
                 ModelAccountsSection(store: model.teams)
             }
         }
+        // An agent that was just added has a look of its own.
+        .task(id: store.agents.map(\.id)) { await model.looks.load() }
         .task {
             await store.load()
             await model.teams.load()
@@ -182,6 +184,7 @@ struct AgentsView: View {
 
     private func row(_ agent: NamedAgent) -> some View {
         HStack(alignment: .top, spacing: Spacing.s3) {
+            if let look = model.looks.look(of: agent.id) { AgentPortrait(look: look, size: 40) }
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: Spacing.s2) {
                     Text(agent.name).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)

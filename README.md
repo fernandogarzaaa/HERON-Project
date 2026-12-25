@@ -137,6 +137,7 @@ heron eval                measure memory retrieval quality (offline, built-in te
 heron memory | tasks | schedules | inbox | audit | sessions | runs
 heron run --copy "..."    the same, in a new copy of this git project
 heron copy                the copies: show, save, update, bring-in, publish, discard
+heron dry-run <id>        what each step of a saved automation would do, with nothing done
 heron undo-run <id>       put back the files one run wrote or edited
 heron usage               tokens used, what is left, and where the month is heading
 heron egress              recent outbound network destinations
@@ -202,6 +203,8 @@ An automation is a job made of fixed steps. You normally get one by asking ("eve
 | `set`, `notify`, `stop` | Work out a value, tell you something, end the run |
 
 Values pass between steps through templates such as `{{ steps.page.out | lines | limit(3) | join(", ") }}`, with `{{ trigger.event }}`, `{{ today }}`, `{{ now }}` and `{{ weekday }}` also available. Templates are deliberately not a programming language: dotted paths and a fixed list of filters (`lines`, `json`, `first`, `last`, `len`, `trim`, `lower`, `upper`, `join`, `limit`, `default`), with no code evaluation of any kind. A value that does not exist is an error, never a silent blank. Conditions support `contains`, `not contains`, `==`, `!=`, `>`, `<`, `>=`, `<=`, `is empty`, `is not empty`, joined with `and` / `or`.
+
+Before you rely on one, use **Dry run** in Schedules (or `heron dry-run <id>`). It lists every step with its inputs filled in, says which would go ahead, which would wait for you and which would be refused under that job's own permissions, and marks the steps a run would never get to. Nothing is run, written or sent. Where a step depends on what an earlier one returns, it lists both ways it could go.
 
 Safety is the same as everywhere else in Heron: each tool step goes through the permission checks, a step that needs approval while you are away waits in "Waiting for you", content from the web or email restricts what later steps may do, and an automation cannot change Heron's own skills, personality or automations. The design is informed by workflow tools such as n8n (steps, branching, loops, retries, run history) but shares no code with them; there is no visual editor and no code step, by choice.
 
@@ -357,8 +360,7 @@ Platform verification: every push runs the test suite and builds the desktop app
 
 ## License
 
-Heron's source code is public so that anyone can read it, but it is no longer open source. The [license](LICENSE) lets you read the code; using the app needs a purchase or a version that is marked free. Passing it on, or using its code in something else, needs written permission.
+Heron is free to use, at home and at work. Its source code is public so that anyone can read it, but it is not open source. The [license](LICENSE) lets you use Heron, read the code, and build or change it for yourself. Selling it, publishing your own version, or using its code in something you publish needs written permission.
 
-- Heron will be sold as Heron Pro. It is not on sale yet. Until it is, every version published here is free to use, and each of those versions stays free.
 - Versions already published under Apache 2.0, up to and including 0.4.1, stay under [Apache 2.0](LICENSE-APACHE).
 - Parts made by others keep their own licenses: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

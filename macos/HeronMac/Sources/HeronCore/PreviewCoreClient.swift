@@ -399,7 +399,14 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func office(_ request: OfficeRequest) async throws -> Data {
         if let hook = lock.withLock({ officeHook }), let data = try await hook(request) { return data }
-        return Data(#"{"agents":[{"id":"heron","name":"Heron","look":{},"saved":true,"state":"idle","team":false,"outside":false}],"board":null}"#.utf8)
+        switch request {
+        case .now: return Data(#"{"agents":[{"id":"heron","name":"Heron","look":{},"saved":true,"state":"idle","team":false,"outside":false}],"board":null}"#.utf8)
+        case .looks: return Data(#"{"looks":[{"id":"heron","name":"Heron","look":{}}]}"#.utf8)
+        case .describe: throw CoreError.failed("The preview has no model to ask.")
+        case let .wear(agent, look):
+            let row: IntelligenceJSON = .object(["id": .string(agent), "name": .string(agent), "look": (look ?? AgentLook()).json])
+            return try JSONEncoder().encode(row)
+        }
     }
 
     public func teams(_ request: TeamRequest) async throws -> Data {
@@ -884,7 +891,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         return with { d in
             let id = (d.schedules.map(\.id).max() ?? 0) + 1
             d.schedules.append(ScheduleItem(id: id, name: r.name, prompt: "automation", trigger: r.when, enabled: false, nextRun: nil, lastRun: nil,
-                                            lastResult: nil, tokens: 0, heldReason: "Imported recipe: off until you turn it on", permissionsNote: "May only read and look things up"))
+                                            lastResult: nil, tokens: 0, heldReason: "Imported recipe: off until you turn it on", permissionsNote: "May only read and look things up", hasSteps: true))
             return id
         }
     }
@@ -893,6 +900,18 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         try with { d in
             guard let s = d.schedules.first(where: { $0.id == scheduleID }) else { throw CoreError.notFound }
             return "{\"recipe\": 1, \"name\": \"\(s.name)\", \"when\": \"\(s.trigger)\", \"steps\": []}"
+        }
+    }
+
+    public func dryRunSchedule(id: Int) async throws -> ScheduleDryRun {
+        try with { d in
+            guard let s = d.schedules.first(where: { $0.id == id }) else { throw CoreError.notFound }
+            guard s.hasSteps else { throw CoreError.failed("This job is a request in your words, not a list of steps, so there is nothing to list.") }
+            return ScheduleDryRun(steps: [
+                .init(id: 0, stepID: "page", what: "Would use web_fetch: https://example.com/tickets", decision: .allowed),
+                .init(id: 1, stepID: "save", what: "Would wait for your approval to use write_file: tickets.md", input: "{\"path\":\"tickets.md\"}", decision: .asks),
+                .init(id: 2, stepID: "tell", what: "Would tell you this.", input: "Saved.", reached: false),
+            ], endsAt: "save", ends: "The run ends here until you approve. Approving carries out this step only.", wouldAsk: 1)
         }
     }
 

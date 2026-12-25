@@ -183,7 +183,7 @@ fn tidy_job(job: Job) -> Result<Job> {
 /// A look this Heron can draw.
 fn look(value: &Value) -> Option<crate::looks::Look> {
     let look = value.as_object().and_then(|_| serde_json::from_value::<crate::looks::Look>(value.clone()).ok())?;
-    look.validate().ok().map(|()| look)
+    look.checked().ok()
 }
 
 /// A voice every Heron has. Never one copied from a person: of Pocket's voices, only those it comes with.
@@ -847,6 +847,13 @@ mod tests {
         let mut names = BTreeSet::new();
         look_at(&json!(out), &mut names);
         assert!(names.contains("Jansen Bakerys"), "{names:?}");
+    }
+
+    #[test]
+    fn a_colour_of_the_owners_own_goes_along() {
+        let look = json!(crate::looks::Look { color: "#123456".into(), ..Default::default() });
+        let (out, removed) = outgoing(Thing::Bot(Box::new(Bot { look: look.clone(), instructions: String::new(), jobs: vec![], ..bot() })), None).unwrap();
+        assert_eq!((&out.json()["bot"]["look"], &removed), (&look, &json!([])));
     }
 
     #[test]
