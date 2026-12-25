@@ -523,10 +523,15 @@ pub struct ServerConfig {
     /// a server. The Mac finds its own addresses.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub phone_host: Option<String>,
-    /// The relay that hands sealed notifications to Apple . Heron's own when this is not set;
+    /// The relay that hands sealed notifications to Apple (`packaging/relay`). Heron's own when this is not set;
     /// an empty text sends none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub push_relay: Option<String>,
+    /// The relay the owner's phones come in through when they are away from home. It carries their
+    /// HTTPS and can't read it. Heron's own when this is not set; with an empty text a phone needs the
+    /// same network or Tailscale.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phone_relay: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -788,7 +793,7 @@ impl Default for PermissionConfig {
 
 impl Default for ServerConfig {
     fn default() -> Self {
-        ServerConfig { bind: "127.0.0.1".into(), port: 7878, approval_timeout_secs: 900, tls_cert: None, tls_key: None, allow_plain_http: false, phone_host: None, push_relay: None }
+        ServerConfig { bind: "127.0.0.1".into(), port: 7878, approval_timeout_secs: 900, tls_cert: None, tls_key: None, allow_plain_http: false, phone_host: None, push_relay: None, phone_relay: None }
     }
 }
 
@@ -2087,6 +2092,7 @@ port = 7878
 # allow_plain_http = false           # true only on a network that encrypts by itself, such as Tailscale
 # phone_host = "heron.example.com"   # where your phone reaches a Heron on a server; your Mac needs none
 # push_relay = "https://..."          # your own relay for notifications to your phone; "" sends none
+# phone_relay = "https://..."         # your own relay for reaching this computer from anywhere; "" uses none
 
 # AXIOM, the built-in token saver, for every model provider. On by default. See docs/axiom.md.
 # [axiom]

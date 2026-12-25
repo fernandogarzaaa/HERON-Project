@@ -35,6 +35,8 @@ pub(super) struct Door {
     told: Mutex<Latest>,
     /// What phones may sign now.
     pub(super) cards: Mutex<super::signed::Cards>,
+    /// The way in through the relay.
+    pub(super) away: tokio::sync::Mutex<Option<super::phone_away::Away>>,
 }
 
 /// The last few ids noted.
@@ -70,8 +72,18 @@ impl Door {
 
 impl Default for Door {
     fn default() -> Self {
-        Door { open: Default::default(), problem: Default::default(), gone: tokio::sync::broadcast::channel(16).0, asked: Default::default(), told: Default::default(), cards: Default::default() }
+        Door { open: Default::default(), problem: Default::default(), gone: tokio::sync::broadcast::channel(16).0, asked: Default::default(), told: Default::default(), cards: Default::default(), away: Default::default() }
     }
+}
+
+/// The port of the open door.
+async fn port(st: &super::ServerState) -> Option<u16> {
+    st.phones.open.lock().await.as_ref().filter(|o| !o.task.is_finished()).map(|o| o.port)
+}
+
+/// Tell the relay who may knock now.
+async fn tend_away(st: &super::ServerState) {
+    super::phone_away::tend(st, port(st).await).await;
 }
 
 fn code_waits(st: &super::ServerState) -> bool {
@@ -159,6 +171,7 @@ pub(super) async fn resume(st: &Arc<super::ServerState>) {
             set_problem(st, Some(format!("{e:#}")));
         }
     }
+    tend_away(st).await;
     let watched = Arc::downgrade(st);
     let mut known = ids(st);
     tokio::spawn(async move {
@@ -176,6 +189,7 @@ pub(super) async fn resume(st: &Arc<super::ServerState>) {
             } else if let Err(e) = open(&st).await {
                 set_problem(&st, Some(format!("{e:#}")));
             }
+            tend_away(&st).await;
         }
     });
 }
@@ -194,7 +208,7 @@ async fn list_phones(State(st): super::S) -> super::ApiResult {
     let open = st.phones.open.lock().await.as_ref().filter(|o| !o.task.is_finished()).map(|o| (o.port, o.fingerprint.clone()));
     let problem = st.phones.problem.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let list: Vec<Value> = phones::list(&st.app.store)?.iter().map(phone_json).collect();
-    Ok(Json(json!({"on": open.is_some(), "port": open.as_ref().map(|o| o.0), "fingerprint": open.map(|o| o.1), "hosts": hosts(&st), "pairing": code_waits(&st), "problem": problem, "phones": list})))
+    Ok(Json(json!({"on": open.is_some(), "port": open.as_ref().map(|o| o.0), "fingerprint": open.map(|o| o.1), "hosts": hosts(&st), "pairing": code_waits(&st), "problem": problem, "phones": list, "relay": super::phone_away::status(&st).await})))
 }
 
 /// A new code for the phone to scan. It replaces one still waiting.
@@ -217,7 +231,9 @@ async fn start_pairing(State(st): super::S) -> super::ApiResult {
         }
     };
     set_problem(&st, None);
-    Ok(Json(json!({"link": phones::link(&hosts, port, &fingerprint, &code), "until": until})))
+    tend_away(&st).await;
+    let room = phones::room(&st.app.store, phones::relay(&st.app.cfg().server)).unwrap_or_default();
+    Ok(Json(json!({"link": phones::link(&hosts, port, &fingerprint, &code, room.as_ref()), "until": until})))
 }
 
 async fn stop_pairing(State(st): super::S) -> super::ApiResult {
@@ -235,6 +251,7 @@ async fn remove_phone(State(st): super::S, Path(id): Path<String>) -> super::Api
     st.app.store.audit("", "phone.remove", &name.unwrap_or_default(), "user-local", &id);
     st.app.events.publish("", "", json!({"type": "phone_removed", "id": id}));
     close_if_unused(&st).await;
+    tend_away(&st).await;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -329,12 +346,13 @@ async fn pair(State(st): super::S, Json(b): Json<PairBody>) -> super::ApiResult 
     let (phone, key) = phones::add(&st.app.store, &b.name)?;
     st.app.store.audit("", "phone.pair", &phone.name, "user-local", &phone.id);
     st.app.events.publish("", "", json!({"type": "phone_paired", "id": phone.id, "name": phone.name}));
-    Ok(Json(json!({"id": phone.id, "key": key, "computer": phones::computer_name()})))
+    tend_away(&st).await;
+    Ok(Json(json!({"id": phone.id, "key": key, "computer": phones::computer_name(), "relay": super::phone_away::way(&st, &phone.id)})))
 }
 
 /// Who the phone reached, and every address it may use next time.
 async fn hello(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>) -> super::ApiResult {
-    Ok(Json(json!({"computer": phones::computer_name(), "version": env!("CARGO_PKG_VERSION"), "hosts": hosts(&st), "phone": phone_json(&phone), "approving": phone.approving(crate::util::now_ts()), "ready": !crate::risk_notice::blocks(&st.app.store), "push_relay": super::phone_push::relay(&st.app.cfg()).map(String::from),
+    Ok(Json(json!({"computer": phones::computer_name(), "version": env!("CARGO_PKG_VERSION"), "hosts": hosts(&st), "phone": phone_json(&phone), "approving": phone.approving(crate::util::now_ts()), "ready": !crate::risk_notice::blocks(&st.app.store), "push_relay": super::phone_push::relay(&st.app.cfg()).map(String::from), "relay": super::phone_away::way(&st, &phone.id),
         "ai": crate::accounts::companies(&st.app.store, &st.app.cfg())?})))
 }
 
@@ -856,5 +874,82 @@ pub(super) mod tests {
         mac.st.app.events.publish("s", "r", json!({"type": "text", "text": "hello"}));
         let chunk = String::from_utf8(stream.chunk().await.unwrap().unwrap().to_vec()).unwrap();
         assert!(chunk.contains("hello") && !chunk.contains("computer_request"), "{chunk}");
+    }
+
+    /// Everything from the scanned code to the removal, with the phone away from home. Needs the relay:
+    /// `node packaging/relay/local.mjs`, with its address in HERON_TEST_RELAY.
+    #[tokio::test]
+    async fn a_phone_pairs_and_talks_through_the_relay_until_it_is_removed() {
+        let Ok(relay) = std::env::var("HERON_TEST_RELAY") else {
+            eprintln!("skipped: HERON_TEST_RELAY is not set");
+            return;
+        };
+        let mut mac = mac(vec![Message::assistant("Hello from the Mac.")], |c| c.server.phone_relay = Some(relay.clone())).await;
+        resume(&mac.st).await;
+        let on = || async { super::super::phone_away::status(&mac.st).await["on"] == true };
+        for _ in 0..200 {
+            if on().await {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(on().await);
+
+        // What the phone app does: its HTTPS connections go through the relay, with the key it has now.
+        let room = phones::room(&mac.st.app.store, Some(&relay)).unwrap().unwrap();
+        let (code, _) = phones::start_code(&mac.st.app.store, crate::util::now_ts()).unwrap();
+        tend_away(&mac.st).await;
+        let key = Arc::new(Mutex::new(room.key(&phones::code_id(&mac.st.app.store, crate::util::now_ts()).unwrap())));
+        let refused = Arc::new(Mutex::new(String::new()));
+        let near = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let near_port = near.local_addr().unwrap().port();
+        let url = format!("{}/v1/phone/{}", room.url().replacen("http", "ws", 1), room.name());
+        tokio::spawn({
+            let (key, refused) = (key.clone(), refused.clone());
+            async move {
+                while let Ok((tcp, _)) = near.accept().await {
+                    let bearer = format!("Bearer {}", key.lock().unwrap());
+                    let (url, refused) = (url.clone(), refused.clone());
+                    tokio::spawn(async move {
+                        for _ in 0..40 {
+                            match crate::bot_channel::open_socket_as(&url, Some(&bearer)).await {
+                                Ok(mut socket) => {
+                                    assert!(socket.next().await.unwrap().unwrap().to_text().unwrap().contains("ready"));
+                                    return crate::phone_relay::carry(socket, tcp).await.unwrap();
+                                }
+                                Err(e) => *refused.lock().unwrap() = e.to_string(),
+                            }
+                            // The new list of phones may still be on its way.
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                        }
+                    });
+                }
+            }
+        });
+        let pem = std::fs::read(mac._dir.path().join("home/tls/cert.pem")).unwrap();
+        mac.web = reqwest::Client::builder()
+            .no_proxy()
+            .tls_built_in_root_certs(false)
+            .add_root_certificate(reqwest::Certificate::from_pem(&pem).unwrap())
+            .resolve("heron.local", std::net::SocketAddr::from(([127, 0, 0, 1], near_port)))
+            .pool_max_idle_per_host(0)
+            .timeout(Duration::from_secs(20))
+            .build()
+            .unwrap();
+        mac.base = format!("https://heron.local:{near_port}/api");
+
+        let made: Value = mac.call("POST", "/pair", "", json!({"code": code, "name": "Away"})).await.json().await.unwrap();
+        assert_eq!((made["relay"]["url"].as_str(), made["relay"]["room"].as_str()), (Some(room.url().as_str()), Some(room.name().as_str())));
+        *key.lock().unwrap() = made["relay"]["key"].as_str().unwrap().into();
+        let phone = Paired { mac: &mac, id: made["id"].as_str().unwrap().into(), key: made["key"].as_str().unwrap().into() };
+        assert_eq!(phone.json("GET", "/phone", Value::Null).await["relay"], made["relay"]);
+        let (events, _) = phone.chat(json!({"message": "Hi"}), "deny").await;
+        assert!(events.iter().any(|e| e.to_string().contains("Hello from the Mac.")), "{:?}", kinds(&events));
+
+        assert!(remove_phone(State(mac.st.clone()), Path(phone.id.clone())).await.is_ok());
+        let turned_away = mac.web.get(format!("{}/phone", mac.base)).header("x-heron-token", &phone.key).send().await;
+        assert!(turned_away.is_err(), "the relay no longer lets it through");
+        assert!(["401", "404"].iter().any(|c| refused.lock().unwrap().contains(c)), "{}", refused.lock().unwrap());
+        assert!(!mac.st.phones.away.lock().await.is_some(), "with no phone left, this computer leaves the relay");
     }
 }

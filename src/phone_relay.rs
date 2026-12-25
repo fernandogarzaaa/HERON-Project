@@ -22,6 +22,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, watch, Semaphore};
 use tokio_tungstenite::tungstenite::Message;
 
+/// The relay Heron's makers run (`packaging/relay`), used when the owner names no other. The iPhone app
+/// knows it by the same name (`PairLink.ownRelay`).
+pub const OWN: &str = "https://heron-relay.heronpro.workers.dev";
+
 /// The most bytes in one message.
 const CHUNK: usize = 32 * 1024;
 /// The most bytes on their way that the other side has not taken yet, so the relay never holds much.
@@ -37,7 +41,7 @@ const LOOK_EVERY: Duration = Duration::from_secs(5);
 const DIAL: Duration = Duration::from_secs(20);
 
 /// This computer's room at a relay.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Room {
     base: url::Url,
     secret: [u8; 32],
@@ -56,6 +60,17 @@ impl Room {
         base.set_path("");
         base.set_query(None);
         Ok(Room { base, secret })
+    }
+
+    /// The relay's address, as a phone is told it.
+    pub fn url(&self) -> String {
+        let scheme = if self.base.scheme() == "wss" { "https" } else { "http" };
+        format!("{scheme}{}", self.base.as_str()[self.base.scheme().len()..].trim_end_matches('/'))
+    }
+
+    /// The host name alone, for a pairing code. None for an address that needs more than that.
+    pub fn plain_host(&self) -> Option<&str> {
+        (self.base.scheme() == "wss" && self.base.port().is_none()).then(|| self.host())
     }
 
     pub fn host(&self) -> &str {

@@ -139,7 +139,7 @@ enum Cmd {
         #[command(subcommand)]
         action: MeetingCmd,
     },
-    /// Pair Slack, Discord, iMessage or WhatsApp with this Mac
+    /// Pair Slack, Discord or Teams with this computer
     Channel {
         #[command(subcommand)]
         action: ChannelCmd,
@@ -352,12 +352,10 @@ enum MeetingCmd {
 
 #[derive(Subcommand)]
 enum ChannelCmd {
-    /// Show a pairing code, or name the only iMessage handle
+    /// Show a pairing code
     Pair {
-        /// slack, discord, imessage or whatsapp
+        /// slack, discord or teams
         surface: String,
-        /// For iMessage, the handle (an email or phone number)
-        handle: Option<String>,
     },
     /// Which of those chats is paired
     Status,
@@ -798,7 +796,7 @@ async fn show_code(app: &App, cfg: &Config, hosts: &[String], code: &str, until:
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
     let port = port.context("Heron isn't running here, or can't open its door for phones. Start it with `heron serve`, then pair again")?;
-    let link = ph::link(hosts, port, &heron::server_tls::phone_fingerprint(&cfg.server, &cfg.home)?, code);
+    let link = ph::link(hosts, port, &heron::server_tls::phone_fingerprint(&cfg.server, &cfg.home)?, code, ph::room(&app.store, ph::relay(&cfg.server))?.as_ref());
     let picture = qrcode::QrCode::with_error_correction_level(&link, qrcode::EcLevel::L)
         .map_err(|e| anyhow::anyhow!("the code can't be drawn: {e}"))?
         .render::<qrcode::render::unicode::Dense1x2>()
@@ -1446,7 +1444,7 @@ fn meeting_cmd(app: &App, action: MeetingCmd) -> Result<()> {
 fn channel_cmd(app: &App, action: ChannelCmd) -> Result<()> {
     match action {
         ChannelCmd::Status => {
-            for surface in [Surface::Slack, Surface::Discord, Surface::Imessage, Surface::Whatsapp] {
+            for surface in [Surface::Slack, Surface::Discord, Surface::Teams] {
                 match channel_pair::paired(&app.store, surface) {
                     Some(who) => println!("{:<10} paired  {}", surface.name(), who.chat_id),
                     None => println!("{:<10} not paired", surface.name()),
@@ -1454,17 +1452,8 @@ fn channel_cmd(app: &App, action: ChannelCmd) -> Result<()> {
             }
             Ok(())
         }
-        ChannelCmd::Pair { surface, handle } => {
-            let Some(surface) = Surface::parse(&surface) else { bail!("say slack, discord, imessage or whatsapp") };
-            if surface == Surface::Imessage {
-                let Some(handle) = handle else { bail!("name the iMessage handle: heron channel pair imessage you@icloud.com") };
-                channel_pair::pair_imessage(&app.store, &handle)?;
-                println!("iMessage is paired with {handle}. Heron reads and sends only that handle.");
-                return Ok(());
-            }
-            if handle.is_some() {
-                bail!("{} pairs with a code, not a handle", surface.name());
-            }
+        ChannelCmd::Pair { surface } => {
+            let Some(surface) = Surface::parse(&surface) else { bail!("say slack, discord or teams") };
             let code = channel_pair::issue_code(&app.store, surface)?;
             println!("Send this code from the {} chat you want paired. It lasts five minutes.", surface.name());
             println!("{code}");

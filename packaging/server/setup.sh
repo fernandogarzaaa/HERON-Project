@@ -6,6 +6,7 @@
 #   sudo ./setup.sh Heron-linux-x64.tar.gz   install Heron, or update it; safe to run again
 #   sudo ./setup.sh link                     print the private link to open it
 #   sudo ./setup.sh signin                   sign in to Claude on the server, for Heron
+#   sudo ./setup.sh phone                    show the code that pairs your iPhone
 #   sudo ./setup.sh backup                   save a copy of Heron's data
 #   sudo ./setup.sh logs                     what it is doing
 #   sudo ./setup.sh remove                   remove the program; your data stays
@@ -26,7 +27,7 @@ die() { printf 'Stopped: %s\n' "$*" >&2; exit 1; }
 as_heron() { (cd "$DATA" && exec runuser -u heron -- env HOME="$DATA" HERON_HOME="$DATA/.heron" HERON_VAULT_KEY_FILE="$KEY" PATH="$DATA/.local/bin:/usr/local/bin:/usr/bin:/bin" "$@"); }
 need_install() { [ -x "$BIN" ] && id heron >/dev/null 2>&1 || die "Heron is not installed here yet."; }
 
-sandbox_works() { runuser -u heron -- bwrap --ro-bind / / --dev-bind /dev /dev --tmpfs /tmp true 2>/dev/null; }
+sandbox_works() { runuser -u heron -- bwrap --ro-bind / / --dev-bind /dev /dev --tmpfs /tmp --unshare-user --unshare-pid --proc /proc --cap-drop ALL true 2>/dev/null; }
 
 # Ubuntu stops programs from making the private spaces bubblewrap needs, unless a profile allows it.
 # This allows it for bubblewrap alone, not for everything.
@@ -123,9 +124,10 @@ remove() {
 case "${1:-}" in
   link) need_install; as_heron "$BIN" link ;;
   signin) signin ;;
+  phone) need_install; as_heron "$BIN" phone pair ;;
   backup) need_install; as_heron "$BIN" backup ;;
   logs) journalctl -u heron -n 200 --no-pager ;;
   remove) remove ;;
-  "" | -h | --help) sed -n '2,17s/^# \{0,1\}//p' "${BASH_SOURCE[0]}" ;;
+  "" | -h | --help) sed -n '2,18s/^# \{0,1\}//p' "${BASH_SOURCE[0]}" ;;
   *) install_heron "$1" ;;
 esac
