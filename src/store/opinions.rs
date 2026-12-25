@@ -15,7 +15,7 @@ pub(super) fn about(session: &str) -> String {
 impl Store {
     /// Save a record. An error once the conversation it is about is gone, so nothing of that comes back.
     pub fn put_opinion(&self, session: Option<&str>, id: &str, json: &str) -> Result<()> {
-        let sealed = self.seal_text(json);
+        let sealed = self.seal_text(json)?;
         let key = format!("{}{id}", about(session.unwrap_or(NO_CHAT)));
         let saved = self.db().execute(
             "INSERT INTO kv(k,v) SELECT ?1, ?2 WHERE ?3 IS NULL OR EXISTS (SELECT 1 FROM sessions WHERE id=?3)

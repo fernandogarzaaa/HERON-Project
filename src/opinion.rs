@@ -551,7 +551,7 @@ impl Runner<'_> {
         let cfg = config_of(self.cfg, self.store, v)?;
         let (llm, model) = if v.account == SETTINGS { (self.main.clone(), Some(v.model.clone()).filter(|m| !m.is_empty())) } else { (crate::accounts::client(&cfg, self.store)?, None) };
         let request = ChatRequest { messages, tools: vec![], model, max_tokens: Some(MAX_REPLY) };
-        let call = crate::spending::as_bot(v.bot(), llm.chat(request, &|_| {}));
+        let call = crate::llm::standby::as_chosen(crate::spending::as_bot(v.bot(), llm.chat(request, &|_| {})));
         let reply = tokio::time::timeout(CALL_TIMEOUT, call).await.map_err(|_| anyhow::anyhow!("it took longer than five minutes"))?;
         let reply = match reply {
             Ok(r) => r,

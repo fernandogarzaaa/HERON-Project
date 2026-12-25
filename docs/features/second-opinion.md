@@ -21,6 +21,9 @@ Heron shows how many, the likely cost and the most it should cost. It counts tow
 your [spending limits](spending-limits.md): one that would probably go over a limit
 does not start. If a limit is reached on the way, you keep the answers so far.
 
+If one of the AIs cannot answer, Heron says why and goes on with the others. No other
+account answers in its place.
+
 You choose how long they argue: not at all, one round (the usual) or up to two. It
 ends early when nobody disagrees. One second opinion runs at a time, and you can
 stop it.
