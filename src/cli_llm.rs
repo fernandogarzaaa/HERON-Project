@@ -1587,6 +1587,14 @@ fn event_usage(v: &Value) -> Usage {
                 .or_else(|| u.get("completion_tokens").and_then(|n| n.as_u64()))
                 .or_else(|| u.get("output").and_then(|n| n.as_u64()))
                 .unwrap_or(usage.completion_tokens);
+            // What the provider read from or wrote to its prompt cache. Claude Code and OpenCode count
+            // it beside the input; Codex counts it as a part of the input.
+            let number = |path: &str| u.pointer(path).and_then(|n| n.as_u64()).unwrap_or(0);
+            let read = number("/cache_read_input_tokens") + number("/cache/read");
+            let written = number("/cache_creation_input_tokens") + number("/cache/write");
+            usage.prompt_tokens = usage.prompt_tokens.saturating_add(read).saturating_add(written);
+            usage.cache_read_tokens = read.max(number("/cached_input_tokens"));
+            usage.cache_creation_tokens = written;
         }
     }
     if usage.prompt_tokens == 0 {
@@ -1601,6 +1609,8 @@ fn event_usage(v: &Value) -> Usage {
 fn merge_usage(a: &mut Usage, b: Usage) {
     a.prompt_tokens = a.prompt_tokens.max(b.prompt_tokens);
     a.completion_tokens = a.completion_tokens.max(b.completion_tokens);
+    a.cache_read_tokens = a.cache_read_tokens.max(b.cache_read_tokens);
+    a.cache_creation_tokens = a.cache_creation_tokens.max(b.cache_creation_tokens);
 }
 
 /// One spawned CLI, treated as a text model. Every request gets a fresh
@@ -2964,6 +2974,22 @@ mod tests {
         let cfg = test_cfg(dir.path(), "nope-cli");
         let err = CliLlm::from_config(std::sync::Arc::new(cfg.clone()), None).unwrap_err();
         assert!(err.to_string().contains("heron providers"), "{err}");
+    }
+
+    #[test]
+    fn cached_input_counts_as_input_whichever_way_a_cli_reports_it() {
+        for (what, event) in [
+            ("claude", serde_json::json!({"usage": {"input_tokens": 5, "cache_read_input_tokens": 900, "cache_creation_input_tokens": 95, "output_tokens": 7}})),
+            ("opencode", serde_json::json!({"tokens": {"input": 5, "output": 7, "cache": {"read": 900, "write": 95}}})),
+        ] {
+            let mut usage = Usage::default();
+            merge_usage(&mut usage, event_usage(&event));
+            merge_usage(&mut usage, event_usage(&serde_json::json!({"type": "other"})));
+            assert_eq!((usage.prompt_tokens, usage.cache_read_tokens, usage.cache_creation_tokens, usage.completion_tokens), (1000, 900, 95, 7), "{what}");
+        }
+        // Codex already counts it in the input.
+        let codex = event_usage(&serde_json::json!({"usage": {"input_tokens": 1000, "cached_input_tokens": 900, "output_tokens": 7}}));
+        assert_eq!((codex.prompt_tokens, codex.cache_read_tokens, codex.completion_tokens), (1000, 900, 7));
     }
 
     #[tokio::test]

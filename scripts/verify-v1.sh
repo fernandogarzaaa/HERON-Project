@@ -132,9 +132,8 @@ python3 -I -m unittest discover -s eval/tests -t eval -p test_g7.py
 # existing runner (mode = "ask"). One task per runner call, so a provider limit stops a CLI after the
 # task it hit instead of after 33 runs.
 #
-# The runner rewrites summary.json with only the tasks it was asked for, so each call's summary is
-# kept in <out>/parts/<task>.json and the parts are merged back into <out>/summary.json after every
-# task. That keeps summary.json whole for check_gate.py and for a later --resume.
+# Each call's summary is kept in <out>/parts/<task>.json and the parts are merged back into
+# <out>/summary.json after every task, in the order of the task file.
 #
 # The output stays outside the repository, so skein doesn't commit it.
 # Step 7's helpers (task ids, merge, limit scan, report) live in eval/g7.py, where

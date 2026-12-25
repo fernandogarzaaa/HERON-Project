@@ -89,10 +89,12 @@ def _sse_events(response, deadline):
 def turn(base, token, message, policy, session_id=None, timeout=TURN_TIMEOUT_SECS):
     """Run one user message through ``POST /api/chat`` and return what happened.
 
-    Returns ``{reply, session_id, events, ttft_ms, tokens, end, error}``. ``end`` is the event
+    Returns ``{reply, session_id, events, ttft_ms, tokens, cached_tokens, end, error, code}``. ``end`` is the event
     that stopped the stream: ``done``, ``cancelled``, ``error``, ``closed`` (the stream ended
     with none of those) or ``timeout``. ``tokens`` is ``prompt + completion`` from the last
-    ``usage`` event, because each ``usage`` event carries the running total of the run.
+    ``usage`` event, because each ``usage`` event carries the running total of the run. The prompt
+    includes what the provider read from its cache or wrote to it; ``cached_tokens`` is the part read.
+    ``code`` is the ``error`` event's own code, when it has one.
     """
     started = time.monotonic()
     deadline = started + timeout
@@ -119,6 +121,7 @@ def turn(base, token, message, policy, session_id=None, timeout=TURN_TIMEOUT_SEC
     last_usage = None
     end = "closed"
     error = None
+    code = None
     sid = session_id
     try:
         for event in _sse_events(response, deadline):
@@ -148,6 +151,7 @@ def turn(base, token, message, policy, session_id=None, timeout=TURN_TIMEOUT_SEC
             elif kind == "error":
                 end = "error"
                 error = event.get("message", "")
+                code = event.get("code")
                 break
         else:
             if time.monotonic() >= deadline:
@@ -158,12 +162,13 @@ def turn(base, token, message, policy, session_id=None, timeout=TURN_TIMEOUT_SEC
     finally:
         response.close()
 
-    tokens = 0
+    tokens = cached = 0
     if last_usage is not None:
+        cached = int(last_usage.get("cache_read", 0) or 0)
         tokens = int(last_usage.get("prompt", 0) or 0) + int(last_usage.get("completion", 0) or 0)
     reply = done_text if done_text is not None else "".join(texts)
     return {"reply": reply, "session_id": sid, "events": events, "ttft_ms": ttft_ms,
-            "tokens": tokens, "end": end, "error": error}
+            "tokens": tokens, "cached_tokens": cached, "end": end, "error": error, "code": code}
 
 
 def load_policy(tasks_path, task_id):
