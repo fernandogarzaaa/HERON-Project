@@ -22,7 +22,8 @@ how it looks by describing it ([avatars.md](avatars.md)). With Reduce Motion on,
 What was said is in the conversation "Heard at the desk" in the sidebar.
 
 A call works best with headphones. Heron takes its own voice out of what the microphone hears, and
-says so on the call when the Mac can't do that.
+says so on the call when the Mac can't do that. With a Bluetooth headset and other sound playing, it
+listens through the Mac's own microphone, so the headset keeps its music quality.
 
 ## What a call may do
 

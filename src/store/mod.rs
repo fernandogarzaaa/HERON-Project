@@ -81,6 +81,10 @@ pub struct Store {
     embed_cache: Arc<Mutex<HashMap<EmbedKey, EmbedSlot>>>,
     /// Feature-hash vectors keyed by the exact text. A rewritten fact misses. Capped at 4096.
     hash_cache: Arc<Mutex<HashMap<String, Vec<f32>>>>,
+    /// The database key, made ready for sealing once it has been read. The key for a folder is
+    /// already kept for the life of the process (`Config::database_key`); this saves finding the
+    /// folder's real path and setting the cipher up again for every stored value.
+    sealer: Arc<std::sync::OnceLock<crate::fieldcrypt::Sealer>>,
 }
 
 /// How many read-only connections a store keeps. Enough for handlers, watchers and vector scans
@@ -748,10 +752,21 @@ impl Store {
         crate::config::Config::database_key(home).map(Some)
     }
 
+    /// The prepared cipher for [`Store::text_key`], kept after the first time the key was read and
+    /// found usable. `Ok(None)` for a store that has no file; `Ok(Some(Err(())))` for a key that is
+    /// not a usable key. A key that cannot be read is an error, and is asked for again next time.
+    fn sealer(&self) -> Result<Option<std::result::Result<&crate::fieldcrypt::Sealer, ()>>> {
+        if let Some(ready) = self.sealer.get() {
+            return Ok(Some(Ok(ready)));
+        }
+        let Some(key) = self.text_key()? else { return Ok(None) };
+        Ok(Some(crate::fieldcrypt::Sealer::new(&key).map(|made| self.sealer.get_or_init(|| made))))
+    }
+
     /// Seal text for storing. Fails rather than store plain text when the key cannot be read.
     fn seal_text(&self, text: &str) -> Result<String> {
-        match self.text_key()? {
-            Some(key) => crate::fieldcrypt::seal(&key, text).map_err(|()| anyhow::anyhow!("could not encrypt text for the database: the database key is not usable")),
+        match self.sealer()? {
+            Some(sealer) => sealer.and_then(|s| s.seal(text)).map_err(|()| anyhow::anyhow!("could not encrypt text for the database: the database key is not usable")),
             None => Ok(text.to_string()),
         }
     }
@@ -767,8 +782,8 @@ impl Store {
         if !crate::fieldcrypt::is_sealed(text) {
             return Ok(text.to_string());
         }
-        let key = self.text_key()?.ok_or_else(|| anyhow::anyhow!("this text is encrypted and the database has no key"))?;
-        crate::fieldcrypt::try_open(&key, text).map_err(|()| anyhow::anyhow!("this text was encrypted with a different database key"))
+        let sealer = self.sealer()?.ok_or_else(|| anyhow::anyhow!("this text is encrypted and the database has no key"))?;
+        sealer.and_then(|s| s.try_open(text)).map_err(|()| anyhow::anyhow!("this text was encrypted with a different database key"))
     }
 
     /// Whether this computer holds the key that conversation text in the database was encrypted with.
