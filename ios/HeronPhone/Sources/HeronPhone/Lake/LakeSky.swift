@@ -13,7 +13,7 @@ struct LakeBackdrop: View {
     @Environment(\.scenePhase) private var phase
 
     /// The horizon, in parts of the height. The 3D camera looks down by as much (`LakeLens`).
-    private static let horizon = (1 - tan(Double(LakeLens.lift)) / tan(Double(LakeLens.half))) / 2
+    static let horizon = (1 - tan(Double(LakeLens.lift)) / tan(Double(LakeLens.half))) / 2
 
     var body: some View {
         TimelineView(.animation(minimumInterval: moves() ? 1.0 / 60 : 1.0 / 30, paused: still || phase != .active)) { context in
