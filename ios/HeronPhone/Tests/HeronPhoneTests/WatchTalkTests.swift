@@ -136,7 +136,8 @@ final class WatchTalkTests: XCTestCase {
         XCTAssertEqual(parts.count, 2)
         XCTAssertTrue((216_000...218_400).contains(parts[0].count))
         let packed = await WatchSound.pack(samples)
-        XCTAssertEqual(packed.count, 2)
+        // Two, or more where the encoder made one too big.
+        XCTAssertGreaterThanOrEqual(packed.count, 2)
         var seconds = 0.0
         for part in packed {
             XCTAssertLessThan(part.count, TalkWire.mostSound)

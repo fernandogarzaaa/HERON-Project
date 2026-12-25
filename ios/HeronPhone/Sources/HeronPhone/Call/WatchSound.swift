@@ -1,14 +1,23 @@
 import AVFoundation
+import HeronGlance
 
 /// An agent's voice, made small enough to go to the Watch.
 enum WatchSound {
     static let rate = 24_000
-    /// In seconds. At this length a part stays well below what one message takes.
+    /// In seconds. At this length a voice stays well below what one message takes.
     static let longest = 10
 
     /// AAC files that follow each other. A long sentence is cut where it is quietest.
     static func pack(_ samples: [Float]) async -> [Data] {
-        await Task.detached(priority: .userInitiated) { parts(samples).compactMap { try? file($0) } }.value
+        await Task.detached(priority: .userInitiated) { parts(samples).flatMap(files) }.value
+    }
+
+    /// The encoder takes the bit rate as a wish, so a part that came out too big for one message is made again as two.
+    private static func files(_ samples: ArraySlice<Float>) -> [Data] {
+        guard let made = try? file(samples) else { return [] }
+        guard made.count > TalkWire.mostSound, samples.count > rate else { return [made] }
+        let middle = samples.startIndex + samples.count / 2
+        return files(samples[..<middle]) + files(samples[middle...])
     }
 
     static func parts(_ samples: [Float]) -> [ArraySlice<Float>] {
