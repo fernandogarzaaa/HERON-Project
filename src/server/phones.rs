@@ -734,7 +734,9 @@ pub(super) mod tests {
         let store = &mac.st.app.store;
         let name = format!("{SENT}{}:m1", phone.id);
         assert_eq!(sent_to(store, &name).unwrap(), Some(first));
-        let later = crate::util::now_ts() + SENT_SECS;
+        // Counted from when it was kept, because the test itself takes a while.
+        let kept: i64 = store.kv_get(&name).unwrap().split_once(' ').unwrap().0.parse().unwrap();
+        let later = kept + SENT_SECS;
         note_sent(store, "phone-sent:x:later", "s", later).unwrap();
         assert!(sent_to(store, &name).unwrap().is_some());
         note_sent(store, "phone-sent:x:later", "s", later + 60).unwrap();
