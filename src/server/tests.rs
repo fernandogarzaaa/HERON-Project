@@ -4017,6 +4017,23 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn undoing_a_forget_brings_back_the_same_memory() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let id = h.json("POST", "/memories", json!({"content": "I drink tea", "kind": "fact"})).await["id"].as_i64().unwrap();
+        let id = h.json("POST", &format!("/memories/{id}"), json!({"content": "I drink green tea"})).await["id"].as_i64().unwrap();
+        let before = h.json("GET", "/memories", Value::Null).await;
+        let history = h.json("GET", &format!("/memories/{id}/history"), Value::Null).await;
+        assert_eq!(h.json("DELETE", &format!("/memories/{id}"), Value::Null).await["deleted"], true);
+        assert_eq!(h.json("GET", "/memories", Value::Null).await, json!([]));
+        assert_eq!(h.json("POST", &format!("/memories/{id}/restore"), json!({})).await["id"], id);
+        assert_eq!(h.json("GET", "/memories", Value::Null).await, before);
+        assert_eq!(h.json("GET", &format!("/memories/{id}/history"), Value::Null).await, history);
+        // Search finds it again, and a second Undo has nothing to do.
+        assert_eq!(h.json("GET", "/memories?q=green%20tea", Value::Null).await[0]["id"], id);
+        assert_eq!(h.send("POST", &format!("/memories/{id}/restore"), json!({})).await.status, 404);
+    }
+
+    #[tokio::test]
     async fn editing_a_memory_keeps_the_previous_wording() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let id = h.json("POST", "/memories", json!({"content": "I drink tea", "kind": "fact"})).await["id"]
