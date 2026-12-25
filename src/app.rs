@@ -1903,7 +1903,7 @@ impl App {
         let worked = outcome.is_ok();
         let body = match outcome {
             Ok(text) => text,
-            Err(e) => format!("Scheduled job failed: {e:#}"),
+            Err(e) => format!("Scheduled job failed: {}", crate::llm::explain::for_user(&format!("{e:#}"))),
         };
         if job.quiet && body.trim().trim_matches(['.', '`', '"']) == "NOTHING_TO_REPORT" {
             let _ = self.store.record_schedule_run(job.id, "Checked: nothing needed your attention.", tokens);
