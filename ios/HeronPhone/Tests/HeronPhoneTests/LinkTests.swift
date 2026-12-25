@@ -85,13 +85,12 @@ final class LinkTests: XCTestCase {
         XCTAssertEqual(chat.lines, [ChatLine(id: "0", mine: true, text: "Save it"), ChatLine(id: "3", mine: false, text: "Done.", steps: 1)])
     }
 
-    /// As `team_json` in src/server/team.rs answers.
+    /// As `for_phone` in src/server/team.rs answers.
     func testATeamAndItsPostsAreRead() throws {
         let team = try XCTUnwrap(try Wire.decode(TeamList.self, Data("""
-        {"teams":[{"session_id":"t","copy":null,"title":"Write the news","status":"working","busy":true,"turn":1,"turn_text":"","seq":4,
-        "members":[{"name":"Willow","agent":"willow","character":"willow","look":{"body":"fox"},"roles":["lead","reviewer"],"model":"m","account":"settings","account_name":"Heron's model","standing_in":false},
-        {"name":"Heron's model","agent":null,"character":"heron","look":{"body":"heron"},"roles":["builder"],"model":"m","account":"settings","account_name":"Heron's model","standing_in":false}],
-        "tasks":[{"id":1,"title":"Draft it","owner":"Willow","state":"review","after":[],"review":true,"reopened":0}]}]}
+        {"teams":[{"session_id":"t","title":"Write the news","status":"working","busy":true,"turn":1,
+        "members":[{"name":"Willow","character":"willow","look":{"body":"fox"},"roles":["lead","reviewer"]},{"name":"Heron's model","character":"heron","look":{"body":"heron"},"roles":["builder"]}],
+        "tasks":[{"id":1,"title":"Draft it","owner":"Willow","state":"review"}]}]}
         """.utf8)).teams.first)
         XCTAssertEqual([team.id, team.speaker?.character, team.members[0].look.body, team.tasks[0].state], ["t", "heron", "fox", "review"])
         XCTAssertEqual(team.post("**Willow** · lead and reviewer · m\n\nI **split** it.\n\n**Heron's model** · builder\n\nNot from them."), .init(name: "Willow", about: "lead and reviewer · m", text: "I **split** it.\n\n**Heron's model** · builder\n\nNot from them."))

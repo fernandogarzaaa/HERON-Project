@@ -257,8 +257,8 @@ fn router(st: Arc<super::ServerState>) -> Router {
         .route("/today", get(super::watchers::get_today))
         .route("/office", get(super::office::get_office))
         .route("/jobs/finished", get(super::office::finished))
-        .route("/teams", get(super::team::list_teams).post(super::team::start_from_phone))
-        .route("/teams/{id}", get(super::team::get_team))
+        .route("/teams", get(super::team::list_for_phone).post(super::team::start_from_phone))
+        .route("/teams/{id}", get(super::team::get_for_phone))
         .route("/looks", get(super::looks::list))
         .route("/looks/{id}", post(super::looks::wear))
         .route("/looks/{id}/describe", post(super::looks::describe))
@@ -412,13 +412,35 @@ struct Since {
     since: Option<u64>,
 }
 
+/// What went wrong in a team's run, for a phone. The computer's own words can name an account or a server.
+pub(super) const TEAM_FAILED: &str = "The team had to stop. Your computer shows why. Write here to let it go on.";
+
+/// An event as a phone gets it.
+pub(super) fn told(st: &super::ServerState, item: &Item) -> axum::response::sse::Event {
+    match item {
+        Item::Event(e) if e.kind() == "error" && crate::team::is_team(&st.app.store, &e.session_id) => {
+            let told = json!({"type": "error", "message": TEAM_FAILED, "seq": e.seq, "session_id": e.session_id, "run_id": e.run_id});
+            axum::response::sse::Event::default().id(e.seq.to_string()).data(told.to_string())
+        }
+        Item::Event(e) if e.kind() == "team_turn" => {
+            let mut told = e.envelope();
+            if let Some(turn) = told.as_object_mut() {
+                turn.remove("account");
+                turn.remove("model");
+            }
+            axum::response::sse::Event::default().id(e.seq.to_string()).data(told.to_string())
+        }
+        _ => super::chat::sse(item),
+    }
+}
+
 async fn events(State(st): super::S, Query(q): Query<Since>) -> Response {
-    let stream = st.app.events.subscribe(q.since).into_stream().filter_map(|item| {
+    let stream = st.app.events.subscribe(q.since).into_stream().filter_map(move |item| {
         let wanted = match &item {
             Item::Event(e) => PHONE_EVENTS.contains(&e.kind()),
             Item::Resync { .. } => true,
         };
-        std::future::ready(wanted.then(|| Ok::<_, std::convert::Infallible>(super::chat::sse(&item))))
+        std::future::ready(wanted.then(|| Ok::<_, std::convert::Infallible>(told(&st, &item))))
     });
     Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))).into_response()
 }
@@ -844,7 +866,7 @@ pub(super) mod tests {
         assert_eq!(phone.send("POST", "/approve", json!({"id": ask["id"], "decision": "once"})).await.status(), 200);
         let team = stopped(&phone, chat).await;
         assert!(mac.st.app.workspace.join("a.txt").exists());
-        assert!(team["copy"].is_null(), "{team}");
+        assert!(crate::project_copy::of(&mac.st.app.store, chat).unwrap().is_none(), "no folder is taken from a phone");
         let seen: Vec<_> = team["members"].as_array().unwrap().iter().map(|m| (m["name"].as_str().unwrap(), m["character"].as_str().unwrap(), m["look"]["body"].is_string())).collect();
         assert_eq!(seen, [("Willow", "willow", true), ("Heron's model", "heron", true)]);
         assert_eq!(phone.json("GET", "/teams", Value::Null).await["teams"][0]["session_id"], chat);
@@ -854,6 +876,7 @@ pub(super) mod tests {
         assert_eq!(answers, [200], "{events:?}");
         let turn = events.iter().find(|e| e["type"] == "team_turn").unwrap();
         assert_eq!(turn["bot"], "Heron's model");
+        assert!(turn.get("account").is_none() && turn.get("model").is_none(), "{turn}");
         assert!(!mac.st.app.workspace.join("b.txt").exists());
 
         // Work asked for at the Mac afterwards goes by the Mac's own settings again.
@@ -878,6 +901,47 @@ pub(super) mod tests {
         assert_eq!(phone.send("POST", "/approve", json!({"id": ask["id"], "decision": "deny"})).await.status(), 200);
         stopped(&phone, &chat).await;
         assert!(!mac.st.app.workspace.join("a.txt").exists());
+    }
+
+    /// A team from the Mac with an account that is named after its login, in a copy of a project.
+    #[tokio::test]
+    async fn a_phone_sees_who_is_in_a_team_and_not_their_accounts_or_folders() {
+        let mac = team_mac(vec![]).await;
+        let phone = mac.pair().await;
+        let store = &mac.st.app.store;
+        let draft = crate::accounts::Draft { name: "ann@example.com".into(), provider: "http".into(), model: "gpt-6-luna".into(), base_url: "https://api.openai.com/v1".into(), key: Some("sk-very-secret".into()), ..Default::default() };
+        let account = crate::accounts::create(&mac.st.app.cfg(), store, &draft).unwrap();
+        let picks = [crate::team::Pick { agent: Some("willow".into()), account: None }, crate::team::Pick { agent: None, account: Some(account.id.clone()) }];
+        let mut team = crate::team::create(&mac.st.app.cfg(), store, "Go", &picks, None, crate::agent::Origin::User).unwrap();
+        assert_eq!(team.members[1].name, "ChatGPT", "the chat itself never says the login");
+        // As a team from before was saved.
+        team.members[1].name = "ann@example.com".into();
+        team.tasks = vec![serde_json::from_value(json!({"id": 1, "title": "Look", "owner": "ann@example.com", "state": "open"})).unwrap()];
+        crate::team::save(store, &team).unwrap();
+        let one = phone.json("GET", &format!("/teams/{}", team.session), Value::Null).await;
+        assert_eq!((one["members"][1]["name"].as_str(), one["tasks"][0]["owner"].as_str()), (Some("ChatGPT"), Some("ChatGPT")));
+        assert_eq!(phone.json("GET", "/teams", Value::Null).await["teams"], json!([one]));
+        let mut keys: Vec<&String> = one.as_object().unwrap().keys().chain(one["members"][0].as_object().unwrap().keys()).collect();
+        keys.sort();
+        assert_eq!(keys, ["busy", "character", "look", "members", "name", "roles", "session_id", "status", "tasks", "title", "turn"], "nothing else is sent");
+        assert!(!one.to_string().contains("example"));
+    }
+
+    /// Its bots' account is gone from the Mac, so none of them can go on.
+    #[tokio::test]
+    async fn a_phone_is_not_told_why_a_team_failed() {
+        let mac = team_mac(vec![]).await;
+        let phone = mac.pair().await;
+        let store = &mac.st.app.store;
+        let draft = crate::accounts::Draft { name: "ann@example.com".into(), provider: "http".into(), model: "gpt-6-luna".into(), base_url: "https://api.openai.com/v1".into(), key: Some("sk-very-secret".into()), ..Default::default() };
+        let account = crate::accounts::create(&mac.st.app.cfg(), store, &draft).unwrap();
+        let pick = crate::team::Pick { agent: None, account: Some(account.id.clone()) };
+        let team = crate::team::create(&mac.st.app.cfg(), store, "Go", &[pick.clone(), pick], None, crate::agent::Origin::User).unwrap();
+        crate::accounts::remove(&mac.st.app.cfg(), store, &account.id).unwrap();
+        let (events, _) = phone.chat(json!({"message": "Again", "session_id": team.session}), "deny").await;
+        let error = events.iter().find(|e| e["type"] == "error").unwrap();
+        assert_eq!(error["message"], TEAM_FAILED);
+        assert!(error.get("code").is_none());
     }
 
     #[tokio::test]

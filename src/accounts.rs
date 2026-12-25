@@ -391,6 +391,35 @@ pub fn client(cfg: &Config, store: &Store) -> Result<Arc<dyn Llm>> {
     Ok(Arc::new(llm))
 }
 
+/// The maker's name as the owner knows it. A server of the owner's own is not named.
+pub fn maker(provider: &str, base_url: &str) -> String {
+    if let Some(spec) = spec_for(provider) {
+        return match spec.id {
+            "claude-cli" => "Claude",
+            "codex-cli" => "ChatGPT",
+            "gemini-cli" => "Gemini",
+            "grok-cli" => "Grok",
+            _ => spec.display_name.split(" (").next().unwrap_or("Another AI"),
+        }
+        .into();
+    }
+    if let Some(preset) = PRESETS.iter().find(|p| p.base_url.trim_end_matches('/') == base_url.trim().trim_end_matches('/')) {
+        let name = preset.name.split(" (").next().unwrap_or(preset.name);
+        return name.strip_suffix(" models").unwrap_or(name).into();
+    }
+    match url::Url::parse(base_url.trim()).is_ok_and(|u| is_loopback(&u)) {
+        true => "Your own model".into(),
+        false => "Another AI".into(),
+    }
+}
+
+/// The owner's own name for an account, when it can't be a login or a key.
+pub fn plain(name: &str) -> Option<&str> {
+    let name = name.trim();
+    let secret = name.contains(['@', '/', '\\']) || crate::util::redact_secrets(name) != name || name.split_whitespace().any(|w| w.chars().count() > 20);
+    (!secret && !name.is_empty()).then_some(name)
+}
+
 /// Whether the account can be used now, and what to do when it cannot. No keychain read.
 pub fn blocker(account: &Account) -> Option<String> {
     if account.is_cli() || account.has_key || crate::llm::endpoint_is_local(&account.base_url) {

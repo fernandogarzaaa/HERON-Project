@@ -3,37 +3,8 @@
 //! or anything about a login.
 
 use super::*;
-use crate::accounts::{self, Account};
+use crate::accounts::{self, maker, plain, Account};
 use crate::config::Config;
-
-/// The maker's name as the owner knows it. A server of the owner's own is not named.
-fn maker(provider: &str, base_url: &str) -> String {
-    if let Some(spec) = crate::cli_llm::spec_for(provider) {
-        return match spec.id {
-            "claude-cli" => "Claude",
-            "codex-cli" => "ChatGPT",
-            "gemini-cli" => "Gemini",
-            "grok-cli" => "Grok",
-            _ => spec.display_name.split(" (").next().unwrap_or("Another AI"),
-        }
-        .into();
-    }
-    if let Some(preset) = accounts::PRESETS.iter().find(|p| p.base_url.trim_end_matches('/') == base_url.trim().trim_end_matches('/')) {
-        let name = preset.name.split(" (").next().unwrap_or(preset.name);
-        return name.strip_suffix(" models").unwrap_or(name).into();
-    }
-    match url::Url::parse(base_url.trim()).is_ok_and(|u| accounts::is_loopback(&u)) {
-        true => "Your own model".into(),
-        false => "Another AI".into(),
-    }
-}
-
-/// The owner's own name for an account, when it can't be a login or a key.
-fn plain(name: &str) -> Option<&str> {
-    let name = name.trim();
-    let secret = name.contains(['@', '/', '\\']) || crate::util::redact_secrets(name) != name || name.split_whitespace().any(|w| w.chars().count() > 20);
-    (!secret && !name.is_empty()).then_some(name)
-}
 
 /// A name for each account. The owner's own is used only where the maker's doesn't tell two apart.
 fn names(all: &[Account]) -> Vec<String> {

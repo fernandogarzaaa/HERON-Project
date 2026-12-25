@@ -9,10 +9,9 @@ public struct TeamChat: Decodable, Equatable, Identifiable, Sendable {
         public var character: String
         public var look: AgentLook
         public var roles: [String]
-        public var model: String
 
-        public init(name: String, character: String, look: AgentLook, roles: [String], model: String) {
-            (self.name, self.character, self.look, self.roles, self.model) = (name, character, look, roles, model)
+        public init(name: String, character: String, look: AgentLook, roles: [String]) {
+            (self.name, self.character, self.look, self.roles) = (name, character, look, roles)
         }
     }
 

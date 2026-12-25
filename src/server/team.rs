@@ -46,7 +46,7 @@ async fn start_as(st: &Arc<super::ServerState>, goal: &str, picks: Option<Vec<Pi
     };
     st.app.store.audit(&team.session, "team.start", &team.members.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", "), match origin { Origin::Proactive => "accepted", Origin::Phone => "phone", _ => "user-local" }, "");
     if origin == Origin::Phone {
-        crate::team::note_phone(&st.app.store, &team.session)?;
+        crate::team::note_phone(&st.app.store, &team.session, 0)?;
     }
     st.app.store.append_message(&team.session, &Message::user(goal))?;
     if let Some(note) = note {
@@ -105,7 +105,7 @@ pub(super) fn message(st: &Arc<super::ServerState>, chat: &str, text: &str, shar
         // Under the lock, so the run cannot end between looking for messages and this one.
         let running = st.running.lock().unwrap();
         if phone {
-            crate::team::note_phone(&st.app.store, chat)?;
+            crate::team::note_phone(&st.app.store, chat, 0)?;
         }
         if !shared.is_empty() {
             // Each bot gets it at its next turn, in the form its own model takes.
@@ -118,6 +118,9 @@ pub(super) fn message(st: &Arc<super::ServerState>, chat: &str, text: &str, shar
             }
         }
         st.app.store.append_message(chat, &Message::user(&said))?;
+        if phone {
+            crate::team::note_phone(&st.app.store, chat, 1)?;
+        }
         running.get(chat).map(|(run_id, _)| run_id.clone())
     };
     let mut opening = None;
@@ -136,7 +139,8 @@ pub(super) fn message(st: &Arc<super::ServerState>, chat: &str, text: &str, shar
             None => return Ok(super::chat::session_busy()),
         },
     };
-    let stream = super::chat::run_view(events, run_id).map(|item| Ok::<_, std::convert::Infallible>(super::chat::sse(&item)));
+    let st = st.clone();
+    let stream = super::chat::run_view(events, run_id).map(move |item| Ok::<_, std::convert::Infallible>(if phone { super::phones::told(&st, &item) } else { super::chat::sse(&item) }));
     Ok(Sse::new(futures_util::stream::iter(opening).chain(stream)).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))).into_response())
 }
 
@@ -386,14 +390,14 @@ async fn take_turn(
         };
         let why = format!("{e:#}");
         if crate::accounts::limit_from_error(&why, chrono::Local::now()).is_some() {
-            let from = crate::team::account_name(store, me.current_account());
+            let from = crate::team::spoken_account(store, me.current_account());
             let Some(to) = crate::team::stand_in(&st.app.cfg(), store, team, who) else {
                 anyhow::bail!("{} has reached the limit of {from}, and no other model account can take over now. Add one, or write here once the limit is over.", me.name);
             };
             crate::accounts::bind_session(store, &me.session, &to)?;
             team.members[who].covering = Some(to.clone()).filter(|t| *t != me.account);
             crate::team::save(store, team)?;
-            say(st, &chat, sink, &format!("{from} has reached its limit, so {} carries on with {}.", me.name, crate::team::account_name(store, &to)))?;
+            say(st, &chat, sink, &format!("{from} has reached its limit, so {} carries on with {}.", me.name, crate::team::spoken_account(store, &to)))?;
         } else if retried {
             return Err(e.context(format!("{} could not go on", me.name)));
         } else {
@@ -488,7 +492,13 @@ pub(super) async fn start_from_phone(State(st): super::S, Json(b): Json<PhoneTea
     if !size.contains(&picks.len()) {
         return Err(super::bad(&format!("Pick {} to {} bots.", size.start(), size.end())));
     }
-    let (session_id, run_id) = start_as(&st, goal, Some(picks), None, Origin::Phone, None).await.map_err(failed)?;
+    let (session_id, run_id) = start_as(&st, goal, Some(picks), None, Origin::Phone, None).await.map_err(|e| match e.to_string().as_str() {
+        "unknown_agent" => failed(e),
+        _ => {
+            eprintln!("heron: a team asked for from the phone was not started: {}", crate::util::redact_secrets(&format!("{e:#}")));
+            super::ApiError(StatusCode::CONFLICT, "Your computer couldn't start this team. Check there that each bot's model is ready.".into())
+        }
+    })?;
     Ok((StatusCode::CREATED, Json(json!({"session_id": session_id, "run_id": run_id}))))
 }
 
@@ -520,20 +530,41 @@ fn team_json(st: &super::ServerState, mut team: Team) -> Value {
         "turn_text": so_far.as_ref().map(|s| &s.0), "seq": so_far.as_ref().map(|s| s.1), "members": members, "tasks": team.tasks})
 }
 
-pub(super) async fn get_team(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
-    let team = crate::team::load(&st.app.store, &id)?.ok_or_else(|| super::ApiError(StatusCode::NOT_FOUND, "That is not a team's chat.".into()))?;
-    Ok(Json(team_json(&st, team)))
+/// What a phone is told about a team: who is in it, what each does, and how far they are. Not the accounts
+/// they work with or where their files are.
+fn for_phone(st: &super::ServerState, team: Team) -> Value {
+    let names: Vec<(String, String)> = team.members.iter().map(|m| (m.name.clone(), if m.agent.is_some() || crate::accounts::plain(&m.name).is_some() { m.name.clone() } else { crate::team::spoken_account(&st.app.store, &m.account) })).collect();
+    let short = |name: &Value| names.iter().find(|(own, _)| name == own.as_str()).map_or("", |(_, short)| short);
+    let whole = team_json(st, team);
+    let list = |field: &str| whole[field].as_array().cloned().unwrap_or_default();
+    let members: Vec<Value> = list("members").iter().map(|m| json!({"name": short(&m["name"]), "character": m["character"], "look": m["look"], "roles": m["roles"]})).collect();
+    let tasks: Vec<Value> = list("tasks").iter().map(|t| json!({"id": t["id"], "title": t["title"], "owner": short(&t["owner"]), "state": t["state"]})).collect();
+    json!({"session_id": whole["session_id"], "title": whole["title"], "status": whole["status"], "busy": whole["busy"], "turn": whole["turn"], "members": members, "tasks": tasks})
+}
+
+pub(super) async fn get_for_phone(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
+    Ok(Json(for_phone(&st, team_of(&st, &id)?)))
+}
+
+pub(super) async fn list_for_phone(State(st): super::S) -> super::ApiResult {
+    Ok(Json(json!({"teams": all_teams(&st)?.into_iter().map(|team| for_phone(&st, team)).collect::<Vec<_>>()})))
+}
+
+fn team_of(st: &super::ServerState, id: &str) -> std::result::Result<Team, super::ApiError> {
+    crate::team::load(&st.app.store, id)?.ok_or_else(|| super::ApiError(StatusCode::NOT_FOUND, "That is not a team's chat.".into()))
 }
 
 /// Every team, the one that changed last first.
-pub(super) async fn list_teams(State(st): super::S) -> super::ApiResult {
-    let mut teams = vec![];
-    for s in st.app.store.list_sessions(500, false)? {
-        if let Ok(Some(team)) = crate::team::load(&st.app.store, &s.id) {
-            teams.push(team_json(&st, team));
-        }
-    }
-    Ok(Json(json!({"teams": teams})))
+fn all_teams(st: &super::ServerState) -> Result<Vec<Team>> {
+    Ok(st.app.store.list_sessions(500, false)?.iter().filter_map(|s| crate::team::load(&st.app.store, &s.id).ok().flatten()).collect())
+}
+
+async fn get_team(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
+    Ok(Json(team_json(&st, team_of(&st, &id)?)))
+}
+
+async fn list_teams(State(st): super::S) -> super::ApiResult {
+    Ok(Json(json!({"teams": all_teams(&st)?.into_iter().map(|team| team_json(&st, team)).collect::<Vec<_>>()})))
 }
 
 // ---------- the skill check ----------

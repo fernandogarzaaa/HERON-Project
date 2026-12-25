@@ -176,6 +176,9 @@ fn note_for(st: &super::ServerState, e: &crate::events::BusEvent) -> Option<Note
         "done" if st.phones.asked_from_phone(&e.run_id) && crate::team::load(&st.app.store, &e.session_id).ok().flatten().is_some_and(|t| t.status == crate::team::Status::Waiting) => {
             Some(Note { kind: "done", title: "Your team is waiting for you".into(), body: text(&e.json, "text"), session: e.session_id.clone(), level: level(Priority::High, quiet) })
         }
+        "error" if st.phones.asked_from_phone(&e.run_id) && crate::team::is_team(&st.app.store, &e.session_id) => {
+            Some(Note { kind: "done", title: "Your team could not finish".into(), body: super::phones::TEAM_FAILED.into(), session: e.session_id.clone(), level: level(Priority::Normal, quiet) })
+        }
         "done" | "error" if st.phones.asked_from_phone(&e.run_id) => {
             let (title, body) = if e.kind() == "done" { (format!("{} is done", who(st, &e.session_id)), "text") } else { (format!("{} could not finish", who(st, &e.session_id)), "message") };
             Some(Note { kind: "done", title, body: text(&e.json, body), session: e.session_id.clone(), level: level(Priority::Normal, quiet) })

@@ -116,7 +116,7 @@ public actor DemoLink: HeronLink {
         let picked = team.filter { bots.contains($0.0) }
         guard (2...4).contains(picked.count) else { throw LinkError.refused("Pick 2 to 4 bots.") }
         let id = "demo-team-\(crews.count)", roles = [["lead", "reviewer"], ["builder", "researcher"], ["researcher"], ["reviewer"]]
-        let members = picked.enumerated().map { i, one in TeamChat.Member(name: one.1, character: one.0, look: clothes[one.0] ?? AgentLook(), roles: roles[i], model: "demo") }
+        let members = picked.enumerated().map { i, one in TeamChat.Member(name: one.1, character: one.0, look: clothes[one.0] ?? AgentLook(), roles: roles[i]) }
         crews.insert(TeamChat(sessionId: id, title: job, status: .working, busy: true, turn: 0, members: members), at: 0)
         chats.insert(Transcript(id: id, title: job, messages: [.init(role: "user", content: job)], busy: true, team: true), at: 0)
         var lines = [

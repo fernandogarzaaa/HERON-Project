@@ -143,10 +143,10 @@ fn phone_key(session: &str) -> String {
     format!("team_phone:{session}")
 }
 
-/// Note that the next message of a team chat comes from a paired phone. Called before it is saved, so
-/// nobody reads the message without the note.
-pub fn note_phone(store: &Store, session: &str) -> Result<()> {
-    store.kv_set(&phone_key(session), &store.load_messages(session)?.len().to_string())
+/// Note that a message of a team chat comes from a paired phone. Called before it is saved, with `saved`
+/// 0, so nobody reads the message without the note, and after, with 1: a bot's post may have gone first.
+pub fn note_phone(store: &Store, session: &str, saved: usize) -> Result<()> {
+    store.kv_set(&phone_key(session), &store.load_messages(session)?.len().saturating_sub(saved).to_string())
 }
 
 /// Whether a phone wrote any message from number `from` on. A note that can't be read counts as yes.
@@ -195,6 +195,15 @@ pub fn account_name(store: &Store, account: &str) -> String {
     crate::accounts::get(store, account).map(|a| a.name).unwrap_or_else(|_| "a removed account".into())
 }
 
+/// The account as a team's chat names it: the maker's name when the owner's own could be a sign-in address.
+pub fn spoken_account(store: &Store, account: &str) -> String {
+    let name = account_name(store, account);
+    if crate::accounts::plain(&name).is_some() {
+        return name;
+    }
+    crate::accounts::get(store, account).map(|a| crate::accounts::maker(&a.provider, &a.base_url)).unwrap_or(name)
+}
+
 /// A bot before it is on a team: what it runs on, and how strong that is in each skill.
 #[derive(Debug, Clone, Serialize)]
 pub struct Candidate {
@@ -226,7 +235,7 @@ pub fn candidate(cfg: &Config, store: &Store, pick: &Pick) -> Result<Candidate> 
     let checked = check::last(store, &account, &model);
     let strengths = roles::SKILLS.map(|s| roles::strength(&model, s, checked.as_ref().and_then(|c| c.scores.get(&s).copied()))).to_vec();
     let account_name = account_name(store, &account);
-    Ok(Candidate { name: agent.as_ref().map_or_else(|| account_name.clone(), |a| a.name.clone()), agent: agent.map(|a| a.id), account, account_name, model, strengths })
+    Ok(Candidate { name: agent.as_ref().map_or_else(|| spoken_account(store, &account), |a| a.name.clone()), agent: agent.map(|a| a.id), account, account_name, model, strengths })
 }
 
 /// The bots Heron would pick itself: one for each account that can work now, different providers first.
@@ -834,8 +843,12 @@ mod tests {
         assert_eq!(store.list_sessions(10, true).unwrap().len(), 1, "only the team chat is listed");
         assert!(prompt_block(&store, &t.members[0].session).unwrap().contains(&t.members[1].name));
         assert!(prompt_block(&store, &t.session).is_none());
-        note_phone(&store, &t.session).unwrap();
+        note_phone(&store, &t.session, 0).unwrap();
         assert!(phone_wrote_since(&store, &t.session, 1).unwrap() && !phone_wrote_since(&store, &t.session, 2).unwrap());
+        store.append_message(&t.session, &Message::assistant("a bot was faster")).unwrap();
+        store.append_message(&t.session, &Message::user("from the phone")).unwrap();
+        note_phone(&store, &t.session, 1).unwrap();
+        assert!(phone_wrote_since(&store, &t.session, 2).unwrap() && !phone_wrote_since(&store, &t.session, 3).unwrap());
         store.kv_set(&phone_key(&t.session), "?").unwrap();
         assert!(phone_wrote_since(&store, &t.session, 9).unwrap(), "a note that can't be read holds the team back");
         store.delete_session(&t.session).unwrap();
