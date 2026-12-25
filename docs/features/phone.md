@@ -167,10 +167,8 @@ simulator. For a real phone, put your team in `ios/Heron/Signing.local.xcconfig`
 DEVELOPMENT_TEAM = ABCDE12345
 ```
 
-The widgets (`HeronWidgets`), the Watch app (`HeronWatch`) and its watch face widget (`HeronWatchWidgets`) are built
-with it, so Xcode needs the watchOS platform (Settings, Components). What they show is in the `HeronGlance` part of
-`ios/HeronPhone`. On a real device each needs an app ID with the app group: `.widgets`, `.watch` and `.watch.widgets`
-after the app's own.
+The widgets and the cards (`HeronWidgets`) are built with it. What they show is in the `HeronGlance` part of
+`ios/HeronPhone`. On a real device they need an app ID with the app group: `.widgets` after the app's own.
 
 Before an upload to Apple, go through [app-review.md](../app-review.md).
 
