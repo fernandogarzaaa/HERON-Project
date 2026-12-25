@@ -117,13 +117,32 @@ public actor DemoLink: HeronLink {
     public func say(_ said: Said) -> AsyncThrowingStream<HeronEvent, Error> {
         let lines = ["I can start on a job while we talk.", "With your own computer paired, you can ask me anything on a call.", "This is the demo, so I only have a few lines to say."]
         let line = lines[abs(said.text.count) % lines.count]
+        let card = CallCard(title: "Trip plan for Lisbon", note: "Made up, to show what a card looks like", facts: ["3 days in all", "Sintra on day 3, by train"], file: .init(name: "lisbon.md", folder: "Trips", bytes: 4_212, modified: Date.now.timeIntervalSince1970 - 5_000))
+        keep(said, line, card)
         return AsyncThrowingStream { out in
             var first = HeronEvent("verdict", session: "demo-call")
             first.agentId = said.agent
             out.yield(first)
             out.yield(HeronEvent("text", session: "demo-call", text: line))
+            var shown = HeronEvent("call_card", session: "demo-call")
+            shown.card = card
+            out.yield(shown)
             out.yield(HeronEvent("done", session: "demo-call", text: line))
             out.finish()
+        }
+    }
+
+    /// The call and its card stay in a conversation, as they do with a real computer.
+    private func keep(_ said: Said, _ line: String, _ card: CallCard) {
+        let id = "demo-call", show = "card-\(chats.first { $0.id == id }?.messages.count ?? 0)"
+        if !chats.contains(where: { $0.id == id }) { chats.insert(Transcript(id: id, title: "A call", messages: [], busy: false, team: false), at: 0) }
+        change(id) {
+            $0.messages += [
+                .init(role: "user", content: said.text),
+                .init(role: "assistant", content: nil, toolCalls: [.init(id: show, name: CallCard.tool)]),
+                .init(role: "tool", content: card.result, toolCallId: show),
+                .init(role: "assistant", content: line),
+            ]
         }
     }
 

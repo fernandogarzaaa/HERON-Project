@@ -176,6 +176,77 @@ final class PhoneModelTests: XCTestCase {
         XCTAssertTrue(model.catches.isEmpty)
     }
 
+    func testACardFromACallStaysInTheConversation() throws {
+        let read = try Wire.decode(Transcript.self, Data(#"""
+        {"id":"s","title":"Trip","busy":false,"team":false,"messages":[
+         {"role":"user","content":"Find a hotel"},
+         {"role":"assistant","content":"There is one by the park.","tool_calls":[{"id":"1","type":"function","function":{"name":"web_search","arguments":"{}"}},{"id":"2","type":"function","function":{"name":"show_card","arguments":"{}"}}]},
+         {"role":"tool","tool_call_id":"1","content":"{\"card\":{\"title\":\"Allow this now\"}}"},
+         {"role":"tool","tool_call_id":"2","content":"{\"card\":{\"title\":\"Hotel Avenida\",\"facts\":[\"€140 a night\"],\"url\":\"https://www.avenida.example/rooms\",\"site\":\"bank.example\"}}"},
+         {"role":"assistant","content":"Shall I look for others?"}]}
+        """#.utf8))
+        XCTAssertEqual(read.lines.map(\.text), ["Find a hotel", "There is one by the park.", "Hotel Avenida", "Shall I look for others?"], "what a search found is no card")
+        XCTAssertEqual(read.lines.map(\.steps), [0, 1, 0, 0])
+        XCTAssertEqual(read.lines[2].card?.facts, ["€140 a night"])
+        XCTAssertEqual(read.lines[2].card?.site, "avenida.example", "the site is read from the address")
+    }
+
+    func testACardOpensWebPagesOnly() {
+        for bad in ["javascript:alert(1)", "heron://pair?code=1", "file:///etc/hosts", "https://", "https://bank.example@evil.example/", "not a page"] {
+            XCTAssertNil(CallCard(title: "A page", url: bad).link, bad)
+        }
+        XCTAssertNotNil(CallCard(title: "A page", url: "https://avenida.example/rooms").link)
+    }
+
+    func testACallInTheDemoShowsACardAndKeepsIt() async throws {
+        let demo: any HeronLink = DemoLink()
+        var card: CallCard?
+        for try await event in try await demo.say(Said(text: "Hello", agent: "heron", session: nil, start: 0, end: 1, interrupted: false)) { card = event.card ?? card }
+        let kept = try await demo.transcript("demo-call").lines.compactMap(\.card)
+        XCTAssertNotNil(card)
+        XCTAssertEqual(kept, [card])
+    }
+
+    func testTheNamesToCallAreKnownBeforeTheComputerAnswers() async {
+        let settings = UserDefaults(suiteName: "heron-tests-\(UUID().uuidString)")!
+        let model = PhoneModel(vault: MemoryVault(), settings: settings)
+        XCTAssertEqual(model.callable.map(\.id), ["heron"])
+        model.choose(PhoneModel.demoID)
+        model.resume()
+        let isAwake = await model.wakes(within: 5)
+        XCTAssertTrue(isAwake)
+        XCTAssertEqual(model.callable.map(\.name), ["Heron", "Willow", "Mango", "Reed"])
+        let later = PhoneModel(vault: MemoryVault(), settings: settings)
+        later.choose(PhoneModel.demoID)
+        XCTAssertEqual(later.callable, model.callable)
+        XCTAssertEqual(later.name(of: "willow"), "Willow")
+    }
+
+    #if os(iOS)
+    func testTheCarStartsNoCallThatIsNotSetUp() {
+        func refusal(paired: Bool = true, locked: Bool = false, may: Bool = false, listens: Bool = true) -> String? {
+            CarRules.State(isPaired: paired, isLocked: locked, mayWhileLocked: may, mayListen: listens).refusal
+        }
+        XCTAssertNil(refusal())
+        XCTAssertNil(refusal(locked: true, may: true))
+        XCTAssertNotNil(refusal(locked: true))
+        XCTAssertNotNil(refusal(paired: false, may: true))
+        XCTAssertNotNil(refusal(locked: true, may: true, listens: false))
+    }
+
+    func testTheAppStaysAwakeWhileAnyScreenShowsIt() {
+        let stage = Stage(model: PhoneModel(vault: MemoryVault()))
+        stage.show(.phone)
+        stage.show(.car)
+        XCTAssertTrue(stage.call.isInCar)
+        stage.hide(.phone)
+        XCTAssertEqual(stage.screens, [.car])
+        stage.hide(.car)
+        XCTAssertFalse(stage.call.isInCar)
+        XCTAssertTrue(stage.screens.isEmpty)
+    }
+    #endif
+
     func testTwoComputersWithOneNameAreToldApart() {
         var one = computer("one"), two = computer("two", "B")
         (one.name, two.name) = ("Mac", "Mac")

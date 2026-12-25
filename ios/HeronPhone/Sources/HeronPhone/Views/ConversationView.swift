@@ -41,7 +41,7 @@ struct ConversationView: View {
     private var talk: some View {
         VStack(alignment: .leading, spacing: 18) {
             ForEach(model.transcript?.lines ?? []) { line in
-                if line.mine { mine(line.text) } else { theirs(line.text, line.steps) }
+                if let card = line.card { CallCardView(card: card, look: .chat).padding(.leading, 44) } else if line.mine { mine(line.text) } else { theirs(line.text, line.steps) }
             }
             if let text = model.sending, model.transcript?.lines.last?.text != text { mine(text) }
             if working {

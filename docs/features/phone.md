@@ -29,6 +29,26 @@ has no voice to send, the iPhone's own is used. You can interrupt by talking, an
 the app goes to the background or after five quiet minutes. A question that needs your yes is shown on the call
 and answered with a tap and Face ID, never by voice.
 
+### Start one without opening the app
+
+- **Action button** (iPhone 15 Pro and later): in the iPhone's Settings, open Action Button, choose Shortcut, then
+  **Call Heron**. For a bot, choose **Call an Agent** and pick it.
+- **Siri**: "Hey Siri, talk to Heron", or "talk to Willow in Heron" for a bot. Nothing has to be set up.
+- **Shortcuts**: both are there for your own shortcuts, a Home Screen icon or a Back Tap.
+
+A locked iPhone asks for you first, and then the app opens and calls. Siri is told the names of your agents, and
+nothing else.
+
+### Cards
+
+While you talk, an agent can show a card: a hotel, a page, a file on your computer. It slides in over the call, and
+it is still in the conversation after you hang up. A card is plain text and approves nothing. Its link opens only
+after you saw the whole address, and only addresses that were already in the conversation can be on one.
+
+### In the car
+
+See [carplay.md](carplay.md).
+
 ## Which AI gets your words
 
 What you write or say goes to your computer and from there to the AI service you set up. Before the first

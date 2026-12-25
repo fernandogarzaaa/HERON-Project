@@ -1,4 +1,5 @@
 #if os(iOS)
+import AppIntents
 import SwiftUI
 
 /// The computers this phone knows, and how it behaves.
@@ -6,6 +7,8 @@ struct SettingsView: View {
     let model: PhoneModel
     let read: (String) -> Void
     @AppStorage(Buzz.key) private var buzzes = true
+    @AppStorage(CarRules.seen) private var carSeen = false
+    @AppStorage(CarRules.whileLocked) private var carWhileLocked = false
     @State private var approves = false
     @State private var forgets: Computer?
     @Environment(\.dismiss) private var dismiss
@@ -22,6 +25,20 @@ struct SettingsView: View {
                         }
                     }
                     Toggle(isOn: $buzzes) { Label("Vibrations", systemImage: "hand.tap") }
+                }
+                Section {
+                    Text("Hold the Action button to call Heron: in the iPhone's Settings app, open Action Button, choose Shortcut, then Call Heron.")
+                    Text("Or say \u{201C}Hey Siri, talk to Heron\u{201D}. For a bot, say its name: \u{201C}Hey Siri, talk to \(example) in Heron\u{201D}.")
+                    ShortcutsLink()
+                } header: { Text("Call with one press") } footer: {
+                    Text("A locked iPhone asks for you first, so nobody else can start a call. The Action button is on iPhone 15 Pro and later models.")
+                }
+                if carSeen {
+                    Section {
+                        Toggle(isOn: $carWhileLocked) { Label("Calls while locked", systemImage: "car") }
+                    } header: { Text("In the car") } footer: {
+                        Text("Off, a call in the car starts only while this iPhone is unlocked. On, anyone in your car can talk to your agents while it is connected. Neither way can anything be allowed from the car.")
+                    }
                 }
                 Section {
                     ForEach(model.computers) { computer in
@@ -57,6 +74,8 @@ struct SettingsView: View {
             Button("Forget \(model.label(computer))", role: .destructive) { model.forget(computer.id) }
         } message: { _ in Text("To use it from here again, pair it again.") }
     }
+
+    private var example: String { model.callable.first { $0.id != "heron" }?.name ?? "Willow" }
 
     private var approving: String {
         switch model.approving {
