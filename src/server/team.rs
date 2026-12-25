@@ -530,10 +530,18 @@ fn team_json(st: &super::ServerState, mut team: Team) -> Value {
         "turn_text": so_far.as_ref().map(|s| &s.0), "seq": so_far.as_ref().map(|s| s.1), "members": members, "tasks": team.tasks})
 }
 
+/// A member's name for a phone. Teams from before could name one after its account.
+pub(super) fn short_name(st: &super::ServerState, member: &crate::team::Member) -> String {
+    if member.agent.is_some() || crate::accounts::plain(&member.name).is_some() {
+        return member.name.clone();
+    }
+    crate::team::spoken_account(&st.app.store, &member.account)
+}
+
 /// What a phone is told about a team: who is in it, what each does, and how far they are. Not the accounts
 /// they work with or where their files are.
 fn for_phone(st: &super::ServerState, team: Team) -> Value {
-    let names: Vec<(String, String)> = team.members.iter().map(|m| (m.name.clone(), if m.agent.is_some() || crate::accounts::plain(&m.name).is_some() { m.name.clone() } else { crate::team::spoken_account(&st.app.store, &m.account) })).collect();
+    let names: Vec<(String, String)> = team.members.iter().map(|m| (m.name.clone(), short_name(st, m))).collect();
     let short = |name: &Value| names.iter().find(|(own, _)| name == own.as_str()).map_or("", |(_, short)| short);
     let whole = team_json(st, team);
     let list = |field: &str| whole[field].as_array().cloned().unwrap_or_default();

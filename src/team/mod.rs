@@ -646,7 +646,7 @@ fn heading_start(name: &str) -> String {
 
 /// The first line of a bot's post.
 pub fn heading(member: &Member, model: &str) -> String {
-    let model = if model.is_empty() { String::new() } else { format!(" · {model}") };
+    let model = if model.is_empty() { String::new() } else { format!(" · {}", crate::accounts::shown(model)) };
     format!("{}{}{model}\n\n", heading_start(&member.name), member.role_names())
 }
 
@@ -813,6 +813,7 @@ mod tests {
     fn a_bot_is_told_what_it_missed_and_not_what_it_said() {
         let mut t = team();
         t.members[1].seen = 1;
+        assert!(heading(&t.members[1], "/Users/ann/small.gguf").ends_with(" · small.gguf\n\n"), "a file's folders are not said");
         let chat = [Message::user("old"), Message::assistant(format!("{}mine", heading(&t.members[1], "m"))), Message::assistant(format!("{}theirs", heading(&t.members[2], ""))), Message::user("hurry")];
         let brief = t.brief(1, &Step::Wrap, &chat, &["There is no task 9.".into()]);
         assert!(brief.contains("theirs") && brief.contains("**The user** wrote:\nhurry") && brief.contains("no task 9"));

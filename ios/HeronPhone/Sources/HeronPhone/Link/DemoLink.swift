@@ -181,8 +181,8 @@ public actor DemoLink: HeronLink {
 
     public func models() -> ModelMenu {
         ModelMenu(choices: [
-            .init(id: "", name: "Claude", model: "", models: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"], more: false, ready: true),
-            .init(id: "chatgpt", name: "ChatGPT", model: "", models: ["gpt-6.3-astra", "gpt-6-astra"], more: false, ready: true),
+            .init(id: "", name: "Claude", company: "Anthropic", model: "", models: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"], more: false, ready: true),
+            .init(id: "chatgpt", name: "ChatGPT", company: "OpenAI", model: "", models: ["gpt-6.3-astra", "gpt-6-astra"], more: false, ready: true),
             .init(id: "ollama", name: "Ollama", model: "small", models: ["small"], more: true, ready: true),
         ], bots: minds)
     }

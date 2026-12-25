@@ -90,7 +90,7 @@ pub fn companies(store: &Store, cfg: &Config) -> Result<Vec<String>> {
     Ok(names)
 }
 
-fn company(provider: &str, base_url: &str) -> Option<String> {
+pub(crate) fn company(provider: &str, base_url: &str) -> Option<String> {
     if let Some(spec) = spec_for(provider) {
         return Some(match spec.id {
             "claude-cli" => "Anthropic".into(),
@@ -411,6 +411,15 @@ pub fn maker(provider: &str, base_url: &str) -> String {
         true => "Your own model".into(),
         false => "Another AI".into(),
     }
+}
+
+/// A model's name as the phone sees it. A server at home often names a model by its file, and the folders say who owns it.
+pub fn shown(model: &str) -> &str {
+    let is_path = model.starts_with(['/', '~', '\\']) || model.starts_with("file:") || model.as_bytes().get(1..3).is_some_and(|b| b == b":\\" || b == b":/");
+    if !is_path {
+        return model;
+    }
+    model.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or("model")
 }
 
 /// The owner's own name for an account, when it can't be a login or a key.

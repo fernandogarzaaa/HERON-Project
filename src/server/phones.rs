@@ -427,6 +427,10 @@ pub(super) fn told(st: &super::ServerState, item: &Item) -> axum::response::sse:
             if let Some(turn) = told.as_object_mut() {
                 turn.remove("account");
                 turn.remove("model");
+                let team = crate::team::load(&st.app.store, &e.session_id).ok().flatten();
+                if let Some(who) = team.as_ref().and_then(|t| t.members.iter().find(|m| turn["bot"] == m.name.as_str())) {
+                    turn.insert("bot".into(), json!(super::team::short_name(st, who)));
+                }
             }
             axum::response::sse::Event::default().id(e.seq.to_string()).data(told.to_string())
         }
@@ -936,12 +940,17 @@ pub(super) mod tests {
         let draft = crate::accounts::Draft { name: "ann@example.com".into(), provider: "http".into(), model: "gpt-6-luna".into(), base_url: "https://api.openai.com/v1".into(), key: Some("sk-very-secret".into()), ..Default::default() };
         let account = crate::accounts::create(&mac.st.app.cfg(), store, &draft).unwrap();
         let pick = crate::team::Pick { agent: None, account: Some(account.id.clone()) };
-        let team = crate::team::create(&mac.st.app.cfg(), store, "Go", &[pick.clone(), pick], None, crate::agent::Origin::User).unwrap();
+        let mut team = crate::team::create(&mac.st.app.cfg(), store, "Go", &[pick.clone(), pick], None, crate::agent::Origin::User).unwrap();
+        // As a team from before was saved.
+        team.members[0].name = "ann@example.com".into();
+        crate::team::save(store, &team).unwrap();
         crate::accounts::remove(&mac.st.app.cfg(), store, &account.id).unwrap();
         let (events, _) = phone.chat(json!({"message": "Again", "session_id": team.session}), "deny").await;
         let error = events.iter().find(|e| e["type"] == "error").unwrap();
         assert_eq!(error["message"], TEAM_FAILED);
         assert!(error.get("code").is_none());
+        let turn = events.iter().find(|e| e["type"] == "team_turn").unwrap();
+        assert!(!turn["bot"].as_str().unwrap().contains('@'), "{turn}");
     }
 
     #[tokio::test]
