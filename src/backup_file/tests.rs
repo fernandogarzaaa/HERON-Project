@@ -71,7 +71,7 @@ fn old_computer() -> (Home, String) {
     store.audit(&id, "shell", "pwd", "allowed", "/home");
     store.kv_set("deny_rules", r#"["shell:rm *"]"#).unwrap();
     store.kv_set("allow_rules", r#"["shell:*"]"#).unwrap();
-    for key in ["grants:x", "mcp_pin:files", "telegram_chat", "telegram_approval_key", "channel_pair:slack", "bot:slack:on", "bot:slack:allow", "hook:deploy:token", "computer:mini", "link:enrollment", "risk_notice_version", "runfiles:run1", "copy:abc", "change:7", "phones", "phones:port", "phones:code"] {
+    for key in ["grants:x", "mcp_pin:files", "telegram_chat", "telegram_approval_key", "channel_pair:slack", "bot:slack:on", "bot:slack:allow", "hook:deploy:token", "computer:mini", "link:enrollment", "risk_notice_version", "runfiles:run1", "copy:abc", "change:7", "phones", "phones:port", "phones:code", "observe_settings"] {
         store.kv_set(key, "of the old computer").unwrap();
     }
     store.kv_set("onboarded", "1").unwrap();
@@ -167,7 +167,7 @@ fn a_restore_gives_nothing_leave_here() {
     let store = new.store();
     assert_eq!(store.kv_get("allow_rules").as_deref(), Some("[]"));
     assert_eq!(store.kv_get("deny_rules").as_deref(), Some(r#"["web_fetch:*","shell:rm *"]"#));
-    for key in ["grants:x", "mcp_pin:files", "telegram_chat", "telegram_approval_key", "channel_pair:slack", "bot:slack:on", "bot:slack:allow", "hook:deploy:token", "risk_notice_version", "runfiles:run1", "copy:abc", "change:7", "phones", "phones:port", "phones:code"] {
+    for key in ["grants:x", "mcp_pin:files", "telegram_chat", "telegram_approval_key", "channel_pair:slack", "bot:slack:on", "bot:slack:allow", "hook:deploy:token", "risk_notice_version", "runfiles:run1", "copy:abc", "change:7", "phones", "phones:port", "phones:code", "observe_settings"] {
         assert_eq!(store.kv_get(key), None, "{key}");
     }
     assert_eq!((store.kv_get("computer:mini").as_deref(), store.kv_get("link:enrollment").as_deref()), (Some("mine"), Some("my face")));
@@ -203,7 +203,7 @@ fn trust_put_into_a_made_up_file_is_dropped() {
     prepare(&new.cfg, &file, PASSWORD).unwrap();
     assert!(apply_pending(&new.cfg).unwrap().ok);
     let (store, cfg) = (new.store(), Config::read_saved(&new.cfg.home).unwrap());
-    let left: Vec<_> = ["grants:", "mcp_pin:", "telegram_", "channel_", "bot:", "hook:", "computer:", "link:", "copy:", "runfiles:", "change:", "phones"].iter().flat_map(|p| store.kv_with_prefix(p).unwrap()).collect();
+    let left: Vec<_> = ["grants:", "mcp_pin:", "telegram_", "channel_", "bot:", "hook:", "computer:", "link:", "copy:", "runfiles:", "change:", "phones", "observe_settings"].iter().flat_map(|p| store.kv_with_prefix(p).unwrap()).collect();
     assert_eq!(left, vec![]);
     assert_eq!((store.kv_get("allow_rules").as_deref(), store.channel_ceiling("telegram").unwrap()), (Some("[]"), None));
     assert!(cfg.permissions.allow.is_empty() && cfg.permissions.mode == Config::default().permissions.mode && cfg.agent.notify_command.is_empty() && cfg.mcp.trusted.is_empty());
@@ -595,4 +595,37 @@ fn the_phones_of_this_computer_stay_as_they_are() {
     assert!(apply_pending(&here.cfg).unwrap().ok);
     let store = here.store();
     assert_eq!((store.kv_get("phones").as_deref(), store.kv_get("phones:port").as_deref()), (Some("[\"mine\"]"), Some("5555")));
+}
+
+/// Entries of the database that go along to another computer, by their name up to the first `:`.
+const MOVES: &[&str] = &[
+    // About conversations and the work in them.
+    "archived:", "pinned:", "tainted:", "script_only:", "egress-gate:", "session_account:", "session_agent:", "session_covering:", "session_from:",
+    "team:", "team_member:", "waiting:", "run:", "runs:", "call:", "calls:", "meeting:", "meetings:", "conversations_expired_at",
+    // What the owner made or chose.
+    "deny_rules", "deny_rules_last_good", "deny_rules_damaged", "paused", "onboarded", "named_agents", "model_accounts", "heron_look", "watch:",
+    // How far a job has read, and what was already said or counted.
+    "account_limit:", "alert:", "axiom:", "bg_tokens:", "daemon:", "evolution-memory:", "hermes_proposals", "observer_last", "proactive_", "reflect_last",
+    "skill_check:", "sources_last", "trigger_cursor:", "trigger_cursor_v2:",
+];
+/// Names that only tests use.
+const MADE_UP: &[&str] = &["", "first", "kept", "mcpXpin:", "not_a_switch", "reject", "xyzzy"];
+
+/// Every entry a test writes has to stay on its computer ([`THIS_COMPUTER`]) or move ([`MOVES`]), so a new
+/// one can't be forgotten.
+pub(crate) fn has_a_place(k: &str) {
+    static KNOWN: Mutex<std::collections::BTreeSet<String>> = Mutex::new(std::collections::BTreeSet::new());
+    let family = k.split_once(':').map_or(k.to_string(), |(name, _)| format!("{name}:"));
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if known.contains(&family) {
+        return;
+    }
+    let moves = MOVES.iter().chain(MADE_UP).any(|m| *m == family || (m.ends_with('_') && family.starts_with(m)));
+    let stays: bool = Connection::open_in_memory().unwrap().query_row(&format!("SELECT {THIS_COMPUTER} OR k GLOB 'change:*' FROM (SELECT ?1 AS k)"), [k], |r| r.get(0)).unwrap();
+    if moves || stays {
+        known.insert(family);
+        return;
+    }
+    drop(known);
+    panic!("Does `{k}` go along to another computer? Add it to THIS_COMPUTER in src/backup_file/mod.rs if it lets Heron do, read or reach something, or names something on this computer. Otherwise add it to MOVES in src/backup_file/tests.rs.");
 }

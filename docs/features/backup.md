@@ -31,6 +31,7 @@ and personality, and the settings that say how Heron works.
 - Your "always allow" answers, allowed folders and safety settings. A restore never loosens what Heron may do
   on a computer: it asks again there. "Never" rules from both computers count. Schedules and MCP servers wait
   until you turn them on.
+- Whether Heron may see your apps, screen and typing. It is off there until you turn it on.
 - Your paired phone and chat apps, webhooks, the other computers you added, and your face and voice.
 - What Heron noticed on your screen, the full text of very long tool results, and downloaded voices, models
   and virtual machines.
