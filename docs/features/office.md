@@ -27,10 +27,9 @@ it would do shown before the buttons.
 
 ## Looks
 
-A new agent gets a look of its own. Pick another character (heron, robot, cat or
-person), colours, a hat, glasses and something for the desk, or press
-**Surprise me**. The look is saved with the agent. Models from a team that are
-not saved agents get a look too, but it cannot be changed.
+A new agent gets a look of its own. Click it to change that; Heron too. See
+[Avatars](avatars.md). Models from a team that are not saved agents get a look
+too, but it cannot be changed.
 
 The room shows up to twelve characters.
 
@@ -45,15 +44,15 @@ stand still and the picture changes only when something happens.
 - `GET /api/office` answers with `agents` (id, name, look, state, session, tool)
   and the team's `board`. States come from running runs, open and parked
   approvals and the latest events. Code: `src/server/office.rs`.
-- `look` is a field of the agent record. Set it with `POST /api/agents/{id}` and
-  `{"look": {...}}`; `{"look": null}` goes back to the first one. The allowed
-  values are in `src/looks.rs`, and a test keeps them equal to the editor's.
-- The scene is `assets/office/office.js`. All shapes are drawn by code; there are
-  no model or picture files. It uses [three.js](https://threejs.org) (MIT), in
+- How looks are stored, described and changed is in [Avatars](avatars.md).
+- The scene is `assets/office/office.js`, with the characters from
+  `assets/office/figure.js` ([Avatars](avatars.md) says how they are made). All
+  shapes are made by code; there are no model files. It uses [three.js](https://threejs.org) (MIT), in
   `assets/office/three.min.js`, which `scripts/build-office-three.sh` rebuilds.
-  Both are part of the program, so the office works offline.
+  All of it is part of the program, so the office works offline.
 - The Mac app draws the same room with SceneKit, in
-  `macos/HeronMac/Sources/HeronUI/Office/`. It has the same measurements, poses
-  and states as the web scene, so change both together.
+  `macos/HeronMac/Sources/HeronUI/Office/`, with the characters from
+  `shared/HeronAvatar`. It has the same measurements, poses and states as the web
+  scene, so change both together.
 - Set `HERON_PROOF_DIR` to a folder and run `swift test --filter OfficeTests` to
   get pictures of the Mac office.

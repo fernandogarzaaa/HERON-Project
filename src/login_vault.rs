@@ -341,6 +341,20 @@ pub fn known(cfg: &Config) -> Result<Vec<Known>> {
         .collect())
 }
 
+/// The account a login is for, as an approval card names it: the start of the username, or all of it
+/// when another login for the site starts the same. For the owner's own screens, never for the model.
+pub fn account(cfg: &Config, id: &LoginRef) -> Option<String> {
+    fn start(username: &str) -> String {
+        let (name, rest) = username.split_at(username.find('@').unwrap_or(username.len()));
+        if name.chars().count() > 3 { format!("{}\u{2026}{rest}", name.chars().take(3).collect::<String>()) } else { username.to_string() }
+    }
+    let known = known(cfg).ok()?;
+    let login = known.iter().find(|k| &k.id == id).filter(|k| !k.username.is_empty())?;
+    let short = start(&login.username);
+    let alike = known.iter().any(|k| k.id != login.id && k.site == login.site && start(&k.username) == short);
+    Some(if alike { login.username.to_string() } else { short })
+}
+
 /// Whether this computer can keep a vault. Only the macOS Keychain and Windows Credential Manager will
 /// do. A key kept in a file, as on a server, will not, whatever the rest of Heron accepts there.
 pub fn available(cfg: &Config) -> bool {

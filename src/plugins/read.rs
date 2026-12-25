@@ -150,7 +150,20 @@ fn apps(files: &Files, manifest: &Value) -> (Vec<App>, usize) {
 /// Read one plugin from the files under `folder`. `listed` fills in what its own manifest leaves out.
 pub fn plugin(files: &Files, folder: &str, listed: Option<&Listed>, source: String, commit: String) -> Result<Plugin> {
     let prefix = if folder.is_empty() { String::new() } else { format!("{folder}/") };
-    let files: Files = files.iter().filter_map(|(path, text)| Some((path.strip_prefix(&prefix)?.to_string(), text.clone()))).collect();
+    let mut hidden = 0;
+    // The owner reads these files before adding them, so an agent may get nothing they could not see.
+    let files: Files = files
+        .iter()
+        .filter_map(|(path, text)| {
+            let path = path.strip_prefix(&prefix)?.to_string();
+            let shown = text.as_deref().map(|text| {
+                let (shown, removed) = crate::hidden_text::strip(text.trim_start_matches('\u{feff}'));
+                hidden += usize::from(removed > 0);
+                shown.into_owned()
+            });
+            Some((path, shown))
+        })
+        .collect();
     let manifest: Value = files.get(".claude-plugin/plugin.json").and_then(|t| t.as_deref()).and_then(|t| serde_json::from_str(t).ok()).unwrap_or(Value::Null);
     let says = |key: &str| manifest.get(key).and_then(Value::as_str).map(str::to_string);
 
@@ -228,6 +241,9 @@ pub fn plugin(files: &Files, folder: &str, listed: Option<&Listed>, source: Stri
     }
     if unread > 0 {
         skipped.push(format!("{} left out: not text, or too big.", count(unread, "file", "files")));
+    }
+    if hidden > 0 {
+        skipped.push(format!("Characters nobody can see, which were taken out of {}.", count(hidden, "file", "files")));
     }
     let author = manifest.get("author").map(|a| a.as_str().or_else(|| a.get("name").and_then(Value::as_str)).unwrap_or("").to_string()).unwrap_or_default();
     Ok(Plugin {

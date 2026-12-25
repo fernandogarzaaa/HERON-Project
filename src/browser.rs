@@ -10,6 +10,8 @@
 //! - A click or a keystroke is an action. Once outside content is present, every one of them asks,
 //!   in every mode, including a link to an address that was already there. A button or a field also
 //!   asks in "ask" mode before that.
+//! - Each conversation has a tab of its own, and the numbers of what is on its page are its own too. A
+//!   click or a text lands on the page of the conversation that asked, whatever the others do.
 //! - Internal addresses are refused before navigating and again after any redirect; downloads are off.
 //!
 //! The browser is spoken to over the Chrome DevTools Protocol on a local WebSocket.
@@ -35,6 +37,10 @@ use tokio_tungstenite::tungstenite::Message as Frame;
 const IDLE: Duration = Duration::from_secs(600);
 const CALL_TIMEOUT: Duration = Duration::from_secs(25);
 const MAX_ELEMENTS: usize = 80;
+/// How far apart the numbers of two tabs start, so that no number means two things.
+const NUMBERS: i64 = 100;
+/// The most tabs kept open. Past that, the one used longest ago is closed.
+const MAX_TABS: usize = 8;
 
 /// The browser program to use, if there is one. `agent.browser` (or HERON_BROWSER) may name a program,
 /// or be "off" to switch browser control off.
@@ -204,18 +210,94 @@ struct Element {
     auto: String,
 }
 
+/// One conversation's page.
+struct Tab {
+    target_id: String,
+    /// The address of its commands, as the browser names it.
+    page: String,
+    opened: bool,
+    used: Instant,
+    /// Its items are numbered from here.
+    numbers: i64,
+}
+
 struct Live {
     conn: Arc<Conn>,
     /// The browser process, when this Heron started it (not when it found one already running).
     child: Option<tokio::process::Child>,
     used: Instant,
-    opened: bool,
     /// Heron's home folder, where the owner's saved login list is.
     home: PathBuf,
     /// A headless browser has no window to show. Handing it to the owner needs a new process.
     headless: bool,
-    /// The tab Heron drives.
-    target_id: String,
+    /// The tab the commands go to, and the conversation it belongs to. None until one uses it.
+    tab: Tab,
+    conversation: Option<String>,
+    /// The tabs of the other conversations.
+    others: HashMap<String, Tab>,
+}
+
+impl Live {
+    /// Make `conversation`'s tab the one the commands go to.
+    async fn turn_to(&mut self, conversation: &str) -> Result<()> {
+        if self.conversation.as_deref() == Some(conversation) {
+            return Ok(());
+        }
+        let Some(before) = self.conversation.clone() else {
+            self.conversation = Some(conversation.to_string());
+            return Ok(());
+        };
+        let mut next = None;
+        if let Some(tab) = self.others.remove(conversation) {
+            // The page may have closed itself, or the owner may have closed it.
+            if self.has_tab(&tab.target_id).await? {
+                next = Some(tab);
+            } else {
+                forget_numbers(tab.numbers);
+            }
+        }
+        let next = match next {
+            Some(tab) => tab,
+            None => open_tab(&self.conn, true).await?,
+        };
+        *self.conn.page.lock().unwrap() = next.page.clone();
+        let mut left = std::mem::replace(&mut self.tab, next);
+        left.used = Instant::now();
+        self.others.insert(before, left);
+        self.conversation = Some(conversation.to_string());
+        while self.others.len() >= MAX_TABS {
+            let Some(oldest) = self.others.iter().min_by_key(|(_, tab)| tab.used).map(|(name, _)| name.clone()) else { break };
+            if let Some(tab) = self.others.remove(&oldest) {
+                forget_numbers(tab.numbers);
+                let _ = self.conn.call("Target.closeTarget", json!({"targetId": tab.target_id})).await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn has_tab(&self, target_id: &str) -> Result<bool> {
+        let open = self.conn.call("Target.getTargets", json!({})).await?;
+        Ok(open["targetInfos"].as_array().is_some_and(|all| all.iter().any(|t| t["targetId"] == target_id)))
+    }
+}
+
+/// Open a tab and send the commands there from now on.
+async fn open_tab(conn: &Conn, background: bool) -> Result<Tab> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let target = conn.call("Target.createTarget", json!({"url": "about:blank", "background": background})).await?;
+    let target_id = target["targetId"].as_str().ok_or_else(|| anyhow!("the browser did not open a page"))?.to_string();
+    let attached = conn.call("Target.attachToTarget", json!({"targetId": &target_id, "flatten": true})).await?;
+    let page = attached["sessionId"].as_str().filter(|p| !p.is_empty()).ok_or_else(|| anyhow!("the browser did not open a page"))?.to_string();
+    let before = std::mem::replace(&mut *conn.page.lock().unwrap(), page.clone());
+    for (method, params) in [("Page.enable", json!({})), ("Runtime.enable", json!({}))] {
+        if let Err(e) = conn.call(method, params).await {
+            *conn.page.lock().unwrap() = before;
+            return Err(e);
+        }
+    }
+    // A page behind another tab goes on as if it were in front.
+    let _ = conn.call("Emulation.setFocusEmulationEnabled", json!({"enabled": true})).await;
+    Ok(Tab { target_id, page, opened: false, used: Instant::now(), numbers: NEXT.fetch_add(1, Ordering::SeqCst) as i64 * NUMBERS })
 }
 
 /// Fingerprints of secrets the broker has typed, so a page that shows one again has it redacted.
@@ -243,10 +325,15 @@ fn live() -> &'static tokio::sync::Mutex<Option<Live>> {
     LIVE.get_or_init(Default::default)
 }
 
-/// What was on the page at the last look, for describing a click before it happens.
+/// What was on each open page at the last look, for describing a click before it happens.
 fn last_seen() -> &'static Mutex<Vec<Element>> {
     static SEEN: OnceLock<Mutex<Vec<Element>>> = OnceLock::new();
     SEEN.get_or_init(Default::default)
+}
+
+/// Forget what was on the page whose items are numbered from `numbers`.
+fn forget_numbers(numbers: i64) {
+    last_seen().lock().unwrap().retain(|e| !(numbers + 1..=numbers + NUMBERS).contains(&e.id));
 }
 
 fn element(args: &Value) -> Option<Element> {
@@ -352,7 +439,7 @@ fn window_for(cfg: &Config, owner: bool) -> Window {
 }
 
 async fn set_window_state(b: &Live, state: &str) -> Result<()> {
-    let win = b.conn.call("Browser.getWindowForTarget", json!({"targetId": &b.target_id})).await?;
+    let win = b.conn.call("Browser.getWindowForTarget", json!({"targetId": &b.tab.target_id})).await?;
     let id = win["windowId"].as_i64().ok_or_else(|| anyhow!("the browser has no window"))?;
     if state != "normal" {
         // A minimized or maximized window must pass through normal first on some platforms.
@@ -395,17 +482,12 @@ fn is_root() -> bool {
 }
 
 async fn attach(conn: Arc<Conn>, child: Option<tokio::process::Child>, home: PathBuf) -> Result<Live> {
-    let target = conn.call("Target.createTarget", json!({"url": "about:blank"})).await?;
-    let target_id = target["targetId"].as_str().ok_or_else(|| anyhow!("the browser did not open a page"))?.to_string();
-    let attached = conn.call("Target.attachToTarget", json!({"targetId": &target_id, "flatten": true})).await?;
-    *conn.page.lock().unwrap() = attached["sessionId"].as_str().unwrap_or("").to_string();
-    conn.call("Page.enable", json!({})).await?;
-    conn.call("Runtime.enable", json!({})).await?;
+    let tab = open_tab(&conn, false).await?;
     // Nothing is saved to disk on a page's say-so.
     let _ = conn.call("Browser.setDownloadBehavior", json!({"behavior": "deny"})).await;
     let version = conn.call("Browser.getVersion", json!({})).await.unwrap_or_default();
     let headless = version["userAgent"].as_str().unwrap_or("").contains("HeadlessChrome") || version["product"].as_str().unwrap_or("").contains("Headless");
-    Ok(Live { conn, child, used: Instant::now(), opened: false, home, headless, target_id })
+    Ok(Live { conn, child, used: Instant::now(), home, headless, tab, conversation: None, others: HashMap::new() })
 }
 
 /// Close the browser (when Heron exits, or after it has been idle).
@@ -455,8 +537,13 @@ fn mark_owner_window(on: bool) {
 /// A headless one has no window, so a visible one is started on the same profile, and the cookies
 /// (session-only ones too) and the address are carried over.
 pub async fn hand_to_owner(cfg: &Config) -> Result<String> {
+    hand_over(cfg, None).await
+}
+
+/// [`hand_to_owner`], with the page of `conversation` when one asks for it.
+async fn hand_over(cfg: &Config, conversation: Option<&str>) -> Result<String> {
     mark_owner_window(true);
-    match show_or_restart(cfg).await {
+    match show_or_restart(cfg, conversation).await {
         Ok(url) => Ok(url),
         Err(e) => {
             mark_owner_window(false);
@@ -465,14 +552,17 @@ pub async fn hand_to_owner(cfg: &Config) -> Result<String> {
     }
 }
 
-async fn show_or_restart(cfg: &Config) -> Result<String> {
+async fn show_or_restart(cfg: &Config, conversation: Option<&str>) -> Result<String> {
     {
         let mut guard = live().lock().await;
         if let Some(b) = guard.as_mut() {
+            if let Some(conversation) = conversation {
+                b.turn_to(conversation).await?;
+            }
             if !b.headless {
                 let url = current_url(b).await;
                 set_window_state(b, "normal").await?;
-                let _ = b.conn.call("Target.activateTarget", json!({"targetId": &b.target_id})).await;
+                let _ = b.conn.call("Target.activateTarget", json!({"targetId": &b.tab.target_id})).await;
                 let _ = b.conn.call("Page.bringToFront", json!({})).await;
                 return Ok(url.unwrap_or_else(|| "about:blank".into()));
             }
@@ -486,18 +576,19 @@ async fn current_url(b: &Live) -> Option<String> {
 }
 
 /// Start the browser again (shown if the owner has it, otherwise as configured), carrying over the
-/// cookies and the open address. Used when a headless browser must become visible.
+/// cookies and the open address of the tab in use. Used when a headless browser must become visible.
 #[doc(hidden)]
 pub async fn restart_keeping_session(cfg: &Config) -> Result<String> {
-    let (url, cookies) = {
+    let (url, cookies, conversation) = {
         let guard = live().lock().await;
         match guard.as_ref() {
-            Some(b) => (current_url(b).await, cookies_of(b).await),
-            None => (None, None),
+            Some(b) => (current_url(b).await, cookies_of(b).await, b.conversation.clone()),
+            None => (None, None, None),
         }
     };
     shutdown().await;
     let mut started = start(cfg).await?;
+    started.conversation = conversation;
     if let Some(cookies) = cookies.as_ref().map(cookie_params).filter(|c| c.as_array().is_some_and(|a| !a.is_empty())) {
         let _ = started.conn.call("Network.setCookies", json!({"cookies": cookies})).await;
     }
@@ -583,13 +674,17 @@ where
 {
     refuse_while_owner()?;
     let mut guard = live().lock().await;
+    refuse_while_owner()?; // the owner may have taken it while this waited
     if guard.is_none() {
         *guard = Some(start(&ctx.cfg).await?);
         watch_idle();
     }
     let b = guard.as_mut().unwrap();
     b.used = Instant::now();
-    let out = work(b).await;
+    let out = match b.turn_to(&ctx.session_id).await {
+        Ok(()) => work(b).await,
+        Err(e) => Err(e),
+    };
     if out.as_ref().err().map(|e| e.to_string().contains("the browser closed")).unwrap_or(false) {
         *guard = None; // start a fresh one next time
     }
@@ -607,7 +702,7 @@ async fn navigate(b: &mut Live, url: &url::Url) -> Result<()> {
     if let Some(problem) = r.get("errorText").and_then(|e| e.as_str()).filter(|e| !e.is_empty()) {
         bail!("the page could not be opened ({problem})");
     }
-    b.opened = true;
+    b.tab.opened = true;
     settle(b).await
 }
 
@@ -645,14 +740,14 @@ const LOOK: &str = r#"(() => {
   for (const el of document.querySelectorAll('a[href], button, input, select, textarea, [role=button], [role=link], [contenteditable=true], summary')) {
     if (!shown(el) || el.disabled || (el.tagName === 'INPUT' && el.type === 'hidden')) continue;
     if (n >= LIMIT) { more++; continue; }
-    n++; el.setAttribute('data-heron-id', n);
+    n++; const id = START + n; el.setAttribute('data-heron-id', id);
     const tag = el.tagName.toLowerCase();
     const kind = tag === 'a' ? 'link' : tag === 'input' ? (['submit', 'button', 'reset', 'image'].includes(el.type) ? 'button' : el.type === 'checkbox' || el.type === 'radio' ? el.type : 'field') : tag === 'textarea' ? 'field' : tag === 'select' ? 'choice' : el.isContentEditable ? 'field' : el.getAttribute('role') === 'link' ? 'button' : 'button';
     const secret = el.type === 'password';
     const text = (el.innerText || (kind === 'button' ? el.value : '') || el.getAttribute('aria-label') || ((el.labels || [])[0] || {}).innerText || el.placeholder || el.name || el.title || el.alt || '').trim().slice(0, 4000);
     const value = secret || el.hasAttribute('data-heron-filled') ? '' : kind === 'field' ? (el.value || '').slice(0, 4000) : kind === 'choice' ? ((el.selectedOptions[0] || {}).text || '') : (kind === 'checkbox' || kind === 'radio') ? (el.checked ? 'on' : 'off') : '';
     const auto = (el.getAttribute('autocomplete') || '').slice(0, 64);
-    out.push({ id: n, kind: secret ? 'password field' : kind, label: text, href: tag === 'a' ? el.href : '', value, auto });
+    out.push({ id, kind: secret ? 'password field' : kind, label: text, href: tag === 'a' ? el.href : '', value, auto });
   }
   return JSON.stringify({ title: document.title, url: location.href, text: document.body ? document.body.innerText : '', elements: out, more });
 })()"#;
@@ -667,8 +762,13 @@ fn link_shown(href: &str) -> String {
     }
 }
 
+/// [`LOOK`], numbering from `numbers`.
+fn look_script(numbers: i64) -> String {
+    LOOK.replace("LIMIT", &MAX_ELEMENTS.to_string()).replace("START", &numbers.to_string())
+}
+
 async fn look(b: &mut Live, max_chars: usize) -> Result<String> {
-    let raw = b.conn.eval(&LOOK.replace("LIMIT", &MAX_ELEMENTS.to_string())).await?;
+    let raw = b.conn.eval(&look_script(b.tab.numbers)).await?;
     let page: Value = serde_json::from_str(raw.as_str().unwrap_or("{}")).unwrap_or_default();
     let mut seen = vec![];
     let mut lines = vec![];
@@ -687,7 +787,8 @@ async fn look(b: &mut Live, max_chars: usize) -> Result<String> {
         lines.push(line);
         seen.push(el);
     }
-    *last_seen().lock().unwrap() = seen;
+    forget_numbers(b.tab.numbers);
+    last_seen().lock().unwrap().extend(seen);
     let more = page["more"].as_i64().unwrap_or(0);
     // A secret the broker typed is redacted before the text is cut, so no part of one survives.
     let text = scrub(page["text"].as_str().unwrap_or("").trim());
@@ -715,7 +816,7 @@ async fn signals(b: &Live) -> Option<crate::browser_wait::Signals> {
     serde_json::from_str(raw.as_str()?).ok()
 }
 
-/// Look at the page while the owner has the window. This reads; it does not click, type or navigate.
+/// Look at the page in use, while the owner has the window. This reads; it does not click, type or navigate.
 async fn peek_signals() -> Option<crate::browser_wait::Signals> {
     let guard = live().lock().await;
     signals(guard.as_ref()?).await
@@ -753,7 +854,7 @@ async fn read(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let limit = max_chars(args);
     with_browser(ctx, |b| {
         Box::pin(async move {
-            if !b.opened {
+            if !b.tab.opened {
                 bail!("no page is open yet. Open one with browser_open first");
             }
             look(b, limit).await
@@ -784,7 +885,7 @@ async fn click(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::Browser, &crate::capability_gate::target_of("browser_click", args), ctx)?;
     with_browser(ctx, |b| {
         Box::pin(async move {
-            if !b.opened {
+            if !b.tab.opened {
                 bail!("no page is open yet. Open one with browser_open first");
             }
             if let Some(url) = link {
@@ -825,7 +926,7 @@ async fn type_text(permit: crate::capability_gate::Permit, id: i64, text: &str, 
     with_browser(ctx, |b| {
         Box::pin(async move {
             permit.ensure(crate::capability_gate::ActionKind::Browser)?;
-            if !b.opened {
+            if !b.tab.opened {
                 bail!("no page is open yet. Open one with browser_open first");
             }
             let wanted = serde_json::to_string(&text)?;
@@ -1018,9 +1119,15 @@ async fn handoff_tool(args: &Value, ctx: &ToolCtx) -> Result<String> {
     };
     let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::Browser, &crate::capability_gate::target_of("browser_handoff", args), ctx)?;
     permit.ensure(crate::capability_gate::ActionKind::Browser)?;
-    let start = peek_signals().await.unwrap_or_default();
+    let start = match live().lock().await.as_mut() {
+        Some(b) => {
+            b.turn_to(&ctx.session_id).await?;
+            signals(b).await.unwrap_or_default()
+        }
+        None => Default::default(),
+    };
     let reason = asked.or_else(|| wait::classify(&start)).unwrap_or(WaitReason::SignIn);
-    let address = hand_to_owner(&ctx.cfg).await?;
+    let address = hand_over(&ctx.cfg, Some(&ctx.session_id)).await?;
     let site = url::Url::parse(&address).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
     ctx.store.audit(&ctx.session_id, "browser_handoff", &site, "allowed", &format!("waiting for the owner: {}", reason.as_str()));
     wait::begin(WaitingForOwner { session_id: ctx.session_id.clone(), reason, site: site.clone(), since: crate::util::now_ts() });
@@ -1098,7 +1205,7 @@ async fn fill_login(args: &Value, ctx: &ToolCtx) -> Result<String> {
     with_browser(ctx, move |b| {
         Box::pin(async move {
             permit.ensure(ActionKind::Login)?;
-            if !b.opened {
+            if !b.tab.opened {
                 bail!("no page is open yet. Open one with browser_open first");
             }
             // 2. The live page, its frame, its form and the field, against the binding.

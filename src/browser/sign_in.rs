@@ -84,7 +84,7 @@ pub(super) async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
     with_browser(ctx, move |b| {
         Box::pin(async move {
             permit.ensure(ActionKind::Login)?;
-            if !b.opened {
+            if !b.tab.opened {
                 bail!("no page is open yet. Open one with browser_open first");
             }
             // The page as it is now, before the vault is asked for anything.
