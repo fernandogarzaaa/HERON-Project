@@ -113,7 +113,9 @@ pub(crate) fn is_outside(store: &Store, session_id: &str) -> bool {
 pub(crate) fn report(store: &Store, pieces: &[Piece]) -> Result<(String, bool)> {
     // What a piece read may be in its answer, a credential too.
     if let Some(first) = pieces.first() {
-        share_secret_mark(store, &pieces.iter().map(|p| p.session_id.clone()).chain([first.parent.clone()]).collect::<Vec<_>>())?;
+        let all: Vec<_> = pieces.iter().map(|p| p.session_id.clone()).chain([first.parent.clone()]).collect();
+        share_secret_mark(store, &all)?;
+        crate::show::share(store, &all)?;
     }
     let (mut out, mut outside) = (vec![], false);
     for p in pieces {
@@ -213,6 +215,8 @@ fn split(ctx: &ToolCtx, wanted: Vec<Asked>) -> Result<Vec<Piece>> {
                     store.kv_set(&format!("tainted:{id}"), "1")?;
                 }
                 share_secret_mark(store, &[parent.to_string(), id.clone()])?;
+                // A piece of a learned task's repeat asks before each risky step, too.
+                crate::show::carry(store, parent, &id)?;
                 for of_parent in ["session_agent", "session_account"] {
                     if let Some(v) = store.kv_read(&format!("{of_parent}:{parent}"))? {
                         store.kv_set(&format!("{of_parent}:{id}"), &v)?;
@@ -301,6 +305,7 @@ async fn work_message(args: &Value, ctx: &ToolCtx) -> Result<String> {
         ctx.store.kv_set(&format!("tainted:{}", piece.session_id), "1")?;
     }
     share_secret_mark(&ctx.store, &[ctx.session_id.clone(), piece.session_id.clone()])?;
+    crate::show::carry(&ctx.store, &ctx.session_id, &piece.session_id)?;
     change(&ctx.store, &piece.session_id, |p| {
         p.stage = Stage::Waiting;
         p.next = message.into();

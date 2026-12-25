@@ -138,6 +138,7 @@ pub async fn perform(
             .kv_set(&format!("tainted:{to_session_id}"), "1")
             .map_err(store_err)?;
     }
+    crate::show::carry(&org.store, &from_session_id, &to_session_id).map_err(store_err)?;
     let generation = org.handoff_count(&run.id)? + 1;
     let working_assumptions: Vec<ProvenanceText> = assumptions
         .iter()

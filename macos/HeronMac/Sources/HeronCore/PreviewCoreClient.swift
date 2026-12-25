@@ -98,7 +98,10 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var passwordsHook: (@Sendable (PasswordRequest) async throws -> Data?)?
     private var artifactsHook: (@Sendable (ArtifactRequest) async throws -> Data?)?
     private var callsHook: (@Sendable (CallRequest) async throws -> Data?)?
+    private var followUpsHook: (@Sendable (FollowUpRequest) async throws -> Data?)?
+    private var billsHook: (@Sendable (BillRequest) async throws -> Data?)?
     private var inheritHook: (@Sendable (InheritRequest) async throws -> Data?)?
+    private var showHook: (@Sendable (ShowRequest) async throws -> Data?)?
     private var phonesHook: (@Sendable (PhoneRequest) async throws -> Data?)?
     private var incomingCallsHook: (@Sendable (IncomingCallRequest) async throws -> Data?)?
     private var workHook: (@Sendable (WorkRequest) async throws -> Data?)?
@@ -367,6 +370,21 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { callsHook = hook }
     }
 
+    /// Tests: answers requests about shown tasks before the preview does. Returning nil falls through to it.
+    public func interceptShow(_ hook: (@Sendable (ShowRequest) async throws -> Data?)?) {
+        lock.withLock { showHook = hook }
+    }
+
+    /// Tests: answers follow-up requests before the preview does. Returning nil falls through to it.
+    public func interceptFollowUps(_ hook: (@Sendable (FollowUpRequest) async throws -> Data?)?) {
+        lock.withLock { followUpsHook = hook }
+    }
+
+    /// Tests: answers bill requests before the preview does. Returning nil falls through to it.
+    public func interceptBills(_ hook: (@Sendable (BillRequest) async throws -> Data?)?) {
+        lock.withLock { billsHook = hook }
+    }
+
     /// Tests: answers session-inheritance requests before the preview does. Returning nil falls through to it.
     public func interceptInherit(_ hook: (@Sendable (InheritRequest) async throws -> Data?)?) {
         lock.withLock { inheritHook = hook }
@@ -507,10 +525,28 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         return Data(#"{"server":{"address":"http://localhost:8000","has_key":false},"calls":[]}"#.utf8)
     }
 
+    public func followUps(_ request: FollowUpRequest) async throws -> Data {
+        if let hook = lock.withLock({ followUpsHook }), let data = try await hook(request) { return data }
+        guard request == .list else { throw CoreError.failed("The preview has no follow-ups.") }
+        return Data(#"{"open":[],"closed":[],"me":[],"mail":false,"wait_days":3,"can_read_mail":false,"has_mail":false,"looked_at":0,"note":""}"#.utf8)
+    }
+
+    public func bills(_ request: BillRequest) async throws -> Data {
+        if let hook = lock.withLock({ billsHook }), let data = try await hook(request) { return data }
+        guard request == .list else { throw CoreError.failed("The preview has no bills.") }
+        return Data(#"{"bills":[],"a_month":[],"on":false,"days":3,"can_read_mail":false,"looked_at":0,"note":""}"#.utf8)
+    }
+
     public func inherit(_ request: InheritRequest) async throws -> Data {
         if let hook = lock.withLock({ inheritHook }), let data = try await hook(request) { return data }
         guard case .sessions = request else { throw CoreError.failed("The preview has no sessions from other tools.") }
         return Data(#"{"enabled":false,"days":14,"on_limit":"auto","tools":[],"sessions":[]}"#.utf8)
+    }
+
+    public func show(_ request: ShowRequest) async throws -> Data {
+        if let hook = lock.withLock({ showHook }), let data = try await hook(request) { return data }
+        guard request == .state else { throw CoreError.failed("The preview can't be shown a task.") }
+        return Data(#"{"recording":null,"learned":[],"max_minutes":10}"#.utf8)
     }
 
     public func phones(_ request: PhoneRequest) async throws -> Data {
