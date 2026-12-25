@@ -481,6 +481,14 @@ public final class AgentLinkStore {
         return true
     }
 
+    /// Another app uses the microphone or the camera, or a call app plays sound, so the owner may be sharing this screen.
+    /// True as well when macOS can't say. Works with the switch off, and opens neither device.
+    public func othersMaySeeTheScreen(_ list: any AudioProcessListing = CoreAudioProcessList()) -> Bool {
+        guard let processes = list.processes() else { return true }
+        return CallDetection.inCall(processes, ownPID: ProcessInfo.processInfo.processIdentifier)
+            || mac.cameraIsTaken(heronHasIt: observer.isWatching)
+    }
+
     /// What is shown in place of a spoken alert. Never what was to be said: that may name a meeting or a sender, for the owner
     /// alone, and a notification stays on a screen that others may see.
     public static func quietLine(kind: String) -> String? {

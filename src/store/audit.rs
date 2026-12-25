@@ -234,11 +234,18 @@ impl Store {
     }
 
 
+    /// The newest entries first.
     pub fn audit_log(&self, limit: usize) -> Result<Vec<AuditEntry>> {
+        self.audit_rows(i64::MIN, i64::MAX, limit)
+    }
+
+
+    /// The entries from `from` to `to`, both included, newest first.
+    pub fn audit_rows(&self, from: i64, to: i64, limit: usize) -> Result<Vec<AuditEntry>> {
         let db = self.read();
-        let mut st = db.prepare("SELECT ts, session_id, tool, args, decision, result, provider, cli_version, tainted FROM audit ORDER BY id DESC LIMIT ?")?;
+        let mut st = db.prepare("SELECT ts, session_id, tool, args, decision, result, provider, cli_version, tainted FROM audit WHERE ts BETWEEN ? AND ? ORDER BY id DESC LIMIT ?")?;
         let v = st
-            .query_map([limit as i64], |r| {
+            .query_map(params![from, to, limit as i64], |r| {
                 Ok(AuditEntry { ts: r.get(0)?, session_id: r.get(1)?, tool: r.get(2)?, args: r.get(3)?, decision: r.get(4)?, result: r.get(5)?, provider: r.get(6)?, cli_version: r.get(7)?, tainted: r.get::<_, i64>(8)? != 0 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
