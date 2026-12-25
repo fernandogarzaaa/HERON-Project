@@ -93,6 +93,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var projectLookupFailure: CoreError?
     private var intelligenceHook: (@Sendable (IntelligenceRequest) async throws -> Data?)?
     private var officeHook: (@Sendable (OfficeRequest) async throws -> Data?)?
+    private var recapHook: (@Sendable (RecapRequest) async throws -> Data?)?
     private var teamsHook: (@Sendable (TeamRequest) async throws -> Data?)?
     private var passwordsHook: (@Sendable (PasswordRequest) async throws -> Data?)?
     private var artifactsHook: (@Sendable (ArtifactRequest) async throws -> Data?)?
@@ -340,6 +341,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { officeHook = hook }
     }
 
+    /// Tests: answers the recap's requests before the preview does. Returning nil falls through to it.
+    public func interceptRecap(_ hook: (@Sendable (RecapRequest) async throws -> Data?)?) {
+        lock.withLock { recapHook = hook }
+    }
+
     /// Tests: answers team requests before the preview does. Returning nil falls through to it.
     public func interceptTeams(_ hook: (@Sendable (TeamRequest) async throws -> Data?)?) {
         lock.withLock { teamsHook = hook }
@@ -456,6 +462,15 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         case let .wear(agent, look):
             let row: IntelligenceJSON = .object(["id": .string(agent), "name": .string(agent), "look": (look ?? AgentLook()).json])
             return try JSONEncoder().encode(row)
+        }
+    }
+
+    public func recap(_ request: RecapRequest) async throws -> Data {
+        if let hook = lock.withLock({ recapHook }), let data = try await hook(request) { return data }
+        switch request {
+        case .recap: return Data(#"{"since":0,"until":0,"show":false,"items":[],"more":0,"finished":0,"failed":0}"#.utf8)
+        case let .year(year): return Data("{\"year\":\(year),\"jobs\":0,\"since\":null,\"months\":[0,0,0,0,0,0,0,0,0,0,0,0],\"worked_seconds\":0,\"agents\":[],\"saved_minutes\":null}".utf8)
+        case .seen, .estimate: return Data("{}".utf8)
         }
     }
 

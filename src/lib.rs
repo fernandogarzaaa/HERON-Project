@@ -83,6 +83,7 @@ pub mod places;
 pub mod plugins;
 pub mod pocket;
 pub mod reach;
+pub mod recap;
 pub mod recipes;
 pub mod persona;
 pub mod profile_card;
