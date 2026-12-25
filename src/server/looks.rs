@@ -37,7 +37,7 @@ pub(super) async fn answered<T>(to_phone: bool, made: impl std::future::Future<O
     let made = tokio::time::timeout(PATIENCE, made).await.map_err(|_| ApiError(StatusCode::GATEWAY_TIMEOUT, "The model took too long. Try again.".into()))?;
     made.map_err(|e| {
         if to_phone {
-            eprintln!("heron: a description from the phone was not answered: {e:#}");
+            eprintln!("heron: a description from the phone was not answered: {}", crate::util::redact_secrets(&format!("{e:#}")));
             return ApiError(StatusCode::BAD_GATEWAY, "Heron couldn't make that. Try again, or say it another way. If it keeps failing, check the model on your computer.".into());
         }
         ApiError(StatusCode::BAD_GATEWAY, format!("{e:#}"))

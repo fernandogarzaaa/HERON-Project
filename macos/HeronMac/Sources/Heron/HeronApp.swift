@@ -12,17 +12,12 @@ final class Runtime {
     let client: any CoreClientProtocol
     let process: CoreProcess?
 
-    /// `~/Library/Application Support/Heron/core.pid`: the core this app launched, for the next launch to stop first.
-    private static var corePidFile: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Heron/core.pid")
-    }
-
     init(environment: [String: String] = ProcessInfo.processInfo.environment) {
         if environment["HERON_PREVIEW"] == "1" {
             client = PreviewCoreClient(pace: .milliseconds(450))
             process = nil
         } else {
-            let process = CoreProcess(launch: .bundled(environment: environment), pidFile: Self.corePidFile)
+            let process = CoreProcess(launch: .bundled(environment: environment), pidFile: HeronHome.corePidFile())
             self.process = process
             client = ManagedCoreClient(process: process)
         }
@@ -75,7 +70,7 @@ struct HeronApp: App {
     init() {
         let runtime = Runtime()
         let poster = UserNotificationPoster()
-        let model = AppModel(client: runtime.client, notifier: poster, watchProbe: SystemWatchProbe(), callDesk: SystemCallDesk(),
+        let model = AppModel(client: runtime.client, preferences: DisplayPreferences(defaults: HeronHome.defaults()), notifier: poster, watchProbe: SystemWatchProbe(), callDesk: SystemCallDesk(),
                              urlOpener: URLOpener { NSWorkspace.shared.open($0) })
         poster?.onOffer = { id, answer in Task { await model.answerNotification(suggestion: id, answer) } }
         runtime.start(model: model)

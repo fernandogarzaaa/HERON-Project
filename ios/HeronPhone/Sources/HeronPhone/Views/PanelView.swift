@@ -25,6 +25,7 @@ struct PanelView: View {
             }
             .scrollBounceBehavior(.basedOnSize)
         }
+        .clipShape(.rect(topLeadingRadius: 28, topTrailingRadius: 28))
         .background(Look.window, in: .rect(topLeadingRadius: 28, topTrailingRadius: 28))
         .overlay(alignment: .topTrailing) {
             Button { act(.close) } label: { Image(systemName: "xmark").fontWeight(.semibold).frame(width: 44, height: 44).background(Look.raised, in: .circle) }
@@ -74,7 +75,7 @@ struct PanelView: View {
         }
         meter(id)
         ModelLine(model: model, agent: id) { act(.show(.mind(id))) }
-        HStack(spacing: 10) {
+        SideBySide {
             Button { act(.call(id)) } label: { Label("Call", systemImage: "phone") }.buttonStyle(WideButton()).disabled(model.status != .awake)
             Button { act(.show(.outfits(id))) } label: { Label("Change look", systemImage: "tshirt") }.buttonStyle(WideButton(quiet: true)).disabled(model.status != .awake)
         }
@@ -204,6 +205,17 @@ struct PanelView: View {
             }
             .buttonStyle(.plain)
         }
+    }
+}
+
+/// Two buttons next to each other, or below each other when the text is too large for that.
+struct SideBySide<Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(alignment: .top, spacing: 10))
+        layout { content }
     }
 }
 

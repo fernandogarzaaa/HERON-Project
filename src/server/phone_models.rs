@@ -28,6 +28,33 @@ fn maker(provider: &str, base_url: &str) -> String {
     }
 }
 
+/// Where the words of a bot on this account go. None: they stay on this computer. A server is not named by its address.
+fn company(provider: &str, base_url: &str) -> Option<String> {
+    let name = accounts::company(provider, base_url)?;
+    let is_host = url::Url::parse(base_url.trim()).is_ok_and(|u| u.host_str() == Some(name.as_str()));
+    Some(if is_host { "a service you set up".into() } else { name })
+}
+
+/// A model's name as the phone sees it. A server at home often names a model by its file, and the folders say who owns it.
+fn shown(model: &str) -> &str {
+    let is_path = model.starts_with(['/', '~', '\\']) || model.starts_with("file:") || model.as_bytes().get(1..3).is_some_and(|b| b == b":\\" || b == b":/");
+    if !is_path {
+        return model;
+    }
+    model.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or("model")
+}
+
+fn all_shown(models: &[String]) -> Vec<&str> {
+    let mut seen = std::collections::HashSet::new();
+    models.iter().map(|m| shown(m)).filter(|m| seen.insert(*m)).collect()
+}
+
+/// The model the phone means, when exactly one has that name.
+fn meant<'a>(name: &str, models: &'a [String]) -> Option<&'a str> {
+    let mut found = models.iter().filter(|m| shown(m) == name);
+    found.next().filter(|_| found.next().is_none()).map(String::as_str)
+}
+
 /// The owner's own name for an account, when it can't be a login or a key.
 fn plain(name: &str) -> Option<&str> {
     let name = name.trim();
@@ -71,16 +98,16 @@ fn used(bots: &[crate::agents::NamedAgent], account: &str) -> impl Iterator<Item
 }
 
 fn pick(bot: &crate::agents::NamedAgent) -> Value {
-    json!({"account": bot.account.as_deref().unwrap_or_default(), "model": bot.model.as_deref().unwrap_or_default()})
+    json!({"account": bot.account.as_deref().unwrap_or_default(), "model": shown(bot.model.as_deref().unwrap_or_default())})
 }
 
 /// What there is to choose from, and what each bot has now. The empty account is the model in Settings.
 pub(super) async fn list(State(st): S) -> ApiResult {
     let (cfg, store) = (st.app.cfg(), &st.app.store);
     let (all, bots) = (accounts::list(store)?, crate::agents::list(store)?);
-    let mut choices = vec![json!({"id": "", "name": maker(&cfg.llm.provider, &cfg.llm.base_url), "model": settled(&cfg), "models": known(&cfg.llm.provider, settled(&cfg), used(&bots, "")), "more": false, "ready": true})];
+    let mut choices = vec![json!({"id": "", "name": maker(&cfg.llm.provider, &cfg.llm.base_url), "company": company(&cfg.llm.provider, &cfg.llm.base_url), "model": shown(settled(&cfg)), "models": all_shown(&known(&cfg.llm.provider, settled(&cfg), used(&bots, ""))), "more": false, "ready": true})];
     for (a, name) in all.iter().zip(names(&all)) {
-        choices.push(json!({"id": a.id, "name": name, "model": a.model, "models": known(&a.provider, &a.model, used(&bots, &a.id)), "more": !a.is_cli(), "ready": accounts::blocker(a).is_none()}));
+        choices.push(json!({"id": a.id, "name": name, "company": company(&a.provider, &a.base_url), "model": shown(&a.model), "models": all_shown(&known(&a.provider, &a.model, used(&bots, &a.id))), "more": !a.is_cli(), "ready": accounts::blocker(a).is_none()}));
     }
     let picks: serde_json::Map<String, Value> = bots.iter().map(|b| (b.id.clone(), pick(b))).collect();
     Ok(Json(json!({"choices": choices, "bots": picks})))
@@ -97,7 +124,7 @@ fn account(st: &ServerState, id: &str) -> std::result::Result<Account, ApiError>
 /// Ask an account's provider for its models. What went wrong can name the account or its server, so it stays here.
 async fn offered(st: &ServerState, account: &Account) -> std::result::Result<Vec<String>, ApiError> {
     accounts::models(&st.app.cfg(), account).await.map_err(|e| {
-        eprintln!("heron: an account's models could not be listed for the phone: {e:#}");
+        eprintln!("heron: an account's models could not be listed for the phone: {}", crate::util::redact_secrets(&format!("{e:#}")));
         ApiError(StatusCode::BAD_GATEWAY, "Your computer couldn't get the list of models. Check the account there.".into())
     })
 }
@@ -105,7 +132,7 @@ async fn offered(st: &ServerState, account: &Account) -> std::result::Result<Vec
 /// Every model one account offers. Only an account with a key can be asked.
 pub(super) async fn models(State(st): S, Path(id): Path<String>) -> ApiResult {
     let account = account(&st, &id)?;
-    Ok(Json(json!({"models": offered(&st, &account).await?})))
+    Ok(Json(json!({"models": all_shown(&offered(&st, &account).await?)})))
 }
 
 /// Let a bot answer with another account or model that is already here. It changes nothing about what the bot may do.
@@ -120,20 +147,19 @@ pub(super) async fn switch(State(st): S, Path(id): Path<String>, axum::Extension
         return Err(ApiError(StatusCode::NOT_FOUND, "That bot is no longer on your computer.".into()));
     }
     let account = if chosen.is_empty() { None } else { Some(account(&st, chosen)?) };
+    let mut full = String::new();
     if !model.is_empty() {
         let cfg = st.app.cfg();
         let (provider, own) = account.as_ref().map_or((cfg.llm.provider.as_str(), settled(&cfg)), |a| (a.provider.as_str(), a.model.as_str()));
-        let mut there = known(provider, own, used(&bots, chosen)).iter().any(|m| m == model);
-        if let (false, Some(a)) = (there, account.as_ref().filter(|a| !a.is_cli())) {
-            there = offered(&st, a).await?.iter().any(|m| m == model);
+        let mut there = known(provider, own, used(&bots, chosen));
+        if let (None, Some(a)) = (meant(model, &there), account.as_ref().filter(|a| !a.is_cli())) {
+            there = offered(&st, a).await?;
         }
-        if !there {
-            return Err(bad("That model is not one this account offers."));
-        }
+        full = meant(model, &there).ok_or_else(|| bad("That model is not one this account offers, or two there have that name."))?.to_string();
     }
     // The account first: changing it clears the old one's model.
     crate::agents::set_account(store, &id, chosen)?;
-    let bot = crate::agents::set_model(store, &id, model).map_err(|_| bad("That model could not be saved."))?;
+    let bot = crate::agents::set_model(store, &id, &full).map_err(|_| bad("That model could not be saved."))?;
     store.audit("", "agent.model", &format!("{} {}", bot.name, if model.is_empty() { "default" } else { model }), "phone", &phone.name);
     Ok(Json(pick(&bot)))
 }
@@ -162,7 +188,7 @@ mod tests {
         for choice in said["choices"].as_array().unwrap() {
             let mut keys: Vec<&str> = choice.as_object().unwrap().keys().map(String::as_str).collect();
             keys.sort();
-            assert_eq!(keys, ["id", "model", "models", "more", "name", "ready"], "nothing else is sent");
+            assert_eq!(keys, ["company", "id", "model", "models", "more", "name", "ready"], "nothing else is sent");
         }
         let text = said.to_string();
         for private in ["example", "secret", "sk-", "https", "has_key", "login", "Mine", "Lab"] {
@@ -205,6 +231,35 @@ mod tests {
         assert_eq!(back, went("", ""));
         assert_eq!(crate::agents::list(store).unwrap(), [before]);
         assert_eq!(accounts::list(store).unwrap(), [claude, empty], "the accounts are untouched");
+    }
+
+    #[tokio::test]
+    async fn a_model_named_by_its_file_is_shown_without_its_folders() {
+        for (full, short) in [("/Users/ann/models/small.gguf", "small.gguf"), ("~/m/small.gguf/", "small.gguf"), (r"C:\Users\ann\small.gguf", "small.gguf"), ("file:///Users/ann/small", "small"), ("openai/gpt-6-luna", "openai/gpt-6-luna"), ("small:7b", "small:7b"), ("", "")] {
+            assert_eq!(shown(full), short);
+        }
+        let two = ["/a/small".to_string(), "/b/small".to_string()];
+        assert_eq!((meant("small", &two[..1]), meant("small", &two), meant("/a/small", &two)), (Some("/a/small"), None, None));
+
+        let mac = mac(vec![], |_| {}).await;
+        let phone = mac.pair().await;
+        let store = &mac.st.app.store;
+        crate::agents::create(store, "Penny", "", "ask", vec!["Penny".into()]).unwrap();
+        let own = save(&mac, "Home", "http", "http://127.0.0.1:9/v1", "/Users/ann/models/small.gguf", None);
+        phone.json("POST", "/team/bots/penny/model", json!({"account": own.id, "model": "small.gguf"})).await;
+        assert_eq!(crate::agents::list(store).unwrap()[0].model.as_deref(), Some("/Users/ann/models/small.gguf"));
+        let said = phone.json("GET", "/team/models", Value::Null).await;
+        assert_eq!((said["bots"]["penny"]["model"].as_str(), &said["choices"][1]["models"], &said["choices"][1]["company"]), (Some("small.gguf"), &json!(["small.gguf"]), &Value::Null));
+        assert!(!said.to_string().contains("ann"));
+    }
+
+    #[test]
+    fn the_phone_is_told_who_reads_a_bots_words() {
+        let to = |provider: &str, url: &str| company(provider, url);
+        assert_eq!(to("claude-cli", "").as_deref(), Some("Anthropic"));
+        assert_eq!(to("http", "https://api.openai.com/v1").as_deref(), Some("OpenAI"));
+        assert_eq!(to("http", "https://llm.private-lab.example/v1").as_deref(), Some("a service you set up"));
+        assert_eq!(to("http", "http://localhost:11434/v1"), None);
     }
 
     /// The account's server is asked by this computer. What it says when it fails can name the server, so the phone isn't told.

@@ -88,7 +88,7 @@ struct NewBot: View {
             if isChoosing { ModelChoices(model: model, menu: menu, pick: $pick) }
         }
         Text("It asks you before anything risky, like the others. Only your computer can give it more freedom.").font(.footnote).foregroundStyle(Look.ink2)
-        HStack(spacing: 10) {
+        SideBySide {
             Button("Start over") { draft = nil }.buttonStyle(WideButton(quiet: true))
             Button("Add to the team") {
                 var bot = shown
