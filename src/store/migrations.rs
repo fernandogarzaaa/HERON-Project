@@ -10,7 +10,7 @@ pub const SCHEMA_VERSION: i64 = STEPS.len() as i64;
 pub(super) type Step = fn(&Connection) -> Result<()>;
 
 /// One entry per data format, in order. Step N takes a database from format N-1 to format N.
-pub(super) const STEPS: &[Step] = &[to_v1, to_v2, to_v3, to_v4, to_v5, to_v6, to_v7, to_v8, to_v9, to_v10, super::intelligence::migrate, to_v12, to_v13, super::organism::to_v14, super::evolution::to_v15, to_v16, super::finished::to_v17];
+pub(super) const STEPS: &[Step] = &[to_v1, to_v2, to_v3, to_v4, to_v5, to_v6, to_v7, to_v8, to_v9, to_v10, super::intelligence::migrate, to_v12, to_v13, super::organism::to_v14, super::evolution::to_v15, super::finished::to_v16, to_v17];
 
 /// Format 1: what Heron 0.1.0 shipped.
 pub(super) const SCHEMA_V1: &str = r#"
@@ -351,9 +351,9 @@ pub(super) fn to_v13(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// To format 16: what model calls cost, by day and bot, in millionths of a dollar. `unpriced` counts the
+/// To format 17: what model calls cost, by day and bot, in millionths of a dollar. `unpriced` counts the
 /// calls whose price was not known.
-pub(super) fn to_v16(conn: &Connection) -> Result<()> {
+pub(super) fn to_v17(conn: &Connection) -> Result<()> {
     conn.execute_batch("CREATE TABLE IF NOT EXISTS spending(day TEXT NOT NULL, bot TEXT NOT NULL, micros INTEGER NOT NULL DEFAULT 0, unpriced INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(day, bot));")?;
     Ok(())
 }
