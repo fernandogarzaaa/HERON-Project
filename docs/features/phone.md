@@ -9,6 +9,8 @@ On the phone you can:
 - give the computer a new job, which goes on after you close the app,
 - bring a few bots together in one chat and watch them work it out,
 - answer what is waiting for you,
+- see every job in one list, pause one or run it now,
+- set your quiet hours, and have Heron ask you first about more things.
 - let Heron use your calendar, reminders, contacts and location, each only if you switch it on.
 
 ## The lake
@@ -58,6 +60,35 @@ up at your computer. Heron itself keeps the model in Settings there. The phone i
 the names of its models and whether it is ready. It is never sent a key, an address or anything about a login, and
 it can't add an account, change one or sign in. Do that in Heron on your computer, and the phone shows it after that.
 Moving a bot changes nothing about what it may do.
+
+## Your jobs
+
+"Your jobs" in the catch book shows what is being worked on, what waits for you and what comes next. The times are
+the phone's own, also when your computer is in another time zone.
+
+- **Pause** stops a job from starting by itself. "Go on with it" starts it again at its next usual time. A job
+  that was switched off at the computer is switched on there.
+- **Run now** runs the job once as it runs at its usual time. What would wait for your yes then waits for it now.
+  A job with permissions of its own, or one that uses your AI plan, first shows all of itself and takes a yes
+  [with Face ID](#allowing-with-face-id). It doesn't start while Heron is paused or while the job is running, and a
+  phone can start one job 3 times an hour and 20 jobs in all.
+- A job for one time that passed while it was paused runs soon after you go on with it.
+
+The list doesn't have a job's instructions or permissions. Only the card you sign shows them.
+
+## Quiet hours
+
+Settings, then Quiet hours, shows your day as a bar with the night at both ends. Drag an end to change when it
+begins. It is the same setting as `quiet_hours` under `[agent]`, in the computer's time. In quiet hours news arrives
+without a sound and nobody calls you. Questions that wait for you and urgent news still make a sound.
+
+## Ask me first
+
+Settings, then "Ask me first", lists what Heron asks about each time, whatever else it is allowed. Add a ready
+rule, such as "Before a connected app sends something", or a word: Heron then asks when the word is in the short
+line it shows for a step. After you refuse something, Heron can offer the rule that fits it.
+
+A phone only adds rules. Taking one away is done at the computer, in Activity under "Always ask…".
 
 ## Calls
 
@@ -274,7 +305,9 @@ on your iPhone". A phone has 20 of them an hour. Five signatures that are not ri
 Face ID" in Settings, Phone does the same; to switch it on again, begin again on the iPhone.
 
 Team chats can be read on the phone and
-written to at the Mac. A phone can't change settings, rules, agents or schedules.
+written to at the Mac. A phone can add an "ask me first" rule, set the quiet hours, pause a job, go on with a job a phone
+paused, and run a job once with what that job is already allowed. It can't take a rule away, or change what a job does or
+may do. Besides looks, the place, new bots and which model a bot uses, it can't change any other setting. The Mac says so each time, and the activity log has the phone's name.
 
 ## How it connects
 
@@ -296,9 +329,14 @@ certificate changes, pair again. `[server] bind` is not needed and stays as it i
 |---|---|
 | `POST /api/phone/approve-key` | The phone's public key (`public`) and a signature made with it (`proof`). It then waits for its six numbers. |
 | `POST /api/chat` | A message, as at the Mac. With the header `idempotency-key`, a message that is sent again is done once. Heron remembers it for eight days, also over a restart. In a team's chat the name is not kept. |
+| `POST /api/approvals/ask-yes` | `{"kind": "live", "parked" or "job", "id"}` gives the card to sign, as base64 of its JSON bytes. |
 | `POST /api/phone/answer` | `{"id", "state"}` answers a `phone_ask` event: `asking` while the owner decides, `done` with `text`, or `no` with `why` (`off`, `blocked`, `unknown`, `failed`). |
-| `POST /api/approvals/ask-yes` | `{"kind": "live" or "parked", "id"}` gives the card to sign, as base64 of its JSON bytes. |
 | `POST /api/approvals/yes` | `{"nonce", "signature"}`, over `heron-approve-v1`, a zero byte and the card's bytes. |
+| `GET /api/jobs` | What is worked on now, and every job with its next time. |
+| `POST /api/jobs/{id}` | `{"on": false}` pauses a job. `{"on": true}` goes on with one a phone paused. |
+| `POST /api/jobs/{id}/run` | `{}` runs it once now, unless it needs a signed yes. |
+| `GET`, `POST /api/quiet-hours` | `{"from": "22:30", "to": "07:00"}`, or `{}` for none. |
+| `GET`, `POST /api/ask-rules` | The rules and those to offer. `{"id"}` adds an offered one, `{"mentions"}` one for a word. |
 
 `tests/fixtures/phone_approval.json` holds one key, its six numbers and one signed card, for checking both sides.
 

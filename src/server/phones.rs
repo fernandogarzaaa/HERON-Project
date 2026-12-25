@@ -37,6 +37,8 @@ pub(super) struct Door {
     sending: Mutex<()>,
     /// What phones may sign now.
     pub(super) cards: Mutex<super::signed::Cards>,
+    /// The jobs phones started.
+    pub(super) jobs: Mutex<super::phone_jobs::Runs>,
     /// The way in through the relay.
     pub(super) away: tokio::sync::Mutex<Option<super::phone_away::Away>>,
     /// The cards phones show on their Lock Screen while something runs.
@@ -76,7 +78,7 @@ impl Door {
 
 impl Default for Door {
     fn default() -> Self {
-        Door { open: Default::default(), problem: Default::default(), gone: tokio::sync::broadcast::channel(16).0, asked: Default::default(), told: Default::default(), sending: Default::default(), cards: Default::default(), away: Default::default(), follows: Default::default() }
+        Door { open: Default::default(), problem: Default::default(), gone: tokio::sync::broadcast::channel(16).0, asked: Default::default(), told: Default::default(), sending: Default::default(), cards: Default::default(), away: Default::default(), follows: Default::default(), jobs: Default::default() }
     }
 }
 
@@ -282,6 +284,11 @@ fn router(st: Arc<super::ServerState>) -> Router {
         .route("/today", get(super::watchers::get_today))
         .route("/office", get(super::office::get_office))
         .route("/jobs/finished", get(super::office::finished))
+        .route("/jobs", get(super::phone_jobs::list_jobs))
+        .route("/jobs/{id}", post(super::phone_jobs::switch_job))
+        .route("/jobs/{id}/run", post(super::phone_jobs::run_job))
+        .route("/quiet-hours", get(super::phone_jobs::quiet_hours).post(super::phone_jobs::set_quiet_hours))
+        .route("/ask-rules", get(super::phone_jobs::ask_rules).post(super::phone_jobs::add_ask_rule))
         .route("/teams", get(super::team::list_for_phone).post(super::team::start_from_phone))
         .route("/teams/{id}", get(super::team::get_for_phone))
         .route("/looks", get(super::looks::list))
@@ -450,6 +457,7 @@ async fn parked(State(st): super::S, axum::Extension(phone): axum::Extension<Pho
         .map(|p| {
             let mut v = json!(p);
             v["phone_may_allow"] = json!(super::approvals::AskedCall::parked(p).is_some_and(|call| super::approvals::phone_may_allow(&st, &p.session_id, &call)));
+            v["ask_rule"] = super::phone_jobs::offer_for(&st, &p.tool);
             v["phone_may_sign"] = json!(super::signed::phone_may_sign(&st, &phone, &super::signed::About::Parked(p.id)));
             v
         })
@@ -468,6 +476,7 @@ async fn live(State(st): super::S, axum::Extension(phone): axum::Extension<Phone
         .map(|(mut event, call)| {
             let sid = event["session_id"].as_str().unwrap_or_default().to_string();
             event["phone_may_allow"] = json!(super::approvals::phone_may_allow(&st, &sid, &call));
+            event["ask_rule"] = super::phone_jobs::offer_for(&st, &call.tool);
             let id = event["id"].as_str().unwrap_or_default().to_string();
             event["phone_may_sign"] = json!(super::signed::phone_may_sign(&st, &phone, &super::signed::About::Live(id)));
             event
@@ -681,13 +690,13 @@ pub(super) mod tests {
     async fn the_door_serves_a_paired_phone_and_only_what_is_meant_for_one() {
         let mac = mac(vec![], |_| {}).await;
         let phone = mac.pair().await;
-        for path in ["/phone", "/teams", "/today", "/office", "/jobs/finished", "/looks", "/place", "/team/starters", "/team/models", "/voices", "/voices/packs", "/voices/chosen", "/voices/clones", "/sessions", "/approvals", "/approvals/live"] {
+        for path in ["/phone", "/teams", "/today", "/office", "/jobs/finished", "/jobs", "/quiet-hours", "/ask-rules", "/looks", "/place", "/team/starters", "/team/models", "/voices", "/voices/packs", "/voices/chosen", "/voices/clones", "/sessions", "/approvals", "/approvals/live"] {
             assert_eq!(phone.send("GET", path, Value::Null).await.status(), 200, "{path}");
             for key in ["", "mac-token", "x"] {
                 assert_eq!(mac.call("GET", path, key, Value::Null).await.status(), 401, "{path} with {key:?}");
             }
         }
-        for (method, path) in [("GET", "/settings"), ("POST", "/settings"), ("POST", "/mode"), ("POST", "/unrestricted"), ("GET", "/grants"), ("GET", "/phones"), ("POST", "/phones/pair"), ("DELETE", "/phones/x"), ("GET", "/agents"), ("POST", "/agents"), ("POST", "/agents/x"), ("DELETE", "/agents/x"), ("DELETE", "/team/bots/x"), ("POST", "/team/bots/x"), ("POST", "/team/models"), ("POST", "/team/models/x"), ("DELETE", "/team/models/x"), ("GET", "/accounts"), ("POST", "/accounts"), ("POST", "/accounts/x"), ("POST", "/accounts/x/login"), ("POST", "/tasks"), ("POST", "/schedules"), ("GET", "/logins"), ("POST", "/sessions/x"), ("DELETE", "/sessions/x"), ("POST", "/undo"), ("GET", "/audit")] {
+        for (method, path) in [("GET", "/settings"), ("POST", "/settings"), ("POST", "/mode"), ("GET", "/grants"), ("GET", "/phones"), ("POST", "/phones/pair"), ("DELETE", "/phones/x"), ("GET", "/agents"), ("POST", "/agents"), ("POST", "/agents/x"), ("DELETE", "/agents/x"), ("DELETE", "/team/bots/x"), ("POST", "/team/bots/x"), ("POST", "/team/models"), ("POST", "/team/models/x"), ("DELETE", "/team/models/x"), ("GET", "/accounts"), ("POST", "/accounts"), ("POST", "/accounts/x"), ("POST", "/accounts/x/login"), ("POST", "/tasks"), ("POST", "/schedules"), ("GET", "/logins"), ("POST", "/sessions/x"), ("DELETE", "/sessions/x"), ("POST", "/undo"), ("GET", "/audit"), ("DELETE", "/ask-rules"), ("DELETE", "/jobs/1"), ("GET", "/jobs/1"), ("GET", "/nevers"), ("POST", "/unrestricted")] {
             let status = phone.send(method, path, if method == "GET" { Value::Null } else { json!({}) }).await.status().as_u16();
             assert!(status == 404 || status == 405, "{method} {path} answered {status}");
         }
