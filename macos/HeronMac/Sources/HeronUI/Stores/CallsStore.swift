@@ -23,6 +23,8 @@ public final class CallsStore {
     /// What went wrong with the last thing asked of a call.
     public private(set) var problems: [String: String] = [:]
     public private(set) var busy: Set<String> = []
+    /// What the last delete could not take away.
+    public private(set) var deleteNote: String?
     /// What was said in past calls, once the owner asked to see it.
     public private(set) var transcripts: [String: [CallLine]] = [:]
 
@@ -90,6 +92,15 @@ public final class CallsStore {
     public func leave(_ call: AgentCall) async { await ask(call) { _ = try await self.client.calls(.leave(call.id)) } }
     public func writeNotes(_ call: AgentCall) async { await ask(call) { _ = try await self.client.calls(.writeNotes(call.id)) } }
     public func addTask(_ index: Int, from call: AgentCall) async { await ask(call) { _ = try await self.client.calls(.addTask(call.id, index)) } }
+
+    /// Deletes a finished call and what was said in it.
+    public func delete(_ call: AgentCall) async {
+        await ask(call) {
+            let everywhere = try await self.client.deleteCall(id: call.id)
+            self.transcripts[call.id] = nil
+            self.deleteNote = everywhere ? nil : "Deleted here. Your meeting server may still have its own copy."
+        }
+    }
 
     public func showTranscript(of call: AgentCall) async {
         guard transcripts[call.id] == nil else { return }

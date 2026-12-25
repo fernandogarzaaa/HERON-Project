@@ -3,6 +3,18 @@ import Foundation
 import HeronCore
 import os
 
+/// The format a microphone delivers. With no input device it has no rate and no channels, and AVFoundation ends the app
+/// when it is asked to listen to that.
+enum MicrophoneFormat {
+    static func of(_ input: AVAudioInputNode) throws -> AVAudioFormat {
+        let format = input.outputFormat(forBus: 0)
+        guard isUsable(sampleRate: format.sampleRate, channels: format.channelCount) else { throw VoiceSessionError.noMicrophone }
+        return format
+    }
+
+    static func isUsable(sampleRate: Double, channels: AVAudioChannelCount) -> Bool { sampleRate > 0 && channels > 0 }
+}
+
 /// The app's one `AVAudioEngine`: Heron's voice plays on it, and Talk listens on it (agent-link.md §4).
 ///
 /// While something listens, the input node runs Apple's voice processing, the echo canceller that knows what the
@@ -123,7 +135,7 @@ public final class SharedAudioEngine: @unchecked Sendable {
 
     private func ensureRunningLocked() throws {
         try SystemSideEffects.refuse("the shared audio engine")
-        if engine == nil { buildLocked() }
+        if engine == nil { try buildLocked() }
         guard let engine, let player else { return }
         if !engine.isRunning {
             engine.prepare()
@@ -132,7 +144,7 @@ public final class SharedAudioEngine: @unchecked Sendable {
         if !player.isPlaying { player.play() }
     }
 
-    private func buildLocked() {
+    private func buildLocked() throws {
         let engine = AVAudioEngine()
         voiceProcessingError = nil
         if let handler = capture {
@@ -145,7 +157,8 @@ public final class SharedAudioEngine: @unchecked Sendable {
             }
             let input = engine.inputNode
             let heard = self.heard
-            input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
+            let format = try MicrophoneFormat.of(input)
+            input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
                 handler(buffer)
                 if let channel = buffer.floatChannelData?[0], buffer.frameLength > 0 {
                     heard.append(Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength))),
@@ -182,6 +195,8 @@ public final class SharedAudioEngine: @unchecked Sendable {
             do {
                 try ensureRunningLocked()
             } catch {
+                // Without a microphone there is nothing to listen with, and Heron can still speak.
+                if error as? VoiceSessionError == .noMicrophone { capture = nil }
                 Self.logger.error("The microphone did not reopen after the sound device changed: \(error.localizedDescription, privacy: .public)")
             }
             return dropped
