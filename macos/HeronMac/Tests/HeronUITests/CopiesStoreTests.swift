@@ -29,6 +29,7 @@ private final class Desk: @unchecked Sendable {
         case .list: text = #"{"copies":[\#(held.map(copy).joined(separator: ","))]}"#
         case .changes:
             text = #"{"tree":"t1","files":[{"path":"style.css","status":"changed","added":2,"removed":1,"lines":["@@ -1 +1,2 @@","-body { color: black }","+body { color: var(--ink) }","+:root { --ink: black }"],"truncated":false}],"unsaved":true,"behind":1,"skipped":[]}"#
+        case .branches: text = #"{"branches":["main","dev"]}"#
         case .start: held.append("new-1"); text = copy("new-1")
         default:
             if let refusal { throw refusal }
@@ -122,6 +123,27 @@ final class CopiesStoreTests: XCTestCase {
                                        .publish(id: "s", tree: "t1", title: "Add a dark mode")])
         store.message = " "
         XCTAssertFalse(store.canBringIn || store.canSave || store.canPublish, "changes are kept with words")
+    }
+
+    func test_aCopyStartsFromTheChosenBranchOnce() async throws {
+        let (client, desk) = make()
+        let store = CopiesStore(client: client)
+        store.startsInCopy = true
+        store.folder = URL(fileURLWithPath: "/Users/sam/shop")
+        store.branch = "dev"
+        _ = try await store.startIfAsked(for: "Go on")
+        XCTAssertEqual(desk.requests, [.start(folder: "/Users/sam/shop", name: "Go on", branch: "dev")])
+        XCTAssertNil(store.branch)
+        store.branch = "dev"
+        store.folder = nil
+        XCTAssertNil(store.branch, "another project has other branches")
+    }
+
+    func test_theOwnerSaysHowFarHeronGoesWithThePullRequest() async {
+        let (store, desk) = await looking()
+        await store.lookAfter(PullRequestCare(on: true, push: true))
+        XCTAssertEqual(desk.requests, [.lookAfter(id: "s", PullRequestCare(on: true, push: true))])
+        XCTAssertNil(store.work)
     }
 
     func test_aRefusalIsShownAndTheChangesAreReadAgain() async {
