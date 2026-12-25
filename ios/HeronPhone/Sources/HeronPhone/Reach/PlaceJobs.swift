@@ -79,14 +79,24 @@ public final class PlaceJobs {
     /// Jobs that should have started, the oldest first. `last` says when.
     public func missed(for computer: String) -> [PlaceJob] { kept.missed.filter { $0.computer == computer } }
 
-    /// Add a job, or change one. False when iOS doesn't let the app watch places, or there are too many.
-    public func save(_ job: PlaceJob) async -> Bool {
-        guard job.isReady, kept.jobs.contains(where: { $0.id == job.id }) || kept.jobs.count < Self.most else { return false }
-        guard await watcher?.allow() ?? false else { return false }
-        guard kept.jobs.contains(where: { $0.id == job.id }) || kept.jobs.count < Self.most else { return false }
-        if let i = kept.jobs.firstIndex(where: { $0.id == job.id }) { kept.jobs[i] = job } else { kept.jobs.append(job) }
+    /// What became of a job the owner saved.
+    public enum Saved: Sendable {
+        case yes
+        /// Kept, and iOS doesn't let the app watch places. It works as soon as iOS does.
+        case notYet
+        /// Not a whole job, or one too many.
+        case no
+    }
+
+    /// Add a job, or change one, and have iOS asked if it still has to be. The job is kept first, so a slow answer loses nothing.
+    public func save(_ job: PlaceJob) async -> Saved {
+        let known = kept.jobs.firstIndex { $0.id == job.id }
+        guard job.isReady, known != nil || kept.jobs.count < Self.most else { return .no }
+        if let known { kept.jobs[known] = job } else { kept.jobs.append(job) }
         store()
-        return true
+        guard await watcher?.allow() ?? false else { return .notYet }
+        sync()
+        return .yes
     }
 
     public func remove(_ id: String) {

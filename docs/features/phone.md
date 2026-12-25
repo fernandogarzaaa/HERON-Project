@@ -68,7 +68,7 @@ while the app is closed. It is asked for nothing else.
   each job starts, until you delete it.
 - When Heron had read something from outside before it proposed the job, the phone says so, and keeps that with the job.
   Each time it starts, the computer treats the words as coming from outside: it asks before it changes or sends anything.
-- iOS can't watch places while Precise Location is off for the app, so a job can't be saved then.
+- iOS can't watch places while Precise Location is off for the app, so a job waits until it is on.
 - iOS watches at most 20 places, 150 metres around each, and may take a few minutes to notice. If you close the app by
   swiping it away, iOS may stop telling it until you open it again.
 - A job starts at most once in ten minutes, and is under the same rules as anything you write on the phone. If the

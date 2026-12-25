@@ -77,7 +77,11 @@ struct ReachView: View {
 
     private func save(_ job: PlaceJob) {
         Task {
-            if await !reach.places.save(job) { model.problem = "iOS doesn't let \(AppName.text) notice places while it is closed. In Settings, under \(AppName.text), set Location to Always and switch on Precise Location, then add the place again." }
+            switch await reach.places.save(job) {
+            case .yes: break
+            case .notYet: model.problem = "The job is saved, but iOS doesn't let \(AppName.text) notice places while it is closed yet. In Settings, under \(AppName.text), set Location to Always and switch on Precise Location."
+            case .no: model.problem = "This job can't be saved. A job needs a place and words, and there can be \(PlaceJobs.most) at most."
+            }
         }
     }
 }

@@ -193,12 +193,15 @@ final class ReachTests: XCTestCase {
         places.watcher = watcher
         let job = PlaceJob(computer: "one", spot: phone.spots[0], leaving: true, words: "Tell me what is open")
         watcher.allowed = false
-        let refused = await places.save(job)
-        XCTAssertFalse(refused)
-        XCTAssertTrue(places.all.isEmpty)
+        let waits = await places.save(job)
+        XCTAssertEqual(waits, .notYet)
+        XCTAssertEqual(places.all, [job], "what the owner saved is kept while iOS is still asking")
         watcher.allowed = true
         let saved = await places.save(job)
-        XCTAssertTrue(saved)
+        XCTAssertEqual(saved, .yes)
+        XCTAssertEqual(places.all.count, 1)
+        let empty = await places.save(PlaceJob(computer: "one", spot: phone.spots[0], leaving: true, words: " "))
+        XCTAssertEqual(empty, .no)
         let now = Date.now
         XCTAssertNil(places.crossed(job.id, leaving: false, now: now), "arriving is not leaving")
         let started = try XCTUnwrap(places.crossed(job.id, leaving: true, now: now))

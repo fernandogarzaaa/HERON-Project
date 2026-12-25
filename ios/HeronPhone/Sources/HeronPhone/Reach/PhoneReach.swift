@@ -227,7 +227,10 @@ public final class PhoneReach {
         await wait()
         guard pending.contains(asked.id) else { throw PhoneAnswer.Why.off }
         guard case .save(let job) = await ask(.job(draft)) else { return "The owner looked at it and did not save it. Nothing will start." }
-        guard await places.save(job) else { throw PhoneAnswer.Why.blocked }
-        return "The owner saved it. It starts on \(job.leaving ? "leaving" : "arriving at") the place, with the words the owner saved."
+        switch await places.save(job) {
+        case .yes: return "The owner saved it. It starts on \(job.leaving ? "leaving" : "arriving at") the place, with the words the owner saved."
+        case .notYet: return "The owner saved it, but it can't start yet: iOS doesn't let the app notice places while it is closed. Tell the owner to open the iPhone's Settings, then this app, and set Location to Always with Precise Location on. It works by itself after that."
+        case .no: throw PhoneAnswer.Why.failed
+        }
     }
 }

@@ -307,41 +307,72 @@ final class PlaceWatch: NSObject, CLLocationManagerDelegate, PlaceWatching {
         }
     }
 
+    /// iOS asks for "always" once, and shows nothing the next time.
+    private static let asked = "asked-for-always-location"
+
     func allow() async -> Bool {
         if manager.authorizationStatus == .notDetermined {
+            UserDefaults.standard.removeObject(forKey: Self.asked)
             manager.requestWhenInUseAuthorization()
-            await settled { $0 != .notDetermined }
+            await settled(.seconds(10)) { $0 != .notDetermined }
         }
         if manager.authorizationStatus == .authorizedWhenInUse {
+            let before = UserDefaults.standard.bool(forKey: Self.asked)
+            UserDefaults.standard.set(true, forKey: Self.asked)
             manager.requestAlwaysAuthorization()
-            await settled { $0 != .authorizedWhenInUse }
+            await settled(.seconds(before ? 2 : 10)) { $0 != .authorizedWhenInUse }
         }
         return access == .yes
     }
 
-    /// Waits for the owner's answer. iOS says nothing when the answer changes nothing, and shows nothing when it
-    /// asked before, so the end of its question is seen by the app being active again.
-    private func settled(_ done: (CLAuthorizationStatus) -> Bool) async {
+    /// Waits for the owner's answer. iOS says nothing when the answer changes nothing, so the end of its question is
+    /// seen by the app being active again. `patience` is for the question to come up, which takes a slow phone a while.
+    private func settled(_ patience: Duration, _ done: (CLAuthorizationStatus) -> Bool) async {
+        let clock = ContinuousClock(), start = clock.now
         var asked = false
-        for tick in 0..<1200 {
+        while clock.now - start < .seconds(120) {
             if done(manager.authorizationStatus) { return }
             let active = UIApplication.shared.applicationState == .active
-            if !active { asked = true } else if asked || tick > 15 { return }
+            if !active { asked = true } else if asked || clock.now - start > patience { return }
             try? await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
+    /// Whether iOS let the app watch places when it last said so.
+    private var watching: Bool?
+
+    nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        MainActor.assumeIsolated {
+            let may = access == .yes
+            // Allowed later than the owner saved a job, or allowed again.
+            if may, watching == false {
+                for region in self.manager.monitoredRegions { self.manager.stopMonitoring(for: region) }
+                add(jobs.all)
+            }
+            watching = may
         }
     }
 
     func watch(_ wanted: [PlaceJob]) {
         var now: [String: CLCircularRegion] = [:]
         for case let region as CLCircularRegion in manager.monitoredRegions { now[region.identifier] = region }
+        var new: [PlaceJob] = []
         for job in wanted {
-            let region = CLCircularRegion(center: CLLocationCoordinate2D(latitude: job.spot.latitude, longitude: job.spot.longitude), radius: PlaceJobs.radius, identifier: job.id)
-            (region.notifyOnEntry, region.notifyOnExit) = (!job.leaving, job.leaving)
             // One that is watched already is left alone, so no crossing is lost.
-            if let old = now.removeValue(forKey: job.id), old.center.latitude == region.center.latitude, old.center.longitude == region.center.longitude, old.notifyOnExit == region.notifyOnExit { continue }
-            manager.startMonitoring(for: region)
+            if let old = now.removeValue(forKey: job.id), old.center.latitude == job.spot.latitude, old.center.longitude == job.spot.longitude, old.notifyOnExit == job.leaving { continue }
+            new.append(job)
         }
         for region in now.values { manager.stopMonitoring(for: region) }
+        // Without leave they wait for `locationManagerDidChangeAuthorization`.
+        if access == .yes { add(new) }
+    }
+
+    private func add(_ jobs: [PlaceJob]) {
+        for job in jobs {
+            let region = CLCircularRegion(center: CLLocationCoordinate2D(latitude: job.spot.latitude, longitude: job.spot.longitude), radius: PlaceJobs.radius, identifier: job.id)
+            (region.notifyOnEntry, region.notifyOnExit) = (!job.leaving, job.leaving)
+            manager.startMonitoring(for: region)
+        }
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didEnterRegion region: CLRegion) {
