@@ -482,6 +482,12 @@ pub(super) enum Turn {
     PullRequest,
     /// Heron started it by itself: `App::self_started_policy` and a token allowance apply.
     SelfStarted,
+    /// A piece of split work the owner approved (`pieces.rs`): the conversation's own policy and a
+    /// token allowance.
+    Piece,
+    /// Heron tells the conversation that split the work how it ended: as `SelfStarted`, and nothing
+    /// is learned from it.
+    Report,
 }
 
 pub(super) async fn run_chat(st: Arc<super::ServerState>, session: Session, message: String, run_id: String, turn: Turn) {
@@ -548,8 +554,10 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
             agent.policy.set_mode(crate::permissions::cap_mode(agent.policy.mode(), Mode::Ask));
         }
     }
-    if turn == Turn::SelfStarted {
+    if matches!(turn, Turn::SelfStarted | Turn::Report) {
         agent.policy = st.app.self_started_policy();
+    }
+    if matches!(turn, Turn::SelfStarted | Turn::Report | Turn::Piece) {
         agent.token_limit = Some(crate::team::MAX_TOKENS);
     }
     // Connected apps' look-ups run without asking only in a turn the owner typed (`AppRules::may_look`).
@@ -559,12 +567,15 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     let sink = st.app.sink_for(&sid, &run_id);
     let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.folder_for(&sid).unwrap_or_else(|_| st.app.workspace.clone()), st.app.store.clone(), sink.clone());
     st.app.snapshot_run(&run_id).await;
-    let turned = super::inherit::run_turn(&st, &agent, &mut session, &message, &sink, &run_id, matches!(turn, Turn::Typed | Turn::Phone | Turn::Spoken | Turn::PhoneCall));
+    let turned = super::inherit::run_turn(&st, &agent, &mut session, &message, &sink, &run_id, matches!(turn, Turn::Typed | Turn::Phone | Turn::Spoken | Turn::PhoneCall | Turn::Piece));
     let outcome = crate::agent::in_run(frame, turned).await;
     drop(asked);
     if turn == Turn::PullRequest {
         // Before the conversation is free, so nothing written after this can go out with the fix.
         super::look_after::after_fix(&st, &sid, outcome.is_ok()).await;
+    }
+    if turn == Turn::Piece {
+        super::pieces::ended(&st, &sid, outcome.as_ref().map(|_| ()).map_err(|e| format!("{e:#}")));
     }
     // Free the conversation before the (slower) background learning step.
     if !st.finish(&sid, &run_id) {
@@ -836,6 +847,43 @@ pub(super) async fn run_files_diff(State(st): super::S, Path(run_id): Path<Strin
     Ok(Json(json!({"run_id": run_id, "files": files.iter().map(|f| f.json()).collect::<Vec<_>>()})))
 }
 
+#[derive(Deserialize)]
+pub(super) struct ChangesQuery {
+    /// Continue after this change: the `next` of the page before.
+    before: Option<i64>,
+    limit: Option<usize>,
+    run: Option<String>,
+    #[serde(default)]
+    undoable: bool,
+}
+
+/// Everything Heron changed, newest first, and whether each can be taken back.
+pub(super) async fn list_changes(State(st): super::S, Query(q): Query<ChangesQuery>) -> super::ApiResult {
+    let ask = crate::changes::Ask { before: q.before, limit: q.limit.unwrap_or(100), run: q.run, undoable: q.undoable };
+    let page = crate::changes::list(&st.app.cfg(), &st.app.store, &ask)?;
+    Ok(Json(json!({"changes": page.changes.iter().map(|c| c.json()).collect::<Vec<_>>(), "next": page.next})))
+}
+
+/// What taking one change back would do (read only). 404 when it can't be taken back now.
+pub(super) async fn preview_change(State(st): super::S, Path(id): Path<i64>) -> super::ApiResult {
+    let preview = crate::changes::preview(&st.app.cfg(), &st.app.store, id)?.ok_or_else(|| super::ApiError(StatusCode::NOT_FOUND, "This can't be taken back now.".into()))?;
+    Ok(Json(preview.json()))
+}
+
+#[derive(Deserialize)]
+pub(super) struct UndoChangesBody {
+    ids: Vec<i64>,
+}
+
+/// Take back the named changes, newest first. One that was changed since is left alone and says why.
+pub(super) async fn undo_changes(State(st): super::S, Json(b): Json<UndoChangesBody>) -> super::ApiResult {
+    if b.ids.is_empty() || b.ids.len() > crate::changes::MAX_PAGE {
+        return Err(super::ApiError(StatusCode::BAD_REQUEST, format!("name 1 to {} changes", crate::changes::MAX_PAGE)));
+    }
+    let taken = crate::changes::undo(&st.app.cfg(), &st.app.store, &b.ids)?;
+    Ok(Json(json!({"results": taken.iter().map(|t| t.json()).collect::<Vec<_>>()})))
+}
+
 pub(super) fn routes() -> Router<Arc<super::ServerState>> {
     Router::new()
         .route("/sessions", get(list_sessions).post(new_session))
@@ -847,6 +895,9 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
         .route("/approve", post(approve))
         .route("/cancel", post(cancel))
         .route("/undo", post(undo))
+        .route("/changes", get(list_changes))
+        .route("/changes/undo", post(undo_changes))
+        .route("/changes/{id}/preview", get(preview_change))
         .route("/runs", get(list_runs))
         .route("/runs/{run_id}/undo-files", post(undo_run_files))
         .route("/runs/{run_id}/diff", get(run_files_diff))

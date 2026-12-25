@@ -54,6 +54,8 @@ jobs:
           [[ "v$version" == "$RELEASE_TAG" ]] || { echo "Tag and package version differ"; exit 1; }
           grep -Fq "## $version " CHANGELOG.md || { echo "No changelog entry for $version"; exit 1; }
           awk '/^name = "heron"$/{found=1; next} found && /^version = /{print; exit}' Cargo.lock | grep -Fxq "version = \"$version\"" || { echo "Cargo.lock package version differs"; exit 1; }
+          grep -Fq "HERON_VERSION:-v$version}" scripts/install.sh || { echo "scripts/install.sh installs another version"; exit 1; }
+          grep -Fq "else { \"v$version\" }" scripts/install.ps1 || { echo "scripts/install.ps1 installs another version"; exit 1; }
       - name: Refuse an existing published release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -139,17 +141,30 @@ jobs:
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
         run: bash packaging/macos/sparkle-sign.sh dist/Heron-macos-universal.zip dist/Heron.app
 
+  # The checks a pull request gets, on the same system and Xcode, for the exact commit that is released.
   macos-tests:
     needs: source
-    runs-on: macos-latest
+    runs-on: macos-15
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.source.outputs.target }}
-      - run: rustup update stable && rustup default stable
+          fetch-depth: 0
+      - name: Select Xcode 26.3
+        run: sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
       - run: cargo test --locked
         env:
           HERON_REQUIRE_SEATBELT: "1"
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Swift tests
+        run: |
+          swift test --package-path shared/HeronAvatar
+          swift test --package-path macos/HeronMac
+      - name: Build the unsigned app
+        run: bash packaging/macos/build-app.sh --unsigned
+      - name: Upgrade test
+        run: bash packaging/macos/upgrade-test.sh
 
   windows:
     needs: source

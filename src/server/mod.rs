@@ -19,6 +19,7 @@ mod phone_away;
 mod phone_card;
 mod phone_push;
 mod phones;
+mod pieces;
 mod phone_models;
 mod phone_team;
 mod places;
@@ -100,6 +101,8 @@ pub struct ServerState {
     running: Mutex<HashMap<String, (String, tokio::task::JoinHandle<()>)>>,
     /// Which of them answer something said out loud, by run id. A call takes the place of these only.
     spoken: Mutex<HashSet<String>>,
+    /// Conversations whose reply now is one a piece of split work was started with.
+    pieces: Mutex<HashSet<String>>,
     /// The one CLI install job (owner routes only).
     installs: crate::install::Installs,
     /// The memory deleted last, for a moment, so Undo can put it back.
@@ -121,7 +124,7 @@ impl ServerState {
         if let Err(e) = app.store.hold_all_waiting() {
             eprintln!("could not hold the waiting messages: {e:#}");
         }
-        Arc::new(ServerState { app, token, loopback_only, listens_on: Default::default(), hooks_running: Default::default(), approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default(), spoken: Default::default(), forgotten: Default::default(), installs: crate::install::Installs::real(), voice_packs: Default::default(), logins: Default::default(), skill_checks: Default::default(), shared: Default::default(), phones: Default::default() })
+        Arc::new(ServerState { app, token, loopback_only, listens_on: Default::default(), hooks_running: Default::default(), approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default(), spoken: Default::default(), pieces: Default::default(), forgotten: Default::default(), installs: crate::install::Installs::real(), voice_packs: Default::default(), logins: Default::default(), skill_checks: Default::default(), shared: Default::default(), phones: Default::default() })
     }
 
     /// The run is over: clear its entry. False when a cancel got there first, in which case the
@@ -201,6 +204,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
     let mut state = ServerState::new(app, token, loopback_only, http);
     Arc::get_mut(&mut state).expect("the state is not shared yet").installs = installs;
     look_after::start(&state);
+    pieces::start(&state);
     let api = Router::new()
         // Connector directory is metadata only. Creating registrations or
         // storing API keys never activates a remote tool or exposes a key.
@@ -293,15 +297,26 @@ pub async fn start_native_endpoint(app: Arc<App>) -> Result<Started> {
     app.attach_native_app();
     start_endpoint(app, "127.0.0.1", 0).await
 }
-/// Every port a server in this process has bound. Sandboxed commands may not reach them.
+/// Every port a server in this process listens on. Sandboxed commands may not reach them.
 static BOUND_PORTS: Mutex<Vec<u16>> = Mutex::new(Vec::new());
 pub fn bound_ports() -> Vec<u16> {
     BOUND_PORTS.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
-fn note_bound_port(port: u16) {
-    let mut ports = BOUND_PORTS.lock().unwrap_or_else(|e| e.into_inner());
-    if !ports.contains(&port) {
-        ports.push(port);
+/// A port in [`bound_ports`] for as long as this lives. The server's task holds it, because a port
+/// it gave back may go to another program, such as an app the owner connects.
+struct BoundPort(u16);
+impl BoundPort {
+    fn note(port: u16) -> BoundPort {
+        BOUND_PORTS.lock().unwrap_or_else(|e| e.into_inner()).push(port);
+        BoundPort(port)
+    }
+}
+impl Drop for BoundPort {
+    fn drop(&mut self) {
+        let mut ports = BOUND_PORTS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(at) = ports.iter().position(|p| *p == self.0) {
+            ports.swap_remove(at);
+        }
     }
 }
 /// Bind and start serving in the background. Loopback-only checking follows the address bound.
@@ -345,7 +360,7 @@ pub fn kept_token(home: &std::path::Path) -> Result<String> {
 async fn start_on(app: Arc<App>, listener: tokio::net::TcpListener, token: String) -> Result<Started> {
     let addr = listener.local_addr()?;
     let tls = crate::server_tls::prepare(&app.cfg().server, &app.cfg().home, addr.ip())?;
-    note_bound_port(addr.port());
+    let bound = BoundPort::note(addr.port());
     let host = if addr.ip().is_unspecified() || addr.ip().is_loopback() { "127.0.0.1".to_string() } else { addr.ip().to_string() };
     let scheme = if tls.is_some() { "https" } else { "http" };
     let url = format!("{scheme}://{host}:{}/?token={token}", addr.port());
@@ -374,9 +389,16 @@ async fn start_on(app: Arc<App>, listener: tokio::net::TcpListener, token: Strin
     let task = match tls {
         Some(tls) => {
             eprintln!("{}", crate::server_tls::pairing_line(&tls.fingerprint));
-            tokio::spawn(run_server(app, crate::server_tls::served(crate::server_tls::TlsListener::new(listener, tls.acceptor)?), router))
+            let serving = run_server(app, crate::server_tls::served(crate::server_tls::TlsListener::new(listener, tls.acceptor)?), router);
+            tokio::spawn(async move {
+                let _bound = bound;
+                serving.await
+            })
         }
-        None => tokio::spawn(run_server(app, listener, router)),
+        None => tokio::spawn(async move {
+            let _bound = bound;
+            run_server(app, listener, router).await
+        }),
     };
     Ok(Started { url, port: addr.port(), token, background_owner, task })
 }
