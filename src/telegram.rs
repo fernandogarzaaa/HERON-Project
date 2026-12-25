@@ -31,6 +31,8 @@ enum Delivery {
     Sent(Option<String>),
     /// Network trouble, a server error or a rate limit; `after` is Telegram's retry_after in seconds.
     Retry { after: Option<i64> },
+    /// Telegram was never reached: no connection could be made, so nothing was sent.
+    Unreached,
     /// Telegram rejected the message itself (a 4xx other than 429); sending it again cannot help.
     Refused,
 }
@@ -68,9 +70,12 @@ impl Bot {
     /// One sendMessage attempt, classified by what should happen to the queued row.
     async fn send_message(&self, chat: i64, text: &str) -> Delivery {
         let sent = self.client.post(format!("{}/sendMessage", self.base)).json(&json!({"chat_id": chat, "text": text})).send().await;
-        let Ok(resp) = sent else {
-            self.note_api(0, false);
-            return Delivery::Retry { after: None };
+        let resp = match sent {
+            Ok(resp) => resp,
+            Err(err) => {
+                self.note_api(0, false);
+                return if err.is_connect() { Delivery::Unreached } else { Delivery::Retry { after: None } };
+            }
         };
         let status = resp.status();
         let bytes = resp.content_length().unwrap_or(0) as i64;
@@ -241,6 +246,7 @@ impl Bot {
                     let now = crate::util::now_ts();
                     self.spool.retry(msg.id, &msg.identity, &msg.lease, now, after.map(|s| now.saturating_add(s)))
                 }
+                Delivery::Unreached => self.spool.retry_unreached(msg.id, &msg.identity, &msg.lease, crate::util::now_ts()),
                 Delivery::Refused => {
                     eprintln!("HERON Telegram: Telegram refused a reply; it will not be retried.");
                     self.spool.fail(msg.id, &msg.identity, &msg.lease, crate::util::now_ts())
@@ -2477,7 +2483,7 @@ mod tests {
         assert_eq!(bot("BAD").send_message(42, "hi").await, Delivery::Refused);
         assert_eq!(bot("DOWN").send_message(42, "hi").await, Delivery::Retry { after: None });
         let offline = Bot { base: "http://127.0.0.1:1/botX".into(), ..bot("X") };
-        assert_eq!(offline.send_message(42, "hi").await, Delivery::Retry { after: None });
+        assert_eq!(offline.send_message(42, "hi").await, Delivery::Unreached, "no connection: kept, not counted");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
