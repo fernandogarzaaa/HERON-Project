@@ -17,7 +17,7 @@ final class TeamsStoreTests: XCTestCase {
             switch request {
             case .accounts: Self.accounts
             case .plan: Self.plan
-            case .start: Data(#"{"session_id":"team-1","run_id":"r"}"#.utf8)
+            case .start(_, _, _, let copy): copy == TeamCopy(folder: "/work/site") ? Data(#"{"session_id":"team-1","run_id":"r"}"#.utf8) : nil
             default: nil
             }
         }
@@ -31,11 +31,47 @@ final class TeamsStoreTests: XCTestCase {
         XCTAssertEqual(store.roles?[.builder], 1)
         XCTAssertFalse(store.canStart, "a team needs a goal")
         store.goal = "Add tests"
+        store.startsInCopy = true
+        store.copyFolder = URL(fileURLWithPath: "/work/site")
         let chat = await store.start()
         XCTAssertEqual(chat, "team-1")
         XCTAssertEqual(store.goal, "")
+        XCTAssertFalse(store.startsInCopy, "the choice is for one team")
         await store.setPicked(.heron, false)
         XCTAssertNil(store.roles, "one bot is not a team")
+    }
+
+    func test_aKeyAloneConnectsAModel() async {
+        let client = makeClient()
+        client.interceptTeams { request in
+            switch request {
+            case .accounts:
+                Data(#"{"accounts":[],"presets":[{"id":"anthropic","name":"Claude","provider":"anthropic","base_url":"https://api.anthropic.com","key_page":"https://console.anthropic.com","key_starts":["sk-ant-api"]},{"id":"openai","name":"OpenAI","provider":"http","base_url":"https://api.openai.com/v1","key_page":"https://platform.openai.com/api-keys","key_starts":["sk-proj-"]},{"id":"ollama","name":"Ollama","provider":"http","base_url":"http://localhost:11434/v1","key_page":"","key_starts":[]}],"clis":[]}"#.utf8)
+            case .connectKey("sk-proj-1", provider: "openai", model: ""): Data(#"{"account":null,"models":["one","two"],"main":false}"#.utf8)
+            case .connectKey("sk-proj-1", provider: "openai", model: "two"):
+                Data(#"{"account":{"id":"n","name":"ChatGPT","provider":"http","provider_name":"OpenAI","model":"two","has_key":true,"cli":false},"models":["one","two"],"main":true}"#.utf8)
+            default: throw CoreError.failed("That does not look like an API key.")
+            }
+        }
+        let store = TeamsStore(client: client)
+        await store.load()
+        XCTAssertEqual(store.keyPresets.map(\.id), ["anthropic", "openai"], "a model on this Mac needs no key")
+        XCTAssertEqual(store.keyProvider, "anthropic")
+        store.key = "bad"
+        var main = await store.connectKey()
+        XCTAssertFalse(main)
+        XCTAssertEqual(store.keyError, "That does not look like an API key.")
+        store.key = "sk-proj-1"
+        XCTAssertEqual(store.keyProvider, "openai", "the key says whose it is")
+        XCTAssertNil(store.keyError)
+        main = await store.connectKey()
+        XCTAssertFalse(main)
+        XCTAssertEqual(store.keyModels, ["one", "two"])
+        store.keyModel = "two"
+        main = await store.connectKey()
+        XCTAssertTrue(main)
+        XCTAssertEqual(store.key, "", "the key does not stay in the form")
+        XCTAssertEqual(store.keyNote, "ChatGPT works, with two. Heron uses it from now on.")
     }
 
     func test_theAccountFormAsksForAnAddressOnlyWhenHeronDoesNotKnowIt() async {

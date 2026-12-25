@@ -135,7 +135,7 @@ fn inv36_delete_task_is_all_or_nothing_for_every_phase() {
 fn inv37_deleting_a_conversation_leaves_nothing_behind() {
     let store = Store::in_memory().unwrap();
     let id = store.create_session("t", "user").unwrap();
-    for key in [format!("pinned:{id}"), format!("tainted:{id}"), format!("session_agent:{id}"), format!("egress-gate:secret-read:{id}"), format!("session_from:{id}"), format!("script_only:{id}")] {
+    for key in [format!("pinned:{id}"), format!("tainted:{id}"), format!("session_agent:{id}"), format!("egress-gate:secret-read:{id}"), format!("session_from:{id}"), format!("script_only:{id}"), format!("words_outside:{id}")] {
         store.kv_set(&key, "1").unwrap();
     }
     store.kv_set(&format!("grants:{id}"), &serde_json::to_string(&["shell:ls *"]).unwrap()).unwrap();

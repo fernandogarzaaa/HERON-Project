@@ -80,6 +80,8 @@ public struct MenuBarContent: View {
 
     public var body: some View {
         HeronThemed(preferences: model.preferences) { Panel(model: model, openMain: openMain, openSettings: { openSettings() }) }
+            .modifier(AsksBeforeOpeningLinks(opener: model.urlOpener))
+            .environment(\.agentFaces, model.looks.shown)
     }
 
     private func openMain() {
@@ -114,6 +116,9 @@ private struct Panel: View {
                         .font(HeronFont.sub).foregroundStyle(model.voice.microphoneIsOn ? theme.danger : theme.ink2)
                     if let line = model.voice.outsideLine {
                         Text(line).font(HeronFont.sub).foregroundStyle(theme.outside)
+                    }
+                    if model.keepWorking.isHoldingAwake {
+                        Text("Keeping this Mac awake").font(HeronFont.sub).foregroundStyle(theme.ink2)
                     }
                     if model.link.isOn {
                         Text("Agent Link · \(model.link.statusText)").font(HeronFont.sub).foregroundStyle(theme.ink2)

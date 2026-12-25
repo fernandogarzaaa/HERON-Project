@@ -4,8 +4,8 @@ import Foundation
 public enum PluginsRequest: Sendable, Equatable {
     case apps, app(String)
     /// `id` for an app Heron lists or one already connected, otherwise `name` and `url`. A key goes to the core once,
-    /// which seals it in the keychain; nothing here keeps it.
-    case connect(id: String, name: String, url: String, key: String, clientID: String)
+    /// which seals it in the keychain; nothing here keeps it. `signInAt` is the other site the owner agreed to sign in at.
+    case connect(id: String, name: String, url: String, key: String, clientID: String, signInAt: String = "")
     case signIn(attempt: String)
     case appEnabled(String, Bool), appLookups(String, Bool)
     case appTool(String, tool: String, setting: String)
@@ -23,8 +23,8 @@ public enum PluginsRequest: Sendable, Equatable {
         switch self {
         case .apps: return ("GET", "/apps", [], nil)
         case .app(let id): return ("GET", "/apps/\(segment(id))", [], nil)
-        case let .connect(id, name, url, key, clientID):
-            return ("POST", "/apps/connect", [], ["id": id, "name": name, "url": url, "key": key, "client_id": clientID])
+        case let .connect(id, name, url, key, clientID, signInAt):
+            return ("POST", "/apps/connect", [], ["id": id, "name": name, "url": url, "key": key, "client_id": clientID, "sign_in_at": signInAt])
         case .signIn(let attempt): return ("GET", "/apps/sign-ins/\(segment(attempt))", [], nil)
         case let .appEnabled(id, on): return ("POST", "/apps/\(segment(id))/settings", [], ["enabled": on])
         case let .appLookups(id, on): return ("POST", "/apps/\(segment(id))/settings", [], ["lookups": on])
@@ -132,20 +132,23 @@ public struct AppDetail: Codable, Sendable, Equatable {
     }
 }
 
-/// `POST /api/apps/connect`: `connected`, `sign_in` or `needs_key`.
+/// `POST /api/apps/connect`: `connected`, `sign_in`, `needs_key`, or `other_site` when the sign-in is at `site`, which is
+/// not the app's own, and the owner is to be asked with `message` first.
 public struct AppConnect: Codable, Sendable, Equatable {
     public var status: String
     public var app: AppCard?
     public var url: String
     public var attempt: String
     public var message: String
+    public var site: String?
 
-    public init(status: String, app: AppCard? = nil, url: String = "", attempt: String = "", message: String = "") {
+    public init(status: String, app: AppCard? = nil, url: String = "", attempt: String = "", message: String = "", site: String? = nil) {
         self.status = status
         self.app = app
         self.url = url
         self.attempt = attempt
         self.message = message
+        self.site = site
     }
 }
 

@@ -61,6 +61,12 @@ async fn say(State(st): super::S, Path(id): Path<String>, Json(body): Json<Say>)
     Ok(Json(call_json(&crate::calls::attach(&st.app).say(&id, &body.text).await.map_err(failed)?, true)))
 }
 
+/// Delete a finished call and everything it left.
+async fn delete_call(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
+    let gone = crate::calls::attach(&st.app).delete(&st.app, &id).await.map_err(failed)?;
+    Ok(Json(json!({"deleted": true, "server_copy_deleted": gone})))
+}
+
 async fn notes(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
     Ok(Json(call_json(&crate::calls::attach(&st.app).write_notes(&st.app, &id).await.map_err(failed)?, true)))
 }
@@ -109,7 +115,7 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
         .route("/calls/server", post(set_server))
         .route("/calls/server/check", post(check_server))
         .route("/calls/server/setup", post(setup_server))
-        .route("/calls/{id}", get(one_call))
+        .route("/calls/{id}", get(one_call).delete(delete_call))
         .route("/calls/{id}/leave", post(leave))
         .route("/calls/{id}/say", post(say))
         .route("/calls/{id}/notes", post(notes))

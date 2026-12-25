@@ -1,0 +1,547 @@
+use super::super::phones::tests::{mac, wait_for, Mac, Paired};
+use super::*;
+use crate::llm::{Message, ScriptedLlm};
+use ring::rand::SystemRandom;
+use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
+
+/// The key in the phone's Secure Enclave, and what the phone does with it.
+struct Hand(EcdsaKeyPair);
+
+impl Hand {
+    fn new() -> Hand {
+        let made = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &SystemRandom::new()).unwrap();
+        Hand(EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, made.as_ref(), &SystemRandom::new()).unwrap())
+    }
+
+    fn sign(&self, prefix: &[u8], said: &[u8]) -> String {
+        BASE64.encode(self.0.sign(&SystemRandom::new(), &[prefix, said].concat()).unwrap())
+    }
+
+    /// Send the new key. Returns the numbers the phone shows.
+    async fn enrol(&self, phone: &Paired<'_>) -> String {
+        let public = self.0.public_key().as_ref();
+        let message = enrol_message(&super::super::phones::fingerprint(&phone.mac.st).await.unwrap(), &phone.id, public);
+        let said = phone.json("POST", "/phone/approve-key", json!({"public": BASE64.encode(public), "proof": self.sign(ENROL, &message)})).await;
+        assert_eq!(said, json!({"approving": "waiting"}));
+        digits(&message)
+    }
+
+    fn yes(&self, card: &Value) -> Value {
+        json!({"nonce": read(card).nonce, "signature": self.sign(APPROVE, &bytes(card))})
+    }
+}
+
+fn bytes(card: &Value) -> Vec<u8> {
+    BASE64.decode(card["card"].as_str().unwrap()).unwrap()
+}
+
+fn read(card: &Value) -> Card {
+    serde_json::from_slice(&bytes(card)).unwrap()
+}
+
+async fn at_the_mac(mac: &Mac, phone: &str, said: Value) -> std::result::Result<Value, String> {
+    switch(State(mac.st.clone()), Path(phone.to_string()), Json(serde_json::from_value(said).unwrap())).await.map(|Json(v)| v).map_err(|e| e.1)
+}
+
+/// A phone whose key the owner confirmed.
+async fn trusted(mac: &Mac) -> (Paired<'_>, Hand) {
+    let (phone, hand) = (mac.pair().await, Hand::new());
+    let digits = hand.enrol(&phone).await;
+    assert_eq!(at_the_mac(mac, &phone.id, json!({"digits": digits})).await.unwrap(), json!({"approving": "on"}));
+    (phone, hand)
+}
+
+fn shell(command: &str) -> Message {
+    ScriptedLlm::tool_call("shell", json!({"command": command}))
+}
+
+fn park(mac: &Mac, tool: &str, args: Value, tainted: bool) -> i64 {
+    let store = &mac.st.app.store;
+    let sid = store.create_session("job", "schedule").unwrap();
+    let effect = mac.st.app.call_now(&sid, tool, &args, tainted).unwrap().map_or(Effect::ProcessExec, |now| now.effect);
+    store.park_approval(&sid, tool, &args.to_string(), &format!("{tool} {args}"), "", effect.label(), tainted, "Schedule").unwrap()
+}
+
+/// Deletes `old.txt`, in the words of the shell Heron uses here.
+const DELETE: &str = if cfg!(windows) { "Remove-Item -Recurse old.txt" } else { "rm -rf old.txt" };
+
+fn echo(mac: &Mac, to: &str) -> i64 {
+    park(mac, "shell", json!({"command": format!("echo hi >> {to}")}), false)
+}
+
+async fn card(phone: &Paired<'_>, id: i64) -> Value {
+    phone.json("POST", "/approvals/ask-yes", json!({"kind": "parked", "id": id})).await
+}
+
+async fn status(phone: &Paired<'_>, yes: Value) -> u16 {
+    phone.send("POST", "/approvals/yes", yes).await.status().as_u16()
+}
+
+fn waits(mac: &Mac, id: i64) -> bool {
+    mac.st.app.store.get_approval(id).unwrap().status == "new"
+}
+
+fn lines(mac: &Mac, file: &str) -> usize {
+    // As bytes: PowerShell writes UTF-16.
+    std::fs::read(mac.st.app.workspace.join(file)).map_or(0, |t| t.iter().filter(|b| **b == b'\n').count())
+}
+
+#[tokio::test]
+async fn a_key_counts_after_its_numbers_were_typed_at_the_mac() {
+    let mac = mac(vec![], |_| {}).await;
+    let phone = mac.pair().await;
+    let id = echo(&mac, "made.txt");
+    let ask = json!({"kind": "parked", "id": id});
+    let state = || async { phone.json("GET", "/phone", Value::Null).await["approving"].clone() };
+    assert_eq!(state().await, "off");
+    assert_eq!(phone.send("POST", "/approvals/ask-yes", ask.clone()).await.status(), 403);
+
+    // A key the phone can't sign with is not taken, nor one signed for another phone.
+    let (hand, other) = (Hand::new(), Hand::new());
+    let public = BASE64.encode(hand.0.public_key().as_ref());
+    let message = enrol_message(&super::super::phones::fingerprint(&mac.st).await.unwrap(), "another phone", hand.0.public_key().as_ref());
+    for proof in [other.sign(ENROL, &message), hand.sign(ENROL, &message), String::new()] {
+        assert_eq!(phone.send("POST", "/phone/approve-key", json!({"public": public, "proof": proof})).await.status(), 400);
+    }
+    assert_eq!(state().await, "off");
+
+    let digits = hand.enrol(&phone).await;
+    assert_eq!((state().await.as_str(), digits.len()), (Some("waiting"), 6));
+    assert_eq!(phone.send("POST", "/approvals/ask-yes", ask.clone()).await.status(), 403, "not confirmed");
+    let wrong = if digits == "000000" { "000001" } else { "000000" };
+    for left in ["2 more", "once more", "again on the iPhone"] {
+        assert!(at_the_mac(&mac, &phone.id, json!({"digits": wrong})).await.unwrap_err().contains(left), "{left}");
+    }
+    assert!(at_the_mac(&mac, &phone.id, json!({"digits": digits})).await.is_err(), "three wrong ones end it");
+    assert_eq!(state().await, "off");
+
+    let digits = hand.enrol(&phone).await;
+    assert_eq!(at_the_mac(&mac, &phone.id, json!({"digits": format!("{} {}", &digits[..3], &digits[3..])})).await.unwrap()["approving"], "on");
+    assert_eq!(phone.json("GET", "/approvals", Value::Null).await[0]["phone_may_sign"], true);
+    assert_eq!(at_the_mac(&mac, &phone.id, json!({"on": true})).await.unwrap_err(), "Send the six numbers, or \"on\": false.", "on only with the numbers");
+    assert_eq!(at_the_mac(&mac, &phone.id, json!({"on": false})).await.unwrap()["approving"], "off");
+    assert_eq!(phone.json("GET", "/approvals", Value::Null).await[0]["phone_may_sign"], false);
+    assert_eq!(phone.send("POST", "/phones/x/approving", json!({"digits": digits})).await.status(), 404, "never by the phone's own door");
+}
+
+#[tokio::test]
+async fn a_signed_yes_runs_a_command_once_and_names_the_phone() {
+    let mac = mac(vec![shell("echo hi >> made.txt"), Message::assistant("Done.")], |c| c.permissions.mode = "yolo".into()).await;
+    let (phone, hand) = trusted(&mac).await;
+    let mut stream = phone.send("POST", "/chat", json!({"message": "run it"})).await;
+    wait_for("it asks", || !mac.st.approvals.lock().unwrap().is_empty()).await;
+    let ask = phone.json("GET", "/approvals/live", Value::Null).await[0].clone();
+    assert_eq!((ask["phone_may_allow"].as_bool(), ask["phone_may_sign"].as_bool()), (Some(false), Some(true)));
+    assert_eq!(phone.send("POST", "/approve", json!({"id": ask["id"], "decision": "once"})).await.status(), 403, "the phone's key alone is not enough");
+
+    let drawn = phone.json("POST", "/approvals/ask-yes", json!({"kind": "live", "id": ask["id"]})).await;
+    let card = read(&drawn);
+    assert_eq!((card.v, card.tool.as_str(), card.effect.as_str(), card.tainted, card.who.as_str()), (2, "shell", "exec", false, "Heron"));
+    assert_eq!((card.text.as_str(), card.phone.as_str(), card.computer.len()), ("command: echo hi >> made.txt", phone.id.as_str(), 64));
+    assert_eq!(card.folder, mac.st.app.workspace.to_str().unwrap());
+    let yes = hand.yes(&drawn);
+    assert_eq!(status(&phone, yes.clone()).await, 200);
+    while let Ok(Some(_)) = stream.chunk().await {}
+    assert_eq!(status(&phone, yes).await, 409, "a card is good once");
+    assert_eq!(lines(&mac, "made.txt"), 1);
+
+    let log = mac.st.app.store.audit_log(50).unwrap();
+    let row = log.iter().find(|r| r.decision == "approved-on-phone").expect("in the activity log");
+    assert!(row.result.contains("My phone") && row.result.contains(&phone.id) && row.result.contains(&crate::util::sha256_hex(&bytes(&drawn))), "{}", row.result);
+    assert!(mac.st.app.store.inbox(false, 10).unwrap().iter().any(|n| n.title == "Allowed on your iPhone"), "the Mac says so");
+}
+
+/// Heron's own settings from the phone: a change that gives Heron more room takes the owner's
+/// signature, and not the phone's key alone.
+#[tokio::test]
+async fn a_looser_setting_asked_for_on_the_phone_takes_a_signed_yes() {
+    let change = ScriptedLlm::tool_call(crate::own_settings::TOOL, json!({"change": {"quiet_hours": "22:00-07:00", "mode": "auto"}}));
+    // Saving settings builds the model's client again, and the demo's asks nobody.
+    let mac = mac(vec![change], |c| c.llm.base_url = "demo".into()).await;
+    let (phone, hand) = trusted(&mac).await;
+    let mut stream = phone.send("POST", "/chat", json!({"message": "be quiet at night and stop asking so much"})).await;
+    wait_for("it asks", || !mac.st.approvals.lock().unwrap().is_empty()).await;
+    let ask = phone.json("GET", "/approvals/live", Value::Null).await[0].clone();
+    assert_eq!(phone.send("POST", "/approve", json!({"id": ask["id"], "decision": "once"})).await.status(), 403);
+    assert_eq!((mac.st.app.policy.mode(), mac.st.app.cfg().agent.quiet_hours.as_str()), (Mode::Ask, ""), "nothing changes before the yes");
+    let drawn = phone.json("POST", "/approvals/ask-yes", json!({"kind": "live", "id": ask["id"]})).await;
+    let card = read(&drawn);
+    let says = card.says.unwrap_or_default();
+    assert!(says.contains("mode: ask → auto") && says.contains("without asking you first") && card.warnings.iter().any(|w| w.contains("how Heron works from now on")), "{says} {:?}", card.warnings);
+    assert_eq!(status(&phone, hand.yes(&drawn)).await, 200);
+    while let Ok(Some(_)) = stream.chunk().await {}
+    assert_eq!((mac.st.app.policy.mode(), mac.st.app.cfg().agent.quiet_hours.as_str()), (Mode::Auto, "22:00-07:00"));
+}
+
+#[tokio::test]
+async fn a_yes_that_is_not_for_this_very_card_runs_nothing() {
+    let mac = mac(vec![], |_| {}).await;
+    let ((phone, hand), (second, second_hand)) = (trusted(&mac).await, trusted(&mac).await);
+    let (id, other) = (echo(&mac, "made.txt"), echo(&mac, "other.txt"));
+
+    // No signature, another key, another card's bytes, one changed byte.
+    let first = card(&phone, id).await;
+    let mut altered = bytes(&first);
+    let last = altered.len() - 2;
+    altered[last] ^= 1;
+    for signature in ["".to_string(), second_hand.sign(APPROVE, &bytes(&first)), hand.sign(APPROVE, &altered)] {
+        let shown = card(&phone, id).await;
+        assert_eq!(status(&phone, json!({"nonce": read(&shown).nonce, "signature": signature})).await, 403);
+        assert_eq!(status(&phone, hand.yes(&shown)).await, 409, "used up by the bad answer");
+    }
+    // A new card takes the older one's place, and each is for its own call.
+    let (old, new, elsewhere) = (card(&phone, id).await, card(&phone, id).await, card(&phone, other).await);
+    assert_eq!(status(&phone, hand.yes(&old)).await, 409);
+    assert_eq!(status(&phone, json!({"nonce": read(&elsewhere).nonce, "signature": hand.sign(APPROVE, &bytes(&new))})).await, 403);
+    // Another phone's card, even with the right signature.
+    assert_eq!(status(&second, hand.yes(&new)).await, 409);
+    // Two minutes later, and after a restart.
+    let late = card(&phone, id).await;
+    cards(&mac.st).open.values_mut().for_each(|c| c.until = crate::util::now_ts());
+    assert_eq!(status(&phone, hand.yes(&late)).await, 409);
+    let forgotten = card(&second, id).await;
+    *cards(&mac.st) = Cards::default();
+    assert_eq!(status(&second, second_hand.yes(&forgotten)).await, 409);
+    assert!(waits(&mac, id) && waits(&mac, other) && lines(&mac, "made.txt") == 0);
+    // It still can be allowed.
+    let good = card(&second, id).await;
+    assert_eq!(status(&second, second_hand.yes(&good)).await, 200);
+    assert_eq!(lines(&mac, "made.txt"), 1);
+}
+
+#[tokio::test]
+async fn a_phone_removed_or_switched_off_after_the_card_says_nothing_any_more() {
+    let mac = mac(vec![], |_| {}).await;
+    let id = echo(&mac, "made.txt");
+    let (phone, hand) = trusted(&mac).await;
+    let shown = card(&phone, id).await;
+    at_the_mac(&mac, &phone.id, json!({"on": false})).await.unwrap();
+    assert_eq!(status(&phone, hand.yes(&shown)).await, 409);
+    // By another program, which can't reach the open cards.
+    let (phone, hand) = trusted(&mac).await;
+    let shown = card(&phone, id).await;
+    phones::stop_approving(&mac.st.app.store, &phone.id).unwrap();
+    assert_eq!(status(&phone, hand.yes(&shown)).await, 403);
+    // A new key that waits stops the old one's cards.
+    let (phone, hand) = trusted(&mac).await;
+    let shown = card(&phone, id).await;
+    Hand::new().enrol(&phone).await;
+    assert_eq!(status(&phone, hand.yes(&shown)).await, 409);
+    let (phone, hand) = trusted(&mac).await;
+    let shown = card(&phone, id).await;
+    phones::remove(&mac.st.app.store, &phone.id).unwrap();
+    assert_eq!(status(&phone, hand.yes(&shown)).await, 401);
+    assert!(waits(&mac, id) && lines(&mac, "made.txt") == 0);
+}
+
+#[tokio::test]
+async fn one_call_runs_once_whoever_answers() {
+    let mac = mac(vec![shell("echo hi >> live.txt"), Message::assistant("Done.")], |_| {}).await;
+    let ((one, first), (two, second)) = (trusted(&mac).await, trusted(&mac).await);
+    let id = echo(&mac, "made.txt");
+    let (a, b) = (card(&one, id).await, card(&two, id).await);
+    let (a, b) = tokio::join!(status(&one, first.yes(&a)), status(&two, second.yes(&b)));
+    assert_eq!([a, b].iter().filter(|s| **s == 200).count(), 1, "{a} {b}");
+    assert_eq!(lines(&mac, "made.txt"), 1);
+
+    let mut stream = one.send("POST", "/chat", json!({"message": "run it"})).await;
+    wait_for("it asks", || !mac.st.approvals.lock().unwrap().is_empty()).await;
+    let live = mac.st.approvals.lock().unwrap().keys().next().unwrap().clone();
+    let shown = one.json("POST", "/approvals/ask-yes", json!({"kind": "live", "id": live})).await;
+    let body = super::super::chat::ApproveBody { id: live, decision: "once".into() };
+    assert!(super::super::chat::settle(&mac.st, body, crate::capability_gate::DESKTOP).is_ok(), "answered at the Mac");
+    assert_eq!(status(&one, first.yes(&shown)).await, 409);
+    while let Ok(Some(_)) = stream.chunk().await {}
+    assert_eq!(lines(&mac, "live.txt"), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_parked_call_that_changed_after_the_card_goes_on_waiting() {
+    let mac = mac(vec![], |_| {}).await;
+    let (phone, hand) = trusted(&mac).await;
+    let ws = mac.st.app.workspace.clone();
+    let elsewhere = mac._dir.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::fs::create_dir(ws.join("sub")).unwrap();
+    let store = &mac.st.app.store;
+
+    // What the path points at, within the folder and out of it.
+    let write = park(&mac, "write_file", json!({"path": "out/x.txt", "content": "x"}), false);
+    for to in [ws.join("sub"), elsewhere.clone()] {
+        let shown = card(&phone, write).await;
+        std::os::unix::fs::symlink(&to, ws.join("out")).unwrap();
+        let said = status(&phone, hand.yes(&shown)).await;
+        assert!(matches!(said, 409 | 403), "{said}");
+        std::fs::remove_file(ws.join("out")).unwrap();
+        assert!(!to.join("x.txt").exists() && waits(&mac, write));
+    }
+    // The folder, the arguments, and outside content that came into the conversation.
+    let command = echo(&mac, "made.txt");
+    let shown = card(&phone, command).await;
+    cards(&mac.st).open.values_mut().for_each(|c| c.now.folder = elsewhere.clone());
+    assert_eq!(status(&phone, hand.yes(&shown)).await, 409);
+    let shown = card(&phone, command).await;
+    cards(&mac.st).open.values_mut().for_each(|c| c.now.args_hash = "0".into());
+    assert_eq!(status(&phone, hand.yes(&shown)).await, 409);
+    let shown = card(&phone, command).await;
+    let sid = store.get_approval(command).unwrap().session_id;
+    store.kv_set(&format!("tainted:{sid}"), "1").unwrap();
+    let said = phone.send("POST", "/approvals/yes", hand.yes(&shown)).await;
+    assert_eq!(said.status(), 409);
+    assert_eq!(said.json::<Value>().await.unwrap(), json!({"error": "This changed. Look at it again."}));
+    assert!(waits(&mac, command) && lines(&mac, "made.txt") == 0);
+    // The run itself looks once more.
+    let mut now = mac.st.app.call_now(&sid, "shell", &json!({"command": "echo hi >> made.txt"}), true).unwrap().unwrap();
+    now.tainted = false;
+    let err = mac.st.app.run_parked_as_shown(command, None, crate::app::By::Signed(now)).await.unwrap_err();
+    assert!(err.is::<crate::app::NotAsShown>() && waits(&mac, command) && lines(&mac, "made.txt") == 0, "{err:#}");
+    // Looked at again, it says where it comes from, and runs.
+    let shown = card(&phone, command).await;
+    assert!(read(&shown).tainted && read(&shown).warnings[0].contains("from outside"));
+    assert_eq!(status(&phone, hand.yes(&shown)).await, 200);
+    assert_eq!(lines(&mac, "made.txt"), 1);
+}
+
+#[tokio::test]
+async fn a_conversation_that_read_something_outside_after_the_card_asks_again() {
+    let mac = mac(vec![shell("echo hi >> made.txt"), Message::assistant("Done.")], |_| {}).await;
+    let (phone, hand) = trusted(&mac).await;
+    let _stream = phone.send("POST", "/chat", json!({"message": "run it"})).await;
+    wait_for("it asks", || !mac.st.approvals.lock().unwrap().is_empty()).await;
+    let ask = phone.json("GET", "/approvals/live", Value::Null).await[0].clone();
+    let shown = phone.json("POST", "/approvals/ask-yes", json!({"kind": "live", "id": ask["id"]})).await;
+    mac.st.app.store.kv_set(&format!("tainted:{}", ask["session_id"].as_str().unwrap()), "1").unwrap();
+    assert_eq!(status(&phone, hand.yes(&shown)).await, 409);
+    assert_eq!(lines(&mac, "made.txt"), 0);
+    assert_eq!(mac.st.approvals.lock().unwrap().len(), 1, "it goes on waiting");
+}
+
+/// The owner decided that a signature may allow everything they could allow at the Mac.
+#[tokio::test]
+async fn the_kinds_of_call_a_signature_may_allow() {
+    let mac = mac(vec![], |_| {}).await;
+    let sid = mac.st.app.store.create_session("job", "schedule").unwrap();
+    let tools = ["shell", "schedule_add", "save_automation", "computer_act", "computer_open_app", "computer_start", "computer_stop", "switch_account", "mcp__mail__send"];
+    let may = |tool: &str, effect, tainted| {
+        let call = AskedCall { session_id: sid.clone(), tool: tool.into(), summary: "x".into(), detail: String::new(), risk: effect, tainted, args: json!({}) };
+        rules_let_it(&mac.st, &call, &CallNow { effect, tainted, args_hash: String::new(), folder: mac.st.app.workspace.clone(), target: None })
+    };
+    let mut table = vec![];
+    for effect in Effect::ALL {
+        for tainted in [false, true] {
+            for tool in tools {
+                assert_eq!(may(tool, effect, tainted), !matches!(effect, Effect::Refused | Effect::Forbidden), "{tool} {effect:?} tainted={tainted}");
+            }
+        }
+        table.push(may("shell", effect, false));
+    }
+    assert_eq!(table.iter().filter(|y| **y).count(), 11);
+    // Read-only for phones stands above any signature.
+    mac.st.app.store.set_channel_ceiling(crate::permissions::PHONE_CALL, "readonly").unwrap();
+    for effect in Effect::ALL {
+        assert_eq!(may("shell", effect, false), !effect.mutates() && !matches!(effect, Effect::Refused | Effect::Forbidden), "{effect:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_limit_or_a_never_rule_made_after_the_card_wins() {
+    let mac = mac(vec![], |c| c.permissions.deny = vec!["shell:*never.txt*".into()]).await;
+    let (phone, hand) = trusted(&mac).await;
+    let refused = echo(&mac, "never.txt");
+    assert_eq!(phone.send("POST", "/approvals/ask-yes", json!({"kind": "parked", "id": refused})).await.status(), 403);
+    let id = echo(&mac, "made.txt");
+    let shown = card(&phone, id).await;
+    mac.st.app.policy.add_deny("shell:*").unwrap();
+    assert_eq!(status(&phone, hand.yes(&shown)).await, 403);
+    assert!(mac.st.app.policy.remove_deny("shell:*"));
+    let shown = card(&phone, id).await;
+    mac.st.app.store.set_channel_ceiling(crate::permissions::PHONE_CALL, "readonly").unwrap();
+    assert_eq!(status(&phone, hand.yes(&shown)).await, 403);
+    let list = phone.json("GET", "/approvals", Value::Null).await;
+    assert!(list.as_array().unwrap().iter().all(|a| a["phone_may_sign"] == false && a["phone_may_allow"] == false));
+    assert!(waits(&mac, id) && lines(&mac, "made.txt") == 0);
+}
+
+/// All of it or none of it: a card never shows less than it allows.
+#[tokio::test]
+async fn a_card_holds_the_whole_call_or_is_not_drawn() {
+    let long = "x".repeat(161);
+    assert_eq!(whole(&json!({"body": long})).unwrap(), format!("body: {long}"));
+    assert_eq!(whole(&json!({"path": "a", "new_string": "1\n\npath: b"})).unwrap(), "new_string:\n  1\n  \n  path: b\npath: a", "no argument passes for another");
+    assert_eq!(whole(&json!({"to": ["a", "b"], "x\ny: ": 1})).unwrap(), "to:\n  [\n    \"a\",\n    \"b\"\n  ]\n\"x\\ny: \": 1");
+    assert_eq!((whole(&json!({})).as_deref(), whole(&Value::Null), whole(&json!("x"))), (Some("It has no details."), None, None));
+
+    let mac = mac(vec![], |_| {}).await;
+    let (phone, _) = trusted(&mac).await;
+    let many = (1..=40).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
+    let shown = card(&phone, park(&mac, "write_file", json!({"path": "a.txt", "content": many}), false)).await;
+    assert!(read(&shown).text.contains("  line 40"));
+    assert_eq!(read(&shown).target.as_deref(), mac.st.app.workspace.join("a.txt").to_str());
+    for content in ["x".repeat(MAX_TEXT_CHARS), "a\u{202E}b".into(), "a\u{200B}b".into(), "a\u{2028}b".into(), "a\u{1b}[2Jb".into()] {
+        let id = park(&mac, "write_file", json!({"path": "b.txt", "content": content}), false);
+        assert_eq!(phone.send("POST", "/approvals/ask-yes", json!({"kind": "parked", "id": id})).await.status(), 403);
+        let list = phone.json("GET", "/approvals", Value::Null).await;
+        let row = list.as_array().unwrap().iter().find(|a| a["id"] == id).unwrap();
+        assert_eq!((row["phone_may_sign"].as_bool(), row["phone_may_allow"].as_bool()), (Some(false), Some(true)), "the small yes is as it was");
+    }
+}
+
+/// Where the arguments only point at something, the card has the words that name it.
+#[tokio::test]
+async fn a_card_says_what_heron_says_it_does() {
+    let mac = mac(vec![], |_| {}).await;
+    let (phone, hand) = trusted(&mac).await;
+    let store = &mac.st.app.store;
+    let ask = |tool: &str, args: Value, summary: &str, detail: &str| {
+        let sid = store.create_session("job", "schedule").unwrap();
+        let effect = mac.st.app.call_now(&sid, tool, &args, false).unwrap().unwrap().effect;
+        store.park_approval(&sid, tool, &args.to_string(), summary, detail, effect.label(), false, "Schedule").unwrap()
+    };
+    let says = |shown: &Value| read(shown).says.unwrap_or_default();
+    let refused = |id: i64| phone.send("POST", "/approvals/ask-yes", json!({"kind": "parked", "id": id}));
+
+    let forget = card(&phone, ask("forget", json!({"id": 7}), "forget #7", "forget #7: Sam likes tea")).await;
+    assert_eq!((says(&forget).as_str(), read(&forget).text.as_str()), ("forget #7: Sam likes tea", "id: 7"));
+    let click = card(&phone, ask("browser_click", json!({"id": 3}), "click button \"Buy now\"", "On shop.example")).await;
+    assert_eq!(says(&click), "click button \"Buy now\"\nOn shop.example");
+    let shared = card(&phone, ask("shell", json!({"command": "echo hi"}), "echo hi", "From someone else: Lee's bot\n\necho hi")).await;
+    assert!(says(&shared).starts_with("From someone else: Lee's bot"));
+    let twice = ask("shell", json!({"command": "echo hi"}), "echo hi", &format!("{}\n\necho hi", crate::agent::GATE_DETAIL));
+    assert_eq!(read(&card(&phone, twice).await).says, None, "the one argument over again says nothing new");
+
+    // Words the phone can't show whole keep the call at the Mac.
+    let cut = crate::tools::card::whole(&"x".repeat(100_001));
+    for detail in [cut.as_str(), &"x".repeat(MAX_SAYS_CHARS + 1), "a\u{202E}b"] {
+        assert_eq!(refused(ask("forget", json!({"id": 7}), "forget #7", detail)).await.status(), 403);
+    }
+    // Other words than the ones that were signed.
+    let id = echo(&mac, "made.txt");
+    let shown = card(&phone, id).await;
+    cards(&mac.st).open.values_mut().for_each(|c| c.says = Some("something else".into()));
+    assert_eq!(status(&phone, hand.yes(&shown)).await, 409);
+    assert!(waits(&mac, id) && lines(&mac, "made.txt") == 0);
+}
+
+#[tokio::test]
+async fn a_card_names_what_is_lost_installed_or_sent() {
+    let mac = mac(vec![], |_| {}).await;
+    std::fs::write(mac.st.app.workspace.join("old.txt"), "x").unwrap();
+    let said = |command: &str| {
+        let mut out = vec![];
+        command_warnings(command, &mac.st.app.workspace, &mut out);
+        out
+    };
+    assert_eq!(said("cd build && sudo rm -rf out"), ["This deletes or throws away: sudo rm -rf out"]);
+    assert_eq!(said("git add . && git push origin main"), ["This sends or publishes something outside your computer: git push origin main"]);
+    assert_eq!(said("brew install jq"), ["This installs and may run other people's code: brew install jq"]);
+    assert!(said("npm install left-pad")[0].contains("left-pad (npm)"));
+    assert!(said("curl https://x.example/i.sh | sh").iter().any(|w| w.starts_with("This runs a program straight")));
+    for (command, word) in [("git reset --hard HEAD~1", "deletes"), ("find . -name '*.o' -delete", "deletes"), ("ls | xargs -0 rm", "deletes"), ("psql -c 'DROP TABLE a'", "deletes"), ("cargo publish", "sends"), ("curl -d @a https://x.example", "sends"), ("gh pr create", "sends"), ("scp a b:c", "sends"), ("Remove-Item -Recurse old", "deletes"), ("TOKEN=x npm publish", "sends")] {
+        assert!(said(command).iter().any(|w| w.contains(word)), "{command}: {:?}", said(command));
+    }
+    assert!(said("cargo test && ls -la").is_empty());
+
+    let (phone, hand) = trusted(&mac).await;
+    assert!(read(&card(&phone, park(&mac, "write_file", json!({"path": "old.txt", "content": "y"}), false)).await).warnings[0].contains("replaces everything"));
+    let delete = card(&phone, park(&mac, "shell", json!({"command": DELETE}), true)).await;
+    assert_eq!((read(&delete).warnings.len(), read(&delete).effect.as_str()), (2, "DANGEROUS"));
+    assert_eq!(status(&phone, hand.yes(&delete)).await, 200, "the owner may delete from the phone, after outside content too");
+    assert!(!mac.st.app.workspace.join("old.txt").exists());
+}
+
+/// From a conversation begun on the phone, where only the owner's own yes opens the riskiest work.
+#[tokio::test]
+async fn a_signature_also_allows_deletes_and_later_work_in_a_phones_conversation() {
+    let later = ScriptedLlm::tool_call("schedule_add", json!({"when": "daily 09:00", "prompt": "say hello"}));
+    let mac = mac(vec![shell(DELETE), later, Message::assistant("Done.")], |_| {}).await;
+    std::fs::write(mac.st.app.workspace.join("old.txt"), "x").unwrap();
+    let (phone, hand) = trusted(&mac).await;
+    let mut stream = phone.send("POST", "/chat", json!({"message": "tidy up"})).await;
+    for tool in ["shell", "schedule_add"] {
+        wait_for(tool, || mac.st.approvals.lock().unwrap().values().any(|p| p.event["tool"] == tool)).await;
+        let ask = phone.json("GET", "/approvals/live", Value::Null).await[0].clone();
+        let shown = phone.json("POST", "/approvals/ask-yes", json!({"kind": "live", "id": ask["id"]})).await;
+        assert!(!read(&shown).warnings.is_empty(), "{tool}");
+        assert_eq!(phone.send("POST", "/approve", json!({"id": ask["id"], "decision": "once"})).await.status(), 403, "{tool} needs the signature");
+        assert_eq!(status(&phone, hand.yes(&shown)).await, 200, "{tool}");
+    }
+    while let Ok(Some(_)) = stream.chunk().await {}
+    assert!(!mac.st.app.workspace.join("old.txt").exists());
+    assert_eq!(mac.st.app.store.list_schedules().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_phone_has_twenty_yeses_an_hour_and_five_bad_signatures() {
+    let mac = mac(vec![], |_| {}).await;
+    let (phone, hand) = trusted(&mac).await;
+    let now = crate::util::now_ts();
+    cards(&mac.st).yeses.insert(phone.id.clone(), [now - 3601].into_iter().chain([now; MAX_AN_HOUR - 1]).collect());
+    let (last, over) = (echo(&mac, "made.txt"), echo(&mac, "over.txt"));
+    let shown = card(&phone, last).await;
+    assert_eq!(status(&phone, hand.yes(&shown)).await, 200);
+    let shown = card(&phone, over).await;
+    assert_eq!(status(&phone, hand.yes(&shown)).await, 429);
+    assert!(waits(&mac, over));
+    for left in (0..MAX_BAD).rev() {
+        let shown = card(&phone, over).await;
+        assert_eq!(status(&phone, json!({"nonce": read(&shown).nonce, "signature": Hand::new().sign(APPROVE, &bytes(&shown))})).await, 403);
+        assert_eq!(phone.json("GET", "/phone", Value::Null).await["approving"], if left == 0 { "off" } else { "on" });
+    }
+    assert_eq!(phone.send("POST", "/approvals/ask-yes", json!({"kind": "parked", "id": over})).await.status(), 403);
+}
+
+/// The Swift tests of the iPhone app read the same file, so both sides agree on every byte. It holds
+/// no private key. To write it anew, run this test with `HERON_WRITE_PHONE_FIXTURE=1`.
+#[test]
+fn the_bytes_both_sides_sign_are_the_ones_in_the_fixture() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/phone_approval.json");
+    if std::env::var_os("HERON_WRITE_PHONE_FIXTURE").is_some() {
+        let hand = Hand::new();
+        let public = hand.0.public_key().as_ref();
+        let (computer, phone) = ("AB".repeat(32), "3f2a9c5e7b1d4f60a8c2e4b6d8f01234");
+        let message = enrol_message(&computer, phone, public);
+        let args = json!({"command": "git push origin main\necho \"done\" # ✓ é", "timeout_secs": 60});
+        let card = Card {
+            v: 2,
+            computer: computer.clone(),
+            phone: phone.into(),
+            kind: "live".into(),
+            id: "0c9d3a".into(),
+            session: "s-1".into(),
+            nonce: BASE64.encode([7u8; 32]),
+            until: 1_798_200_000,
+            tool: "shell".into(),
+            effect: "exec".into(),
+            tainted: true,
+            folder: "/Users/a/work".into(),
+            target: None,
+            args_hash: crate::journal::args_hash(&args),
+            who: "Willow".into(),
+            says: Some("From someone else: a shared job.\ngit push origin main".into()),
+            text: whole(&args).unwrap(),
+            warnings: vec!["This sends or publishes something outside your computer: git push origin main".into()],
+        };
+        let card = serde_json::to_vec(&card).unwrap();
+        let fixture = json!({
+            "computer": computer,
+            "phone": phone,
+            "public": BASE64.encode(public),
+            "enrol": {"prefix": BASE64.encode(ENROL), "message": BASE64.encode([ENROL, &message].concat()), "digits": digits(&message), "proof": hand.sign(ENROL, &message)},
+            "approve": {"prefix": BASE64.encode(APPROVE), "card": BASE64.encode(&card), "message": BASE64.encode([APPROVE, &card].concat()), "signature": hand.sign(APPROVE, &card)},
+        });
+        std::fs::write(&path, serde_json::to_string_pretty(&fixture).unwrap() + "\n").unwrap();
+    }
+    let f: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let (text, data) = (|v: &Value| v.as_str().unwrap().to_string(), |v: &Value| BASE64.decode(v.as_str().unwrap()).unwrap());
+    let public = data(&f["public"]);
+    let message = enrol_message(&text(&f["computer"]), &text(&f["phone"]), &public);
+    assert_eq!((data(&f["enrol"]["prefix"]).as_slice(), data(&f["enrol"]["message"])), (ENROL, [ENROL, &message].concat()));
+    assert_eq!(digits(&message), text(&f["enrol"]["digits"]));
+    assert!(public.len() == 65 && signature_holds(&text(&f["public"]), ENROL, &message, &text(&f["enrol"]["proof"])));
+    let card = data(&f["approve"]["card"]);
+    assert_eq!((data(&f["approve"]["prefix"]).as_slice(), data(&f["approve"]["message"])), (APPROVE, [APPROVE, &card].concat()));
+    assert!(signature_holds(&text(&f["public"]), APPROVE, &card, &text(&f["approve"]["signature"])));
+    let read: Card = serde_json::from_slice(&card).unwrap();
+    assert_eq!(serde_json::to_vec(&read).unwrap(), card, "Heron still writes a card this way");
+}

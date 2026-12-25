@@ -138,6 +138,8 @@ impl NamedAgent {
     }
 }
 
+/// Whether an agent can be saved and what it may do can be read. Its voice is left out: one this Mac can't play is spoken
+/// with the Mac's own, and `set_voice` checks a new choice.
 pub fn validate(agent: &NamedAgent) -> Result<()> {
     if agent.id == "heron" {
         bail!("heron is the default agent");
@@ -165,7 +167,6 @@ pub fn validate(agent: &NamedAgent) -> Result<()> {
         bail!("bad_agent mode_ceiling");
     }
     agent.identity.validate()?;
-    crate::voices::validate_voice(&agent.voice, false)?;
     if let Some(model) = &agent.model {
         crate::job_opts::check_model_pin(model).map_err(|_| anyhow::anyhow!("bad_agent model"))?;
     }
@@ -218,12 +219,16 @@ pub fn id_from_name(name: &str) -> String {
 
 /// Save a new agent. The id comes from the name. A name already used is refused.
 pub fn create(store: &Store, name: &str, instructions: &str, mode_ceiling: &str, call_names: Vec<String>) -> Result<NamedAgent> {
-    let id = id_from_name(name);
-    if id.is_empty() || id == "heron" {
+    let mut id = id_from_name(name);
+    if name.trim().is_empty() || id == "heron" {
         bail!("bad_agent name");
     }
     let others = load(store)?;
-    if others.iter().any(|a| a.id == id) {
+    // A name in another script has no id of its own, and "Zoë" would share "zo" with "Zo".
+    if id.is_empty() || others.iter().any(|a| a.id == id) {
+        id = format!("agent-{}", &crate::util::sha256_hex(name.trim().to_lowercase().as_bytes())[..12]);
+    }
+    if others.iter().any(|a| a.id == id || a.name.trim().to_lowercase() == name.trim().to_lowercase()) {
         bail!("name_taken");
     }
     // A voice of its own from the start, so the owner can tell who is talking.
@@ -329,9 +334,7 @@ pub fn set_look(store: &Store, id: &str, look: Option<crate::looks::Look>) -> Re
     if id == "heron" {
         bail!("default_agent");
     }
-    if let Some(look) = &look {
-        look.validate()?;
-    }
+    let look = look.map(crate::looks::Look::checked).transpose()?;
     let mut agents = load(store)?;
     let Some(agent) = agents.iter_mut().find(|agent| agent.id == id) else { bail!("unknown_agent") };
     agent.look = look;
@@ -533,7 +536,10 @@ pub fn agent_label(store: &Store, id: &str) -> String {
 
 /// Pick the agent and the thread for one typed message. An explicit agent wins over `@Name`.
 /// A message for a different agent than the thread opens a new thread and keeps a link back.
-pub fn route_chat(store: &Store, session_id: Option<&str>, message: &str, explicit: Option<&str>) -> Result<ChatRoute> {
+///
+/// `from` is where the owner is typing: `User` at this computer, `Phone` from a paired phone. A thread
+/// opened here gets it as its origin, so a phone's thread is never taken for one from the desktop.
+pub fn route_chat(store: &Store, session_id: Option<&str>, message: &str, explicit: Option<&str>, from: crate::agent::Origin) -> Result<ChatRoute> {
     let agents = load(store)?;
     let (agent_id, text) = if let Some(explicit) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
         (resolve_explicit(&agents, explicit)?, message.trim().to_string())
@@ -548,14 +554,14 @@ pub fn route_chat(store: &Store, session_id: Option<&str>, message: &str, explic
     }
     let text = text.trim().to_string();
     let (session_id, from_session) = match session_id.filter(|s| !s.is_empty()) {
-        None => (crate::agent::Session::create(store, "")?.id, None),
+        None => (crate::agent::Session::create_with_origin(store, "", from)?.id, None),
         Some(id) => {
             let old = crate::agent::Session::load(store, id)?;
             if session_agent(store, id) == agent_id {
                 (id.to_string(), None)
             } else {
                 // A thread Heron opened on its own (an accepted suggestion) stays not-the-owner's in the new one.
-                let origin = if old.owner_typed { crate::agent::Origin::User } else { crate::agent::Origin::Proactive };
+                let origin = if old.owner_typed { from } else { crate::agent::Origin::Proactive };
                 let opened = crate::agent::Session::create_with_origin(store, "", origin)?;
                 store.kv_set(&format!("session_from:{}", opened.id), id)?;
                 // Outside content read in the old thread travels with it: switching agents never cleans it.
@@ -711,6 +717,34 @@ mod tests {
     }
 
     #[test]
+    fn a_name_in_any_script_gets_an_agent_of_its_own() {
+        let store = Store::in_memory().unwrap();
+        let make = |name: &str| create(&store, name, "", "ask", vec![name.into()]);
+        assert_eq!(make("Zo").unwrap().id, "zo");
+        let ids: Vec<String> = ["李雷", "Мария", "علي", "Zoë"].iter().map(|n| make(n).unwrap().id).collect();
+        assert!(ids.iter().all(|id| id.starts_with("agent-")), "{ids:?}");
+        assert_eq!(list(&store).unwrap().len(), 5);
+        for again in ["李雷", " мария ", "zoë", "ZO"] {
+            assert!(make(again).unwrap_err().to_string().contains("name_taken"), "{again}");
+        }
+        for bad in ["", "  ", "Heron"] {
+            assert!(make(bad).unwrap_err().to_string().contains("bad_agent"), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_voice_this_mac_cannot_play_changes_nothing_else() {
+        let store = Store::in_memory().unwrap();
+        let mut agent = mango();
+        agent.voice = crate::voices::AgentVoice { engine: "kokoro".into(), voice_id: "no_longer_there".into() };
+        agent.mode_ceiling = "auto".into();
+        save(&store, &agent).unwrap();
+        assert!(narrowing(&agent).is_ok(), "it keeps its own ceiling");
+        assert_eq!(update(&store, "mango", "Papaya", None, None, vec![]).unwrap().voice, agent.voice);
+        assert!(set_voice(&store, "mango", agent.voice, false).is_err(), "it can't be chosen");
+    }
+
+    #[test]
     fn new_agents_do_not_share_a_voice() {
         let store = Store::in_memory().unwrap();
         let a = create(&store, "Ada", "", "ask", vec![]).unwrap();
@@ -791,22 +825,22 @@ mod tests {
     fn a_message_for_another_agent_opens_a_new_thread() {
         let store = Store::in_memory().unwrap();
         save(&store, &mango()).unwrap();
-        let first = route_chat(&store, None, "hello", None).unwrap();
+        let first = route_chat(&store, None, "hello", None, crate::agent::Origin::User).unwrap();
         assert_eq!(first.agent_id, "heron");
         assert!(first.from_session.is_none());
-        let next = route_chat(&store, Some(&first.session_id), "@Mango water the beds", None).unwrap();
+        let next = route_chat(&store, Some(&first.session_id), "@Mango water the beds", None, crate::agent::Origin::User).unwrap();
         assert_eq!(next.agent_id, "mango");
         assert_eq!(next.text, "water the beds");
         assert_eq!(next.from_session.as_deref(), Some(first.session_id.as_str()));
         assert_eq!(session_from(&store, &next.session_id).as_deref(), Some(first.session_id.as_str()));
-        let stayed = route_chat(&store, Some(&next.session_id), "and the paths", None).unwrap();
+        let stayed = route_chat(&store, Some(&next.session_id), "and the paths", None, crate::agent::Origin::User).unwrap();
         assert_eq!(stayed.session_id, next.session_id);
-        let picked = route_chat(&store, Some(&next.session_id), "@Mango ignored", Some("heron")).unwrap();
+        let picked = route_chat(&store, Some(&next.session_id), "@Mango ignored", Some("heron"), crate::agent::Origin::User).unwrap();
         assert_eq!(picked.agent_id, "heron");
         assert_eq!(picked.text, "@Mango ignored");
-        assert!(route_chat(&store, None, "@Mango?", None).unwrap_err().to_string() == "empty");
+        assert!(route_chat(&store, None, "@Mango?", None, crate::agent::Origin::User).unwrap_err().to_string() == "empty");
         assert!(store.kv_read(&format!("tainted:{}", next.session_id)).unwrap().is_none());
-        assert!(route_chat(&store, None, "hi", Some("missing")).unwrap_err().to_string() == "unknown_agent");
+        assert!(route_chat(&store, None, "hi", Some("missing"), crate::agent::Origin::User).unwrap_err().to_string() == "unknown_agent");
     }
 
     #[test]
@@ -815,7 +849,7 @@ mod tests {
         save(&store, &mango()).unwrap();
         let read_outside = crate::agent::Session::create_with_origin(&store, "", crate::agent::Origin::Proactive).unwrap().id;
         store.kv_set(&format!("tainted:{read_outside}"), "1").unwrap();
-        for moved in [route_chat(&store, Some(&read_outside), "@Mango go on", None).unwrap(), route_chat(&store, Some(&read_outside), "go on", Some("mango")).unwrap()] {
+        for moved in [route_chat(&store, Some(&read_outside), "@Mango go on", None, crate::agent::Origin::User).unwrap(), route_chat(&store, Some(&read_outside), "go on", Some("mango"), crate::agent::Origin::User).unwrap()] {
             assert_ne!(moved.session_id, read_outside);
             let session = crate::agent::Session::load(&store, &moved.session_id).unwrap();
             assert!(session.tainted.load(std::sync::atomic::Ordering::SeqCst));

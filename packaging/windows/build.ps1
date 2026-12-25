@@ -5,7 +5,7 @@
 #   powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..\..")
-cargo build --release --bins
+cargo build --locked --release --bins
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 $out = "dist\Heron"
 if (Test-Path $out) { Remove-Item -Recurse -Force $out }

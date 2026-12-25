@@ -5,7 +5,7 @@
 
 use crate::agent::Event;
 use serde_json::{json, Value};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
@@ -62,6 +62,8 @@ impl Item {
 
 struct Shared {
     ring: Mutex<VecDeque<Arc<BusEvent>>>,
+    /// The runs under way that used a tool and got something back.
+    worked: Mutex<HashSet<String>>,
     tx: broadcast::Sender<Arc<BusEvent>>,
     next_seq: AtomicU64,
     /// The first `seq` this bus issues.
@@ -102,11 +104,25 @@ impl EventBus {
 
     fn starting_at(first: u64) -> Self {
         let (tx, _) = broadcast::channel(LIVE_CAPACITY);
-        EventBus(Arc::new(Shared { ring: Mutex::new(VecDeque::new()), tx, next_seq: AtomicU64::new(first), first }))
+        EventBus(Arc::new(Shared { ring: Mutex::new(VecDeque::new()), worked: Default::default(), tx, next_seq: AtomicU64::new(first), first }))
+    }
+
+    fn worked(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+        self.0.worked.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether a run that has not ended yet used a tool and got something back.
+    pub fn did_work(&self, run_id: &str) -> bool {
+        self.worked().contains(run_id)
     }
 
     /// Publish one event and return its `seq`.
     pub fn publish(&self, session_id: &str, run_id: &str, json: Value) -> u64 {
+        match json["type"].as_str() {
+            Some("tool_end") if json["ok"] == true => _ = self.worked().insert(run_id.to_string()),
+            Some("run_end") => _ = self.worked().remove(run_id),
+            _ => {}
+        }
         // Numbering, the ring and the live channel change together under the ring lock, so every
         // subscriber sees events in `seq` order and none falls between its backlog and its live feed.
         let mut ring = self.0.ring.lock().unwrap_or_else(|e| e.into_inner());
@@ -127,6 +143,20 @@ impl EventBus {
         let ring = self.0.ring.lock().unwrap_or_else(|e| e.into_inner());
         let text = ring.iter().filter(|e| e.seq > since && e.session_id == session_id && e.kind() == "text").filter_map(|e| e.json["text"].as_str()).collect();
         (text, self.0.next_seq.load(Ordering::SeqCst) - 1)
+    }
+
+    /// Whether a run has streamed any words of a reply, of the events kept.
+    pub fn has_said(&self, run_id: &str) -> bool {
+        let ring = self.0.ring.lock().unwrap_or_else(|e| e.into_inner());
+        ring.iter().any(|e| e.run_id == run_id && e.kind() == "text" && e.json["text"].as_str().is_some_and(|t| !t.trim().is_empty()))
+    }
+
+    /// What a run has streamed of the message it is in the middle of. A finished message is followed
+    /// by its `usage`, and is saved then.
+    pub fn unfinished_text(&self, run_id: &str) -> String {
+        let ring = self.0.ring.lock().unwrap_or_else(|e| e.into_inner());
+        let this: Vec<_> = ring.iter().rev().filter(|e| e.run_id == run_id).take_while(|e| !matches!(e.kind(), "usage" | "session")).collect();
+        this.iter().rev().filter(|e| e.kind() == "text").filter_map(|e| e.json["text"].as_str()).collect()
     }
 
     /// The last thing each conversation did, of the events kept. Bookkeeping (usage, notices, the end
@@ -225,6 +255,7 @@ pub fn event_json(e: Event) -> Value {
         Event::Text(t) => json!({"type": "text", "text": t}),
         Event::ToolStart { id, name, summary, risk } => json!({"type": "tool_start", "id": id, "name": name, "summary": summary, "risk": risk.label()}),
         Event::ToolEnd { id, name, ok, preview } => json!({"type": "tool_end", "id": id, "name": name, "ok": ok, "preview": preview}),
+        Event::Card(card) => json!({"type": "call_card", "card": card}),
         Event::Notice(t) => json!({"type": "notice", "text": t}),
         Event::MessageTaken { id, text } => json!({"type": "message_taken", "id": id, "text": text}),
         Event::Usage(u) => {
@@ -241,9 +272,25 @@ pub fn event_json(e: Event) -> Value {
     }
 }
 
+/// How a turn of a call ends when the model could not be used: a `text` event with one sentence,
+/// which a call says aloud and shows as the reply, and the `error` event with one short line and
+/// none of the provider's own words. `None` for any other failure, which keeps [`error_json`].
+pub fn call_failure_json(e: &anyhow::Error, after_words: bool) -> Option<(Value, Value)> {
+    let (say, show) = crate::llm::explain::for_call(&format!("{e:#}"))?;
+    let mut error = error_json(e);
+    // A sign-in or version problem has its own code and screen: leave those as they are.
+    if !error["code"].is_null() {
+        return None;
+    }
+    error["message"] = json!(show);
+    let gap = if after_words { " " } else { "" };
+    Some((json!({"type": "text", "text": format!("{gap}{say}")}), error))
+}
+
 /// The `error` event for a run that failed, with the `code` a client acts on.
 pub fn error_json(e: &anyhow::Error) -> Value {
-    let mut v = json!({"type": "error", "message": format!("{e:#}"), "code": Value::Null});
+    // A failed model call is said in plain words first; anything else is shown as it is.
+    let mut v = json!({"type": "error", "message": crate::llm::explain::for_user(&format!("{e:#}")), "code": Value::Null});
     for cause in e.chain() {
         if let Some(u) = cause.downcast_ref::<crate::cli_llm::CliVersionUntested>() {
             v["code"] = json!("cli_version_untested");
@@ -395,6 +442,21 @@ mod tests {
         // Publishing goes on; the dropped subscriber's lag cost nobody else anything.
         bus.publish("s", "r", text(0));
         assert!(matches!(fast.next().await, Some(Item::Event(e)) if e.seq == LIVE_CAPACITY as u64 + 11));
+    }
+
+    #[test]
+    fn a_failed_model_call_on_a_call_is_one_sentence_to_say_and_one_line_to_show() {
+        let raw = "[m] 401 Unauthorized from https://openrouter.ai/api/v1: {\"error\":{\"message\":\"API key expired.\",\"code\":401}}\nCheck your API key (see `heron doctor`).";
+        let (say, error) = call_failure_json(&anyhow::anyhow!("{raw}"), false).unwrap();
+        assert_eq!(say, json!({"type": "text", "text": "I can't answer right now, because the API key for OpenRouter has expired."}));
+        assert_eq!((error["type"].as_str(), error["message"].as_str()), (Some("error"), Some("Renew the key in Heron's settings on your Mac, under Model.")));
+        // After words already said, the sentence does not run into them.
+        let (say, _) = call_failure_json(&anyhow::anyhow!("{raw}"), true).unwrap();
+        assert!(say["text"].as_str().unwrap().starts_with(" I can't"), "{say}");
+        // Anything that is not a model call's failure, or has a screen of its own, is left as it was.
+        assert!(call_failure_json(&anyhow::anyhow!("the file is not there"), false).is_none());
+        let signed_out: anyhow::Error = crate::cli_llm::CliVersionUntested { id: "codex-cli".into(), found: "9.9.9".into() }.into();
+        assert!(call_failure_json(&signed_out.context(raw), false).is_none());
     }
 
     #[test]

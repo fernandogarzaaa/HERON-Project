@@ -52,7 +52,7 @@ impl Store {
         if list.is_empty() {
             tx.execute("DELETE FROM kv WHERE k=?", [key(session_id)])?;
         } else if list != before {
-            let sealed = self.seal_text(&serde_json::to_string(&list)?);
+            let sealed = self.seal_text(&serde_json::to_string(&list)?)?;
             tx.execute("INSERT INTO kv(k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", params![key(session_id), sealed])?;
         }
         tx.commit()?;

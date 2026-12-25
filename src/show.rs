@@ -529,6 +529,19 @@ pub fn learned(store: &Store) -> Vec<Learned> {
     store.kv_get(LEARNED).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
 }
 
+/// The tasks of two lists, for a restore: a task on either one still asks. The entry of `now` wins.
+pub(crate) fn of_both(now: Option<String>, theirs: Option<String>) -> Option<String> {
+    let mut all: Vec<Learned> = vec![];
+    for list in [now, theirs].into_iter().flatten() {
+        for task in serde_json::from_str::<Vec<Learned>>(&list).unwrap_or_default() {
+            if !all.iter().any(|t| t.skill == task.skill) {
+                all.push(task);
+            }
+        }
+    }
+    if all.is_empty() { None } else { serde_json::to_string(&all).ok() }
+}
+
 /// Two saves at once must not drop each other's entry.
 static LIST: Mutex<()> = Mutex::new(());
 
@@ -745,5 +758,17 @@ mod tests {
         assert!(forget(&store, &cfg, &task.skill).unwrap());
         assert!(!forget(&store, &cfg, "file-the-power-bill").unwrap(), "only what was shown can be forgotten here");
         assert!(crate::skills::find(&cfg.skills_dir(), &task.skill).is_none() && learned(&store).is_empty());
+    }
+
+    #[test]
+    fn a_restore_keeps_every_learned_task_on_the_list() {
+        let list = |skills: &[&str], name: &str| {
+            let tasks: Vec<Learned> = skills.iter().map(|s| Learned { skill: s.to_string(), name: name.into(), at: 1, steps: 1, changes: vec![] }).collect();
+            serde_json::to_string(&tasks).unwrap()
+        };
+        let both: Vec<Learned> = serde_json::from_str(&of_both(Some(list(&["bill", "post"], "now")), Some(list(&["old", "bill"], "then"))).unwrap()).unwrap();
+        assert_eq!(both.iter().map(|t| (t.skill.as_str(), t.name.as_str())).collect::<Vec<_>>(), [("bill", "now"), ("post", "now"), ("old", "then")]);
+        assert_eq!(of_both(None, None), None);
+        assert!(of_both(None, Some(list(&["old"], "then"))).unwrap().contains("old"));
     }
 }

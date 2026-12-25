@@ -8,7 +8,6 @@ import HeronCore
 struct APIKeyModelSection: View {
     @Bindable var model: AppModel
     @State private var store: APIKeyModelStore
-    @FocusState private var keyFocused: Bool
     @Environment(\.heronTheme) private var theme
 
     init(model: AppModel) {
@@ -41,7 +40,6 @@ struct APIKeyModelSection: View {
                         HStack(spacing: Spacing.s2) {
                             SecureField(store.provider.keyPlaceholder, text: $store.keyDraft)
                                 .textFieldStyle(.roundedBorder).frame(maxWidth: 360)
-                                .focused($keyFocused)
                                 .onSubmit { if store.canSave { Task { await store.save(); await model.refreshState() } } }
                                 .accessibilityLabel("\(store.provider.title) API key")
                             if store.canRemove {
@@ -84,12 +82,8 @@ struct APIKeyModelSection: View {
             }
         }
         .accessibilityElement(children: .contain)
-        .onAppear {
-            store.syncFromSettings()
-            focusIfAsked()
-        }
+        .onAppear { store.syncFromSettings() }
         .onChange(of: model.settings.settings?.baseURL) { _, _ in if !store.isSaving { store.syncFromSettings() } }
-        .onChange(of: model.focusAPIKeySection) { _, _ in focusIfAsked() }
     }
 
     private var keyLine: String {
@@ -99,12 +93,5 @@ struct APIKeyModelSection: View {
         case .savedForOtherEndpoint: "The saved key is for another endpoint. Saving one here replaces it."
         case .notSet: "Paste a key from your \(store.provider.title) account. Heron keeps it in its secret store, and tools can't read it."
         }
-    }
-
-    /// First run's "Use an API key instead" lands here, with the key field ready.
-    private func focusIfAsked() {
-        guard model.focusAPIKeySection else { return }
-        model.focusAPIKeySection = false
-        keyFocused = true
     }
 }

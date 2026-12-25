@@ -12,17 +12,12 @@ final class Runtime {
     let client: any CoreClientProtocol
     let process: CoreProcess?
 
-    /// `~/Library/Application Support/Heron/core.pid`: the core this app launched, for the next launch to stop first.
-    private static var corePidFile: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Heron/core.pid")
-    }
-
     init(environment: [String: String] = ProcessInfo.processInfo.environment) {
         if environment["HERON_PREVIEW"] == "1" {
             client = PreviewCoreClient(pace: .milliseconds(450))
             process = nil
         } else {
-            let process = CoreProcess(launch: .bundled(environment: environment), pidFile: Self.corePidFile)
+            let process = CoreProcess(launch: .bundled(environment: environment), pidFile: HeronHome.corePidFile())
             self.process = process
             client = ManagedCoreClient(process: process)
         }
@@ -75,14 +70,21 @@ struct HeronApp: App {
     init() {
         let runtime = Runtime()
         let poster = UserNotificationPoster()
-        let model = AppModel(client: runtime.client, notifier: poster, watchProbe: SystemWatchProbe(), showProbe: SystemShowProbe(),
-                             urlOpener: URLOpener { NSWorkspace.shared.open($0) })
+        let model = AppModel(client: runtime.client, preferences: DisplayPreferences(defaults: HeronHome.defaults()), notifier: poster, watchProbe: SystemWatchProbe(), showProbe: SystemShowProbe(),
+                             urlOpener: URLOpener { NSWorkspace.shared.open($0) }, keepWorkingSystem: MacKeepWorking())
         poster?.onOffer = { id, answer in Task { await model.answerNotification(suggestion: id, answer) } }
         runtime.start(model: model)
         TalkHotKeyInstaller.install { Task { await model.voice.toggle() } }
         _model = State(initialValue: model)
         updates = AppUpdates.startIfConfigured()
         showPill = ShowPillPanel(store: model.show)
+    }
+
+    /// Without the menu bar item, closing the window quits the app. So it stays while Heron keeps working, whatever the
+    /// preference says, and the preference is left as it was.
+    private var menuBarShown: Binding<Bool> {
+        Binding(get: { model.preferences.showMenuBarExtra || model.keepWorking.isOn },
+                set: { if !model.keepWorking.isOn { model.preferences.showMenuBarExtra = $0 } })
     }
 
     var body: some Scene {
@@ -99,7 +101,7 @@ struct HeronApp: App {
             SettingsView(model: model)
         }
 
-        MenuBarExtra(isInserted: Bindable(model.preferences).showMenuBarExtra) {
+        MenuBarExtra(isInserted: menuBarShown) {
             MenuBarContent(model: model)
         } label: {
             Image(nsImage: MenuBarIcon.image(waiting: model.waitingCount > 0, link: model.link.status, watching: model.watch.isWatching, showing: model.show.isShowing))

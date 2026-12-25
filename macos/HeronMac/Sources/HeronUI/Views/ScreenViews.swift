@@ -80,7 +80,9 @@ struct TodayView: View {
                     Text(today.greeting(now: now)).font(HeronFont.large).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
                     Text(today.subtitle(now: now)).foregroundStyle(theme.ink2)
                 }
+                AskBar(model: model)
                 OffersPanel(model: model)
+                SetupLeftoversPanel(model: model)
                 prepCard
                 HStack(alignment: .top, spacing: Spacing.s5) {
                     eventsPanel.frame(maxWidth: .infinity, alignment: .topLeading)
@@ -229,6 +231,11 @@ struct InboxView: View {
                     .disabled(inbox.unreadCount == 0)
             }
             .padding(.horizontal, Spacing.s4).padding(.vertical, Spacing.s2)
+            if let problem = inbox.approvals.error ?? inbox.readError {
+                Text(problem).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Spacing.s4).padding(.bottom, Spacing.s2)
+            }
             Rectangle().fill(theme.hairline).frame(height: 1)
             if inbox.isEmpty && !inbox.loadState.isLoading {
                 EmptyStateView(title: "Nothing waiting for you",
@@ -340,6 +347,7 @@ struct InboxView: View {
                 ForEach(Array(ApprovalCopy.impact(request).enumerated()), id: \.offset) { _, line in
                     Label(line.text, systemImage: line.symbol).foregroundStyle(theme.ink)
                 }
+                if ApprovalCopy.isIncomplete(request) { Label(ApprovalCopy.incompleteLine, systemImage: "scissors").foregroundStyle(theme.danger) }
                 if p.tainted {
                     Label(ApprovalCopy.taintedLine(request), systemImage: "globe").foregroundStyle(theme.outside)
                         .fixedSize(horizontal: false, vertical: true)
@@ -429,7 +437,10 @@ struct MemoryView: View {
                     Button("Undo") { Task { await memory.undoForget() } }.buttonStyle(HButtonStyle(.link))
                 }
                 .padding(Spacing.s3).background(theme.raised).transition(.opacity)
-                .task(id: m.id) { try? await Task.sleep(for: .seconds(5)); memory.clearUndo() }
+                .task(id: [m.id, memory.failedUndos]) {
+                    do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                    memory.clearUndo()
+                }
             }
         }
     }
@@ -537,6 +548,9 @@ struct TasksView: View {
                                              actionTitle: "Add a task") { Task { await tasks.add() } }) {
             let now = Date()
             VStack(alignment: .leading, spacing: Spacing.s5) {
+                if let problem = tasks.actionError {
+                    Text(problem).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                }
                 VStack(alignment: .leading, spacing: Spacing.s2) {
                     SectionLabel("Yours")
                     RowGroup {
@@ -655,6 +669,9 @@ struct SchedulesView: View {
             VStack(alignment: .leading, spacing: Spacing.s5) {
                 Text("Things Heron does at a set time or when something happens, while Heron is running. Scheduled runs can read and search, and change nothing unless you allow more.")
                     .foregroundStyle(theme.ink2)
+                if let problem = schedules.actionError {
+                    Text(problem).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                }
                 group("Active", schedules.active)
                 group("Held", schedules.held)
             }
@@ -669,6 +686,9 @@ struct SchedulesView: View {
                     ForEach(Array(items.enumerated()), id: \.element.id) { i, s in
                         if i > 0 { RowDivider() }
                         row(s)
+                        if schedules.dryRunOpenID == s.id {
+                            ScheduleDryRunView(schedules: schedules).padding(.horizontal, Spacing.s4).padding(.bottom, Spacing.s3)
+                        }
                         if schedules.historyOpenID == s.id {
                             ScheduleHistoryView(model: model, schedule: s).padding(.horizontal, Spacing.s4).padding(.bottom, Spacing.s3)
                         }
@@ -691,6 +711,11 @@ struct SchedulesView: View {
                 }.font(HeronFont.sub).foregroundStyle(theme.ink3)
             }
             Spacer()
+            if s.hasSteps {
+                Button(schedules.dryRunOpenID == s.id ? "Hide dry run" : "Dry run") { Task { await schedules.toggleDryRun(s) } }
+                    .buttonStyle(HButtonStyle(.secondary))
+                    .help("Shows what each step would do. Nothing runs, nothing is written and nothing is sent.")
+            }
             Button(schedules.historyOpenID == s.id ? "Hide history" : "History") { Task { await schedules.toggleHistory(s) } }
                 .buttonStyle(HButtonStyle(.secondary))
             if s.enabled {
@@ -702,6 +727,48 @@ struct SchedulesView: View {
         }
         .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
         .accessibilityElement(children: .contain)
+    }
+}
+
+/// Schedules › Dry run: what each step of a saved automation would do, and which would stop for the owner.
+struct ScheduleDryRunView: View {
+    let schedules: SchedulesStore
+    @Environment(\.heronTheme) private var theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.s2) {
+            SectionLabel("Dry run · nothing was done")
+            if let error = schedules.dryRunError {
+                Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+            } else if let report = schedules.dryRun {
+                Text(SchedulesStore.dryRunSummary(report)).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                RowGroup {
+                    ForEach(report.steps) { step in
+                        if step.id > 0 { RowDivider() }
+                        row(step)
+                    }
+                }
+            } else {
+                Text("Working it out…").font(HeronFont.callout).foregroundStyle(theme.ink3)
+            }
+        }
+    }
+
+    private func row(_ step: ScheduleDryRunStep) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.s2) {
+                Text(step.stepID).font(HeronFont.mono).foregroundStyle(theme.ink3)
+                Text(step.what).font(HeronFont.callout).foregroundStyle(step.decision == .refused ? theme.danger : theme.ink).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                if step.decision == .asks { HTag("Asks you") }
+                if !step.reached { HTag("Not reached") }
+            }
+            if let onlyIf = step.onlyIf { Text("Only if \(onlyIf)").font(HeronFont.sub).foregroundStyle(theme.ink3).fixedSize(horizontal: false, vertical: true) }
+            if let input = step.input, !input.isEmpty { Text(input).font(HeronFont.mono).foregroundStyle(theme.ink2).lineLimit(3).textSelection(.enabled) }
+        }
+        .padding(.leading, CGFloat(step.depth) * Spacing.s4)
+        .padding(.horizontal, Spacing.s4).padding(.vertical, 8)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -779,7 +846,7 @@ struct ActivityView: View {
             }
             .padding(.horizontal, Spacing.s4).padding(.vertical, Spacing.s2)
             Rectangle().fill(theme.hairline).frame(height: 1)
-            ScreenScaffold(loading: activity.loadState.isLoading, failure: activity.loadState.failureText, isEmpty: activity.isEmpty,
+            ScreenScaffold(loading: activity.loadState.isLoading, failure: activity.failure, isEmpty: activity.isEmpty,
                            empty: emptyState) {
                 VStack(alignment: .leading, spacing: 0) {
                     if activity.filter == .network {
