@@ -239,6 +239,10 @@ pub struct LlmConfig {
     pub max_tokens: u32,
     pub request_timeout_secs: u64,
     pub max_retries: u32,
+    /// The service the saved API key was entered for (scheme, host and port), written when a key is
+    /// saved in the app. A key saved for this endpoint is used ahead of one from the environment, and a
+    /// key saved for another endpoint is never sent here. Empty for a key saved before this was kept, until Heron is pointed at another endpoint.
+    pub key_saved_for: String,
     /// Model provider: "http" (an OpenAI-compatible endpoint, the default),
     /// or one of the CLI providers from `heron providers` (e.g. "claude-cli",
     /// "codex-cli", "opencode-cli"). CLI providers run on the user's own
@@ -273,11 +277,7 @@ pub struct LlmConfig {
     /// Extra argv for "custom-cli", with {prompt} and {model} placeholders.
     /// If no arg contains {prompt}, the prompt is appended as the last arg.
     pub cli_args: Vec<String>,
-    /// The server the saved API key belongs to, as `https://host`. Empty for a key that has never seen another
-    /// endpoint. At any other server the key is not used, and Heron asks for one.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub key_for: String,
-    /// The same for a key from the environment: its server, and a fingerprint that tells a new key from this one.
+    /// Where a key from the environment was in use: the server, and a fingerprint that tells a new key from this one.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub env_key_for: String,
     /// Per CLI provider: is it a subscription login? A provider that is missing counts as one. Set
@@ -611,6 +611,17 @@ impl Default for Config {
     }
 }
 
+/// Where the key for a model call comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyFrom {
+    /// A model account's own key, kept for that account's address.
+    Account,
+    /// The key the owner entered in Settings or the first-run guide.
+    Saved,
+    /// A key Heron found in this environment variable; nobody entered it in the app.
+    Environment(String),
+}
+
 /// Each known provider's host and the environment variable that conventionally holds its key.
 const PROVIDER_KEY_VARS: [(&str, &str); 3] = [("openrouter.ai", "OPENROUTER_API_KEY"), ("api.openai.com", "OPENAI_API_KEY"), ("api.anthropic.com", "ANTHROPIC_API_KEY")];
 
@@ -634,10 +645,10 @@ impl LlmConfig {
     pub fn move_to(&mut self, base_url: String) {
         let origin = crate::accounts::origin;
         if let Some(before) = origin(&self.base_url).filter(|b| origin(&base_url).as_ref() != Some(b)) {
-            if self.key_for.is_empty() {
-                self.key_for = before.clone();
+            if self.key_saved_for.is_empty() {
+                self.key_saved_for = before.clone();
             }
-            if let Some(key) = self.key_in_environment().filter(|key| !self.env_key_for.ends_with(&fingerprint(key))) {
+            if let Some((key, _)) = self.key_in_environment().filter(|(key, _)| !self.env_key_for.ends_with(&fingerprint(key))) {
                 self.env_key_for = format!("{before} {}", fingerprint(&key));
             }
         }
@@ -645,14 +656,15 @@ impl LlmConfig {
         self.align_key_env();
     }
 
-    fn key_in_environment(&self) -> Option<String> {
-        ["HERON_API_KEY", &self.api_key_env].iter().find_map(|name| usable_key(std::env::var(name).ok()?))
+    /// The key found in the environment, and the variable that holds it.
+    fn key_in_environment(&self) -> Option<(String, String)> {
+        ["HERON_API_KEY", &self.api_key_env].iter().find_map(|name| Some((usable_key(std::env::var(name).ok()?)?, name.to_string())))
     }
 
     /// The key from the environment, unless it was in use at another server.
-    fn environment_key(&self) -> Option<String> {
+    fn environment_key(&self) -> Option<(String, String)> {
         let here = crate::accounts::origin(&self.base_url).unwrap_or_default();
-        self.key_in_environment().filter(|key| match self.env_key_for.split_once(' ') {
+        self.key_in_environment().filter(|(key, _)| match self.env_key_for.split_once(' ') {
             Some((server, print)) => print != fingerprint(key) || server == here,
             None => true,
         })
@@ -660,7 +672,7 @@ impl LlmConfig {
 
     /// Whether the saved key may go to the endpoint.
     pub fn saved_key_fits(&self) -> bool {
-        self.key_for.is_empty() || crate::accounts::origin(&self.base_url).is_some_and(|here| here == self.key_for)
+        self.key_saved_for.is_empty() || crate::accounts::origin(&self.base_url).is_some_and(|here| here == self.key_saved_for)
     }
 
     /// Whether a key may be sent to the endpoint: not in the clear over the internet.
@@ -700,7 +712,6 @@ impl Default for LlmConfig {
         LlmConfig {
             base_url: "https://openrouter.ai/api/v1".into(),
             api_key_env: "OPENROUTER_API_KEY".into(),
-            key_for: String::new(),
             env_key_for: String::new(),
             model: "anthropic/claude-sonnet-5.5".into(),
             fallback_models: vec![],
@@ -720,6 +731,7 @@ impl Default for LlmConfig {
             cli_args: vec![],
             thinking: "adaptive".into(),
             account: String::new(),
+            key_saved_for: String::new(),
             other_config_dirs: vec![],
         }
     }
@@ -1140,19 +1152,28 @@ impl Config {
     }
 
     pub fn api_key(&self) -> Option<String> {
-        if !self.llm.account.is_empty() {
-            return crate::accounts::key_for(self);
-        }
-        self.key_with_source().map(|(key, _)| key)
+        self.api_key_from().map(|(key, _)| key)
     }
 
-    /// The key for the endpoint in Settings, and where it comes from: "environment" or "saved".
-    pub fn key_with_source(&self) -> Option<(String, &'static str)> {
+    /// The key the HTTP client would send, and where it comes from.
+    ///
+    /// A key the owner entered in the app for this endpoint comes first: it is what they chose. A key
+    /// from the environment is one Heron found by itself, so it is used only when no such key is
+    /// saved. A key that was saved for another endpoint is not used here at all.
+    pub fn api_key_from(&self) -> Option<(String, KeyFrom)> {
+        if !self.llm.account.is_empty() {
+            return crate::accounts::key_for(self).map(|key| (key, KeyFrom::Account));
+        }
         if !self.llm.endpoint_takes_a_key() {
             return None;
         }
-        let saved = || self.llm.saved_key_fits().then(|| self.stored_api_key().and_then(usable_key)).flatten();
-        self.llm.environment_key().map(|key| (key, "environment")).or_else(|| saved().map(|key| (key, "saved")))
+        let saved = || self.llm.saved_key_fits().then(|| self.stored_api_key().and_then(usable_key)).flatten().map(|key| (key, KeyFrom::Saved));
+        let found = || self.llm.environment_key().map(|(key, name)| (key, KeyFrom::Environment(name)));
+        if self.llm.key_saved_for.is_empty() {
+            // Saved before Heron kept what a key was entered for: the order it always had.
+            return found().or_else(saved);
+        }
+        saved().or_else(found)
     }
 
     /// Why a key that is there is not used, for the messages that ask for one.
@@ -1162,10 +1183,10 @@ impl Config {
             return Some("a key is never sent over plain http:// on the internet; use an https:// address".into());
         }
         if !self.llm.saved_key_fits() && self.stored_api_key().and_then(usable_key).is_some() {
-            return Some(format!("the saved key is for {}; save one for this endpoint in Settings", host(&self.llm.key_for)));
+            return Some(format!("the saved key is for {}; save one for this endpoint in Settings", host(&self.llm.key_saved_for)));
         }
         let (server, print) = self.llm.env_key_for.split_once(' ')?;
-        self.llm.key_in_environment().filter(|key| fingerprint(key) == print && self.llm.environment_key().is_none())?;
+        self.llm.key_in_environment().filter(|(key, _)| fingerprint(key) == print && self.llm.environment_key().is_none())?;
         Some(format!("the key in the environment was used with {}; save one for this endpoint in Settings", host(server)))
     }
 
@@ -2639,7 +2660,7 @@ mod tests {
         let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
         let (ours, other) = ("https://openrouter.ai/api/v1", "https://llm.example.com/v1");
         cfg.store_api_key("sk-ours").unwrap();
-        assert_eq!(cfg.key_with_source(), Some(("sk-ours".into(), "saved")));
+        assert_eq!(cfg.api_key_from(), Some(("sk-ours".into(), KeyFrom::Saved)));
         cfg.llm.move_to(other.into());
         assert_eq!(cfg.api_key(), None);
         assert!(cfg.unused_key_note().unwrap().contains("openrouter.ai"));
@@ -2652,7 +2673,8 @@ mod tests {
         // From the environment it is the same, and a new value there is a new key.
         std::env::set_var("HERON_TEST_MOVING_KEY", "sk-first");
         cfg.llm.api_key_env = "HERON_TEST_MOVING_KEY".into();
-        assert_eq!(cfg.key_with_source(), Some(("sk-first".into(), "environment")));
+        cfg.store_api_key("").unwrap();
+        assert_eq!(cfg.api_key_from(), Some(("sk-first".into(), KeyFrom::Environment("HERON_TEST_MOVING_KEY".into()))));
         cfg.llm.move_to(other.into());
         assert_eq!(cfg.api_key(), None);
         assert!(cfg.unused_key_note().is_some());
@@ -2684,6 +2706,34 @@ mod tests {
         ] {
             assert_eq!(LlmConfig { base_url: url.into(), ..Default::default() }.endpoint_takes_a_key(), takes, "{url}");
         }
+    }
+
+    #[test]
+    fn a_key_entered_in_the_app_comes_before_one_found_in_the_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        cfg.enroll_test_vault();
+        cfg.llm.api_key_env = "HERON_TEST_FOUND_KEY".into();
+        std::env::set_var("HERON_TEST_FOUND_KEY", "sk-found");
+        cfg.llm.base_url = "https://api.anthropic.com/v1".into();
+        cfg.store_api_key("sk-entered").unwrap();
+
+        // Entered for this service: it is the one used, whatever the environment holds.
+        cfg.llm.key_saved_for = "https://api.anthropic.com".into();
+        assert_eq!(cfg.api_key_from(), Some(("sk-entered".to_string(), KeyFrom::Saved)));
+
+        // Another service never receives it, by any spelling of the address.
+        for other in ["https://openrouter.ai/api/v1", "http://api.anthropic.com/v1", "https://api.anthropic.com.example/v1", "https://api.anthropic.com:8443/v1"] {
+            cfg.llm.base_url = other.into();
+            let got = cfg.api_key_from();
+            assert!(got.as_ref().is_none_or(|(key, from)| key != "sk-entered" && matches!(from, KeyFrom::Environment(_))), "{other}: {got:?}");
+        }
+
+        // A key saved before Heron kept its service keeps the order it had.
+        cfg.llm.key_saved_for.clear();
+        assert!(matches!(cfg.api_key_from(), Some((_, KeyFrom::Environment(_)))));
+        std::env::remove_var("HERON_TEST_FOUND_KEY");
     }
 
     #[test]

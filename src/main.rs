@@ -543,7 +543,7 @@ fn terminal_sink() -> EventSink {
                 newline_if_needed(&mut out);
                 let _ = writeln!(out, "{}", st.dim(&format!("  {n}")));
             }
-            Event::Usage(_) | Event::MessageTaken { .. } => {}
+            Event::Usage(_) | Event::MessageTaken { .. } | Event::Card(_) => {}
             Event::Model { name, why } => {
                 let _ = writeln!(out, "{}", st.dim(&format!("  model: {name} ({why})")));
             }
@@ -957,7 +957,7 @@ async fn repl(app: Arc<App>, mut session: Session) -> Result<()> {
         let done = turn(&app, &agent, &mut session, input).await;
         drop(asked);
         if let Err(e) = done {
-            println!("{}", st.red(&format!("error: {e:#}")));
+            println!("{}", st.red(&format!("error: {}", heron::llm::explain::for_user(&format!("{e:#}")))));
         }
     }
     let _ = rl.save_history(&history);
@@ -1373,7 +1373,7 @@ async fn main() {
     heron::tools::dev_server::kill_all();
     heron::browser::shutdown().await; // never leave a browser running behind us
     if let Err(e) = outcome {
-        eprintln!("{}", style().red(&format!("error: {e:#}")));
+        eprintln!("{}", style().red(&format!("error: {}", heron::llm::explain::for_user(&format!("{e:#}")))));
         std::process::exit(1);
     }
 }

@@ -577,7 +577,18 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
         // What broke this reply would likely break the next one too.
         hold_waiting(&st, &sid, &run_id);
     }
-    st.app.publish_outcome(&sid, &run_id, outcome.as_deref());
+    // On a phone's call the reply is heard, so a model that could not be used is said in one sentence.
+    let on_call = match (&outcome, turn) {
+        (Err(e), Turn::PhoneCall) => crate::events::call_failure_json(e, st.app.events.has_said(&run_id)),
+        _ => None,
+    };
+    match on_call {
+        Some((say, error)) => {
+            st.app.events.publish(&sid, &run_id, say);
+            st.app.events.publish(&sid, &run_id, error);
+        }
+        None => st.app.publish_outcome(&sid, &run_id, outcome.as_deref()),
+    }
     // Nothing is learned from a spoken turn or from a pull request's findings: neither is the owner's typing.
     if let (Ok(text), Turn::Typed | Turn::Phone | Turn::SelfStarted) = (&outcome, turn) {
         let learned = agent.learn(&session, &message, text).await;

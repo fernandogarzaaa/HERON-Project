@@ -39,7 +39,13 @@ pub(super) fn is_local(base_url: &str) -> bool {
 
 pub(super) async fn get_settings(State(st): super::S) -> super::ApiResult {
     let cfg = st.app.cfg();
-    let key_source = cfg.key_with_source().map_or("none", |(_, source)| source);
+    // Which key a call would really use: one entered here comes ahead of one found in the environment.
+    let key_source = match cfg.api_key_from() {
+        Some((_, crate::config::KeyFrom::Environment(_))) => "environment",
+        Some(_) => "saved",
+        None if cfg.llm.account.is_empty() && cfg.stored_api_key().is_some() => "saved",
+        None => "none",
+    };
     let providers: Vec<Value> = crate::cli_llm::providers().iter().map(|s| json!({"id": s.id, "name": s.display_name, "auth": s.auth_kind, "cost": s.cost_note, "login": s.login_command, "experimental": s.experimental})).collect();
     let mut settings = json!({
         "name": cfg.agent.name, "base_url": cfg.llm.base_url, "model": cfg.llm.model, "fast_model": cfg.llm.fast_model,
@@ -95,32 +101,52 @@ pub(crate) fn save_settings(app: &App, body: &Value) -> std::result::Result<bool
     apply_settings(body, &mut preview)?;
     super::voice::check_voice_settings(app, body, &preview.agent)?;
     let text = |k: &str| body.get(k).and_then(|v| v.as_str()).map(|s| s.trim().to_string());
+    // Read before the key is touched, so a bad value here changes nothing.
+    let ceilings = channel_ceilings_from(body)?;
+    let mode = text("mode").map(|v| Mode::parse(&v)).transpose()?;
     // `"remove_api_key": true` deletes the saved key (the Mac's Settings › Model › Remove). An empty
     // `api_key` still keeps it, so a form that never touched the field cannot clear it by accident.
-    if body.get("remove_api_key").and_then(Value::as_bool) == Some(true) {
+    // The key as it was, so that a save that fails leaves it with the address it was entered for.
+    let new_key = text("api_key").filter(|k| !k.is_empty());
+    let removes = body.get("remove_api_key").and_then(Value::as_bool) == Some(true);
+    let key_before = (new_key.is_some() || removes).then(|| app.cfg().stored_api_key().unwrap_or_default());
+    if removes {
         app.cfg().store_api_key("")?;
     }
-    if let Some(key) = text("api_key").filter(|k| !k.is_empty()) {
+    if let Some(key) = new_key {
         app.cfg().store_api_key(&key)?;
+        // A new key starts with a clean record: whatever the last one was refused for is over.
+        let _ = crate::accounts::clear_limit(&app.store, crate::accounts::SETTINGS);
     }
     // Applied to the settings as they are when they are saved, never to a copy held across an await.
     // A mode chosen here is made live under the save's lock, so it ends as the file says, and it is
     // the user's explicit choice, so it is written even when `--mode` already set the same one.
     // Channel ceilings are stored for the desktop settings screen only. A channel turn
     // cannot raise its own ceiling; it reads the row this endpoint writes.
-    let ceilings = channel_ceilings_from(body)?;
-    let mode = text("mode").map(|v| Mode::parse(&v)).transpose()?;
     let chosen: &[&str] = if mode.is_some() { &["permissions.mode"] } else { &[] };
     let mut restart_browser = false;
-    app.update_config_choosing(ConfigChange::try_edit(|cfg| {
+    let saved = app.update_config_choosing(ConfigChange::try_edit(|cfg| {
         restart_browser = body.get("browser_visible").and_then(|v| v.as_bool()).is_some_and(|v| v != cfg.agent.browser_visible)
             || body.get("browser_minimized").and_then(|v| v.as_bool()).is_some_and(|v| v != cfg.agent.browser_minimized);
         apply_settings(body, cfg).map_err(|e| anyhow::anyhow!(e.1))?;
+        // A key entered here belongs to the service it was entered for, and from now on comes ahead
+        // of any key in the environment. Removing it forgets that too.
+        if body.get("api_key").and_then(Value::as_str).is_some_and(|k| !k.trim().is_empty()) {
+            cfg.llm.key_saved_for = crate::accounts::origin(&cfg.llm.base_url).unwrap_or_default();
+        } else if body.get("remove_api_key").and_then(Value::as_bool) == Some(true) {
+            cfg.llm.key_saved_for.clear();
+        }
         // Checked again under the config lock, against the settings as they are now: two requests
         // that each passed on their own copy (one picking the cloned voice, one turning Agent Link
         // on) cannot both be saved.
         super::voice::check_voice_settings(app, body, &cfg.agent).map_err(|e| anyhow::anyhow!(e.1))
-    }).setting_mode(mode), chosen)?;
+    }).setting_mode(mode), chosen);
+    if let (Err(_), Some(before)) = (&saved, &key_before) {
+        if let Err(e) = app.cfg().store_api_key(before) {
+            eprintln!("heron: the settings were not saved, and the earlier API key could not be put back: {e:#}");
+        }
+    }
+    saved?;
     app.policy.set_local_review(app.cfg().agent.local_reviewer);
     // Turning Agent Link off deletes the face and voice templates, so turning it on again starts
     // with enrollment.
@@ -173,11 +199,8 @@ pub(super) fn apply_settings(body: &Value, cfg: &mut Config) -> std::result::Res
         }
         cfg.llm.move_to(v);
     }
-    if text("api_key").is_some_and(|k| !k.is_empty()) {
-        if !cfg.llm.endpoint_takes_a_key() {
-            return Err(super::bad("This address starts with http://, so the key would travel unprotected. Use an https:// address."));
-        }
-        cfg.llm.key_for = crate::accounts::origin(&cfg.llm.base_url).unwrap_or_default();
+    if text("api_key").is_some_and(|k| !k.is_empty()) && !cfg.llm.endpoint_takes_a_key() {
+        return Err(super::bad("This address starts with http://, so the key would travel unprotected. Use an https:// address."));
     }
     if let Some(v) = text("model").filter(|v| !v.is_empty()) {
         cfg.llm.model = v;

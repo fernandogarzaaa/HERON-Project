@@ -7,6 +7,7 @@ public enum TalkBlock: Equatable, Sendable {
     case microphoneDenied
     case speechDenied
     case speechUnavailable
+    case noMicrophone
 
     public var message: String {
         switch self {
@@ -16,6 +17,8 @@ public enum TalkBlock: Equatable, Sendable {
             "Heron can't use speech recognition. Turn it on in System Settings. What you say is turned into text on this Mac."
         case .speechUnavailable:
             "Speech recognition on this Mac isn't available, so Talk stays off. Nothing was recorded."
+        case .noMicrophone:
+            "This Mac has no microphone connected. Connect one, then turn Talk on again."
         }
     }
 
@@ -25,7 +28,7 @@ public enum TalkBlock: Equatable, Sendable {
             URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
         case .speechDenied:
             URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition")
-        case .speechUnavailable:
+        case .speechUnavailable, .noMicrophone:
             nil
         }
     }
@@ -33,7 +36,7 @@ public enum TalkBlock: Equatable, Sendable {
     public var actionTitle: String? {
         switch self {
         case .microphoneDenied, .speechDenied: "System Settings"
-        case .speechUnavailable: nil
+        case .speechUnavailable, .noMicrophone: nil
         }
     }
 }
@@ -219,7 +222,7 @@ public final class VoiceStore {
                 block = nil
             } catch {
                 end()
-                block = .speechUnavailable
+                block = error as? VoiceSessionError == .noMicrophone ? .noMicrophone : .speechUnavailable
             }
         case .microphoneDenied:
             end()

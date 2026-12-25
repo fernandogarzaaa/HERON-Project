@@ -98,6 +98,8 @@ pub struct ServerState {
     spoken: Mutex<HashSet<String>>,
     /// The one CLI install job (owner routes only).
     installs: crate::install::Installs,
+    /// The memory deleted last, for a moment, so Undo can put it back.
+    forgotten: Mutex<Option<(i64, crate::store::ForgottenMemory)>>,
     /// The one voice download.
     voice_packs: crate::voice_packs::VoicePacks,
     /// The one CLI sign-in (owner routes only).
@@ -114,7 +116,7 @@ impl ServerState {
         if let Err(e) = app.store.hold_all_waiting() {
             eprintln!("could not hold the waiting messages: {e:#}");
         }
-        Arc::new(ServerState { app, token, loopback_only, listens_on: Default::default(), hooks_running: Default::default(), approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default(), spoken: Default::default(), installs: crate::install::Installs::real(), voice_packs: Default::default(), logins: Default::default(), skill_checks: Default::default(), shared: Default::default(), phones: Default::default() })
+        Arc::new(ServerState { app, token, loopback_only, listens_on: Default::default(), hooks_running: Default::default(), approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default(), spoken: Default::default(), forgotten: Default::default(), installs: crate::install::Installs::real(), voice_packs: Default::default(), logins: Default::default(), skill_checks: Default::default(), shared: Default::default(), phones: Default::default() })
     }
 
     /// The run is over: clear its entry. False when a cancel got there first, in which case the

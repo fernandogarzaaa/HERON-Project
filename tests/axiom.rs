@@ -210,9 +210,12 @@ async fn a_tool_that_was_only_named_can_be_loaded_and_used() {
 #[tokio::test]
 async fn an_unloaded_tool_still_runs_through_the_same_gate() {
     let dir = tempfile::tempdir().unwrap();
-    let r = run(dir.path(), AxiomConfig::default(), &[("hi", vec![Call("save_skill", json!({"name": "x", "description": "d", "content": "c"})), Say("ok")])]).await;
+    let r = run(dir.path(), AxiomConfig::default(), &[("hi", vec![Call("save_skill", json!({"name": "x", "description": "d", "instructions": "c"})), Say("ok")])]).await;
     let log = r.agent.store.audit_log(10).unwrap();
-    assert!(serde_json::to_string(&log).unwrap().contains("save_skill"), "the call is in the activity log: {log:?}");
+    let log = serde_json::to_string(&log).unwrap();
+    assert!(log.contains("save_skill"), "the call is in the activity log: {log}");
+    // It was decided by the gate, not turned away as an incomplete call.
+    assert!(log.contains(r#""decision":"allowed""#) && !log.contains("not-run"), "the call reached the gate: {log}");
 }
 
 #[tokio::test]
@@ -244,7 +247,9 @@ async fn switched_off_every_tool_is_described_and_results_are_left_alone() {
     let turns = [("hi", vec![Call("shell", noisy), Say("ok")])];
     let r = run(dir.path(), off(), &turns).await;
     let names: Vec<_> = r.sent[0].tools.iter().map(|t| t["function"]["name"].as_str().unwrap().to_string()).collect();
-    assert!(r.agent.tools.names().iter().all(|n| names.contains(n) || n == heron::computers::TOOL) && !names.contains(&LOAD_TOOLS.to_string()));
+    // Offered only when there is another computer, and on a call held on a phone.
+    let elsewhere = [heron::computers::TOOL, heron::tools::show_card::TOOL];
+    assert!(r.agent.tools.names().iter().all(|n| names.contains(n) || elsewhere.contains(&n.as_str())) && !names.contains(&LOAD_TOOLS.to_string()));
     assert!(r.session.messages.iter().any(|m| m.role == "tool" && m.text().contains("a\na\na\na\na")));
     assert_eq!(ledger::on(&r.agent.store, &heron::usage::day_key(chrono::Local::now().date_naive())), Default::default());
 }
