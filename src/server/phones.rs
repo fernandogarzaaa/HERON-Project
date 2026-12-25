@@ -262,6 +262,8 @@ fn router(st: Arc<super::ServerState>) -> Router {
         .route("/looks/{id}/describe", post(super::looks::describe))
         .route("/voices", get(super::voice::list_voices))
         .route("/voice/speak", get(super::voice::voice_speak))
+        .merge(super::clones::routes())
+        .merge(super::voice::pack_routes())
         .route("/voice/utterance", post(utterance))
         .route("/sessions", get(super::chat::list_sessions))
         .route("/sessions/{id}", get(super::chat::get_session))
@@ -551,7 +553,7 @@ pub(super) mod tests {
     async fn the_door_serves_a_paired_phone_and_only_what_is_meant_for_one() {
         let mac = mac(vec![], |_| {}).await;
         let phone = mac.pair().await;
-        for path in ["/phone", "/today", "/office", "/jobs/finished", "/looks", "/voices", "/sessions", "/approvals", "/approvals/live"] {
+        for path in ["/phone", "/today", "/office", "/jobs/finished", "/looks", "/voices", "/voices/packs", "/voices/chosen", "/voices/clones", "/sessions", "/approvals", "/approvals/live"] {
             assert_eq!(phone.send("GET", path, Value::Null).await.status(), 200, "{path}");
             for key in ["", "mac-token", "x"] {
                 assert_eq!(mac.call("GET", path, key, Value::Null).await.status(), 401, "{path} with {key:?}");

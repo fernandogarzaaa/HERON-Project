@@ -8,6 +8,7 @@ mod looks;
 mod office;
 mod auth;
 mod chat;
+mod clones;
 mod computers;
 mod copies;
 mod look_after;
@@ -89,6 +90,8 @@ pub struct ServerState {
     installs: crate::install::Installs,
     /// The one voice download.
     voice_packs: crate::voice_packs::VoicePacks,
+    /// Copying a person's voice, one at a time.
+    studio: Arc<crate::voice_clones::Studio>,
     /// The one CLI sign-in (owner routes only).
     logins: crate::cli_login::Logins,
     skill_checks: team::SkillChecks,
@@ -103,7 +106,7 @@ impl ServerState {
         if let Err(e) = app.store.hold_all_waiting() {
             eprintln!("could not hold the waiting messages: {e:#}");
         }
-        Arc::new(ServerState { app, token, loopback_only, approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default(), spoken: Default::default(), installs: crate::install::Installs::real(), voice_packs: Default::default(), logins: Default::default(), skill_checks: Default::default(), shared: Default::default(), phones: Default::default() })
+        Arc::new(ServerState { app, token, loopback_only, approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default(), spoken: Default::default(), installs: crate::install::Installs::real(), voice_packs: Default::default(), studio: Default::default(), logins: Default::default(), skill_checks: Default::default(), shared: Default::default(), phones: Default::default() })
     }
 
     /// The run is over: clear its entry. False when a cancel got there first, in which case the

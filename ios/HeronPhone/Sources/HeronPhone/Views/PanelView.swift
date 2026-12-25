@@ -35,6 +35,7 @@ struct PanelView: View {
         switch panel {
         case .bot(let id): bot(id)
         case .ask(let id): ask(id)
+        case .voice(let id): VoicePicker(model: model, agent: id)
         case .outfits(let id): Outfits(model: model, agent: id) { act(.wear($0, id)) }
         case .caught(let done): caught(done)
         case .hat(let done): hat(done)
@@ -71,6 +72,7 @@ struct PanelView: View {
             Button { act(.call(id)) } label: { Label("Call", systemImage: "phone") }.buttonStyle(WideButton()).disabled(model.status != .awake)
             Button { act(.show(.outfits(id))) } label: { Label("Outfits", systemImage: "tshirt") }.buttonStyle(WideButton(quiet: true)).disabled(model.status != .awake)
         }
+        Button { act(.show(.voice(id))) } label: { Label(model.chosenVoices[id].map { "Voice: \($0.title)" } ?? "Voice", systemImage: "waveform") }.buttonStyle(WideButton(quiet: true)).disabled(model.status != .awake)
         if let job { Button("Read along") { act(.read(job)) }.fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 44) }
     }
 

@@ -307,15 +307,15 @@ fn explain(why: &str, place: Place) -> String {
 /// Speech for `text` in the agent's voice, 24 kHz mono, or None when it can only write.
 pub type Speak = Arc<dyn Fn(&App, &str, &str) -> Option<Vec<f32>> + Send + Sync>;
 
-/// The agent's own voice, rendered on this computer. An agent that speaks with the owner's cloned
-/// voice writes instead: in a call, others could take it for the owner.
+/// The agent's own voice, rendered on this computer. An agent that speaks with a voice
+/// cloned from a person writes instead: in a call, others could take it for that person.
 fn render_voice(app: &App, agent_id: &str, text: &str) -> Option<Vec<f32>> {
     let cfg = app.cfg();
     let voice = match agent_id {
         "heron" => crate::voices::AgentVoice { engine: cfg.agent.voice_engine.clone(), voice_id: cfg.agent.voice_id.clone() },
         id => crate::agents::list(&app.store).ok()?.into_iter().find(|a| a.id == id)?.voice,
     };
-    if crate::voices::is_owner_clone(&voice) {
+    if crate::voices::is_clone(&voice) {
         return None;
     }
     let (plan, _) = crate::speech::prepare(&cfg.home, &voice, false).ok()?;

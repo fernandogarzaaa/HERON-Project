@@ -29,6 +29,7 @@ public actor DemoLink: HeronLink {
     /// What works in each conversation, and on what.
     private var working = ["demo-pictures": ("willow", "site/pictures.md"), "demo-dark": ("reed", "Comparing colours"), "demo-mail": ("mango", "Reading 12 emails")]
     private var clothes: [String: AgentLook]
+    private var chosen = DemoVoices.first.compactMapValues { id in DemoVoices.all.first { $0.id == id } }
     private var listeners: [UUID: AsyncThrowingStream<HeronEvent, Error>.Continuation] = [:]
 
     public init() {
@@ -79,7 +80,17 @@ public actor DemoLink: HeronLink {
     public func card(for need: Need) throws -> ApprovalCard { throw LinkError.refused("The demo has nothing to sign.") }
     public func allow(_ card: ApprovalCard, signature: Data) {}
 
-    public func speak(_ text: String, agent: String) -> Data? { DemoVoices.sound(text, voice: DemoVoices.first[agent] ?? "af_heart") }
+    public func speak(_ text: String, agent: String) -> Data? { DemoVoices.sound(text, voice: chosen[agent]?.id ?? "af_heart") }
+
+    public func voices() -> [Voice] { DemoVoices.all }
+    public func chosenVoices() -> [String: Voice] { chosen }
+    public func sample(_ voice: Voice) -> Data? { DemoVoices.sound(DemoVoices.sample, voice: voice.id) }
+    public func choose(_ voice: Voice, agent: String) -> Voice {
+        chosen[agent] = voice
+        return voice
+    }
+
+    public func cloning() -> Cloning { Cloning(available: false, ready: false, agentLink: false, download: .init(running: false, received: 0, bytes: 0), clones: []) }
 
     public func answer(_ need: Need, allow: Bool) {
         asks.removeAll { $0.id == need.id }

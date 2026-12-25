@@ -38,7 +38,7 @@ final class PhoneCall: AvatarVoice {
     private static let quiet: TimeInterval = 300
 
     private struct Piece { let text: String; let sound: Task<Spoken?, Never> }
-    private struct Off: LocalizedError { var errorDescription: String? }
+    struct Off: LocalizedError { var errorDescription: String? }
 
     @ObservationIgnored private let model: PhoneModel
     @ObservationIgnored private let sound = CallSound()
@@ -177,15 +177,16 @@ final class PhoneCall: AvatarVoice {
         if Date.now.timeIntervalSince(lastSound) >= Self.quiet { end("Your call ended because nobody spoke for five minutes.") }
     }
 
-    private static func recognizer() async throws -> SFSpeechRecognizer {
+    /// Turns speech into words on this phone. Asks for what it needs. Without `language` it hears the phone's own.
+    static func recognizer(_ language: Locale? = nil) async throws -> SFSpeechRecognizer {
         #if targetEnvironment(simulator)
         // Its microphone is the Mac's, and without the Mac's own permission opening it ends the app.
-        throw Off(errorDescription: "The simulator has no microphone. Call from a real iPhone.")
+        throw Off(errorDescription: "The simulator has no microphone. Use a real iPhone.")
         #else
         guard await AVAudioApplication.requestRecordPermission() else { throw Off(errorDescription: "\(AppName.text) can't use the microphone. Turn it on in the Settings app, under \(AppName.text).") }
         let answer = await withCheckedContinuation { (done: CheckedContinuation<SFSpeechRecognizerAuthorizationStatus, Never>) in SFSpeechRecognizer.requestAuthorization { done.resume(returning: $0) } }
         guard answer == .authorized else { throw Off(errorDescription: "\(AppName.text) can't turn speech into words. Turn on Speech Recognition in the Settings app, under \(AppName.text).") }
-        guard let made = SFSpeechRecognizer(), made.supportsOnDeviceRecognition else { throw Off(errorDescription: "This phone can't recognize speech by itself in your language, so calls don't work here.") }
+        guard let made = language.map({ SFSpeechRecognizer(locale: $0) }) ?? SFSpeechRecognizer(), made.supportsOnDeviceRecognition else { throw Off(errorDescription: "This phone can't recognize \(language == nil ? "speech in your language" : "English speech") by itself, so this doesn't work here.") }
         return made
         #endif
     }

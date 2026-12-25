@@ -3,21 +3,22 @@
 use super::*;
 
 /// What `POST /api/settings` may not do to voices, checked against the settings as they would be:
-/// Heron's own voice must be a real, allowed choice, and Agent Link cannot meet the owner's cloned
+/// Heron's own voice must be a real, allowed choice, and Agent Link cannot meet a cloned
 /// voice, whether the voice is picked after the switch or the switch after the voice.
 pub(super) fn check_voice_settings(app: &App, body: &Value, would_be: &crate::config::AgentConfig) -> std::result::Result<(), super::ApiError> {
     let sets = |k: &str| body.get(k).is_some();
     let voice = crate::voices::AgentVoice { engine: would_be.voice_engine.clone(), voice_id: would_be.voice_id.clone() };
     if sets("voice_engine") || sets("voice_id") {
         crate::voices::validate_voice_for(&voice, crate::agents::owner_voice_recorded(&app.store), would_be.agent_link).map_err(|e| super::bad(&e.to_string()))?;
+        crate::voice_clones::check(&app.store, &voice).map_err(|e| super::bad(&e.to_string()))?;
     }
     if would_be.agent_link && body.get("agent_link").and_then(|v| v.as_bool()) == Some(true) {
-        let mut users = crate::agents::owner_voice_users(&app.store);
-        if crate::voices::is_owner_clone(&voice) {
+        let mut users = crate::agents::clone_users(&app.store);
+        if crate::voices::is_clone(&voice) {
             users.insert(0, would_be.name.clone());
         }
         if !users.is_empty() {
-            return Err(super::bad(&format!("Agent Link can't turn on while {} speaks with your own cloned voice. {}", users.join(" and "), crate::voices::OWNER_LINK_MESSAGE)));
+            return Err(super::bad(&format!("Agent Link can't turn on while {} speaks with a cloned voice. {}", users.join(" and "), crate::voices::CLONE_LINK_MESSAGE)));
         }
     }
     Ok(())
@@ -87,16 +88,17 @@ pub(super) async fn voice_speak(State(st): super::S, Query(q): Query<SpeakQuery>
             // An engine this build does not have is no mistake of the caller's: like a saved voice of
             // that engine, it gets the 503 below, with the reason.
             let absent = matches!(voice.engine.as_str(), crate::voices::KOKORO | crate::voices::POCKET) && !crate::voices::engine_linked(&voice.engine);
-            if !absent || crate::voices::is_owner_clone(&voice) {
+            if !absent || crate::voices::is_clone(&voice) {
                 crate::voices::validate_voice_for(&voice, owner_ready, cfg.agent.agent_link).map_err(|e| super::bad(&e.to_string()))?;
             }
+            crate::voice_clones::check(&st.app.store, &voice).map_err(|e| super::bad(&e.to_string()))?;
             voice
         }
         _ => return Err(super::bad("engine and voice_id go together")),
     };
     // A cloned voice would sound like the owner to Heron's own microphone (T1).
-    if cfg.agent.agent_link && crate::voices::is_owner_clone(&voice) {
-        return Ok(voice_unavailable(crate::voices::OWNER_LINK_MESSAGE));
+    if cfg.agent.agent_link && crate::voices::is_clone(&voice) {
+        return Ok(voice_unavailable(crate::voices::CLONE_LINK_MESSAGE));
     }
     let (home, espeak) = (cfg.home.clone(), cfg.agent.espeak_path.clone());
     // Checking a model hashes it, and espeak-ng and the model run for a while: none of it on the runtime.
@@ -182,6 +184,8 @@ pub(super) async fn list_voices(State(st): super::S) -> super::ApiResult {
     if owner_ready && !cfg.agent.agent_link {
         voices.push(voice(crate::voices::POCKET, crate::voices::OWNER));
     }
+    let clones = if cfg.agent.agent_link { vec![] } else { crate::voice_clones::list(&st.app.store) };
+    voices.extend(clones.iter().map(|c| c.voice()));
     let (voices, statuses, installed) = tokio::task::spawn_blocking(move || {
         let installed = crate::speech::installed(&home, &voices, owner_ready);
         (voices, crate::speech::engine_statuses(&home), installed)
@@ -193,8 +197,12 @@ pub(super) async fn list_voices(State(st): super::S) -> super::ApiResult {
         .iter()
         .zip(installed)
         .map(|(v, installed)| {
-            let name = if v.voice_id == crate::voices::OWNER { "My own voice".to_string() } else { crate::voices::display_name(&v.engine, &v.voice_id) };
-            json!({"engine": v.engine, "id": v.voice_id, "name": name, "installed": installed})
+            let name = match clones.iter().find(|c| c.id == v.voice_id) {
+                Some(clone) => clone.title(),
+                None if v.voice_id == crate::voices::OWNER => "My own voice".to_string(),
+                None => crate::voices::display_name(&v.engine, &v.voice_id),
+            };
+            json!({"engine": v.engine, "id": v.voice_id, "name": name, "installed": installed, "cloned": crate::voices::is_clone(v)})
         })
         .collect();
     Ok(Json(json!({"engines": engines, "voices": voices})))
@@ -206,23 +214,54 @@ pub(super) async fn voice_packs(State(st): super::S) -> super::ApiResult {
     Ok(Json(status.map_err(|e| anyhow::anyhow!("reading the voices stopped: {e}"))?))
 }
 
-/// One of the two: `pack` is a pack's id or `all`, `voice_id` a single Kokoro voice.
+/// One of the three: `pack` is a pack's id or `all`, `voice_id` a single Kokoro voice, `engine` what copies voices.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct DownloadBody {
     pack: Option<String>,
     voice_id: Option<String>,
+    engine: Option<String>,
+}
+
+impl DownloadBody {
+    fn want(self) -> std::result::Result<crate::voice_packs::Want, super::ApiError> {
+        use crate::voice_packs::Want;
+        match (self.pack, self.voice_id, self.engine) {
+            (Some(pack), None, None) if pack == "all" => Ok(Want::All),
+            (Some(pack), None, None) => Ok(Want::Pack(pack)),
+            (None, Some(id), None) => Ok(Want::Voice(id)),
+            (None, None, Some(id)) => Ok(Want::Engine(id)),
+            _ => Err(super::bad("Say which voices you mean.")),
+        }
+    }
+}
+
+fn pack_error(e: crate::voice_packs::StartError) -> super::ApiError {
+    use crate::voice_packs::StartError;
+    match e {
+        StartError::Busy => super::ApiError(StatusCode::CONFLICT, "Voices are already downloading. Wait for that or cancel it.".into()),
+        StartError::Unknown => super::ApiError(StatusCode::NOT_FOUND, "Heron does not know these voices.".into()),
+        StartError::Unavailable => super::ApiError(StatusCode::CONFLICT, "These voices need a Mac with Apple silicon.".into()),
+        StartError::Disk(why) => super::ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("The voices could not be removed: {why}")),
+    }
+}
+
+/// Remove downloaded voices or an engine. A voice that someone speaks with stays.
+pub(super) async fn remove_voices(State(st): super::S, Json(body): Json<DownloadBody>) -> super::ApiResult {
+    let want = body.want()?;
+    let name = format!("{want:?}");
+    let mut used = vec![voice_for(&st.app, &st.app.cfg(), None)?];
+    used.extend(crate::agents::list(&st.app.store)?.into_iter().map(|a| a.voice));
+    let state = st.clone();
+    let removed = tokio::task::spawn_blocking(move || state.voice_packs.remove(&state.app.cfg().home, &want, &used)).await;
+    removed.map_err(|e| anyhow::anyhow!("removing the voices stopped: {e}"))?.map_err(pack_error)?;
+    st.app.store.audit("voices", "voices.remove", &name, "user-local", "");
+    voice_packs(State(st)).await
 }
 
 /// Start a download the owner asked for. No tool calls this route, so a model never starts one.
 pub(super) async fn download_voices(State(st): super::S, Json(body): Json<DownloadBody>) -> std::result::Result<(StatusCode, Json<Value>), super::ApiError> {
-    use crate::voice_packs::{StartError, Want};
-    let want = match (body.pack, body.voice_id) {
-        (Some(pack), None) if pack == "all" => Want::All,
-        (Some(pack), None) => Want::Pack(pack),
-        (None, Some(id)) => Want::Voice(id),
-        _ => return Err(super::bad("Say which voices to download.")),
-    };
+    let want = body.want()?;
     let name = format!("{want:?}");
     let (state, runtime) = (st.clone(), tokio::runtime::Handle::current());
     // Finding out what is missing reads files.
@@ -232,15 +271,9 @@ pub(super) async fn download_voices(State(st): super::S, Json(body): Json<Downlo
     })
     .await
     .map_err(|e| anyhow::anyhow!("reading the voices stopped: {e}"))?;
-    match started {
-        Ok(()) => {
-            st.app.store.audit("voices", "voices.download", &name, "user-local", "");
-            Ok((StatusCode::ACCEPTED, voice_packs(State(st)).await?))
-        }
-        Err(StartError::Busy) => Err(super::ApiError(StatusCode::CONFLICT, "Voices are already downloading. Wait for that or cancel it.".into())),
-        Err(StartError::Unknown) => Err(super::ApiError(StatusCode::NOT_FOUND, "Heron does not know these voices.".into())),
-        Err(StartError::Unavailable) => Err(super::ApiError(StatusCode::CONFLICT, "Kokoro voices need a Mac with Apple silicon.".into())),
-    }
+    started.map_err(pack_error)?;
+    st.app.store.audit("voices", "voices.download", &name, "user-local", "");
+    Ok((StatusCode::ACCEPTED, voice_packs(State(st)).await?))
 }
 
 pub(super) async fn cancel_voices(State(st): super::S) -> std::result::Result<StatusCode, super::ApiError> {
@@ -441,5 +474,12 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
         .route("/voice/look/{id}", post(post_look).layer(axum::extract::DefaultBodyLimit::max(crate::link::look::MAX_FRAME_BYTES + 1)))
         .route("/link/enrollment", post(post_enrollment).get(get_enrollment).delete(delete_enrollment))
         .route("/voices", get(list_voices))
+        .merge(pack_routes())
+}
+
+/// The phone has these too: what it can choose from is what the computer holds.
+pub(super) fn pack_routes() -> Router<Arc<super::ServerState>> {
+    Router::new()
         .route("/voices/packs", get(voice_packs).post(download_voices).delete(cancel_voices))
+        .route("/voices/packs/remove", post(remove_voices))
 }

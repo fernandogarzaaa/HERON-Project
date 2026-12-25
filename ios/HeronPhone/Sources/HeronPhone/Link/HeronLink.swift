@@ -23,6 +23,21 @@ public protocol HeronLink: Sendable {
     func describe(_ words: String, agent: String, from look: AgentLook) async throws -> Fitting
     /// A sentence in the agent's own voice: 16-bit little-endian samples, mono, 24,000 a second. Nil when the computer can't speak it.
     func speak(_ text: String, agent: String) async throws -> Data?
+    /// The voices of the computer, and by agent the ones they speak with.
+    func voices() async throws -> [Voice]
+    func chosenVoices() async throws -> [String: Voice]
+    func choose(_ voice: Voice, agent: String) async throws -> Voice
+    /// A few words in a voice, as `speak` gives them.
+    func sample(_ voice: Voice) async throws -> Data?
+    func cloning() async throws -> Cloning
+    /// Have the computer download what it needs to copy a voice.
+    func downloadCloning() async throws
+    /// The texts to read aloud. `mine` says that it is the owner's own voice.
+    func startClone(_ name: String, mine: Bool) async throws -> Reading
+    /// One text as it was read. The last one gives the copy.
+    func read(_ reading: Reading, page: Int, heard: String, sound: Data) async throws -> Voice?
+    func stopClone() async throws
+    func deleteClone(_ id: String) async throws
     /// Say something to an agent on a call. The first event says who took it, the rest is the answer.
     func say(_ said: Said) async throws -> AsyncThrowingStream<HeronEvent, Error>
     /// Send a message and return the conversation it went to. Without `session` a new one starts.
@@ -193,7 +208,7 @@ public actor ComputerLink: HeronLink {
         return data
     }
 
-    private func call(_ path: String, body: Data? = nil) async throws -> Data {
+    func call(_ path: String, body: Data? = nil) async throws -> Data {
         let request = Self.request(try await address(), path, key: computer.key, body: body)
         do { return try await Self.fetch(request, session) } catch LinkError.unreachable {
             // The phone may have changed networks. Only a question is safe to ask twice.
@@ -203,7 +218,11 @@ public actor ComputerLink: HeronLink {
         }
     }
 
-    private func get<T: Decodable>(_ type: T.Type, _ path: String) async throws -> T { try Wire.decode(type, try await call(path)) }
+    func delete(_ path: String) async throws {
+        _ = try await Self.fetch(Self.request(try await address(), path, method: "DELETE", key: computer.key), session)
+    }
+
+    func get<T: Decodable>(_ type: T.Type, _ path: String) async throws -> T { try Wire.decode(type, try await call(path)) }
 
     private struct Message: Encodable { var message: String; var session_id: String?; var agent: String? }
 
@@ -280,7 +299,10 @@ public actor ComputerLink: HeronLink {
     }
 
     public func speak(_ text: String, agent: String) async throws -> Data? {
-        let query = [URLQueryItem(name: "text", value: text), URLQueryItem(name: "agent_id", value: agent)]
+        try await sound([URLQueryItem(name: "text", value: text), URLQueryItem(name: "agent_id", value: agent)])
+    }
+
+    func sound(_ query: [URLQueryItem]) async throws -> Data? {
         let request = Self.request(try await address(), "/voice/speak", query: query, key: computer.key)
         let (data, response) = try await session.data(for: request)
         // 503: no voice is installed there, or the chosen one is the Mac's own.
@@ -307,7 +329,7 @@ public actor ComputerLink: HeronLink {
         if let address {
             _ = try await call("/phone/push", body: JSONEncoder().encode(address))
         } else {
-            _ = try await Self.fetch(Self.request(try await self.address(), "/phone/push", method: "DELETE", key: computer.key), session)
+            try await delete("/phone/push")
         }
     }
 
