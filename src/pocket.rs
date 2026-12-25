@@ -134,7 +134,9 @@ mod tests {
     use crate::speech::{accept_model, POCKET_BRIA_SHA256, POCKET_FILES};
     use crate::voices::{AgentVoice, POCKET};
 
+    /// Speaks with the real engine, unpacked into `/tmp/pocket`. Run it with `--ignored`.
     #[test]
+    #[ignore = "needs the Pocket engine's archive unpacked in /tmp/pocket"]
     fn pocket_speaks_in_the_live_session() {
         let src = Path::new("/tmp/pocket/sherpa-onnx-pocket-tts-int8-2026-01-26");
         let home = tempfile::tempdir().unwrap();

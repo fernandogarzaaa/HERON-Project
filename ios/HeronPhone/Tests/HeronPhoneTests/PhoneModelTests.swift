@@ -1,5 +1,6 @@
 import CryptoKit
 import HeronAvatar
+import HeronPlaces
 import XCTest
 @testable import HeronPhone
 
@@ -36,6 +37,15 @@ extension HeronLink {
     func looks() async throws -> [String: AgentLook] { throw LinkError.unreachable }
     func wear(_ look: AgentLook, agent: String) async throws { throw LinkError.unreachable }
     func describe(_ words: String, agent: String, from look: AgentLook) async throws -> Fitting { throw LinkError.unreachable }
+    func place() async throws -> HeronPlace { throw LinkError.unreachable }
+    func settle(in place: HeronPlace) async throws { throw LinkError.unreachable }
+    func imagine(_ words: String, from place: HeronPlace) async throws -> ImaginedPlace { throw LinkError.unreachable }
+    func starters() async throws -> [Starter] { throw LinkError.unreachable }
+    func drawUp(_ words: String, from draft: BotDraft?) async throws -> DrawnBot { throw LinkError.unreachable }
+    func add(_ bot: BotDraft) async throws -> String { throw LinkError.unreachable }
+    func models() async throws -> ModelMenu { throw LinkError.unreachable }
+    func models(of account: String) async throws -> [String] { throw LinkError.unreachable }
+    func switchModel(of bot: String, to pick: ModelPick) async throws { throw LinkError.unreachable }
     func speak(_ text: String, agent: String) async throws -> Data? { throw LinkError.unreachable }
     func say(_ said: Said) async throws -> AsyncThrowingStream<HeronEvent, Error> { throw LinkError.unreachable }
 }
@@ -188,6 +198,53 @@ final class PhoneModelTests: XCTestCase {
         model.resume()
         await until("told") { model.status == .notPaired("Pair it again.") }
         XCTAssertEqual(model.computers.count, 1, "the owner decides whether to forget it")
+    }
+
+    func testThePlaceIsKeptOnTheComputerAndHere() async {
+        let model = await demo()
+        XCTAssertEqual(model.place, HeronPlace())
+        let made = await model.imagine("a beach", from: model.place)
+        XCTAssertNotNil(made)
+        XCTAssertEqual(model.place, HeronPlace(), "it is only tried")
+        var beach = HeronPlace().moved(to: "beach")
+        beach.hour = "dusk"
+        let kept = await model.settle(in: beach)
+        XCTAssertTrue(kept)
+        await model.refresh()
+        XCTAssertEqual(model.place, beach)
+    }
+
+    func testANewBotJoinsTheTeamOnce() async {
+        let model = await demo(), count = model.workers.count
+        guard var draft = await model.drawUp("someone for my bills", from: nil)?.draft else { return XCTFail("no draft") }
+        XCTAssertEqual(model.workers.count, count, "a draft is nobody yet")
+        draft.name = "Penny"
+        let id = await model.add(draft)
+        XCTAssertEqual(model.workers.first { $0.id == id }?.name, "Penny")
+        XCTAssertEqual(id.map(model.look), draft.look)
+        let twice = await model.add(draft)
+        XCTAssertNil(twice)
+        XCTAssertNotNil(model.problem)
+    }
+
+    func testABotMovesToAnotherModel() async {
+        let model = await demo(), pick = ModelPick(account: "chatgpt", model: "gpt-6-astra")
+        let kept = await model.switchModel(of: "reed", to: pick)
+        XCTAssertTrue(kept)
+        let menu = await model.models()
+        XCTAssertEqual(menu?.pick(of: "reed"), pick)
+        XCTAssertEqual(menu?.words(pick), "ChatGPT, gpt-6-astra")
+        XCTAssertEqual(menu.map { $0.pick(of: "heron") }, ModelPick())
+        XCTAssertNil(menu?.words(ModelPick(account: "gone")))
+    }
+
+    /// The computer decides what a bot may do, so nothing about that is sent.
+    func testABotDraftSaysOnlyWhoItIsAndHowItLooks() throws {
+        let sent = try JSONSerialization.jsonObject(with: JSONEncoder().encode(BotDraft(name: "Penny", title: "Money watcher", starter: "planner"))) as? [String: Any]
+        XCTAssertEqual(sent.map { Set($0.keys) }, ["name", "identity", "look", "starter"])
+        let answer = #"{"draft": {"name": "Max", "identity": {"title": "Cook", "personality": "", "expertise": ["soup"]}, "look": {"body": "bear"}}, "note": ""}"#
+        let read = try Wire.decode(DrawnBot.self, Data(answer.utf8)).draft
+        XCTAssertEqual([read.name, read.title, read.look.body, read.look.wear], ["Max", "Cook", "bear", "none"])
     }
 }
 

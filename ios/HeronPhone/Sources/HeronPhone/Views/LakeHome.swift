@@ -1,11 +1,12 @@
 #if os(iOS)
 import HeronAvatar
+import HeronPlaces
 import SwiftUI
 
 /// The whole app after pairing: Heron and the bots on their lake, and what they are really doing. Everything else comes up over it.
 struct LakeHome: View {
     /// What the panel at the bottom shows.
-    enum Panel: Equatable { case bot(String), ask(String), outfits(String), voice(String), caught(PhoneModel.Catch), hat(PhoneModel.Catch), book, everyone }
+    enum Panel: Equatable { case bot(String), ask(String), outfits(String), voice(String), caught(PhoneModel.Catch), hat(PhoneModel.Catch), book, everyone, place, newBot, mind(String) }
     /// What opens over the lake.
     enum Page: String, Identifiable {
         case conversation, settings
@@ -21,6 +22,9 @@ struct LakeHome: View {
     @State private var world: LakeWorld?
     @State private var sky = LakeSky.now
     @State private var panel: Panel?
+    /// A place or a look that is only tried, until it is kept or the panel goes.
+    @State private var tried: HeronPlace?
+    @State private var fitting: Dressed?
     @State private var words = ""
     @State private var said: (text: String, by: String)?
     @State private var hushes: Task<Void, Never>?
@@ -41,12 +45,28 @@ struct LakeHome: View {
 
     private var inCall: Bool { call.isOn && !call.isSmall }
 
+    private struct Dressed: Equatable { var id: String, look: AgentLook }
+
+    private var place: HeronPlace { tried ?? model.place }
+    /// The hour the place shows: the real one, unless the owner chose another.
+    private var hour: LakeSky { LakeSky(rawValue: place.hour) ?? sky }
+    private var isDark: Bool { hour.isDark || PlaceBook.shared.scenes[place.scene]?.dark == true }
+    private func look(of id: String) -> AgentLook { fitting?.id == id ? fitting?.look ?? model.look(of: id) : model.look(of: id) }
+
+    /// The panel has a box for words of its own.
+    private var isMaking: Bool {
+        switch panel {
+        case .outfits, .place, .newBot, .mind: true
+        default: false
+        }
+    }
+
     /// Whom the panel is about.
     private var focus: String? {
         switch panel {
-        case .bot(let id), .ask(let id), .outfits(let id), .voice(let id): id
+        case .bot(let id), .ask(let id), .outfits(let id), .voice(let id), .mind(let id): id
         case .caught(let done), .hat(let done): done.job.agent
-        case .book, .everyone, nil: nil
+        case .book, .everyone, .place, .newBot, nil: nil
         }
     }
 
@@ -56,7 +76,7 @@ struct LakeHome: View {
         ZStack(alignment: .bottom) {
             // The first panel takes a moment to be laid out. That happens here, behind the lake, and not while the camera moves.
             if warmsUp { PanelView(model: model, panel: .bot("heron"), most: size.height * 0.5, act: { _ in }).accessibilityHidden(true) }
-            LakeStage(world: world, sky: sky, still: still, tapped: tapped)
+            LakeStage(world: world, sky: hour, place: place, still: still, tapped: tapped)
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0; aim() }
             if !inCall {
                 if panel == nil { marks }
@@ -70,7 +90,7 @@ struct LakeHome: View {
             if let feathers { Feathers(fall: feathers).id(feathers.id).ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true) }
         }
         .foregroundStyle(Look.ink)
-        .preferredColorScheme(sky.isDark ? .dark : .light)
+        .preferredColorScheme(isDark ? .dark : .light)
         .onAppear(perform: open)
         .task {
             try? await Task.sleep(for: .seconds(1.5))
@@ -86,7 +106,10 @@ struct LakeHome: View {
             }
         }
         .onChange(of: shown) { sync() }
-        .onChange(of: panel) { aim(); sync(); next() }
+        .onChange(of: panel) {
+            (tried, fitting) = (nil, nil)
+            aim(); sync(); next()
+        }
         .onChange(of: inCall) { aim(); sync(); next() }
         .onChange(of: call.isOn) { _, on in
             Buzz.tap()
@@ -127,7 +150,7 @@ struct LakeHome: View {
 
     private func open() {
         guard world == nil else { return }
-        let made = LakeWorld(heron: model.look(of: "heron"), sky: sky)
+        let made = LakeWorld(heron: model.look(of: "heron"), sky: hour)
         made.voice = call
         made.onSplash = { Buzz.splash() }
         if size != .zero { made.fit(size) }
@@ -139,12 +162,12 @@ struct LakeHome: View {
 
     /// Everything the 3D part shows. A change of it is drawn.
     private struct Shown: Equatable {
-        var workers: [Worker], looks: [String: AgentLook], sky: LakeSky, status: PhoneModel.Status, phase: PhoneCall.Phase?, agent: String
+        var workers: [Worker], looks: [String: AgentLook], fitting: Dressed?, sky: LakeSky, place: HeronPlace, status: PhoneModel.Status, phase: PhoneCall.Phase?, agent: String
         var waiting: [String]
     }
 
     private var shown: Shown {
-        Shown(workers: model.workers, looks: model.looks, sky: sky, status: model.status, phase: call.isOn ? call.phase : nil, agent: call.agent, waiting: model.needs.map(\.id))
+        Shown(workers: model.workers, looks: model.looks, fitting: fitting, sky: hour, place: place, status: model.status, phase: call.isOn ? call.phase : nil, agent: call.agent, waiting: model.needs.map(\.id))
     }
 
     private func sync() {
@@ -152,8 +175,8 @@ struct LakeHome: View {
         let onLake = bots.filter { bot in world.here.contains(bot.id) }
         // Whoever stands there stays, unless someone who works or waits needs the place.
         let order = bots.filter(\.isBusy) + onLake.filter { !$0.isBusy } + bots.filter { bot in !bot.isBusy && !onLake.contains(bot) }
-        world.show(sky: sky, heron: model.look(of: "heron"), mood: mood(model.workers.first { $0.id == "heron" }, id: "heron"),
-                   bots: order.prefix(LakeWorld.most).map { LakeBot(id: $0.id, look: model.look(of: $0.id), mood: mood($0, id: $0.id)) })
+        world.show(sky: hour, place: place, heron: look(of: "heron"), mood: mood(model.workers.first { $0.id == "heron" }, id: "heron"),
+                   bots: order.prefix(LakeWorld.most).map { LakeBot(id: $0.id, look: look(of: $0.id), mood: mood($0, id: $0.id)) })
         world.speaker = call.isOn ? call.agent : nil
         world.waiting = if case .ask(let id) = panel { id } else { nil }
         world.isStale = true
@@ -186,7 +209,7 @@ struct LakeHome: View {
     /// Points the camera at whoever it is about, in the part of the screen that is free.
     private func aim() {
         guard let world, size.height > 0 else { return }
-        if inCall { world.face(call.agent, free: size.height * 0.8) } else if let focus { world.look(at: focus, free: max(140, foothold.top + 14)) } else { world.lookAtAll() }
+        if inCall { world.face(call.agent, free: size.height * 0.8) } else if let focus { world.look(at: focus, free: max(140, foothold.top + 14)) } else if panel == .place || panel == .newBot { world.lookAtAll(free: max(140, foothold.top + 24)) } else { world.lookAtAll() }
         world.isStale = true
     }
 
@@ -326,6 +349,8 @@ struct LakeHome: View {
             }
             .scaleEffect(bump ? 1.2 : 1).animation(.bouncy, value: bump).animation(.default, value: model.finished.total)
             .accessibilityLabel("Catch book, \(model.finished.total) finished jobs")
+            Button { panel = panel == .place ? nil : .place } label: { Image(systemName: "mountain.2").pill() }
+                .accessibilityLabel("Change the place").accessibilityValue(PlaceBook.shared.scenes[place.scene]?.name ?? "")
             Spacer()
             if call.isOn {
                 Button { call.isSmall = false; panel = nil } label: {
@@ -428,7 +453,7 @@ struct LakeHome: View {
             } else if model.status != .awake, model.status != .connecting {
                 AwayNote(model: model).padding(.horizontal, 14).padding(.bottom, 10)
             } else if !typing { quests }
-            writing
+            if isMaking { Color.clear.frame(height: 8) } else { writing }
         }
         .background(alignment: .bottom) { if panel != nil { Look.window.padding(.top, 60).ignoresSafeArea() } }
         .animation(still ? nil : .snappy(duration: 0.4), value: panel)
@@ -477,6 +502,7 @@ struct LakeHome: View {
                 if model.today.newMail > 0 {
                     quest("Look at my mail", model.today.newMail == 1 ? "1 new email" : "\(model.today.newMail) new emails") { give("Tell me what matters in the new emails since yesterday.", to: "heron") }
                 }
+                quest("Add someone", "Make a new bot") { panel = .newBot }
                 if bots.count > LakeWorld.most { quest("Everyone", "\(bots.count + 1) agents") { panel = .everyone } }
             }
             .padding(.horizontal, 14).padding(.bottom, 8)
@@ -524,6 +550,29 @@ struct LakeHome: View {
             if let session = done.job.sessionId { read(session) }
         case .wear(let look, let id):
             Task { if await model.wear(look, agent: id) { Buzz.joy() } }
+        case .tryOn(let look, let id): fitting = Dressed(id: id, look: look)
+        case .keepLook(let look, let id):
+            Task {
+                guard await model.wear(look, agent: id) else { return }
+                Buzz.joy()
+                if panel == .outfits(id) { panel = .bot(id) }
+            }
+        case .tryPlace(let new):
+            Buzz.tap()
+            tried = new
+        case .keepPlace(let new):
+            Task {
+                guard await model.settle(in: new) else { return }
+                Buzz.joy()
+                if panel == .place { panel = nil }
+            }
+        case .hire(let bot, let pick):
+            Task {
+                guard let id = await model.add(bot) else { return }
+                if pick != ModelPick() { await model.switchModel(of: id, to: pick) }
+                Buzz.joy()
+                if panel == .newBot { visit(id) }
+            }
         }
     }
 }

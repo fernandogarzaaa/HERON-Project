@@ -179,7 +179,7 @@ mod tests {
         // Without Kokoro there is only the computer's own voice.
         for who in ["heron", mango.id.as_str()].into_iter().filter(|_| crate::voices::engine_linked("kokoro")) {
             let puck = json!({"engine": "kokoro", "id": "am_puck"});
-            assert_eq!(phone.json("POST", &format!("/voices/chosen/{who}"), puck).await["name"], "Puck");
+            assert_eq!(phone.json("POST", &format!("/voices/chosen/{who}"), puck).await["name"], "Puck (American, male)");
             let chosen = phone.json("GET", "/voices/chosen", Value::Null).await;
             assert_eq!(chosen["voices"][who]["id"], "am_puck", "{chosen}");
             assert_eq!(chosen["voices"][who]["cloned"], false);

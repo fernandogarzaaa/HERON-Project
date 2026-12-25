@@ -19,6 +19,10 @@ public protocol CoreClientProtocol: Sendable {
     func phones(_ request: PhoneRequest) async throws -> Data
     /// Connected apps and plugins (`/api/apps`, `/api/plugins`).
     func plugins(_ request: PluginsRequest) async throws -> Data
+    /// One encrypted file that carries Heron to another Mac (`MoveBackupRequest` names the routes).
+    func moveBackup(_ request: MoveBackupRequest) async throws -> Data
+    /// Reports of Heron's own crashes, kept on this Mac (`CrashReportRequest` names the routes).
+    func crashReports(_ request: CrashReportRequest) async throws -> Data
     /// What the endpoint line said. `backgroundOwner == false` shows the "another Heron" banner.
     var endpoint: CoreEndpoint { get }
 
@@ -188,6 +192,8 @@ public protocol CoreClientProtocol: Sendable {
     func usage() async throws -> UsageReport                                // GET /api/usage
     /// Turns AXIOM, the token saver, on or off, and returns the report as the core now has it.
     func setAxiom(_ enabled: Bool) async throws -> UsageReport              // POST /api/usage
+    /// Saves the spending limits and the owner's own prices, and returns the report as the core now has it.
+    func setSpending(_ change: SpendingChange) async throws -> UsageReport  // POST /api/usage/spending
 
     // Sandbox
     func toolchain() async throws -> ToolchainStatus                         // GET /api/toolchain
@@ -329,6 +335,10 @@ public extension CoreClientProtocol {
         throw CoreError.failed("This client does not have an office.")
     }
 
+    func setSpending(_ change: SpendingChange) async throws -> UsageReport {
+        throw CoreError.failed("This client does not keep spending limits.")
+    }
+
     func teams(_ request: TeamRequest) async throws -> Data {
         throw CoreError.failed("This client does not support bot teams.")
     }
@@ -347,6 +357,14 @@ public extension CoreClientProtocol {
 
     func copies(_ request: CopyRequest) async throws -> Data {
         throw CoreError.failed("This client does not support project copies.")
+    }
+
+    func moveBackup(_ request: MoveBackupRequest) async throws -> Data {
+        throw CoreError.failed("This client does not support backups.")
+    }
+
+    func crashReports(_ request: CrashReportRequest) async throws -> Data {
+        throw CoreError.failed("This client does not support crash reports.")
     }
 
     func phones(_ request: PhoneRequest) async throws -> Data {

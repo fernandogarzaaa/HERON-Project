@@ -180,6 +180,8 @@ final class PhoneCall: AvatarVoice {
     }
 
     /// Turns speech into words on this phone. Asks for what it needs. Without `language` it hears the phone's own.
+    // Inlined, it crashes the optimizer of Swift 6.4.4 in a Release build for the simulator.
+    @inline(never)
     static func recognizer(_ language: Locale? = nil) async throws -> SFSpeechRecognizer {
         #if targetEnvironment(simulator)
         // Its microphone is the Mac's, and without the Mac's own permission opening it ends the app.

@@ -4,46 +4,31 @@ import HeronCore
 
 // MARK: Chrome
 
-/// The step bar at the top of first run. A re-run from Settings adds a "Close setup" link at the right.
+/// How far the guide is: one mark a step, and the step's name. A re-run from Settings adds "Close setup".
 struct FirstRunStepBar: View {
     let current: FirstRunStore.Step
     var onClose: (() -> Void)?
     @Environment(\.heronTheme) private var theme
 
     var body: some View {
-        HStack(spacing: Spacing.s6) {
-            ForEach(FirstRunStore.Step.allCases, id: \.rawValue) { step in
-                HStack(spacing: Spacing.s2) {
-                    ZStack {
-                        Circle().fill(step.rawValue <= current.rawValue ? theme.accent : theme.raised)
-                        if step.rawValue < current.rawValue {
-                            Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(theme.onAccent)
-                        } else {
-                            Text("\(step.rawValue + 1)").font(HeronFont.subLabel).monospacedDigit()
-                                .foregroundStyle(step == current ? theme.onAccent : theme.ink2)
-                        }
-                    }
-                    .frame(width: 20, height: 20)
-                    Text(step.title).font(HeronFont.body.weight(step == current ? .semibold : .regular))
-                        .foregroundStyle(step == current ? theme.ink : theme.ink2)
+        let steps = FirstRunStore.Step.allCases
+        HStack(spacing: Spacing.s2) {
+            HStack(spacing: Spacing.s2) {
+                ForEach(steps, id: \.rawValue) { step in
+                    Capsule().fill(step.rawValue <= current.rawValue ? theme.accent : theme.hairline).frame(width: 24, height: 7)
                 }
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("Step \(step.rawValue + 1) of \(FirstRunStore.Step.allCases.count): \(step.title)")
-                .accessibilityAddTraits(step == current ? .isSelected : [])
+                Text(current.title).font(HeronFont.callout).foregroundStyle(theme.ink2).padding(.leading, Spacing.s1)
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Step \(current.rawValue + 1) of \(steps.count): \(current.title)")
+            Spacer(minLength: Spacing.s2)
+            if let onClose { Button("Close setup", action: onClose).buttonStyle(HButtonStyle(.link)) }
         }
-        .frame(maxWidth: .infinity, minHeight: 48)
-        .overlay(alignment: .trailing) {
-            if let onClose {
-                Button("Close setup", action: onClose).buttonStyle(HButtonStyle(.link)).padding(.trailing, Spacing.s4)
-            }
-        }
-        .background(theme.sidebar)
-        .overlay(alignment: .bottom) { Rectangle().fill(theme.hairline).frame(height: 1) }
+        .padding(.horizontal, Spacing.s6).padding(.top, Spacing.s5)
     }
 }
 
-// MARK: Step 1: the risk notice
+// MARK: The risk notice
 
 /// The sandbox status card above the risk text: green on, red off (heron-mac-visual.md, D8).
 struct SandboxStatusCard: View {
@@ -70,8 +55,8 @@ struct SandboxStatusCard: View {
     }
 }
 
-/// The risk notice screen (first-run step 1, and the sheet shown after an update). The text is shown
-/// exactly as served and never rewritten.
+/// The risk notice (a page of the guide, and the sheet shown after an update). The text is shown exactly as served and
+/// never rewritten.
 public struct RiskNoticeScreen: View {
     public enum Style: Sendable { case firstRun, sheet }
 
@@ -133,8 +118,8 @@ public struct RiskNoticeScreen: View {
                 HCheckbox(isOn: $accepted, label: "I've read these risks and accept them on this Mac")
                 footer
             }
-            .padding(.horizontal, Spacing.s8)
-            .padding(.top, Spacing.s6)
+            .padding(.horizontal, style == .firstRun ? Spacing.s6 : Spacing.s8)
+            .padding(.top, style == .firstRun ? Spacing.s4 : Spacing.s6)
             .padding(.bottom, Spacing.s5)
             .frame(maxWidth: 720)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -144,7 +129,8 @@ public struct RiskNoticeScreen: View {
 
     private var hero: some View {
         HStack(alignment: .center, spacing: Spacing.s4) {
-            AvatarView(style: avatarStyle, state: .idle, name: "Heron", size: 64)
+            // In the guide Heron itself stands beside the panel.
+            if style == .sheet { AvatarView(style: avatarStyle, state: .idle, name: "Heron", size: 64) }
             VStack(alignment: .leading, spacing: Spacing.s1) {
                 Text(style == .sheet ? "The risk notice has changed" : "Before you start")
                     .font(HeronFont.large).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
@@ -166,13 +152,14 @@ public struct RiskNoticeScreen: View {
     }
 }
 
-// MARK: Step 2: connect a model
+// MARK: Connect an AI
 
 struct ProviderRows: View {
     let providers: [ProviderStatus]
     let recommendedID: String?
     @Binding var selection: String?
     var onAcceptUntested: (ProviderStatus) -> Void = { _ in }
+    let installer: InstallStore
     @Environment(\.heronTheme) private var theme
 
     var body: some View {
@@ -226,124 +213,18 @@ struct ProviderRows: View {
         case .untested:
             Button("Use anyway…") { onAcceptUntested(p) }.buttonStyle(HButtonStyle(.secondary))
         case .notInstalled:
-            Button("How to install") {}.buttonStyle(HButtonStyle(.link))
+            if p.install != .none {
+                Button(installer.waitingForPage == p.id ? "Open page again" : "Install") { installer.begin(p) }
+                    .buttonStyle(HButtonStyle(.secondary)).disabled(installer.isRunning)
+                    .accessibilityLabel("Install \(p.displayName)")
+            }
         case .signedIn:
             EmptyView()
         }
     }
 }
 
-// MARK: The flow
-
-public struct FirstRunView: View {
-    @Bindable var model: AppModel
-    @Environment(\.heronTheme) private var theme
-    @Environment(\.openSettings) private var openSettings
-
-    public init(model: AppModel) { self.model = model }
-
-    private var store: FirstRunStore { model.firstRun }
-
-    public var body: some View {
-        Group {
-            switch store.step {
-            case .risks:
-                if let notice = store.notice {
-                    RiskNoticeScreen(notice: notice, sandboxOn: store.sandboxOn, noticeUpdated: store.noticeUpdated,
-                                     accepted: Bindable(store).accepted, avatarStyle: model.preferences.avatarStyle,
-                                     onAccept: { Task { await store.accept() } },
-                                     onQuit: { NSApp.terminate(nil) },
-                                     onClose: closeAction)
-                } else {
-                    VStack { FirstRunStepBar(current: .risks, onClose: closeAction); startingView }.background(theme.window)
-                }
-            case .model: shell(.model) { modelStep }
-            case .sources: shell(.sources) { sourcesStep }
-            case .personalize: shell(.personalize) { personalizeStep }
-            }
-        }
-        .animation(Motion.slow, value: store.step)
-    }
-
-    /// Only a re-run can be closed: a first run has nothing to go back to.
-    private var closeAction: (() -> Void)? { model.isRerunningSetup ? { model.cancelSetupAgain() } : nil }
-
-    private var startingView: some View {
-        VStack(spacing: Spacing.s3) {
-            AvatarView(style: model.preferences.avatarStyle, state: .thinking, size: 48)
-            Text("Starting Heron…").font(HeronFont.title3).foregroundStyle(theme.ink)
-            Text("This usually takes a second or two.").foregroundStyle(theme.ink2)
-        }.frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private func shell<Content: View>(_ step: FirstRunStore.Step, @ViewBuilder content: () -> Content) -> some View {
-        VStack(spacing: 0) {
-            FirstRunStepBar(current: step, onClose: closeAction)
-            HScroll { content().padding(.horizontal, Spacing.s8).padding(.vertical, Spacing.s6).frame(maxWidth: 720) }
-                .frame(maxWidth: .infinity)
-        }
-        .background(theme.window)
-    }
-
-    private var modelStep: some View {
-        VStack(alignment: .leading, spacing: Spacing.s4) {
-            Text("Connect a model").font(HeronFont.title).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
-            Text("Heron uses an AI app you're already signed in to on this Mac. You won't type a password here.").foregroundStyle(theme.ink2)
-            ProviderRows(providers: store.providers, recommendedID: store.recommendedID,
-                         selection: Bindable(store).selectedProviderID,
-                         onAcceptUntested: { p in Task { await model.settings.acceptVersion(p); await store.checkAgain() } })
-            HStack {
-                Button("Check again") { Task { await store.checkAgain() } }.buttonStyle(HButtonStyle(.secondary))
-                Button("Use an API key instead") { Task { await store.useAPIKeyInstead() } }.buttonStyle(HButtonStyle(.link))
-                Spacer()
-                Button("Continue") { Task { await store.continueFromModel() } }
-                    .buttonStyle(HButtonStyle(.primary)).disabled(store.selectedProviderID == nil)
-                    .keyboardShortcut(.defaultAction)
-            }
-        }
-    }
-
-    private var sourcesStep: some View {
-        VStack(alignment: .leading, spacing: Spacing.s4) {
-            Text("Connect your sources").font(HeronFont.title).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
-            Text("Sign in once and Heron can read your email and calendar, so it can answer questions about your day. Every one is optional, and you can connect or disconnect them later in Settings › Connections.")
-                .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
-            ConnectionsPanel(store: model.settings)
-            HStack {
-                Spacer()
-                Button("Skip for now") { store.continueFromSources() }.buttonStyle(HButtonStyle(.link))
-                Button("Continue") { store.continueFromSources() }.buttonStyle(HButtonStyle(.primary)).keyboardShortcut(.defaultAction)
-            }
-        }
-        .task { await model.settings.reloadConnections() }
-    }
-
-    private var personalizeStep: some View {
-        VStack(alignment: .leading, spacing: Spacing.s5) {
-            Text("Make it yours").font(HeronFont.title).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
-            Text("Name your agent and choose how it looks. You can change all of this later in Settings › Appearance.").foregroundStyle(theme.ink2)
-            VStack(alignment: .leading, spacing: Spacing.s2) {
-                SectionLabel("Name")
-                TextField("Heron", text: Bindable(model.persona).draftName).textFieldStyle(.roundedBorder).frame(maxWidth: 320)
-                    .accessibilityLabel("Agent name")
-            }
-            AppearancePickers(preferences: model.preferences, agentName: model.persona.draftName)
-            HStack {
-                Spacer()
-                Button("Start using Heron") {
-                    Task {
-                        await model.finishFirstRun()
-                        // "Use an API key instead": open Settings › Model on the API key field.
-                        if model.focusAPIKeySection { openSettings() }
-                    }
-                }
-                    .buttonStyle(HButtonStyle(.primary)).keyboardShortcut(.defaultAction)
-            }
-        }
-    }
-}
-
-/// Avatar style, theme and accent pickers, shared by first run and Settings › Appearance.
+/// Avatar style, theme and accent pickers (Settings › Appearance).
 struct AppearancePickers: View {
     @Bindable var preferences: DisplayPreferences
     let agentName: String
