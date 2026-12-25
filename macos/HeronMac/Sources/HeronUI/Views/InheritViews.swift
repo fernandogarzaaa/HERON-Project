@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import HeronCore
 
 /// AI sessions: work that other AI tools left unfinished on this Mac, and a way to go on with it here.
@@ -20,7 +21,10 @@ struct InheritView: View {
                 if let error = store.error ?? model.settings.error {
                     Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
                 }
-                if store.isOn { sessions }
+                if store.isOn {
+                    sessions
+                    cloud
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -78,9 +82,10 @@ struct InheritView: View {
     private var sessions: some View {
         let all = store.sessions
         return VStack(alignment: .leading, spacing: Spacing.s2) {
-            SectionLabel("Unfinished sessions")
+            SectionLabel(store.showsFinished ? "Recent sessions" : "Unfinished sessions")
+            HCheckbox(isOn: Binding(get: { store.showsFinished }, set: { shows in Task { await store.setShowsFinished(shows) } }), label: "Show finished sessions too")
             if all.isEmpty {
-                Text("Nothing was left unfinished in the last \(store.found?.days ?? 0) days.").foregroundStyle(theme.ink2)
+                Text(store.showsFinished ? "There are no sessions from the last \(store.found?.days ?? 0) days." : "Nothing was left unfinished in the last \(store.found?.days ?? 0) days.").foregroundStyle(theme.ink2)
             } else {
                 RowGroup {
                     ForEach(Array(all.prefix(showsAll ? all.count : Self.shortList).enumerated()), id: \.element.id) { index, session in
@@ -95,6 +100,27 @@ struct InheritView: View {
         }
     }
 
+    // MARK: From the cloud
+
+    private var cloud: some View {
+        VStack(alignment: .leading, spacing: Spacing.s2) {
+            SectionLabel("Bring a Claude Code session from the cloud")
+            ForEach(Array(InheritStore.cloudSteps.enumerated()), id: \.offset) { index, step in
+                Text("\(index + 1). \(step)").foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: Spacing.s3) {
+                Text(InheritStore.cloudCommand).font(HeronFont.mono).foregroundStyle(theme.ink).textSelection(.enabled)
+                Button("Copy command") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(InheritStore.cloudCommand, forType: .string)
+                }
+                .buttonStyle(HButtonStyle(.secondary))
+                Button("Look again") { Task { await store.load() } }.buttonStyle(HButtonStyle(.link))
+            }
+            Text(InheritStore.cloudNote).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     private func row(_ session: InheritedSession) -> some View {
         HStack(alignment: .top, spacing: Spacing.s3) {
             VStack(alignment: .leading, spacing: 2) {
@@ -106,7 +132,7 @@ struct InheritView: View {
             Spacer(minLength: Spacing.s2)
             if store.continuing == session.key {
                 ProgressView().controlSize(.small).accessibilityLabel("Starting")
-            } else {
+            } else if session.canContinue {
                 actions(session)
             }
         }
@@ -121,14 +147,17 @@ struct InheritView: View {
                 .help(session.stop.why == "limited" ? "Heron picks an account that still has room." : "Goes on with Heron's own model.")
                 .accessibilityLabel("Continue \(session.title)")
             Menu {
+                Button("In its own copy of the project") { Task { await model.continueInherited(session, copy: true) } }
+                    .disabled(session.folder.isEmpty)
+                Divider()
                 Button("Heron's model") { Task { await model.continueInherited(session, account: "settings") } }
                 ForEach(model.teams.accounts.accounts) { account in
                     Button(account.name) { Task { await model.continueInherited(session, account: account.id) } }
                         .disabled(account.blocked != nil)
                 }
-            } label: { Text("With…") }
+            } label: { Text("More…") }
                 .menuStyle(.borderlessButton).fixedSize()
-                .accessibilityLabel("Choose the account that continues \(session.title)")
+                .accessibilityLabel("More ways to continue \(session.title)")
         }
         .disabled(store.continuing != nil)
     }

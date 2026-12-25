@@ -82,4 +82,5 @@ folder_sha() {
   echo "$VOICE_SHA256  onnx/voxceleb_resnet34.onnx"
 } > "$out/identity.sha256"
 cat "$out/identity.sha256"
+"$here/check-identity-models.sh"
 cat "$out/parity.json"
