@@ -127,6 +127,8 @@ public struct ProjectCopy: Sendable, Equatable, Decodable, Identifiable {
     public var uncommitted: Int?
     /// Once it was published with one.
     public var pullRequest: CopyPullRequest?
+    /// The title of the conversation that split this work off, when it is a piece of a larger job.
+    public var partOf: String?
 
     public var id: String { sessionId }
     public var created: Date { CoreWire.date(createdAt) }

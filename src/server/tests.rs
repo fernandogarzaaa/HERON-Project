@@ -1,5 +1,6 @@
     #[cfg(unix)]
     mod look_after;
+    mod pieces;
     mod move_backup;
     use super::*;
 use super::channels::TELEGRAM_CREDENTIAL_TRANSITION;

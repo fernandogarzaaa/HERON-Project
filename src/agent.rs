@@ -1619,6 +1619,7 @@ impl Agent {
                     || crate::vm::shell_output_is_untrusted(name, ctx.cfg.agent.shell_target())
                     || (name == "upcoming_events" && crate::sources::upcoming_listing_is_untrusted(&raw))
                     || (name == "task_list" && crate::tools::personal::lists_outside_tasks(&raw))
+                    || (name == "work_status" && crate::pieces::shows_outside_content(&raw))
                     || (name == "use_skill" && crate::plugins::is_outside_method(&raw))
                     || (name == "session_search" && crate::session_search::result_is_tainted(&raw))
                     || (name == crate::context_arch::READ_TOOL && crate::context_arch::output_is_tainted(&ctx.cfg.home, &ctx.session_id, args.get("handle").and_then(|v| v.as_str()).unwrap_or("")))
@@ -2347,6 +2348,10 @@ pub(crate) mod tests {
             ("forget", json!({"id": 1}), LocalStateWrite),
             ("task_add", json!({"title": "x"}), LocalStateWrite),
             ("offer_work", json!({"title": "Tidy the notes", "why": "w", "brief": "b"}), LocalRead),
+            ("work_split", json!({"pieces": [{"title": "Fix the menu", "brief": "Fix the menu bar."}]}), Privileged),
+            ("work_status", json!({}), LocalRead),
+            ("work_message", json!({"piece": 1, "message": "Go on"}), Privileged),
+            ("work_stop", json!({"piece": 1}), LocalStateWrite),
             ("task_list", json!({}), LocalRead),
             ("page_watch", json!({"key": "k", "phrase": "p", "page": "x"}), LocalRead),
             ("task_update", json!({"id": 1, "status": "done"}), LocalStateWrite),

@@ -68,6 +68,7 @@ pub mod observe;
 pub mod organism;
 pub mod permissions;
 pub mod phones;
+pub mod pieces;
 pub mod places;
 pub mod plugins;
 pub mod pocket;

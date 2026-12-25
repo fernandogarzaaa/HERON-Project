@@ -209,7 +209,7 @@ impl ToolRegistry {
     /// All built-in tools.
     pub fn builtin() -> Self {
         let mut r = Self::new();
-        for t in fs::tools().into_iter().chain(shell::tools()).chain(dev_server::tools()).chain(web::tools()).chain(personal::tools()).chain(office::tools()).chain(crate::meeting::tools()).chain(crate::calls::tool::tools()).chain(crate::vm::tools()).chain(crate::reach::tools()) {
+        for t in fs::tools().into_iter().chain(shell::tools()).chain(dev_server::tools()).chain(web::tools()).chain(personal::tools()).chain(office::tools()).chain(crate::meeting::tools()).chain(crate::calls::tool::tools()).chain(crate::vm::tools()).chain(crate::reach::tools()).chain(crate::pieces::tools()) {
             r.register(Arc::new(t));
         }
         r.register(Arc::new(crate::evolution::tool::tool()));

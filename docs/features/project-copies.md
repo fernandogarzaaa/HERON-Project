@@ -36,6 +36,23 @@ heron copy bring-in 3f2a                # put them in the project
 
 `<id>` is the start of the conversation's id. Go on in a copy with `heron run --session <id> "..."`.
 
+## Split a job up
+
+Ask Heron in an ordinary conversation to split a job on a git project, and it proposes up to six
+pieces. You see every word each piece is told, and nothing starts before you approve. Each piece then
+works in a conversation and a copy of its own, three at a time, with the model and agent of the
+conversation that split the job. When all of them have ended you get a notification, and the first
+conversation says where the whole job stands: what is ready, what failed, and in which order to bring
+the pieces in. You look at each piece and bring it in under "Copies", as with any copy.
+
+Ask that conversation how the pieces are doing, to stop one, or to send one back with a correction
+(you approve that message too). A piece asks you before risky steps like any conversation, can't split
+its own work, and works only while the Heron app is running. After a restart, a piece that was working
+counts as stopped, and what it changed is still in its copy.
+
+If Heron may not use a subscription on its own (the switch in Settings), you get the notification and
+the summary waits until you ask for it.
+
 ## Good to know
 
 - A copy of another branch opens its pull request into that branch. It can be brought into the project only while the project is on that branch, or already has its work.
@@ -61,7 +78,7 @@ heron copy bring-in 3f2a                # put them in the project
 
 ## API
 
-`GET /api/copies` lists them with `doing`: `waiting` (for you), `working` or `idle`.
+`GET /api/copies` lists them with `doing`: `waiting` (for you), `working` or `idle`, and `part_of`, the title of the conversation that split the work.
 `POST /api/copies` `{folder?, name, branch?}` starts a conversation with a copy.
 `GET /api/copies/branches?folder=` lists the branches it can start from.
 `GET /api/copies/{id}` gives the changes, file by file, and a `tree`, which `save`, `bring-in` and `publish` need back.

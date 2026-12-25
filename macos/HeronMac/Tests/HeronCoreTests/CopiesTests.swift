@@ -39,8 +39,9 @@ final class CopiesTests: XCTestCase {
     }
 
     func test_thePullRequestOfACopyIsRead() throws {
-        let copy = try CoreWire.decode(ProjectCopy.self, Data(#"{"session_id":"s","title":"T","project":"/p","path":"/c","branch":"heron/t","from_branch":"main","conflicts":[],"created_at":1795003200,"doing":"idle","pull_request":{"url":"https://github.com/o/shop/pull/7","on":true,"push":false,"merge":"squash","stage":"watching","note":"Checks are running.","tries":0,"outsiders":0}}"#.utf8))
+        let copy = try CoreWire.decode(ProjectCopy.self, Data(#"{"session_id":"s","title":"T","project":"/p","path":"/c","branch":"heron/t","from_branch":"main","conflicts":[],"created_at":1795003200,"doing":"idle","part_of":"Ship the shop","pull_request":{"url":"https://github.com/o/shop/pull/7","on":true,"push":false,"merge":"squash","stage":"watching","note":"Checks are running.","tries":0,"outsiders":0}}"#.utf8))
         XCTAssertEqual(copy.pullRequest?.care, PullRequestCare(on: true, merge: "squash"))
         XCTAssertEqual(copy.pullRequest?.ended, false)
+        XCTAssertEqual(copy.partOf, "Ship the shop")
     }
 }

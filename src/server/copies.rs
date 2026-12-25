@@ -55,7 +55,10 @@ fn describe(st: &ServerState, c: &ProjectCopy) -> Value {
         "idle"
     };
     let pull = crate::pull_request::of(&st.app.store, &c.session_id).ok().flatten();
+    // The conversation that split this work off, if it is a piece of a larger job.
+    let part_of = crate::pieces::of(&st.app.store, &c.session_id).ok().flatten().filter(|p| st.app.store.session_exists(&p.parent));
     json!({
+        "part_of": part_of.map(|p| st.app.store.session_title(&p.parent)),
         "pull_request": pull.as_ref().map(super::look_after::describe),
         "session_id": c.session_id, "title": st.app.store.session_title(&c.session_id), "project": c.project, "path": c.path,
         "branch": c.branch, "from_branch": c.from_branch, "conflicts": c.conflicts, "created_at": c.created_at, "doing": doing,

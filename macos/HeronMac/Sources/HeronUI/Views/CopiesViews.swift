@@ -158,6 +158,9 @@ struct CopiesView: View {
         HStack(spacing: Spacing.s3) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(copy.title.isEmpty ? "New conversation" : copy.title).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink).lineLimit(1)
+                if let whole = copy.partOf {
+                    Text("Part of “\(whole)”").font(HeronFont.foot).foregroundStyle(theme.ink2).lineLimit(1)
+                }
                 Text("\(copy.projectName) · \(copy.branch) · \(Fmt.relative(copy.created))")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2).lineLimit(1).truncationMode(.middle).help(copy.path)
             }

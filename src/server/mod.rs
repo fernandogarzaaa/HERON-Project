@@ -18,6 +18,7 @@ mod approvals;
 mod phone_card;
 mod phone_push;
 mod phones;
+mod pieces;
 mod phone_models;
 mod phone_team;
 mod places;
@@ -91,6 +92,8 @@ pub struct ServerState {
     running: Mutex<HashMap<String, (String, tokio::task::JoinHandle<()>)>>,
     /// Which of them answer something said out loud, by run id. A call takes the place of these only.
     spoken: Mutex<HashSet<String>>,
+    /// Conversations whose reply now is one a piece of split work was started with.
+    pieces: Mutex<HashSet<String>>,
     /// The one CLI install job (owner routes only).
     installs: crate::install::Installs,
     /// The one voice download.
@@ -109,7 +112,7 @@ impl ServerState {
         if let Err(e) = app.store.hold_all_waiting() {
             eprintln!("could not hold the waiting messages: {e:#}");
         }
-        Arc::new(ServerState { app, token, loopback_only, approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default(), spoken: Default::default(), installs: crate::install::Installs::real(), voice_packs: Default::default(), logins: Default::default(), skill_checks: Default::default(), shared: Default::default(), phones: Default::default() })
+        Arc::new(ServerState { app, token, loopback_only, approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default(), spoken: Default::default(), pieces: Default::default(), installs: crate::install::Installs::real(), voice_packs: Default::default(), logins: Default::default(), skill_checks: Default::default(), shared: Default::default(), phones: Default::default() })
     }
 
     /// The run is over: clear its entry. False when a cancel got there first, in which case the
@@ -188,6 +191,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
     let mut state = ServerState::new(app, token, loopback_only, http);
     Arc::get_mut(&mut state).expect("the state is not shared yet").installs = installs;
     look_after::start(&state);
+    pieces::start(&state);
     let api = Router::new()
         // Connector directory is metadata only. Creating registrations or
         // storing API keys never activates a remote tool or exposes a key.
