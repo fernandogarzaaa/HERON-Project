@@ -7,6 +7,9 @@ public actor DemoLink: HeronLink {
     private var asks: [Need] = [
         Need(kind: .live("demo-1"), tool: "write_file", summary: "site/pictures.md", detail: "cover.jpg   4.1 MB to 380 KB\nteam.jpg    2.8 MB to 240 KB", sessionId: "demo-pictures", phoneMayAllow: true),
     ]
+    private var planned = DemoLink.plans()
+    private var quiet = QuietHours(from: "22:30", to: "07:00", utcOffset: TimeZone.current.secondsFromGMT())
+    private var rules = AskRules(rules: ["Before a connected app sends something"], offers: [.init(id: "commands", words: "Before running a command"), .init(id: "files", words: "Before changing a file"), .init(id: "sites", words: "Before clicking or typing on a website")])
     private var chats: [Transcript] = [
         Transcript(id: "demo-pictures", title: "Make the pictures smaller", messages: [
             .init(role: "user", content: "Make the pictures on the website smaller."),
@@ -45,6 +48,7 @@ public actor DemoLink: HeronLink {
             return look
         }
         clothes = ["heron": AgentLook(), "willow": look("fox", "clay", "lagoon", "headphones"), "mango": look("robot", "sky", "clay"), "reed": look("frog", "reed", "rose", "none", "round")]
+        asks[0].askRule = .init(id: "files", words: "Before changing a file")
     }
 
     public func hello() -> Hello { Hello(computer: "Demo computer", hosts: [], ready: true) }
@@ -73,6 +77,50 @@ public actor DemoLink: HeronLink {
 
     public func needs() -> [Need] { asks }
     public func finished() -> Finished { done }
+
+    private static func plans() -> [Jobs.Job] {
+        func at(_ hour: Int) -> Double? { Calendar.current.nextDate(after: .now, matching: DateComponents(hour: hour, minute: 0), matchingPolicy: .nextTime)?.timeIntervalSince1970 }
+        return [
+            .init(id: 1, name: "Morning news", kind: .repeats, when: "Every day", on: true, next: at(8), last: Date.now.timeIntervalSince1970 - 40_000, result: "Three things today: rain until noon, your train is on time, and the review moved to ten.", mayResume: false, running: false),
+            .init(id: 2, name: "Tidy the downloads folder", kind: .repeats, when: "Every day", on: true, next: at(18), last: nil, result: nil, mayResume: false, running: false),
+            .init(id: 3, name: "Sum up mail from the school", kind: .event, when: "When an email arrives from or about \"school\"", on: true, next: nil, last: nil, result: nil, mayResume: false, running: false),
+        ]
+    }
+
+    public func jobs() -> Jobs {
+        Jobs(paused: false, now: working.map { id, work in .init(sessionId: id, title: chats.first { $0.id == id }?.title ?? "", agent: work.0, job: nil) }.sorted { $0.id < $1.id }, jobs: planned)
+    }
+
+    public func turn(job: Int, on: Bool) -> Jobs {
+        if let i = planned.firstIndex(where: { $0.id == job }) { (planned[i].on, planned[i].mayResume) = (on, !on) }
+        return jobs()
+    }
+
+    public func run(job: Int) async {
+        guard let i = planned.firstIndex(where: { $0.id == job }) else { return }
+        _ = send(planned[i].name, session: nil, agent: nil)
+    }
+
+    public func quietHours() -> QuietHours { quiet }
+
+    public func setQuietHours(from: String?, to: String?) -> QuietHours {
+        (quiet.from, quiet.to) = (from, to)
+        return quiet
+    }
+
+    public func askRules() -> AskRules { rules }
+
+    public func add(_ rule: NewRule) -> AskRules {
+        switch rule {
+        case .offer(let id):
+            guard let i = rules.offers.firstIndex(where: { $0.id == id }) else { break }
+            let added = rules.offers.remove(at: i)
+            rules.rules.append(added.words)
+        case .mentions(let word): rules.rules.append("When it mentions \u{201C}\(word)\u{201D}")
+        }
+        return rules
+    }
+
     public func looks() -> [String: AgentLook] { clothes }
     public func wear(_ look: AgentLook, agent: String) { clothes[agent] = look }
 

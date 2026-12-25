@@ -215,8 +215,8 @@ public struct ChatLine: Equatable, Identifiable, Sendable {
 
 /// Something Heron may not do without the owner.
 public struct Need: Decodable, Equatable, Identifiable, Sendable {
-    /// `live`: a reply is stopped at it right now. `parked`: put aside, and done when allowed.
-    public enum Kind: Equatable, Sendable { case live(String), parked(Int) }
+    /// `live`: a reply is stopped at it right now. `parked`: put aside, and done when allowed. `job`: the owner wants to run this job now.
+    public enum Kind: Equatable, Sendable { case live(String), parked(Int), job(Int) }
     public var kind: Kind
     public var tool: String
     public var summary: String
@@ -230,6 +230,8 @@ public struct Need: Decodable, Equatable, Identifiable, Sendable {
     public var phoneMaySign = false
     /// The computer's name for what a parked question says now. A yes sends it back, so it counts for no other.
     public var card = ""
+    /// The rule to offer when the owner says no.
+    public var askRule: RuleOffer?
     /// In a team's chat, the name of the bot that asks.
     public var bot: String?
 
@@ -237,10 +239,11 @@ public struct Need: Decodable, Equatable, Identifiable, Sendable {
         switch kind {
         case .live(let id): "live-\(id)"
         case .parked(let id): "parked-\(id)"
+        case .job(let id): "job-\(id)"
         }
     }
 
-    enum CodingKeys: String, CodingKey { case id, tool, summary, detail, tainted, sessionId, phoneMayAllow, phoneMaySign, card, bot }
+    enum CodingKeys: String, CodingKey { case id, tool, summary, detail, tainted, sessionId, phoneMayAllow, phoneMaySign, card, bot, askRule }
 
     public init(kind: Kind, tool: String, summary: String, detail: String = "", tainted: Bool = false, sessionId: String = "", phoneMayAllow: Bool, phoneMaySign: Bool = false) {
         (self.kind, self.tool, self.summary, self.detail) = (kind, tool, summary, detail)
@@ -258,6 +261,7 @@ public struct Need: Decodable, Equatable, Identifiable, Sendable {
         phoneMayAllow = try c.decodeIfPresent(Bool.self, forKey: .phoneMayAllow) ?? false
         phoneMaySign = try c.decodeIfPresent(Bool.self, forKey: .phoneMaySign) ?? false
         card = try c.decodeIfPresent(String.self, forKey: .card) ?? ""
+        askRule = try? c.decodeIfPresent(RuleOffer.self, forKey: .askRule)
         bot = try c.decodeIfPresent(String.self, forKey: .bot)
     }
 
@@ -265,6 +269,7 @@ public struct Need: Decodable, Equatable, Identifiable, Sendable {
     public func title(who: String) -> String {
         switch tool {
         case "shell": "\(who) wants to run a command"
+        case "run_job": "Run this job now?"
         case "phone_add": "\(who) wants to add something on this iPhone"
         case "write_file", "edit_file": "\(who) wants to change a file"
         case "schedule_add", "save_automation": "\(who) wants to do this later by itself"

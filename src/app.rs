@@ -783,6 +783,8 @@ fn write_current_into(work: &std::path::Path, current: &CurrentState, allow: &st
             tx.execute("UPDATE schedules SET enabled=0 WHERE id=?", [id])?;
         }
     }
+    // Which of the restored jobs go on is decided here, not from a phone.
+    tx.execute(&format!("DELETE FROM kv WHERE {}", crate::store::PHONE_PAUSED_JOBS), [])?;
     tx.commit()?;
     Ok(written)
 }
@@ -2187,6 +2189,11 @@ impl App {
             return self.check_page_now(id).await;
         }
         self.start_job(id, None, true).await
+    }
+
+    /// Run a job right now for a paired phone. `attended` only when the owner signed for this run.
+    pub(crate) async fn run_for_phone(&self, id: i64, attended: bool) -> Result<()> {
+        self.start_job(id, None, attended).await
     }
 
     /// Start a job because a loopback hook asked. The body is outside content, and nobody is attending.
@@ -4833,6 +4840,8 @@ mod tests {
             old.kv_set("mcp_pin:files", "old-fingerprint").unwrap();
             old.kv_set("mcp_pin:gone", "gone-fingerprint").unwrap();
             old.kv_set("mcpXpin:files", "not a pin").unwrap();
+            let by_phone = old.add_schedule("paused from a phone", "@daily", "Water the plants", 0, "").unwrap();
+            assert!(old.pause_from_phone(by_phone).unwrap());
             old.backup(Some(&dir.path().join("old-copy.db"))).unwrap()
         };
         {
@@ -4855,6 +4864,7 @@ mod tests {
         assert!(!enabled("deleted"), "a job deleted since comes back paused");
         assert!(!enabled("paused since"), "a job paused since stays paused");
         assert!(!enabled("changed"), "a job whose tools changed since comes back paused");
+        assert!(!enabled("paused from a phone") && store.paused_from_phone().unwrap().is_empty(), "only this computer switches it on again");
         // Per-conversation grants and MCP pins are the current database's only.
         assert_eq!(store.kv_get("grants:s1"), Some(json!(["read:/Users/me/Documents/notes/**"]).to_string()));
         assert_eq!(store.kv_get("grants:new"), Some(json!(["read:/Users/me/Music/**"]).to_string()));
