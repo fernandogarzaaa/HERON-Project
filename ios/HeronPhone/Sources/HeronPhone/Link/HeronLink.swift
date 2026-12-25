@@ -1,5 +1,6 @@
 import Foundation
 import HeronAvatar
+import HeronPlaces
 
 /// Everything the phone asks of a computer.
 public protocol HeronLink: Sendable {
@@ -21,17 +22,37 @@ public protocol HeronLink: Sendable {
     func looks() async throws -> [String: AgentLook]
     func wear(_ look: AgentLook, agent: String) async throws
     func describe(_ words: String, agent: String, from look: AgentLook) async throws -> Fitting
+    /// Where everyone lives, as the computer keeps it.
+    func place() async throws -> HeronPlace
+    func settle(in place: HeronPlace) async throws
+    /// A place made from the owner's words, to try. Nothing is saved.
+    func imagine(_ words: String, from place: HeronPlace) async throws -> ImaginedPlace
+    /// Ready-made helpers to start a new bot from.
+    func starters() async throws -> [Starter]
+    /// A new bot drawn up from the owner's words, or a draft changed by them. Nothing is saved.
+    func drawUp(_ words: String, from draft: BotDraft?) async throws -> DrawnBot
+    /// Add the bot, and return its id. It always asks first: what it may do is not the phone's to say.
+    func add(_ bot: BotDraft) async throws -> String
+    /// The models set up on the computer, and what each bot answers with.
+    func models() async throws -> ModelMenu
+    /// Every model one account offers. The computer asks for them.
+    func models(of account: String) async throws -> [String]
+    func switchModel(of bot: String, to pick: ModelPick) async throws
     /// A sentence in the agent's own voice: 16-bit little-endian samples, mono, 24,000 a second. Nil when the computer can't speak it.
     func speak(_ text: String, agent: String) async throws -> Data?
     /// Say something to an agent on a call. The first event says who took it, the rest is the answer.
     func say(_ said: Said) async throws -> AsyncThrowingStream<HeronEvent, Error>
     /// Send a message and return the conversation it went to. Without `session` a new one starts.
     func send(_ text: String, session: String?, agent: String?) async throws -> String
+    /// Start a job at a place, as a conversation of its own.
+    func start(_ job: PlaceJob) async throws
     func stop(_ session: String) async throws
     /// Say how to notify this phone, or with nil that it takes no notifications.
     func notify(at address: PushAddress?) async throws
     /// The app goes out of sight: let go of what costs something to keep.
     func rest() async
+    /// Answer what an agent asked of this phone.
+    func report(_ answer: PhoneAnswer) async throws
     /// Everything that happens on the computer from now on, or after `since`. It ends with an error
     /// when the computer can't be reached any more.
     func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error>
@@ -39,6 +60,8 @@ public protocol HeronLink: Sendable {
 
 public extension HeronLink {
     func rest() async {}
+    func report(_ answer: PhoneAnswer) async throws {}
+    func start(_ job: PlaceJob) async throws { _ = try await send(job.words, session: nil, agent: job.agent == "heron" ? nil : job.agent) }
 }
 
 public enum LinkError: LocalizedError, Equatable {
@@ -205,7 +228,7 @@ public actor ComputerLink: HeronLink {
 
     private func get<T: Decodable>(_ type: T.Type, _ path: String) async throws -> T { try Wire.decode(type, try await call(path)) }
 
-    private struct Message: Encodable { var message: String; var session_id: String?; var agent: String? }
+    private struct Message: Encodable { var message: String; var session_id: String?; var agent: String?; var outside: Bool? }
 
     // MARK: HeronLink
 
@@ -228,8 +251,16 @@ public actor ComputerLink: HeronLink {
         }
     }
 
-    public func send(_ text: String, session sid: String?, agent: String?) async throws -> String {
-        let body = try JSONEncoder().encode(Message(message: text, session_id: sid, agent: agent))
+    public func start(_ job: PlaceJob) async throws {
+        // A computer that doesn't know the mark would take these words for the owner's own.
+        if job.outside, try await hello().marksOutside != true { throw LinkError.refused("Update Heron on your computer to start this job. It was written after Heron read something from outside, and this version can't mark that.") }
+        _ = try await send(Message(message: job.words, agent: job.agent == "heron" ? nil : job.agent, outside: job.outside ? true : nil))
+    }
+
+    public func send(_ text: String, session sid: String?, agent: String?) async throws -> String { try await send(Message(message: text, session_id: sid, agent: agent)) }
+
+    private func send(_ message: Message) async throws -> String {
+        let body = try JSONEncoder().encode(message)
         let request = Self.request(try await address(), "/chat", key: computer.key, body: body)
         // The answer is a stream of the reply. Its first event names the conversation; the rest comes
         // through `events`, and the reply goes on when this connection ends.
@@ -260,6 +291,8 @@ public actor ComputerLink: HeronLink {
         _ = try await call("/approvals/yes", body: JSONEncoder().encode(["nonce": card.nonce, "signature": signature.base64EncodedString()]))
     }
 
+    public func report(_ answer: PhoneAnswer) async throws { _ = try await call("/phone/answer", body: JSONEncoder().encode(answer)) }
+
     public func finished() async throws -> Finished { try await get(Finished.self, "/jobs/finished") }
 
     public func looks() async throws -> [String: AgentLook] {
@@ -273,11 +306,32 @@ public actor ComputerLink: HeronLink {
     private struct Wish: Encodable { var words: String; var look: [String: String] }
 
     public func describe(_ words: String, agent: String, from look: AgentLook) async throws -> Fitting {
-        var request = Self.request(try await address(), "/looks/\(agent)/describe", key: computer.key, body: try JSONEncoder().encode(Wish(words: words, look: look.fields)))
-        // A model thinks about it.
-        request.timeoutInterval = 130
-        return try Wire.decode(Fitting.self, try await Self.fetch(request, session))
+        try await think(Fitting.self, "/looks/\(agent)/describe", Wish(words: words, look: look.fields))
     }
+
+    /// Ask for something a model thinks about first.
+    private func think<T: Decodable>(_ type: T.Type, _ path: String, _ wish: some Encodable) async throws -> T {
+        var request = Self.request(try await address(), path, key: computer.key, body: try JSONEncoder().encode(wish))
+        request.timeoutInterval = 130
+        return try Wire.decode(type, try await Self.fetch(request, session))
+    }
+
+    private struct Home: Codable { var place: HeronPlace }
+    private struct PlaceWish: Encodable { var words: String; var place: HeronPlace }
+    private struct BotWish: Encodable { var words: String; var draft: BotDraft? }
+    private struct Added: Decodable { var id: String }
+    private struct Offer: Decodable { var models: [String] }
+
+    public func place() async throws -> HeronPlace { try await get(Home.self, "/place").place }
+    public func settle(in place: HeronPlace) async throws { _ = try await call("/place", body: JSONEncoder().encode(Home(place: place))) }
+    public func imagine(_ words: String, from place: HeronPlace) async throws -> ImaginedPlace { try await think(ImaginedPlace.self, "/place/describe", PlaceWish(words: words, place: place)) }
+    public func starters() async throws -> [Starter] { try await get([Starter].self, "/team/starters") }
+    public func drawUp(_ words: String, from draft: BotDraft?) async throws -> DrawnBot { try await think(DrawnBot.self, "/team/bots/describe", BotWish(words: words, draft: draft)) }
+    public func add(_ bot: BotDraft) async throws -> String { try Wire.decode(Added.self, try await call("/team/bots", body: JSONEncoder().encode(bot))).id }
+
+    public func models() async throws -> ModelMenu { try await get(ModelMenu.self, "/team/models") }
+    public func models(of account: String) async throws -> [String] { try await get(Offer.self, "/team/models/\(account)").models }
+    public func switchModel(of bot: String, to pick: ModelPick) async throws { _ = try await call("/team/bots/\(bot)/model", body: JSONEncoder().encode(pick)) }
 
     public func speak(_ text: String, agent: String) async throws -> Data? {
         let query = [URLQueryItem(name: "text", value: text), URLQueryItem(name: "agent_id", value: agent)]

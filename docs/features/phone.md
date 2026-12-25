@@ -7,7 +7,8 @@ On the phone you can:
 - call Heron or an agent and talk,
 - see who is working on what, and open it,
 - give the computer a new job, which goes on after you close the app,
-- answer what is waiting for you.
+- answer what is waiting for you,
+- let Heron use your calendar, reminders, contacts and location, each only if you switch it on.
 
 ## The lake
 
@@ -16,10 +17,32 @@ what it is really doing: at work, waiting for you, or at rest. Tap one to see it
 
 - **Catches.** When a job finishes, the one who did it brings it out of the water and it goes into the catch book.
   Only jobs that ran to their end count, and jobs from before are in the book without a show.
-- **Outfits.** Hats are earned at counts of finished jobs. You can also describe a new look, see it, and then
-  choose it. A look is the same at the Mac.
+- **Looks.** Open anyone and choose Change look: pick a body, colours, clothes and glasses, roll the dice, or
+  describe a look in your own words. You see it before you keep it. Hats are earned at counts of finished jobs.
+  A look is the same at the Mac.
 - Allowing or refusing something earns nothing, and a day without jobs loses nothing.
 - Vibration can be switched off in Settings, and with Reduce Motion the lake is calm.
+
+## Another place
+
+The mountain button moves everyone somewhere else: a beach, snow, a forest or a few more. Choose the time of day,
+the weather, the colours and up to three things to put there, or describe a place in your own words. A described
+place is put together from drawn parts, so once made it works without a connection. The place is kept at your
+computer. A model is asked only when you describe something.
+
+## Someone new on the team
+
+Choose Add someone, then say who you need or start from a ready-made helper. You can change everything about them
+before you add them. A bot added from the phone always asks before it changes anything, has no rules of its own, and
+can't be given more freedom from the phone. Only the Mac can do that, and only the Mac can remove a bot.
+
+## Which model answers
+
+Each bot's panel says which model it answers with. You can move a bot, or a new one, to any model that is already set
+up at your computer. Heron itself keeps the model in Settings there. The phone is sent a short name for each account, which company it belongs to,
+the names of its models and whether it is ready. It is never sent a key, an address or anything about a login, and
+it can't add an account, change one or sign in. Do that in Heron on your computer, and the phone shows it after that.
+Moving a bot changes nothing about what it may do.
 
 ## Calls
 
@@ -34,6 +57,44 @@ and answered with a tap and Face ID, never by voice.
 What you write or say goes to your computer and from there to the AI service you set up. Before the first
 message the app names that service and asks. Nothing is sent before you agree, and it asks again when a new
 service is added. "Stop sending" in the app's Settings takes your yes back.
+
+## What Heron can reach on the phone
+
+Five things, all off at first. Each is offered once, on a card, the first time Heron needs it. The card says where
+the answer goes. After a "Not now" Heron doesn't ask again. All five are in Settings, under "What Heron can reach",
+for each paired computer by itself. Switching one off stops it at once.
+
+| | What Heron gets | What it can change |
+|---|---|---|
+| Places | Your own words for a job, when you arrive at a place or leave it | Nothing |
+| Reminders | Your open reminders | Adds one after you say yes to it, also one that rings at a place |
+| Calendar | What events are called, when and where they are, and which calendar they are in | Adds one after you say yes to it |
+| Where I am | The part of town, to about a kilometre | Nothing |
+| People | The name, numbers and email addresses of one person you pick | Nothing |
+
+- Heron can ask only while the app is open, and only in a conversation with you. Schedules, channels, teams and
+  work Heron starts by itself can't. The computer is never told what is switched on: it asks, and the phone decides.
+- What the phone answers goes to your computer and to the AI you agreed to, and stays in that conversation as any
+  other message does. Heron treats it as something from outside, so an invitation can't give it orders. The activity
+  log says that the phone was asked, not what it said.
+- People opens iOS's own contacts. You pick somebody each time, and the app never sees the rest.
+
+### Jobs at places
+
+Say "when I leave the office, tell me what is open", or add one in Settings. The phone shows the place and the words,
+and nothing starts before you save them. iOS then asks to allow location Always, which it needs to notice a place
+while the app is closed. It is asked for nothing else.
+
+- The place's coordinates stay on the phone, and in no backup. If you ask for a job or reminder in a chat, the place
+  you name is part of that chat. The app keeps only when each job last started. Your computer keeps the conversation
+  each job starts, until you delete it.
+- When Heron had read something from outside before it proposed the job, the phone says so, and keeps that with the job.
+  Each time it starts, the computer treats the words as coming from outside: it asks before it changes or sends anything.
+- iOS can't watch places while Precise Location is off for the app, so a job waits until it is on.
+- iOS watches at most 20 places, 150 metres around each, and may take a few minutes to notice. If you close the app by
+  swiping it away, iOS may stop telling it until you open it again.
+- A job starts at most once in ten minutes, and is under the same rules as anything you write on the phone. If the
+  computer doesn't take it, the phone tells you, and you can start it with a tap when the app is open.
 
 ## Pair a phone
 
@@ -120,6 +181,7 @@ certificate changes, pair again. `[server] bind` is not needed and stays as it i
 | Route, at the phone's door | What it does |
 |---|---|
 | `POST /api/phone/approve-key` | The phone's public key (`public`) and a signature made with it (`proof`). It then waits for its six numbers. |
+| `POST /api/phone/answer` | `{"id", "state"}` answers a `phone_ask` event: `asking` while the owner decides, `done` with `text`, or `no` with `why` (`off`, `blocked`, `unknown`, `failed`). |
 | `POST /api/approvals/ask-yes` | `{"kind": "live" or "parked", "id"}` gives the card to sign, as base64 of its JSON bytes. |
 | `POST /api/approvals/yes` | `{"nonce", "signature"}`, over `heron-approve-v1`, a zero byte and the card's bytes. |
 

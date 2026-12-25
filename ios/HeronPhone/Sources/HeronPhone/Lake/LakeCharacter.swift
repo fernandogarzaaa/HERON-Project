@@ -1,5 +1,6 @@
 #if os(iOS)
 import HeronAvatar
+import HeronPlaces
 import SceneKit
 
 /// What someone on the lake is doing.
@@ -91,9 +92,30 @@ final class LakeCharacter {
 /// Homes on the water, and small things.
 @MainActor
 enum LakeProps {
-    enum Home: CaseIterable { case raft, dock, pad }
+    enum Home: Int, CaseIterable { case raft, dock, pad }
 
-    static func home(_ kind: Home, night: Bool) -> SCNNode {
+    /// Another scene has three homes of its own, in the same order.
+    static func home(_ kind: Home, in scene: String, night: Bool) -> SCNNode {
+        guard scene != HeronPlace.lake, let names = PlaceBook.shared.scenes[scene]?.homes, names.indices.contains(kind.rawValue), let shapes = PlaceBook.shared.homes[names[kind.rawValue]] else { return home(kind, night: night) }
+        return node(shapes, night: night)
+    }
+
+    /// The solids of a thing or a home, as one.
+    static func node(_ shapes: [PlaceBook.Shape], night: Bool) -> SCNNode {
+        let s = OfficeShape()
+        for one in shapes {
+            let color = OfficeColor(one.color), at = one.at, size = one.size, turn = one.turn
+            switch one.kind {
+            case .box: s.box(size[0], size[1], size[2], color, at.x, at.y, at.z, size[3], rx: turn.x, ry: turn.y, rz: turn.z)
+            case .cyl: s.cylinder(size[0], size[1], size[2], color, at.x, at.y, at.z, rx: turn.x, ry: turn.y, rz: turn.z)
+            case .ball: s.ball(1, color, at.x, at.y, at.z, scale: SIMD3(size[0], size[1], size[2]), rx: turn.x, ry: turn.y, rz: turn.z)
+            case .cone: s.cone(size[0], size[1], color, at.x, at.y, at.z, rx: turn.x, ry: turn.y, rz: turn.z)
+            }
+        }
+        return s.node(OfficeLight.clay(night: night))
+    }
+
+    private static func home(_ kind: Home, night: Bool) -> SCNNode {
         let s = OfficeShape()
         switch kind {
         case .raft:
