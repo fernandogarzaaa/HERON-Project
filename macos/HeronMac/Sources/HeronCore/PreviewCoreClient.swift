@@ -1175,7 +1175,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func settings() async throws -> CoreSettings {
         try with { d in
             if let failure = d.settingsFailure { d.settingsFailure = nil; throw failure }
-            return CoreSettings(workspace: d.workspace, mode: d.mode, ruleNotices: d.ruleNotices,
+            var settings = CoreSettings(workspace: d.workspace, mode: d.mode, ruleNotices: d.ruleNotices,
                          allowSubscriptionUnattended: d.allowSubscriptionUnattended, connections: d.connections,
                          awareness: d.awareness, phoneConnected: false, cliModel: d.cliModel,
                          egress: d.egress, egressAllow: d.egressAllow, denyLocalPorts: d.denyLocalPorts, maxRepeats: d.maxRepeats,
@@ -1184,6 +1184,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
                          provider: d.providers.first(where: \.isActive)?.id ?? "http", baseURL: d.baseURL, model: d.httpModel,
                          keySource: d.apiKeySaved ? "saved" : "none",
                          conversationsExpireAfterDays: d.conversationsExpireAfterDays)
+            settings.switchAccounts = d.switchAccounts
+            return settings
         }
     }
 
@@ -1209,6 +1211,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public var apiKeyModelSaves: [PreviewAPIKeySave] { with { $0.apiKeyModelSaves } }
 
     public func setUnattendedSubscription(_ allowed: Bool) async throws { with { $0.allowSubscriptionUnattended = allowed } }
+    public func setSwitchAccounts(_ on: Bool) async throws { with { $0.switchAccounts = on } }
     public func setCLIModel(_ model: String) async throws { with { $0.cliModel = model } }
     public func setAwareness(_ enabled: Bool) async throws { with { $0.awareness = enabled } }
     public func watching() async throws -> WatchSettings { with { $0.watching } }

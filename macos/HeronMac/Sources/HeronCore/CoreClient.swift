@@ -584,6 +584,10 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         try await send("POST", "/settings", body: ["allow_unattended_subscription": allowed])
     }
 
+    public func setSwitchAccounts(_ on: Bool) async throws {
+        try await send("POST", "/settings", body: ["switch_accounts": on])
+    }
+
     public func watching() async throws -> WatchSettings { try CoreWire.watching(try await send("GET", "/observe")) }
 
     public func setWatching(_ change: WatchChange) async throws -> WatchSettings {
