@@ -779,18 +779,20 @@ pub(crate) mod tests {
         assert_eq!((warning(1, 16), warning(0, 8), ENGINES[1].warning(None)), (None, None, None));
     }
 
-    /// Downloads 125 MB: `HERON_TEST_CLONE_HOME` is the home it goes to.
+    /// Downloads 125 MB, or 2.5 GB more with `HERON_TEST_ENGINE=qwen`. `HERON_TEST_CLONE_HOME` is the home it goes to.
     #[tokio::test]
     #[ignore = "downloads the real engine"]
     async fn the_real_engine_arrives_and_is_ready() {
         let home = PathBuf::from(std::env::var("HERON_TEST_CLONE_HOME").unwrap());
         let packs = VoicePacks { source: Source { available: true, ..Source::real() }, job: Default::default() };
-        packs.start(&home, Want::Engine(POCKET.into())).unwrap();
+        let wanted = std::env::var("HERON_TEST_ENGINE").unwrap_or(POCKET.into());
+        packs.start(&home, Want::Engine(wanted.clone())).unwrap();
         while packs.status(&home)["job"]["state"] == "running" {
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
         let status = packs.status(&home);
-        assert_eq!((&status["job"]["error"], &status["engines"][0]["installed"]), (&Value::Null, &json!(true)));
+        let engine = status["engines"].as_array().unwrap().iter().find(|e| e["id"] == wanted.as_str()).unwrap();
+        assert_eq!((&status["job"]["error"], &engine["installed"]), (&Value::Null, &json!(true)));
     }
 
     #[tokio::test]

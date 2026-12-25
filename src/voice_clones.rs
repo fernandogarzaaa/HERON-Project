@@ -470,14 +470,29 @@ pub(crate) mod tests {
         let _ = std::fs::remove_file(folder(&home).join("clone-test.wav"));
         let _ = std::fs::remove_file(folder(&home).join("clone-test.sha256"));
         keep(&home, "clone-test", &[a1.clone(), a2]).unwrap();
-        for _ in 0..3 {
+        let clip = folder(&home).join("clone-test.wav");
+        crate::qwen::forget(&clip).unwrap();
+        let closer = crate::qwen::ready(&home) && crate::qwen::program().is_some();
+        for turn in 0..3 {
+            // The first sentence is Pocket's. Then the closer engine has had time to prepare, when it is here.
+            if turn == 1 && closer {
+                let began = Instant::now();
+                while !clip.with_extension("qwen.bin").exists() {
+                    assert!(began.elapsed() < Duration::from_secs(120), "the voice was never prepared");
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                eprintln!("prepared after {:.1} s", began.elapsed().as_secs_f32());
+                std::thread::sleep(Duration::from_millis(200));
+            }
             let started = Instant::now();
             let voice = AgentVoice { engine: POCKET.into(), voice_id: "clone-test".into() };
             let (plan, why) = speech::prepare(&home, &voice, false).unwrap();
             assert_eq!(why, None);
             let speaker = speech::Speaker::open(&home, &plan, "").unwrap().unwrap();
             let said: Vec<f32> = speaker.sentences("The pictures are smaller now, so the website loads faster.").iter().flat_map(|s| speaker.render(s).unwrap()).collect();
-            eprintln!("{:.1} s of speech in {:.1} s, likeness {:.2}", said.len() as f32 / RATE as f32, started.elapsed().as_secs_f32(), alike(&print(&a1), &print(&said)));
+            let (took, likeness) = (started.elapsed().as_secs_f32(), alike(&print(&a1), &print(&said)));
+            eprintln!("{:.1} s of speech in {took:.1} s, likeness {likeness:.2}", said.len() as f32 / RATE as f32);
+            assert!(turn == 0 || !closer || likeness > 0.7, "that was not the closer engine");
             assert!(said.len() > RATE);
         }
     }
