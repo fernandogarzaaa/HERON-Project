@@ -52,7 +52,7 @@ async fn start_as(st: &Arc<super::ServerState>, goal: &str, picks: Option<Vec<Pi
     if let Some(note) = note {
         save_post(st, &team.session, &format!("**Heron**\n\n{note}"))?;
     }
-    let run_id = launch(st, &team.session, origin == Origin::Phone).ok_or_else(|| anyhow::anyhow!("The team is already working."))?;
+    let run_id = launch(st, &team.session, origin == Origin::Phone, None).ok_or_else(|| anyhow::anyhow!("The team is already working."))?;
     Ok((team.session, run_id))
 }
 
@@ -80,7 +80,9 @@ fn own_copy(st: &super::ServerState, team: &Team, folder: &std::path::Path, goal
 }
 
 /// Start a run on the team's chat. None when one is going. `phone`: a phone asked, and is told when it ends.
-fn launch(st: &Arc<super::ServerState>, chat: &str, phone: bool) -> Option<String> {
+/// `away` is set when the team goes on by itself: how long the chat was then. Until the owner writes at the
+/// Mac after that, the background mode applies.
+fn launch(st: &Arc<super::ServerState>, chat: &str, phone: bool, away: Option<usize>) -> Option<String> {
     let run_id = crate::events::new_run_id();
     let mut running = st.running.lock().unwrap();
     if running.contains_key(chat) {
@@ -90,7 +92,7 @@ fn launch(st: &Arc<super::ServerState>, chat: &str, phone: bool) -> Option<Strin
         st.phones.note_run(&run_id);
     }
     st.app.publish_run_start(chat, &run_id);
-    let handle = tokio::spawn(run(st.clone(), chat.to_string(), run_id.clone()));
+    let handle = tokio::spawn(run(st.clone(), chat.to_string(), run_id.clone(), away));
     running.insert(chat.to_string(), (run_id.clone(), handle));
     Some(run_id)
 }
@@ -134,7 +136,7 @@ pub(super) fn message(st: &Arc<super::ServerState>, chat: &str, text: &str, shar
             st.app.events.publish(chat, &run_id, json!({"type": "team_message", "text": said}));
             run_id
         }
-        None => match launch(st, chat, phone) {
+        None => match launch(st, chat, phone, None) {
             Some(run_id) => run_id,
             None => return Ok(super::chat::session_busy()),
         },
@@ -144,7 +146,131 @@ pub(super) fn message(st: &Arc<super::ServerState>, chat: &str, text: &str, shar
     Ok(Sse::new(futures_util::stream::iter(opening).chain(stream)).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))).into_response())
 }
 
-async fn run(st: Arc<super::ServerState>, chat: String, run_id: String) {
+/// How often a team may go on by itself in a day. A team whose work brings Heron down would
+/// otherwise start over, and spend, for ever.
+const RESUMES_A_DAY: usize = 3;
+
+fn resumes_key(chat: &str) -> String {
+    format!("team_resumes:{chat}")
+}
+
+/// After the owner stopped a team's run: the chat must not still say that it works.
+pub(super) fn note_stopped(st: &super::ServerState, chat: &str) {
+    // Under the lock, so a run the owner has started since is left alone.
+    let running = st.running.lock().unwrap();
+    if !running.contains_key(chat) && matches!(crate::team::load(&st.app.store, chat), Ok(Some(t)) if t.status == Status::Working) {
+        set_status(st, chat, Status::Stopped);
+    }
+}
+
+/// With "Keep working while I'm away" on, teams that were at work when Heron ended (a restart, an
+/// update, a power cut) go on. Called once, when this Heron starts and owns background work.
+pub(super) async fn resume_cut_off(st: Arc<super::ServerState>) {
+    if !st.app.cfg().agent.keep_working || st.app.paused() || crate::risk_notice::blocks(&st.app.store) {
+        return;
+    }
+    for (_, raw) in st.app.store.kv_with_prefix(crate::team::KEY).unwrap_or_default() {
+        let Ok(team) = serde_json::from_str::<Team>(&raw) else { continue };
+        if team.status != Status::Working || st.running.lock().unwrap().contains_key(&team.session) {
+            continue;
+        }
+        if let Err(e) = resume(&st, &team) {
+            eprintln!("heron: a team could not go on after the restart: {e:#}");
+        }
+    }
+}
+
+fn resume(st: &Arc<super::ServerState>, team: &Team) -> Result<()> {
+    let (store, chat) = (&st.app.store, team.session.as_str());
+    let now = crate::util::now_ts();
+    let mut times: Vec<i64> = store.kv_read(&resumes_key(chat))?.and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
+    times.retain(|t| now - t < 24 * 3600);
+    let held = team.members.iter().find(|m| held(st, m));
+    let refusal = if times.len() >= RESUMES_A_DAY {
+        Some(format!("Heron ended {} times in a day while this team was working, so the team stopped. Write a message to let it go on.", times.len() + 1))
+    } else {
+        held.map(|m| format!("Heron restarted while the team was working. {} runs on a subscription, and those wait for you unless Settings lets background work use them. Write a message to let the team go on.", m.name))
+    };
+    if let Some(why) = refusal {
+        set_status(st, chat, Status::Stopped);
+        return save_post(st, chat, &format!("**Heron**\n\n{why}"));
+    }
+    times.push(now);
+    store.kv_set(&resumes_key(chat), &serde_json::to_string(&times)?)?;
+    save_post(st, chat, "**Heron**\n\nHeron restarted while the team was working, so the team goes on from here. The last turn may be half done: check what is already there before you repeat a step.")?;
+    store.audit(chat, "team.resume", "after a restart", "", "");
+    let phone = crate::team::phone_wrote_since(store, chat, team.began)?;
+    launch(st, chat, phone, Some(store.load_messages(chat)?.len()));
+    Ok(())
+}
+
+/// Whether a bot's model is a subscription login that work without the owner must not use.
+fn held(st: &super::ServerState, member: &crate::team::Member) -> bool {
+    crate::team::held(&st.app.cfg(), &st.app.store, member.current_account())
+}
+
+/// A moment on two clocks. The computer's sleep moves the calendar on and not the running time.
+struct Moment {
+    running: std::time::Instant,
+    calendar: std::time::SystemTime,
+}
+
+impl Moment {
+    fn now() -> Self {
+        Moment { running: std::time::Instant::now(), calendar: std::time::SystemTime::now() }
+    }
+
+    /// Whether the computer has slept since, long enough to cut a model's connection.
+    fn slept(&self) -> bool {
+        #[cfg(test)]
+        if TEST_SLEPT.take() {
+            return true;
+        }
+        self.calendar.elapsed().unwrap_or_default().saturating_sub(self.running.elapsed()) > Duration::from_secs(60)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The next failed run of a team counts as cut off by sleep.
+    pub(super) static TEST_SLEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Waits before each new try after the computer woke: its network can take a while to come back.
+const AFTER_SLEEP: [u64; 3] = [15, 60, 180];
+/// How often one run may go on after sleep. A laptop can wake for a moment many times in a night.
+const MAX_WAKES: u32 = 20;
+
+/// The team's turns. With "Keep working while I'm away" on, an error that comes after the computer
+/// slept does not end them: the team waits for the network and goes on.
+async fn turns_through_sleep(st: &Arc<super::ServerState>, chat: &str, run_id: &str, sink: &EventSink, mut away: Option<usize>) -> Result<String> {
+    if let (None, Some(mut team)) = (away, crate::team::load(&st.app.store, chat)?) {
+        // The owner's messages from here on are this run's to answer, however often it is interrupted.
+        team.began = team.answered;
+        crate::team::save(&st.app.store, &team)?;
+    }
+    let mut since = Moment::now();
+    let (mut wakes, mut tries) = (0, AFTER_SLEEP.len());
+    loop {
+        let error = match turns(st, chat, run_id, sink, &mut away).await {
+            Ok(last) => return Ok(last),
+            Err(e) => e,
+        };
+        if !st.app.cfg().agent.keep_working || st.app.paused() {
+            return Err(error);
+        }
+        if since.slept() && wakes < MAX_WAKES {
+            (since, wakes, tries) = (Moment::now(), wakes + 1, 0);
+            say(st, chat, sink, "This computer slept while the team was working, so the team paused. It goes on now. The last turn may be half done: check what is already there before you repeat a step.")?;
+            away = Some(st.app.store.load_messages(chat)?.len());
+        }
+        let Some(wait) = AFTER_SLEEP.get(tries) else { return Err(error) };
+        tries += 1;
+        tokio::time::sleep(Duration::from_secs(if cfg!(test) { 0 } else { *wait })).await;
+    }
+}
+
+async fn run(st: Arc<super::ServerState>, chat: String, run_id: String, away: Option<usize>) {
     use futures_util::FutureExt;
     let _running = st.app.runs.hold(&chat);
     st.app.reload_rules();
@@ -156,7 +282,7 @@ async fn run(st: Arc<super::ServerState>, chat: String, run_id: String) {
     st.app.snapshot_run(&run_id);
     // The whole team's work is one run, filed under the chat the owner sees.
     let _ = crate::runs::identify(&st.app.store, &crate::agent::turn_run_id(&run_id), &chat);
-    let turns = crate::agent::in_run(frame, turns(&st, &chat, &run_id, &sink));
+    let turns = crate::agent::in_run(frame, turns_through_sleep(&st, &chat, &run_id, &sink, away));
     let outcome = std::panic::AssertUnwindSafe(turns).catch_unwind().await.unwrap_or_else(|_| Err(anyhow::anyhow!("Heron hit an internal error while the team was working. Write a message to let it go on.")));
     // On success the run is already freed, under the lock that owner messages take.
     if outcome.is_err() {
@@ -222,13 +348,11 @@ fn bot_sink(sink: &EventSink, heading: String) -> (EventSink, Arc<dyn Fn() + Sen
     (events, Arc::new(move || end(None)))
 }
 
-async fn turns(st: &Arc<super::ServerState>, chat: &str, run_id: &str, sink: &EventSink) -> Result<String> {
+async fn turns(st: &Arc<super::ServerState>, chat: &str, run_id: &str, sink: &EventSink, away: &mut Option<usize>) -> Result<String> {
     let store = &st.app.store;
     let cfg = st.app.cfg();
     let mut team = crate::team::load(store, chat)?.ok_or_else(|| anyhow::anyhow!("This team is gone."))?;
     team.status = Status::Working;
-    // The owner's messages from here on are this run's to answer.
-    team.began = team.answered;
     let usage: Arc<Mutex<crate::llm::Usage>> = Default::default();
     let mut limits = crate::team::Limits::default();
     let mut refused: Vec<Vec<String>> = vec![vec![]; team.members.len()];
@@ -254,6 +378,12 @@ async fn turns(st: &Arc<super::ServerState>, chat: &str, run_id: &str, sink: &Ev
         // The chat as saved: it holds the owner's newest words and the addresses they typed.
         let talk = Session::load(store, chat)?;
         let said = talk.messages.iter().skip(team.answered).rev().find(|m| m.role == "user").map(|m| m.text().to_string());
+        if let Some(left) = *away {
+            // The owner is back when they write at the Mac. A message from the phone leaves the background mode on.
+            if talk.messages.iter().skip(left).any(|m| m.role == "user") && !crate::team::phone_wrote_since(store, chat, left)? {
+                *away = None;
+            }
+        }
         let (who, step) = team.next(said.as_deref());
         if said.is_some() {
             team.answered = talk.messages.len();
@@ -262,7 +392,7 @@ async fn turns(st: &Arc<super::ServerState>, chat: &str, run_id: &str, sink: &Ev
         let brief = team.brief(who, &step, &talk.messages, &std::mem::take(&mut refused[who]));
         team.members[who].seen = talk.messages.len();
         crate::team::save(store, &team)?;
-        let reply = take_turn(st, &mut team, who, &step, brief, run_id, sink, &usage, &tainted, &talk.seen_urls).await;
+        let reply = take_turn(st, &mut team, who, &step, brief, run_id, sink, &usage, &tainted, &talk.seen_urls, away.is_some()).await;
         mark(&tainted)?;
         let reply = reply?;
 
@@ -344,12 +474,15 @@ async fn take_turn(
     usage: &Arc<Mutex<crate::llm::Usage>>,
     tainted: &Arc<AtomicBool>,
     seen_urls: &crate::tools::SeenUrls,
+    away: bool,
 ) -> Result<String> {
     let store = &st.app.store;
     let chat = team.session.clone();
     let mut input = brief;
     let mut retried = false;
     let mut shared = vec![];
+    // The team picks the stand-in for a bot at its limit itself, by what each model is good at.
+    let rule = crate::llm::standby::Rule { attended: !away && store.session_origin(&chat).as_deref() == Some("user"), own_limits: true };
     team.turn = who;
     team.turn_after = st.app.events.last_seq();
     crate::team::save(store, team)?;
@@ -362,6 +495,9 @@ async fn take_turn(
         };
         st.app.events.publish(&chat, run_id, json!({"type": "team_turn", "bot": me.name, "roles": me.roles, "model": model, "account": me.current_account(), "task": task, "reviewing": matches!(step, Step::Review(_))}));
         let mut agent = st.app.agent(Arc::new(super::chat::WebApprover { state: st.clone(), session_id: chat.clone(), run_id: run_id.to_string(), bot: Some(me.name.clone()), allowed_at: Default::default() }));
+        if away {
+            agent.policy = st.app.away_policy();
+        }
         agent.usage = usage.clone();
         agent.token_limit = Some(crate::team::MAX_TOKENS);
         let mut session = Session::load(store, &me.session)?;
@@ -375,13 +511,13 @@ async fn take_turn(
         if phone {
             // A team's bots have the Mac's own standing in the egress checks, so they ask, whatever
             // ceiling is saved for the phone.
-            agent.policy = st.app.channel_policy(crate::permissions::PHONE_CALL);
+            agent.policy = if away { st.app.away_policy_for_phone() } else { st.app.channel_policy(crate::permissions::PHONE_CALL) };
             agent.policy.set_mode(crate::permissions::cap_mode(agent.policy.mode(), Mode::Ask));
         }
         // The owner's own team does what they asked. One HERON proposed does not count as that.
         let _asked = (!phone && store.session_origin(&chat).as_deref() == Some("user")).then(|| crate::mcp::AskedTurn::begin(&me.session));
         let (events, flush) = bot_sink(sink, crate::team::heading(&me, &model));
-        let result = agent.run_turn(&mut session, &input, &events).await;
+        let result = crate::llm::standby::run(rule, agent.run_turn(&mut session, &input, &events)).await;
         flush();
         sink(Event::Text("\n\n".into()));
         let e = match result {
@@ -391,7 +527,7 @@ async fn take_turn(
         let why = format!("{e:#}");
         if crate::accounts::limit_from_error(&why, chrono::Local::now()).is_some() {
             let from = crate::team::spoken_account(store, me.current_account());
-            let Some(to) = crate::team::stand_in(&st.app.cfg(), store, team, who) else {
+            let Some(to) = crate::team::stand_in(&st.app.cfg(), store, team, who, away) else {
                 anyhow::bail!("{} has reached the limit of {from}, and no other model account can take over now. Add one, or write here once the limit is over.", me.name);
             };
             crate::accounts::bind_session(store, &me.session, &to)?;

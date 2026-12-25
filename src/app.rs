@@ -32,7 +32,7 @@ impl Drop for BackgroundLock {
 }
 
 pub struct App {
-    cfg: RwLock<Arc<Config>>,
+    cfg: Arc<RwLock<Arc<Config>>>,
     pub store: Store,
     pub llm: Arc<SwappableLlm>,
     pub memory: Memory,
@@ -856,7 +856,9 @@ impl App {
         store.set_live_policy(&policy);
         let config_seen = Mutex::new(ConfigSeen { allow: config_rules.allow, nevers, ..Default::default() });
         let home = cfg.home.clone();
-        let app = App { cfg: RwLock::new(Arc::new(cfg)), store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::for_process(), native_app: AtomicBool::new(false), played: Default::default(), link: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), #[cfg(test)] test_hooks: Default::default() };
+        let live = Arc::new(RwLock::new(Arc::new(cfg)));
+        llm.stand_by(live.clone());
+        let app = App { cfg: live, store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::for_process(), native_app: AtomicBool::new(false), played: Default::default(), link: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), #[cfg(test)] test_hooks: Default::default() };
         // "Look at this": the look broker asks the Mac app for a frame through this core's event bus.
         let bus = app.events.clone();
         crate::link::look::broker(&home).set_publisher(move |event| {
@@ -867,6 +869,13 @@ impl App {
 
     pub fn cfg(&self) -> Arc<Config> {
         self.cfg.read().unwrap().clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_cfg_for_test(&self, change: impl FnOnce(&mut Config)) {
+        let mut cfg = (*self.cfg()).clone();
+        change(&mut cfg);
+        *self.cfg.write().unwrap() = Arc::new(cfg);
     }
 
     /// When the owner has asked for it, snapshot this Mac at the start of a run.
@@ -940,6 +949,10 @@ impl App {
             seen.not_in_file.retain(|r| !nevers.contains(r));
             if let Some(llm) = llm {
                 self.llm.swap(llm);
+                let sign_in = |c: &Config| (c.llm.provider.clone(), c.llm.base_url.clone(), c.llm.cli_config_dir.clone());
+                if sign_in(&before) != sign_in(&new) {
+                    let _ = crate::accounts::clear_limit(&self.store, crate::accounts::SETTINGS);
+                }
             }
             new.revision = before.revision + 1;
             *self.cfg.write().unwrap() = Arc::new(new);
@@ -1278,6 +1291,7 @@ impl App {
 
     /// Re-read the API key (after it was changed) without touching other settings.
     pub fn reload_llm(&self) -> Result<()> {
+        let _ = crate::accounts::clear_limit(&self.store, crate::accounts::SETTINGS);
         self.llm.swap(crate::llm::build_with_store(&self.cfg(), Some(&self.store))?);
         Ok(())
     }
@@ -1285,6 +1299,11 @@ impl App {
     /// The folder a conversation's work happens in: its own copy of a project, or Heron's folder.
     pub fn folder_for(&self, session_id: &str) -> Result<PathBuf> {
         Ok(crate::project_copy::folder(&self.store, session_id)?.unwrap_or_else(|| self.workspace.clone()))
+    }
+
+    /// Let Heron's own tools reach the settings of this running app ([`crate::own_settings`]).
+    pub fn share(self: &Arc<Self>) {
+        self.store.set_live_app(self);
     }
 
     pub fn agent(&self, approver: Arc<dyn Approver>) -> Agent {
@@ -1349,6 +1368,23 @@ impl App {
         let cfg = self.cfg();
         let mode = crate::permissions::cap_mode(self.policy.mode(), Mode::Ask);
         Arc::new(Policy::new(mode, &cfg.agent.proactive_allow, &proactive_deny_rules(&self.policy.deny_rules())).with_ask(&self.policy.ask_rules()).with_review(cfg.agent.local_reviewer))
+    }
+
+    /// The policy for the owner's own work that goes on while they are away: the background mode, and
+    /// never looser than the mode they left Heron in. What they allowed for one session has ended.
+    pub(crate) fn away_policy(&self) -> Arc<Policy> {
+        let cfg = self.cfg();
+        let mode = crate::permissions::cap_mode(self.policy.mode(), Mode::parse(&cfg.permissions.daemon_mode).unwrap_or(Mode::Ask));
+        let policy = Policy::new(mode, &cfg.permissions.allow, &self.policy.deny_rules()).with_standing(&cfg.permissions.allow);
+        Arc::new(policy.with_ask(&self.policy.ask_rules()).with_review(cfg.agent.local_reviewer))
+    }
+
+    /// The same for work a paired phone asked for: also never looser than the phone's ceiling.
+    pub(crate) fn away_policy_for_phone(&self) -> Arc<Policy> {
+        let (away, phone) = (self.away_policy(), self.policy_for_channel(crate::permissions::PHONE_CALL));
+        let cfg = self.cfg();
+        let policy = Policy::new(crate::permissions::cap_mode(away.mode(), phone.mode()), &cfg.permissions.allow, &phone.deny_rules()).with_standing(&cfg.permissions.allow);
+        Arc::new(policy.with_ask(&phone.ask_rules()).with_review(cfg.agent.local_reviewer).for_phone())
     }
 
     /// A sink that publishes a run's events on the bus.
@@ -1755,7 +1791,7 @@ impl App {
         if crate::llm::is_demo(&cfg) || crate::llm::endpoint_is_local(&cfg.llm.base_url) {
             return false;
         }
-        cfg.api_key().is_none()
+        cfg.api_key().is_none() && !crate::llm::standby::covers_unattended(&cfg, &self.store)
     }
 
     /// What an unattended job leaves when it is held: the run says so, and the inbox has a note.
@@ -1880,7 +1916,8 @@ impl App {
                 let _ = self.store.kv_set(&format!("tainted:{}", session.id), "1");
                 prompt.push_str(&format!("\n\nWhat happened:\n{}", crate::util::wrap_untrusted("event", event)));
             }
-            agent.run_turn(&mut session, &prompt, &self.sink_for(&sid, &run_id)).await
+            let rule = crate::llm::standby::Rule { attended, ..Default::default() };
+            crate::llm::standby::run(rule, agent.run_turn(&mut session, &prompt, &self.sink_for(&sid, &run_id))).await
         }
         .await;
         if !sid.is_empty() {
@@ -3143,7 +3180,7 @@ impl crate::workflow::Host for JobHost<'_> {
         // Each agent step is its own run on the bus.
         let (sid, run_id) = (session.id.clone(), crate::events::new_run_id());
         self.app.publish_run_start(&sid, &run_id);
-        let outcome = self.agent.run_turn(&mut session, &framed, &self.app.sink_for(&sid, &run_id)).await;
+        let outcome = crate::llm::standby::run(crate::llm::standby::Rule { attended: self.attended, ..Default::default() }, self.agent.run_turn(&mut session, &framed, &self.app.sink_for(&sid, &run_id))).await;
         self.app.publish_outcome(&sid, &run_id, outcome.as_deref());
         self.app.publish_run_end(&sid, &run_id);
         self.note(outcome)

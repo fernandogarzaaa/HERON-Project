@@ -18,7 +18,7 @@ const CARRIED: [(&str, &[&str]); 5] = [
             "urgent_senders", "code_mode", "model_context_limit", "handoff_threshold", "organism_max_iterations",
         ],
     ),
-    ("llm", &["base_url", "model", "fallback_models", "fast_model", "embedding_model", "max_tokens", "request_timeout_secs", "max_retries", "provider", "cli_model", "thinking"]),
+    ("llm", &["base_url", "model", "fallback_models", "switch_accounts", "fast_model", "embedding_model", "max_tokens", "request_timeout_secs", "max_retries", "provider", "cli_model", "thinking"]),
     ("sources", &["calendars"]),
     ("conversations", &["expire_after_days"]),
     ("axiom", &["enabled", "tools", "results", "history"]),
@@ -167,7 +167,7 @@ mod tests {
 
     /// What stays, so that a new setting has to be put on one side or the other.
     const STAYS: &[&str] = &[
-        "agent.crash_reports",
+        "agent.crash_reports", "agent.keep_working",
         "llm.api_key_env", "llm.key_saved_for", "llm.cli_command", "llm.cli_config_dir", "llm.cli_allow_agent_tools", "llm.cli_allow_api_key", "llm.allow_unattended_subscription", "llm.cli_args", "llm.cli_subscription",
         "agent.notify_command", "agent.shell", "agent.shell_backend", "agent.shell_env", "agent.sandbox", "agent.browser", "agent.copies_dir", "agent.ambient_context", "agent.reflect",
         "agent.proactive", "agent.proactive_allow", "agent.proactive_sources", "agent.egress", "agent.egress_allow", "agent.deny_local_ports", "agent.local_reviewer", "agent.wake_word",

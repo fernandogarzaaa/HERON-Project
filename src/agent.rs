@@ -581,7 +581,7 @@ impl PromptSource {
     /// The section headings this source writes into the prompt.
     pub fn headings(&self) -> &'static [&'static str] {
         match self {
-            PromptSource::BaseInstructions => &["# How to work", "# Safety", "# Memory", "# Code mode"],
+            PromptSource::BaseInstructions => &["# How to work", "# Safety", "# Yourself", "# Memory", "# Code mode"],
             PromptSource::TurnContext => &["# Current context", "# Environment"],
             PromptSource::Persona => &["# Your character"],
             PromptSource::CoreMemories => &["## About the user"],
@@ -754,10 +754,16 @@ impl Agent {
             _ => String::new(),
         };
         let mode_line = if shared_room { String::new() } else { format!("- Permission mode: {}\n", self.policy.mode_narrowed(crate::agents::narrowing_for_session(&self.store, &session.id).as_ref()).name()) };
+        let self_lines = if shared_room || self.depth > 0 {
+            String::new()
+        } else {
+            let from = crate::surroundings::speaking_from(&self.store, &session.id, self.policy.is_for_phone());
+            format!("- You answer with: {}.\n{}", crate::surroundings::model(&self.cfg, &self.store, Some(&session.id)), from.map(|f| format!("- The user is writing from: {f}.\n")).unwrap_or_default())
+        };
         // Said aloud, by voice in and voice out: a written answer would be painful to listen to.
         let speaking = crate::link::speaking(&self.store, session, input);
         let mut turn_context = Some(format!(
-            "{speaking}\n# Current context\n# Environment\n- Now: {} ({})\n- OS: {} (the shell tool runs {})\n{workspace_line}{copy_line}{mode_line}\n",
+            "{speaking}\n# Current context\n# Environment\n- Now: {} ({})\n- OS: {} (the shell tool runs {})\n{workspace_line}{copy_line}{mode_line}{self_lines}\n",
             now.format("%A, %Y-%m-%d %H:%M"),
             now.format("UTC%:z"),
             std::env::consts::OS,
@@ -797,6 +803,12 @@ impl Agent {
                     crate::persona::tone_block(&self.store)
                 ),
             });
+            if !shared_room {
+                blocks.push(PromptBlock {
+                    source: PromptSource::BaseInstructions,
+                    text: "# Yourself\nYou know what you are and can change how you are set up. `describe_self` says which model answers, what you run on, what is connected and what is off. `my_settings` reads every setting and changes it when the user asks. Look before you say you don't know or can't, and when something is switched off, say so and offer to switch it on.\n".into(),
+                });
+            }
             if let Ok(Some(agent)) = crate::agents::bound_agent(&self.store, &session.id) {
                 blocks.push(PromptBlock {
                     source: PromptSource::Persona,
@@ -982,6 +994,7 @@ impl Agent {
             let _ = self.store.kv_set(&format!("tainted:{}", session.id), "1");
         }
         crate::senses::keep(&self.cfg, &session.id, &shared, now);
+        crate::llm::standby::shared(&shared, &earlier);
         let given = crate::senses::give(&self.cfg, &shared);
         if let Some(notice) = given.notice {
             sink(Event::Notice(notice));
@@ -998,7 +1011,7 @@ impl Agent {
         let agent = bound.as_ref().unwrap_or(self);
         let result = if self.depth == 0 {
             let bot = crate::spending::bot_of(&self.store, &session.id, &agent.cfg);
-            crate::spending::as_bot(bot, agent.run_turn_here(session, input, sink)).await
+            crate::spending::as_bot(bot, crate::llm::standby::turn(agent.run_turn_here(session, input, sink))).await
         } else {
             agent.run_turn_here(session, input, sink).await
         };
@@ -1014,8 +1027,8 @@ impl Agent {
 
     /// This agent on the model account the conversation is bound to, or else on the one its named
     /// agent uses. None: no account is named, or this already is that agent (a sub-agent works on its
-    /// parent's account). An account that is gone or has no key is an error: the turn never falls
-    /// back to another provider.
+    /// parent's account). An account that is gone or has no key is an error, unless another account
+    /// the owner connected can stand in for one without a key ([`crate::llm::standby`]).
     fn on_account(&self, session_id: &str) -> Result<Option<Agent>> {
         if self.depth > 0 || !self.cfg.llm.account.is_empty() {
             return Ok(None);
@@ -1030,14 +1043,15 @@ impl Agent {
             return Ok(None);
         }
         let account = crate::accounts::get(&self.store, &id).map_err(|_| anyhow::anyhow!("{who}'s model account is gone. Choose another one for it."))?;
-        if let Some(why) = crate::accounts::blocker(&account) {
-            anyhow::bail!("{who} cannot answer: {why}");
-        }
         // The agent's model is a name on its own account's provider.
         let model = named.as_ref().and_then(|n| n.model.as_deref()).filter(|_| own.as_deref() == Some(id.as_str()));
         let cfg = crate::accounts::config_for(&self.cfg, &account, model);
-        let llm = crate::accounts::client(&cfg, &self.store)?;
-        Ok(Some(Agent { cfg: Arc::new(cfg), llm, ..self.clone() }))
+        if let Some(why) = crate::accounts::blocker(&account).filter(|_| !crate::llm::standby::covers(&self.cfg, &self.store, &id, &cfg)) {
+            anyhow::bail!("{who} cannot answer: {why}");
+        }
+        let (own, cfg) = (crate::accounts::client(&cfg, &self.store)?, Arc::new(cfg));
+        let llm = Arc::new(crate::llm::standby::OnAccount { own, cfg: cfg.clone(), settings: self.cfg.clone(), main: self.llm.clone(), store: self.store.clone() });
+        Ok(Some(Agent { cfg, llm, ..self.clone() }))
     }
 
     async fn run_turn_here(&self, session: &mut Session, input: &str, sink: &EventSink) -> Result<String> {
@@ -1107,6 +1121,8 @@ impl Agent {
         if let Some(run) = current_run() {
             let _ = crate::runs::identify(&self.store, &run.run_id, &session.id);
         }
+        // Said once a turn: which other account answers, and why.
+        let mut stood_in: Option<String> = None;
         let mut saved = crate::axiom::ledger::Saved { history: self.axiom_trim_history(session).await, ..Default::default() };
         let message = self.with_shared(session, input, sink);
         self.push_or_stop(session, message)?;
@@ -1220,6 +1236,13 @@ impl Agent {
                 u.cache_creation_tokens += resp.usage.cache_creation_tokens;
                 u.cache_read_tokens += resp.usage.cache_read_tokens;
                 sink(Event::Usage(u.clone()));
+            }
+            if let Some(now) = crate::llm::standby::acting().filter(|_| self.depth == 0) {
+                if stood_in.as_ref() != Some(&now.why) {
+                    self.store.audit(&session.id, "model.switch", &now.account, "auto", &format!("{} ({})", now.why, now.model));
+                    sink(Event::Model { name: now.model, why: now.why.clone() });
+                    stood_in = Some(now.why);
+                }
             }
             for warning in crate::spending::news(&self.store) {
                 sink(Event::Notice(warning));
@@ -1473,6 +1496,13 @@ impl Agent {
             if name == crate::link::look::TOOL {
                 if let Some(refusal) = crate::link::look::refusal(ctx, crate::link::clock::now_ms()) {
                     self.audit(&ctx.session_id, name, "", "refused", &refusal, ctx.tainted.load(std::sync::atomic::Ordering::SeqCst));
+                    return Done::clean(refusal, Settled::Refused);
+                }
+            }
+            // So is a change of Heron's own settings the owner did not ask for here.
+            if name == crate::own_settings::TOOL {
+                if let Some(refusal) = crate::own_settings::refusal(&args, ctx).await {
+                    self.audit(&ctx.session_id, name, &redact_secrets(&preview(&call.function.arguments, 600)), "refused", &refusal, ctx.tainted.load(std::sync::atomic::Ordering::SeqCst));
                     return Done::clean(refusal, Settled::Refused);
                 }
             }
@@ -2424,6 +2454,10 @@ pub(crate) mod tests {
             ("save_automation", json!({"name": "x"}), Privileged),
             ("update_persona", json!({"text": "x"}), Privileged),
             ("describe_self", json!({}), LocalRead),
+            ("my_settings", json!({}), LocalRead),
+            ("my_settings", json!({"about": "voice"}), LocalRead),
+            ("my_settings", json!({"change": {"quiet_hours": "22:00-07:00"}}), LocalStateWrite),
+            ("my_settings", json!({"change": {"mode": "yolo"}}), Privileged),
             ("save_skill", json!({"name": "x", "content": "y"}), Privileged),
             ("use_skill", json!({"name": "x"}), LocalRead),
             ("read_meeting", json!({"id": "m"}), LocalRead),
@@ -4063,10 +4097,17 @@ pub(crate) mod tests {
         assert_eq!(asked, vec![Some("gemini-4-carbon".into()); 3], "the sub-agent too");
         assert!(main.requests.lock().unwrap().is_empty(), "the model in Settings is not called");
 
-        // An account with no key, or one that is gone, stops the turn. It never falls back.
+        // An account with no key is answered for by another the owner connected, unless that is off.
+        // One that is gone stops the turn. The model in Settings has no key either, so it is not called.
         let far = crate::accounts::create(&agent.cfg, &agent.store, &crate::accounts::Draft { name: "No key".into(), base_url: "https://api.openai.com/v1".into(), ..draft }).unwrap();
         crate::agents::set_account(&agent.store, "mango", &far.id).unwrap();
-        assert!(agent.run_turn(&mut s, "go", &null_sink()).await.unwrap_err().to_string().contains("no API key"));
+        own.responses.lock().unwrap().push_back(Message::assistant("gemini again"));
+        assert_eq!(agent.run_turn(&mut s, "go", &null_sink()).await.unwrap(), "gemini again");
+        let mut fixed = agent.clone();
+        let mut cfg = (*agent.cfg).clone();
+        cfg.llm.switch_accounts = false;
+        fixed.cfg = Arc::new(cfg);
+        assert!(fixed.run_turn(&mut s, "go", &null_sink()).await.unwrap_err().to_string().contains("no API key"));
         agent.store.kv_set("model_accounts", "[]").unwrap();
         assert!(agent.run_turn(&mut s, "go", &null_sink()).await.unwrap_err().to_string().contains("gone"));
         assert!(main.requests.lock().unwrap().is_empty());
