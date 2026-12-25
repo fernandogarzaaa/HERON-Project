@@ -641,16 +641,33 @@ pub fn undo_last(ctx: &ToolCtx) -> Result<Option<String>> {
     }
 }
 
-async fn read_file(args: &Value, ctx: &ToolCtx) -> Result<String> {
-    let path = resolve_path(&ctx.workspace, arg_str(args, "path")?);
-    let meta = std::fs::metadata(&path).with_context(|| format!("cannot read {}", path.display()))?;
+/// The whole of a regular file, at most `MAX_READ_BYTES`. A folder, device, pipe or socket is
+/// refused before it is opened, and the limit holds on what is read, whatever size was reported.
+async fn read_regular_file(path: &Path) -> Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let meta = std::fs::metadata(path).with_context(|| format!("cannot read {}", path.display()))?;
     if meta.is_dir() {
         bail!("{} is a directory; use list_dir", path.display());
     }
-    if meta.len() > MAX_READ_BYTES {
-        bail!("file is {} bytes — too large to read whole; use search_files or shell tools to inspect it", meta.len());
+    if !meta.is_file() {
+        bail!("{} is not a regular file (a device, pipe or socket), so it is not read", path.display());
     }
-    let bytes = tokio::fs::read(&path).await?;
+    let too_large = |bytes: u64| anyhow::anyhow!("file is {bytes} bytes — too large to read whole; use search_files or shell tools to inspect it");
+    if meta.len() > MAX_READ_BYTES {
+        return Err(too_large(meta.len()));
+    }
+    let file = tokio::fs::File::open(path).await.with_context(|| format!("cannot read {}", path.display()))?;
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(MAX_READ_BYTES + 1).read_to_end(&mut bytes).await.with_context(|| format!("cannot read {}", path.display()))?;
+    if bytes.len() as u64 > MAX_READ_BYTES {
+        bail!("file is more than {MAX_READ_BYTES} bytes — too large to read whole; use search_files or shell tools to inspect it");
+    }
+    Ok(bytes)
+}
+
+async fn read_file(args: &Value, ctx: &ToolCtx) -> Result<String> {
+    let path = resolve_path(&ctx.workspace, arg_str(args, "path")?);
+    let bytes = read_regular_file(&path).await?;
     if bytes.iter().take(8192).any(|b| *b == 0) {
         bail!("{} appears to be a binary file ({} bytes)", path.display(), bytes.len());
     }
@@ -692,7 +709,7 @@ async fn edit_file(args: &Value, ctx: &ToolCtx) -> Result<String> {
     if old == new {
         bail!("old_string and new_string are identical");
     }
-    let text = tokio::fs::read_to_string(&path).await.with_context(|| format!("cannot read {}", path.display()))?;
+    let text = String::from_utf8(read_regular_file(&path).await?).map_err(|_| anyhow::anyhow!("cannot read {}: it is not text", path.display()))?;
     let count = text.matches(old).count();
     if count == 0 {
         bail!("old_string was not found in {}. Read the file again and copy the exact text, including whitespace.", path.display());
@@ -1056,6 +1073,24 @@ mod undo_tests {
     fn ctx(ws: &Path) -> ToolCtx {
         let store = Store::in_memory().unwrap();
         ToolCtx { workspace: dunce::canonicalize(ws).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "s".into(), cfg: Arc::new(Config::default()), tainted: Default::default(), seen_urls: Default::default(), from_phone: false }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reading_and_editing_refuse_what_is_not_a_regular_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ctx(dir.path());
+        let pipe = c.workspace.join("pipe");
+        assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        for path in ["/dev/zero".to_string(), pipe.display().to_string()] {
+            let read = tokio::time::timeout(std::time::Duration::from_secs(10), super::read_file(&json!({"path": path}), &c)).await.expect("the read must not wait on a device or a pipe");
+            assert!(read.unwrap_err().to_string().contains("not a regular file"), "{path}");
+            let edit = tokio::time::timeout(std::time::Duration::from_secs(10), super::edit_file(&json!({"path": path, "old_string": "a", "new_string": "b"}), &c)).await.expect("the edit must not wait on a device or a pipe");
+            assert!(edit.unwrap_err().to_string().contains("not a regular file"), "{path}");
+        }
+        let file = c.workspace.join("notes.md");
+        std::fs::write(&file, "one\ntwo\n").unwrap();
+        assert!(super::read_file(&json!({"path": "notes.md"}), &c).await.unwrap().contains("two"));
     }
 
     #[tokio::test]
