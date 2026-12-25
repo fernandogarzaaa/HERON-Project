@@ -34,6 +34,9 @@ fn agent(st: &ServerState, id: &str) -> std::result::Result<(Option<crate::agent
     Ok((Some(bot), provider))
 }
 
+/// The harness and the check a request sets: None leaves one as it is, `Some(None)` takes the choice back.
+type Changed = (Option<Option<Harness>>, Option<Option<Check>>);
+
 /// What a request sets. A field that is not there stays as it is; null takes the choice back.
 #[derive(Deserialize)]
 struct Change {
@@ -57,7 +60,7 @@ fn given<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(d: D) -> std::re
 
 impl Change {
     /// Everything is checked before anything is saved.
-    fn read(self, provider: &str) -> std::result::Result<(Option<Option<Harness>>, Option<Option<Check>>), ApiError> {
+    fn read(self, provider: &str) -> std::result::Result<Changed, ApiError> {
         let harness = match self.harness {
             None => None,
             Some(None) => Some(None),

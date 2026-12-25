@@ -440,8 +440,11 @@ impl Live {
     }
 }
 
+/// Results by the id of their call, and what the owner said after them.
+type Answers<'a> = (Vec<(String, String)>, Vec<&'a Message>);
+
 /// The results of `asked`, and what the owner said after them. None: `messages` does not go on from there.
-fn answers<'a>(asked: &[String], messages: &'a [Message]) -> Option<(Vec<(String, String)>, Vec<&'a Message>)> {
+fn answers<'a>(asked: &[String], messages: &'a [Message]) -> Option<Answers<'a>> {
     let at = messages.iter().rposition(|m| m.role == "assistant")?;
     let ids = |m: &Message| m.tool_calls.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
     if asked.is_empty() || ids(&messages[at]) != asked {

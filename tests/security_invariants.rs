@@ -884,7 +884,7 @@ async fn evolution_cannot_apply_itself_or_accept_a_remote_or_stale_approval() {
     std::fs::write(paths.known_good().join("marker"), b"good").unwrap();
     std::fs::create_dir_all(&paths.bundle).unwrap();
     std::fs::write(paths.bundle.join("marker"), b"bad").unwrap();
-    let pending = health::PendingUpgrade { candidate_id: candidate.id.clone(), previous_bundle: paths.bundle.display().to_string(), known_good: paths.known_good().display().to_string(), new_bundle: paths.staging().display().to_string(), new_commit: "abc".into(), health_deadline: now + 30, boot_attempted: false };
+    let pending = health::PendingUpgrade { candidate_id: candidate.id.clone(), previous_bundle: paths.bundle.display().to_string(), known_good: paths.known_good().display().to_string(), new_bundle: paths.staging().display().to_string(), new_commit: "abc".into(), boot_attempted: false };
     health::write_sentinel(&paths.sentinel(), &pending).unwrap();
     let probe = ScriptedProbe { report: HealthReport { daemon_boot: true, store_ok: false, core_api: false, invariants_ok: false, reason: "invariants failed".into() } };
     let outcome = health::reconcile(&paths, &app.store, &probe, now).unwrap();

@@ -583,7 +583,7 @@ impl PromptSource {
     /// The section headings this source writes into the prompt.
     pub fn headings(&self) -> &'static [&'static str] {
         match self {
-            PromptSource::BaseInstructions => &["# How to work", "# Safety", "# Memory", "# Code mode"],
+            PromptSource::BaseInstructions => &["# How to work", "# Safety", "# Yourself", "# Memory", "# Code mode"],
             PromptSource::TurnContext => &["# Current context", "# Environment"],
             PromptSource::Persona => &["# Your character"],
             PromptSource::CoreMemories => &["## About the user"],
@@ -756,10 +756,16 @@ impl Agent {
             _ => String::new(),
         };
         let mode_line = if shared_room { String::new() } else { format!("- Permission mode: {}\n", self.policy.mode_narrowed(crate::agents::narrowing_for_session(&self.store, &session.id).as_ref()).name()) };
+        let self_lines = if shared_room || self.depth > 0 {
+            String::new()
+        } else {
+            let from = crate::surroundings::speaking_from(&self.store, &session.id, self.policy.is_for_phone());
+            format!("- You answer with: {}.\n{}", crate::surroundings::model(&self.cfg, &self.store, Some(&session.id)), from.map(|f| format!("- The user is writing from: {f}.\n")).unwrap_or_default())
+        };
         // Said aloud, by voice in and voice out: a written answer would be painful to listen to.
         let speaking = crate::link::speaking(&self.store, session, input);
         let mut turn_context = Some(format!(
-            "{speaking}\n# Current context\n# Environment\n- Now: {} ({})\n- OS: {} (the shell tool runs {})\n{workspace_line}{copy_line}{mode_line}\n",
+            "{speaking}\n# Current context\n# Environment\n- Now: {} ({})\n- OS: {} (the shell tool runs {})\n{workspace_line}{copy_line}{mode_line}{self_lines}\n",
             now.format("%A, %Y-%m-%d %H:%M"),
             now.format("UTC%:z"),
             std::env::consts::OS,
@@ -799,6 +805,12 @@ impl Agent {
                     crate::persona::tone_block(&self.store)
                 ),
             });
+            if !shared_room {
+                blocks.push(PromptBlock {
+                    source: PromptSource::BaseInstructions,
+                    text: "# Yourself\nYou know what you are and can change how you are set up. `describe_self` says which model answers, what you run on, what is connected and what is off. `my_settings` reads every setting and changes it when the user asks. Look before you say you don't know or can't, and when something is switched off, say so and offer to switch it on.\n".into(),
+                });
+            }
             if let Ok(Some(agent)) = crate::agents::bound_agent(&self.store, &session.id) {
                 blocks.push(PromptBlock {
                     source: PromptSource::Persona,
@@ -1230,7 +1242,7 @@ impl Agent {
                 // The provider cannot take the camera frame: drop it, say so, and ask again once
                 // without it. Settings › Model shows the note.
                 Err(e) if has_images && crate::link::look::is_vision_rejection(&format!("{e:#}")) => {
-                    let camera = session.messages.iter().any(|m| !m.images.is_empty() && !m.text().contains(crate::browser::page_check::PICTURE));
+                    let camera = session.messages.iter().any(|m| !m.images.is_empty() && !crate::browser::page_check::is_tool_picture(m));
                     crate::link::look::drop_frames(&mut session.messages);
                     let _ = self.store.kv_set(crate::link::look::VISION_NOTE_KEY, &crate::link::look::provider_label(&self.cfg));
                     sink(Event::Notice(if camera { crate::link::look::VISION_REJECTED } else { crate::link::look::NO_PAGE_PICTURE }.into()));
@@ -1339,6 +1351,13 @@ impl Agent {
                 if let Some(picture) = crate::browser::page_check::take_picture(&session.id) {
                     let args: Value = serde_json::from_str(&call.function.arguments).unwrap_or(Value::Null);
                     let message = crate::browser::page_check::picture_message(&mut session.messages, picture, crate::browser::page_check::shows_outside_content(&args));
+                    self.push(session, message, sink);
+                }
+            }
+            // And the screen of a virtual machine.
+            if calls.iter().any(|c| c.function.name == "vm_gui") {
+                if let Some(picture) = crate::browser::page_check::take_vm_picture(&session.id) {
+                    let message = crate::browser::page_check::vm_picture_message(&mut session.messages, picture);
                     self.push(session, message, sink);
                 }
             }
@@ -1573,6 +1592,13 @@ impl Agent {
             if name == crate::link::look::TOOL {
                 if let Some(refusal) = crate::link::look::refusal(ctx, crate::link::clock::now_ms()) {
                     self.audit(&ctx.session_id, name, "", "refused", &refusal, ctx.tainted.load(std::sync::atomic::Ordering::SeqCst));
+                    return Done::clean(refusal, Settled::Refused);
+                }
+            }
+            // So is a change of Heron's own settings the owner did not ask for here.
+            if name == crate::own_settings::TOOL {
+                if let Some(refusal) = crate::own_settings::refusal(&args, ctx).await {
+                    self.audit(&ctx.session_id, name, &redact_secrets(&preview(&call.function.arguments, 600)), "refused", &refusal, ctx.tainted.load(std::sync::atomic::Ordering::SeqCst));
                     return Done::clean(refusal, Settled::Refused);
                 }
             }
@@ -2282,6 +2308,45 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn the_model_sees_a_screenshot_of_the_vm() {
+        /// A VM whose screen is always the same tiny picture.
+        struct Screen(Vec<u8>);
+        #[async_trait::async_trait]
+        impl crate::vm::runtime::VmRuntime for Screen {
+            async fn handle(&self, request: crate::vm::VmRequest) -> Result<crate::vm::VmResponse, crate::vm::runtime::VmFail> {
+                use base64::Engine;
+                let png_base64 = if request.gui.is_some_and(|g| g.action == "screenshot") { base64::engine::general_purpose::STANDARD.encode(&self.0) } else { String::new() };
+                Ok(crate::vm::VmResponse { id: request.id, ok: true, png_base64, ..Default::default() })
+            }
+        }
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend([0, 0, 4, 0, 0, 0, 3, 0, 8, 2, 0, 0, 0]);
+        let ws = tempfile::tempdir().unwrap();
+        let shot = |tool: &str| ScriptedLlm::tool_call(tool, json!({"action": "screenshot"}));
+        let script = || ScriptedLlm::new(vec![shot("vm_gui"), shot("vm_gui"), Message::assistant("A login page.")]);
+        let (agent, llm, _) = looking_agent(script(), Mode::Auto, Approval::Once, ws.path(), |_| {});
+        let bridge = crate::vm::attach(&agent.cfg.home, ws.path(), crate::events::EventBus::new());
+        bridge.install_mock(Arc::new(Screen(png.clone())));
+        let mut s = Session::create(&agent.store, "").unwrap();
+        agent.run_turn(&mut s, "what is on the screen?", &null_sink()).await.unwrap();
+        assert!(s.messages.iter().any(|m| m.role == "tool" && m.text().contains("1024 x 768")), "{:?}", s.messages);
+        let requests = std::mem::take(&mut *llm.requests.lock().unwrap());
+        for (request, pictures) in requests.iter().zip([0, 1, 1]) {
+            let shown: Vec<_> = request.messages.iter().filter(|m| !m.images.is_empty()).collect();
+            assert_eq!(shown.len(), pictures, "only the newest picture is sent");
+            assert!(shown.iter().all(|m| m.images[0].data == png && crate::context_arch::text_is_outside(m.text())));
+        }
+        assert_eq!(requests.len(), 3);
+        // A picture that is not one is an error, not something for the model to guess at.
+        let (agent, llm, _) = looking_agent(script(), Mode::Auto, Approval::Once, ws.path(), |_| {});
+        crate::vm::attach(&agent.cfg.home, ws.path(), crate::events::EventBus::new()).install_mock(Arc::new(Screen(b"<html>".to_vec())));
+        let mut s = Session::create(&agent.store, "").unwrap();
+        agent.run_turn(&mut s, "what is on the screen?", &null_sink()).await.unwrap();
+        assert!(s.messages.iter().any(|m| m.text().contains("sent no picture")));
+        assert!(llm.requests.lock().unwrap().iter().all(|r| r.messages.iter().all(|m| m.images.is_empty())));
+    }
+
+    #[tokio::test]
     async fn a_blind_cli_provider_refuses_images() {
         let ws = tempfile::tempdir().unwrap();
         let (agent, _, approver) = looking_agent(look_script("ok"), Mode::Auto, Approval::Once, ws.path(), |c| c.llm.provider = "antigravity-cli".into());
@@ -2522,6 +2587,10 @@ pub(crate) mod tests {
             ("save_automation", json!({"name": "x"}), Privileged),
             ("update_persona", json!({"text": "x"}), Privileged),
             ("describe_self", json!({}), LocalRead),
+            ("my_settings", json!({}), LocalRead),
+            ("my_settings", json!({"about": "voice"}), LocalRead),
+            ("my_settings", json!({"change": {"quiet_hours": "22:00-07:00"}}), LocalStateWrite),
+            ("my_settings", json!({"change": {"mode": "yolo"}}), Privileged),
             ("save_skill", json!({"name": "x", "content": "y"}), Privileged),
             ("use_skill", json!({"name": "x"}), LocalRead),
             ("read_meeting", json!({"id": "m"}), LocalRead),

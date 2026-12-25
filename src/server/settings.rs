@@ -43,7 +43,6 @@ pub(super) async fn get_settings(State(st): super::S) -> super::ApiResult {
     let key_source = match cfg.api_key_from() {
         Some((_, crate::config::KeyFrom::Environment(_))) => "environment",
         Some(_) => "saved",
-        None if cfg.llm.account.is_empty() && cfg.stored_api_key().is_some() => "saved",
         None => "none",
     };
     let providers: Vec<Value> = crate::cli_llm::providers().iter().map(|s| json!({"id": s.id, "name": s.display_name, "auth": s.auth_kind, "cost": s.cost_note, "login": s.login_command, "experimental": s.experimental})).collect();
@@ -162,6 +161,22 @@ pub(crate) fn save_settings(app: &App, body: &Value) -> std::result::Result<bool
     Ok(restart_browser)
 }
 
+/// Save what Heron changes about itself when its owner asks ([`crate::own_settings`]): the parts of a
+/// `POST /api/settings`, a `/api/usage` and a `/api/awareness` body. Each is checked as those are.
+pub(crate) async fn save_own(app: &App, settings: &Value, usage: &Value, awareness: &Value) -> anyhow::Result<()> {
+    let sets = |body: &Value| body.as_object().is_some_and(|b| !b.is_empty());
+    if sets(settings) && save_settings(app, settings).map_err(|e| anyhow::anyhow!(e.1))? {
+        crate::browser::shutdown().await;
+    }
+    if sets(usage) || sets(awareness) {
+        app.update_config(ConfigChange::edit(|cfg| {
+            apply_usage(usage, cfg);
+            super::watchers::apply_awareness(awareness, cfg);
+        }))?;
+    }
+    Ok(())
+}
+
 /// Saved ceilings for the desktop settings screen. A channel with no row is ask.
 pub(super) fn channel_ceilings_json(app: &App) -> Value {
     let mut map = serde_json::Map::new();
@@ -194,14 +209,16 @@ pub(super) fn apply_settings(body: &Value, cfg: &mut Config) -> std::result::Res
         cfg.agent.name = v;
     }
     if let Some(v) = text("base_url").filter(|v| v.eq_ignore_ascii_case("demo")) {
-        cfg.llm.base_url = v;
+        cfg.llm.move_to(v);
     } else if let Some(v) = text("base_url").filter(|v| !v.is_empty()) {
         let u = url::Url::parse(&v).map_err(|_| super::bad("The endpoint URL is not valid. It should look like https://openrouter.ai/api/v1"))?;
         if !matches!(u.scheme(), "http" | "https") {
             return Err(super::bad("The endpoint URL must start with http:// or https://"));
         }
-        cfg.llm.base_url = v;
-        cfg.llm.align_key_env();
+        cfg.llm.move_to(v);
+    }
+    if text("api_key").is_some_and(|k| !k.is_empty()) && !cfg.llm.endpoint_takes_a_key() {
+        return Err(super::bad("This address starts with http://, so the key would travel unprotected. Use an https:// address."));
     }
     if let Some(v) = text("model").filter(|v| !v.is_empty()) {
         cfg.llm.model = v;
@@ -588,29 +605,32 @@ pub(super) async fn get_usage(State(st): super::S) -> super::ApiResult {
     Ok(Json(out))
 }
 
+/// Set in `cfg` what a `POST /api/usage` body asks for.
+fn apply_usage(b: &Value, cfg: &mut Config) {
+    let tokens = |v: &Value| v.as_u64().or_else(|| v.as_str().and_then(|s| s.replace([',', ' ', '_'], "").parse().ok()));
+    if let Some(v) = b.get("daily_token_limit").and_then(tokens) {
+        cfg.agent.daily_token_limit = v;
+    }
+    if let Some(v) = b.get("monthly_token_limit").and_then(tokens) {
+        cfg.agent.monthly_token_limit = v;
+    }
+    if let Some(v) = b.get("background_tokens_per_day").and_then(tokens) {
+        cfg.agent.background_tokens_per_day = v;
+    }
+    if let Some(v) = b.get("routing").and_then(|v| v.as_bool()) {
+        cfg.agent.routing = if v { "auto".into() } else { "off".into() };
+    }
+    if let Some(v) = b.get("fast_model").and_then(|v| v.as_str()) {
+        cfg.llm.fast_model = v.trim().to_string();
+    }
+    if let Some(v) = b.get("axiom").and_then(|v| v.as_bool()) {
+        cfg.axiom.enabled = v;
+    }
+}
+
 /// Change the limits and whether simple requests go to the cheaper model.
 pub(super) async fn set_usage(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
-    let tokens = |v: &Value| v.as_u64().or_else(|| v.as_str().and_then(|s| s.replace([',', ' ', '_'], "").parse().ok()));
-    st.app.update_config(ConfigChange::edit(|cfg| {
-        if let Some(v) = b.get("daily_token_limit").and_then(tokens) {
-            cfg.agent.daily_token_limit = v;
-        }
-        if let Some(v) = b.get("monthly_token_limit").and_then(tokens) {
-            cfg.agent.monthly_token_limit = v;
-        }
-        if let Some(v) = b.get("background_tokens_per_day").and_then(tokens) {
-            cfg.agent.background_tokens_per_day = v;
-        }
-        if let Some(v) = b.get("routing").and_then(|v| v.as_bool()) {
-            cfg.agent.routing = if v { "auto".into() } else { "off".into() };
-        }
-        if let Some(v) = b.get("fast_model").and_then(|v| v.as_str()) {
-            cfg.llm.fast_model = v.trim().to_string();
-        }
-        if let Some(v) = b.get("axiom").and_then(|v| v.as_bool()) {
-            cfg.axiom.enabled = v;
-        }
-    }))?;
+    st.app.update_config(ConfigChange::edit(|cfg| apply_usage(&b, cfg)))?;
     get_usage(State(st)).await
 }
 
