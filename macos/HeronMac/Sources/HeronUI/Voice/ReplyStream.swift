@@ -24,7 +24,7 @@ struct ReplyStream {
         guard let end, end > pending.startIndex else { return nil }
         let piece = withoutCode(String(pending[..<end]))
         pending = String(pending[end...])
-        guard saidCharacters < AudioOut.maxSpokenCharacters, !piece.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        guard saidCharacters < SpokenText.longest, !piece.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         saidCharacters += piece.count
         return piece
     }

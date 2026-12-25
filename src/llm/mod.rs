@@ -4,9 +4,12 @@
 //! speaks the native Anthropic Messages API, with prompt-cache breakpoints and adaptive thinking.
 //! Streaming, tool calls, retries with backoff, and model fallback are shared.
 
+pub mod cut;
+pub mod explain;
 mod anthropic;
 mod openai;
 mod retry;
+pub mod standby;
 
 pub use anthropic::{request_json, AnthropicLlm};
 pub use openai::{HttpLlm, StreamAccumulator};
@@ -201,18 +204,31 @@ pub trait Llm: Send + Sync {
     fn audit_identity(&self) -> (String, String) {
         ("unknown".into(), String::new())
     }
+
+    /// The model a call goes to when it names none, for a provider that bills each call. None: a
+    /// subscription, or a model on this computer.
+    fn billed_model(&self) -> Option<&str> {
+        None
+    }
 }
 
 /// Lets the app replace the model client at runtime (e.g. after the user changes settings).
-pub struct SwappableLlm(std::sync::RwLock<std::sync::Arc<dyn Llm>>, std::sync::OnceLock<crate::store::Store>);
+pub struct SwappableLlm(std::sync::RwLock<std::sync::Arc<dyn Llm>>, std::sync::OnceLock<crate::store::Store>, std::sync::OnceLock<LiveSettings>);
+
+/// The owner's settings as they are at any moment.
+pub type LiveSettings = std::sync::Arc<std::sync::RwLock<std::sync::Arc<Config>>>;
 
 impl SwappableLlm {
     pub fn new(inner: std::sync::Arc<dyn Llm>) -> Self {
-        SwappableLlm(std::sync::RwLock::new(inner), std::sync::OnceLock::new())
+        SwappableLlm(std::sync::RwLock::new(inner), std::sync::OnceLock::new(), std::sync::OnceLock::new())
     }
     /// Keep a record of every call (tokens per day and model) in this store.
     pub fn meter(&self, store: crate::store::Store) {
         let _ = self.1.set(store);
+    }
+    /// This is the model in Settings: when it can't answer, the owner's other accounts do ([`standby`]).
+    pub fn stand_by(&self, settings: LiveSettings) {
+        let _ = self.2.set(settings);
     }
     pub fn swap(&self, inner: std::sync::Arc<dyn Llm>) {
         *self.0.write().unwrap() = inner;
@@ -222,9 +238,38 @@ impl SwappableLlm {
     }
 }
 
+/// The metered client itself, without the accounts behind it.
+struct Alone<'a>(&'a SwappableLlm);
+
+#[async_trait]
+impl Llm for Alone<'_> {
+    async fn chat(&self, req: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
+        self.0.chat_alone(req, on_delta).await
+    }
+}
+
 #[async_trait]
 impl Llm for SwappableLlm {
     async fn chat(&self, req: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
+        let (Some(store), Some(settings)) = (self.1.get(), self.2.get()) else { return self.chat_alone(req, on_delta).await };
+        let cfg = settings.read().unwrap().clone();
+        let chosen = standby::Chosen { id: crate::accounts::SETTINGS, cfg: &cfg, settings: &cfg, main: None, store };
+        standby::chat(&Alone(self), chosen, req, on_delta).await
+    }
+    async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        // Embeddings send memory text to the provider: gated like chat.
+        if let Some(store) = self.1.get() {
+            crate::risk_notice::check(store)?;
+        }
+        self.current().embed(texts).await
+    }
+    fn audit_identity(&self) -> (String, String) {
+        standby::identity().filter(|_| self.2.get().is_some()).unwrap_or_else(|| self.current().audit_identity())
+    }
+}
+
+impl SwappableLlm {
+    async fn chat_alone(&self, req: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
         // Every model call an App makes comes through here, including the ones that are not turns
         // (reflection, proactive passes, automation `ask` steps): none runs before the risk notice
         // is accepted (M14).
@@ -235,7 +280,12 @@ impl Llm for SwappableLlm {
         let rough_prompt: usize = req.messages.iter().map(|m| crate::util::estimate_tokens(m.text()) + m.tool_calls.iter().map(|c| crate::util::estimate_tokens(&c.function.arguments)).sum::<usize>() + m.thinking.iter().map(|t| crate::util::estimate_tokens(&t.thinking)).sum::<usize>() + 4).sum::<usize>()
             // The tool descriptions and their parameter schemas are part of what is sent.
             + req.tools.iter().map(|t| crate::util::estimate_tokens(&t.to_string())).sum::<usize>();
-        let mut resp = self.current().chat(req, on_delta).await?;
+        let current = self.current();
+        let billed = current.billed_model().map(|own| req.model.clone().unwrap_or_else(|| own.to_string()));
+        if let (Some(store), Some(model)) = (self.1.get(), &billed) {
+            crate::spending::before(store, model)?;
+        }
+        let mut resp = current.chat(req, on_delta).await?;
         // Callers enforce their own limits from the figures on the reply, so an estimate has to be
         // put there as well as in the record; otherwise a provider that reports nothing is never
         // counted against the background allowance.
@@ -246,6 +296,9 @@ impl Llm for SwappableLlm {
         if let Some(store) = self.1.get().filter(|_| resp.model != "demo") {
             let (prompt, completion) = (resp.usage.prompt_tokens, resp.usage.completion_tokens);
             let _ = store.record_usage(&crate::usage::day_key(chrono::Local::now().date_naive()), &resp.model, prompt, completion);
+            if let Some(asked) = &billed {
+                let _ = crate::spending::after(store, asked, &resp.model, &resp.usage);
+            }
             let (provider, _) = self.current().audit_identity();
             if let Some(host) = provider.strip_prefix("http:").or_else(|| provider.strip_prefix("anthropic:")) {
                 let bytes = (rough_prompt.saturating_mul(4) + resp.message.text().len()) as i64;
@@ -253,16 +306,6 @@ impl Llm for SwappableLlm {
             }
         }
         Ok(resp)
-    }
-    async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
-        // Embeddings send memory text to the provider: gated like chat.
-        if let Some(store) = self.1.get() {
-            crate::risk_notice::check(store)?;
-        }
-        self.current().embed(texts).await
-    }
-    fn audit_identity(&self) -> (String, String) {
-        self.current().audit_identity()
     }
 }
 
@@ -395,6 +438,10 @@ impl Llm for Cassette {
         }
     }
 
+    fn billed_model(&self) -> Option<&str> {
+        self.inner.as_ref()?.billed_model()
+    }
+
     fn audit_identity(&self) -> (String, String) {
         match &self.inner {
             Some(inner) => inner.audit_identity(),
@@ -456,6 +503,8 @@ pub fn model_credential(cfg: &Config) -> ModelCredential {
         "found".to_string()
     } else if local {
         "not needed for a local endpoint".to_string()
+    } else if let Some(why) = cfg.unused_key_note() {
+        format!("missing — {why}")
     } else {
         format!("missing — set {} or save one in the app's Settings", cfg.llm.api_key_env)
     };

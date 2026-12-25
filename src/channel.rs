@@ -17,6 +17,11 @@ const MAX_ID_LEN: usize = 160;
 const MAX_TEXT_BYTES: usize = 32 * 1024;
 const MAX_PENDING: i64 = 1000;
 const MAX_ATTEMPTS: i64 = 10;
+/// Messages kept for `/catchup`, per account.
+const MAX_HELD: i64 = 50;
+/// While the server cannot be reached at all, a message is kept this long before it is given up,
+/// so an evening without network loses nothing. Every other failure keeps to `MAX_ATTEMPTS`.
+const GIVE_UP_AFTER_SECS: i64 = 24 * 60 * 60;
 /// Keep terminal deduplication keys long enough to cover ordinary provider replay windows.
 /// Adapters with a longer replay horizon must increase this before they become active.
 const TERMINAL_HISTORY_RETENTION_SECS: i64 = 30 * 24 * 60 * 60;
@@ -26,8 +31,6 @@ pub enum ChannelKind {
     Telegram,
     Discord,
     Slack,
-    WhatsAppCloud,
-    Imessage,
     Teams,
     Email,
 }
@@ -38,33 +41,10 @@ impl ChannelKind {
             Self::Telegram => "telegram",
             Self::Discord => "discord",
             Self::Slack => "slack",
-            Self::WhatsAppCloud => "whatsapp_cloud",
-            Self::Imessage => "imessage",
             Self::Teams => "teams",
             Self::Email => "email",
         }
     }
-}
-
-/// Adapter-reported features must be negotiated, never assumed from a
-/// provider name. Future message channels may support different media.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ChannelCapabilities {
-    pub threads: bool,
-    pub attachments: bool,
-    pub typing_indicator: bool,
-    pub progressive_edits: bool,
-    pub remote_approvals: bool,
-}
-
-/// A platform adapter must authenticate its incoming messages using the
-/// platform's supported SDK/webhook signature and map them to InboundMessage.
-/// This trait handles delivery only; it confers no agent tool privileges.
-#[async_trait::async_trait]
-pub trait ChannelAdapter: Send + Sync {
-    fn kind(&self) -> ChannelKind;
-    fn capabilities(&self) -> ChannelCapabilities;
-    async fn deliver(&self, message: &OutboundMessage) -> Result<Option<String>>;
 }
 
 /// Provider-authenticated identity. Account, chat and user are independent:
@@ -289,6 +269,31 @@ fn open_private_spool_file(path: &Path) -> Result<std::fs::File> {
 
 impl ChannelStore {
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_as(path, true)
+    }
+
+    /// Delete everything the queue holds for one account, and for the accounts whose id starts
+    /// with it and a colon. Deleting reads no text, so this works even when the key can't be read.
+    pub fn remove_account(path: &Path, kind: ChannelKind, account: &str) -> Result<()> {
+        let queue = Self::open_as(path, false)?;
+        queue.purge_account(kind, account)?;
+        queue.purge_outbox_account_prefix(kind, &format!("{account}:"))?;
+        Ok(())
+    }
+
+    /// Delete everything the queue holds for one kind of channel, whichever account it was for.
+    /// Like `remove_account`, it needs no key.
+    pub fn remove_kind(path: &Path, kind: ChannelKind) -> Result<()> {
+        let queue = Self::open_as(path, false)?;
+        let mut db = queue.db.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = Self::write_tx(&mut db)?;
+        tx.execute("DELETE FROM channel_inbox WHERE kind=?1", params![kind.name()])?;
+        tx.execute("DELETE FROM channel_outbox WHERE kind=?1", params![kind.name()])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn open_as(path: &Path, needs_key: bool) -> Result<Self> {
         crate::test_isolation::refuse_real_data_dir(path);
         let parent = path
             .parent()
@@ -305,7 +310,13 @@ impl ChannelStore {
             .file_name()
             .context("The channel spool path must include a file name")?;
         let path = parent.join(filename);
-        let text_key = crate::config::Config::database_key(&parent).ok();
+        // Without the key nothing here can be sealed or read, and a queue opened that way would
+        // store new text plain and give up the messages it holds. So it does not open.
+        let text_key = match crate::config::Config::database_key(&parent) {
+            Ok(key) => Some(key),
+            Err(err) if needs_key => return Err(err.context("the message queue was not opened, because the database key could not be read")),
+            Err(_) => None,
+        };
         // Never follow a pre-existing symlink to an arbitrary database or
         // chmod another file through a symlinked channels.db path.
         match std::fs::symlink_metadata(&path) {
@@ -596,6 +607,76 @@ impl ChannelStore {
         Ok(added == 1)
     }
 
+    /// Keep the owner's message for `/catchup` instead of running it, through a restart too. The oldest
+    /// one goes when there are too many. Returns how many went, so the owner can be told.
+    pub fn hold_inbound(&self, owner: &ChannelIdentity, event: &InboundMessage, forwarded: bool, now: i64) -> Result<usize> {
+        owner.validate()?;
+        check_id(&event.provider_message_id)?;
+        check_text(&event.text)?;
+        if owner != &event.identity {
+            bail!("Unpaired or mismatched channel sender");
+        }
+        let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = Self::write_tx(&mut db)?;
+        Self::prune_terminal_history(&tx, now)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO channel_inbox
+             (kind,account_id,chat_id,sender_id,provider_message_id,text,received_at,status)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![
+                owner.kind.name(), owner.account_id, owner.chat_id, owner.sender_id, event.provider_message_id,
+                Self::seal_text(self.text_key.as_deref(), &event.text), now,
+                if forwarded { "held_forwarded" } else { "held" }
+            ],
+        )?;
+        let dropped = tx.execute(
+            "UPDATE channel_inbox SET status='done',text='',terminal_at=?1 WHERE rowid IN (
+               SELECT rowid FROM channel_inbox
+               WHERE kind=?2 AND account_id=?3 AND chat_id=?4 AND status IN ('held','held_forwarded')
+               ORDER BY rowid DESC LIMIT -1 OFFSET ?5)",
+            params![now, owner.kind.name(), owner.account_id, owner.chat_id, MAX_HELD],
+        )?;
+        tx.commit()?;
+        Ok(dropped)
+    }
+
+    /// How many messages wait for `/catchup` from this chat.
+    pub fn held_count(&self, owner: &ChannelIdentity) -> usize {
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        db.query_row(
+            "SELECT COUNT(*) FROM channel_inbox WHERE kind=?1 AND account_id=?2 AND chat_id=?3 AND status IN ('held','held_forwarded')",
+            params![owner.kind.name(), owner.account_id, owner.chat_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0) as usize
+    }
+
+    /// The oldest message that waits, with whether it was forwarded. It is accepted by this, as one that
+    /// just came is: a restart in the middle of it reports it and never runs it twice.
+    pub fn take_held(&self, owner: &ChannelIdentity) -> Result<Option<(InboundMessage, bool)>> {
+        let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = Self::write_tx(&mut db)?;
+        loop {
+            let row: Option<(i64, String, String, String)> = tx.query_row(
+                "SELECT rowid,provider_message_id,text,status FROM channel_inbox
+                 WHERE kind=?1 AND account_id=?2 AND chat_id=?3 AND status IN ('held','held_forwarded') ORDER BY rowid LIMIT 1",
+                params![owner.kind.name(), owner.account_id, owner.chat_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            ).optional()?;
+            let Some((row, provider_message_id, stored, status)) = row else {
+                tx.commit()?;
+                return Ok(None);
+            };
+            // One this key can't read is reported as interrupted, so it doesn't stand before the others.
+            let text = Self::open_text(self.text_key.as_deref(), &stored).ok();
+            tx.execute("UPDATE channel_inbox SET status='accepted' WHERE rowid=?1", [row])?;
+            if let Some(text) = text {
+                tx.commit()?;
+                return Ok(Some((InboundMessage { identity: owner.clone(), provider_message_id, thread_id: None, text }, status == "held_forwarded")));
+            }
+        }
+    }
+
     pub fn complete_inbound(
         &self,
         identity: &ChannelIdentity,
@@ -873,6 +954,32 @@ impl ChannelStore {
         Ok(outcome)
     }
 
+    /// Try again later after a send that never reached the server (no connection at all). Such a
+    /// try is not counted as an attempt: nothing was sent and nobody was asked. The message is
+    /// given up only once it is a day old.
+    pub fn retry_unreached(&self, id: i64, identity: &ChannelIdentity, lease: &str, now: i64) -> Result<RetryOutcome> {
+        identity.validate()?;
+        let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = Self::write_tx(&mut db)?;
+        if Self::held_attempts(&tx, id, identity, lease)?.is_none() {
+            return Ok(RetryOutcome::NotHeld);
+        }
+        let queued_at: i64 = tx.query_row("SELECT queued_at FROM channel_outbox WHERE id=?1", params![id], |row| row.get(0))?;
+        let age = now.saturating_sub(queued_at);
+        let outcome = if age >= GIVE_UP_AFTER_SECS {
+            Self::fail_message(&tx, id, now)?;
+            RetryOutcome::GaveUp
+        } else {
+            tx.execute(
+                "UPDATE channel_outbox SET next_attempt=?1,status='pending',lease_token=NULL WHERE id=?2",
+                params![now.saturating_add(age.clamp(5, 300)), id],
+            )?;
+            RetryOutcome::Scheduled
+        };
+        tx.commit()?;
+        Ok(outcome)
+    }
+
     /// Give up at once on a delivery the provider refused for good (a 4xx other than 429),
     /// together with the rest of its logical message.
     pub fn fail(&self, id: i64, identity: &ChannelIdentity, lease: &str, now: i64) -> Result<RetryOutcome> {
@@ -1002,6 +1109,35 @@ mod tests {
     }
 
     #[test]
+    fn held_messages_outlive_a_restart_come_back_in_order_and_run_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("channels.db");
+        let event = |n: i64| InboundMessage { identity: owner(), provider_message_id: n.to_string(), thread_id: None, text: format!("message {n}") };
+        let store = ChannelStore::open(&path).unwrap();
+        for n in 1..=MAX_HELD + 2 {
+            assert_eq!(store.hold_inbound(&owner(), &event(n), n == 4, n).unwrap(), usize::from(n > MAX_HELD));
+        }
+        let mut stranger = owner();
+        stranger.chat_id = "9".into();
+        assert!(store.hold_inbound(&stranger, &event(99), false, 99).is_err());
+        drop(store);
+
+        let store = ChannelStore::open(&path).unwrap();
+        assert_eq!(store.mark_interrupted(ChannelKind::Telegram, &owner().account_id, 200).unwrap(), 0, "a held message has not begun");
+        assert_eq!((store.held_count(&owner()), store.held_count(&stranger)), (MAX_HELD as usize, 0));
+        let (first, forwarded) = store.take_held(&owner()).unwrap().unwrap();
+        assert_eq!((first.text.as_str(), forwarded), ("message 3", false));
+        let (second, forwarded) = store.take_held(&owner()).unwrap().unwrap();
+        assert_eq!((second.text.as_str(), forwarded), ("message 4", true));
+        store.complete_inbound(&owner(), &second.provider_message_id, 201).unwrap();
+        assert!(!store.accept_inbound(&owner(), &event(5), 202).unwrap(), "Telegram may send it again");
+        drop(store);
+        let store = ChannelStore::open(&path).unwrap();
+        assert_eq!(store.mark_interrupted(ChannelKind::Telegram, &owner().account_id, 203).unwrap(), 1, "only the one that had begun");
+        assert_eq!(store.held_count(&owner()), MAX_HELD as usize - 2);
+    }
+
+    #[test]
     fn a_worker_whose_lease_expired_cannot_undo_the_next_workers_ack() {
         let store = ChannelStore::in_memory().unwrap();
         let id = store.enqueue(&owner(), None, "hello", "one", 100).unwrap();
@@ -1012,6 +1148,33 @@ mod tests {
         store.delivered(id, &owner(), &current.lease, Some("tg-1"), 161).unwrap();
         assert_eq!(store.count_pending().unwrap(), 0, "delivered once, not queued again");
         assert_eq!(store.count_failed().unwrap(), 0);
+    }
+
+    #[test]
+    fn an_evening_without_network_does_not_lose_a_queued_reply() {
+        let store = ChannelStore::in_memory().unwrap();
+        store.enqueue(&owner(), None, "still here", "reply", 100).unwrap();
+        // Three hours in which the server is never reached: far more tries than the attempt limit.
+        let mut at = 100;
+        let mut tries = 0;
+        while at < 100 + 3 * 60 * 60 {
+            let claim = store.due(ChannelKind::Telegram, "bot-1", at, 10).unwrap();
+            if let Some(msg) = claim.first() {
+                assert_eq!(store.retry_unreached(msg.id, &owner(), &msg.lease, at).unwrap(), RetryOutcome::Scheduled);
+                tries += 1;
+            }
+            at += 60;
+        }
+        assert!(tries > MAX_ATTEMPTS, "{tries}");
+        assert_eq!(store.count_failed().unwrap(), 0);
+        // They were not counted, so the ten real attempts are all still there once it is reached.
+        let claim = store.due(ChannelKind::Telegram, "bot-1", at + 300, 10).unwrap();
+        assert_eq!((claim[0].text.as_str(), claim[0].attempts), ("still here", 0));
+        assert_eq!(store.retry(claim[0].id, &owner(), &claim[0].lease, at + 300, None).unwrap(), RetryOutcome::Scheduled);
+        // A day without any connection gives it up.
+        let late = 100 + GIVE_UP_AFTER_SECS;
+        let claim = store.due(ChannelKind::Telegram, "bot-1", late, 10).unwrap();
+        assert_eq!(store.retry_unreached(claim[0].id, &owner(), &claim[0].lease, late).unwrap(), RetryOutcome::GaveUp);
     }
 
     #[test]
@@ -1878,6 +2041,70 @@ mod tests {
         keyless.enqueue(&owner(), None, "no key here", "k", 100).unwrap();
         assert_eq!(raw_texts(&keyless, "channel_outbox"), ["no key here"]);
         assert_eq!(keyless.due(ChannelKind::Telegram, "bot-1", 100, 5).unwrap()[0].text, "no key here");
+    }
+
+    #[test]
+    fn the_queue_does_not_open_without_its_key_and_keeps_what_it_holds() {
+        use crate::config::test_vault;
+        let dir = tempfile::tempdir().unwrap();
+        // Two Heron folders with the same key in a credential store; the second stands for the
+        // first as another process finds it, while the credential store does not answer.
+        let folder = |name: &str| {
+            let home = dir.path().join(name);
+            std::fs::create_dir_all(&home).unwrap();
+            let home = dunce::canonicalize(&home).unwrap();
+            std::fs::write(home.join("heron.db"), b"").unwrap();
+            test_vault::enroll(&home);
+            test_vault::write(&home, "heron_db_key", KEY_A).unwrap();
+            home
+        };
+        let (first, second) = (folder("first"), folder("second"));
+        {
+            let store = ChannelStore::open(&first.join("channels.db")).unwrap();
+            store.enqueue(&owner(), None, "for your eyes only", "secret", 100).unwrap();
+            assert!(raw_texts(&store, "channel_outbox").iter().all(|t| crate::fieldcrypt::is_sealed(t)));
+        }
+        for name in ["channels.db", "channels.db-wal"] {
+            if first.join(name).exists() {
+                std::fs::copy(first.join(name), second.join(name)).unwrap();
+            }
+        }
+        let path = second.join("channels.db");
+        test_vault::set_unreadable(&second, "heron_db_key", true);
+        assert!(ChannelStore::open(&path).is_err(), "no queue without its key");
+        test_vault::set_unreadable(&second, "heron_db_key", false);
+        let store = ChannelStore::open(&path).unwrap();
+        let due = store.due(ChannelKind::Telegram, "bot-1", 100, 5).unwrap();
+        assert_eq!(due.len(), 1, "the message is still there");
+        assert_eq!(due[0].text, "for your eyes only");
+        drop(store);
+
+        // Removing an account reads no text, so it works without the key and leaves the rest.
+        let third = folder("third");
+        std::fs::copy(&path, third.join("channels.db")).unwrap();
+        let path = third.join("channels.db");
+        {
+            let store = ChannelStore::open(&path).unwrap();
+            let mut other = owner();
+            other.account_id = "bot-1:epoch".into();
+            store.enqueue(&other, None, "under a pairing", "p", 100).unwrap();
+            other.account_id = "bot-2".into();
+            store.enqueue(&other, None, "someone else's", "q", 100).unwrap();
+        }
+        let fourth = folder("fourth");
+        std::fs::copy(&path, fourth.join("channels.db")).unwrap();
+        let path = fourth.join("channels.db");
+        test_vault::set_unreadable(&fourth, "heron_db_key", true);
+        ChannelStore::remove_account(&path, ChannelKind::Telegram, "bot-1").unwrap();
+        test_vault::set_unreadable(&fourth, "heron_db_key", false);
+        let store = ChannelStore::open(&path).unwrap();
+        assert_eq!(store.count_pending().unwrap(), 1, "only the other account's message is left");
+        assert_eq!(store.due(ChannelKind::Telegram, "bot-2", 100, 5).unwrap().len(), 1);
+        drop(store);
+        test_vault::set_unreadable(&fourth, "heron_db_key", true);
+        ChannelStore::remove_kind(&path, ChannelKind::Telegram).unwrap();
+        test_vault::set_unreadable(&fourth, "heron_db_key", false);
+        assert_eq!(ChannelStore::open(&path).unwrap().count_pending().unwrap(), 0, "nothing of that channel is left");
     }
 
     #[test]

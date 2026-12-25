@@ -687,12 +687,11 @@ impl Approver for OwnerApprover {
         let _ = app.store.add_inbox(&format!("A {} request is waiting for your approval", self.surface.label()), &format!("Someone in {} asked Heron for something that needs your approval ({}). Open Approvals to allow or deny it.", self.surface.label(), req.tool));
         let wait = Duration::from_secs(app.cfg().server.approval_timeout_secs);
         match tokio::time::timeout(wait, rx).await {
-            Ok(Ok(true)) => {
-                app.store.audit(&req.session_id, &req.tool, "", "approved-at-mac", "once");
-                let _ = app.store.resolve_approval(id, "approved", Some("Approved at the Mac; ran in the bot's turn"));
+            Ok(Ok(Some(surface))) => {
+                crate::telegram::close_approved(app, id, req, surface);
                 Approval::Once
             }
-            Ok(Ok(false)) => Approval::Deny(Some("the owner denied it".into())),
+            Ok(Ok(None)) => Approval::Deny(Some("the owner denied it".into())),
             _ => {
                 app.phone_waits.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
                 Approval::Deny(Some(crate::permissions::PARKED_FOR_LATER.into()))
@@ -709,8 +708,19 @@ pub enum Delivery {
     Sent(Option<String>),
     /// Network trouble, a server error or a rate limit; `after` is the platform's wait in seconds.
     Retry { after: Option<i64> },
+    /// The server was never reached: no connection could be made, so nothing was sent. The message
+    /// is kept for a day and these tries are not counted.
+    Unreached,
     /// The platform refused this message; sending it again cannot help.
     Refused,
+}
+
+impl Delivery {
+    /// What a failed request means for the queued message: `Unreached` only when no connection
+    /// was made, since after that the request may have arrived.
+    pub fn after_failed_request(err: &reqwest::Error) -> Delivery {
+        if err.is_connect() { Delivery::Unreached } else { Delivery::Retry { after: None } }
+    }
 }
 
 /// How an adapter posts. Implementations must never put a token in an error or a log line.
@@ -1037,7 +1047,7 @@ impl Gateway {
             agent.token_limit = Some(limits.turn_tokens);
             let sink = app.sink_for(&task_sid, &task_run);
             let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&task_run), app.workspace.clone(), app.store.clone(), sink.clone());
-            let outcome = crate::agent::in_run(frame, agent.run_turn(&mut session, &input, &sink)).await;
+            let outcome = crate::agent::in_run(frame, crate::llm::standby::run(crate::llm::standby::Rule { attended: owner, ..Default::default() }, agent.run_turn(&mut session, &input, &sink))).await;
             if !gateway.finish(n) {
                 return; // stopped: the stop ends the run on the bus
             }
@@ -1123,6 +1133,7 @@ impl Gateway {
                     let now = crate::util::now_ts();
                     self.spool.retry(msg.id, &msg.identity, &msg.lease, now, after.map(|s| now.saturating_add(s)))
                 }
+                Delivery::Unreached => self.spool.retry_unreached(msg.id, &msg.identity, &msg.lease, crate::util::now_ts()),
                 Delivery::Refused => self.spool.fail(msg.id, &msg.identity, &msg.lease, crate::util::now_ts()),
             };
             if matches!(outcome, Ok(RetryOutcome::GaveUp)) {
@@ -1244,6 +1255,37 @@ pub async fn tls_stream(host: &str, port: u16) -> Result<Box<dyn Io>> {
 /// Open a WebSocket. `wss://` uses TLS; `ws://` is allowed only to this computer (tests).
 /// The URL can hold a ticket or token, so errors never repeat it.
 pub async fn open_socket(url: &str) -> Result<Socket> {
+    open_socket_as(url, None).await
+}
+
+/// The server answered and said no.
+#[derive(Debug)]
+pub struct SocketRefused {
+    pub status: u16,
+    /// It is Heron's relay, and it carries nothing more today.
+    pub full: bool,
+}
+
+impl SocketRefused {
+    /// The relay says so itself. When Cloudflare stops it for the day it can't, and Cloudflare answers 429;
+    /// the relay's own 429 says when to try again.
+    fn new(status: u16, headers: &tokio_tungstenite::tungstenite::http::HeaderMap) -> Self {
+        let full = headers.get("x-heron-relay").is_some_and(|v| v == "full") || (status == 429 && !headers.contains_key("retry-after"));
+        SocketRefused { status, full }
+    }
+}
+
+impl std::fmt::Display for SocketRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the socket was refused ({})", self.status)
+    }
+}
+
+impl std::error::Error for SocketRefused {}
+
+/// [`open_socket`] with an `authorization` header.
+pub async fn open_socket_as(url: &str, authorization: Option<&str>) -> Result<Socket> {
+    use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Error};
     let parsed = url::Url::parse(url).map_err(|_| anyhow!("the platform gave an unusable socket address"))?;
     let host = parsed.host_str().ok_or_else(|| anyhow!("the socket address has no host"))?.to_string();
     let io: Box<dyn Io> = match parsed.scheme() {
@@ -1257,8 +1299,15 @@ pub async fn open_socket(url: &str) -> Result<Socket> {
         }
         _ => bail!("the platform gave an unusable socket address"),
     };
-    let work = tokio_tungstenite::client_async(url, io);
-    let (socket, _) = tokio::time::timeout(Duration::from_secs(20), work).await.map_err(|_| anyhow!("the socket did not open in time"))?.map_err(|_| anyhow!("the socket handshake failed"))?;
+    let mut request = url.into_client_request().map_err(|_| anyhow!("the platform gave an unusable socket address"))?;
+    if let Some(value) = authorization {
+        request.headers_mut().insert("authorization", value.parse().map_err(|_| anyhow!("that key can't be sent"))?);
+    }
+    let work = tokio_tungstenite::client_async(request, io);
+    let (socket, _) = tokio::time::timeout(Duration::from_secs(20), work).await.map_err(|_| anyhow!("the socket did not open in time"))?.map_err(|e| match e {
+        Error::Http(answer) => anyhow!(SocketRefused::new(answer.status().as_u16(), answer.headers())),
+        _ => anyhow!("the socket handshake failed"),
+    })?;
     Ok(socket)
 }
 
@@ -1444,7 +1493,7 @@ pub(crate) mod tests {
         assert_eq!(parked[0].tool, "remember");
         assert!(rec.posts.lock().unwrap().iter().all(|(_, _, t)| !t.to_lowercase().contains("allow")), "no approval is offered in the room");
         let tx = app.phone_waits.lock().unwrap().remove(&parked[0].id).expect("the turn waits on the Mac");
-        tx.send(false).unwrap();
+        tx.send(None).unwrap();
         until("the turn answers", || !rec.posts.lock().unwrap().is_empty()).await;
         let policy = channel_policy(&app);
         assert!(policy.once_only("read_file", "notes.txt"), "even a local read asks in a room");
@@ -1595,7 +1644,7 @@ pub(crate) mod tests {
         assert!(pairing_code(&store, Surface::Email).is_err(), "email allows senders by address instead");
     }
 
-    fn phone_wait(app: &App, id: i64) -> oneshot::Sender<bool> {
+    fn phone_wait(app: &App, id: i64) -> oneshot::Sender<Option<&'static str>> {
         app.phone_waits.lock().unwrap().remove(&id).expect("the turn waits on the Mac")
     }
 
@@ -1622,7 +1671,7 @@ pub(crate) mod tests {
         .expect("an approval_parked event is published");
         assert!(event["id"].as_str().is_some_and(|id| !id.is_empty()), "the Mac drops an event with no id: {event}");
         assert_eq!(event["parked_id"], parked);
-        phone_wait(&app, parked).send(false).unwrap();
+        phone_wait(&app, parked).send(None).unwrap();
     }
 
     #[tokio::test]
@@ -1650,7 +1699,7 @@ pub(crate) mod tests {
         assert!(transcript.iter().all(|m| !m.text().contains("hi there")), "the friend's words are not in the parked conversation: {transcript:?}");
         assert_eq!(app.store.pending_approvals().unwrap().len(), 1, "one parked ask, for the first turn");
         let id = app.store.pending_approvals().unwrap()[0].id;
-        phone_wait(&app, id).send(false).unwrap();
+        phone_wait(&app, id).send(None).unwrap();
         until("the first turn finishes", || rec.posts.lock().unwrap().len() >= 2).await;
         assert_eq!(rec.posts.lock().unwrap()[1].2, "hello friend");
         assert_eq!(app.store.kv_get("bot:slack:session:C1:100.1").as_deref(), Some(session_id.as_str()), "still one conversation for the room");
@@ -1680,7 +1729,7 @@ pub(crate) mod tests {
         until("the third is answered", || !rec.posts.lock().unwrap().is_empty()).await;
         assert_eq!(rec.posts.lock().unwrap()[0].2, "third answered");
         for p in app.store.pending_approvals().unwrap() {
-            phone_wait(&app, p.id).send(false).unwrap();
+            phone_wait(&app, p.id).send(None).unwrap();
         }
     }
 
@@ -1697,7 +1746,7 @@ pub(crate) mod tests {
         let id = app.store.pending_approvals().unwrap()[0].id;
         let tx = phone_wait(&app, id);
         assert!(app.store.claim_approval(id).unwrap());
-        tx.send(true).unwrap();
+        tx.send(Some("desktop")).unwrap();
         until("the reply is posted", || !rec.posts.lock().unwrap().is_empty()).await;
         let row = app.store.get_approval(id).unwrap();
         assert_eq!(row.status, "approved", "the Approvals list must not show it as running for ever");
@@ -1751,7 +1800,7 @@ pub(crate) mod tests {
         let after = Gateway::new(app.clone(), Surface::Slack, "T1", rec.clone()).unwrap();
         let _outbox = after.start_outbox();
         let id = app.store.pending_approvals().unwrap()[0].id;
-        phone_wait(&app, id).send(true).unwrap();
+        phone_wait(&app, id).send(Some("desktop")).unwrap();
         until("the reply is posted", || !rec.posts.lock().unwrap().is_empty()).await;
         assert_eq!(rec.posts.lock().unwrap()[0].2, "ok");
         let notes = app.store.inbox(false, 20).unwrap();

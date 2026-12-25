@@ -39,12 +39,11 @@ pub(super) fn is_local(base_url: &str) -> bool {
 
 pub(super) async fn get_settings(State(st): super::S) -> super::ApiResult {
     let cfg = st.app.cfg();
-    let key_source = if std::env::var("HERON_API_KEY").is_ok() || std::env::var(&cfg.llm.api_key_env).map(|k| !k.is_empty()).unwrap_or(false) {
-        "environment"
-    } else if cfg.stored_api_key().is_some() {
-        "saved"
-    } else {
-        "none"
+    // Which key a call would really use: one entered here comes ahead of one found in the environment.
+    let key_source = match cfg.api_key_from() {
+        Some((_, crate::config::KeyFrom::Environment(_))) => "environment",
+        Some(_) => "saved",
+        None => "none",
     };
     let providers: Vec<Value> = crate::cli_llm::providers().iter().map(|s| json!({"id": s.id, "name": s.display_name, "auth": s.auth_kind, "cost": s.cost_note, "login": s.login_command, "experimental": s.experimental})).collect();
     let mut settings = json!({
@@ -68,10 +67,13 @@ pub(super) async fn get_settings(State(st): super::S) -> super::ApiResult {
         "rule_notices": st.app.policy.rule_notices().into_iter().map(|(rule, notice)| json!({"rule": rule, "notice": notice})).collect::<Vec<_>>(),
         "mcp": st.app.mcp_status, "mcp_changed": st.app.mcp_pending.keys().collect::<Vec<_>>(),
     });
+    settings["switch_accounts"] = json!(cfg.llm.switch_accounts);
+    settings["model_trouble"] = json!(crate::llm::standby::trouble_now(&st.app.store, crate::accounts::SETTINGS, &cfg));
     settings["browser_minimized"] = json!(cfg.agent.browser_minimized);
     settings["model_context_limit"] = json!(cfg.agent.model_context_limit);
     settings["handoff_threshold"] = json!(cfg.agent.handoff_threshold);
     settings["organism_max_iterations"] = json!(cfg.agent.organism_max_iterations);
+    settings["keep_working"] = json!(cfg.agent.keep_working);
     settings["local_reviewer"] = json!(cfg.agent.local_reviewer);
     settings["wake_word"] = json!(cfg.agent.wake_word);
     settings["wake_phrase"] = json!(cfg.agent.wake_phrase);
@@ -101,32 +103,52 @@ pub(crate) fn save_settings(app: &App, body: &Value) -> std::result::Result<bool
     apply_settings(body, &mut preview)?;
     super::voice::check_voice_settings(app, body, &preview.agent)?;
     let text = |k: &str| body.get(k).and_then(|v| v.as_str()).map(|s| s.trim().to_string());
+    // Read before the key is touched, so a bad value here changes nothing.
+    let ceilings = channel_ceilings_from(body)?;
+    let mode = text("mode").map(|v| Mode::parse(&v)).transpose()?;
     // `"remove_api_key": true` deletes the saved key (the Mac's Settings › Model › Remove). An empty
     // `api_key` still keeps it, so a form that never touched the field cannot clear it by accident.
-    if body.get("remove_api_key").and_then(Value::as_bool) == Some(true) {
+    // The key as it was, so that a save that fails leaves it with the address it was entered for.
+    let new_key = text("api_key").filter(|k| !k.is_empty());
+    let removes = body.get("remove_api_key").and_then(Value::as_bool) == Some(true);
+    let key_before = (new_key.is_some() || removes).then(|| app.cfg().stored_api_key().unwrap_or_default());
+    if removes {
         app.cfg().store_api_key("")?;
     }
-    if let Some(key) = text("api_key").filter(|k| !k.is_empty()) {
+    if let Some(key) = new_key {
         app.cfg().store_api_key(&key)?;
+        // A new key starts with a clean record: whatever the last one was refused for is over.
+        let _ = crate::accounts::clear_limit(&app.store, crate::accounts::SETTINGS);
     }
     // Applied to the settings as they are when they are saved, never to a copy held across an await.
     // A mode chosen here is made live under the save's lock, so it ends as the file says, and it is
     // the user's explicit choice, so it is written even when `--mode` already set the same one.
     // Channel ceilings are stored for the desktop settings screen only. A channel turn
     // cannot raise its own ceiling; it reads the row this endpoint writes.
-    let ceilings = channel_ceilings_from(body)?;
-    let mode = text("mode").map(|v| Mode::parse(&v)).transpose()?;
     let chosen: &[&str] = if mode.is_some() { &["permissions.mode"] } else { &[] };
     let mut restart_browser = false;
-    app.update_config_choosing(ConfigChange::try_edit(|cfg| {
+    let saved = app.update_config_choosing(ConfigChange::try_edit(|cfg| {
         restart_browser = body.get("browser_visible").and_then(|v| v.as_bool()).is_some_and(|v| v != cfg.agent.browser_visible)
             || body.get("browser_minimized").and_then(|v| v.as_bool()).is_some_and(|v| v != cfg.agent.browser_minimized);
         apply_settings(body, cfg).map_err(|e| anyhow::anyhow!(e.1))?;
+        // A key entered here belongs to the service it was entered for, and from now on comes ahead
+        // of any key in the environment. Removing it forgets that too.
+        if body.get("api_key").and_then(Value::as_str).is_some_and(|k| !k.trim().is_empty()) {
+            cfg.llm.key_saved_for = crate::accounts::origin(&cfg.llm.base_url).unwrap_or_default();
+        } else if body.get("remove_api_key").and_then(Value::as_bool) == Some(true) {
+            cfg.llm.key_saved_for.clear();
+        }
         // Checked again under the config lock, against the settings as they are now: two requests
         // that each passed on their own copy (one picking the cloned voice, one turning Agent Link
         // on) cannot both be saved.
         super::voice::check_voice_settings(app, body, &cfg.agent).map_err(|e| anyhow::anyhow!(e.1))
-    }).setting_mode(mode), chosen)?;
+    }).setting_mode(mode), chosen);
+    if let (Err(_), Some(before)) = (&saved, &key_before) {
+        if let Err(e) = app.cfg().store_api_key(before) {
+            eprintln!("heron: the settings were not saved, and the earlier API key could not be put back: {e:#}");
+        }
+    }
+    saved?;
     app.policy.set_local_review(app.cfg().agent.local_reviewer);
     // Turning Agent Link off deletes the face and voice templates, so turning it on again starts
     // with enrollment.
@@ -137,6 +159,22 @@ pub(crate) fn save_settings(app: &App, body: &Value) -> std::result::Result<bool
         app.store.set_channel_ceiling(&channel, &ceiling).map_err(|e| super::bad(&e.to_string()))?;
     }
     Ok(restart_browser)
+}
+
+/// Save what Heron changes about itself when its owner asks ([`crate::own_settings`]): the parts of a
+/// `POST /api/settings`, a `/api/usage` and a `/api/awareness` body. Each is checked as those are.
+pub(crate) async fn save_own(app: &App, settings: &Value, usage: &Value, awareness: &Value) -> anyhow::Result<()> {
+    let sets = |body: &Value| body.as_object().is_some_and(|b| !b.is_empty());
+    if sets(settings) && save_settings(app, settings).map_err(|e| anyhow::anyhow!(e.1))? {
+        crate::browser::shutdown().await;
+    }
+    if sets(usage) || sets(awareness) {
+        app.update_config(ConfigChange::edit(|cfg| {
+            apply_usage(usage, cfg);
+            super::watchers::apply_awareness(awareness, cfg);
+        }))?;
+    }
+    Ok(())
 }
 
 /// Saved ceilings for the desktop settings screen. A channel with no row is ask.
@@ -171,14 +209,16 @@ pub(super) fn apply_settings(body: &Value, cfg: &mut Config) -> std::result::Res
         cfg.agent.name = v;
     }
     if let Some(v) = text("base_url").filter(|v| v.eq_ignore_ascii_case("demo")) {
-        cfg.llm.base_url = v;
+        cfg.llm.move_to(v);
     } else if let Some(v) = text("base_url").filter(|v| !v.is_empty()) {
         let u = url::Url::parse(&v).map_err(|_| super::bad("The endpoint URL is not valid. It should look like https://openrouter.ai/api/v1"))?;
         if !matches!(u.scheme(), "http" | "https") {
             return Err(super::bad("The endpoint URL must start with http:// or https://"));
         }
-        cfg.llm.base_url = v;
-        cfg.llm.align_key_env();
+        cfg.llm.move_to(v);
+    }
+    if text("api_key").is_some_and(|k| !k.is_empty()) && !cfg.llm.endpoint_takes_a_key() {
+        return Err(super::bad("This address starts with http://, so the key would travel unprotected. Use an https:// address."));
     }
     if let Some(v) = text("model").filter(|v| !v.is_empty()) {
         cfg.llm.model = v;
@@ -233,6 +273,9 @@ pub(super) fn apply_settings(body: &Value, cfg: &mut Config) -> std::result::Res
             subs.insert(id.clone(), flag);
         }
         cfg.llm.cli_subscription = subs;
+    }
+    if let Some(v) = body.get("switch_accounts").and_then(|v| v.as_bool()) {
+        cfg.llm.switch_accounts = v;
     }
     if let Some(v) = body.get("allow_unattended_subscription").and_then(|v| v.as_bool()) {
         cfg.llm.allow_unattended_subscription = v;
@@ -325,6 +368,9 @@ pub(super) fn apply_settings(body: &Value, cfg: &mut Config) -> std::result::Res
             return Err(super::bad("quiet_hours must be empty or HH:MM-HH:MM, such as 22:00-07:00."));
         }
         cfg.agent.quiet_hours = v;
+    }
+    if let Some(v) = body.get("keep_working").and_then(|v| v.as_bool()) {
+        cfg.agent.keep_working = v;
     }
     if let Some(v) = body.get("local_reviewer").and_then(|v| v.as_bool()) {
         cfg.agent.local_reviewer = v;
@@ -542,6 +588,7 @@ pub(super) async fn get_usage(State(st): super::S) -> super::ApiResult {
     out["session"] = serde_json::to_value(st.app.usage.lock().unwrap().clone()).unwrap_or_default();
     out["background_owner"] = json!(st.app.holds_background_work());
     out["demo"] = json!(crate::llm::is_demo(&cfg));
+    out["spending"] = json!(crate::spending::report(&st.app.store, &cfg)?);
     // Where the provider can say how much credit is left, show that too (OpenRouter can).
     if is_openrouter(&cfg.llm.base_url) {
         if let Some(key) = cfg.api_key() {
@@ -558,29 +605,40 @@ pub(super) async fn get_usage(State(st): super::S) -> super::ApiResult {
     Ok(Json(out))
 }
 
+/// Set in `cfg` what a `POST /api/usage` body asks for.
+fn apply_usage(b: &Value, cfg: &mut Config) {
+    let tokens = |v: &Value| v.as_u64().or_else(|| v.as_str().and_then(|s| s.replace([',', ' ', '_'], "").parse().ok()));
+    if let Some(v) = b.get("daily_token_limit").and_then(tokens) {
+        cfg.agent.daily_token_limit = v;
+    }
+    if let Some(v) = b.get("monthly_token_limit").and_then(tokens) {
+        cfg.agent.monthly_token_limit = v;
+    }
+    if let Some(v) = b.get("background_tokens_per_day").and_then(tokens) {
+        cfg.agent.background_tokens_per_day = v;
+    }
+    if let Some(v) = b.get("routing").and_then(|v| v.as_bool()) {
+        cfg.agent.routing = if v { "auto".into() } else { "off".into() };
+    }
+    if let Some(v) = b.get("fast_model").and_then(|v| v.as_str()) {
+        cfg.llm.fast_model = v.trim().to_string();
+    }
+    if let Some(v) = b.get("axiom").and_then(|v| v.as_bool()) {
+        cfg.axiom.enabled = v;
+    }
+}
+
 /// Change the limits and whether simple requests go to the cheaper model.
 pub(super) async fn set_usage(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
-    let tokens = |v: &Value| v.as_u64().or_else(|| v.as_str().and_then(|s| s.replace([',', ' ', '_'], "").parse().ok()));
-    st.app.update_config(ConfigChange::edit(|cfg| {
-        if let Some(v) = b.get("daily_token_limit").and_then(tokens) {
-            cfg.agent.daily_token_limit = v;
-        }
-        if let Some(v) = b.get("monthly_token_limit").and_then(tokens) {
-            cfg.agent.monthly_token_limit = v;
-        }
-        if let Some(v) = b.get("background_tokens_per_day").and_then(tokens) {
-            cfg.agent.background_tokens_per_day = v;
-        }
-        if let Some(v) = b.get("routing").and_then(|v| v.as_bool()) {
-            cfg.agent.routing = if v { "auto".into() } else { "off".into() };
-        }
-        if let Some(v) = b.get("fast_model").and_then(|v| v.as_str()) {
-            cfg.llm.fast_model = v.trim().to_string();
-        }
-        if let Some(v) = b.get("axiom").and_then(|v| v.as_bool()) {
-            cfg.axiom.enabled = v;
-        }
-    }))?;
+    st.app.update_config(ConfigChange::edit(|cfg| apply_usage(&b, cfg)))?;
+    get_usage(State(st)).await
+}
+
+/// Set or remove spending limits, and prices of models Heron does not know.
+async fn set_spending(State(st): super::S, headers: HeaderMap, Json(change): Json<crate::spending::Change>) -> super::ApiResult {
+    super::connectors::local_connector_admin(&st, &headers)?;
+    crate::spending::change(&st.app.store, change).map_err(|e| super::bad(&format!("{e:#}")))?;
+    st.app.store.audit("usage", "spending.limits", &serde_json::to_string(&crate::spending::limits(&st.app.store)?).unwrap_or_default(), "user-local", "");
     get_usage(State(st)).await
 }
 
@@ -600,6 +658,7 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
         .route("/tools", get(list_tools))
         .route("/tools/{name}", post(set_tool))
         .route("/usage", get(get_usage).post(set_usage))
+        .route("/usage/spending", post(set_spending))
         .route("/settings", get(get_settings).post(set_settings))
         .route("/risk-notice", get(get_risk_notice).post(accept_risk_notice))
         .route("/toolchain", get(get_toolchain))

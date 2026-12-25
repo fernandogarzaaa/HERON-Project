@@ -135,7 +135,7 @@ fn inv36_delete_task_is_all_or_nothing_for_every_phase() {
 fn inv37_deleting_a_conversation_leaves_nothing_behind() {
     let store = Store::in_memory().unwrap();
     let id = store.create_session("t", "user").unwrap();
-    for key in [format!("pinned:{id}"), format!("tainted:{id}"), format!("session_agent:{id}"), format!("egress-gate:secret-read:{id}"), format!("session_from:{id}"), format!("script_only:{id}")] {
+    for key in [format!("pinned:{id}"), format!("tainted:{id}"), format!("session_agent:{id}"), format!("egress-gate:secret-read:{id}"), format!("session_from:{id}"), format!("script_only:{id}"), format!("words_outside:{id}")] {
         store.kv_set(&key, "1").unwrap();
     }
     store.kv_set(&format!("grants:{id}"), &serde_json::to_string(&["shell:ls *"]).unwrap()).unwrap();
@@ -144,14 +144,24 @@ fn inv37_deleting_a_conversation_leaves_nothing_behind() {
     store.db().execute("INSERT INTO checkpoints(ts,session_id,path,existed,prev) VALUES (0,?,'/w/a.txt',1,x'73656372657421')", [&id]).unwrap();
     store.db().execute("INSERT INTO suggestions(ts,title,prompt,session_id) VALUES (0,'t','p',?)", [&id]).unwrap();
     store.db().execute("INSERT INTO egress_log(ts,host,surface,session_id,decision) VALUES (0,'example.com','web',?,'allow')", [&id]).unwrap();
+    store.db().execute("INSERT INTO persistent_runs(id,status,session_id,updated_at,body) VALUES ('r','completed',?,0,'secret')", [&id]).unwrap();
+    // A run that has gone on in another conversation keeps going, without what came from this one.
+    store.db().execute("INSERT INTO persistent_runs(id,status,session_id,updated_at,body) VALUES ('on','active','next',0,'{}')", []).unwrap();
+    store.db().execute("INSERT INTO session_handoffs(run_id,from_session_id,to_session_id,generation,reason,capsule,tainted,taint_sources,created_at) VALUES ('on',?,'next',1,'full','secret',0,'[]',0)", [&id]).unwrap();
+    for run in ["r", "on"] {
+        store.db().execute("INSERT INTO feedback_iterations(run_id,session_id,n,action,observation,verdict,created_at) VALUES (?,?,1,'secret','secret','ok',0)", [run, &id]).unwrap();
+    }
     store.delete_session(&id).unwrap();
     let mut left: Vec<String> = store.db().prepare("SELECT k FROM kv WHERE k LIKE ?").unwrap().query_map([format!("%{id}%")], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
-    for table in ["messages", "approvals", "checkpoints", "suggestions", "session_projects"] {
+    for table in ["messages", "approvals", "checkpoints", "suggestions", "session_projects", "persistent_runs", "feedback_iterations"] {
         let n: i64 = store.db().query_row(&format!("SELECT COUNT(*) FROM {table} WHERE session_id=?"), [&id], |r| r.get(0)).unwrap();
         if n > 0 {
             left.push(format!("{table}: {n} row(s)"));
         }
     }
+    let handoffs: i64 = store.db().query_row("SELECT COUNT(*) FROM session_handoffs", [], |r| r.get(0)).unwrap();
+    let runs: i64 = store.db().query_row("SELECT COUNT(*) FROM persistent_runs", [], |r| r.get(0)).unwrap();
+    assert_eq!((handoffs, runs), (0, 1));
     if store.session_grants().unwrap().iter().any(|(s, _)| *s == id) {
         left.push("session_grants() still lists its grant".into());
     }
@@ -348,4 +358,66 @@ fn inv53_a_forgotten_memorys_history_never_resurfaces() {
     let unrelated = store.insert_memory("fact", "The user likes tea", "", 0.5, "user", None, true, "hash-v1").unwrap();
     let history = store.memory_history(unrelated).unwrap();
     assert!(history.is_empty(), "#{unrelated} (reused id {new}: {}) shows {history:?}", unrelated == new);
+}
+
+/// A waiting correction retires the fact it corrects once the user confirms it, also after a rewording, and
+/// a later memory that takes a forgotten one's id is never retired in its place.
+#[test]
+fn a_confirmed_correction_replaces_the_old_fact() {
+    let store = Store::in_memory().unwrap();
+    let add = |text: &str, confirmed: bool| store.insert_memory("fact", text, "", 0.5, if confirmed { "user" } else { "email" }, None, confirmed, "hash-v1").unwrap();
+    let texts = || store.list_memories_filtered(None, Some(true), None).unwrap().into_iter().map(|m| m.content).collect::<Vec<_>>();
+    let lisbon = add("Lives in Lisbon", true);
+    let porto = add("Lives in Porto", false);
+    store.set_correction(porto, lisbon).unwrap();
+    assert_eq!(store.correction_of(porto).unwrap().unwrap().content, "Lives in Lisbon");
+    assert_eq!(texts(), ["Lives in Lisbon"], "nothing is retired while it waits");
+    let reworded = store.replace_memory(porto, "fact", "Lives in Porto now", "", 0.5, "email", None, false, "hash-v1").unwrap();
+    assert!(store.correction_of(reworded).unwrap().is_some(), "the link goes with the new wording");
+    assert!(store.confirm_memory(reworded).unwrap());
+    assert_eq!(texts(), ["Lives in Porto now"]);
+    assert_eq!(store.with_conn(|c| Ok(c.query_row("SELECT COUNT(*) FROM kv WHERE k GLOB 'corrects:*'", [], |r| r.get::<_, i64>(0))?)).unwrap(), 0);
+
+    let tea = add("Likes tea", true);
+    let coffee = add("Likes coffee", false);
+    store.set_correction(coffee, tea).unwrap();
+    store.with_conn(|c| Ok(c.execute("UPDATE memories SET created_at=created_at-5 WHERE id=?", [tea])?)).unwrap();
+    assert!(store.correction_of(coffee).unwrap().is_none(), "another memory under that id is not the one meant");
+    store.confirm_memory(coffee).unwrap();
+    assert!(texts().contains(&"Likes tea".to_string()));
+}
+
+/// A row put into the activity log without a hash is a break, unless it comes before the first hashed one.
+#[test]
+fn an_unhashed_row_after_hashed_ones_breaks_the_log() {
+    let store = Store::in_memory().unwrap();
+    let plain = || store.with_conn(|c| Ok(c.execute("INSERT INTO audit(ts, session_id, tool, args, decision, result) VALUES (1,'s','t','a','allow','r')", [])?)).unwrap();
+    plain();
+    store.audit("s", "read_file", "{}", "allow", "ok");
+    assert_eq!(store.audit_chain().unwrap().broken_at, None);
+    plain();
+    assert_eq!(store.audit_chain().unwrap().broken_at, Some(3));
+}
+
+/// Of two requests that both read a card as open, one starts it.
+#[test]
+fn a_card_is_claimed_once() {
+    let store = Store::in_memory().unwrap();
+    let card = crate::store::NewCard { title: "t".into(), why: "w".into(), prompt: "p".into(), kind: "bot_offer".into(), class: "run".into(), evidence: serde_json::json!([]), params: serde_json::json!({}), expires_at: None };
+    let id = store.add_card(&card).unwrap();
+    assert!(store.claim_card(id, "first").unwrap());
+    assert!(!store.claim_card(id, "second").unwrap());
+    assert_eq!(store.get_card(id).unwrap().session_id.as_deref(), Some("first"));
+}
+
+/// Changing a task keeps its priority in range, and an empty due date takes the date away.
+#[test]
+fn a_due_date_can_be_taken_away() {
+    let store = Store::in_memory().unwrap();
+    let id = store.add_task("t", "", 2, Some("2027-01-02")).unwrap();
+    let due = || store.list_tasks(None).unwrap()[0].due.clone();
+    store.update_task(id, None, None, None, None, None).unwrap();
+    assert_eq!(due().as_deref(), Some("2027-01-02"));
+    store.update_task(id, None, None, None, None, Some("")).unwrap();
+    assert_eq!(due(), None);
 }

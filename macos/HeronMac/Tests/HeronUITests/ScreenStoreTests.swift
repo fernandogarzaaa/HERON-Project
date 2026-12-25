@@ -516,6 +516,31 @@ final class ScreenStoreTests: XCTestCase {
 
     // MARK: Schedules
 
+    func testADryRunOpensUnderItsScheduleAndRunsNothing() async throws {
+        let client = try await makeClient()
+        let check = try await client.dryRunRecipe(.bundled("ticket-watch"), values: ["url": "https://example.com", "phrase": "sold out"]).check
+        let id = try await client.importRecipe(.bundled("ticket-watch"), values: ["url": "https://example.com", "phrase": "sold out"], check: check)
+        let store = SchedulesStore(client: client)
+        await store.load()
+        let automation = try XCTUnwrap(store.schedules.first { $0.id == id })
+        XCTAssertTrue(automation.hasSteps)
+        await store.toggleDryRun(automation)
+        XCTAssertEqual(store.dryRunOpenID, id)
+        let report = try XCTUnwrap(store.dryRun)
+        XCTAssertTrue(SchedulesStore.dryRunSummary(report).hasPrefix("Goes no further than \u{201C}save\u{201D}."))
+        XCTAssertTrue(SchedulesStore.dryRunSummary(report).contains("1 step waits for your approval."))
+        XCTAssertNil(store.schedules.first { $0.id == id }?.lastRun)
+        await store.toggleDryRun(automation)
+        XCTAssertNil(store.dryRunOpenID)
+        XCTAssertNil(store.dryRun)
+
+        let plain = try XCTUnwrap(store.schedules.first { !$0.hasSteps })
+        await store.toggleDryRun(plain)
+        XCTAssertNotNil(store.dryRunError, "a plain request has no steps to list")
+        XCTAssertEqual(SchedulesStore.dryRunSummary(ScheduleDryRun(steps: [], usesModel: true)),
+                       "Every step could go ahead without asking you. A real run also calls the AI model.")
+    }
+
     func testSchedulesSplitActiveAndHeldAndRun() async throws {
         let client = try await makeClient()
         let store = SchedulesStore(client: client)
@@ -1061,6 +1086,8 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertFalse(model.showsSetup)
         await model.runSetupAgain()
         XCTAssertTrue(model.showsSetup)
+        XCTAssertEqual(model.firstRun.step, .hello)
+        model.firstRun.continueFromHello()
         XCTAssertEqual(model.firstRun.step, .risks)
         XCTAssertTrue(model.firstRun.accepted, "the risks show as already accepted")
         XCTAssertTrue(model.firstRun.canAccept)
@@ -1069,8 +1096,8 @@ final class ScreenStoreTests: XCTestCase {
         await model.firstRun.accept()
         XCTAssertEqual(model.firstRun.step, .model)
         await model.firstRun.continueFromModel()
-        XCTAssertEqual(model.firstRun.step, .sources)
-        model.firstRun.continueFromSources()
+        XCTAssertEqual(model.firstRun.step, .job)
+        await model.firstRun.continueToNext()
         await model.finishFirstRun()
         XCTAssertFalse(model.showsSetup)
         XCTAssertFalse(model.isRerunningSetup)
@@ -1085,10 +1112,10 @@ final class ScreenStoreTests: XCTestCase {
         await model.bootstrap()
         model.stopEvents()
         await model.runSetupAgain()
-        model.firstRun.step = .sources
+        model.firstRun.step = .job
         model.cancelSetupAgain()
         XCTAssertFalse(model.showsSetup)
-        XCTAssertEqual(model.firstRun.step, .risks)
+        XCTAssertEqual(model.firstRun.step, .hello)
         XCTAssertFalse(model.needsFirstRun)
     }
 
@@ -1276,7 +1303,7 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertTrue(store.sandboxOn)
         XCTAssertFalse(store.canAccept, "the box is off by default")
         await store.accept()
-        XCTAssertEqual(store.step, .risks, "nothing happens until the box is ticked")
+        XCTAssertEqual(store.step, .hello, "nothing happens until the box is ticked")
         store.accepted = true
         XCTAssertTrue(store.canAccept)
         await store.accept()
@@ -1319,6 +1346,7 @@ final class ScreenStoreTests: XCTestCase {
         let store = FirstRunStore(client: client)
         await store.load()
         store.accepted = true
+        store.continueFromHello()
         client.simulateRiskNoticeChange()   // the register changed while the screen was open
         await store.accept()
         XCTAssertEqual(store.step, .risks)
@@ -1339,45 +1367,35 @@ final class ScreenStoreTests: XCTestCase {
         await store.accept()
         store.selectedProviderID = "claude-cli"
         await store.continueFromModel()
-        XCTAssertEqual(store.step, .sources, "the sources step sits between the model and the name")
-        store.continueFromSources()
-        XCTAssertEqual(store.step, .personalize)
-        let persona = PersonaStore(client: client)
-        await persona.load()
-        persona.draftName = "Wren"
-        await store.finish(persona: persona)
+        XCTAssertEqual(store.step, .job, "a job comes right after the AI")
+        await store.continueToNext()
+        XCTAssertEqual(store.step, .next)
+        await store.finish()
         XCTAssertTrue(store.isFinished)
         let state = try await client.state()
         XCTAssertTrue(state.onboarded)
-        XCTAssertEqual(state.name, "Wren")
     }
 
-    func testUseAnAPIKeyInsteadSkipsTheModelListButStillOffersSources() async throws {
-        let store = FirstRunStore(client: try await makeClient(accepted: false))
-        await store.useAPIKeyInstead()
-        XCTAssertEqual(store.step, .sources)
+    func testAnAPIKeyIsEnteredInTheGuideInPlaceOfTheList() async throws {
+        let store = FirstRunStore(client: try await makeClient())
+        store.step = .model
+        store.useAPIKeyInstead()
+        XCTAssertEqual(store.step, .model)
         XCTAssertTrue(store.wantsAPIKey)
+        store.useAnAppInstead()
+        XCTAssertFalse(store.wantsAPIKey)
+        store.useAPIKeyInstead()
+        store.continueWithKey()
+        XCTAssertEqual(store.step, .job)
     }
 
-    func testUseAnAPIKeyInsteadLandsOnTheAPIKeySectionAfterFirstRun() async throws {
-        let client = try await makeClient(accepted: false)
-        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()),
-                             userFirstName: "Sam", now: { self.now })
-        await model.bootstrap()
-        model.stopEvents()
-        model.firstRun.accepted = true
-        await model.firstRun.accept()
-        await model.firstRun.useAPIKeyInstead()
-        model.firstRun.continueFromSources()
-        await model.finishFirstRun()
-        XCTAssertEqual(model.settingsTab, .model)
-        XCTAssertTrue(model.focusAPIKeySection, "Settings opens with the API key field focused")
-    }
-
-    func testFirstRunStepsRunInOrderWithSourcesBetweenModelAndName() {
-        XCTAssertEqual(FirstRunStore.Step.allCases.map(\.title),
-                       ["Read the risks", "Connect a model", "Connect your sources", "Make it yours"])
-        XCTAssertEqual(FirstRunStore.Step.allCases.map(\.rawValue), [0, 1, 2, 3])
+    func testAnAIThatCannotBeChosenKeepsTheStepAndSaysWhy() async throws {
+        let store = FirstRunStore(client: try await makeClient())
+        store.step = .model
+        store.selectedProviderID = "gone"
+        await store.continueFromModel()
+        XCTAssertEqual(store.step, .model)
+        XCTAssertNotNil(store.error)
     }
 
     func testFirstRunCanFinishWithoutConnectingAnySource() async throws {
@@ -1389,7 +1407,7 @@ final class ScreenStoreTests: XCTestCase {
         model.firstRun.accepted = true
         await model.firstRun.accept()
         await model.firstRun.continueFromModel()
-        model.firstRun.continueFromSources()   // "Skip for now"
+        await model.firstRun.continueToNext()   // "Skip for now"
         await model.finishFirstRun()
         XCTAssertFalse(model.needsFirstRun)
         XCTAssertTrue(client.sourceRequests.isEmpty, "skipping connects nothing")

@@ -3,19 +3,48 @@ import HeronCore
 
 /// The words on the approval sheet, built from the event. Public so tests check them directly.
 public enum ApprovalCopy {
-    /// A question built from the action: "Create a file in your working folder?".
+    /// A question built from the action and from where it acts: "Write “plan.md” in your working folder?".
     public static func title(_ r: ApprovalRequest) -> String {
         switch r.tool {
-        case "write_file", "edit_file": return "Create a file in your working folder?"
-        case "shell", "run_command": return "Run a command on this Mac?"
+        case "write_file", "edit_file":
+            let verb = r.tool == "write_file" ? "Write" : "Change"
+            switch r.risk {
+            case "write": return "\(verb) \(fileName(r)) in your working folder?"
+            case "sensitive-write": return "\(verb) \(fileName(r)), a protected file?"
+            default: return "\(verb) \(fileName(r)) outside your working folder?"
+            }
+        case "shell", "run_command": return r.isHighRisk ? "Run a risky command on this Mac?" : "Run a command on this Mac?"
         case "send_email": return "Send an email?"
         case "draft_email": return "Open an email draft in your mail app?"
-        case "read_file", "list_dir", "search_files", "find_files": return "Read outside your working folder?"
-        case "web_search", "fetch_url": return "Look something up on the web?"
+        case "read_file", "list_dir", "search_files", "find_files":
+            return r.risk == "sensitive" ? "Read something that may hold a secret?" : "Read outside your working folder?"
+        case "remember": return "Save this to memory?"
+        case "forget": return "Forget this?"
+        case "schedule_add": return "Add a schedule?"
+        case "schedule_remove": return "Remove a schedule?"
+        case "task_add": return "Add a task?"
+        case "task_update": return "Change a task?"
+        case "web_search", "web_fetch": return "Look something up on the web?"
+        case let tool where tool.hasPrefix("mcp__"): return connected(r)
         default:
             let s = r.summary.trimmingCharacters(in: .whitespaces)
             return s.hasSuffix("?") ? s : (s.isEmpty ? "Allow \(r.tool)?" : s + "?")
         }
+    }
+
+    /// The file's own name, which a long path can't push out of sight.
+    private static func fileName(_ r: ApprovalRequest) -> String {
+        let name = (r.summary.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).lastPathComponent
+        return name.isEmpty || name.count > 40 || name.contains(where: \.isNewline) ? "a file" : "“\(name)”"
+    }
+
+    /// "Use delete_page in Notion (mcp.notion.com)?", from the two lines the core writes first.
+    private static func connected(_ r: ApprovalRequest) -> String {
+        let lines = r.detail.split(separator: "\n", maxSplits: 2, omittingEmptySubsequences: false)
+        guard lines.count >= 2, lines[1].hasPrefix("Tool: "), let label = ["App: ", "Server: "].first(where: { lines[0].hasPrefix($0) }) else {
+            return "Use \(r.tool)?"
+        }
+        return "Use \(lines[1].dropFirst(6)) in \(lines[0].dropFirst(label.count))?"
     }
 
     /// High-risk actions name the action ("Send", "Delete"), never just "Allow".
@@ -39,9 +68,13 @@ public enum ApprovalCopy {
                     Impact(symbol: "hand.tap", text: "Nothing is sent until you press Send there. Close the draft to throw it away.")]
         }
         switch r.risk {
-        case "write", "state":
-            return [Impact(symbol: "doc.text", text: "Changes a file in your working folder."),
-                    Impact(symbol: "arrow.uturn.backward", text: "You can undo it afterwards.")]
+        case "write":
+            var lines = [Impact(symbol: "doc.text", text: "Changes files in your working folder.")]
+            // Only these two keep the earlier version.
+            if ["write_file", "edit_file"].contains(r.tool) { lines.append(Impact(symbol: "arrow.uturn.backward", text: "You can undo it afterwards.")) }
+            return lines
+        case "state":
+            return [Impact(symbol: "tray.full", text: stateImpact(r.tool))]
         case "exec":
             return [Impact(symbol: "terminal", text: "Runs a command inside the macOS sandbox."),
                     Impact(symbol: "exclamationmark.triangle", text: "Files it changes can't always be restored.")]
@@ -56,6 +89,40 @@ public enum ApprovalCopy {
             return [Impact(symbol: "exclamationmark.triangle", text: r.isHighRisk ? "It can't be undone." : "Changes something on this Mac.")]
         }
     }
+
+    /// What changes when Heron writes to its own notes, which no undo covers.
+    private static func stateImpact(_ tool: String) -> String {
+        switch tool {
+        case "schedule_add": return "Heron will do this again on its own, at the times shown, until you remove the schedule."
+        case "schedule_remove": return "This schedule stops running."
+        case "remember": return "Heron uses this in later conversations until you delete it from its memory."
+        case "forget": return "Heron no longer knows this in later conversations."
+        default: return "Changes what Heron keeps for you, such as notes, tasks or schedules."
+        }
+    }
+
+    /// What the core adds below a command (`detail` in src/tools/shell.rs), said again outside the scrolling text.
+    static func notes(_ r: ApprovalRequest) -> [Impact] {
+        guard r.tool == "shell" else { return [] }
+        var lines: [Impact] = []
+        if r.detail.contains("\n\nThis keeps running after the reply") {
+            lines.append(Impact(symbol: "clock.arrow.circlepath", text: "It keeps running after the reply."))
+        }
+        if r.detail.contains("\n\nInstalls ") {
+            lines.append(Impact(symbol: "shippingbox", text: "It installs software, named at the end of the text above."))
+        }
+        return lines
+    }
+
+    /// The line under an action that is taller than its box.
+    static func moreBelow(_ r: ApprovalRequest) -> String {
+        let lines = r.detail.split(separator: "\n", omittingEmptySubsequences: false).count
+        return lines > 1 ? "There is more below. Scroll to read all \(lines) lines." : "There is more below. Scroll to read all of it."
+    }
+
+    /// The core says so when an action is too long to show whole (src/tools/card.rs).
+    public static func isIncomplete(_ r: ApprovalRequest) -> Bool { r.detail.contains("NOT ALL OF THIS IS SHOWN: ") }
+    public static let incompleteLine = "This is only part of it. It was too long to show whole."
 
     /// Whether the sheet warns "Can't be undone". A draft can: it is closed without sending.
     public static func cannotBeUndone(_ r: ApprovalRequest) -> Bool { r.isHighRisk && r.tool != "draft_email" }
@@ -85,47 +152,60 @@ public struct ApprovalSheetView: View {
     let request: ApprovalRequest
     let avatarStyle: AvatarStyle
     let agentName: String
+    let problem: String?
     let onAnswer: (ApprovalDecision) -> Void
 
     @Environment(\.heronTheme) private var theme
     @State private var scope: Scope = .once
     @State private var showDetails: Bool
+    /// The request that has been on screen for a moment. Before that a key, meant for the message box, answers nothing.
+    @State private var settledID: ApprovalRequest.ID?
+    @State private var detailHeight: CGFloat = 0
 
     /// The tallest the action text and "Show details" get before they scroll. Short ones get no scroll view.
     static let detailMaxHeight: CGFloat = 160
 
     /// - Parameter showDetails: whether "Show details" starts open.
+    /// - Parameter problem: why the last answer did not arrive.
     public init(request: ApprovalRequest, avatarStyle: AvatarStyle = .ripple, agentName: String = "Heron",
-                showDetails: Bool = false,
+                showDetails: Bool = false, problem: String? = nil,
                 onAnswer: @escaping (ApprovalDecision) -> Void) {
         self.request = request
         self.avatarStyle = avatarStyle
         self.agentName = agentName
+        self.problem = problem
         self._showDetails = State(initialValue: showDetails)
         self.onAnswer = onAnswer
     }
 
-    private var offersScope: Bool { request.canSession || request.canAlways }
+    private var settled: Bool { settledID == request.id }
 
-    /// Esc on a high-risk sheet denies. Nil otherwise: there "Don't allow" carries the cancel shortcut.
-    private var escapeAction: (() -> Void)? {
-        guard request.isHighRisk else { return nil }
-        return { onAnswer(.deny) }
-    }
+    private var offersScope: Bool { request.canSession || request.canAlways }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
             header
             // The action text and "Show details" share one scroll view that exists only when they are tall.
             // The buttons below stay visible.
-            HScroll(maxHeight: Self.detailMaxHeight) {
-                VStack(alignment: .leading, spacing: Spacing.s4) {
-                    detail
-                    if showDetails { rawDetails }
+            VStack(alignment: .leading, spacing: Spacing.s1) {
+                HScroll(maxHeight: Self.detailMaxHeight) {
+                    VStack(alignment: .leading, spacing: Spacing.s4) {
+                        detail
+                        if showDetails { rawDetails }
+                    }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { detailHeight = $0 }
+                }
+                // macOS hides scroll bars until you scroll.
+                if detailHeight > Self.detailMaxHeight + 1 {
+                    Label(ApprovalCopy.moreBelow(request), systemImage: "arrow.down")
+                        .font(HeronFont.callout.weight(.semibold)).foregroundStyle(theme.ink)
                 }
             }
             impact
             scopeSection
+            if let problem {
+                Text(problem).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+            }
             footer
         }
         .padding(Spacing.s6)
@@ -134,9 +214,12 @@ public struct ApprovalSheetView: View {
         .overlay(RoundedRectangle(cornerRadius: Radius.sheet, style: .continuous).stroke(theme.cardBorder, lineWidth: theme.cardBorderWidth))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(ApprovalCopy.title(request))
-        // High risk: Return is "Don't allow" (the default button), so Esc can't be its cancel shortcut too.
-        // Esc still denies, as it does on a normal-risk sheet through "Don't allow"'s cancel shortcut.
-        .onExitCommand(perform: escapeAction)
+        // The Inbox shows one request after another in the same view.
+        .task(id: request.id) {
+            scope = .once
+            try? await Task.sleep(for: .seconds(1))
+            if !Task.isCancelled { settledID = request.id }
+        }
     }
 
     private var header: some View {
@@ -166,10 +249,16 @@ public struct ApprovalSheetView: View {
 
     private var impact: some View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
-            ForEach(Array(ApprovalCopy.impact(request).enumerated()), id: \.offset) { _, line in
+            ForEach(Array((ApprovalCopy.impact(request) + ApprovalCopy.notes(request)).enumerated()), id: \.offset) { _, line in
                 HStack(alignment: .firstTextBaseline, spacing: Spacing.s2) {
                     Image(systemName: line.symbol).foregroundStyle(theme.ink2).frame(width: 18)
                     Text(line.text).foregroundStyle(theme.ink)
+                }
+            }
+            if ApprovalCopy.isIncomplete(request) {
+                HStack(alignment: .firstTextBaseline, spacing: Spacing.s2) {
+                    Image(systemName: "scissors").foregroundStyle(theme.danger).frame(width: 18)
+                    Text(ApprovalCopy.incompleteLine).foregroundStyle(theme.danger)
                 }
             }
             if request.tainted {
@@ -222,13 +311,15 @@ public struct ApprovalSheetView: View {
             Button(showDetails ? "Hide details" : "Show details") { withAnimation(Motion.fast) { showDetails.toggle() } }
                 .buttonStyle(HButtonStyle(.link))
             Spacer()
-            // High risk: "Don't allow" is the default button, so Return doesn't approve.
+            // No button is the default one: Return answers nothing, Esc is "Don't allow".
             Button("Don't allow") { onAnswer(.deny) }
                 .buttonStyle(HButtonStyle(.secondary))
-                .keyboardShortcut(request.isHighRisk ? .defaultAction : .cancelAction)
-            Button(ApprovalCopy.primaryTitle(request)) { onAnswer(decision) }
+                .keyboardShortcut(settled ? .cancelAction : nil)
+            Button(ApprovalCopy.primaryTitle(request)) {
+                // One request can follow another in the same place, so a second click must not answer the next one.
+                if settled { onAnswer(decision) }
+            }
                 .buttonStyle(HButtonStyle(request.isHighRisk ? .danger : .primary))
-                .modifier(DefaultActionIf(!request.isHighRisk))
         }
     }
 
@@ -238,13 +329,5 @@ public struct ApprovalSheetView: View {
         case .session: request.canSession ? .session : .once
         case .always: request.canAlways ? .always : .once
         }
-    }
-}
-
-private struct DefaultActionIf: ViewModifier {
-    let on: Bool
-    init(_ on: Bool) { self.on = on }
-    @ViewBuilder func body(content: Content) -> some View {
-        if on { content.keyboardShortcut(.defaultAction) } else { content }
     }
 }

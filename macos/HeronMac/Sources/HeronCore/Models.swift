@@ -579,12 +579,14 @@ public struct ParkedApproval: Sendable, Equatable, Identifiable {
     /// What Heron was doing at the time (the job or suggestion title).
     public var origin: String
     public var status: String
+    /// The core's name for what this card says. A yes sends it back, so it counts for this card only.
+    public var card: String
 
     public var isHighRisk: Bool {
         ["sensitive", "sensitive-write", "DANGEROUS", "refused", "forbidden", "external", "egress"].contains(risk)
     }
 
-    public init(id: Int, timestamp: Date, sessionID: String, tool: String, summary: String, detail: String, risk: String, tainted: Bool, origin: String, status: String) {
+    public init(id: Int, timestamp: Date, sessionID: String, tool: String, summary: String, detail: String, risk: String, tainted: Bool, origin: String, status: String, card: String = "") {
         self.id = id
         self.timestamp = timestamp
         self.sessionID = sessionID
@@ -595,6 +597,7 @@ public struct ParkedApproval: Sendable, Equatable, Identifiable {
         self.tainted = tainted
         self.origin = origin
         self.status = status
+        self.card = card
     }
 }
 
@@ -733,8 +736,11 @@ public struct Memory: Sendable, Equatable, Identifiable {
     public var createdAt: Date
     /// Whether the core counts `source` as outside content. The core decides; the app never classifies sources.
     public var outside: Bool
+    /// For a waiting memory: the confirmed one that confirming it replaces.
+    public var corrects: String?
 
-    public init(id: Int, kind: String, content: String, source: String, confirmed: Bool, uses: Int, createdAt: Date, outside: Bool = false) {
+    public init(id: Int, kind: String, content: String, source: String, confirmed: Bool, uses: Int, createdAt: Date, outside: Bool = false,
+                corrects: String? = nil) {
         self.id = id
         self.kind = kind
         self.content = content
@@ -743,6 +749,7 @@ public struct Memory: Sendable, Equatable, Identifiable {
         self.uses = uses
         self.createdAt = createdAt
         self.outside = outside
+        self.corrects = corrects
     }
 }
 
@@ -868,8 +875,10 @@ public struct ScheduleItem: Sendable, Equatable, Identifiable {
     public var heldReason: String?
     /// "May only read and look things up".
     public var permissionsNote: String
+    /// A saved automation, whose steps a dry run can list. False for a plain request.
+    public var hasSteps: Bool
 
-    public init(id: Int, name: String, prompt: String, trigger: String, enabled: Bool, nextRun: Date?, lastRun: Date?, lastResult: String?, tokens: Int, heldReason: String?, permissionsNote: String) {
+    public init(id: Int, name: String, prompt: String, trigger: String, enabled: Bool, nextRun: Date?, lastRun: Date?, lastResult: String?, tokens: Int, heldReason: String?, permissionsNote: String, hasSteps: Bool = false) {
         self.id = id
         self.name = name
         self.prompt = prompt
@@ -881,6 +890,57 @@ public struct ScheduleItem: Sendable, Equatable, Identifiable {
         self.tokens = tokens
         self.heldReason = heldReason
         self.permissionsNote = permissionsNote
+        self.hasSteps = hasSteps
+    }
+}
+
+/// One step of a dry run: what it would do.
+public struct ScheduleDryRunStep: Sendable, Equatable, Identifiable {
+    public enum Decision: String, Sendable, Decodable { case allowed, asks, refused }
+
+    /// The step's place in the report: a step in a loop is listed more than once.
+    public var id: Int
+    public var stepID: String
+    /// How deep inside branches and loops the step is.
+    public var depth: Int
+    public var what: String
+    public var input: String?
+    /// What the job's permissions say. Nil for a step that uses no tool.
+    public var decision: Decision?
+    /// `"check" is yes`, when only a real run can tell whether the step comes up.
+    public var onlyIf: String?
+    /// False when an earlier step would already have ended the run.
+    public var reached: Bool
+
+    public init(id: Int, stepID: String, depth: Int = 0, what: String, input: String? = nil, decision: Decision? = nil, onlyIf: String? = nil, reached: Bool = true) {
+        self.id = id
+        self.stepID = stepID
+        self.depth = depth
+        self.what = what
+        self.input = input
+        self.decision = decision
+        self.onlyIf = onlyIf
+        self.reached = reached
+    }
+}
+
+/// `GET /api/schedules/{id}/dry-run`: what each step of a saved automation would do, with nothing done.
+public struct ScheduleDryRun: Sendable, Equatable {
+    public var steps: [ScheduleDryRunStep]
+    /// The step no run gets past, and why.
+    public var endsAt: String?
+    public var ends: String?
+    public var wouldAsk: Int
+    public var wouldRefuse: Int
+    public var usesModel: Bool
+
+    public init(steps: [ScheduleDryRunStep], endsAt: String? = nil, ends: String? = nil, wouldAsk: Int = 0, wouldRefuse: Int = 0, usesModel: Bool = false) {
+        self.steps = steps
+        self.endsAt = endsAt
+        self.ends = ends
+        self.wouldAsk = wouldAsk
+        self.wouldRefuse = wouldRefuse
+        self.usesModel = usesModel
     }
 }
 
@@ -1323,6 +1383,10 @@ public struct CoreSettings: Sendable, Equatable {
     public var mode: PermissionMode
     public var ruleNotices: [RuleNotice]
     public var allowSubscriptionUnattended: Bool
+    /// What keeps the main model from answering now, to follow its provider's name. nil when nothing does.
+    public var modelTrouble: String?
+    /// Another connected account answers when the chosen one can't. nil from a core that can't do that.
+    public var switchAccounts: Bool?
     public var connections: [ConnectionInfo]
     public var awareness: Bool
     public var phoneConnected: Bool
@@ -1355,6 +1419,8 @@ public struct CoreSettings: Sendable, Equatable {
     public var keySource: String
     /// `conversations_expire_after_days`: 0 keeps every conversation, 7, 30 or 90 deletes the idle ones older than that.
     public var conversationsExpireAfterDays: Int
+    /// `keep_working`: a bot team that a restart cut off goes on by itself, and the app keeps the Mac awake. Off by default.
+    public var keepWorking: Bool
     /// `model_context_limit`: the context window used for handoff pressure. 0 uses the agent's token budget.
     public var modelContextLimit: Int
     /// `handoff_threshold`: fraction of that window that starts a session handoff.
@@ -1367,7 +1433,7 @@ public struct CoreSettings: Sendable, Equatable {
                 voiceEngine: String = AgentVoice.kokoro, voiceID: String = AgentVoice.defaultVoiceID, espeakPath: String = "", readRepliesAloud: Bool = false,
                 agentLink: Bool = false, urgentSenders: [String] = [],
                 provider: String = "", baseURL: String = "", model: String = "", keySource: String = "none",
-                conversationsExpireAfterDays: Int = 0,
+                conversationsExpireAfterDays: Int = 0, keepWorking: Bool = false,
                 modelContextLimit: Int = 0, handoffThreshold: Double = 0.82, organismMaxIterations: Int = 8) {
         self.agentLink = agentLink
         self.urgentSenders = urgentSenders
@@ -1376,6 +1442,7 @@ public struct CoreSettings: Sendable, Equatable {
         self.model = model
         self.keySource = keySource
         self.conversationsExpireAfterDays = conversationsExpireAfterDays
+        self.keepWorking = keepWorking
         self.modelContextLimit = modelContextLimit
         self.handoffThreshold = handoffThreshold
         self.organismMaxIterations = organismMaxIterations
@@ -1445,11 +1512,14 @@ public struct UsageReport: Sendable, Equatable {
     public var monthTokens: Int
     /// AXIOM, the built-in token saver. nil from a core that came before it.
     public var axiom: TokenSaver?
+    /// Money spent and its limits. nil from a core that came before them.
+    public var spending: Spending?
 
-    public init(days: [UsageDay], monthTokens: Int, axiom: TokenSaver? = nil) {
+    public init(days: [UsageDay], monthTokens: Int, axiom: TokenSaver? = nil, spending: Spending? = nil) {
         self.days = days
         self.monthTokens = monthTokens
         self.axiom = axiom
+        self.spending = spending
     }
 }
 

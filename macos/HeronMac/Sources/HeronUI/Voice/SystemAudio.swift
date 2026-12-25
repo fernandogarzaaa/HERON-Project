@@ -3,6 +3,18 @@ import Foundation
 import HeronCore
 import os
 
+/// The format a microphone delivers. With no input device it has no rate and no channels, and AVFoundation ends the app
+/// when it is asked to listen to that.
+enum MicrophoneFormat {
+    static func of(_ input: AVAudioInputNode) throws -> AVAudioFormat {
+        let format = input.outputFormat(forBus: 0)
+        guard isUsable(sampleRate: format.sampleRate, channels: format.channelCount) else { throw VoiceSessionError.noMicrophone }
+        return format
+    }
+
+    static func isUsable(sampleRate: Double, channels: AVAudioChannelCount) -> Bool { sampleRate > 0 && channels > 0 }
+}
+
 /// The app's one `AVAudioEngine`: Heron's voice plays on it, and Talk listens on it (agent-link.md §4).
 ///
 /// While something listens, the input node runs Apple's voice processing, the echo canceller that knows what the
@@ -123,7 +135,7 @@ public final class SharedAudioEngine: @unchecked Sendable {
 
     private func ensureRunningLocked() throws {
         try SystemSideEffects.refuse("the shared audio engine")
-        if engine == nil { buildLocked() }
+        if engine == nil { try buildLocked() }
         guard let engine, let player else { return }
         if !engine.isRunning {
             engine.prepare()
@@ -132,7 +144,7 @@ public final class SharedAudioEngine: @unchecked Sendable {
         if !player.isPlaying { player.play() }
     }
 
-    private func buildLocked() {
+    private func buildLocked() throws {
         let engine = AVAudioEngine()
         voiceProcessingError = nil
         if let handler = capture {
@@ -145,7 +157,8 @@ public final class SharedAudioEngine: @unchecked Sendable {
             }
             let input = engine.inputNode
             let heard = self.heard
-            input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
+            let format = try MicrophoneFormat.of(input)
+            input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
                 handler(buffer)
                 if let channel = buffer.floatChannelData?[0], buffer.frameLength > 0 {
                     heard.append(Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength))),
@@ -182,6 +195,8 @@ public final class SharedAudioEngine: @unchecked Sendable {
             do {
                 try ensureRunningLocked()
             } catch {
+                // Without a microphone there is nothing to listen with, and Heron can still speak.
+                if error as? VoiceSessionError == .noMicrophone { capture = nil }
                 Self.logger.error("The microphone did not reopen after the sound device changed: \(error.localizedDescription, privacy: .public)")
             }
             return dropped
@@ -244,119 +259,10 @@ public final class SystemVoiceRenderer: SystemVoiceRendering, @unchecked Sendabl
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[Float], Error>) in
                 collector.begin(continuation)
-                DispatchQueue.main.async { collector.speak(text) }
+                DispatchQueue.main.async { collector.speak(text, with: AVSpeechSynthesizer()) }
             }
         } onCancel: {
             collector.cancel()
         }
-    }
-}
-
-/// Collects the buffers one `AVSpeechSynthesizer.write` call produces, as 24 kHz mono samples. The utterance is done
-/// when the delegate hears it finish: on recent macOS the last buffer holds one frame, not the empty one documented.
-private final class SpeechCollector: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable {
-    private static let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
-    /// A voice that never says it is done must not hold up everything queued behind it.
-    private static let patience: TimeInterval = 120
-
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<[Float], Error>?
-    private var samples: [Float] = []
-    private var finished = false
-    private var cancelled = false
-    private var synthesizer: AVSpeechSynthesizer?
-    private var converter: AVAudioConverter?
-
-    func begin(_ next: CheckedContinuation<[Float], Error>) {
-        lock.lock()
-        let already = cancelled
-        if !already { continuation = next }
-        lock.unlock()
-        if already { next.resume(throwing: CancellationError()) }
-    }
-
-    /// On the main thread, where the synthesizer is at home.
-    func speak(_ text: String) {
-        lock.lock()
-        let skip = cancelled || finished
-        lock.unlock()
-        if skip { return }
-        let synthesizer = AVSpeechSynthesizer()
-        synthesizer.delegate = self
-        lock.lock()
-        self.synthesizer = synthesizer
-        lock.unlock()
-        synthesizer.write(AVSpeechUtterance(string: text)) { [self] buffer in
-            self.add(buffer)
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.patience) { [self] in
-            self.finish(error: nil)
-        }
-    }
-
-    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        finish(error: nil)
-    }
-
-    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        finish(error: CancellationError())
-    }
-
-    func cancel() {
-        lock.lock()
-        cancelled = true
-        let synthesizer = self.synthesizer
-        lock.unlock()
-        DispatchQueue.main.async { synthesizer?.stopSpeaking(at: .immediate) }
-        finish(error: CancellationError())
-    }
-
-    private func add(_ buffer: AVAudioBuffer) {
-        guard let pcm = buffer as? AVAudioPCMBuffer else { return }
-        if pcm.frameLength == 0 {
-            finish(error: nil)
-            return
-        }
-        lock.lock()
-        samples.append(contentsOf: convert(pcm))
-        lock.unlock()
-    }
-
-    private func finish(error: Error?) {
-        lock.lock()
-        guard !finished, let next = continuation else {
-            lock.unlock()
-            return
-        }
-        finished = true
-        continuation = nil
-        let result = samples
-        synthesizer = nil
-        lock.unlock()
-        if let error { next.resume(throwing: error) } else { next.resume(returning: result) }
-    }
-
-    /// With the lock held.
-    private func convert(_ input: AVAudioPCMBuffer) -> [Float] {
-        if converter == nil || converter?.inputFormat != input.format {
-            converter = AVAudioConverter(from: input.format, to: Self.target)
-        }
-        guard let converter else { return [] }
-        let ratio = Self.target.sampleRate / input.format.sampleRate
-        let capacity = AVAudioFrameCount(Double(input.frameLength) * ratio) + 64
-        guard let output = AVAudioPCMBuffer(pcmFormat: Self.target, frameCapacity: capacity) else { return [] }
-        var supplied = false
-        var failure: NSError?
-        let status = converter.convert(to: output, error: &failure) { _, inputStatus in
-            if supplied {
-                inputStatus.pointee = .noDataNow
-                return nil
-            }
-            supplied = true
-            inputStatus.pointee = .haveData
-            return input
-        }
-        guard status != .error, let channel = output.floatChannelData?[0] else { return [] }
-        return Array(UnsafeBufferPointer(start: channel, count: Int(output.frameLength)))
     }
 }

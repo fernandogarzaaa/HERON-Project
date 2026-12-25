@@ -205,11 +205,11 @@ public enum CoreWire {
     public static func parkedApprovals(_ data: Data) throws -> [ParkedApproval] {
         struct DTO: Decodable {
             var id: Int; var ts: Int; var sessionId: String; var tool: String; var summary: String; var detail: String
-            var risk: String; var tainted: Bool; var origin: String; var status: String
+            var risk: String; var tainted: Bool; var origin: String; var status: String; var card: String
         }
         return try decode([DTO].self, data).map {
             ParkedApproval(id: $0.id, timestamp: date($0.ts), sessionID: $0.sessionId, tool: $0.tool, summary: $0.summary, detail: $0.detail,
-                           risk: $0.risk, tainted: $0.tainted, origin: $0.origin, status: $0.status)
+                           risk: $0.risk, tainted: $0.tainted, origin: $0.origin, status: $0.status, card: $0.card)
         }
     }
 
@@ -287,9 +287,9 @@ public enum CoreWire {
     }
 
     public static func memories(_ data: Data) throws -> [Memory] {
-        struct DTO: Decodable { var id: Int; var kind: String; var content: String; var source: String; var confirmed: Bool; var uses: Int; var createdAt: Int; var outside: Bool? }
+        struct DTO: Decodable { var id: Int; var kind: String; var content: String; var source: String; var confirmed: Bool; var uses: Int; var createdAt: Int; var outside: Bool?; var corrects: String? }
         return try decode([DTO].self, data).map {
-            Memory(id: $0.id, kind: $0.kind, content: $0.content, source: $0.source, confirmed: $0.confirmed, uses: $0.uses, createdAt: date($0.createdAt), outside: $0.outside ?? false)
+            Memory(id: $0.id, kind: $0.kind, content: $0.content, source: $0.source, confirmed: $0.confirmed, uses: $0.uses, createdAt: date($0.createdAt), outside: $0.outside ?? false, corrects: $0.corrects)
         }
     }
 
@@ -336,13 +336,25 @@ public enum CoreWire {
     public static func schedules(_ data: Data) throws -> [ScheduleItem] {
         struct DTO: Decodable {
             var id: Int; var name: String; var cron: String; var prompt: String; var enabled: Bool
-            var nextRun: Int?; var lastRun: Int?; var lastResult: String?; var allow: String; var lastTokens: Int; var trigger: String?
+            var nextRun: Int?; var lastRun: Int?; var lastResult: String?; var allow: String; var lastTokens: Int; var trigger: String?; var outline: String?
         }
         return try decode([DTO].self, data).map {
             ScheduleItem(id: $0.id, name: $0.name, prompt: $0.prompt, trigger: triggerText(trigger: $0.trigger, cron: $0.cron, nextRun: $0.nextRun),
                          enabled: $0.enabled, nextRun: $0.nextRun.map(date), lastRun: $0.lastRun.map(date), lastResult: $0.lastResult,
-                         tokens: $0.lastTokens, heldReason: nil, permissionsNote: permissionsNote(allow: $0.allow))
+                         tokens: $0.lastTokens, heldReason: nil, permissionsNote: permissionsNote(allow: $0.allow), hasSteps: $0.outline != nil)
         }
+    }
+
+    /// `GET /api/schedules/{id}/dry-run`.
+    public static func scheduleDryRun(_ data: Data) throws -> ScheduleDryRun {
+        struct Check: Decodable { var decision: ScheduleDryRunStep.Decision }
+        struct Step: Decodable { var id: String; var depth: Int; var what: String; var input: String?; var check: Check?; var onlyIf: String?; var reached: Bool }
+        struct DTO: Decodable { var steps: [Step]; var endsAt: String?; var ends: String?; var wouldAsk: Int; var wouldRefuse: Int; var usesModel: Bool }
+        let r = try decode(DTO.self, data)
+        let steps = r.steps.enumerated().map { i, s in
+            ScheduleDryRunStep(id: i, stepID: s.id, depth: s.depth, what: s.what, input: s.input, decision: s.check?.decision, onlyIf: s.onlyIf, reached: s.reached)
+        }
+        return ScheduleDryRun(steps: steps, endsAt: r.endsAt, ends: r.ends, wouldAsk: r.wouldAsk, wouldRefuse: r.wouldRefuse, usesModel: r.usesModel)
     }
 
     /// `GET /api/schedules/{id}/runs`. `finished_at` and `session_id` are null (or missing) for a run still going and for a
@@ -603,14 +615,16 @@ public enum CoreWire {
             var agentLink: Bool?; var urgentSenders: [String]?
             var provider: String?; var baseUrl: String?; var model: String?; var keySource: String?
             var conversationsExpireAfterDays: Int?
+            var keepWorking: Bool?
             var modelContextLimit: Int?
             var handoffThreshold: Double?
             var organismMaxIterations: Int?
+            var modelTrouble: String?; var switchAccounts: Bool?
         }
         let d = try decode(DTO.self, data)
         struct Awareness: Decodable { var enabled: Bool }
         struct Telegram: Decodable { var paired: Bool }
-        return CoreSettings(workspace: d.workspace, mode: try mode(d.mode), ruleNotices: d.ruleNotices.map { RuleNotice(rule: $0.rule, notice: $0.notice) },
+        var settings = CoreSettings(workspace: d.workspace, mode: try mode(d.mode), ruleNotices: d.ruleNotices.map { RuleNotice(rule: $0.rule, notice: $0.notice) },
                             allowSubscriptionUnattended: d.allowUnattendedSubscription,
                             connections: sources.map(connections) ?? [],
                             awareness: (try? awareness.map { try decode(Awareness.self, $0).enabled }) ?? false,
@@ -622,9 +636,12 @@ public enum CoreWire {
                             espeakPath: d.espeakPath ?? "", readRepliesAloud: d.readRepliesAloud ?? false,
                             agentLink: d.agentLink ?? false, urgentSenders: d.urgentSenders ?? [],
                             provider: d.provider ?? "", baseURL: d.baseUrl ?? "", model: d.model ?? "", keySource: filled(d.keySource) ?? "none",
-                            conversationsExpireAfterDays: d.conversationsExpireAfterDays ?? 0,
+                            conversationsExpireAfterDays: d.conversationsExpireAfterDays ?? 0, keepWorking: d.keepWorking ?? false,
                             modelContextLimit: d.modelContextLimit ?? 0, handoffThreshold: d.handoffThreshold ?? 0.82,
                             organismMaxIterations: d.organismMaxIterations ?? 8)
+        settings.modelTrouble = d.modelTrouble
+        settings.switchAccounts = d.switchAccounts
+        return settings
     }
 
     // MARK: Agent Link
@@ -773,13 +790,13 @@ public enum CoreWire {
     public static func usage(_ data: Data) throws -> UsageReport {
         struct Window: Decodable { var used: Int }
         struct Budget: Decodable { var month: Window }
-        struct DTO: Decodable { var budget: Budget; var models: [[JSONScalar]]; var axiom: TokenSaver? }
+        struct DTO: Decodable { var budget: Budget; var models: [[JSONScalar]]; var axiom: TokenSaver?; var spending: Spending? }
         let d = try decode(DTO.self, data)
         let rows = d.models.compactMap { m -> UsageDay? in
             guard m.count >= 3, case .string(let name) = m[0], case .int(let input) = m[1], case .int(let output) = m[2] else { return nil }
             return UsageDay(day: "This month", model: name, promptTokens: input, completionTokens: output)
         }
-        return UsageReport(days: rows, monthTokens: d.budget.month.used, axiom: d.axiom)
+        return UsageReport(days: rows, monthTokens: d.budget.month.used, axiom: d.axiom, spending: d.spending)
     }
 
     /// A JSON string or integer, for the core's tuples (`["model", 10, 20, 3]`).

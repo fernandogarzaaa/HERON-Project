@@ -81,12 +81,12 @@ fn inv91_gui_effects_stay_at_the_mac_and_never_loosen_a_tainted_shell() {
         let effect = action.effect();
         assert!(Effect::ALL.contains(&effect), "{name} {effect:?}");
         assert!(
-            !remote_approvable(effect, true, &serde_json::json!({})),
+            !remote_approvable("computer_act", effect, true, &serde_json::json!({})),
             "{name} tainted"
         );
         if effect.high() || !matches!(effect, Effect::LocalStateWrite | Effect::WorkspaceWrite) {
             assert!(
-                !remote_approvable(effect, false, &serde_json::json!({})),
+                !remote_approvable("computer_act", effect, false, &serde_json::json!({})),
                 "{name} clean {effect:?}"
             );
         }

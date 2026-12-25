@@ -177,6 +177,7 @@ pub struct ParkedApprovalWire {
     pub tainted: bool,
     pub origin: String,
     pub status: String,
+    pub card: String,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -233,6 +234,8 @@ pub struct MemoryWire {
     pub uses: i64,
     pub created_at: i64,
     pub outside: bool,
+    /// What a waiting memory replaces once it is confirmed.
+    pub corrects: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -288,6 +291,35 @@ pub struct ScheduleItemWire {
     pub last_run: Option<i64>,
     pub last_result: Option<String>,
     pub last_tokens: i64,
+    /// The steps in words, for a saved automation.
+    pub outline: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct ScheduleDryRunCheckWire {
+    /// allowed, asks or refused.
+    pub decision: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct ScheduleDryRunStepWire {
+    pub id: String,
+    pub depth: i64,
+    pub what: String,
+    pub input: Option<String>,
+    pub check: Option<ScheduleDryRunCheckWire>,
+    pub only_if: Option<String>,
+    pub reached: bool,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct ScheduleDryRunWire {
+    pub steps: Vec<ScheduleDryRunStepWire>,
+    pub ends_at: Option<String>,
+    pub ends: Option<String>,
+    pub would_ask: i64,
+    pub would_refuse: i64,
+    pub uses_model: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -507,9 +539,12 @@ pub struct CoreSettingsWire {
     pub model: String,
     pub key_source: String,
     pub conversations_expire_after_days: i64,
+    pub keep_working: bool,
     pub model_context_limit: i64,
     pub handoff_threshold: f64,
     pub organism_max_iterations: i64,
+    pub model_trouble: Option<String>,
+    pub switch_accounts: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -566,6 +601,8 @@ pub fn wire_fields() -> BTreeMap<&'static str, BTreeMap<String, ()>> {
     add!("RunSummary", RunSummaryWire);
     add!("TaskItem", TaskItemWire);
     add!("ScheduleItem", ScheduleItemWire);
+    add!("ScheduleDryRun", ScheduleDryRunWire);
+    add!("ScheduleDryRunStep", ScheduleDryRunStepWire);
     add!("AuditEntry", AuditEntryWire);
     add!("BrowserWaiting", BrowserWaitingWire);
     add!("SavedLogin", SavedLoginWire);
@@ -627,6 +664,8 @@ pub fn openapi_json() -> String {
     put!("RunSummary", RunSummaryWire);
     put!("TaskItem", TaskItemWire);
     put!("ScheduleItem", ScheduleItemWire);
+    put!("ScheduleDryRun", ScheduleDryRunWire);
+    put!("ScheduleDryRunStep", ScheduleDryRunStepWire);
     put!("AuditEntry", AuditEntryWire);
     put!("BrowserWaiting", BrowserWaitingWire);
     put!("SavedLogin", SavedLoginWire);

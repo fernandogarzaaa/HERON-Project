@@ -34,7 +34,7 @@ struct AgentsView: View {
                         row(agent)
                     }
                 }
-                ModelAccountsSection(store: model.teams)
+                ModelAccountsSection(store: model.teams, mainModelChanged: { await model.refreshState() })
             }
         }
         // An agent that was just added has a look of its own.

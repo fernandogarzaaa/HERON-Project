@@ -74,6 +74,22 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         return data
     }
 
+    /// Reading a large backup takes minutes, so this waits longer than other requests.
+    public func moveBackup(_ request: MoveBackupRequest) async throws -> Data {
+        let wire = request.wire
+        return try await send(wire.method, wire.path, body: wire.body, timeout: 3600)
+    }
+
+    public func crashReports(_ request: CrashReportRequest) async throws -> Data {
+        let wire = request.wire
+        return try await send(wire.method, wire.path, body: wire.body)
+    }
+
+    public func phones(_ request: PhoneRequest) async throws -> Data {
+        let wire = request.wire
+        return try await send(wire.method, wire.path, body: wire.body?.mapValues(\.json))
+    }
+
     public func office(_ request: OfficeRequest) async throws -> Data {
         let wire = request.wire
         let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
@@ -139,11 +155,15 @@ public final class CoreClient: CoreClientProtocol, Sendable {
             return (data, http)
         } catch let error as CoreError {
             throw error
-        } catch is CancellationError {
-            throw CancellationError()
         } catch {
-            throw CoreError.failed("Can't reach Heron's core: \(error.localizedDescription)")
+            throw Self.unreachable(error)
         }
+    }
+
+    /// A request the app itself called off is a cancellation, not a core that can't be reached.
+    static func unreachable(_ error: Error) -> Error {
+        if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled { return CancellationError() }
+        return CoreError.failed("Can't reach Heron's core: \(error.localizedDescription)")
     }
 
     /// Starts a streaming request and returns once the response headers are in.
@@ -154,10 +174,8 @@ public final class CoreClient: CoreClientProtocol, Sendable {
             return (bytes, http)
         } catch let error as CoreError {
             throw error
-        } catch is CancellationError {
-            throw CancellationError()
         } catch {
-            throw CoreError.failed("Can't reach Heron's core: \(error.localizedDescription)")
+            throw Self.unreachable(error)
         }
     }
 
@@ -347,9 +365,9 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     public func liveApprovals() async throws -> [ApprovalRequest] { try CoreWire.liveApprovals(try await send("GET", "/approvals/live")) }
 
-    public func answerParked(id: Int, action: ParkedAction) async throws {
+    public func answerParked(id: Int, card: String, action: ParkedAction) async throws {
         // The core answers once the approved action has run, and a build or a test run takes minutes.
-        try await send("POST", "/approvals/\(id)", body: ["action": action.rawValue], timeout: Self.approvedActionTimeout)
+        try await send("POST", "/approvals/\(id)", body: ["action": action.rawValue, "card": card], timeout: Self.approvedActionTimeout)
     }
 
     // MARK: Mode and pause
@@ -401,6 +419,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     public func confirmMemory(id: Int) async throws { try await send("POST", "/memories/\(id)/confirm", body: [:]) }
     public func deleteMemory(id: Int) async throws { try await send("DELETE", "/memories/\(id)") }
+    public func restoreMemory(id: Int) async throws { try await send("POST", "/memories/\(id)/restore", body: [:]) }
     public func reviseMemory(id: Int, content: String) async throws -> Int {
         try identifier(try await send("POST", "/memories/\(id)/revise", body: ["content": content]))
     }
@@ -447,13 +466,10 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func scheduleRuns(id: Int, limit: Int) async throws -> [ScheduleRun] {
         try CoreWire.scheduleRuns(try await send("GET", "/schedules/\(id)/runs", query: [URLQueryItem(name: "limit", value: String(limit))]))
     }
+    public func dryRunSchedule(id: Int) async throws -> ScheduleDryRun { try CoreWire.scheduleDryRun(try await send("GET", "/schedules/\(id)/dry-run")) }
     public func runSchedule(id: Int) async throws { try await send("POST", "/schedules/\(id)/run", body: [:]) }
 
-    /// The core has no route to pause or resume one schedule: `POST /api/schedules/{id}` accepts only `may`
-    /// (what the job may do unattended). Rather than send a request that answers 400, this says so (DESIGN-CHOICES.md).
-    public func setScheduleEnabled(id: Int, enabled: Bool) async throws {
-        throw CoreError.failed("Heron's core can't pause or resume a single schedule yet. You can delete it instead.")
-    }
+    public func setScheduleEnabled(id: Int, enabled: Bool) async throws { try await send("POST", "/schedules/\(id)", body: ["enabled": enabled]) }
 
     public func audit() async throws -> AuditLog { try CoreWire.audit(try await send("GET", "/audit")) }
     public func egress() async throws -> [EgressEntry] { try CoreWire.egress(try await send("GET", "/egress")) }
@@ -567,6 +583,10 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         try await send("POST", "/settings", body: ["allow_unattended_subscription": allowed])
     }
 
+    public func setSwitchAccounts(_ on: Bool) async throws {
+        try await send("POST", "/settings", body: ["switch_accounts": on])
+    }
+
     public func watching() async throws -> WatchSettings { try CoreWire.watching(try await send("GET", "/observe")) }
 
     public func setWatching(_ change: WatchChange) async throws -> WatchSettings {
@@ -674,6 +694,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     public func usage() async throws -> UsageReport { try CoreWire.usage(try await send("GET", "/usage")) }
     public func setAxiom(_ enabled: Bool) async throws -> UsageReport { try CoreWire.usage(try await send("POST", "/usage", body: ["axiom": enabled])) }
+    public func setSpending(_ change: SpendingChange) async throws -> UsageReport { try CoreWire.usage(try await send("POST", "/usage/spending", body: change.body)) }
 
     // MARK: Sandbox
 
@@ -745,6 +766,8 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func setVoice(_ voice: AgentVoice) async throws {
         try await send("POST", "/settings", body: ["voice_engine": voice.engine, "voice_id": voice.voiceID])
     }
+
+    public func setKeepWorking(_ on: Bool) async throws { try await send("POST", "/settings", body: ["keep_working": on]) }
 
     public func setConversationsExpireAfterDays(_ days: Int) async throws {
         try await send("POST", "/settings", body: ["conversations_expire_after_days": days])

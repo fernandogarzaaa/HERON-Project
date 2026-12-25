@@ -86,7 +86,7 @@ public extension OAuthProviderID {
 }
 
 public enum SettingsTab: String, CaseIterable, Sendable, Identifiable {
-    case general, heron, appearance, model, permissions, connections, usage, voice, agentLink, virtualMachine
+    case general, heron, appearance, model, permissions, connections, phone, usage, voice, agentLink, virtualMachine
     public var id: String { rawValue }
     public var title: String {
         switch self {
@@ -96,6 +96,7 @@ public enum SettingsTab: String, CaseIterable, Sendable, Identifiable {
         case .model: "Model"
         case .permissions: "Permissions"
         case .connections: "Connections"
+        case .phone: "Phone"
         case .usage: "Usage"
         case .voice: "Voice"
         case .agentLink: "Agent Link"
@@ -110,6 +111,7 @@ public enum SettingsTab: String, CaseIterable, Sendable, Identifiable {
         case .model: "cpu"
         case .permissions: "hand.raised"
         case .connections: "link"
+        case .phone: "iphone"
         case .usage: "chart.bar"
         case .voice: "waveform"
         case .agentLink: "eye"
@@ -165,6 +167,8 @@ public final class SettingsStore {
     public private(set) var usage: UsageReport?
     /// Why the token saver could not be switched, shown under its toggle in Settings › Usage.
     public private(set) var axiomError: String?
+    /// Why the spending limits could not be saved, shown beside their button in Settings › Usage.
+    public private(set) var spendingError: String?
     /// Whether the Rust toolchain a sandboxed command reaches is still the one the owner trusted (`GET /api/toolchain`).
     public private(set) var toolchain: ToolchainStatus?
     /// Why the toolchain could not be read or trusted, in the core's words, shown inline in Settings › Permissions › Sandbox.
@@ -277,6 +281,19 @@ public final class SettingsStore {
         }
     }
 
+    // MARK: Spending limits (Settings › Usage)
+
+    func saveSpending(_ draft: SpendingDraft) async {
+        do {
+            usage = try await client.setSpending(try draft.change())
+            spendingError = nil
+        } catch let problem as SpendingDraft.Problem {
+            spendingError = problem.sentence
+        } catch {
+            spendingError = describe(error)
+        }
+    }
+
     // MARK: Sandbox (egress, denied ports, toolchain)
 
     /// Its own request, like the "never" list: a core without the route still lets the rest of Settings load.
@@ -366,7 +383,7 @@ public final class SettingsStore {
     }
 
     public func revoke(_ grant: Grant) async {
-        do { try await client.revokeGrant(rule: grant.rule); grants.removeAll { $0.rule == grant.rule } } catch { self.error = describe(error) }
+        do { try await client.revokeGrant(rule: grant.rule); grants.removeAll { $0.rule == grant.rule }; error = nil } catch { self.error = describe(error) }
     }
 
     // MARK: "Never" rules (heron-v1.md item 35h)
@@ -688,7 +705,7 @@ public final class SettingsStore {
     }
 
     public func setMode(_ mode: PermissionMode) async {
-        do { try await client.setMode(mode); settings?.mode = mode; state?.mode = mode } catch { self.error = describe(error) }
+        do { try await client.setMode(mode); settings?.mode = mode; state?.mode = mode; error = nil } catch { self.error = describe(error) }
     }
 
     /// Reads `/api/providers` again, so a CLI installed outside Heron (or by the Install sheet) shows as installed.
@@ -700,12 +717,12 @@ public final class SettingsStore {
     }
 
     public func select(provider: ProviderStatus) async {
-        do { try await client.selectProvider(id: provider.id); await load() } catch { self.error = describe(error) }
+        do { try await client.selectProvider(id: provider.id); error = nil; await load() } catch { self.error = describe(error) }
     }
 
     public func acceptVersion(_ provider: ProviderStatus) async {
         guard let version = provider.version else { return }
-        do { try await client.acceptProviderVersion(id: provider.id, version: version); await load() } catch { self.error = describe(error) }
+        do { try await client.acceptProviderVersion(id: provider.id, version: version); error = nil; await load() } catch { self.error = describe(error) }
     }
 
     /// The CLI provider in use, if one is: the Model field applies to it.
@@ -715,15 +732,19 @@ public final class SettingsStore {
     public func setCLIModel(_ model: String) async {
         let model = model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard model != settings?.cliModel else { return }
-        do { try await client.setCLIModel(model); settings?.cliModel = model } catch { self.error = describe(error) }
+        do { try await client.setCLIModel(model); settings?.cliModel = model; error = nil } catch { self.error = describe(error) }
     }
 
     public func setUnattended(_ allowed: Bool) async {
-        do { try await client.setUnattendedSubscription(allowed); settings?.allowSubscriptionUnattended = allowed } catch { self.error = describe(error) }
+        do { try await client.setUnattendedSubscription(allowed); settings?.allowSubscriptionUnattended = allowed; error = nil } catch { self.error = describe(error) }
+    }
+
+    public func setSwitchAccounts(_ on: Bool) async {
+        do { try await client.setSwitchAccounts(on); settings?.switchAccounts = on } catch { self.error = describe(error) }
     }
 
     public func setAwareness(_ enabled: Bool) async {
-        do { try await client.setAwareness(enabled); settings?.awareness = enabled } catch { self.error = describe(error) }
+        do { try await client.setAwareness(enabled); settings?.awareness = enabled; error = nil } catch { self.error = describe(error) }
     }
 }
 
@@ -763,23 +784,58 @@ public extension ProviderStatus {
 
 // MARK: First run
 
+/// What the guide offers once the first job is done. None is needed to use Heron, so each can wait on Today.
+public enum NextStep: String, CaseIterable, Sendable, Identifiable {
+    case sources, phone, look, team
+    public var id: String { rawValue }
+    public var title: String {
+        switch self {
+        case .sources: "Connect email and calendar"
+        case .phone: "Take Heron with you"
+        case .look: "Dress Heron"
+        case .team: "Bring a second bot"
+        }
+    }
+    public var about: String {
+        switch self {
+        case .sources: "So Heron can help with your real day"
+        case .phone: "Pair your iPhone with a code"
+        case .look: "Say what it should wear"
+        case .team: "One that writes, one that checks"
+        }
+    }
+    public var symbol: String {
+        switch self {
+        case .sources: "envelope"
+        case .phone: "iphone"
+        case .look: "tshirt"
+        case .team: "person.2"
+        }
+    }
+}
+
 @MainActor
 @Observable
 public final class FirstRunStore {
     public enum Step: Int, CaseIterable, Sendable {
-        case risks = 0, model, sources, personalize
+        case hello = 0, risks, model, job, next
         public var title: String {
             switch self {
+            case .hello: "Say hello"
             case .risks: "Read the risks"
-            case .model: "Connect a model"
-            case .sources: "Connect your sources"
-            case .personalize: "Make it yours"
+            case .model: "Connect an AI"
+            case .job: "Your first job"
+            case .next: "What's next"
             }
         }
     }
 
     public let client: any CoreClientProtocol
-    public var step: Step = .risks
+    public var step: Step = .hello
+    /// What Heron calls the owner. It starts as the Mac's own first name.
+    public var ownerName = ""
+    /// The name Heron already knows, so running setup again saves only a new one.
+    @ObservationIgnored private var knownName = ""
     public private(set) var notice: RiskNotice?
     public private(set) var sandboxOn = true
     public private(set) var providers: [ProviderStatus] = []
@@ -790,23 +846,56 @@ public final class FirstRunStore {
     public private(set) var loadState: LoadState = .idle
     public private(set) var isFinished = false
     public private(set) var error: String?
-    /// "Use an API key instead": skips the CLI list, and Settings › Model opens after first run.
+    /// "Use an API key instead": the key field shows in place of the list of AI apps.
     public private(set) var wantsAPIKey = false
 
     public init(client: any CoreClientProtocol) { self.client = client }
 
-    public func useAPIKeyInstead() async {
-        wantsAPIKey = true
-        step = .sources
+    /// Fills in the owner's name. On a run of setup that Heron already knows it for, `known` is true.
+    public func greet(_ name: String, known: Bool) {
+        ownerName = name
+        knownName = known ? name : ""
     }
 
-    /// "Continue" and "Skip for now" on the sources step: every source is optional, so both go to the same place.
-    public func continueFromSources() { step = .personalize }
+    public func continueFromHello() { step = .risks }
+
+    public func useAPIKeyInstead() { wantsAPIKey = true }
+    public func useAnAppInstead() { wantsAPIKey = false }
+
+    /// The key is saved and in use, so nothing is picked from the list.
+    public func continueWithKey() { step = .job }
+
+    /// From the first job, done or skipped, to the things that can wait. Heron is set up from here on: a window closed
+    /// now does not start the guide again.
+    public func continueToNext() async {
+        step = .next
+        await saveName()
+        _ = await setOnboarded()
+    }
+
+    /// False, with the reason in `error`, when the core did not note that Heron is set up: the guide would come back.
+    private func setOnboarded() async -> Bool {
+        do {
+            try await client.setOnboarded()
+            error = nil
+            return true
+        } catch {
+            self.error = "Heron couldn't save that setup is done. \(describe(error))"
+            return false
+        }
+    }
+
+    private func saveName() async {
+        let name = ownerName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name != knownName else { return }
+        // The same words as the core's own `save_about`, so the two never make two memories of one name.
+        if (try? await client.addMemory(content: "The user's name is \(name).", kind: "profile", source: "onboarding", confirmed: true)) != nil { knownName = name }
+    }
 
     /// Starts the steps again for someone who is already set up ("Run setup again" in Settings › General).
     /// Nothing is deleted: `onboarded` stays set, and the risk notice stays accepted if it still is.
     public func restart() {
-        step = .risks
+        step = .hello
         accepted = false
         noticeUpdated = false
         wantsAPIKey = false
@@ -845,6 +934,7 @@ public final class FirstRunStore {
             try await client.acceptRiskNotice(version: notice.version)
             noticeUpdated = false
             step = .model
+            await saveName()
             await loadProviders()
         } catch CoreError.riskNoticeOutdated {
             accepted = false
@@ -866,14 +956,20 @@ public final class FirstRunStore {
     public func checkAgain() async { await loadProviders() }
 
     public func continueFromModel() async {
-        if let id = selectedProviderID { try? await client.selectProvider(id: id) }
-        step = .sources
+        guard let id = selectedProviderID else { return }
+        do {
+            try await client.selectProvider(id: id)
+            error = nil
+            step = .job
+        } catch { self.error = describe(error) }
     }
 
-    public func finish(persona: PersonaStore) async {
-        _ = await persona.save()
-        try? await client.setOnboarded()
+    /// False, with the reason in `error`, when the core did not take it. The guide stays, so the owner can press again.
+    @discardableResult
+    public func finish() async -> Bool {
+        guard await setOnboarded() else { return false }
         isFinished = true
+        return true
     }
 }
 

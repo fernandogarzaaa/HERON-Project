@@ -13,6 +13,20 @@ pub struct Task {
     pub created_at: i64,
     /// Who is doing it: "user" or "heron".
     pub owner: String,
+    /// Its words may come from outside content, and the owner has not written or confirmed them. They
+    /// are data to a model: never in its instructions, and reading them marks the conversation.
+    pub outside: bool,
+}
+
+/// In the KV store, so that it needs no new data format.
+fn outside_key(id: i64) -> String {
+    format!("task-outside:{id}")
+}
+
+/// A title is one line: a line break would let it pose as something else wherever tasks are listed.
+fn one_line(title: &str) -> String {
+    let title: String = crate::hidden_text::strip(title).0.chars().map(|c| if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') { ' ' } else { c }).collect();
+    title.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 
@@ -21,20 +35,46 @@ impl Store {
     // ---------- tasks ----------
 
     pub fn add_task(&self, title: &str, notes: &str, priority: i64, due: Option<&str>) -> Result<i64> {
-        let db = self.db();
-        db.execute("INSERT INTO tasks(title, notes, priority, due, created_at) VALUES (?,?,?,?,?)", params![title, notes, priority, due, now_ts()])?;
-        Ok(db.last_insert_rowid())
+        self.add_task_from(title, notes, priority, due, false)
+    }
+
+
+    /// `outside`: outside content may have worded it.
+    pub fn add_task_from(&self, title: &str, notes: &str, priority: i64, due: Option<&str>, outside: bool) -> Result<i64> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute("INSERT INTO tasks(title, notes, priority, due, created_at) VALUES (?,?,?,?,?)", params![one_line(title), notes, priority, due, now_ts()])?;
+        let id = tx.last_insert_rowid();
+        Self::mark_task(&tx, id, outside)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+
+    fn mark_task(db: &Connection, id: i64, outside: bool) -> Result<()> {
+        if outside {
+            db.execute("INSERT OR REPLACE INTO kv(k,v) VALUES (?,'1')", [outside_key(id)])?;
+        } else {
+            db.execute("DELETE FROM kv WHERE k=?", [outside_key(id)])?;
+        }
+        Ok(())
+    }
+
+
+    /// Say whether a task's words may come from outside content. The owner's own edit ends that.
+    pub fn set_task_outside(&self, id: i64, outside: bool) -> Result<()> {
+        Self::mark_task(&self.db(), id, outside)
     }
 
 
     pub fn list_tasks(&self, status: Option<&str>) -> Result<Vec<Task>> {
         let db = self.read();
         let mut st = db.prepare(
-            "SELECT id, title, notes, status, priority, due, created_at, owner FROM tasks WHERE (?1 IS NULL OR status=?1)
+            "SELECT id, title, notes, status, priority, due, created_at, owner, EXISTS(SELECT 1 FROM kv WHERE k='task-outside:' || tasks.id) FROM tasks WHERE (?1 IS NULL OR status=?1)
              ORDER BY status='done', priority, COALESCE(due,'9999'), id",
         )?;
         let v = st
-            .query_map(params![status], |r| Ok(Task { id: r.get(0)?, title: r.get(1)?, notes: r.get(2)?, status: r.get(3)?, priority: r.get(4)?, due: r.get(5)?, created_at: r.get(6)?, owner: r.get(7)? }))?
+            .query_map(params![status], |r| Ok(Task { id: r.get(0)?, title: r.get(1)?, notes: r.get(2)?, status: r.get(3)?, priority: r.get(4)?, due: r.get(5)?, created_at: r.get(6)?, owner: r.get(7)?, outside: r.get(8)? }))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(v)
     }
@@ -44,9 +84,9 @@ impl Store {
         let db = self.db();
         let n = db.execute(
             "UPDATE tasks SET title=COALESCE(?2,title), notes=COALESCE(?3,notes), status=COALESCE(?4,status),
-             priority=COALESCE(?5,priority), due=COALESCE(?6,due),
+             priority=COALESCE(?5,priority), due=CASE WHEN ?6 IS NULL THEN due ELSE NULLIF(?6,'') END,
              done_at=CASE WHEN ?4='done' THEN ?7 ELSE done_at END WHERE id=?1",
-            params![id, title, notes, status, priority, due, now_ts()],
+            params![id, title.map(one_line), notes, status, priority, due, now_ts()],
         )?;
         Ok(n > 0)
     }
@@ -83,6 +123,7 @@ impl Store {
             if !pinned { Self::delete_session_in(&tx, &session)?; }
         }
         tx.execute("DELETE FROM tasks WHERE id=?", [id])?;
+        Self::mark_task(&tx, id, false)?;
         tx.commit()?;
         Ok(Some(removed))
     }
