@@ -102,6 +102,12 @@ jobs:
       - name: Upgrade test
         if: runner.os == 'macOS' && github.event_name == 'pull_request'
         run: bash packaging/macos/upgrade-test.sh
+      - name: Usability, verifier and spike tool tests
+        if: runner.os == 'Linux'
+        working-directory: eval
+        run: |
+          python3 -m unittest discover -s usability/tests -t . -p 'test_*.py'
+          python3 -m unittest genesis.test_json_verifier spike.test_spike
       - uses: actions/setup-python@v5
         if: runner.os == 'macOS'
         with:
