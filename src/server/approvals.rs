@@ -10,8 +10,10 @@ pub(super) async fn list_grants(State(st): super::S) -> std::result::Result<Resp
     // Including what another Heron on this home granted or revoked since this one last looked.
     st.app.reload_rules();
     // `last_used` (additive): when a call this rule covers last ran, from recent activity rows, or null.
-    let recent = st.app.store.audit_log(crate::grant_usage::RECENT_ROWS).unwrap_or_default();
-    let grants: Vec<Value> = st.app.policy.allow_rules().into_iter().map(|rule| {
+    // The activity rows are read and opened only when there is a rule to date.
+    let rules = st.app.policy.allow_rules();
+    let recent = if rules.is_empty() { Vec::new() } else { st.app.store.audit_log(crate::grant_usage::RECENT_ROWS).unwrap_or_default() };
+    let grants: Vec<Value> = rules.into_iter().map(|rule| {
         let last_used = crate::grant_usage::last_used(&recent, &rule, None);
         json!({"kind": if rule.starts_with("read:") { "read" } else { "tool" }, "rule": rule, "last_used": last_used})
     }).collect();
@@ -45,8 +47,9 @@ pub(super) struct SessionGrantBody {
 /// Grants that last for one conversation, not the standing rules from Settings.
 pub(super) async fn list_session_grants(State(st): super::S) -> super::ApiResult {
     let mut items = Vec::new();
-    let recent = st.app.store.audit_log(crate::grant_usage::RECENT_ROWS).unwrap_or_default();
-    for (session_id, rule) in st.app.store.session_grants()? {
+    let granted = st.app.store.session_grants()?;
+    let recent = if granted.is_empty() { Vec::new() } else { st.app.store.audit_log(crate::grant_usage::RECENT_ROWS).unwrap_or_default() };
+    for (session_id, rule) in granted {
         let title = st.app.store.session_title(&session_id);
         let last_used = crate::grant_usage::last_used(&recent, &rule, Some(&session_id));
         items.push(json!({"session_id": session_id, "title": title, "rule": rule, "last_used": last_used}));

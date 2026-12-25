@@ -325,6 +325,11 @@ where
     Guarded::Ran(ran)
 }
 
+/// The effects row of the guarded call running now. None outside [`guarded`].
+pub fn current_entry() -> Option<EntryId> {
+    CURRENT.try_with(|c| c.id).ok()
+}
+
 /// Record the process group of the shell command the current guarded call started. Outside
 /// [`guarded`] it does nothing.
 pub fn note_child(pgid: i32) {
