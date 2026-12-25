@@ -9,7 +9,7 @@ use super::*;
 use crate::phones::{self, Phone};
 
 /// The port tried first. Any free one is taken when it is in use, and the port is then kept.
-const FIRST_PORT: u16 = 7879;
+const FIRST_PORT: u16 = if cfg!(test) { 0 } else { 7879 };
 /// What the events of another conversation or of Heron itself may be on a phone's stream. The Mac
 /// app's own work orders (computer use, virtual machines, speech) are not among them.
 const PHONE_EVENTS: &[&str] = &[
@@ -101,13 +101,14 @@ async fn open(st: &Arc<super::ServerState>) -> Result<(u16, String)> {
     let tls = crate::server_tls::prepare_for_phones(&st.app.cfg().server, &st.app.cfg().home)?;
     // Tests are reached from this computer only.
     let bind = if cfg!(test) { std::net::Ipv4Addr::LOCALHOST } else { any };
-    let listener = match phones::port(&st.app.store) {
-        // Phones know this port, so another one would only hide the trouble.
-        Some(port) => tokio::net::TcpListener::bind((bind, port)).await.map_err(|e| anyhow::anyhow!("port {port}, where your phone looks for Heron, can't be used: {e}"))?,
-        None => match tokio::net::TcpListener::bind((bind, FIRST_PORT)).await {
-            Ok(l) => l,
-            Err(_) => tokio::net::TcpListener::bind((bind, 0)).await?,
-        },
+    let known = phones::port(&st.app.store);
+    let listener = match tokio::net::TcpListener::bind((bind, known.unwrap_or(FIRST_PORT))).await {
+        Ok(l) => l,
+        // Paired phones know this port, so another one would only hide the trouble.
+        Err(e) if known.is_some() && phones::list(&st.app.store).map_or(true, |p| !p.is_empty()) => {
+            anyhow::bail!("port {}, where your phone looks for Heron, can't be used: {e}", known.unwrap_or_default())
+        }
+        Err(_) => tokio::net::TcpListener::bind((bind, 0)).await?,
     };
     let port = listener.local_addr()?.port();
     phones::set_port(&st.app.store, port)?;
@@ -649,8 +650,12 @@ pub(super) mod tests {
             }
         };
         assert!(is_open(false).await, "no phone and no code: the door closes");
+        // Another program takes the port meanwhile. No phone knows it any more, so the door moves.
+        let old = phones::port(store).unwrap();
+        let _other = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, old)).await.unwrap();
         phones::start_code(store, crate::util::now_ts()).unwrap();
         assert!(is_open(true).await, "a code made elsewhere opens it");
+        assert_ne!(phones::port(store), Some(old));
     }
 
     /// A relay that notes what it is sent and answers `status`.
