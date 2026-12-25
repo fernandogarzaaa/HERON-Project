@@ -90,6 +90,7 @@ async fn a_change_that_loosens_asks_in_every_mode_and_the_rest_does_not() {
     for looser in [
         json!({"mode": "auto"}), json!({"mode": "yolo"}), json!({"background_mode": "yolo"}), json!({"local_reviewer": false}), json!({"tokens_per_day": 0}), json!({"tokens_per_day": 1001}), json!({"spending_per_day": null}),
         json!({"spending_per_day": 5.01}), json!({"max_repeats": 0}), json!({"max_repeats": 6}), json!({"conversations_expire_after_days": 7}), json!({"wake_word": true}), json!({"reflect": true}), json!({"proactive": "takeover"}),
+        json!({"morning_brief": true}), json!({"watch_urgent_mail": true}), json!({"watch_next_meeting": true}), json!({"watch_calendar_conflicts": true}), json!({"wake_phrase": "okay"}),
         json!({"model": "another"}), json!({"fast_model": "another"}), json!({"nonsense": 1}), json!({"tools": {"shell": "allow"}}), json!({"api_key": "x"}),
         // One loose value holds the whole call.
         json!({"quiet_hours": "22:00-07:00", "mode": "yolo"}),
@@ -100,7 +101,7 @@ async fn a_change_that_loosens_asks_in_every_mode_and_the_rest_does_not() {
     }
     for fine in [
         json!({"mode": "readonly"}), json!({"tokens_per_day": 900}), json!({"spending_per_day": 4}), json!({"max_repeats": 3}), json!({"conversations_expire_after_days": 0}), json!({"conversations_expire_after_days": 90}),
-        json!({"wake_word": false}), json!({"proactive": "off"}), json!({"tools": {"shell": "never"}}), json!({"voice": "This Mac's voice"}), json!({"morning_brief_at": "07:30"}),
+        json!({"wake_word": false}), json!({"proactive": "off"}), json!({"tools": {"shell": "never"}}), json!({"voice": "This Mac's voice"}), json!({"morning_brief_at": "07:30"}), json!({"morning_brief": false}), json!({"watch_urgent_mail": false}),
     ] {
         assert_eq!(verdict(fine.clone(), Mode::Ask), Verdict::Allow, "{fine}");
     }
@@ -110,7 +111,7 @@ async fn a_change_that_loosens_asks_in_every_mode_and_the_rest_does_not() {
 /// is on the short list of what loosens nothing.
 #[test]
 fn a_setting_that_matters_is_never_free_both_ways() {
-    let free = ["name", "auto_memory", "browser_visible", "browser_minimized", "routing", "axiom", "quiet_hours", "morning_brief", "morning_brief_at", "watch_next_meeting", "watch_calendar_conflicts", "watch_urgent_mail", "voice", "read_replies_aloud", "wake_phrase"];
+    let free = ["name", "auto_memory", "browser_visible", "browser_minimized", "routing", "axiom", "quiet_hours", "morning_brief_at", "voice", "read_replies_aloud"];
     for s in SETTINGS.iter().filter(|s| !free.contains(&s.key)) {
         let (a, b) = match s.kind {
             Kind::OnOff => (json!(true), json!(false)),

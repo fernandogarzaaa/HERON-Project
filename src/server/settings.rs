@@ -575,7 +575,6 @@ pub(super) async fn get_usage(State(st): super::S) -> super::ApiResult {
     Ok(Json(out))
 }
 
-/// Change the limits and whether simple requests go to the cheaper model.
 /// Set in `cfg` what a `POST /api/usage` body asks for.
 fn apply_usage(b: &Value, cfg: &mut Config) {
     let tokens = |v: &Value| v.as_u64().or_else(|| v.as_str().and_then(|s| s.replace([',', ' ', '_'], "").parse().ok()));
@@ -599,6 +598,7 @@ fn apply_usage(b: &Value, cfg: &mut Config) {
     }
 }
 
+/// Change the limits and whether simple requests go to the cheaper model.
 pub(super) async fn set_usage(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
     st.app.update_config(ConfigChange::edit(|cfg| apply_usage(&b, cfg)))?;
     get_usage(State(st)).await
