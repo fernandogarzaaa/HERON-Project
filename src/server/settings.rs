@@ -577,8 +577,11 @@ pub(super) async fn get_profile(State(st): super::S) -> super::ApiResult {
 }
 
 pub(super) async fn set_profile(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
-    let text = b.get("text").and_then(|t| t.as_str()).unwrap_or("");
-    let saved = crate::profile_card::save(&st.app.store, text)?;
+    let part = |key: &str| b.get(key).and_then(Value::as_str);
+    let (Some(text), Some(was)) = (part("text"), part("was")) else {
+        return Err(super::bad("Send the card as `text`, and the card it was made from as `was`."));
+    };
+    let saved = crate::profile_card::save(&st.app.store, was, text)?;
     st.app.store.audit("", "profile_card", "", "allowed", "owner edited the confirmed profile");
     Ok(Json(json!({"text": saved})))
 }
