@@ -159,6 +159,8 @@
 - Browser logins are site-bound. The owner keeps a list of saved logins (`<HERON_HOME>/logins.json`, managed at this computer through `/api/logins`), each tied to one `https://` site and one Keychain or 1Password item. `browser_fill_login` now takes a saved login id and the site instead of a vault label, takes its capability first, checks that the live page, its frame and its form are still on that site, and only then reads the vault. The approval shows the site and the login's label, never the secret, and a secret that a page shows again is redacted from later reads, page and link addresses included.
 - The Mac app can learn your face and voice, and Heron can take one look when you ask. Settings gains enrollment, which averages your samples into templates that stay on this Mac and can be deleted there. When you say "look at this", Heron asks before it sends one camera frame to the model, every time and in every permission mode. "Trust my verified voice" stays off and can't be turned on until the error rates on your Mac have been measured, so a recognised voice approves nothing by itself.
 - The legacy Slint desktop window (`heron-desktop`) is removed. The command-line tool, the daemon, the Mac app, and the phone package are unchanged. Windows and Linux packages ship that command-line tool.
+- The six numbers that let an iPhone allow things with Face ID are made fresh each time you set it up. Set-up needs this version of Heron on both the phone and the Mac; a phone that is already set up stays so.
+- A message to a bot team that the iPhone sends again after a lost connection is done once, and work for a virtual machine is handed out once.
 
 ## 0.4.1 — 2026-12-18
 

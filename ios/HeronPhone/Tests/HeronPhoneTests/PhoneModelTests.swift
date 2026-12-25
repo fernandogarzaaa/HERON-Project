@@ -30,7 +30,7 @@ final class OpenSigner: Signer, @unchecked Sendable {
 
 /// What a test's computer doesn't say, nobody answers.
 extension HeronLink {
-    func offer(_ key: SigningKey) async throws { throw LinkError.unreachable }
+    func offer(_ key: SigningKey) async throws -> Data { throw LinkError.unreachable }
     func card(for need: Need) async throws -> ApprovalCard { throw LinkError.unreachable }
     func allow(_ card: ApprovalCard, signature: Data) async throws { throw LinkError.unreachable }
     func finished() async throws -> Finished { throw LinkError.unreachable }
@@ -126,6 +126,19 @@ final class PhoneModelTests: XCTestCase {
         model.resume()
         await until("connected") { model.status == .awake }
         return model
+    }
+
+    func testTheNumbersComeBackWhenTheAnswerGotLost() async {
+        let link = SigningLink()
+        await link.loseTheAnswer()
+        let model = await signing(link, OpenSigner())
+        await model.startApproving()
+        XCTAssertNil(model.digits)
+        model.pause()
+        model.resume()
+        await until("the numbers") { model.digits != nil }
+        let digits = await link.digits
+        XCTAssertEqual(model.digits, digits)
     }
 
     func testAYesIsSignedForExactlyWhatTheCardSays() async throws {
@@ -372,7 +385,11 @@ private actor SigningLink: HeronLink {
     private(set) var digits: String?
     private let me = Computer(id: "one", name: "one", hosts: ["one.local"], port: 7879, fingerprint: String(repeating: "AB", count: 32), key: "k")
 
-    func hello() -> Hello { Hello(computer: "one", hosts: [], ready: true, ai: ["Anthropic"]) }
+    func hello() -> Hello {
+        var hello = Hello(computer: "one", hosts: [], ready: true, ai: ["Anthropic"])
+        if let salt { (hello.approving, hello.approveSalt) = (.waiting, salt) }
+        return hello
+    }
     func today() -> Today { Today() }
     func workers() -> [Worker] { [] }
     func conversations() -> [Conversation] { [] }
@@ -384,7 +401,17 @@ private actor SigningLink: HeronLink {
     func notify(at address: PushAddress?) {}
     nonisolated func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error> { AsyncThrowingStream { _ in } }
 
-    func offer(_ key: SigningKey) { (self.key, digits) = (key.publicKey, SigningKey.digits(publicKey: key.publicKey, computer: me)) }
+    private var salt: Data?
+    private var isOff = false
+
+    func offer(_ key: SigningKey) throws -> Data {
+        let salt = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
+        (self.key, self.salt, digits) = (key.publicKey, salt, SigningKey.digits(publicKey: key.publicKey, computer: me, salt: salt))
+        if isOff { throw LinkError.unreachable }
+        return salt
+    }
+    /// The computer takes the next key, and its answer gets lost.
+    func loseTheAnswer() { isOff = true }
     func card(for need: Need) throws -> ApprovalCard {
         let said: [String: Any] = ["v": 2, "computer": me.fingerprint, "phone": me.id, "kind": "parked", "id": "4", "nonce": "bm9uY2U=", "until": 9_999_999_999, "tool": "shell", "tainted": false, "who": "Heron", "text": "command: rm old.txt", "warnings": ["This deletes or throws away: rm old.txt"]]
         return try ApprovalCard(JSONSerialization.data(withJSONObject: said), for: need, computer: me.fingerprint, phone: me.id)

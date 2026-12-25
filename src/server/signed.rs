@@ -128,10 +128,11 @@ fn enrol_message(computer: &str, phone: &str, public: &[u8]) -> Vec<u8> {
     [computer.as_bytes(), phone.as_bytes(), public].concat()
 }
 
-/// The six numbers both sides work out from the same message.
-fn digits(message: &[u8]) -> String {
+/// The six numbers both sides work out from the same message and salt. Heron draws the salt only when it has
+/// the key, so the numbers are not known before.
+fn digits(message: &[u8], salt: &[u8]) -> String {
     use sha2::Digest;
-    let hash = sha2::Sha256::new().chain_update(ENROL).chain_update(message).finalize();
+    let hash = sha2::Sha256::new().chain_update(ENROL).chain_update(message).chain_update(salt).finalize();
     let first = u64::from_be_bytes(hash[..8].try_into().expect("a hash has 32 bytes"));
     format!("{:06}", first % 1_000_000)
 }
@@ -140,6 +141,9 @@ fn digits(message: &[u8]) -> String {
 pub(super) struct NewKey {
     public: String,
     proof: String,
+    /// Whether the phone makes the numbers with the salt it gets back. An older app does not.
+    #[serde(default)]
+    salted: bool,
 }
 
 /// The phone made a key. It waits for the owner to type its numbers at the Mac.
@@ -149,15 +153,23 @@ pub(super) async fn new_key(State(st): super::S, axum::Extension(phone): axum::E
     if public.len() != 65 || public[0] != 4 {
         return Err(super::bad("That is not a P-256 key."));
     }
+    if !b.salted {
+        return Err(super::bad("Update Heron on this iPhone first, then set this up."));
+    }
     let message = enrol_message(&computer, &phone.id, &public);
     if !signature_holds(&b.public, ENROL, &message, &b.proof) {
         return Err(super::bad("The phone did not sign for this key."));
     }
-    phones::wait_for_digits(&st.app.store, &phone.id, BASE64.encode(&public), digits(&message), crate::util::now_ts())?;
+    let mut salt = [0u8; 32];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut salt).map_err(|_| anyhow::anyhow!("this computer gave no random numbers"))?;
+    let (numbers, salt) = (digits(&message, &salt), BASE64.encode(salt));
+    if !phones::wait_for_digits(&st.app.store, &phone.id, BASE64.encode(&public), numbers, salt.clone(), crate::util::now_ts())? {
+        return Err(super::ApiError(StatusCode::TOO_MANY_REQUESTS, "That was too often. Wait five minutes, then try again.".into()));
+    }
     cards(&st).open.retain(|_, c| c.phone != phone.id);
     st.app.store.audit("", "phone.key", &phone.name, "waiting", &phone.id);
     tell_state(&st, &phone.id);
-    Ok(Json(json!({"approving": Approving::Waiting})))
+    Ok(Json(json!({"approving": Approving::Waiting, "salt": salt})))
 }
 
 #[derive(Deserialize)]
