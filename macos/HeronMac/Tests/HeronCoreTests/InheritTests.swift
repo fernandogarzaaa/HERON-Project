@@ -3,7 +3,9 @@ import XCTest
 
 final class InheritTests: XCTestCase {
     func test_eachRequestNamesItsRouteAndSendsOnlyWhatChanged() {
-        XCTAssertEqual(InheritRequest.sessions.wire.path, "/inherit")
+        XCTAssertEqual(InheritRequest.sessions().wire.path, "/inherit")
+        XCTAssertEqual(InheritRequest.sessions(all: true).wire.query, [URLQueryItem(name: "all", value: "true")])
+        XCTAssertEqual(InheritRequest.resume(key: "codex:1", account: nil, copy: true).wire.body, .object(["key": .string("codex:1"), "copy": .bool(true)]))
         XCTAssertEqual(InheritRequest.set(enabled: true, onLimit: nil).wire.body, .object(["enabled": .bool(true)]))
         XCTAssertEqual(InheritRequest.set(enabled: nil, onLimit: .ask).wire.body, .object(["on_limit": .string("ask")]))
         let resume = InheritRequest.resume(key: "codex:1", account: nil).wire

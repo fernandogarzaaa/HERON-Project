@@ -70,6 +70,8 @@ public final class AppModel {
     public let tasks: TasksStore
     public let schedules: SchedulesStore
     public let activity: ActivityStore
+    /// What Heron changed, with Undo.
+    public let changes: ChangesStore
     /// Whether Heron looks for work to offer, and from what.
     public let offers: OffersStore
     /// Watching the apps and the screen of this Mac.
@@ -195,6 +197,7 @@ public final class AppModel {
         tasks = TasksStore(client: client, now: now)
         schedules = SchedulesStore(client: client)
         activity = ActivityStore(client: client)
+        changes = ChangesStore(client: client)
         agents = AgentsStore(client: client)
         teams = TeamsStore(client: client)
         calls = CallsStore(client: client)
@@ -492,8 +495,10 @@ public final class AppModel {
             return
         }
         // What the core says about the desk, and what Heron should say unasked, belong to no conversation and no avatar state.
-        if case .speak(_, _, let text) = event.kind {
-            link.speak(text, seq: event.seq)
+        if case .speak(let kind, _, let text) = event.kind {
+            if !link.speak(text, seq: event.seq), let line = AgentLinkStore.quietLine(kind: kind) {
+                postNotification(seq: event.seq, title: agentName, body: line, suggestion: nil)
+            }
             return
         }
         if case .presence(let faces, let owner) = event.kind {
@@ -763,6 +768,14 @@ public final class AppModel {
         }
     }
 
+    /// Opens the undo timeline, at one job when its run id is given.
+    public func showChanges(run: String? = nil) {
+        changes.run = run
+        if run != nil { changes.onlyUndoable = false }
+        activity.filter = .changes
+        go(.activity)
+    }
+
     public func load(_ destination: Destination) async {
         switch destination {
         case .today: await today.load()
@@ -830,8 +843,9 @@ public final class AppModel {
     }
 
     /// AI sessions › Continue: goes on with the session in a new conversation and opens it.
-    public func continueInherited(_ session: InheritedSession, account: String? = nil) async {
-        guard let id = await inherit.resume(session, account: account) else { return }
+    public func continueInherited(_ session: InheritedSession, account: String? = nil, copy: Bool = false) async {
+        guard let id = await inherit.resume(session, account: account, copy: copy) else { return }
+        if copy { await copies.load() }
         await openConversation(id)
     }
 

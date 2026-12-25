@@ -14,6 +14,8 @@ struct ChatView: View {
     @State private var reviewsCopy = false
     @State private var showsWork = false
     @State private var isDropTarget = false
+    @FocusState private var isWriting: Bool
+    @Environment(\.controlActiveState) private var windowState
     @Environment(\.heronTheme) private var theme
     @Environment(\.heronTextScale) private var scale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -173,6 +175,8 @@ struct ChatView: View {
                 TextField(chat.composerPlaceholder, text: Bindable(chat).composer, axis: .vertical)
                     .textFieldStyle(.plain).lineLimit(1...6)
                     .disabled(chat.liveApproval != nil)
+                    .focused($isWriting)
+                    .pasteToShare(isActive: isWriting && windowState == .key) { [chat] in Task { await chat.attachClipboard() } }
                     .onSubmit { Task { await chat.send() } }
                     .accessibilityLabel("Message")
                 if chat.isRunning {
@@ -212,7 +216,7 @@ struct ChatView: View {
             if let line = model.voice.echoLine {
                 Label(line, systemImage: "speaker.wave.2")
                     .font(HeronFont.sub)
-                    .foregroundStyle(theme.danger)
+                    .foregroundStyle(model.voice.sparesHeadset ? theme.ink3 : theme.danger)
                     .frame(maxWidth: Spacing.chatColumn, alignment: .leading)
                     .accessibilityLabel(line)
             }

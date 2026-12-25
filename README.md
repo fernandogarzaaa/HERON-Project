@@ -144,6 +144,7 @@ heron run --copy "..."    the same, in a new copy of this git project
 heron copy                the copies: show, save, update, bring-in, publish, discard
 heron dry-run <id>        what each step of a saved automation would do, with nothing done
 heron undo-run <id>       put back the files one run wrote or edited
+heron changes [--undo N]  what Heron changed in the last 30 days, and taking a change back
 heron usage               tokens used, what is left, and where the month is heading
 heron egress              recent outbound network destinations
 heron crash-reports       reports of Heron's own crashes: list, show, on, off, delete; off until you turn it on, never sent
