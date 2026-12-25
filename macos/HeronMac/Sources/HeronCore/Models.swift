@@ -485,12 +485,15 @@ public struct SessionMessage: Sendable, Equatable, Identifiable {
     public var role: String
     public var content: String
     public var toolCalls: [ToolCallInfo]
+    /// The passages from the owner's files that `content` cites as `[1]`, `[2]`.
+    public var sources: [FileSource]
 
-    public init(id: Int, role: String, content: String, toolCalls: [ToolCallInfo]) {
+    public init(id: Int, role: String, content: String, toolCalls: [ToolCallInfo], sources: [FileSource] = []) {
         self.id = id
         self.role = role
         self.content = content
         self.toolCalls = toolCalls
+        self.sources = sources
     }
 }
 

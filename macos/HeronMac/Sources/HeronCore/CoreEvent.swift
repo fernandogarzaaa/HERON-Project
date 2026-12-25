@@ -53,7 +53,8 @@ public struct CoreEvent: Sendable, Equatable {
         case verdict(isOwner: Bool, reason: String, agentID: String? = nil)
         /// An agent started or stopped talking or listening. It holds until that agent's next one.
         case agentVoice(agentID: String, state: AgentVoiceState)
-        case done(text: String, title: String?)
+        /// `sources`: the passages from the owner's files that `text` cites as `[1]`, `[2]`.
+        case done(text: String, title: String?, sources: [FileSource] = [])
         case cancelled
         /// `code` is `cli_version_untested` (with `provider` and `version`), `cli_logged_out` (with
         /// `provider`, the CLI's name; `login`, a command that runs as is, only when the CLI has one;

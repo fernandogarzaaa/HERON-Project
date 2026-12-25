@@ -14,5 +14,5 @@
 {"run_id":"run-1","seq":14,"session_id":"session-1","text":"to ","type":"text"}
 {"run_id":"run-1","seq":15,"session_id":"session-1","text":"plan.md\n```","type":"text"}
 {"completion":0,"prompt":0,"run_id":"run-1","seq":16,"session_id":"session-1","type":"usage"}
-{"run_id":"run-1","seq":17,"session_id":"session-1","text":"Done. Here is the result:\n\n```\nwrote 75 bytes to plan.md\n```","title":"Save a plan as plan.md","type":"done"}
+{"run_id":"run-1","seq":17,"session_id":"session-1","sources":[],"text":"Done. Here is the result:\n\n```\nwrote 75 bytes to plan.md\n```","title":"Save a plan as plan.md","type":"done"}
 {"run_id":"run-1","seq":18,"session_id":"session-1","type":"run_end"}

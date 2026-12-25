@@ -585,7 +585,7 @@ public final class AppModel {
             Task { await artifacts.refresh() }
         case .teamSaid(_, let speaker, let text):
             if settings.readRepliesAloud, !link.isLocked, event.sessionID == chat.currentSessionID { audio.enqueue(text, agent: speaker) }
-        case .done(let text, _): replyFinished(event, text: text)
+        case .done(let text, _, _): replyFinished(event, text: text)
         default: break
         }
         switch event.kind {

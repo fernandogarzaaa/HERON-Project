@@ -81,6 +81,7 @@ const HINTS: &[(&str, &[&str])] = &[
     ("request_evolution", &["evolve", "evolution", "improve", "yourself", "upgrade", "feature"]),
     ("camera_look", &["look", "camera", "webcam", "see", "hold", "holding", "pointing"]),
     ("page_check", &["page", "webpage", "website", "frontend", "css", "html", "button", "layout", "style", "localhost"]),
+    ("read_my_file", &["document", "contract", "pdf", "lease", "invoice", "report", "manual", "paper", "policy", "chapter", "summarize", "summarise"]),
     ("draft_email", &["email", "mail", "draft", "reply", "write"]),
 ];
 
