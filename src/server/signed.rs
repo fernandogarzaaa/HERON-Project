@@ -427,6 +427,8 @@ fn warnings(call: &AskedCall, now: &CallNow, again: bool) -> Vec<String> {
     }
     match now.effect {
         Effect::ExternalWrite | Effect::NetworkEgress => out.push("This sends what is written here out of your computer, or changes something elsewhere.".into()),
+        // Only a button that pays has this effect in these tools.
+        Effect::SensitiveWrite if matches!(tool, "browser_click" | "computer_act") => out.push("This presses a button that buys or pays for something.".into()),
         Effect::SensitiveRead | Effect::SensitiveWrite => out.push("This touches a file or a login that may hold passwords or keys.".into()),
         Effect::Privileged if out.len() == before => out.push("This is hard to undo, or reaches outside the working folder.".into()),
         _ => {}
