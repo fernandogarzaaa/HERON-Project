@@ -3,7 +3,8 @@
 # dist/Heron-macos-universal.zip (the Sparkle update archive, docs/designs/sparkle-updater.md).
 # Run on macOS from the repository root:
 #
-#   ./packaging/macos/build-app.sh [--sign | --self-signed | --unsigned]
+#   ./packaging/macos/build-app.sh [--sign | --self-signed | --unsigned] [--skip-build]
+#   ./packaging/macos/build-app.sh --build-only
 #
 #   --unsigned  ad-hoc signature only (Apple silicon needs one to run). No identity, no notarization.
 #   --sign      Developer ID signature with the hardened runtime, then notarize and staple the app
@@ -15,6 +16,9 @@
 #               requirement is the certificate, so Keychain and privacy grants survive updates.
 #               See docs/self-signed-signing.md.
 #   (neither)   today's behaviour: sign with ${CODESIGN_IDENTITY:--}, no notarization.
+#   --build-only  compiles and puts dist/Heron.app together, and stops before signing it.
+#   --skip-build  signs the dist/Heron.app that --build-only left, and compiles nothing. developer-id.sh runs
+#               the two apart, so the signing keychain is still locked while other people's code builds.
 #
 # Sparkle: the public EdDSA update key is $SPARKLE_PUBLIC_ED_KEY, else the key line of
 # packaging/macos/sparkle-public-ed-key.txt. With no key the app is built without SUFeedURL and
@@ -24,15 +28,23 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
+usage() {
+  echo "usage: build-app.sh [--sign | --self-signed | --unsigned] [--skip-build], or build-app.sh --build-only" >&2
+  exit 2
+}
 MODE=default
+SKIP_BUILD=
 case "${1:-}" in
   "") ;;
   --sign) MODE=sign ;;
   --self-signed) MODE=selfsigned ;;
   --unsigned) MODE=unsigned ;;
-  *) echo "usage: build-app.sh [--sign | --self-signed | --unsigned]" >&2; exit 2 ;;
+  --build-only) MODE=buildonly ;;
+  *) usage ;;
 esac
-[ "$#" -le 1 ] || { echo "usage: build-app.sh [--sign | --self-signed | --unsigned]" >&2; exit 2; }
+if [ "$#" -eq 2 ] && [ "$2" = --skip-build ] && [ "$MODE" != buildonly ]; then SKIP_BUILD=1
+elif [ "$#" -gt 1 ]; then usage
+fi
 
 if [ "$MODE" = selfsigned ]; then
   [ -n "${CODESIGN_IDENTITY:-}" ] || { echo "--self-signed needs CODESIGN_IDENTITY (the certificate name or SHA-1)" >&2; exit 2; }
@@ -62,6 +74,17 @@ if [ "$MODE" = sign ]; then
 fi
 
 VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+APP=dist/Heron.app
+DMG=dist/Heron-macos-universal.dmg
+STAGE=dist/dmg
+ZIP=dist/Heron-notarize.zip
+UPDATE_ZIP=dist/Heron-macos-universal.zip
+rm -rf "$DMG" "$STAGE" "$ZIP" "$UPDATE_ZIP"
+
+if [ -n "$SKIP_BUILD" ]; then
+  built=$(plutil -extract CFBundleShortVersionString raw -o - "$APP/Contents/Info.plist" 2>/dev/null || true)
+  [ "$built" = "$VERSION" ] || { echo "$APP is not a finished build of $VERSION. Run build-app.sh --build-only first." >&2; exit 1; }
+else # Steps 0 to 3, not indented.
 
 # Sparkle's public key, checked before the long build. 32 bytes of base64 is 43 characters and one '='.
 SPARKLE_KEY_FILE=packaging/macos/sparkle-public-ed-key.txt
@@ -197,12 +220,7 @@ case "$sparkle_archs" in
 esac
 
 # 3. The bundle.
-APP=dist/Heron.app
-DMG=dist/Heron-macos-universal.dmg
-STAGE=dist/dmg
-ZIP=dist/Heron-notarize.zip
-UPDATE_ZIP=dist/Heron-macos-universal.zip
-rm -rf "$APP" "$DMG" "$STAGE" "$ZIP" "$UPDATE_ZIP"
+rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp "$SWIFT_BIN" "$APP/Contents/MacOS/Heron"
 # Sparkle goes in Contents/Frameworks. ditto keeps the framework's Versions symlinks, which its signature covers.
@@ -295,11 +313,19 @@ cp packaging/macos/kokoro-NOTICE.txt "$APP/Contents/Resources/kokoro/NOTICE.txt"
 # Without them the app runs and Settings says identity is not installed.
 IDENTITY_SRC=packaging/macos/identity
 if [ -d "$IDENTITY_SRC/face.mlmodelc" ] && [ -d "$IDENTITY_SRC/voice.mlmodelc" ] && [ -s "$IDENTITY_SRC/identity.sha256" ]; then
+  # They decide who Heron thinks it sees and hears, so they must be the files the list names.
+  packaging/macos/check-identity-models.sh
   mkdir -p "$APP/Contents/Resources/identity"
   cp -R "$IDENTITY_SRC/face.mlmodelc" "$IDENTITY_SRC/voice.mlmodelc" "$APP/Contents/Resources/identity/"
   cp "$IDENTITY_SRC/identity.sha256" "$IDENTITY_SRC/voice_mean.json" "$APP/Contents/Resources/identity/"
 else
   echo "warning: no compiled identity models in $IDENTITY_SRC; the app will ship without face and voice identity." >&2
+fi
+fi # SKIP_BUILD
+
+if [ "$MODE" = buildonly ]; then
+  echo "Built $APP. It is not signed yet."
+  exit 0
 fi
 
 # 4. Signing. Sparkle's helpers and framework first, then heron-cli, then the app that contains them.
