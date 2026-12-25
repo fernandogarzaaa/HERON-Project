@@ -125,6 +125,11 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         return try await send(wire.method, wire.path, body: wire.body?.mapValues(\.json))
     }
 
+    public func incomingCalls(_ request: IncomingCallRequest) async throws -> Data {
+        let wire = request.wire
+        return try await send(wire.method, wire.path, body: wire.body?.mapValues(\.json))
+    }
+
     public func recap(_ request: RecapRequest) async throws -> Data {
         let wire = request.wire
         return try await send(wire.method, wire.path, query: wire.query, body: wire.body)
@@ -413,6 +418,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     // MARK: Mode and pause
 
     public func setMode(_ mode: PermissionMode) async throws { try await send("POST", "/mode", body: ["mode": mode.rawValue]) }
+    public func setUnrestricted(_ on: Bool) async throws { try await send("POST", "/unrestricted", body: ["on": on, "understood": on]) }
     public func setPaused(_ paused: Bool) async throws { try await send("POST", "/pause", body: ["paused": paused]) }
 
     public func setOrganismPaused(_ id: String, _ paused: Bool) async throws {
@@ -510,6 +516,12 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func runSchedule(id: Int) async throws { try await send("POST", "/schedules/\(id)/run", body: [:]) }
 
     public func setScheduleEnabled(id: Int, enabled: Bool) async throws { try await send("POST", "/schedules/\(id)", body: ["enabled": enabled]) }
+    public func deleteSchedule(id: Int) async throws { try await send("DELETE", "/schedules/\(id)") }
+    /// The core may wait 30 seconds for the site, so this waits a little longer.
+    public func lookAtPage(url: String) async throws -> PagePreview {
+        try CoreWire.pagePreview(try await send("POST", "/page-watches/look", body: ["url": url], timeout: 45))
+    }
+    public func addPageWatch(_ draft: PageWatchDraft) async throws { try await send("POST", "/page-watches", body: draft.body) }
 
     public func audit() async throws -> AuditLog { try CoreWire.audit(try await send("GET", "/audit")) }
     public func egress() async throws -> [EgressEntry] { try CoreWire.egress(try await send("GET", "/egress")) }
@@ -703,6 +715,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
             body["events"] = events.map { e -> [String: Any] in
                 var o: [String: Any] = ["uid": e.uid, "title": e.title, "start": e.start, "all_day": e.allDay, "location": e.location]
                 if let end = e.end { o["end"] = end }
+                if !e.reply.isEmpty { o["reply"] = e.reply }
                 return o
             }
         case .localMail(let messages):
@@ -745,6 +758,8 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         return try CoreWire.toolchain(try await send("POST", "/toolchain/trust", body: body))
     }
 
+    public func setWorkFolders(_ folders: [String]) async throws { try await send("POST", "/settings", body: ["work_folders": folders]) }
+    public func setAskOutsideSandbox(_ on: Bool) async throws { try await send("POST", "/settings", body: ["ask_outside_sandbox": on]) }
     public func setSandbox(egress: String, hosts: [String], denyPorts: [Int], maxRepeats: Int) async throws {
         try await send("POST", "/settings", body: ["egress": egress, "egress_allow": hosts, "deny_local_ports": denyPorts, "max_repeats": maxRepeats])
     }

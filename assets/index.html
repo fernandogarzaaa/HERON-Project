@@ -571,16 +571,19 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 #o-room{flex:1;min-width:0;position:relative;overflow:hidden}
 .o-note{position:absolute;left:0;right:0;top:45%;margin:0;padding:0 24px;text-align:center;color:var(--muted)}
 .o-note:empty{display:none}
-#o-side{width:340px;flex:none;overflow:auto;border-left:1px solid var(--line);background:var(--surface);padding:16px 18px 28px}
-#o-side h2{font-size:22px;flex:1;min-width:0;overflow-wrap:anywhere}
+#o-edit{position:absolute;top:12px;right:14px;z-index:1}
+#o-bar{position:absolute;left:14px;right:14px;bottom:14px;max-width:460px;margin:0 auto;z-index:1}
+#o-decor .row{align-items:center}
+#o-side,#o-decor{width:340px;flex:none;overflow:auto;border-left:1px solid var(--line);background:var(--surface);padding:16px 18px 28px}
+#o-side h2,#o-decor h2{font-size:22px;flex:1;min-width:0;overflow-wrap:anywhere}
 #o-side h2 small{display:block;font:400 14px/1.4 var(--sans);color:var(--muted)}#o-side h2 small:empty{display:none}
 #o-side h3{font:600 15px/1.3 var(--sans);margin:18px 0 0}
-#o-side .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+#o-side .row,#o-decor>.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
 #o-side .why{color:var(--muted);margin:0 0 12px;overflow-wrap:anywhere}
 #o-side .track{border-left:0;margin-left:0}#o-side .ask{margin-left:0}
 #o-say{display:grid;gap:8px;margin:0 0 14px}#o-say textarea{width:100%;padding:8px 11px;border:1px solid var(--line);border-radius:8px;background:var(--surface);resize:vertical}#o-say .row{margin:0}#o-note2{margin:0}#o-note2:empty{display:none}
 #o-turn{height:230px;margin:8px -18px 12px;background:var(--paper)}
-@media (max-width:760px){#v-office:not([hidden]){flex-direction:column}#o-side{width:auto;height:55%;border-left:0;border-top:1px solid var(--line)}}
+@media (max-width:760px){#v-office:not([hidden]){flex-direction:column}#o-side,#o-decor{width:auto;height:55%;border-left:0;border-top:1px solid var(--line)}}
 /* back to the newest message */
 #latest{position:sticky;bottom:12px;left:50%;transform:translateX(-50%);width:max-content;display:block;margin:0 0 -44px;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:999px;padding:7px 14px;font-size:13.5px;box-shadow:0 1px 2px rgba(0,0,0,.06),0 6px 16px rgba(0,0,0,.10);z-index:2}
 #latest:hover{border-color:var(--slate)}
@@ -629,9 +632,10 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
       <button data-mode="readonly" title="Heron can look, search and read — never change anything">Read only</button>
       <button data-mode="ask" title="Heron asks before changing files or running commands">Ask first</button>
       <button data-mode="auto" title="Heron edits files and runs commands in your folder, and asks only before risky actions">Auto</button>
-      <button data-mode="yolo" title="Heron never asks. Only catastrophic commands are blocked.">Unrestricted</button>
+      <button data-mode="yolo" title="Heron rarely asks: for secrets, and after it has read outside content">Don't ask</button>
     </div>
   </header>
+  <div class="paused" id="unrestricted" role="status" hidden><p><b>Unrestricted mode is on.</b> In conversations typed on this computer Heron asks only before paying, signing in with a saved login and a few other things, and its commands run without the sandbox.</p><button type="button" class="btn quiet" id="unrestricted-off">Turn off</button></div>
 
   <section class="view" id="v-chat">
     <div class="col" id="team" hidden></div>
@@ -760,7 +764,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     </form>
   </div></section>
   <section class="view" id="v-office" hidden>
-    <div id="o-room"><p class="o-note" id="o-note" role="status"></p></div>
+    <div id="o-room"><p class="o-note" id="o-note" role="status"></p><button class="btn quiet" id="o-edit" aria-expanded="false" aria-controls="o-decor" hidden>Change the room</button><div id="o-bar"></div></div>
     <aside id="o-side" aria-label="The chosen agent" hidden>
       <div class="row"><h2><span id="o-name"></span><small id="o-title"></small></h2><button class="btn quiet" id="o-close">Close</button></div>
       <p class="why" id="o-doing"></p>
@@ -772,6 +776,10 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
         <div class="row"><button class="btn quiet" id="o-mix">Surprise me</button><button class="btn quiet" id="o-first">Back to the first look</button></div>
         <div id="o-choices"></div><p class="note" id="o-err" role="alert"></p></div>
       <p class="note" id="o-guest" hidden>This is a model account on its own. Make it an agent on the Agents page to give it a look.</p>
+    </aside>
+    <aside id="o-decor" aria-label="Change the room" hidden>
+      <div class="row"><h2>Your office</h2><button class="btn quiet" id="o-decorated">Done</button></div>
+      <p class="note" id="o-saved" role="alert"></p><div id="o-panel"></div>
     </aside>
   </section>
 
@@ -854,11 +862,31 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     <details class="sec" id="rem-new"><summary>New reminder</summary>
     <form id="rem-add">
       <label class="field"><span>What should Heron do?</span><input id="rem-what" placeholder="e.g. Summarize today's top technology news in five bullet points"></label>
-      <label class="field"><span>When?</span><input id="rem-when" placeholder="tomorrow 9:00"><small>A time: “in 30m”, “tomorrow 9:00”, “daily 08:00”, “every 2h”. Or an event: “when notes/*.md changes”, “when a file changes in Drafts”, “when an email arrives from Maria”.</small></label>
+      <label class="field"><span>When?</span><input id="rem-when" placeholder="tomorrow 9:00"><small>A time: “in 30m”, “tomorrow 9:00”, “daily 08:00”, “every 2h”. Or an event: “when notes/*.md changes”, “when a file changes in Drafts”, “when an email arrives from Maria”. To follow a web page, use “Watch a page” below.</small></label>
       <label class="field"><span>While it runs, Heron may</span><select id="rem-may"><option value="read">Only read, search and look things up</option><option value="write">Also create and edit files in my folder</option><option value="commands">Also run commands in my folder</option></select><small>Nobody is there to approve things during a scheduled run, so it gets exactly this much and nothing more. Risky actions are always refused.</small></label>
       <label class="field" style="display:flex;gap:10px;align-items:flex-start"><input id="rem-quiet" type="checkbox" style="width:18px;height:18px;margin-top:3px;accent-color:var(--slate)"><div><span style="margin:0">Only tell me when something needs my attention</span><small>For things Heron should keep an eye on. It checks, and stays silent if all is well.</small></div></label>
       <button class="btn">Schedule it</button> <button type="button" class="btn quiet" id="rem-brief">Fill in a daily briefing</button> <button type="button" class="btn quiet" id="rem-watch">Fill in an inbox watch</button>
       <div class="fail" id="rem-err" hidden></div>
+    </form>
+    </details>
+    <h3>Web pages</h3>
+    <ul class="list" id="pw-list"></ul>
+    <details class="sec" id="pw-new"><summary>Watch a page</summary>
+    <form id="pw-add">
+      <label class="field"><span>Link to the page</span><input id="pw-url" type="url" placeholder="https://"><small>A public page, one you can read without signing in. Heron looks at it while the app is open, and looking never uses the AI model.</small></label>
+      <button class="btn" type="button" id="pw-look">Look at the page</button>
+      <div id="pw-rest" hidden>
+        <p class="note" id="pw-seen"></p>
+        <label class="field"><span>Act when</span><select id="pw-when"><option value="changes">anything on the page changes</option><option value="about">a line about certain words changes</option><option value="says">the page says certain words</option><option value="stops_saying">the page stops saying certain words</option><option value="price_at_most">the price is at or under an amount</option><option value="price_drops">the price drops</option><option value="price_changes">the price changes</option></select></label>
+        <label class="field" id="pw-text-row"><span>Which words?</span><input id="pw-text" maxlength="200" placeholder="e.g. in stock"></label>
+        <label class="field" id="pw-price-row"><span>Which price?</span><select id="pw-price"></select></label>
+        <label class="field" id="pw-amount-row"><span>At or under</span><input id="pw-amount" inputmode="decimal" placeholder="50"><small id="pw-currency"></small></label>
+        <label class="field"><span>Check</span><select id="pw-every"><option value="15">every 15 minutes</option><option value="60" selected>every hour</option><option value="360">every 6 hours</option><option value="1440">every day</option></select></label>
+        <label class="field"><span>Then do this (optional)</span><textarea id="pw-do" rows="2" placeholder="e.g. Draft a message to my partner that the lamp is on sale"></textarea><small>Leave it empty and Heron just tells you. If you fill it in, Heron does it with the AI model. A web page can’t be trusted, so any step that changes or sends something waits for your approval.</small></label>
+        <label class="field" style="display:flex;gap:10px;align-items:flex-start"><input id="pw-once" type="checkbox" style="width:18px;height:18px;margin-top:3px;accent-color:var(--slate)"><div><span style="margin:0">Stop after the first time</span></div></label>
+        <button class="btn">Watch this page</button>
+      </div>
+      <div class="fail" id="pw-err" role="alert" hidden></div>
     </form>
     </details>
     <h3>Delivered</h3>
@@ -970,7 +998,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
         <label><input type="radio" name="mode" value="readonly"><div><b>Read only</b><span>Look, search and read. Never change anything.</span></div></label>
         <label><input type="radio" name="mode" value="ask"><div><b>Ask first</b><span>Asks before changing files or running commands.</span></div></label>
         <label><input type="radio" name="mode" value="auto"><div><b>Auto</b><span>Edits files and runs commands in your folder. Asks before anything risky.</span></div></label>
-        <label><input type="radio" name="mode" value="yolo"><div><b>Unrestricted</b><span>Never asks. Only catastrophic commands stay blocked.</span></div></label>
+        <label><input type="radio" name="mode" value="yolo"><div><b>Don't ask</b><span>Rarely asks: for secrets, and after it has read outside content. Commands stay in the sandbox.</span></div></label>
       </div>
       <label class="field"><span>During scheduled reminders</span><select id="s-daemon"><option value="ask">Ask for approval</option><option value="readonly">Read only</option><option value="auto">Auto (files and commands without asking)</option></select><small>Nobody is there to answer, so anything that needs your OK is not done. It waits for you in Approvals.</small></label>
       <p class="note" id="s-sandbox"></p>
@@ -1115,7 +1143,7 @@ const label = n => toolLabel[n] || n.replace(/^mcp__/, '').replace(/__/g, ' → 
 
 async function refreshState() {
   state = await api('/state');
-  document.querySelectorAll('#modes button').forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === state.mode));
+  document.querySelectorAll('#modes button').forEach(b => b.setAttribute('aria-pressed', !state.unrestricted && b.dataset.mode === state.mode)); $('#unrestricted').hidden = !state.unrestricted;
   const u = $('#unread'); u.hidden = !state.unread; u.textContent = state.unread || '';
   const o = $('#offers-n'); o.hidden = !state.suggestions; o.textContent = state.suggestions || '';
   const w = $('#wait-n'); w.hidden = !state.waiting; w.textContent = state.waiting || '';
@@ -1652,7 +1680,9 @@ async function undoLast(confirmed) {
   scroll(true);
 }
 $('#undo').onclick = () => undoLast(false);
-$('#modes').onclick = async e => { const m = e.target.dataset.mode; if (!m) return; if (m === 'yolo' && !confirm('Unrestricted means Heron changes files and runs commands without asking. Continue?')) return; await api('/mode', { method: 'POST', body: { mode: m } }); refreshState(); };
+// It is turned on in the Mac app only, or in config.toml.
+$('#unrestricted-off').onclick = async () => { await api('/unrestricted', { method: 'POST', body: { on: false } }); refreshState(); };
+$('#modes').onclick = async e => { const m = e.target.dataset.mode; if (!m) return; if (m === 'yolo' && !confirm('Heron will change files and run commands without asking. Continue?')) return; await api('/mode', { method: 'POST', body: { mode: m } }); refreshState(); };
 
 // ----- views -----
 const loaders = { agents: loadAgents, office: loadOffice, calls: loadCalls, followups: loadFollowUps, bills: loadBills, onboarding: loadOnboarding, awareness: loadAwareness, memory: loadMemory, tasks: loadTasks, reminders: loadReminders, activity: loadActivity, settings: loadSettings, plugins: loadPlugins, usage: loadUsage };
@@ -2209,7 +2239,7 @@ $('#task-add').onsubmit = async e => { e.preventDefault(); const v = $('#task-ne
 
 async function loadReminders() {
   const [items, inbox] = await Promise.all([api('/schedules'), api('/inbox')]); const list = $('#rem-list'); list.replaceChildren();
-  const live = items.filter(s => s.enabled); if (!live.length) $('#rem-new').open = true;
+  renderWatches(items.filter(s => s.page)); const live = items.filter(s => s.enabled && !s.page); if (!live.length) $('#rem-new').open = true;
   if (!live.length) blank(list, 'Nothing scheduled.');
   for (const s of live) { const li = row(s.outline ? s.name : s.prompt, `${s.trigger ? s.trigger : (s.cron ? cronText(s.cron) + '. Next: ' : 'Once, ') + fmtTime(s.next_run)}. ${mayText(s.allow)}${s.quiet ? ', speaks up only when needed' : ''}${s.last_run ? `. Last ran ${fmtTime(s.last_run)}${s.last_tokens ? ', used ' + s.last_tokens.toLocaleString() + ' tokens' : ''}${s.quiet && s.last_result ? ': ' + s.last_result.replace(/```\w*/g, ' ').replace(/\s+/g, ' ').trim() : ''}` : ''}`, async () => { await api('/schedules/' + s.id, { method: 'DELETE' }); loadReminders(); }, 'Cancel');
     const body = $('.body', li);
@@ -2240,6 +2270,54 @@ $('#rem-add').onsubmit = async e => { e.preventDefault(); const err = $('#rem-er
 
 $('#rem-brief').onclick = () => { $('#rem-what').value = 'Give me a short morning briefing: my open tasks by priority, anything due today, and what I was working on most recently in my folder.'; $('#rem-when').value = 'daily 08:00'; $('#rem-what').focus(); };
 $('#rem-watch').onclick = () => { $('#rem-what').value = 'Look at the new email. If it needs a reply from me today, tell me who it is from, what they need and a suggested reply. Do not reply yourself.'; $('#rem-when').value = 'when an email arrives'; $('#rem-quiet').checked = true; $('#rem-what').focus(); };
+// ----- pages Heron watches -----
+// The prices seen so far, as a small line. The numbers are also in its label.
+function priceLine(history, shown) {
+  const w = 120, h = 28, v = history.map(p => p[1]), lo = Math.min(...v), hi = Math.max(...v), t0 = history[0][0], span = Math.max(1, history.at(-1)[0] - t0), y = n => hi === lo ? h / 2 : h - 4 - (n - lo) / (hi - lo) * (h - 8);
+  let d = `M2 ${y(v[0]).toFixed(1)}`; history.slice(1).forEach(([t, n]) => { d += ` H${(2 + (t - t0) / span * (w - 8)).toFixed(1)} V${y(n).toFixed(1)}`; });
+  const box = el('span'); box.setAttribute('role', 'img'); box.setAttribute('aria-label', `Prices so far, lowest ${lo}, highest ${hi}, now ${shown}`); box.style.cssText = 'display:block;color:var(--slate);margin-top:6px';
+  box.innerHTML = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" fill="none" aria-hidden="true"><path d="${d}" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="${w - 6}" cy="${y(v.at(-1)).toFixed(1)}" r="3" fill="currentColor"/></svg>`; return box;
+}
+function renderWatches(items) {
+  const list = $('#pw-list'); list.replaceChildren();
+  if (!items.length) blank(list, 'No pages watched. Heron can tell you when a price drops, tickets go on sale or a page changes.');
+  for (const s of items) { const p = s.page;
+    const state = p.finished ? `It happened ${fmtTime(p.hit_at)}, and this watch is done` : !s.enabled ? 'Paused' : p.looking_again ? 'Something changed. Heron is looking again to be sure' : p.checked_at ? `Checked ${fmtTime(p.checked_at)}, ${p.how_often}` : `Not checked yet, ${p.how_often}`;
+    const li = row(s.name, `${s.name === s.trigger ? '' : s.trigger + '. '}${p.tells_only ? 'Heron tells you' : 'Then: ' + (s.outline || s.prompt)}${p.once && !p.finished ? ', one time only' : ''}. ${state}${p.shows ? `. Now ${p.shows}` : ''}${p.hit_at && !p.finished ? `. Last happened ${fmtTime(p.hit_at)}` : ''}.`, async () => { await api('/schedules/' + s.id, { method: 'DELETE' }); loadReminders(); });
+    const body = $('.body', li); if (p.history.length > 1) body.append(priceLine(p.history, p.shows));
+    if (p.problem && s.enabled) { const bad = el('span', 'meta', `Heron could not check it: ${p.problem}. It tries again by itself.`); bad.style.color = 'var(--danger)'; body.append(bad); }
+    const tools = el('div', 'row'); tools.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px';
+    const small = (text, does) => { const b = el('button', 'btn quiet', text); b.style.cssText = 'padding:3px 10px;font-size:13px'; b.onclick = () => does(b); tools.append(b); };
+    const out = el('span', 'meta'); out.style.margin = '0';
+    const enable = on => api('/schedules/' + s.id, { method: 'POST', body: { enabled: on } }).then(loadReminders).catch(er => { out.textContent = er.message; });
+    if (s.enabled || p.owed) small(p.owed ? 'Run it now' : 'Check now', async b => { b.disabled = true; out.textContent = p.owed ? 'Running…' : 'Looking…'; await api(`/schedules/${s.id}/run`, { method: 'POST' }); const before = [p.checked_at, p.owed, s.last_run].join();
+      for (let i = 0; i < 60; i++) { await new Promise(r => setTimeout(r, 1500)); const now = (await api('/schedules')).find(x => x.id === s.id); if (!now || ([now.page.checked_at, now.page.owed, now.last_run].join() !== before && !now.page.looking_again)) break; }
+      loadReminders(); refreshState(); });
+    small(s.enabled ? 'Pause' : p.finished ? 'Watch again' : 'Resume', () => enable(!s.enabled));
+    const link = el('a', '', 'Open the page'); link.href = p.url; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.style.cssText = 'font-size:13px;color:var(--slate)'; tools.append(link, out); body.append(tools); list.append(li); }
+}
+let pwPrices = [];
+function pwForm() { const w = $('#pw-when').value, price = w.startsWith('price');
+  $('#pw-text-row').hidden = !['about', 'says', 'stops_saying'].includes(w); $('#pw-price-row').hidden = !price || pwPrices.length < 2; $('#pw-amount-row').hidden = w !== 'price_at_most';
+  const p = pwPrices[$('#pw-price').value || 0]; $('#pw-currency').textContent = p ? `It is ${p.shown} now.` : ''; }
+function pwReset() { pwPrices = []; $('#pw-rest').hidden = true; $('#pw-look').hidden = false; $('#pw-err').hidden = true; }
+$('#pw-url').oninput = pwReset; $('#pw-price').onchange = pwForm;
+$('#pw-when').onchange = () => { $('#pw-once').checked = ['says', 'stops_saying', 'price_at_most'].includes($('#pw-when').value); pwForm(); };
+async function pwLook() { const b = $('#pw-look'), err = $('#pw-err'), url = $('#pw-url').value.trim(); err.hidden = true; b.disabled = true; b.textContent = 'Looking…';
+  try { const seen = await api('/page-watches/look', { method: 'POST', body: { url } }); if ($('#pw-url').value.trim() !== url) return; pwPrices = seen.prices;
+    $('#pw-price').replaceChildren(...pwPrices.map((p, i) => { const o = el('option', '', `${p.shown}, ${p.pick.from === 'tag' ? 'the page’s own price' : p.pick.label ? `after “${p.pick.label}”` : 'on the page'}`); o.value = i; return o; }));
+    for (const o of $('#pw-when').options) o.disabled = o.value.startsWith('price') && !pwPrices.length;
+    $('#pw-when').value = pwPrices.length ? 'price_drops' : 'changes'; $('#pw-when').onchange();
+    $('#pw-seen').textContent = `Heron can read “${seen.title || seen.text}”${pwPrices.length ? '' : ', but found no price on it'}.${seen.cut ? ' It is long, so only the first part is watched.' : ''}`;
+    $('#pw-rest').hidden = false; b.hidden = true; $('#pw-when').focus(); }
+  catch (er) { err.textContent = er.message; err.hidden = false; } finally { b.disabled = false; b.textContent = 'Look at the page'; } }
+$('#pw-look').onclick = pwLook;
+$('#pw-add').onsubmit = async e => { e.preventDefault(); if ($('#pw-rest').hidden) return pwLook(); const err = $('#pw-err'); err.hidden = true;
+  const w = $('#pw-when').value, text = $('#pw-text').value.trim(), p = pwPrices[$('#pw-price').value || 0], amount = $('#pw-amount').value.trim();
+  try { const when = w === 'about' ? { kind: 'changes', about: text } : w === 'price_at_most' ? { kind: w, amount, currency: p.currency } : ['says', 'stops_saying'].includes(w) ? { kind: w, text } : { kind: w };
+    await api('/page-watches', { method: 'POST', body: { url: $('#pw-url').value.trim(), when, price: w.startsWith('price') ? p.pick : null, every: +$('#pw-every').value, once: $('#pw-once').checked, prompt: $('#pw-do').value } });
+    $('#pw-add').reset(); pwReset(); $('#pw-new').open = false; await loadReminders(); setTimeout(() => { if (!$('#v-reminders').hidden) loadReminders(); }, 9000); }
+  catch (er) { err.textContent = er.message; err.hidden = false; } };
 const mayText = a => !a ? 'Read only' : a.includes('shell') ? 'May edit files and run commands' : 'May edit files';
 
 const tok = n => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1).replace(/\.0$/, '') + 'M' : n >= 1e4 ? Math.round(n / 1e3) + 'k' : Number(n).toLocaleString();
@@ -2583,7 +2661,7 @@ async function loadSettings() {
   const where = s.secret_storage;
   $('#s-keynote').textContent = s.base_url === 'demo' ? 'Demo mode needs no key.' : { environment: 'Heron is using a key it found in an environment variable on this computer, not one entered here. Paste a key to use yours instead.', saved: `A key is saved in ${where}. It is never shown again or sent anywhere except to the service above.`, none: `Kept in ${where}. Not needed for models running locally, like Ollama.` }[s.key_source];
   document.querySelectorAll('#s-mode input').forEach(r => r.checked = r.value === s.mode); daemonMode(s.daemon_mode);
-  $('#s-sandbox').textContent = state.sandbox && state.sandbox !== 'none' ? 'Commands run inside a sandbox on this computer: they can change files only in your working folder, and cannot read Heron\'s own data or your key folders, whatever the command says.' : (state.os === 'windows' ? 'Commands are not sandboxed on Windows yet, so the approval settings above are the safeguard.' : 'No sandbox is available on this computer (on Linux, install bubblewrap), so the approval settings above are the safeguard.');
+  $('#s-sandbox').textContent = state.unrestricted ? 'Unrestricted mode is on: commands in conversations you type on this computer run without the sandbox. Choosing one of the modes above ends it.' : state.sandbox && state.sandbox !== 'none' ? 'Commands run inside a sandbox on this computer: they can change files only in your working folder, and cannot read Heron\'s own data or your key folders, whatever the command says.' : (state.os === 'windows' ? 'Commands are not sandboxed on Windows yet, so the approval settings above are the safeguard.' : 'No sandbox is available on this computer (on Linux, install bubblewrap), so the approval settings above are the safeguard.');
   loadPhone().catch(() => {});
   api('/persona').then(p => { $('#s-name').value = p.name; $('#s-persona').value = p.text; $('#s-persona-reset').hidden = p.is_default; }).catch(() => {});
   api('/tools').then(tools => { const box = $('#s-tools'); box.replaceChildren(); const t = el('table'); const tb = el('tbody');
@@ -2618,7 +2696,7 @@ $('#s-persona-reset').onclick = async () => { if (!confirm('Put Heron back to it
 $('#presets').onclick = e => { const b = e.target.closest('button'); if (!b) return; $('#s-base').value = b.dataset.url; $('#s-model').value = b.dataset.model; };
 // The saved mode is shown as it is, and sent back only when the owner chose another one.
 function daemonMode(saved) { const pick = $('#s-daemon'); pick.querySelector('[data-saved]')?.remove();
-  if (![...pick.options].some(o => o.value === saved)) { const o = el('option', '', saved === 'yolo' ? 'Unrestricted' : saved); o.value = saved; o.dataset.saved = ''; pick.append(o); }
+  if (![...pick.options].some(o => o.value === saved)) { const o = el('option', '', saved === 'yolo' ? 'Don’t ask' : saved); o.value = saved; o.dataset.saved = ''; pick.append(o); }
   pick.value = saved; pick.dataset.was = saved; }
 const chosenDaemonMode = () => { const pick = $('#s-daemon'); return pick.value === pick.dataset.was ? undefined : pick.value; };
 $('#settings').onsubmit = async e => { e.preventDefault(); const err = $('#s-err'); err.hidden = true; $('#s-saved').textContent = '';
@@ -2646,12 +2724,12 @@ async function loadScene() {
 }
 async function loadOffice() {
   if (office || oLoading) return; const mine = oLoading = {}; const note = $('#o-note'); note.textContent = 'Opening the office…';
-  try { await loadScene(); if (oLoading !== mine) return; office = HeronOffice.mount($('#o-room'), { onPick: pickAgent }); note.textContent = ''; }
+  try { const [room] = await Promise.all([api('/office/room'), loadScene()]); if (oLoading !== mine) return; office = HeronOffice.mount($('#o-room'), { onPick: pickAgent, plan: HeronRoom.clean(room.plan) }); $('#o-edit').hidden = false; note.textContent = ''; }
   catch (e) { if (oLoading === mine) note.textContent = /WebGL/i.test(e.message) ? 'This browser cannot draw in 3D, so the office stays closed. Everything else works as usual.' : e.message; return; }
   finally { if (oLoading === mine) oLoading = null; }
   await refreshOffice(); listenOffice();
 }
-function closeOffice() { oLoading = null; if (!office) return; pickAgent(null); oStream?.abort(); oStream = null; clearTimeout(oTimer); oTimer = null; office.destroy(); office = null; oVoice = {}; }
+function closeOffice() { oLoading = null; if (!office) return; pickAgent(null); decorate(false); $('#o-edit').hidden = true; oStream?.abort(); oStream = null; clearTimeout(oTimer); oTimer = null; office.destroy(); office = null; oVoice = {}; }
 async function refreshOffice() {
   oLast = Date.now(); clearTimeout(oTimer); oTimer = null;
   try { const d = await api('/office'); if (!office) return; oData = d; $('#o-note').textContent = ''; if (oTry && oAgent()) oAgent().look = oTry.look; drawOffice(); if (oWant) { pickAgent(oWant); oWant = null; } } catch (e) { if (office) $('#o-note').textContent = 'Heron is not answering. The office will catch up when it does.'; }
@@ -2681,7 +2759,7 @@ const oAgent = () => oData.agents.find(a => a.id === oPicked);
 function drawOffice() {
   if (!office) return;
   office.update({ agents: oData.agents.map(a => { const v = oVoice[a.id], heard = v === 'speaking' ? 'talking' : v === 'listening' ? 'listening' : null; return { ...a, voice: a.state === 'waiting' ? null : heard && v, doing: a.state === 'waiting' || !heard ? officeDoing(a) : heardAs[v], state: a.state === 'waiting' ? 'waiting' : heard || a.state, team: a.team ? a.session_id : null }; }), board: oData.board });
-  if (oPicked && !oAgent()) pickAgent(null); else if (oPicked) drawPicked();
+  if (oDecor && office.layout.rows !== oRows) oDecor.refresh(); oRows = office.layout.rows; if (oPicked && !oAgent()) pickAgent(null); else if (oPicked) drawPicked();
 }
 function drawPicked() {
   const a = oAgent(), v = a.state !== 'waiting' && heardAs[oVoice[a.id]], said = { idle: 'Free right now.', listening: 'With the team, waiting for their turn.', thinking: 'Thinking.', talking: 'Writing a reply.', done: 'Just finished.', error: 'Stopped by a problem. The chat says what happened.' };
@@ -2696,7 +2774,7 @@ async function drawAsk(a) {
   if (ask) newTurn(box).ask(ask); else if (a.tool) box.append(el('p', 'note', 'It is waiting on the Conversation page, under “Waiting for you”.'));
 }
 function pickAgent(id) {
-  untry();
+  if (id) decorate(false); untry();
   oPicked = id && oData.agents.some(a => a.id === id) ? id : null; oAsked = ''; $('#o-ask').replaceChildren(); $('#o-side').hidden = !oPicked; office?.select(oPicked);
   oTurn?.destroy(); oTurn = oEdit = null; $('#o-choices').replaceChildren(); $('#o-err').textContent = ''; $('#o-words').value = ''; if (!oPicked) return;
   const a = oAgent(); $('#o-name').textContent = a.name; $('#o-title').textContent = a.title || ''; $('#o-dress').hidden = !a.saved; $('#o-guest').hidden = a.saved; $('#o-talk').hidden = !a.saved; $('#o-talk').textContent = `Talk to ${a.name}`;
@@ -2721,6 +2799,19 @@ function wearLook(look) {
   // One save at a time, in order, so the last choice is the one that stays.
   oSave = (oSave || Promise.resolve()).then(() => api('/looks/' + encodeURIComponent(a.id), { method: 'POST', body: { look } })).then(r => { if (!look || (JSON.stringify(a.look) === JSON.stringify(look) && JSON.stringify(r.look) !== JSON.stringify(look))) { a.look = r.look; if (oPicked === a.id) { oEdit.set(r.look); oTurn.set(r.look); } drawOffice(); } loadLooks(); }, e => { if (oPicked === a.id) $('#o-err').textContent = 'The look was not saved. ' + e.message; });
 }
+// ----- changing the room -----
+let oDecor = null, oPlan = null, oKeep = null, oRows = 0;
+function decorate(on) {
+  if (on === !!oDecor) return; $('#o-decor').hidden = !on; $('#o-edit').hidden = on; $('#o-edit').setAttribute('aria-expanded', on); $('#o-saved').textContent = '';
+  if (!on) { oDecor.destroy(); oDecor = null; keepRoom(); return; } pickAgent(null);
+  oDecor = HeronOffice.decorator($('#o-panel'), $('#o-bar'), office, { onChange: plan => { oPlan = plan; clearTimeout(oKeep); oKeep = setTimeout(keepRoom, 600); }, describe: async (words, plan) => { try { return await api('/office/room/describe', { method: 'POST', body: { words, plan } }); } catch (e) { throw new Error('That did not work. ' + e.message); } },
+    examples: 'e.g. Blue walls and a red sofa', tip: 'Or click it in the room and drag it. Arrow keys move it, R turns it, Delete takes it out.' });
+}
+// One save at a time, in order, so the last room is the one that stays.
+function keepRoom() { clearTimeout(oKeep); if (!oPlan) return; const plan = HeronRoom.brief(oPlan); oPlan = null; oSave = (oSave || Promise.resolve()).then(() => api('/office/room', { method: 'POST', body: { plan } })).then(() => { $('#o-saved').textContent = ''; }, e => { $('#o-saved').textContent = 'Your office was not saved. ' + e.message; }); }
+addEventListener('pagehide', keepRoom);
+$('#o-edit').onclick = () => { decorate(true); $('#o-decorated').focus(); };
+$('#o-decorated').onclick = () => { decorate(false); $('#o-edit').focus(); };
 $('#o-close').onclick = () => pickAgent(null);
 $('#o-mix').onclick = () => { const l = HeronOffice.shuffle(); oEdit.set(l); wearLook(l); };
 $('#o-first').onclick = () => wearLook(null);

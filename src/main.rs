@@ -892,7 +892,7 @@ async fn repl(app: Arc<App>, mut session: Session) -> Result<()> {
     let st = style();
     let cfg = app.cfg();
     let agent = app.agent(Arc::new(TerminalApprover));
-    println!("{} — {} · mode: {} · {}", st.bold(&cfg.agent.name), cfg.llm.model, app.policy.mode().name(), app.workspace.display());
+    println!("{} — {} · mode: {} · {}", st.bold(&cfg.agent.name), cfg.llm.model, if app.policy.unrestricted() { "unrestricted, nothing asks and commands run without the sandbox" } else { app.policy.mode().name() }, app.workspace.display());
     for s in &app.mcp_status {
         println!("{}", st.dim(&format!("  mcp {s}")));
     }
@@ -944,6 +944,7 @@ async fn repl(app: Arc<App>, mut session: Session) -> Result<()> {
                 "mode" => match Mode::parse(arg) {
                     Ok(m) => {
                         app.policy.set_mode(m);
+                        app.policy.set_unrestricted(false);
                         println!("{}", st.dim(&format!("  mode: {}", m.name())));
                     }
                     Err(e) => println!("{}", st.red(&e.to_string())),
@@ -1924,6 +1925,7 @@ async fn real_main() -> Result<()> {
             app.own_background_work(); // before anything runs; the loop says so if another Heron already does
             println!("Heron scheduler running (jobs use '{}' mode). Ctrl-C to stop.", app.cfg().permissions.daemon_mode);
             tokio::spawn(app.clone().observer_loop());
+            tokio::spawn(app.clone().page_watch_loop());
             if heron::telegram::spawn_if_configured(&app) {
                 println!("Phone connection (Telegram) is on.");
             }

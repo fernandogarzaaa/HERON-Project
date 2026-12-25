@@ -344,6 +344,8 @@ impl Store {
         for execution in ready { self.cancel_execution_in(tx, &execution)?; }
         tx.execute("DELETE FROM trigger_receipts WHERE trigger_id=?", [id])?;
         drop_hooks_of(tx, id)?;
+        // Ids are used again, so what a page watch remembered must not outlive it.
+        tx.execute("DELETE FROM kv WHERE k=?", [crate::page_watch::state::key(id)])?;
         // A later job can get this number, and would show these runs as its own. They stay in the list of
         // what ran, but belong to no job.
         tx.execute("UPDATE job_runs SET schedule_id=-id WHERE schedule_id=?", [id])?;

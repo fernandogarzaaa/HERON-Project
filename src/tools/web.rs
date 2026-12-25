@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-const MAX_BODY: usize = 3 * 1024 * 1024;
+pub(crate) const MAX_BODY: usize = 3 * 1024 * 1024;
 
 /// Never allow a redirect to escape the original URL's security policy.
 /// Unlike the initial URL, redirect targets are not passed to check_url:
@@ -73,12 +73,35 @@ fn client() -> &'static reqwest::Client {
     })
 }
 
+/// A site that answered with something other than the page.
+#[derive(Debug)]
+pub(crate) struct HttpStatus {
+    pub status: reqwest::StatusCode,
+    /// Seconds the site asked to be left alone for, or 0.
+    pub retry_after: i64,
+}
+
+impl std::fmt::Display for HttpStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "HTTP {}", self.status)
+    }
+}
+
+impl std::error::Error for HttpStatus {}
+
 pub(crate) async fn get_limited(url: url::Url) -> Result<(String, Vec<u8>)> {
+    get_landed(url).await.map(|(_, ctype, body)| (ctype, body))
+}
+
+/// [`get_limited`], with the address the request ended at.
+pub(crate) async fn get_landed(url: url::Url) -> Result<(url::Url, String, Vec<u8>)> {
     let resp = client().get(url).send().await.map_err(|e| anyhow!("request failed: {e}"))?;
     let status = resp.status();
     if !status.is_success() {
-        bail!("HTTP {status}");
+        let retry_after = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        return Err(HttpStatus { status, retry_after }.into());
     }
+    let landed = resp.url().clone();
     let ctype = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_lowercase();
     let mut body = Vec::new();
     let mut stream = resp.bytes_stream();
@@ -89,7 +112,7 @@ pub(crate) async fn get_limited(url: url::Url) -> Result<(String, Vec<u8>)> {
             break;
         }
     }
-    Ok((ctype, body))
+    Ok((landed, ctype, body))
 }
 
 /// The deepest nesting a page keeps. Laying a page out calls itself for each level, so the page must not
