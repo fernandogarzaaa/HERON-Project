@@ -3656,7 +3656,7 @@ use super::voice::MAX_SPEAK_CHARS;
         let gpt_llm = Arc::new(ScriptedLlm::new(vec![Message::assistant("Hello."), Message::assistant("Again.")]));
         let [gpt, _] = team_accounts(&h, gpt_llm.clone(), scripted(vec![])).await;
         let events = h.chat(json!({"message": "hi"})).await.all().await;
-        assert!(!format!("{events:?}").contains("401") && !events.iter().any(|e| matches!(e["type"].as_str(), Some("notice" | "error"))), "{events:?}");
+        assert!(!format!("{events:?}").contains("Unauthorized") && !events.iter().any(|e| matches!(e["type"].as_str(), Some("notice" | "error"))), "{events:?}");
         assert!(events.iter().any(|e| e["type"] == "text" && e["text"] == "Hello."), "{events:?}");
         assert_eq!(h.json("GET", "/settings", Value::Null).await["model_trouble"], "did not accept its key");
 
