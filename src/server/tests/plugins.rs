@@ -216,3 +216,30 @@ async fn the_mac_app_reads_the_answers_the_core_sends() {
     assert_decodes("PluginCollection", &collection);
     assert_decodes("PluginListing", &collection["plugins"][0]);
 }
+
+/// The owner's switch covers what they type, and not a shortcut that anything may have set off.
+#[tokio::test]
+async fn look_ups_run_without_asking_in_a_typed_turn_and_not_in_a_shortcut() {
+    let turn = || [ScriptedLlm::tool_call("open_connector", json!({"app": "Team Wiki"})), ScriptedLlm::tool_call("mcp__team-wiki__search", json!({"query": "plan"})), Message::assistant("Done.")];
+    let h = harness(Arc::new(ScriptedLlm::new(turn().into_iter().chain(turn()).collect())), true, |_| {}).await;
+    let mock = start(Options::default()).await;
+    let id = connect(&h, &mock).await;
+    h.app.tools.apps().unwrap().free_for_test(&id, "search");
+    h.json("POST", "/ask", json!({"message": "find the plan"})).await;
+    assert_eq!(mock.calls("search"), 0, "a shortcut's look-up waits for the owner");
+    let events = h.send("POST", "/chat", json!({"message": "find the plan"})).await.events().until("run_end").await;
+    assert_eq!(mock.calls("search"), 1);
+    assert!(!events.iter().any(|e| e["type"] == "approval"), "{events:?}");
+}
+
+#[tokio::test]
+async fn the_page_asks_before_a_sign_in_at_another_site() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let other = start(Options { auth: true, register: true, any_resource: true, ..Default::default() }).await;
+    let mock = start(Options { auth: true, auth_server: Some(other.origin.clone()), ..Default::default() }).await;
+    let body = |site: &Value| json!({"name": "Team Wiki", "url": mock.url(), "sign_in_at": site});
+    let asked = h.json("POST", "/apps/connect", body(&json!(""))).await;
+    assert_eq!(asked["status"], "other_site", "{asked}");
+    assert!(asked["message"].as_str().unwrap().contains(asked["site"].as_str().unwrap()));
+    assert_eq!(h.json("POST", "/apps/connect", body(&asked["site"])).await["status"], "sign_in");
+}

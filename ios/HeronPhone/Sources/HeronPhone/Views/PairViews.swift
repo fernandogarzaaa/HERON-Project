@@ -1,5 +1,7 @@
 #if os(iOS)
 import HeronAvatar
+import HeronGlance
+import HeronPlaces
 import SwiftUI
 import VisionKit
 
@@ -13,7 +15,7 @@ struct PairView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            LakeStage(world: world, sky: sky, still: still, version: world == nil ? 0 : 1) { if $0 != nil { world?.greet("heron") } }
+            LakeStage(world: world, sky: sky, place: HeronPlace(), still: still) { if $0 != nil { world?.greet("heron") } }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall = $0 }
             VStack(alignment: .leading, spacing: 14) {
                 Text("Hello, I'm Heron.").font(Look.title)
@@ -111,13 +113,14 @@ struct PairButtons: View {
 /// The camera, looking for a Heron code.
 struct ScanView: View {
     let found: (String) -> Void
+    @State private var isClosed = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             Group {
-                if DataScannerViewController.isSupported && DataScannerViewController.isAvailable {
-                    Scanner(found: found).ignoresSafeArea(edges: .bottom)
+                if DataScannerViewController.isSupported && DataScannerViewController.isAvailable, !isClosed {
+                    Scanner(found: found) { isClosed = true }.ignoresSafeArea(edges: .bottom)
                 } else {
                     ContentUnavailableView("The camera can't be used", systemImage: "camera", description: Text("Allow \(AppName.text) to use the camera in Settings, or copy the code on your computer and paste it here."))
                 }
@@ -129,8 +132,10 @@ struct ScanView: View {
 
     struct Scanner: UIViewControllerRepresentable {
         let found: (String) -> Void
+        /// The owner said no to the camera, or something else has it.
+        let closed: () -> Void
 
-        func makeCoordinator() -> Coordinator { Coordinator(found) }
+        func makeCoordinator() -> Coordinator { Coordinator(found, closed) }
 
         func makeUIViewController(context: Context) -> DataScannerViewController {
             let scanner = DataScannerViewController(recognizedDataTypes: [.barcode(symbologies: [.qr])], isHighlightingEnabled: true)
@@ -146,7 +151,10 @@ struct ScanView: View {
         @MainActor
         final class Coordinator: NSObject, DataScannerViewControllerDelegate {
             private var found: ((String) -> Void)?
-            init(_ found: @escaping (String) -> Void) { self.found = found }
+            private let closed: () -> Void
+            init(_ found: @escaping (String) -> Void, _ closed: @escaping () -> Void) { (self.found, self.closed) = (found, closed) }
+
+            func dataScanner(_ dataScanner: DataScannerViewController, becameUnavailableWithError error: DataScannerViewController.ScanningUnavailable) { closed() }
 
             func dataScanner(_ dataScanner: DataScannerViewController, didAdd addedItems: [RecognizedItem], allItems: [RecognizedItem]) {
                 for case .barcode(let code) in addedItems {

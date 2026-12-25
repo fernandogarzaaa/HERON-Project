@@ -9,6 +9,8 @@ struct NeedCard: View {
     @State private var card: ApprovalCard?
     @State private var cardAt = Date.distantPast
     @State private var changed = false
+    /// The computer didn't send the card.
+    @State private var failed = false
     @State private var setsUp = false
     @State private var signing = false
 
@@ -17,7 +19,7 @@ struct NeedCard: View {
             Label { Text(card?.title ?? need.title(who: model.who(need))).font(.headline) } icon: { Image(systemName: symbol).foregroundStyle(Look.waiting) }
             if changed { Text("This changed. Look at it again.").font(.subheadline.weight(.semibold)).foregroundStyle(Look.waiting) }
             if let card { signed(card) } else { plain }
-            HStack(alignment: .top, spacing: 10) {
+            SideBySide {
                 Button("Don't allow") { Task { await model.answer(need, allow: false) } }.buttonStyle(WideButton(quiet: true))
                 if let card {
                     Button("Allow once with \(Owner.face)") { allow(card) }.buttonStyle(WideButton())
@@ -64,7 +66,10 @@ struct NeedCard: View {
         Text(need.summary).font(need.tool == "shell" ? .callout.monospaced() : .callout)
         if !need.detail.isEmpty && need.detail != need.summary { CodeBox(text: need.detail, wraps: true) }
         if need.tainted { outside }
-        if need.phoneMaySign {
+        if need.phoneMaySign, failed {
+            Text("Your computer didn't send all of it.").font(.subheadline).foregroundStyle(Look.ink2)
+            Button("Try again") { Task { await draw() } }.fontWeight(.semibold)
+        } else if need.phoneMaySign {
             HStack(spacing: 10) { ProgressView(); Text("Asking your computer for all of it").foregroundStyle(Look.ink2) }.font(.subheadline)
         } else if !need.phoneMayAllow {
             if model.canSign, model.approving != .on {
@@ -94,8 +99,9 @@ struct NeedCard: View {
     }
 
     private func draw() async {
+        failed = false
         guard let new = await model.card(for: need) else {
-            card = nil
+            (card, failed) = (nil, true)
             return
         }
         if let card, !card.shows(new) { changed = true }

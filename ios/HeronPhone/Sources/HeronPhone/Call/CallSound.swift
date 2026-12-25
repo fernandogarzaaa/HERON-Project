@@ -103,7 +103,10 @@ final class CallSound: @unchecked Sendable {
         if let hear {
             // First, because it decides the formats that the rest is connected with.
             cancels = (try? engine.inputNode.setVoiceProcessingEnabled(true)) != nil
-            engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: engine.inputNode.outputFormat(forBus: 0)) { buffer, _ in hear(buffer) }
+            // There is no microphone for a moment while headphones leave, and a tap on nothing would end the app.
+            let format = engine.inputNode.outputFormat(forBus: 0)
+            guard format.sampleRate > 0, format.channelCount > 0 else { throw CocoaError(.featureUnsupported) }
+            engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in hear(buffer) }
         }
         engine.attach(player)
         engine.connect(player, to: engine.mainMixerNode, format: Self.format)
@@ -142,12 +145,20 @@ final class CallSound: @unchecked Sendable {
 
 /// The phone's own voice as samples, for when the computer can't speak.
 enum PhoneVoice {
+    /// The best voice on this phone for its language. The one iOS picks by itself is the smallest, and sounds like a machine.
+    private static var best: AVSpeechSynthesisVoice? {
+        let code = AVSpeechSynthesisVoice.currentLanguageCode()
+        let usual = AVSpeechSynthesisVoice(language: code)
+        let better = AVSpeechSynthesisVoice.speechVoices().filter { $0.language == code && $0.quality.rawValue > usual?.quality.rawValue ?? 0 && $0.voiceTraits.isEmpty }
+        return better.max { $0.quality.rawValue < $1.quality.rawValue } ?? usual
+    }
+
     static func render(_ text: String) async throws -> [Float] {
         let collector = SpeechCollector()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { done in
                 collector.begin(done)
-                DispatchQueue.main.async { collector.speak(text, with: AVSpeechSynthesizer()) }
+                DispatchQueue.main.async { collector.speak(text, with: AVSpeechSynthesizer(), voice: best) }
             }
         } onCancel: { collector.cancel() }
     }

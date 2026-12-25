@@ -66,6 +66,7 @@ cargo clippy --locked --all-targets -- -D warnings
 begin 3 "swift test"
 swift test --package-path shared/HeronAvatar
 swift test --package-path shared/HeronLake
+swift test --package-path shared/HeronPlaces
 swift test --package-path macos/HeronMac
 
 # ----------------------------------------------------------------------------- 4. mutation grade

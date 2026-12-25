@@ -82,7 +82,9 @@ struct TodayView: View {
                     Text(today.subtitle(now: now)).foregroundStyle(theme.ink2)
                 }
                 if let day = model.lake.day { LakePanel(store: model.lake, day: day) }
+                AskBar(model: model)
                 OffersPanel(model: model)
+                SetupLeftoversPanel(model: model)
                 prepCard
                 HStack(alignment: .top, spacing: Spacing.s5) {
                     eventsPanel.frame(maxWidth: .infinity, alignment: .topLeading)
@@ -234,6 +236,11 @@ struct InboxView: View {
                     .disabled(inbox.unreadCount == 0)
             }
             .padding(.horizontal, Spacing.s4).padding(.vertical, Spacing.s2)
+            if let problem = inbox.approvals.error ?? inbox.readError {
+                Text(problem).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Spacing.s4).padding(.bottom, Spacing.s2)
+            }
             Rectangle().fill(theme.hairline).frame(height: 1)
             if inbox.isEmpty && !inbox.loadState.isLoading {
                 EmptyStateView(title: "Nothing waiting for you",
@@ -345,6 +352,7 @@ struct InboxView: View {
                 ForEach(Array(ApprovalCopy.impact(request).enumerated()), id: \.offset) { _, line in
                     Label(line.text, systemImage: line.symbol).foregroundStyle(theme.ink)
                 }
+                if ApprovalCopy.isIncomplete(request) { Label(ApprovalCopy.incompleteLine, systemImage: "scissors").foregroundStyle(theme.danger) }
                 if p.tainted {
                     Label(ApprovalCopy.taintedLine(request), systemImage: "globe").foregroundStyle(theme.outside)
                         .fixedSize(horizontal: false, vertical: true)
@@ -434,7 +442,10 @@ struct MemoryView: View {
                     Button("Undo") { Task { await memory.undoForget() } }.buttonStyle(HButtonStyle(.link))
                 }
                 .padding(Spacing.s3).background(theme.raised).transition(.opacity)
-                .task(id: m.id) { try? await Task.sleep(for: .seconds(5)); memory.clearUndo() }
+                .task(id: [m.id, memory.failedUndos]) {
+                    do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                    memory.clearUndo()
+                }
             }
         }
     }
@@ -542,6 +553,9 @@ struct TasksView: View {
                                              actionTitle: "Add a task") { Task { await tasks.add() } }) {
             let now = Date()
             VStack(alignment: .leading, spacing: Spacing.s5) {
+                if let problem = tasks.actionError {
+                    Text(problem).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                }
                 VStack(alignment: .leading, spacing: Spacing.s2) {
                     SectionLabel("Yours")
                     RowGroup {
@@ -660,6 +674,9 @@ struct SchedulesView: View {
             VStack(alignment: .leading, spacing: Spacing.s5) {
                 Text("Things Heron does at a set time or when something happens, while Heron is running. Scheduled runs can read and search, and change nothing unless you allow more.")
                     .foregroundStyle(theme.ink2)
+                if let problem = schedules.actionError {
+                    Text(problem).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                }
                 group("Active", schedules.active)
                 group("Held", schedules.held)
             }
@@ -834,7 +851,7 @@ struct ActivityView: View {
             }
             .padding(.horizontal, Spacing.s4).padding(.vertical, Spacing.s2)
             Rectangle().fill(theme.hairline).frame(height: 1)
-            ScreenScaffold(loading: activity.loadState.isLoading, failure: activity.loadState.failureText, isEmpty: activity.isEmpty,
+            ScreenScaffold(loading: activity.loadState.isLoading, failure: activity.failure, isEmpty: activity.isEmpty,
                            empty: emptyState) {
                 VStack(alignment: .leading, spacing: 0) {
                     if activity.filter == .network {

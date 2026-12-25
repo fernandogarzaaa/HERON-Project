@@ -16,6 +16,8 @@ public struct Hello: Decodable, Equatable, Sendable {
     public var ai: [String]?
     /// The way in when none of the addresses answers.
     public var relay: Relay?
+    /// Whether the computer can mark a job whose words may come from outside.
+    public var marksOutside: Bool?
 }
 
 /// How far the owner is with letting this phone allow things. `waiting` is for six digits to be typed at the computer.
@@ -99,10 +101,26 @@ public struct Said: Equatable, Sendable {
     public var end: Int64
     /// It cut off the last answer.
     public var interrupted: Bool
+    /// The owner is driving, and sees nothing of the conversation.
+    public var inCar = false
 }
 
 public struct Today: Decodable, Equatable, Sendable {
-    public struct Event: Decodable, Equatable, Sendable { public var title: String; public var start: Double? }
+    public struct Event: Decodable, Equatable, Sendable {
+        public var title: String
+        public var start: Double?
+
+        public init(title: String, start: Double? = nil) { (self.title, self.start) = (title, start) }
+
+        /// The computer sends a line, such as "(invite) [Google Calendar] Design review — Thu 14:00".
+        public init(from decoder: Decoder) throws {
+            var line = Substring(try decoder.singleValueContainer().decode(String.self))
+            if line.hasPrefix("(invite) ") { line = line.dropFirst(9) }
+            if line.hasPrefix("["), let end = line.range(of: "Calendar] ") { line = line[end.upperBound...] }
+            if let dash = line.range(of: " — ", options: .backwards) { line = line[..<dash.lowerBound] }
+            self.init(title: String(line))
+        }
+    }
     public struct Due: Decodable, Equatable, Sendable { public var id: Int; public var title: String; public var overdue: Bool }
     public var events: [Event]
     public var dueTasks: [Due]
@@ -144,13 +162,18 @@ public struct Transcript: Decodable, Equatable, Sendable {
     public struct Message: Decodable, Equatable, Sendable {
         public struct Call: Decodable, Equatable, Sendable {
             public struct Function: Decodable, Equatable, Sendable { public var name: String }
+            public var id: String?
             public var function: Function
+
+            public init(id: String?, name: String) { (self.id, function) = (id, Function(name: name)) }
         }
         public var role: String
         public var content: String?
         public var toolCalls: [Call]?
+        /// The call that this message is the result of.
+        public var toolCallId: String?
 
-        public init(role: String, content: String?, toolCalls: [Call]? = nil) { (self.role, self.content, self.toolCalls) = (role, content, toolCalls) }
+        public init(role: String, content: String?, toolCalls: [Call]? = nil, toolCallId: String? = nil) { (self.role, self.content, self.toolCalls, self.toolCallId) = (role, content, toolCalls, toolCallId) }
     }
     public var id: String
     public var title: String
@@ -158,12 +181,19 @@ public struct Transcript: Decodable, Equatable, Sendable {
     public var busy: Bool
     public var team: Bool
 
-    /// The conversation as the phone shows it: what was said, with the steps in between counted.
+    /// The conversation as the phone shows it: what was said, with the steps in between counted, and the cards that were shown
+    /// on calls. A card counts only as the result of the call that shows one: what other tools bring home is never drawn as one.
     public var lines: [ChatLine] {
         var out: [ChatLine] = []
         var steps = 0
+        var shows: Set<String> = []
         for (i, m) in messages.enumerated() {
-            steps += m.toolCalls?.count ?? 0
+            let calls = m.toolCalls ?? []
+            steps += calls.filter { $0.function.name != CallCard.tool }.count
+            shows.formUnion(calls.filter { $0.function.name == CallCard.tool }.compactMap(\.id))
+            if m.role == "tool", let id = m.toolCallId, shows.contains(id), let card = m.content.flatMap(CallCard.init(result:)) {
+                out.append(ChatLine(id: "\(i)", mine: false, text: card.title, card: card))
+            }
             guard m.role == "user" || m.role == "assistant", let text = m.content?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { continue }
             let mine = m.role == "user"
             out.append(ChatLine(id: "\(i)", mine: mine, text: text, steps: mine ? 0 : steps))
@@ -179,6 +209,8 @@ public struct ChatLine: Equatable, Identifiable, Sendable {
     public var text: String
     /// How many things Heron did before saying this.
     public var steps = 0
+    /// Something the agent showed on a call. `text` is then its title.
+    public var card: CallCard?
 }
 
 /// Something Heron may not do without the owner.
@@ -198,6 +230,8 @@ public struct Need: Decodable, Equatable, Identifiable, Sendable {
     public var phoneMaySign = false
     /// The computer's name for what a parked question says now. A yes sends it back, so it counts for no other.
     public var card = ""
+    /// In a team's chat, the name of the bot that asks.
+    public var bot: String?
 
     public var id: String {
         switch kind {
@@ -206,7 +240,7 @@ public struct Need: Decodable, Equatable, Identifiable, Sendable {
         }
     }
 
-    enum CodingKeys: String, CodingKey { case id, tool, summary, detail, tainted, sessionId, phoneMayAllow, phoneMaySign, card }
+    enum CodingKeys: String, CodingKey { case id, tool, summary, detail, tainted, sessionId, phoneMayAllow, phoneMaySign, card, bot }
 
     public init(kind: Kind, tool: String, summary: String, detail: String = "", tainted: Bool = false, sessionId: String = "", phoneMayAllow: Bool, phoneMaySign: Bool = false) {
         (self.kind, self.tool, self.summary, self.detail) = (kind, tool, summary, detail)
@@ -224,12 +258,14 @@ public struct Need: Decodable, Equatable, Identifiable, Sendable {
         phoneMayAllow = try c.decodeIfPresent(Bool.self, forKey: .phoneMayAllow) ?? false
         phoneMaySign = try c.decodeIfPresent(Bool.self, forKey: .phoneMaySign) ?? false
         card = try c.decodeIfPresent(String.self, forKey: .card) ?? ""
+        bot = try c.decodeIfPresent(String.self, forKey: .bot)
     }
 
     /// What is asked, in plain words. `who` is the agent that asks.
     public func title(who: String) -> String {
         switch tool {
         case "shell": "\(who) wants to run a command"
+        case "phone_add": "\(who) wants to add something on this iPhone"
         case "write_file", "edit_file": "\(who) wants to change a file"
         case "schedule_add", "save_automation": "\(who) wants to do this later by itself"
         case "web_fetch", "web_search", "browser": "\(who) wants to open a web page"
@@ -255,7 +291,13 @@ public struct HeronEvent: Decodable, Equatable, Sendable {
     /// On a call, who took what was said.
     public var agentId: String?
     public var ok: Bool?
+    /// In a team's chat, the name of the bot whose turn it is or that said `text`.
+    public var bot: String?
     public var approving: Approving?
+    /// Something to look at on a call.
+    public var card: CallCard?
+    /// What an agent asks of this phone.
+    public var ask: PhoneAsk?
 
     public init(_ type: String, seq: Int? = nil, session: String? = nil, text: String? = nil, name: String? = nil, summary: String? = nil) {
         (self.type, self.seq, sessionId, self.text, self.name, self.summary) = (type, seq, session, text, name, summary)

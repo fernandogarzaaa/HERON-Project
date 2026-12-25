@@ -18,6 +18,8 @@ final class RelayTunnel: @unchecked Sendable {
     private let session = URLSession(configuration: .ephemeral)
     /// Only touched on `queue`.
     private var listener: NWListener?
+    /// Who asked for the port before it was there.
+    private var waiting: [CheckedContinuation<Int, Error>] = []
     private var pipes: [ObjectIdentifier: Pipe] = [:]
 
     init(_ relay: Relay) { self.relay = relay }
@@ -26,40 +28,45 @@ final class RelayTunnel: @unchecked Sendable {
     func open() async throws -> Int {
         try await withCheckedThrowingContinuation { (done: CheckedContinuation<Int, Error>) in
             queue.async { [self] in
-                if let port = listener?.port { return done.resume(returning: Int(port.rawValue)) }
+                if let listener {
+                    if listener.state == .ready, let port = listener.port { done.resume(returning: Int(port.rawValue)) } else { waiting.append(done) }
+                    return
+                }
                 let settings = NWParameters.tcp
                 settings.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
                 do {
                     let door = try NWListener(using: settings)
-                    var waiting: CheckedContinuation<Int, Error>? = done
                     door.newConnectionHandler = { [weak self] in self?.take($0) }
                     door.stateUpdateHandler = { [weak self] state in
+                        guard let self, self.listener === door else { return }
                         switch state {
-                        case .ready:
-                            waiting?.resume(returning: Int(door.port?.rawValue ?? 0))
-                            waiting = nil
+                        case .ready: self.tell(.success(Int(door.port?.rawValue ?? 0)))
                         case .failed(let why):
-                            waiting?.resume(throwing: why)
-                            waiting = nil
                             // iOS closes it while the app sleeps. The next request opens a new one.
-                            if self?.listener === door { self?.listener = nil }
-                        case .cancelled:
-                            waiting?.resume(throwing: CancellationError())
-                            waiting = nil
+                            self.listener = nil
+                            self.tell(.failure(why))
                         default: break
                         }
                     }
                     listener = door
+                    waiting.append(done)
                     door.start(queue: queue)
                 } catch { done.resume(throwing: error) }
             }
         }
     }
 
+    /// On `queue`.
+    private func tell(_ answer: Result<Int, Error>) {
+        for one in waiting { one.resume(with: answer) }
+        waiting = []
+    }
+
     func close() {
         queue.async { [self] in
             listener?.cancel()
             listener = nil
+            tell(.failure(CancellationError()))
             for pipe in pipes.values { pipe.end() }
             pipes = [:]
         }
