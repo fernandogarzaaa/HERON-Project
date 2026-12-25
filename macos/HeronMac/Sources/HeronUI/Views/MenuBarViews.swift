@@ -73,6 +73,8 @@ public struct MenuBarContent: View {
 
     public var body: some View {
         HeronThemed(preferences: model.preferences) { Panel(model: model, openMain: openMain, openSettings: { openSettings() }) }
+            .modifier(AsksBeforeOpeningLinks(opener: model.urlOpener))
+            .environment(\.agentFaces, model.looks.shown)
     }
 
     private func openMain() {

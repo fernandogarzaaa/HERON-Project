@@ -97,7 +97,7 @@ public final class ArtifactsStore {
     }
 
     @discardableResult
-    private func fromList(_ action: (any CoreClientProtocol) async throws -> Void) async -> Bool {
+    private func fromList(_ action: @MainActor (any CoreClientProtocol) async throws -> Void) async -> Bool {
         listError = nil
         problem = nil
         var done = true
@@ -216,11 +216,11 @@ public final class ArtifactsStore {
     public func restoreShown() async {
         guard let open = opened, !open.isLatest else { return }
         let old = open.shownVersion
-        await change { try await $0.restoreArtifact(id: open.artifact.id, base: open.artifact.version, version: old) }
+        await change { core, _ in try await core.restoreArtifact(id: open.artifact.id, base: open.artifact.version, version: old) }
     }
 
     /// One change, over the version on screen, and then what the core kept.
-    private func change(_ action: (any CoreClientProtocol, Int) async throws -> Int) async {
+    private func change(_ action: @MainActor (any CoreClientProtocol, Int) async throws -> Int) async {
         guard let open = opened, !isSaving else { return }
         isSaving = true
         problem = nil

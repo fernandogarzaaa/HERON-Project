@@ -3,8 +3,9 @@
 //!
 //! * `GET /api/apps`: every app HERON lists or the owner added, connected ones first.
 //! * `GET /api/apps/{id}`: one app and what its tools may do.
-//! * `POST /api/apps/connect {id | name, url, key?, client_id?}`: `status` is `connected`, `sign_in`
-//!   (open `url` in the browser, then poll `attempt`) or `needs_key` (ask for a key or a client id).
+//! * `POST /api/apps/connect {id | name, url, key?, client_id?, sign_in_at?}`: `status` is `connected`,
+//!   `sign_in` (open `url` in the browser, then poll `attempt`), `needs_key` (ask for a key or a client
+//!   id) or `other_site` (show `message`; to go on, send the same again with `site` as `sign_in_at`).
 //! * `GET /api/apps/sign-ins/{attempt}`: `{status: waiting|connected|failed|expired, id, message}`.
 //! * `POST /api/apps/{id}/settings {enabled?, lookups?}`, `POST /api/apps/{id}/tools {tool, setting}`.
 //! * `POST /api/apps/{id}/accept {pin}`: the owner has seen the tools an app changed.
@@ -38,10 +39,10 @@ fn connected(hub: &Hub, app: &Connection) -> Value {
         "connected"
     };
     json!({
-        "id": app.id, "name": app.name, "about": entry.map_or("", |e| e.about), "category": entry.map_or("Yours", |e| e.category), "url": app.endpoint,
+        "id": app.id, "name": app.name, "about": entry.map_or_else(|| app.host(), |e| e.about.into()), "category": entry.map_or("Yours", |e| e.category), "url": app.endpoint,
         "sign_in": entry.map_or(json!("browser"), |e| json!(e.sign_in)), "key_url": entry.map_or("", |e| e.key_url), "state": state,
         "lookups_offered": app.may_offer_lookups(), "lookups": app.lookups && app.may_offer_lookups(),
-        "tool_count": app.tools.len(), "lookup_count": app.tools.iter().filter(|t| t.looks_only).count(), "changed": hub.changed(&app.id).is_some(),
+        "tool_count": app.tools.len(), "lookup_count": app.tools.iter().filter(|t| app.looks_only(t)).count(), "changed": hub.changed(&app.id).is_some(),
     })
 }
 
@@ -49,7 +50,7 @@ fn listed(entry: &catalog::Entry) -> Value {
     json!({
         "id": entry.id, "name": entry.name, "about": entry.about, "category": entry.category, "url": entry.url,
         "sign_in": entry.sign_in, "key_url": entry.key_url, "state": "not_added",
-        "lookups_offered": entry.own_account, "lookups": false, "tool_count": 0, "lookup_count": 0, "changed": false,
+        "lookups_offered": entry.offers_lookups(), "lookups": false, "tool_count": 0, "lookup_count": 0, "changed": false,
     })
 }
 
@@ -73,7 +74,7 @@ async fn detail(State(st): S, Path(id): Path<String>, headers: HeaderMap) -> Api
         .iter()
         .map(|t| {
             let new = pin.is_some() && !app.tools.contains(t);
-            json!({"name": t.name, "title": if t.title.is_empty() { &t.name } else { &t.title }, "about": t.about, "looks_only": t.looks_only,
+            json!({"name": t.name, "title": if t.title.is_empty() { &t.name } else { &t.title }, "about": t.about, "looks_only": app.looks_only(t),
                 "setting": if st.app.policy.tool_setting(&t.full_name) == "never" { "never" } else { "ask" }, "changed": new})
         })
         .collect();
@@ -90,13 +91,14 @@ fn callback_address(headers: &HeaderMap) -> std::result::Result<String, ApiError
 async fn connect(State(st): S, headers: HeaderMap, Json(request): Json<crate::connect::Request>) -> ApiResult {
     local_connector_admin(&st, &headers)?;
     let hub = hub(&st)?;
-    let answer = |status: &str, app: Value, url: &str, attempt: &str, message: String| Ok(Json(json!({"status": status, "app": app, "url": url, "attempt": attempt, "message": message})));
+    let answer = |status: &str, app: Value, url: &str, attempt: &str, message: String| Ok(Json(json!({"status": status, "app": app, "url": url, "attempt": attempt, "message": message, "site": ""})));
     match hub.connect(&request, &callback_address(&headers)?).await {
         Ok(Started::Connected(app)) => {
             st.app.store.audit("connectors", "app.connect", &app.id, "user-local", "connected");
             answer("connected", connected(&hub, &app), "", "", String::new())
         }
         Ok(Started::SignIn { url, attempt }) => answer("sign_in", Value::Null, &url, &attempt, String::new()),
+        Ok(Started::OtherSite { site, message }) => Ok(Json(json!({"status": "other_site", "app": Value::Null, "url": "", "attempt": "", "message": message, "site": site}))),
         Err(err) if crate::mcp::needs_client_id(&err) => answer("needs_key", Value::Null, "", "", format!("{err:#}")),
         Err(err) => Err(bad(&format!("{err:#}"))),
     }
