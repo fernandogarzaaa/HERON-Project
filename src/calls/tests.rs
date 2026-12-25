@@ -390,3 +390,46 @@ async fn nothing_is_sent_without_a_key_or_a_link() {
     assert!(s.calls.join(&Ask { agent_id: "nobody".into(), ..ask }).await.is_err());
     assert!(list(&s.app.store).is_empty() && s.room.lock().unwrap().asked.is_empty());
 }
+
+#[tokio::test]
+async fn a_call_too_long_to_write_down_says_so_and_is_still_saved() {
+    let s = set(&[r#"{"notes": "Long.", "tasks": []}"#], mute()).await;
+    let call = s.join("").await;
+    s.room.lock().unwrap().state = "joined_recording".into();
+    s.until("in", |s| s.call(&call.id).phase == Phase::Listening).await;
+    // Full, and past what a meeting may hold: the agent's own lines and corrections are not held back.
+    change(&s.app.store, &call.id, |c| {
+        c.lines = (0..60).map(|n| Line { key: format!("k{n}"), speaker: "Ana".into(), text: "é".repeat(2000), how: How::Said, own: false }).collect();
+        c.considered = 60;
+    })
+    .unwrap();
+    s.room.lock().unwrap().said.push(words_said("Sam", "One more thing.", 9000));
+    s.until("says so", |s| s.call(&call.id).note == FULL_NOTE).await;
+    s.calls.leave(&call.id).await.unwrap();
+    s.until("done", |s| s.call(&call.id).phase == Phase::Done).await;
+    let call = s.call(&call.id);
+    assert!(call.clipped && call.note.contains("stop before its end"), "{}", call.note);
+    let meeting = crate::meeting::get(&s.app.store, call.meeting_id.as_deref().unwrap()).unwrap().unwrap();
+    assert!(meeting.transcript.len() > 190_000 && meeting.transcript.ends_with('é'), "{}", meeting.transcript.len());
+    assert!(notes_prompt(&call).contains("Its end is missing"));
+}
+
+#[tokio::test]
+async fn a_finished_call_can_be_deleted_with_its_transcript() {
+    let s = set(&[r#"{"notes": "n", "tasks": []}"#], mute()).await;
+    let call = s.join("").await;
+    {
+        let mut room = s.room.lock().unwrap();
+        room.state = "joined_recording".into();
+        room.said.push(words_said("Sam", "Hello there.", 1000));
+    }
+    s.until("hears", |s| !s.call(&call.id).lines.is_empty()).await;
+    assert!(s.calls.delete(&s.app, &call.id).await.is_err(), "it is still in the call");
+    s.calls.leave(&call.id).await.unwrap();
+    s.until("done", |s| s.call(&call.id).phase == Phase::Done).await;
+    let meeting = s.call(&call.id).meeting_id.unwrap();
+    assert!(s.calls.delete(&s.app, &call.id).await.unwrap(), "the server deleted its copy");
+    assert!(list(&s.app.store).is_empty() && super::get(&s.app.store, &call.id).is_err());
+    assert!(crate::meeting::get(&s.app.store, &meeting).unwrap().is_none());
+    assert!(s.calls.delete(&s.app, &call.id).await.is_err());
+}

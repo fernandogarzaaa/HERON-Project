@@ -82,8 +82,6 @@ struct WideButton: ButtonStyle {
 struct ReplyText: View {
     let text: String
     @State private var link: URL?
-    /// The one from outside this view, which really opens. Not `UIApplication.shared`: the share sheet links this code, and may not use it.
-    @Environment(\.openURL) private var browser
 
     var body: some View {
         // Every second piece between ``` marks is code; its first line may name the language.
@@ -102,13 +100,22 @@ struct ReplyText: View {
             }
         }
         .textSelection(.enabled)
-        // A link in a reply opens a web page and nothing else, and only after the owner saw which site it is.
+        // A link in a reply opens a web page and nothing else.
         .environment(\.openURL, OpenURLAction { url in
             if ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host() != nil { link = url }
             return .handled
         })
-        .alert("Open this website?", isPresented: Binding { link != nil } set: { if !$0 { link = nil } }, presenting: link) { url in
-            Button("Open \(url.host() ?? "")") { browser(url) }
+        .modifier(OpenQuestion(link: $link))
+    }
+}
+
+/// Opens a web page an agent brought, and only after the owner saw which site it is.
+struct OpenQuestion: ViewModifier {
+    @Binding var link: URL?
+
+    func body(content: Content) -> some View {
+        content.alert("Open this website?", isPresented: Binding { link != nil } set: { if !$0 { link = nil } }, presenting: link) { url in
+            Button("Open \(url.host() ?? "")") { UIApplication.running?.open(url) }
             Button("Cancel", role: .cancel) {}
         } message: { url in Text(url.absoluteString.prefix(300)) }
     }

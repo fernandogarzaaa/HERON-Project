@@ -37,6 +37,8 @@ public final class PluginsStore {
     public enum Step: Equatable, Sendable {
         case connect(AppTarget, needsKey: Bool)
         case address(name: String, url: String)
+        /// The sign-in is at `site`, which is not the app's own. The owner decides whether to go there.
+        case otherSite(AppTarget, site: String, message: String, clientID: String)
         case signIn(AppTarget, URL)
         case app(AppDetail, fresh: Bool)
         case looking(String)
@@ -166,12 +168,13 @@ public final class PluginsStore {
         show(.connect(AppTarget(name: name, url: url, needsKey: needsKey), needsKey: false))
     }
 
-    public func connect(_ target: AppTarget, key: String = "", clientID: String = "") async {
+    public func connect(_ target: AppTarget, key: String = "", clientID: String = "", signInAt: String = "") async {
         await work { isCurrent in
             let custom = target.id.isEmpty
             let answer = try await client.plugins(.connect(id: target.id, name: custom ? target.name : "", url: custom ? target.url : "",
                                                            key: key.trimmingCharacters(in: .whitespacesAndNewlines),
-                                                           clientID: clientID.trimmingCharacters(in: .whitespacesAndNewlines)), as: AppConnect.self)
+                                                           clientID: clientID.trimmingCharacters(in: .whitespacesAndNewlines),
+                                                           signInAt: signInAt), as: AppConnect.self)
             guard isCurrent() else { return }
             switch answer.status {
             case "connected":
@@ -179,6 +182,8 @@ public final class PluginsStore {
                 try await showApp(app.id, fresh: true, isCurrent)
             case "needs_key":
                 show(.connect(target, needsKey: true))
+            case "other_site":
+                show(.otherSite(target, site: answer.site ?? "", message: answer.message, clientID: clientID))
             default:
                 guard let url = URL(string: answer.url), Self.mayOpen(url) else { throw CoreError.failed(PluginsCopy.badSignInAddress(target.name)) }
                 show(.signIn(target, url))
@@ -327,6 +332,12 @@ public enum PluginsCopy {
         case "connected": app.changed ? "Its tools changed" : app.lookups ? "Looks things up without asking" : "Asks before every use"
         default: app.about
         }
+    }
+
+    public static let otherSiteLead = "Go on only if you know why these two belong together."
+
+    public static func finish(_ name: String) -> String {
+        "Allow Heron in the \(name) page that opened. This window goes on by itself. If the page that asks you belongs to another service, close it instead."
     }
 
     public static func badSignInAddress(_ name: String) -> String { "\(name) sent a sign-in address Heron will not open." }

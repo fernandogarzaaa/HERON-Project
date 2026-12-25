@@ -68,6 +68,10 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
             }
         }
         if let outcome { woken.forEach { $0.resume(with: outcome) } }
+        // A core that crashed can't say so itself, so the next one is told. It keeps that only while crash reports are on.
+        if case .success(let c)? = outcome, let exit = process.takeBadExit(for: c.endpoint) {
+            Task { _ = try? await c.crashReports(.coreEnded(exit)) }
+        }
     }
 
     /// The client for the current endpoint, waiting for the core to start if it hasn't yet.
@@ -122,6 +126,8 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func inherit(_ request: InheritRequest) async throws -> Data { try await current().inherit(request) }
     public func phones(_ request: PhoneRequest) async throws -> Data { try await current().phones(request) }
     public func copies(_ request: CopyRequest) async throws -> Data { try await current().copies(request) }
+    public func moveBackup(_ request: MoveBackupRequest) async throws -> Data { try await current().moveBackup(request) }
+    public func crashReports(_ request: CrashReportRequest) async throws -> Data { try await current().crashReports(request) }
 
     public func sendWhileBusy(sessionID: String, message: String, when: WaitingMessage.When) async throws -> BusySend {
         try await current().sendWhileBusy(sessionID: sessionID, message: message, when: when)
@@ -167,6 +173,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
     public func confirmMemory(id: Int) async throws { try await current().confirmMemory(id: id) }
     public func deleteMemory(id: Int) async throws { try await current().deleteMemory(id: id) }
+    public func restoreMemory(id: Int) async throws { try await current().restoreMemory(id: id) }
     public func reviseMemory(id: Int, content: String) async throws -> Int { try await current().reviseMemory(id: id, content: content) }
     public func memoryHistory(id: Int) async throws -> [String] { try await current().memoryHistory(id: id) }
     public func tasks() async throws -> [TaskItem] { try await current().tasks() }
@@ -205,6 +212,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func setOnboarded() async throws { try await current().setOnboarded() }
     public func settings() async throws -> CoreSettings { try await current().settings() }
     public func setUnattendedSubscription(_ allowed: Bool) async throws { try await current().setUnattendedSubscription(allowed) }
+    public func setSwitchAccounts(_ on: Bool) async throws { try await current().setSwitchAccounts(on) }
     public func setCLIModel(_ model: String) async throws { try await current().setCLIModel(model) }
     public func saveAPIKeyModel(baseURL: String, model: String, apiKey: String?, use: Bool, resetEndpointModels: Bool) async throws {
         try await current().saveAPIKeyModel(baseURL: baseURL, model: model, apiKey: apiKey, use: use, resetEndpointModels: resetEndpointModels)
@@ -252,6 +260,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
     public func usage() async throws -> UsageReport { try await current().usage() }
     public func setAxiom(_ enabled: Bool) async throws -> UsageReport { try await current().setAxiom(enabled) }
+    public func setSpending(_ change: SpendingChange) async throws -> UsageReport { try await current().setSpending(change) }
     public func toolchain() async throws -> ToolchainStatus { try await current().toolchain() }
     public func trustToolchain(since: Int?) async throws -> ToolchainStatus { try await current().trustToolchain(since: since) }
     public func setSandbox(egress: String, hosts: [String], denyPorts: [Int], maxRepeats: Int) async throws {
@@ -271,6 +280,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func setVoice(_ voice: AgentVoice) async throws { try await current().setVoice(voice) }
     public func dryRunSchedule(id: Int) async throws -> ScheduleDryRun { try await current().dryRunSchedule(id: id) }
     public func scheduleRuns(id: Int, limit: Int) async throws -> [ScheduleRun] { try await current().scheduleRuns(id: id, limit: limit) }
+    public func setKeepWorking(_ on: Bool) async throws { try await current().setKeepWorking(on) }
     public func setConversationsExpireAfterDays(_ days: Int) async throws { try await current().setConversationsExpireAfterDays(days) }
     public func setReadRepliesAloud(_ on: Bool) async throws { try await current().setReadRepliesAloud(on) }
     public func setEspeakPath(_ path: String) async throws { try await current().setEspeakPath(path) }

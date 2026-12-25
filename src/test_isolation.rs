@@ -83,7 +83,7 @@ pub(crate) fn is_temporary(home: &Path) -> bool {
     candidates(home).iter().any(|home| roots.iter().any(|root| home.starts_with(root)))
 }
 
-fn isolation_enabled() -> bool {
+pub(crate) fn isolation_enabled() -> bool {
     if std::env::var_os("HERON_TEST_ISOLATION").is_some() {
         return true;
     }

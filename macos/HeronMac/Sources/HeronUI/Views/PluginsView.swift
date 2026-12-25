@@ -181,8 +181,13 @@ struct PluginsSheet: View {
         switch store.step {
         case let .connect(target, needsKey): ConnectStep(store: store, target: target, needsKey: needsKey).id("\(target.name)\(needsKey)")
         case let .address(name, url): AddressStep(store: store, name: name, url: url)
+        case let .otherSite(target, site, message, clientID):
+            title("Sign in somewhere else?", PluginsCopy.otherSiteLead)
+            Text(message).foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
+            Button("Sign in at \(site)") { Task { await store.connect(target, clientID: clientID, signInAt: site) } }
+                .buttonStyle(HButtonStyle(.secondary)).disabled(store.isWorking)
         case let .signIn(target, _):
-            title("Finish in your browser", "Allow Heron in the \(target.name) page that opened. This window goes on by itself.")
+            title("Finish in your browser", PluginsCopy.finish(target.name))
             HStack(spacing: Spacing.s2) {
                 Button("Open \(target.name) again") { store.openSignInAgain() }.buttonStyle(HButtonStyle(.secondary))
                 if store.error != nil { Button("Start over") { Task { await store.connect(target) } }.buttonStyle(HButtonStyle(.primary)) }
@@ -370,6 +375,8 @@ private struct AppStep: View {
                                     Text(tool.title).foregroundStyle(theme.ink)
                                     if tool.changed { HTag("New or changed", tone: .waiting) }
                                 }
+                                // The title is the service's to choose. This is the name approvals use.
+                                if tool.title != tool.name { Text(tool.name).font(HeronFont.mono).foregroundStyle(theme.ink3).textSelection(.enabled) }
                                 if !tool.about.isEmpty {
                                     Text(tool.about).font(HeronFont.callout).foregroundStyle(theme.ink2).lineLimit(tool.changed ? nil : 3).fixedSize(horizontal: false, vertical: true)
                                 }

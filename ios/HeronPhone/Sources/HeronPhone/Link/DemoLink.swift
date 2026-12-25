@@ -1,5 +1,6 @@
 import Foundation
 import HeronAvatar
+import HeronPlaces
 
 /// A made-up computer, to try the app without one. Nothing leaves the phone.
 public actor DemoLink: HeronLink {
@@ -29,6 +30,11 @@ public actor DemoLink: HeronLink {
     /// What works in each conversation, and on what.
     private var working = ["demo-pictures": ("willow", "site/pictures.md"), "demo-dark": ("reed", "Comparing colours"), "demo-mail": ("mango", "Reading 12 emails")]
     private var clothes: [String: AgentLook]
+    private var team = [("heron", "Heron"), ("willow", "Willow"), ("mango", "Mango"), ("reed", "Reed")]
+    private var home = HeronPlace()
+    private var crews: [TeamChat] = []
+    private var talks: [String: Task<Void, Never>] = [:]
+    private var minds: [String: ModelPick] = ["willow": ModelPick(account: "chatgpt")]
     private var listeners: [UUID: AsyncThrowingStream<HeronEvent, Error>.Continuation] = [:]
 
     public init() {
@@ -50,7 +56,7 @@ public actor DemoLink: HeronLink {
     }
 
     public func workers() -> [Worker] {
-        [("heron", "Heron"), ("willow", "Willow"), ("mango", "Mango"), ("reed", "Reed")].map { id, name in
+        team.map { id, name in
             let job = working.first { $0.value.0 == id }
             let waits = asks.contains { $0.sessionId == job?.key }
             return Worker(id: id, name: name, state: waits ? .waiting : job == nil ? .idle : .working, saved: true, sessionId: job?.key, tool: nil, detail: job?.value.1)
@@ -75,11 +81,120 @@ public actor DemoLink: HeronLink {
         return Fitting(look: made, note: "The demo has no AI, so this look is a surprise.")
     }
 
+    public func place() -> HeronPlace { home }
+    public func settle(in place: HeronPlace) { home = place }
+
+    public func imagine(_ words: String, from place: HeronPlace) -> ImaginedPlace {
+        var made = place.moved(to: PlaceBook.sceneOrder.filter { $0 != place.scene }.randomElement() ?? place.scene)
+        made.things = Array(PlaceBook.thingOrder.shuffled().prefix(2))
+        return ImaginedPlace(place: made, note: "The demo has no AI, so this place is a surprise.")
+    }
+
+    public func starters() -> [Starter] {
+        [Starter(id: "planner", title: "Calm planner", personality: "Calm and organized.", expertise: ["planning"]),
+         Starter(id: "researcher", title: "Curious researcher", personality: "Curious and exact.", expertise: ["finding sources"]),
+         Starter(id: "writer", title: "Warm writer", personality: "Warm, with a light sense of humour.", expertise: ["writing"])]
+    }
+
+    public func drawUp(_ words: String, from draft: BotDraft?) -> DrawnBot {
+        var made = draft ?? BotDraft(name: "Robin", title: "New teammate", personality: "Friendly and to the point.")
+        made.look = .random()
+        return DrawnBot(draft: made, note: "The demo has no AI, so this one is a surprise.")
+    }
+
+    public func add(_ bot: BotDraft) throws -> String {
+        guard !team.contains(where: { $0.1.caseInsensitiveCompare(bot.name) == .orderedSame }) else { throw LinkError.refused("Someone on the team already has that name.") }
+        let id = "bot-\(team.count)"
+        team.append((id, bot.name))
+        clothes[id] = bot.look
+        return id
+    }
+
+    public func teams() -> [TeamChat] { crews }
+
+    public func startTeam(_ job: String, bots: [String]) throws -> String {
+        let picked = team.filter { bots.contains($0.0) }
+        guard (2...4).contains(picked.count) else { throw LinkError.refused("Pick 2 to 4 bots.") }
+        let id = "demo-team-\(crews.count)", roles = [["lead", "reviewer"], ["builder", "researcher"], ["researcher"], ["reviewer"]]
+        let members = picked.enumerated().map { i, one in TeamChat.Member(name: one.1, character: one.0, look: clothes[one.0] ?? AgentLook(), roles: roles[i]) }
+        crews.insert(TeamChat(sessionId: id, title: job, status: .working, busy: true, turn: 0, members: members), at: 0)
+        chats.insert(Transcript(id: id, title: job, messages: [.init(role: "user", content: job)], busy: true, team: true), at: 0)
+        var lines = [
+            Line(0, "I split it in two. \(members[1].name), will you make the first version? I'll check it."),
+            Line(1, "On it. The first version is ready. I kept it short on purpose."),
+            Line(0, "Good start, \(members[1].name). The ending needs one clear next step."),
+            Line(1, "You're right. I added it."),
+        ]
+        for i in members.indices.dropFirst(2) { lines.append(Line(i, "I checked it too, and I have nothing to add.")) }
+        lines.append(Line(0, "Done! This is the demo, so we made it up. With your own computer paired, we would really do it."))
+        talk(id, lines)
+        return id
+    }
+
+    private struct Line {
+        let who: Int, text: String
+        init(_ who: Int, _ text: String) { (self.who, self.text) = (who, text) }
+    }
+
+    /// They say their lines one after another.
+    private func talk(_ id: String, _ lines: [Line]) {
+        talks[id]?.cancel()
+        talks[id] = Task {
+            tell(HeronEvent("session", session: id))
+            for line in lines {
+                guard let i = crews.firstIndex(where: { $0.id == id }) else { return }
+                let me = crews[i].members[line.who]
+                (crews[i].turn, crews[i].busy, crews[i].status) = (line.who, true, .working)
+                working[id] = (me.character, "Writing to the others")
+                var turn = HeronEvent("team_turn", session: id)
+                turn.bot = me.name
+                tell(turn)
+                try? await Task.sleep(for: .seconds(1.6))
+                if Task.isCancelled { return }
+                tell(HeronEvent("text", session: id, text: line.text))
+                try? await Task.sleep(for: .seconds(0.6))
+                if Task.isCancelled { return }
+                change(id) { $0.messages.append(.init(role: "assistant", content: "**\(me.name)** · \(me.roles.joined(separator: " and ")) · demo\n\n\(line.text)")) }
+                var said = HeronEvent("team_said", session: id, text: line.text)
+                said.bot = me.name
+                tell(said)
+                try? await Task.sleep(for: .seconds(1.8))
+                if Task.isCancelled { return }
+            }
+            rest(id, .done)
+        }
+    }
+
+    private func rest(_ id: String, _ status: TeamChat.Status) {
+        if let i = crews.firstIndex(where: { $0.id == id }) { (crews[i].turn, crews[i].busy, crews[i].status) = (nil, false, status) }
+        working[id] = nil
+        change(id) { $0.busy = false }
+        tell(HeronEvent("run_end", session: id))
+    }
+
+    /// The one who is called by name answers, and the first one otherwise.
+    private func hear(_ text: String, in crew: TeamChat) {
+        change(crew.id) { $0.messages.append(.init(role: "user", content: text)); $0.busy = true }
+        let who = crew.members.firstIndex { text.lowercased().hasPrefix("@\($0.name.lowercased())") } ?? 0, other = (who + 1) % crew.members.count
+        talk(crew.id, [Line(who, "Good point. I changed it. \(crew.members[other].name), does it still fit with yours?"), Line(other, "It does. This is the demo, so that was easy.")])
+    }
+
+    public func models() -> ModelMenu {
+        ModelMenu(choices: [
+            .init(id: "", name: "Claude", company: "Anthropic", model: "", models: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"], more: false, ready: true),
+            .init(id: "chatgpt", name: "ChatGPT", company: "OpenAI", model: "", models: ["gpt-6.3-astra", "gpt-6-astra"], more: false, ready: true),
+            .init(id: "ollama", name: "Ollama", model: "small", models: ["small"], more: true, ready: true),
+        ], bots: minds)
+    }
+
+    public func models(of account: String) -> [String] { ["small", "medium", "large"] }
+    public func switchModel(of bot: String, to pick: ModelPick) { minds[bot] = pick }
+
     public func offer(_ key: SigningKey) {}
     public func card(for need: Need) throws -> ApprovalCard { throw LinkError.refused("The demo has nothing to sign.") }
     public func allow(_ card: ApprovalCard, signature: Data) {}
 
-    public func speak(_ text: String, agent: String) -> Data? { nil }
+    public func speak(_ text: String, agent: String) -> Data? { DemoVoices.sound(text, voice: DemoVoices.first[agent] ?? "af_heart") }
 
     public func answer(_ need: Need, allow: Bool) {
         asks.removeAll { $0.id == need.id }
@@ -90,12 +205,53 @@ public actor DemoLink: HeronLink {
 
     public func send(_ message: Outgoing) -> String {
         let agent = message.agent, text = ([message.text] + message.things.map { "[Shared: \($0.name)]" }).joined(separator: "\n")
+        if let crew = crews.first(where: { $0.id == message.session }) {
+            hear(text, in: crew)
+            return crew.id
+        }
         let id = message.session ?? "demo-\(UUID().uuidString)"
         if !chats.contains(where: { $0.id == id }) { chats.insert(Transcript(id: id, title: message.text, messages: [], busy: true, team: false), at: 0) }
         change(id) { $0.messages.append(.init(role: "user", content: text)); $0.busy = true }
         working[id] = (agent ?? "heron", "Getting ready")
+        if let ask = Self.ask(text) {
+            Task { await look(id, ask) }
+            return id
+        }
         Task { await work(id, ["Reading your notes", "Writing it down"], "This is the demo, so I made this page up. With your own computer paired, I would really do it, and bring you what I made.") }
         return id
+    }
+
+    /// What the words would have an agent ask of this phone, so each of these can be tried without a computer.
+    private static func ask(_ text: String) -> PhoneAsk? {
+        let words = Set(text.lowercased().split { !$0.isLetter }.map(String.init))
+        var ask = PhoneAsk(id: UUID().uuidString, what: "")
+        if !words.isDisjoint(with: ["arrive", "leave"]) {
+            (ask.what, ask.title, ask.place, ask.when) = ("place_job", job(in: text), "", words.contains("leave") ? "leaving" : "arriving")
+        } else if words.contains("calendar") { ask.what = "calendar" } else if !words.isDisjoint(with: ["reminder", "reminders"]) { ask.what = "reminders" } else if !words.isDisjoint(with: ["near", "nearby", "where"]) { ask.what = "place" } else if words.contains("who") {
+            (ask.what, ask.name) = ("person", text)
+        } else { return nil }
+        return ask
+    }
+
+    /// "When I arrive at the office, tell me what is open" is a job to tell what is open.
+    private static func job(in text: String) -> String {
+        let after = text.split(separator: ",", maxSplits: 1).dropFirst().first?.trimmingCharacters(in: .whitespaces) ?? ""
+        return after.isEmpty ? text : after
+    }
+
+    private var looking: [String: String] = [:]
+
+    private func look(_ id: String, _ ask: PhoneAsk) {
+        tell(HeronEvent("session", session: id))
+        looking[ask.id] = id
+        var event = HeronEvent("phone_ask")
+        event.ask = ask
+        tell(event)
+    }
+
+    public func report(_ answer: PhoneAnswer) {
+        guard answer.state != "asking", let id = looking.removeValue(forKey: answer.id) else { return }
+        say(id, answer.text.map { "This is all your computer would have got. In the demo it stays on this phone.\n\n\($0)" } ?? "All right, I'll go on without it.")
     }
 
     /// Goes through the steps, then says the answer and counts the job.
@@ -118,17 +274,40 @@ public actor DemoLink: HeronLink {
     public func say(_ said: Said) -> AsyncThrowingStream<HeronEvent, Error> {
         let lines = ["I can start on a job while we talk.", "With your own computer paired, you can ask me anything on a call.", "This is the demo, so I only have a few lines to say."]
         let line = lines[abs(said.text.count) % lines.count]
+        let card = CallCard(title: "Trip plan for Lisbon", note: "Made up, to show what a card looks like", facts: ["3 days in all", "Sintra on day 3, by train"], file: .init(name: "lisbon.md", folder: "Trips", bytes: 4_212, modified: Date.now.timeIntervalSince1970 - 5_000))
+        keep(said, line, card)
         return AsyncThrowingStream { out in
             var first = HeronEvent("verdict", session: "demo-call")
             first.agentId = said.agent
             out.yield(first)
             out.yield(HeronEvent("text", session: "demo-call", text: line))
+            var shown = HeronEvent("call_card", session: "demo-call")
+            shown.card = card
+            out.yield(shown)
             out.yield(HeronEvent("done", session: "demo-call", text: line))
             out.finish()
         }
     }
 
+    /// The call and its card stay in a conversation, as they do with a real computer.
+    private func keep(_ said: Said, _ line: String, _ card: CallCard) {
+        let id = "demo-call", show = "card-\(chats.first { $0.id == id }?.messages.count ?? 0)"
+        if !chats.contains(where: { $0.id == id }) { chats.insert(Transcript(id: id, title: "A call", messages: [], busy: false, team: false), at: 0) }
+        change(id) {
+            $0.messages += [
+                .init(role: "user", content: said.text),
+                .init(role: "assistant", content: nil, toolCalls: [.init(id: show, name: CallCard.tool)]),
+                .init(role: "tool", content: card.result, toolCallId: show),
+                .init(role: "assistant", content: line),
+            ]
+        }
+    }
+
     public func stop(_ session: String) {
+        if let talk = talks.removeValue(forKey: session) {
+            talk.cancel()
+            return rest(session, .stopped)
+        }
         working[session] = nil
         change(session) { $0.busy = false }
         tell(HeronEvent("run_end", session: session))

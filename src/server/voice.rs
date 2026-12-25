@@ -368,6 +368,8 @@ pub(super) async fn take_utterance(st: Arc<super::ServerState>, body: Value, tur
     if input.manner.call && super::chat::stop_run(&st, &routed.session.id, true).await {
         routed.session = crate::agent::Session::load(&st.app.store, &routed.session.id)?;
     }
+    let phone = body["phone"].as_str().filter(|_| turn == super::chat::Turn::PhoneCall);
+    crate::reach::for_home(&st.app.cfg().home).message_from(&routed.session.id, phone);
     routed.session.shared = shared;
     routed.session.manner = input.manner;
     let first = json!({"type": "verdict", "verdict": routed.verdict.label(), "reason": routed.verdict.reason(), "session_id": routed.session.id, "agent_id": routed.agent_id});

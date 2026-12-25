@@ -68,6 +68,17 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         return data
     }
 
+    /// Reading a large backup takes minutes, so this waits longer than other requests.
+    public func moveBackup(_ request: MoveBackupRequest) async throws -> Data {
+        let wire = request.wire
+        return try await send(wire.method, wire.path, body: wire.body, timeout: 3600)
+    }
+
+    public func crashReports(_ request: CrashReportRequest) async throws -> Data {
+        let wire = request.wire
+        return try await send(wire.method, wire.path, body: wire.body)
+    }
+
     public func phones(_ request: PhoneRequest) async throws -> Data {
         let wire = request.wire
         return try await send(wire.method, wire.path, body: wire.body?.mapValues(\.json))
@@ -400,6 +411,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     public func confirmMemory(id: Int) async throws { try await send("POST", "/memories/\(id)/confirm", body: [:]) }
     public func deleteMemory(id: Int) async throws { try await send("DELETE", "/memories/\(id)") }
+    public func restoreMemory(id: Int) async throws { try await send("POST", "/memories/\(id)/restore", body: [:]) }
     public func reviseMemory(id: Int, content: String) async throws -> Int {
         try identifier(try await send("POST", "/memories/\(id)/revise", body: ["content": content]))
     }
@@ -567,6 +579,10 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         try await send("POST", "/settings", body: ["allow_unattended_subscription": allowed])
     }
 
+    public func setSwitchAccounts(_ on: Bool) async throws {
+        try await send("POST", "/settings", body: ["switch_accounts": on])
+    }
+
     public func watching() async throws -> WatchSettings { try CoreWire.watching(try await send("GET", "/observe")) }
 
     public func setWatching(_ change: WatchChange) async throws -> WatchSettings {
@@ -674,6 +690,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     public func usage() async throws -> UsageReport { try CoreWire.usage(try await send("GET", "/usage")) }
     public func setAxiom(_ enabled: Bool) async throws -> UsageReport { try CoreWire.usage(try await send("POST", "/usage", body: ["axiom": enabled])) }
+    public func setSpending(_ change: SpendingChange) async throws -> UsageReport { try CoreWire.usage(try await send("POST", "/usage/spending", body: change.body)) }
 
     // MARK: Sandbox
 
@@ -745,6 +762,8 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func setVoice(_ voice: AgentVoice) async throws {
         try await send("POST", "/settings", body: ["voice_engine": voice.engine, "voice_id": voice.voiceID])
     }
+
+    public func setKeepWorking(_ on: Bool) async throws { try await send("POST", "/settings", body: ["keep_working": on]) }
 
     public func setConversationsExpireAfterDays(_ days: Int) async throws {
         try await send("POST", "/settings", body: ["conversations_expire_after_days": days])

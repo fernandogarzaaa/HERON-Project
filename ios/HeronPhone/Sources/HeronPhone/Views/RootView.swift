@@ -1,14 +1,15 @@
 #if os(iOS)
 import HeronAvatar
+import HeronGlance
 import HeronPush
 import LocalAuthentication
 import SwiftUI
 
 /// The whole app: pairing until there is a computer, then the lake.
 public struct RootView: View {
-    @State private var model: PhoneModel
-    @State private var call: PhoneCall
+    private let stage: Stage
     private let notifier: Notifier
+    private let keeper: GlanceKeeper
     @State private var page: LakeHome.Page?
     @State private var showsNeeds = false
     /// A pairing link opened from outside the app. It is used only after the owner says yes.
@@ -16,25 +17,26 @@ public struct RootView: View {
     @State private var offersFace = false
     @Environment(\.scenePhase) private var phase
 
-    public init(model: PhoneModel, notifier: Notifier) {
-        _model = State(initialValue: model)
-        _call = State(initialValue: PhoneCall(model))
-        self.notifier = notifier
-    }
+    public init(stage: Stage, notifier: Notifier, keeper: GlanceKeeper) { (self.stage, self.notifier, self.keeper) = (stage, notifier, keeper) }
+
+    private var model: PhoneModel { stage.model }
+    private var call: PhoneCall { stage.call }
 
     public var body: some View {
         Group {
-            if model.chosen == nil { PairView(model: model) } else { LakeHome(model: model, call: call, page: $page, showsNeeds: $showsNeeds).modifier(Around(model: model)) }
+            if model.chosen == nil { PairView(model: model) } else { LakeHome(model: model, call: call, cards: stage.cards, page: $page, showsNeeds: $showsNeeds).modifier(Around(model: model)) }
         }
         .tint(Look.accent)
         .onChange(of: phase, initial: true) { _, now in
-            if now == .active { model.resume() } else if now == .background {
-                // Nobody should be listened to who isn't looking.
-                call.end("Your call ended when you left \(AppName.text).")
-                model.pause()
+            if now == .active { stage.show(.phone) } else if now == .background {
+                stage.hide(.phone)
+                keeper.plan(model)
             }
             notifier.onScreen = now == .active ? model.chosen : nil
+            if now == .active { showAsked() }
         }
+        // Nobody touches the screen on a call, and the agent should stay in sight. In the car nobody should look.
+        .onChange(of: call.isOn) { _, on in UIApplication.running?.isIdleTimerDisabled = on && !call.isInCar }
         // Asked once there is a computer that has something to say.
         .task(id: model.pushRelay) { if model.pushRelay != nil { await notifier.turnOn() } }
         .onChange(of: notifier.token, initial: true) { _, token in model.pushToken = token }
@@ -49,24 +51,58 @@ public struct RootView: View {
                 } else if target.session != nil { page = .conversation }
             }
         }
+        // Asked for from outside the app. iOS has unlocked the phone by then.
+        .onChange(of: stage.wanted, initial: true) { _, agent in
+            guard let agent else { return }
+            stage.wanted = nil
+            // Without a computer the pairing screen is up, which is what is needed first.
+            guard model.chosen != nil else { return }
+            (page, showsNeeds, offersFace) = (nil, false, false)
+            stage.show(.phone)
+            stage.ring(agent)
+        }
         .onChange(of: model.chosen) {
-            call.end(nil)
-            guard phase == .active else { return }
-            model.resume()
-            notifier.onScreen = model.chosen
+            stage.switched()
+            if phase == .active { notifier.onScreen = model.chosen }
         }
         .onChange(of: "\(model.status == .awake) \(model.asksAI) \(page == nil)") { offerFace() }
+        // The computers first, so nothing is kept about one that is gone.
+        .onChange(of: Paired(model), initial: true) { _, now in keeper.follow(chosen: now.chosen, paired: now.ids) }
+        .onChange(of: model.glance) { keeper.keep(model) }
+        .onChange(of: keeper.asked) { showAsked() }
         .onOpenURL { url in
             page = nil
+            // A widget. Every other link is for pairing, which asks first.
+            if GlanceLink.isNeeds(url) { return showNeeds() }
             offered = PairLink(url.absoluteString)
         }
         .modifier(PairQuestion(model: model, offered: $offered))
         .sheet(isPresented: $offersFace) { ApproveSetup(model: model) }
     }
 
+    private struct Paired: Equatable {
+        let chosen: String?, ids: [String]
+        @MainActor init(_ model: PhoneModel) { (chosen, ids) = (model.chosen, model.computers.map(\.id)) }
+    }
+
+    private func showNeeds(first need: String? = nil) {
+        guard model.chosen != nil else { return }
+        model.askedFor = need
+        Task {
+            await model.refresh()
+            page = nil
+            showsNeeds = true
+        }
+    }
+
+    /// What the owner chose to answer here, on the Watch.
+    private func showAsked() {
+        if phase == .active, let need = keeper.takeAsked() { showNeeds(first: need) }
+    }
+
     /// Once for each computer, when nothing else is on screen.
     private func offerFace() {
-        guard model.status == .awake, !model.asksAI, page == nil, model.canSign, model.approving == .off, let id = model.chosen else { return }
+        guard model.status == .awake, !model.asksAI, page == nil, !call.isOn, !call.isConnecting, !stage.isRinging, model.canSign, model.approving == .off, let id = model.chosen else { return }
         let asked = "face-offered-\(id)"
         guard !UserDefaults.standard.bool(forKey: asked) else { return }
         UserDefaults.standard.set(true, forKey: asked)
