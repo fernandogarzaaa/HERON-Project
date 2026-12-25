@@ -191,6 +191,8 @@ All routes in this design sit under `/api` (`src/server.rs:289`); the short form
   "session_id": "..." (optional),        // owner's current conversation
   "utterance": { "start_ms": i64, "end_ms": i64 },   // host clock, see "Clock" below
   "last_playback_end_ms": i64 (optional),            // when AudioOut last went silent
+  "overlaps_playback": bool (optional),  // Heron's voice played during the utterance itself: a desk turn is dropped
+  "others_playing": bool (optional),     // another app played sound: a desk follow-up needs a name
   "heron_speaking": bool,                // true if any playback overlapped [start_ms - 500, end_ms]
   "evidence": {                          // absent when Agent Link is off or before enrollment
      "faces_min": u8, "faces_max": u8,   // min and max face count over frames sampled in the span
@@ -311,6 +313,7 @@ If Swift has not posted a frame within 5 seconds of `look_request`, `camera_look
 **In Swift.** `Voice/AudioOut.swift` owns one `AVAudioEngine` that is shared with capture:
 
 *   `inputNode.setVoiceProcessingEnabled(true)` turns on Apple's echo canceller, which then knows what is playing.
+    (Since 0.4.2 only Talk does: it lowers other apps' sound, so hands-free listening reads the microphone directly.)
 *   Playback uses an `AVAudioPlayerNode` fed by the PCM stream.
 *   It records `[start, end]` spans of playback for `heron_speaking` and `last_playback_end_ms`.
 *   **Fallback:** `AVSpeechSynthesizer` when the core reports Kokoro unavailable (every Intel Mac) or the request fails. Its output is rendered with `AVSpeechSynthesizer.write(_:toBufferCallback:)` into the same player node, so the echo canceller and the playback spans cover it too. The Settings voice row shows "Using the Mac's voice: <reason>".

@@ -51,6 +51,9 @@ enum Cmd {
         /// Work in a new copy of this git project, so the project itself does not change
         #[arg(long, conflicts_with = "session")]
         copy: bool,
+        /// Start the copy from this branch, here or on the project's remote
+        #[arg(long, requires = "copy", value_name = "BRANCH")]
+        from: Option<String>,
     },
     /// Copies of a project that conversations work in: see, save, bring in, publish, throw away
     Copy {
@@ -156,6 +159,15 @@ enum Cmd {
     },
     /// Show recent outbound network destinations
     Egress,
+    /// Show what Heron changed in the last 30 days, and take changes back
+    Changes {
+        /// Take back the change with this number (repeat for more)
+        #[arg(long, value_name = "NUMBER")]
+        undo: Vec<i64>,
+        /// Show only what can be taken back now
+        #[arg(long)]
+        undoable: bool,
+    },
     /// Put back the files one run wrote or edited
     UndoRun {
         /// The run's id
@@ -1843,7 +1855,7 @@ async fn real_main() -> Result<()> {
             };
             repl(app, session).await
         }
-        Cmd::Run { prompt, session, copy } => {
+        Cmd::Run { prompt, session, copy, from } => {
             let mut text = prompt.join(" ");
             if !std::io::stdin().is_terminal() {
                 let mut piped = String::new();
@@ -1860,7 +1872,7 @@ async fn real_main() -> Result<()> {
                 None => Session::create(&app.store, "")?,
             };
             if copy {
-                let (made, uncommitted) = heron::project_copy::create(&app.store, &app.cfg(), &session.id, &app.workspace, &heron::util::preview(&text, 40))?;
+                let (made, uncommitted) = heron::project_copy::create_from(&app.store, &app.cfg(), &session.id, &app.workspace, &heron::util::preview(&text, 40), from.as_deref())?;
                 app.store.set_session_title(&session.id, &heron::util::preview(&text, 60))?;
                 eprintln!("Working in a copy: {}\nConversation {}. See its changes with `heron copy show {}`.", made.path.display(), session.id, &session.id[..8]);
                 if uncommitted > 0 {
@@ -1966,6 +1978,35 @@ async fn real_main() -> Result<()> {
                 }
             }
             println!("\nSet limits in the app (Usage), or daily_token_limit / monthly_token_limit under [agent] in the config file.");
+            Ok(())
+        }
+        Cmd::Changes { undo, undoable } => {
+            use heron::changes::{self, State};
+            if !undo.is_empty() {
+                let taken = changes::undo(&app.cfg(), &app.store, &undo)?;
+                for t in &taken {
+                    match &t.why {
+                        None => println!("took back change {}", t.id),
+                        Some(why) => println!("left change {} alone: {why}", t.id),
+                    }
+                }
+                if taken.iter().any(|t| !t.undone) {
+                    std::process::exit(1);
+                }
+                return Ok(());
+            }
+            let page = changes::list(&app.cfg(), &app.store, &changes::Ask { limit: 50, undoable, ..Default::default() })?;
+            if page.changes.is_empty() {
+                println!("{}", if undoable { "nothing to take back" } else { "Heron has changed nothing in the last 30 days" });
+            }
+            for c in page.changes {
+                let state = match c.state {
+                    State::Available => format!("heron changes --undo {}", c.row.id),
+                    State::Undone(_) => "taken back".into(),
+                    State::Blocked(why) | State::Never(why) => why,
+                };
+                println!("{}  {}\n  {state}", fmt_ts(c.row.ts), c.title);
+            }
             Ok(())
         }
         Cmd::UndoRun { run_id, restore_anyway } => {

@@ -110,6 +110,22 @@ nav [data-view="usage"]{margin-top:12px}
 .runs button:hover{background:var(--hover)}
 .runs b{flex:1;min-width:0;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .runs span,.runs time{flex:none;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.ch-only{display:inline-flex;gap:8px;align-items:center;margin:0 0 6px;font-size:14px;color:var(--ink2);min-height:32px}
+.ch-only input{width:16px;height:16px;accent-color:var(--slate)}
+.ch-day{font:600 13px/1.4 var(--sans);color:var(--muted);margin:18px 0 8px}
+.ch-job{border:1px solid var(--line);border-radius:10px;background:var(--surface);margin:0 0 10px;overflow:hidden}
+.ch-job header{display:flex;gap:12px;align-items:center;padding:8px 14px;border-bottom:1px solid var(--line);min-height:44px}
+.ch-job header b{flex:1;min-width:0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ch-job ul{list-style:none;margin:0;padding:0}
+.ch-job li{display:flex;gap:12px;align-items:center;padding:9px 14px;min-height:46px}
+.ch-job li+li{border-top:1px solid var(--line)}
+.ch-job li>div{flex:1;min-width:0}
+.ch-job li p{margin:0;overflow-wrap:anywhere}
+.ch-job li small{display:block;color:var(--muted);font-size:13px;line-height:1.45;overflow-wrap:anywhere}
+.ch-job .btn{flex:none;padding:4px 12px;font-size:13.5px}
+.ch-diff{margin:0 0 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface);overflow:auto;max-height:320px;font:12.5px/1.55 var(--mono)}
+.ch-diff div{padding:0 12px;white-space:pre;width:max-content;min-width:100%}
+.ch-diff .a{background:var(--ok-soft);color:var(--ok)}.ch-diff .r{background:var(--danger-soft);color:var(--danger)}.ch-diff .h{color:var(--muted)}
 .sessions p{color:var(--muted);font-size:13.5px;padding:4px 10px;margin:0}
 .rail footer{font-size:12.5px;color:var(--ink2);padding:10px 10px 0;border-top:1px solid var(--line);margin-top:8px;overflow-wrap:anywhere}
 
@@ -876,6 +892,12 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 
   <section class="view page" id="v-activity" hidden><div class="col" style="max-width:980px">
     <h2>Activity log</h2>
+    <h3>What Heron changed</h3>
+    <p>The last 30 days. Undo puts a change back only while it is still as Heron left it, so nothing you did since is lost.</p>
+    <label class="ch-only"><input type="checkbox" id="ch-only"> Show only what can be undone</label>
+    <p class="note" id="ch-run" hidden></p>
+    <div id="changes" aria-live="polite"></div>
+    <button class="btn quiet" id="ch-more" type="button" hidden>Show older changes</button>
     <h3>Heron's own runs</h3>
     <p>Scheduled jobs, automations and work Heron started by itself. Open one to read the whole conversation.</p>
     <ul class="runs" id="runs"></ul>
@@ -2296,8 +2318,72 @@ function details(args) {
   const td = el('td', 'm'), short = argSummary(args), line = short.split('\n')[0]; if (!short || !args) { td.textContent = args; return td; }
   const d = el('details'); d.append(el('summary', '', line), el('pre', '', args)); td.append(d); return td;
 }
+// ----- what Heron changed, and taking it back -----
+let changesNext = null, changesRun = null, changesShown = [], changesTurn = 0;
+const dayName = ts => { const d = new Date(ts * 1000), days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) / 864e5); return days === 0 ? 'Today' : days === 1 ? 'Yesterday' : d.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' }); };
+const clock = ts => new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+// Another page can open the timeline at one job: showChanges('turn:…').
+function showChanges(run) { changesRun = run || null; if (run) $('#ch-only').checked = false; show('activity'); }
+async function loadChanges(more) {
+  const turn = ++changesTurn, q = new URLSearchParams({ limit: '100' });
+  if (more && changesNext) q.set('before', changesNext); if (changesRun) q.set('run', changesRun); if ($('#ch-only').checked) q.set('undoable', 'true');
+  const page = await api('/changes?' + q); if (turn !== changesTurn) return;
+  changesShown = more ? changesShown.concat(page.changes) : page.changes; changesNext = page.next; renderChanges();
+}
+function renderChanges() {
+  const box = $('#changes'), note = $('#ch-run'); box.replaceChildren(); note.replaceChildren(); note.hidden = !changesRun;
+  if (changesRun) note.append('Showing one job. ', button('Show everything', true, () => { changesRun = null; loadChanges(); }));
+  if (!changesShown.length) box.append(el('p', 'blank', changesNext ? 'Nothing in the newest changes. Older ones may have some.' : $('#ch-only').checked ? 'Nothing can be undone right now.' : 'Nothing yet. Files, tasks, reminders and anything else Heron changes appear here.'));
+  let day, job, card, list;
+  for (const c of changesShown) {
+    const d = dayName(c.ts); if (d !== day) { box.append(el('h4', 'ch-day', d)); day = d; job = null; }
+    const k = c.run_id + '\n' + c.session_id;
+    if (k !== job) { job = k; card = el('section', 'ch-job'); const h = el('header'), name = (c.job || 'Untitled').replace(/^[⏰⚙✦]\uFE0F?\s*/u, ''); h.append(el('b', '', name)); list = el('ul'); card.setAttribute('aria-label', name); card.append(h, list); card.items = []; box.append(card); }
+    card.items.push(c); list.append(changeRow(c));
+    // Changes to one file wait for each other, so "Undo all" also asks for the ones in the way. The core leaves alone what it must.
+    const all = card.items.filter(i => i.undo === 'available' || i.undo === 'blocked'), head = card.firstChild; head.querySelector('.btn')?.remove();
+    if (all.length > 1 && all.some(i => i.undo === 'available')) { const items = card.items; head.append(button('Undo all…', true, () => undoChanges(items.filter(i => i.undo === 'available' || i.undo === 'blocked'), name(items)))); }
+  }
+  function name(items) { return items[0].job || 'this job'; }
+  $('#ch-more').hidden = !changesNext;
+}
+function changeRow(c) {
+  const li = el('li'), text = el('div'), under = [clock(c.ts)]; text.append(el('p', '', c.title));
+  if (!c.finished) under.push('Stopped before it finished'); if (c.undo === 'blocked' || c.undo === 'never') under.push(c.why);
+  const small = el('small', '', under.join('. ')); if (c.path) small.title = c.path; text.append(small); li.append(text);
+  if (c.outside) li.append(el('span', 'tag', 'Outside content'));
+  if (c.undo === 'available') { const b = button('Undo…', true, () => undoChanges([c])); b.setAttribute('aria-label', 'Undo: ' + c.title); li.append(b); }
+  else if (c.undo === 'undone') li.append(el('span', 'tag', 'Undone'));
+  return li;
+}
+function diffBox(f) {
+  const out = []; if (f.note) out.push(el('p', 'note', f.note)); if (!f.lines.length) return out;
+  const box = el('div', 'ch-diff'); box.tabIndex = 0; box.setAttribute('role', 'region'); box.setAttribute('aria-label', `What changes in ${f.path}: ${f.added} lines come back, ${f.removed} go`);
+  for (const l of f.lines) box.append(el('div', l.startsWith('@@') ? 'h' : l[0] === '+' ? 'a' : l[0] === '-' ? 'r' : '', l || ' '));
+  out.push(box); if (f.truncated) out.push(el('p', 'note', 'Only the first part is shown.')); return out;
+}
+// Shows what would happen first. Nothing changes until the second press.
+async function undoChanges(items, job) {
+  const one = items.length === 1, s = sheet(one ? 'Undo this change?' : `Undo what Heron did in “${job}”?`, one ? items[0].title : 'Newest first. Anything changed since is left alone.'), body = el('div');
+  const go = button(one ? 'Undo this change' : 'Undo all', false, async () => {
+    go.disabled = true; s.fail('');
+    try {
+      const { results } = await api('/changes/undo', { method: 'POST', body: { ids: items.map(i => i.id) } }); if (!s.live()) return loadChanges();
+      const done = results.filter(r => r.undone), left = results.filter(r => !r.undone);
+      body.replaceChildren(el('p', '', done.length ? `Took back ${done.length === 1 ? '1 change' : done.length + ' changes'}.` : 'Nothing was taken back.'));
+      for (const r of left) body.append(el('p', 'note', `Not undone: ${items.find(i => i.id === r.id)?.title || 'a change'}. ${r.why}`));
+      go.remove(); await loadChanges();
+    } catch (e) { go.disabled = false; s.fail(e.message); }
+  });
+  s.add(body); s.end(go);
+  if (!one) { const ul = el('ul'); for (const i of items) ul.append(el('li', '', i.title)); return body.append(ul); }
+  body.append(el('p', 'note', 'Looking at what would change…')); go.disabled = true;
+  try { const p = await api(`/changes/${items[0].id}/preview`); if (!s.live()) return; const say = el('p', '', p.text); say.style.whiteSpace = 'pre-line'; body.replaceChildren(say, ...p.files.flatMap(diffBox)); go.disabled = false; }
+  catch (e) { if (s.live()) { body.replaceChildren(); s.fail(e.message); loadChanges(); } }
+}
+$('#ch-only').onchange = () => loadChanges().catch(e => alert(e.message)); $('#ch-more').onclick = () => loadChanges(true).catch(e => alert(e.message));
 async function loadActivity() {
-  await renderRuns();
+  await loadChanges(); await renderRuns();
   const log = await api('/audit'); const items = log.entries; const box = $('#audit'); box.replaceChildren();
   if (!items.length) return box.append(el('p', 'blank', 'Nothing yet. Actions appear here as Heron works.'));
   const seal = el('p', 'note', log.intact ? `The log is intact: ${log.checked.toLocaleString()} entries checked, none altered or removed.` : 'Warning: this log has been altered outside Heron. Entries may have been changed or removed.'); if (!log.intact) seal.style.color = 'var(--danger)'; box.append(seal);

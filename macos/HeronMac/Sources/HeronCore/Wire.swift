@@ -70,6 +70,8 @@ public enum CoreWire {
         if let sessionID { body["session_id"] = sessionID }
         if let agent = agent?.trimmingCharacters(in: .whitespacesAndNewlines), !agent.isEmpty { body["agent_id"] = agent }
         if let last = u.lastPlaybackEndMs { body["last_playback_end_ms"] = last }
+        if u.overlapsPlayback { body["overlaps_playback"] = true }
+        if u.othersPlaying { body["others_playing"] = true }
         if let evidence = u.evidence { body["evidence"] = evidence.wire }
         if !u.attachments.isEmpty { body["attachments"] = u.attachments.map(\.wire) }
         if u.isCall { body["call"] = true }
