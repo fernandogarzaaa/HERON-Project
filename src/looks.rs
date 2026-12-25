@@ -337,11 +337,12 @@ mod tests {
     #[test]
     fn every_app_draws_the_same_characters() {
         let script = include_str!("../shared/HeronAvatar/Characters/characters.js");
+        let room = include_str!("../shared/HeronAvatar/Characters/room.js");
         let pictures = include_str!("../shared/HeronAvatar/Characters/pictures.json");
         // Git may check text out with other line ends on Windows.
         let plain = |text: &str| text.replace("\r\n", "\n");
         let swift = plain(include_str!("../shared/HeronAvatar/Sources/HeronAvatar/CharacterFiles.swift"));
-        assert!(swift.contains(&plain(script)) && swift.contains(&plain(pictures)), "run scripts/embed-characters.sh");
+        assert!(swift.contains(&plain(script)) && swift.contains(&plain(room)) && swift.contains(&plain(pictures)), "run scripts/embed-characters.sh");
         for (name, known) in [("hat", HATS), ("glasses", GLASSES), ("face", FACES), ("wear", WEAR), ("hair", HAIR)] {
             for choice in known.iter().filter(|c| !["none", "short"].contains(c)) {
                 assert!(script.contains(&format!("'{choice}'")), "{name}: {choice} is not drawn");

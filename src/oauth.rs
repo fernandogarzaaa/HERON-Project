@@ -985,6 +985,8 @@ pub fn disconnect(app: &App, account: &AccountRef) -> Result<(usize, usize)> {
     let cfg = app.cfg();
     cfg.delete_vault_only_secret(&account.record_key())?;
     let (mut items, mut memories) = clear_sources(app, &[&account.mail_source(), &account.calendar_source()])?;
+    crate::followups::forget_origin(&app.store, &account.mail_source())?;
+    crate::money::forget_origin(&app.store, &account.mail_source())?;
     registry_remove(&cfg, account)?;
     if legacy_entry(&cfg, account.provider)?.is_some_and(|legacy| legacy.target(account.provider) == *account) {
         let (i, m) = remove_old_data(app, account.provider)?;
@@ -1159,8 +1161,10 @@ async fn google_calendar(http: &ProviderHttp, token: &str) -> Result<Vec<Record>
         } else {
             crate::sources::organizer_marker(organizer["email"].as_str().unwrap_or(""), &[])
         };
+        let me = item["attendees"].as_array().into_iter().flatten().find(|a| a["self"].as_bool() == Some(true));
+        let reply = crate::sources::reply_marker(me.and_then(|a| a["responseStatus"].as_str()).unwrap_or(""));
         out.push(Record {id, title: preview(&string(item, "summary"), 250),
-            body: format!("When: {}\nWhere: {}\nNotes: {}{marker}", start, preview(&string(item, "location"), 300), preview(&string(item, "description"), 1000)),
+            body: format!("When: {}\nWhere: {}\nNotes: {}{marker}{reply}", start, preview(&string(item, "location"), 300), preview(&string(item, "description"), 1000)),
             timestamp: parse_time(start)});
     }
     Ok(out)
@@ -1183,7 +1187,7 @@ async fn microsoft_calendar(http: &ProviderHttp, token: &str) -> Result<Vec<Reco
     let start = from.to_rfc3339();
     let end = until.to_rfc3339();
     let list = get_json(http, token, "https://graph.microsoft.com/v1.0/me/calendarView",
-        &[("startDateTime", &start), ("endDateTime", &end), ("$top", "50"), ("$select", "id,subject,start,end,location,isOrganizer,organizer")]).await?;
+        &[("startDateTime", &start), ("endDateTime", &end), ("$top", "50"), ("$select", "id,subject,start,end,location,isOrganizer,organizer,responseStatus")]).await?;
     let mut out = vec![];
     for item in list["value"].as_array().into_iter().flatten().take(50) {
         let id = string(item, "id"); if id.is_empty() { continue; }
@@ -1193,12 +1197,18 @@ async fn microsoft_calendar(http: &ProviderHttp, token: &str) -> Result<Vec<Reco
         } else {
             crate::sources::organizer_marker(item["organizer"]["emailAddress"]["address"].as_str().unwrap_or(""), &[])
         };
+        let reply = crate::sources::reply_marker(item["responseStatus"]["response"].as_str().unwrap_or(""));
         out.push(Record {id, title: preview(&string(item, "subject"), 250),
-            body: format!("When: {} ({})\nWhere: {}{marker}", when, item["start"]["timeZone"].as_str().unwrap_or("UTC"), preview(item["location"]["displayName"].as_str().unwrap_or_default(), 300)),
+            body: format!("When: {} ({})\nWhere: {}{marker}{reply}", when, item["start"]["timeZone"].as_str().unwrap_or("UTC"), preview(item["location"]["displayName"].as_str().unwrap_or_default(), 300)),
             timestamp: parse_time(when)});
     }
     Ok(out)
 }
+
+mod sent;
+pub(crate) use sent::{answered, sent, Sent};
+mod bills;
+pub(crate) use bills::bills;
 
 fn sync_lock(account: &AccountRef) -> Arc<tokio::sync::Mutex<()>> {
     SYNC_LOCKS.lock().unwrap_or_else(|e| e.into_inner()).entry(account.lock_key()).or_default().clone()

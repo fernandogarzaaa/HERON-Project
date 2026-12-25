@@ -123,12 +123,17 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func evolution(_ request: EvolutionRequest) async throws -> Data { try await current().evolution(request) }
     public func office(_ request: OfficeRequest) async throws -> Data { try await current().office(request) }
+    public func recap(_ request: RecapRequest) async throws -> Data { try await current().recap(request) }
     public func teams(_ request: TeamRequest) async throws -> Data { try await current().teams(request) }
     public func passwords(_ request: PasswordRequest) async throws -> Data { try await current().passwords(request) }
     public func artifacts(_ request: ArtifactRequest) async throws -> Data { try await current().artifacts(request) }
     public func calls(_ request: CallRequest) async throws -> Data { try await current().calls(request) }
+    public func followUps(_ request: FollowUpRequest) async throws -> Data { try await current().followUps(request) }
+    public func bills(_ request: BillRequest) async throws -> Data { try await current().bills(request) }
     public func inherit(_ request: InheritRequest) async throws -> Data { try await current().inherit(request) }
     public func phones(_ request: PhoneRequest) async throws -> Data { try await current().phones(request) }
+    public func incomingCalls(_ request: IncomingCallRequest) async throws -> Data { try await current().incomingCalls(request) }
+    public func work(_ request: WorkRequest) async throws -> Data { try await current().work(request) }
     public func copies(_ request: CopyRequest) async throws -> Data { try await current().copies(request) }
     public func changes(_ request: ChangeRequest) async throws -> Data { try await current().changes(request) }
     public func moveBackup(_ request: MoveBackupRequest) async throws -> Data { try await current().moveBackup(request) }
@@ -164,6 +169,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func liveApprovals() async throws -> [ApprovalRequest] { try await current().liveApprovals() }
     public func answerParked(id: Int, card: String, action: ParkedAction) async throws { try await current().answerParked(id: id, card: card, action: action) }
     public func setMode(_ mode: PermissionMode) async throws { try await current().setMode(mode) }
+    public func setUnrestricted(_ on: Bool) async throws { try await current().setUnrestricted(on) }
     public func setPaused(_ paused: Bool) async throws { try await current().setPaused(paused) }
     public func setOrganismPaused(_ id: String, _ paused: Bool) async throws { try await current().setOrganismPaused(id, paused) }
     public func today() async throws -> TodaySummary { try await current().today() }
@@ -188,6 +194,9 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func schedules() async throws -> [ScheduleItem] { try await current().schedules() }
     public func runSchedule(id: Int) async throws { try await current().runSchedule(id: id) }
     public func setScheduleEnabled(id: Int, enabled: Bool) async throws { try await current().setScheduleEnabled(id: id, enabled: enabled) }
+    public func deleteSchedule(id: Int) async throws { try await current().deleteSchedule(id: id) }
+    public func lookAtPage(url: String) async throws -> PagePreview { try await current().lookAtPage(url: url) }
+    public func addPageWatch(_ draft: PageWatchDraft) async throws { try await current().addPageWatch(draft) }
     public func audit() async throws -> AuditLog { try await current().audit() }
     public func egress() async throws -> [EgressEntry] { try await current().egress() }
     public func runs() async throws -> [RunSummary] { try await current().runs() }
@@ -268,6 +277,8 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func setSpending(_ change: SpendingChange) async throws -> UsageReport { try await current().setSpending(change) }
     public func toolchain() async throws -> ToolchainStatus { try await current().toolchain() }
     public func trustToolchain(since: Int?) async throws -> ToolchainStatus { try await current().trustToolchain(since: since) }
+    public func setWorkFolders(_ folders: [String]) async throws { try await current().setWorkFolders(folders) }
+    public func setAskOutsideSandbox(_ on: Bool) async throws { try await current().setAskOutsideSandbox(on) }
     public func setSandbox(egress: String, hosts: [String], denyPorts: [Int], maxRepeats: Int) async throws {
         try await current().setSandbox(egress: egress, hosts: hosts, denyPorts: denyPorts, maxRepeats: maxRepeats)
     }

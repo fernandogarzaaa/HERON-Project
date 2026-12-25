@@ -29,7 +29,13 @@ public final class AgentsStore {
     public var draftExpertise = ""
     public private(set) var starters: [AgentStarter] = []
 
-    public init(client: any CoreClientProtocol) { self.client = client }
+    /// Who leads the work of the agent in the editor, and its check.
+    public let work: WorkStore
+
+    public init(client: any CoreClientProtocol) {
+        self.client = client
+        work = WorkStore(client: client)
+    }
 
     public func load() async {
         loadState = .loading
@@ -132,6 +138,8 @@ public final class AgentsStore {
         }
         do {
             _ = try await client.editAgent(id: id, instructions: draftInstructions, ceiling: ceiling, voice: draftVoice, model: model, account: draftAccount, identity: draftIdentity)
+            // After the account: which harness fits depends on it. The editor stays open and shows why it could not.
+            guard await work.save() else { return await load() }
             editingID = nil
             saveError = nil
             await load()

@@ -1,6 +1,7 @@
 import XCTest
 import SwiftUI
 import simd
+import HeronAvatar
 import HeronCore
 @testable import HeronUI
 
@@ -129,16 +130,24 @@ final class OfficeTests: XCTestCase {
         XCTAssertEqual(stage.whereabouts(of: "juno")?.at, juno.at, "no one wanders")
     }
 
-    func test_thereIsAWayBetweenAllPlacesAndItGoesRoundTheFurniture() {
-        let room = OfficeRoom(rows: 3, night: false)
+    func test_thereIsAWayBetweenAllPlacesInEveryStyle() throws {
+        let planner = OfficePlanner.shared
+        for style in planner.choices.styles {
+            let plan = planner.style(planner.first, style.key, furniture: true)
+            checkWays(OfficeRoom(try XCTUnwrap(planner.build(plan, rows: 3, night: false), style.key), night: false), style.key)
+        }
+    }
+
+    private func checkWays(_ room: OfficeRoom, _ style: String) {
+        XCTAssertEqual(room.desks.count, 12, style)
         let spots = room.desks.map(\.spot) + room.seats + room.rests + room.waits
         let start = room.waits[0].from
         for spot in spots {
             let way = room.paths.way(from: start, to: spot.from)
-            if simd_distance(start, spot.from) > 0.5 { XCTAssertFalse(way.isEmpty, "no way to \(spot.from)") }
+            if simd_distance(start, spot.from) > 0.5 { XCTAssertFalse(way.isEmpty, "\(style): no way to \(spot.from)") }
             var from = way.first ?? start
             for to in way.dropFirst() {
-                for step in 0...20 { XCTAssertTrue(room.paths.isOpen(from + (to - from) * (Float(step) / 20)), "through the furniture near \(to)") }
+                for step in 0...20 { XCTAssertTrue(room.paths.isOpen(from + (to - from) * (Float(step) / 20)), "\(style): through the furniture near \(to)") }
                 from = to
             }
         }
@@ -154,7 +163,7 @@ final class OfficeTests: XCTestCase {
             case .describe:
                 await sent.add(request)
                 return Data(##"{"look":{"body":"fox","color":"#b5452c","wear":"cape"},"note":"Gold is kept for what waits for you."}"##.utf8)
-            case .wear:
+            default:
                 await sent.add(request)
                 return Data("{}".utf8)
             }
@@ -224,6 +233,188 @@ final class OfficeTests: XCTestCase {
         }
     }
 
+    // MARK: The owner's own room
+
+    func test_theRoomIsLoadedChangedUndoneAndSavedWithOnlyWhatDiffers() async throws {
+        let (client, model) = try await makeModel()
+        let sent = Sent()
+        client.interceptOffice { request in
+            if request == .room { return Data(#"{"plan":{"style":"seaside"}}"#.utf8) }
+            await sent.add(request)
+            return Data("{}".utf8)
+        }
+        let room = model.office.room
+        room.edit()
+        XCTAssertFalse(room.isEditing, "a room that was not read yet can't be changed, so it is never written over")
+        await room.load()
+        XCTAssertEqual(room.plan?.style, "seaside")
+        room.edit()
+        XCTAssertFalse(room.canUndo)
+        XCTAssertFalse(room.isArranged)
+
+        room.style("cabin")
+        XCTAssertEqual(room.plan?.style, "cabin")
+        room.undo()
+        XCTAssertEqual(room.plan?.style, "seaside")
+        room.redo()
+        XCTAssertEqual(room.plan?.style, "cabin")
+        await room.settle()
+        let saved = await sent.all
+        XCTAssertEqual(saved.count, 1, "the changes in between are not sent")
+        guard case .arrange(let plan)? = saved.first else { return XCTFail("nothing was saved") }
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: plan) as? [String: String], ["style": "cabin"])
+        room.finish()
+        XCTAssertFalse(room.isEditing)
+        XCTAssertFalse(room.canUndo)
+    }
+
+    func test_furnitureIsAddedMovedAndTakenOutButDesksStay() async throws {
+        let (client, model) = try await makeModel()
+        client.interceptOffice { $0 == .room ? Data(#"{"plan":{"style":"lakeside"}}"#.utf8) : Data("{}".utf8) }
+        let room = model.office.room
+        await room.load()
+        room.edit()
+        let before = room.standing.count
+        room.add("beanbag")
+        let bag = try XCTUnwrap(room.pickedPiece, "a new piece is chosen, ready to be moved")
+        XCTAssertEqual(bag.kind, "beanbag")
+        XCTAssertEqual(room.standing.count, before + 1)
+        XCTAssertTrue(room.isArranged)
+
+        let desk = try XCTUnwrap(room.standing.first { $0.kind == "desk" })
+        let here = room.plan
+        XCTAssertFalse(room.move(bag.id, x: desk.x, z: desk.z), "not on top of a desk")
+        XCTAssertFalse(room.note.isEmpty, "and it says why")
+        XCTAssertEqual(room.plan, here)
+
+        room.paint("#ffd700")
+        XCTAssertNotEqual(room.pickedPiece?.color, "#ffd700", "gold is kept for who waits")
+        room.remove()
+        XCTAssertNil(room.picked)
+        XCTAssertEqual(room.standing.count, before)
+        room.pick(desk.id)
+        room.remove()
+        XCTAssertTrue(room.standing.contains { $0.id == desk.id }, "agents need their desks")
+    }
+
+    func test_wordsChangeTheRoomAndAFailureChangesNothing() async throws {
+        let (client, model) = try await makeModel()
+        let room = model.office.room
+        client.interceptOffice { request in
+            switch request {
+            case .room: return Data(#"{"plan":{"style":"lakeside"}}"#.utf8)
+            case .redecorate(let words, _):
+                if words == "fail" { throw CoreError.failed("The model did not answer.") }
+                return words == "nothing" ? Data(#"{"change":null,"note":"Heron can't change the weather."}"#.utf8) : Data(#"{"change":{"style":"loft","add":[{"kind":"pingpong"}]},"note":""}"#.utf8)
+            default: return Data("{}".utf8)
+            }
+        }
+        await room.load()
+        room.edit()
+        let first = room.plan
+        let failed = await room.ask("fail")
+        XCTAssertFalse(failed)
+        XCTAssertTrue(try XCTUnwrap(room.failure).contains("The model did not answer."))
+        let same = await room.ask("nothing")
+        XCTAssertFalse(same)
+        XCTAssertEqual(room.note, "Heron can't change the weather.")
+        XCTAssertEqual(room.plan, first)
+        let changed = await room.ask("a loft with a ping-pong table")
+        XCTAssertTrue(changed)
+        XCTAssertEqual(room.plan?.style, "loft")
+        XCTAssertTrue(room.standing.contains { $0.kind == "pingpong" })
+        XCTAssertFalse(room.isAsking)
+        room.undo()
+        XCTAssertEqual(room.plan, first, "one Undo takes it all back")
+    }
+
+    func test_aRoomThatWasNotSavedSaysSoAndIsTriedAgain() async throws {
+        let (client, model) = try await makeModel()
+        let room = model.office.room
+        client.interceptOffice { request in
+            if request == .room { return Data(#"{"plan":{"style":"lakeside"}}"#.utf8) }
+            throw CoreError.failed("disk full")
+        }
+        await room.load()
+        room.edit()
+        room.style("garden")
+        await room.settle()
+        XCTAssertNotNil(room.failure)
+        let sent = Sent()
+        client.interceptOffice { request in
+            await sent.add(request)
+            return Data("{}".utf8)
+        }
+        await room.load()
+        XCTAssertEqual(room.plan?.style, "garden", "what is on screen is newer than what the core has")
+        await room.settle()
+        let again = await sent.all
+        XCTAssertEqual(again.count, 1)
+        XCTAssertNil(room.failure)
+    }
+
+    func test_agentsKeepTheirPlacesWhenTheRoomChanges() async throws {
+        let (_, model) = try await makeModel()
+        await model.office.load()
+        let stage = OfficeStage(night: false, still: false)
+        stage.update(model.office.now)
+        settle(stage, seconds: 1)
+        let desk = try XCTUnwrap(stage.whereabouts(of: "ada")?.spot)
+        var plan = stage.plan
+        plan.wallColor = "mint"
+        stage.arrange(plan)
+        XCTAssertEqual(stage.whereabouts(of: "ada")?.spot, desk)
+        stage.arrange(OfficePlanner.shared.style(plan, "space", furniture: true))
+        settle(stage, seconds: 1)
+        XCTAssertTrue(stage.room.waits.contains(try XCTUnwrap(stage.whereabouts(of: "mango")?.spot)))
+        XCTAssertTrue(stage.room.desks.map(\.spot).contains(try XCTUnwrap(stage.whereabouts(of: "ada")?.spot)))
+    }
+
+    func test_aSmallerTeamStillHasADeskEach() async throws {
+        let (_, model) = try await makeModel()
+        await model.office.load()
+        var now = model.office.now
+        let one = try XCTUnwrap(now.agents.first { $0.id == "ada" })
+        now.agents = (0..<12).map { i in
+            var agent = one
+            agent.id = "a\(i)"
+            return agent
+        }
+        let stage = OfficeStage(night: false, still: true)
+        stage.update(now)
+        XCTAssertEqual(stage.room.desks.count, 12)
+        // The ones at the front leave, so everyone who stays had a desk further back or beyond the smaller room.
+        now.agents.removeFirst(6)
+        stage.update(now)
+        stage.frame(1 / 60)
+        XCTAssertEqual(stage.room.desks.count, 8)
+        let keys = try now.agents.map { try XCTUnwrap(stage.whereabouts(of: $0.id)?.spot).key }
+        XCTAssertEqual(Set(keys).count, 6, "nobody shares a desk")
+        now.agents = []
+        stage.update(now)
+        stage.frame(1 / 60)
+    }
+
+    func test_aPieceIsFoundUnderThePointerAndTheFloorBehindIt() async throws {
+        let stage = OfficeStage(night: false, still: true)
+        stage.resize(CGSize(width: 1200, height: 760))
+        stage.frame(1 / 60)
+        let bounds = stage.room.bounds
+        var found: Set<String> = []
+        for x in stride(from: 20, to: 1200, by: 20) {
+            for y in stride(from: 20, to: 760, by: 20) {
+                if let id = stage.piece(at: CGPoint(x: x, y: y)) { found.insert(id) }
+            }
+        }
+        XCTAssertGreaterThan(found.count, stage.room.standing.count / 2)
+        XCTAssertTrue(found.isSubset(of: Set(stage.room.standing.map(\.id))))
+        let floor = try XCTUnwrap(stage.ground(at: CGPoint(x: 600, y: 420), hanging: false))
+        XCTAssertNil(floor.wall)
+        XCTAssertEqual(floor.place.y, 0, accuracy: 0.001)
+        XCTAssertTrue((bounds.x0...bounds.x1).contains(floor.place.x) && (bounds.z0...bounds.z1).contains(floor.place.z), "the middle of the view is the room")
+        XCTAssertNotNil(try XCTUnwrap(stage.ground(at: CGPoint(x: 700, y: 120), hanging: true)).wall)
+    }
+
     // MARK: Pictures for a reviewer, when `HERON_PROOF_DIR` names a folder
 
     private func proofDir() throws -> URL {
@@ -252,6 +443,42 @@ final class OfficeTests: XCTestCase {
                 try png.write(to: dir.appendingPathComponent("room-\(dark ? "night" : "day")-\(picked ?? "all").png"))
                 canvas.stop()
             }
+        }
+    }
+
+    func test_renderEveryStyleOfTheRoom() async throws {
+        let dir = try proofDir()
+        let (_, model) = try await makeModel()
+        await model.office.load()
+        let planner = OfficePlanner.shared
+        for dark in [false, true] {
+            for style in planner.choices.styles {
+                let canvas = OfficeCanvas(night: dark, still: false, plan: planner.style(planner.first, style.key, furniture: true), drawsAtOnce: true)
+                canvas.frame = CGRect(x: 0, y: 0, width: 1200, height: 760)
+                let window = NSWindow(contentRect: canvas.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+                window.contentView = canvas
+                canvas.layoutSubtreeIfNeeded()
+                canvas.show(model.office.now, picked: nil, cardWidth: 0, theme: HeronTheme.resolve(theme: .dusk, accent: .system, isDark: dark), still: false)
+                let rep = try XCTUnwrap(canvas.photograph(settled: 3).tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+                try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: dir.appendingPathComponent("style-\(style.key)-\(dark ? "night" : "day").png"))
+                canvas.stop()
+            }
+        }
+    }
+
+    /// The panel's words, styles and colours, and the bar for a chosen piece.
+    func test_renderThePanelForTheRoom() async throws {
+        let dir = try proofDir()
+        let (client, model) = try await makeModel()
+        client.interceptOffice { $0 == .room ? Data(#"{"plan":{"style":"seaside"}}"#.utf8) : Data("{}".utf8) }
+        let room = model.office.room
+        await room.load()
+        room.edit()
+        room.add("sofa")
+        let piece = try XCTUnwrap(room.pickedPiece)
+        for dark in [false, true] {
+            try draw(VStack(spacing: 16) { OfficeDecorator(room: room).frame(width: 330); OfficePieceBar(room: room, piece: piece).frame(width: 460) }.padding(16),
+                     "room-panel", CGSize(width: 520, height: 900), dark, dir)
         }
     }
 

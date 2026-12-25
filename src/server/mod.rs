@@ -2,6 +2,7 @@
 //! Loopback-only by default; every API call requires the per-launch token.
 
 mod accounts;
+mod work;
 mod calls;
 mod team;
 mod looks;
@@ -25,6 +26,7 @@ mod phone_models;
 mod phone_team;
 mod places;
 mod signed;
+mod owner_call;
 mod voice;
 mod settings;
 mod schedules;
@@ -35,7 +37,9 @@ mod connectors;
 mod channels;
 mod organism;
 mod evolution;
+mod followups;
 mod inherit;
+mod money;
 mod providers;
 mod watchers;
 mod passwords;
@@ -150,6 +154,7 @@ mod persona_api;
 mod apps_api;
 mod plugins_api;
 mod recipes_api;
+mod recap;
 type S = State<Arc<ServerState>>;
 type ApiResult = std::result::Result<Json<Value>, ApiError>;
 pub struct ApiError(StatusCode, String);
@@ -220,11 +225,15 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(memory::routes())
         .merge(agents::routes())
         .merge(accounts::routes())
+        .merge(work::routes())
         .merge(team::routes())
         .merge(calls::routes())
+        .merge(followups::routes())
+        .merge(money::routes())
         .merge(looks::routes())
         .merge(office::routes())
         .merge(schedules::routes())
+        .merge(recap::routes())
         .merge(if crate::webhook::offered() { schedules::hook_routes() } else { Router::new() })
         .merge(watchers::routes())
         .merge(passwords::routes())
@@ -235,6 +244,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(voice::routes())
         .merge(approvals::routes())
         .merge(phones::routes())
+        .merge(owner_call::routes())
         .merge(channels::routes())
         .merge(oauth::routes())
         .merge(providers::routes())
@@ -267,6 +277,7 @@ where
     let _ = tokio::task::spawn_blocking(move || crate::oauth::migrate_legacy_accounts(&migrating)).await;
     tokio::spawn(app.clone().scheduler_loop());
     tokio::spawn(app.clone().observer_loop());
+    tokio::spawn(app.clone().page_watch_loop());
     crate::calls::attach(&app).resume();
     tokio::spawn(app.clone().browser_wait_loop());
     crate::telegram::spawn_if_configured(&app);

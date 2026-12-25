@@ -25,7 +25,7 @@ private actor NotifyingLink: HeronLink {
     func transcript(_ id: String) async throws -> Transcript { try await demo.transcript(id) }
     func needs() async -> [Need] { await demo.needs() }
     func answer(_ need: Need, allow: Bool) async { await demo.answer(need, allow: allow) }
-    func send(_ text: String, session: String?, agent: String?) async -> String { await demo.send(text, session: session, agent: agent) }
+    func send(_ message: Outgoing) async -> String { await demo.send(message) }
     func stop(_ session: String) async { await demo.stop(session) }
     func notify(at address: PushAddress?) { kept.hear(address) }
     nonisolated func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error> { demo.events(since: since) }
@@ -44,6 +44,16 @@ final class PushTests: XCTestCase {
         XCTAssertTrue(note.isFresh())
         note.at = Date.now.timeIntervalSince1970 - 90_000
         XCTAssertFalse(note.isFresh())
+    }
+
+    func testACallThatComesTooLateIsAMissedOne() throws {
+        let sent = Date(timeIntervalSince1970: 1_000)
+        let note = try JSONDecoder().decode(PushNote.self, from: Data(#"{"kind":"call","title":"Heron is calling","body":"Your morning call","session":"","level":"time-sensitive","computer":"one","at":1000,"ring":"a1"}"#.utf8))
+        XCTAssertEqual(note.now(sent.addingTimeInterval(5)), note)
+        let late = note.now(sent.addingTimeInterval(60))
+        XCTAssertEqual([late.kind.rawValue, late.title, late.body, late.level], ["missed_call", "Missed call", "Your morning call", "passive"])
+        let target = try XCTUnwrap(PushTarget(["heron-note": note.payload]))
+        XCTAssertEqual([target.kind.rawValue, target.ring, target.session], ["call", "a1", nil])
     }
 
     func testOnlyThePairedComputersKeyOpensANotification() throws {

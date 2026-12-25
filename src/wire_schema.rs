@@ -95,6 +95,7 @@ pub struct CoreStateWire {
     pub model: String,
     pub model_label: Option<String>,
     pub mode: String,
+    pub unrestricted: bool,
     pub workspace: String,
     pub paused: bool,
     pub waiting: i64,
@@ -297,6 +298,8 @@ pub struct ScheduleItemWire {
     pub last_run: Option<i64>,
     pub last_result: Option<String>,
     pub last_tokens: i64,
+    /// The watched page and its state, for a page watch only (`App::page_summary`).
+    pub page: Option<serde_json::Value>,
     /// The steps in words, for a saved automation.
     pub outline: Option<String>,
 }
@@ -470,6 +473,7 @@ pub struct LocalCalendarEventWire {
     pub end: Option<i64>,
     pub all_day: bool,
     pub location: String,
+    pub reply: String,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -534,6 +538,9 @@ pub struct CoreSettingsWire {
     pub egress: String,
     pub egress_allow: Vec<String>,
     pub deny_local_ports: Vec<i64>,
+    pub work_folders: Vec<String>,
+    pub ask_outside_sandbox: bool,
+    pub unrestricted: bool,
     pub max_repeats: i64,
     pub voice_engine: String,
     pub voice_id: String,

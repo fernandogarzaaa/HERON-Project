@@ -93,12 +93,17 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var projectLookupFailure: CoreError?
     private var intelligenceHook: (@Sendable (IntelligenceRequest) async throws -> Data?)?
     private var officeHook: (@Sendable (OfficeRequest) async throws -> Data?)?
+    private var recapHook: (@Sendable (RecapRequest) async throws -> Data?)?
     private var teamsHook: (@Sendable (TeamRequest) async throws -> Data?)?
     private var passwordsHook: (@Sendable (PasswordRequest) async throws -> Data?)?
     private var artifactsHook: (@Sendable (ArtifactRequest) async throws -> Data?)?
     private var callsHook: (@Sendable (CallRequest) async throws -> Data?)?
+    private var followUpsHook: (@Sendable (FollowUpRequest) async throws -> Data?)?
+    private var billsHook: (@Sendable (BillRequest) async throws -> Data?)?
     private var inheritHook: (@Sendable (InheritRequest) async throws -> Data?)?
     private var phonesHook: (@Sendable (PhoneRequest) async throws -> Data?)?
+    private var incomingCallsHook: (@Sendable (IncomingCallRequest) async throws -> Data?)?
+    private var workHook: (@Sendable (WorkRequest) async throws -> Data?)?
     private var copiesHook: (@Sendable (CopyRequest) async throws -> Data?)?
     private var changesHook: (@Sendable (ChangeRequest) async throws -> Data?)?
     private var moveBackupHook: (@Sendable (MoveBackupRequest) async throws -> Data?)?
@@ -339,6 +344,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { officeHook = hook }
     }
 
+    /// Tests: answers the recap's requests before the preview does. Returning nil falls through to it.
+    public func interceptRecap(_ hook: (@Sendable (RecapRequest) async throws -> Data?)?) {
+        lock.withLock { recapHook = hook }
+    }
+
     /// Tests: answers team requests before the preview does. Returning nil falls through to it.
     public func interceptTeams(_ hook: (@Sendable (TeamRequest) async throws -> Data?)?) {
         lock.withLock { teamsHook = hook }
@@ -359,6 +369,16 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { callsHook = hook }
     }
 
+    /// Tests: answers follow-up requests before the preview does. Returning nil falls through to it.
+    public func interceptFollowUps(_ hook: (@Sendable (FollowUpRequest) async throws -> Data?)?) {
+        lock.withLock { followUpsHook = hook }
+    }
+
+    /// Tests: answers bill requests before the preview does. Returning nil falls through to it.
+    public func interceptBills(_ hook: (@Sendable (BillRequest) async throws -> Data?)?) {
+        lock.withLock { billsHook = hook }
+    }
+
     /// Tests: answers session-inheritance requests before the preview does. Returning nil falls through to it.
     public func interceptInherit(_ hook: (@Sendable (InheritRequest) async throws -> Data?)?) {
         lock.withLock { inheritHook = hook }
@@ -367,6 +387,16 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     /// Tests: answers paired-phone requests before the preview does. Returning nil falls through to it.
     public func interceptPhones(_ hook: (@Sendable (PhoneRequest) async throws -> Data?)?) {
         lock.withLock { phonesHook = hook }
+    }
+
+    /// Tests: answers what is asked about calls from Heron before the preview does. Returning nil falls through to it.
+    public func interceptIncomingCalls(_ hook: (@Sendable (IncomingCallRequest) async throws -> Data?)?) {
+        lock.withLock { incomingCallsHook = hook }
+    }
+
+    /// Tests: answers requests about who leads the work before the preview does.
+    public func interceptWork(_ hook: (@Sendable (WorkRequest) async throws -> Data?)?) {
+        lock.withLock { workHook = hook }
     }
 
     /// Tests: answers project-copy requests before the preview does. Returning nil falls through to it.
@@ -444,10 +474,21 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         switch request {
         case .now: return Data(#"{"agents":[{"id":"heron","name":"Heron","look":{},"saved":true,"state":"idle","team":false,"outside":false}],"board":null}"#.utf8)
         case .looks: return Data(#"{"looks":[{"id":"heron","name":"Heron","look":{}}]}"#.utf8)
-        case .describe: throw CoreError.failed("The preview has no model to ask.")
+        case .describe, .redecorate: throw CoreError.failed("The preview has no model to ask.")
+        case .room: return Data(#"{"plan":{"style":"lakeside"}}"#.utf8)
+        case .arrange(let plan): return try JSONEncoder().encode(["plan": JSONDecoder().decode(IntelligenceJSON.self, from: plan)])
         case let .wear(agent, look):
             let row: IntelligenceJSON = .object(["id": .string(agent), "name": .string(agent), "look": (look ?? AgentLook()).json])
             return try JSONEncoder().encode(row)
+        }
+    }
+
+    public func recap(_ request: RecapRequest) async throws -> Data {
+        if let hook = lock.withLock({ recapHook }), let data = try await hook(request) { return data }
+        switch request {
+        case .recap: return Data(#"{"since":0,"until":0,"show":false,"items":[],"more":0,"finished":0,"failed":0}"#.utf8)
+        case let .year(year): return Data("{\"year\":\(year),\"jobs\":0,\"since\":null,\"months\":[0,0,0,0,0,0,0,0,0,0,0,0],\"worked_seconds\":0,\"agents\":[],\"saved_minutes\":null}".utf8)
+        case .seen, .estimate: return Data("{}".utf8)
         }
     }
 
@@ -478,6 +519,18 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         return Data(#"{"server":{"address":"http://localhost:8000","has_key":false},"calls":[]}"#.utf8)
     }
 
+    public func followUps(_ request: FollowUpRequest) async throws -> Data {
+        if let hook = lock.withLock({ followUpsHook }), let data = try await hook(request) { return data }
+        guard request == .list else { throw CoreError.failed("The preview has no follow-ups.") }
+        return Data(#"{"open":[],"closed":[],"me":[],"mail":false,"wait_days":3,"can_read_mail":false,"has_mail":false,"looked_at":0,"note":""}"#.utf8)
+    }
+
+    public func bills(_ request: BillRequest) async throws -> Data {
+        if let hook = lock.withLock({ billsHook }), let data = try await hook(request) { return data }
+        guard request == .list else { throw CoreError.failed("The preview has no bills.") }
+        return Data(#"{"bills":[],"a_month":[],"on":false,"days":3,"can_read_mail":false,"looked_at":0,"note":""}"#.utf8)
+    }
+
     public func inherit(_ request: InheritRequest) async throws -> Data {
         if let hook = lock.withLock({ inheritHook }), let data = try await hook(request) { return data }
         guard case .sessions = request else { throw CoreError.failed("The preview has no sessions from other tools.") }
@@ -488,6 +541,21 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         if let hook = lock.withLock({ phonesHook }), let data = try await hook(request) { return data }
         guard request == .list else { throw CoreError.failed("The preview can't pair a phone.") }
         return Data(#"{"on":false,"port":null,"fingerprint":null,"hosts":[],"pairing":false,"problem":null,"phones":[]}"#.utf8)
+    }
+
+    public func incomingCalls(_ request: IncomingCallRequest) async throws -> Data {
+        if let hook = lock.withLock({ incomingCallsHook }), let data = try await hook(request) { return data }
+        switch request {
+        case .settings: return Data(#"{"call_morning":false,"call_morning_at":"08:00","call_weekends":false,"call_waiting":false,"call_mail":false}"#.utf8)
+        case .ringing: return Data("null".utf8)
+        case .change, .busy: return Data("{}".utf8)
+        case .now, .end: throw CoreError.failed("The preview can't call.")
+        }
+    }
+
+    public func work(_ request: WorkRequest) async throws -> Data {
+        if let hook = lock.withLock({ workHook }), let data = try await hook(request) { return data }
+        return Data(#"{"harness":"heron","agent_harness":"heron","harnesses":[{"id":"heron","name":"Heron","blocked":null}],"check":null}"#.utf8)
     }
 
     public func copies(_ request: CopyRequest) async throws -> Data {
@@ -531,11 +599,13 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
         if let hook { await hook() }
         return with { d in
-            CoreState(name: d.persona.name, version: "1.0.0-preview", model: d.activeModel, modelLabel: d.servesModelLabel ? (d.modelLabel ?? d.activeModel) : nil, mode: d.mode,
+            var state = CoreState(name: d.persona.name, version: "1.0.0-preview", model: d.activeModel, modelLabel: d.servesModelLabel ? (d.modelLabel ?? d.activeModel) : nil, mode: d.mode,
                       workspace: d.workspace, paused: d.paused, waiting: d.parked.filter { $0.status == "pending" }.count,
                       unread: d.inbox.filter { !$0.read }.count, memories: d.memories.count, onboarded: d.onboarded,
                       riskNoticeAccepted: d.riskNotice.acceptedVersion == d.riskNotice.version,
                       sandbox: d.sandbox, hasKey: true)
+            state.unrestricted = d.unrestricted
+            return state
         }
     }
 
@@ -765,7 +835,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func setMode(_ mode: PermissionMode) async throws {
         if let failure = lock.withLock({ writeFailure }) { throw failure }
-        with { $0.mode = mode }
+        with { $0.mode = mode; $0.unrestricted = false }
+    }
+    public func setUnrestricted(_ on: Bool) async throws {
+        if let failure = lock.withLock({ writeFailure }) { throw failure }
+        with { $0.unrestricted = on }
     }
     public func setPaused(_ paused: Bool) async throws {
         if let failure = lock.withLock({ writeFailure }) { throw failure }
@@ -1047,6 +1121,26 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
+    public func deleteSchedule(id: Int) async throws { with { $0.schedules.removeAll { $0.id == id } } }
+
+    public func lookAtPage(url: String) async throws -> PagePreview {
+        guard url.hasPrefix("https://") else { throw CoreError.failed("That is not a web address. Paste the page's full link, starting with https://.") }
+        return PagePreview(title: "Desk lamp", text: "Desk lamp", cut: false, prices: [
+            PagePrice(shown: "$60.00", currency: "$", from: "text", label: "Our price:", nth: 0),
+            PagePrice(shown: "$35.00", currency: "$", from: "text", label: "Free delivery over", nth: 0),
+        ])
+    }
+
+    public func addPageWatch(_ draft: PageWatchDraft) async throws {
+        with { d in
+            let id = (d.schedules.map(\.id).max() ?? 0) + 1
+            let trigger = "When \(draft.condition.words)"
+            d.schedules.append(ScheduleItem(id: id, name: trigger, prompt: draft.prompt, trigger: trigger, enabled: true, nextRun: nil, lastRun: nil, lastResult: nil, tokens: 0,
+                                            heldReason: nil, permissionsNote: "May only read and look things up",
+                                            page: PageWatch(url: draft.url, once: draft.once, tellsOnly: draft.prompt.isEmpty, shows: draft.price?.shown ?? "")))
+        }
+    }
+
     public func audit() async throws -> AuditLog { with { AuditLog(entries: $0.audit, intact: true) } }
     public func egress() async throws -> [EgressEntry] { with { $0.egressLog } }
 
@@ -1205,6 +1299,9 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
                          keySource: d.apiKeySaved ? "saved" : "none",
                          conversationsExpireAfterDays: d.conversationsExpireAfterDays, keepWorking: d.keepWorking)
             settings.switchAccounts = d.switchAccounts
+            settings.workFolders = d.workFolders
+            settings.askOutsideSandbox = d.askOutsideSandbox
+            settings.unrestricted = d.unrestricted
             return settings
         }
     }
@@ -1527,6 +1624,18 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
             d.toolchain = ToolchainStatus(state: .trusted)
             return d.toolchain
         }
+    }
+
+    public func setWorkFolders(_ folders: [String]) async throws {
+        try with { d in
+            for folder in folders where !folder.hasPrefix("/") { throw CoreError.failed("A work folder needs its full path: \(folder).") }
+            d.workFolders = folders
+        }
+    }
+
+    public func setAskOutsideSandbox(_ on: Bool) async throws {
+        if let failure = lock.withLock({ writeFailure }) { throw failure }
+        with { $0.askOutsideSandbox = on }
     }
 
     /// Checks the fields as the core does (same sentences), then keeps them.

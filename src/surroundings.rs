@@ -173,6 +173,9 @@ pub fn lines(cfg: &Config, store: &Store, ask: Ask<'_>) -> Vec<Line> {
     }
 
     if let Some(policy) = store.live_policy() {
+        if policy.unrestricted() {
+            out.push(line("mode", "Unrestricted mode is on: in conversations the user types at this computer I ask only before paying, signing in with a saved login and a few other things, and commands run without the sandbox. Phones, chats, jobs and other bots keep the usual rules. The user turns it off in Settings › Permissions.".into(), "policy", "unrestricted", None));
+        }
         let off: Vec<String> = policy.deny_rules().iter().filter_map(|r| r.strip_suffix(":*")).map(name).collect();
         let text = if off.is_empty() { "No tool is switched off.".to_string() } else { format!("Tools the user switched off: {}. They can switch one on in Settings, or tell me to ask for it.", listed(off, ask.private)) };
         out.push(line("off", text, "policy", "never", None));

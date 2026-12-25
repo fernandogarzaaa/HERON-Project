@@ -14,7 +14,7 @@ const FIRST_PORT: u16 = if cfg!(test) { 0 } else { 7879 };
 /// app's own work orders (computer use, virtual machines, speech) are not among them.
 const PHONE_EVENTS: &[&str] = &[
     "text", "tool_start", "tool_end", "call_card", "notice", "message_taken", "model", "usage", "session", "run_end", "done", "error", "cancelled", "waiting", "approval", "approval_resolved", "approval_parked", "learned", "notification", "team_message",
-    "team_said", "team_tasks", "team_turn", "agent_voice", "phone_paired", "phone_removed", "phone_approving",
+    "team_said", "team_tasks", "team_turn", "agent_voice", "phone_paired", "phone_removed", "phone_approving", "ring", "ring_end",
 ];
 
 struct Open {
@@ -33,6 +33,8 @@ pub(super) struct Door {
     /// The latest runs a phone asked for, and the latest approvals phones were told about.
     asked: Mutex<Latest>,
     told: Mutex<Latest>,
+    /// Held while a message with a name starts, so of two that come at once only one does.
+    sending: Mutex<()>,
     /// What phones may sign now.
     pub(super) cards: Mutex<super::signed::Cards>,
     /// The way in through the relay.
@@ -74,7 +76,7 @@ impl Door {
 
 impl Default for Door {
     fn default() -> Self {
-        Door { open: Default::default(), problem: Default::default(), gone: tokio::sync::broadcast::channel(16).0, asked: Default::default(), told: Default::default(), cards: Default::default(), away: Default::default(), follows: Default::default() }
+        Door { open: Default::default(), problem: Default::default(), gone: tokio::sync::broadcast::channel(16).0, asked: Default::default(), told: Default::default(), sending: Default::default(), cards: Default::default(), away: Default::default(), follows: Default::default() }
     }
 }
 
@@ -298,6 +300,8 @@ fn router(st: Arc<super::ServerState>) -> Router {
         .merge(super::clones::routes())
         .merge(super::voice::pack_routes())
         .route("/voice/utterance", post(utterance))
+        .route("/ring", get(super::owner_call::ringing))
+        .route("/ring/{id}", post(super::owner_call::end_at_phone))
         .route("/sessions", get(super::chat::list_sessions))
         .route("/sessions/{id}", get(super::chat::get_session))
         .route("/events", get(events))
@@ -378,9 +382,47 @@ async fn no_push(State(st): super::S, axum::Extension(phone): axum::Extension<Ph
     Ok(Json(json!({"ok": true})))
 }
 
-async fn chat(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>, Json(mut body): Json<super::chat::ChatBody>) -> std::result::Result<Response, super::ApiError> {
+/// The phone's name for one message. A phone that didn't hear the answer sends the message again under
+/// the same name, and it is not done twice.
+const MESSAGE_NAME: &str = "idempotency-key";
+/// Where the names are kept, each with when it came and the conversation it went to.
+const SENT: &str = "phone-sent:";
+/// How long. The phone gives up on a message after a week.
+const SENT_SECS: i64 = 8 * 86_400;
+
+/// The conversation a message with this name went to.
+fn sent_to(store: &crate::store::Store, name: &str) -> Result<Option<String>> {
+    Ok(store.kv_read(name)?.and_then(|v| v.split_once(' ').map(|(_, sid)| sid.to_string())))
+}
+
+/// Keep a message's name, also over a restart, and let go of the old ones.
+fn note_sent(store: &crate::store::Store, name: &str, sid: &str, now: i64) -> Result<()> {
+    store.kv_set(name, &format!("{now} {sid}"))?;
+    for (old, v) in store.kv_with_prefix(SENT)? {
+        if v.split_once(' ').and_then(|(at, _)| at.parse().ok()).is_none_or(|at: i64| now.saturating_sub(at) > SENT_SECS) {
+            store.kv_delete(&old)?;
+        }
+    }
+    Ok(())
+}
+
+async fn chat(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>, headers: HeaderMap, Json(mut body): Json<super::chat::ChatBody>) -> std::result::Result<Response, super::ApiError> {
+    let name = headers.get(MESSAGE_NAME).and_then(|v| v.to_str().ok()).filter(|n| !n.is_empty() && n.len() <= 64).map(|n| format!("{SENT}{}:{n}", phone.id));
     body.phone = Some(phone.id);
-    super::chat::send_message(&st, body, super::chat::Turn::Phone)
+    let Some(name) = name else { return super::chat::send_message(&st, body, super::chat::Turn::Phone) };
+    let _one = st.phones.sending.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(sid) = sent_to(&st.app.store, &name)? {
+        let known = SseEvent::default().data(json!({"type": "session", "session_id": sid}).to_string());
+        return Ok(Sse::new(futures_util::stream::iter([Ok::<_, std::convert::Infallible>(known)])).into_response());
+    }
+    let answer = super::chat::send_message(&st, body, super::chat::Turn::Phone)?;
+    if let (true, Some(super::chat::InSession(sid))) = (answer.status().is_success(), answer.extensions().get()) {
+        // The message has started, so it is answered as such even when its name could not be kept.
+        if let Err(e) = note_sent(&st.app.store, &name, sid, crate::util::now_ts()) {
+            eprintln!("heron: the name of a phone's message was not kept: {e:#}");
+        }
+    }
+    Ok(answer)
 }
 
 /// One phrase of a call held on the phone. The microphone is the phone's, so it is never the desk's.
@@ -645,7 +687,7 @@ pub(super) mod tests {
                 assert_eq!(mac.call("GET", path, key, Value::Null).await.status(), 401, "{path} with {key:?}");
             }
         }
-        for (method, path) in [("GET", "/settings"), ("POST", "/settings"), ("POST", "/mode"), ("GET", "/grants"), ("GET", "/phones"), ("POST", "/phones/pair"), ("DELETE", "/phones/x"), ("GET", "/agents"), ("POST", "/agents"), ("POST", "/agents/x"), ("DELETE", "/agents/x"), ("DELETE", "/team/bots/x"), ("POST", "/team/bots/x"), ("POST", "/team/models"), ("POST", "/team/models/x"), ("DELETE", "/team/models/x"), ("GET", "/accounts"), ("POST", "/accounts"), ("POST", "/accounts/x"), ("POST", "/accounts/x/login"), ("POST", "/tasks"), ("POST", "/schedules"), ("GET", "/logins"), ("POST", "/sessions/x"), ("DELETE", "/sessions/x"), ("POST", "/undo"), ("GET", "/audit")] {
+        for (method, path) in [("GET", "/settings"), ("POST", "/settings"), ("POST", "/mode"), ("POST", "/unrestricted"), ("GET", "/grants"), ("GET", "/phones"), ("POST", "/phones/pair"), ("DELETE", "/phones/x"), ("GET", "/agents"), ("POST", "/agents"), ("POST", "/agents/x"), ("DELETE", "/agents/x"), ("DELETE", "/team/bots/x"), ("POST", "/team/bots/x"), ("POST", "/team/models"), ("POST", "/team/models/x"), ("DELETE", "/team/models/x"), ("GET", "/accounts"), ("POST", "/accounts"), ("POST", "/accounts/x"), ("POST", "/accounts/x/login"), ("POST", "/tasks"), ("POST", "/schedules"), ("GET", "/logins"), ("POST", "/sessions/x"), ("DELETE", "/sessions/x"), ("POST", "/undo"), ("GET", "/audit")] {
             let status = phone.send(method, path, if method == "GET" { Value::Null } else { json!({}) }).await.status().as_u16();
             assert!(status == 404 || status == 405, "{method} {path} answered {status}");
         }
@@ -666,6 +708,44 @@ pub(super) mod tests {
         assert!(remove_phone(State(mac.st.clone()), Path(two.id.clone())).await.is_ok());
         assert!(mac.st.phones.open.lock().await.is_none());
         assert!(remove_phone(State(mac.st.clone()), Path(two.id.clone())).await.is_err());
+    }
+
+    /// A phone that lost the connection sends its message again under the same name.
+    #[tokio::test]
+    async fn a_message_sent_again_is_not_done_twice() {
+        let mac = mac(vec![Message::assistant("one"), Message::assistant("two"), Message::assistant("three")], |_| {}).await;
+        let (phone, other) = (mac.pair().await, mac.pair().await);
+        let send = |key: &str, name: &str| {
+            let picture = json!({"name": "bill.png", "data": "iVBORw0KGgo="});
+            mac.web.post(format!("{}/chat", mac.base)).header("x-heron-token", key).header(MESSAGE_NAME, name).json(&json!({"message": "what is this?", "attachments": [picture]})).send()
+        };
+        async fn session(answer: reqwest::Response) -> String {
+            assert_eq!(answer.status(), 200);
+            let text = answer.text().await.unwrap();
+            let first = text.lines().find_map(|l| l.strip_prefix("data:")).unwrap();
+            serde_json::from_str::<Value>(first.trim()).unwrap()["session_id"].as_str().unwrap().to_string()
+        }
+        let (a, b) = tokio::join!(send(&phone.key, "m1"), send(&phone.key, "m1"));
+        let first = session(a.unwrap()).await;
+        assert_eq!(first, session(b.unwrap()).await);
+        assert_eq!(first, session(send(&phone.key, "m1").await.unwrap()).await, "also after the reply has ended");
+        assert_ne!(first, session(send(&phone.key, "m2").await.unwrap()).await);
+        assert_ne!(first, session(send(&other.key, "m1").await.unwrap()).await, "a name is the phone's own");
+        let read = phone.json("GET", &format!("/sessions/{first}"), Value::Null).await;
+        let mine: Vec<&str> = read["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "user").filter_map(|m| m["content"].as_str()).collect();
+        assert_eq!(mine.len(), 1, "{read}");
+        assert!(mine[0].contains("[Shared: bill.png]"), "{mine:?}");
+        // The names are in the database, so a restart forgets none, and each leaves after its time.
+        let store = &mac.st.app.store;
+        let name = format!("{SENT}{}:m1", phone.id);
+        assert_eq!(sent_to(store, &name).unwrap(), Some(first));
+        // Counted from when it was kept, because the test itself takes a while.
+        let kept: i64 = store.kv_get(&name).unwrap().split_once(' ').unwrap().0.parse().unwrap();
+        let later = kept + SENT_SECS;
+        note_sent(store, "phone-sent:x:later", "s", later).unwrap();
+        assert!(sent_to(store, &name).unwrap().is_some());
+        note_sent(store, "phone-sent:x:later", "s", later + 60).unwrap();
+        assert_eq!(store.kv_with_prefix(SENT).unwrap().len(), 1);
     }
 
     /// The same address and the same key work after Heron restarts.

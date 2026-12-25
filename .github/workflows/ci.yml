@@ -37,6 +37,16 @@ jobs:
           HERON_TEST_BROWSER: "1"
           # On macOS a Seatbelt test that cannot run fails instead of skipping.
           HERON_REQUIRE_SEATBELT: ${{ runner.os == 'macOS' && '1' || '' }}
+      - name: Real Claude Code and Codex in the lead
+        if: runner.os == 'macOS'
+        # The published programs inside Heron's sandbox, against a stand-in for their servers. No account is used.
+        # They are outside /Users, which the sandbox closes.
+        run: |
+          npm install --prefix /private/tmp/harnesses --no-audit --no-fund @anthropic-ai/claude-code@2.1.358 @openai/codex@0.180.0
+          cargo test --locked --lib real_harness -- --ignored
+        env:
+          HERON_TEST_CLAUDE: /private/tmp/harnesses/node_modules/.bin/claude
+          HERON_TEST_CODEX: /private/tmp/harnesses/node_modules/.bin/codex
       - name: Swift DTO parity
         run: cargo test --locked --test swift_dto_parity
       - name: Security invariants
@@ -102,6 +112,12 @@ jobs:
       - name: Upgrade test
         if: runner.os == 'macOS' && github.event_name == 'pull_request'
         run: bash packaging/macos/upgrade-test.sh
+      - name: Usability, verifier and spike tool tests
+        if: runner.os == 'Linux'
+        working-directory: eval
+        run: |
+          python3 -m unittest discover -s usability/tests -t . -p 'test_*.py'
+          python3 -m unittest genesis.test_json_verifier spike.test_spike
       - uses: actions/setup-python@v5
         if: runner.os == 'macOS'
         with:

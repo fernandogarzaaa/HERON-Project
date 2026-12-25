@@ -424,6 +424,11 @@ pub struct AgentConfig {
     /// Hosts a sandboxed command may reach under `egress = "allowlist"`. Each is an exact host name or
     /// `*.` followed by at least two labels. A list set here replaces the default.
     pub egress_allow: Vec<String>,
+    /// Folders besides the working folder where Heron may read and change files as it may in the
+    /// working folder, with its file tools and with commands. Read through [`Config::work_folders`].
+    pub work_folders: Vec<String>,
+    /// Let Heron ask to run one command outside the sandbox. It asks every time, in every mode.
+    pub ask_outside_sandbox: bool,
     /// Local ports a sandboxed command may not connect to, on top of Heron's own API ports.
     pub deny_local_ports: Vec<u16>,
     /// Local morning brief, once a day at `morning_brief_at`. Off until the owner turns it on.
@@ -437,6 +442,17 @@ pub struct AgentConfig {
     pub watch_calendar_conflicts: bool,
     /// A note when a mail subject says urgent. Off until the owner turns it on.
     pub watch_urgent_mail: bool,
+    /// Heron calls in the morning, at `call_morning_at`, and says what the day holds. Off until the
+    /// owner turns it on. It never calls a model by itself.
+    pub call_morning: bool,
+    /// Local time `HH:MM` for the morning call. Default `08:00`.
+    pub call_morning_at: String,
+    /// The morning call rings on Saturdays and Sundays too.
+    pub call_weekends: bool,
+    /// Heron calls when an action has waited 10 minutes for the owner's yes. Off until turned on.
+    pub call_waiting: bool,
+    /// Heron calls about an urgent mail from someone the owner has mail from. Off until turned on.
+    pub call_mail: bool,
     /// Local quiet hours for the phone, `HH:MM-HH:MM`. Empty means the phone is not held.
     /// A high alert is still sent. The window may cross midnight (`22:00-07:00`).
     pub quiet_hours: String,
@@ -511,6 +527,9 @@ pub struct PermissionConfig {
     pub deny: Vec<String>,
     /// Globs that ask every time, in every mode. Losing one would loosen Heron, the way a never rule does.
     pub ask: Vec<String>,
+    /// Nothing asks and commands run without the sandbox, in conversations the owner types at this
+    /// computer (see [`crate::permissions::Policy::unbound`]). Turned on only by the owner in Settings.
+    pub unrestricted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -788,12 +807,19 @@ impl Default for AgentConfig {
             max_repeats: 4,
             egress: "allowlist".into(),
             egress_allow: crate::egress::DEFAULT_ALLOW.iter().map(|h| h.to_string()).collect(),
+            work_folders: vec![],
+            ask_outside_sandbox: false,
             deny_local_ports: vec![],
             morning_brief: false,
             morning_brief_at: "08:00".into(),
             watch_next_meeting: false,
             watch_calendar_conflicts: false,
             watch_urgent_mail: false,
+            call_morning: false,
+            call_morning_at: "08:00".into(),
+            call_weekends: false,
+            call_waiting: false,
+            call_mail: false,
             quiet_hours: String::new(),
             keep_working: false,
             local_reviewer: false,
@@ -832,6 +858,9 @@ impl AgentConfig {
         if self.deny_local_ports.contains(&0) {
             bail!("Port 0 can't be denied.");
         }
+        for folder in &self.work_folders {
+            validate_work_folder(folder)?;
+        }
         if !matches!(self.shell_backend.as_str(), "" | "host" | "vm") {
             bail!("shell_backend must be \"host\" or \"vm\".");
         }
@@ -853,6 +882,19 @@ impl AgentConfig {
             _ => "invalid",
         }
     }
+}
+
+/// A work folder is written as a full path (or from `~`), and is never the home folder, a disk or
+/// anything above them. Whether it exists is not checked: a disk may be away for now.
+pub fn validate_work_folder(raw: &str) -> Result<()> {
+    let folder = crate::permissions::expand_tilde(raw.trim());
+    if !folder.is_absolute() {
+        bail!("A work folder needs its full path: {raw}.");
+    }
+    if crate::permissions::too_broad(&folder) {
+        bail!("{raw} is too broad to be a work folder. Choose a folder inside it.");
+    }
+    Ok(())
 }
 
 /// An egress allowlist entry: an exact host name, or `*.` followed by at least two labels. An IP
@@ -877,7 +919,7 @@ pub fn validate_egress_host(entry: &str) -> Result<()> {
 
 impl Default for PermissionConfig {
     fn default() -> Self {
-        PermissionConfig { mode: "ask".into(), daemon_mode: "ask".into(), allow: vec![], deny: vec![], ask: vec![] }
+        PermissionConfig { mode: "ask".into(), daemon_mode: "ask".into(), allow: vec![], deny: vec![], ask: vec![], unrestricted: false }
     }
 }
 
@@ -1010,7 +1052,40 @@ pub fn default_home() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")).join(".heron")
 }
 
+/// Whether `workspace` lies in a copy of a project: in the folder for copies, or in a git worktree,
+/// which a copy made before that folder was changed still is.
+fn in_a_copy(workspace: &Path, cfg: &Config) -> bool {
+    let real = dunce::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    let copies = crate::project_copy::copies_dir(cfg).ok().map(|d| dunce::canonicalize(&d).unwrap_or(d));
+    copies.is_some_and(|d| real.starts_with(d))
+        || real.ancestors().map(|d| d.join(".git")).find(|g| g.exists()).is_some_and(|g| {
+            g.is_file() && std::fs::read_to_string(&g).map_or(true, |t| t.replace('\\', "/").contains("/worktrees/"))
+        })
+}
+
 impl Config {
+    /// The folders besides `workspace` where Heron may work ([`AgentConfig::work_folders`]), as they
+    /// really are now. Left out: one that is missing, too broad, or in a place Heron never opens, and
+    /// one inside `workspace` or another of them, since what can change its parent could put a link
+    /// to somewhere else in its place. A conversation in its own copy of a project has none, so that
+    /// it can't change the project it was copied from.
+    pub fn work_folders(&self, workspace: &Path) -> Vec<PathBuf> {
+        if self.agent.work_folders.is_empty() || in_a_copy(workspace, self) {
+            return vec![];
+        }
+        let named: Vec<PathBuf> = self.agent.work_folders.iter().filter(|f| validate_work_folder(f).is_ok()).map(|f| crate::permissions::expand_tilde(f.trim())).collect();
+        let mut out: Vec<PathBuf> = vec![];
+        for (i, folder) in named.iter().enumerate() {
+            let nested = crate::permissions::is_inside(folder, workspace) || named.iter().enumerate().any(|(j, other)| i != j && folder != other && folder.starts_with(other));
+            let Ok(real) = dunce::canonicalize(folder) else { continue };
+            if nested || !real.is_dir() || crate::permissions::too_broad(&real) || crate::permissions::check_workspace(&real, self).is_err() || out.contains(&real) {
+                continue;
+            }
+            out.push(real);
+        }
+        out
+    }
+
     /// Load config from `$HERON_HOME/config.toml` (defaults if absent), then apply env overrides.
     pub fn load() -> Result<Config> {
         let mut cfg = Self::read_saved(&default_home())?;
@@ -1033,6 +1108,7 @@ impl Config {
         }
         if let Ok(v) = std::env::var("HERON_MODE") {
             cfg.permissions.mode = v;
+            cfg.permissions.unrestricted = false; // this run is held to the mode it was given
         }
         cfg.llm.align_key_env();
         Ok(cfg)
@@ -1078,6 +1154,7 @@ impl Config {
         if let Some(m) = mode {
             crate::permissions::Mode::parse(m)?;
             self.permissions.mode = m.to_string();
+            self.permissions.unrestricted = false; // held to the mode it was given
         }
         if let Some(m) = model {
             self.llm.model = m.to_string();
@@ -2185,6 +2262,11 @@ morning_brief_at = "08:00"
 watch_next_meeting = false           # a note before the next event; calendar text stays data
 watch_calendar_conflicts = false
 watch_urgent_mail = false            # a note when the subject says urgent; the message is not opened
+call_morning = false                 # Heron calls at call_morning_at and says what the day holds; never calls a model by itself
+call_morning_at = "08:00"
+call_weekends = false
+call_waiting = false                 # Heron calls when an action has waited 10 minutes for your yes
+call_mail = false                    # Heron calls about an urgent mail from someone you have mail from
 quiet_hours = ""                     # phone hold, HH:MM-HH:MM, may cross midnight; empty = off. High alerts still send
 keep_working = false                 # when true, a bot team that a restart or sleep cut off goes on by itself
 local_reviewer = false               # when true, an allowed change or send becomes an ask. It cannot allow more
@@ -2198,6 +2280,8 @@ link_owner_verdict = false           # trust a verified voice; even then every s
 espeak_path = ""                     # absolute path to espeak-ng for better Kokoro pronunciation, e.g. /opt/homebrew/bin/espeak-ng. Empty = off; PATH is never searched
 read_replies_aloud = false           # also speak the replies of typed conversations
 urgent_senders = []                  # Agent Link: senders whose mail, when it passed DMARC, is spoken as urgent
+work_folders = []                    # other folders Heron may read and change like its working folder, e.g. ["~/Code"]
+ask_outside_sandbox = false          # true lets Heron ask, every time, to run one command outside the sandbox
 code_mode = true                     # offer run_program: one sandboxed script for bulk tool work; every call still asks as usual
 
 [permissions]
@@ -2206,6 +2290,7 @@ daemon_mode = "ask"                  # unattended jobs: anything needing approva
 allow = []                           # e.g. ["shell:git status*", "shell:cargo *"]
 deny = []                            # e.g. ["shell:*sudo*"]
 ask = []                             # e.g. ["shell:*git push*"]; asks every time, even in yolo
+unrestricted = false                 # true: in conversations typed at this computer nothing asks and commands run without the sandbox. See docs/features/unrestricted.md
 
 [server]
 bind = "127.0.0.1"

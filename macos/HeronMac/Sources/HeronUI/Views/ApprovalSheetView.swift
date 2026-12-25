@@ -35,6 +35,11 @@ public enum ApprovalCopy {
         }
     }
 
+    /// Pressing a button that buys or pays: the only thing these tools do that the core calls a sensitive write.
+    static func pays(tool: String, risk: String) -> Bool {
+        risk == "sensitive-write" && ["browser_click", "computer_act"].contains(tool)
+    }
+
     /// The file's own name, which a long path can't push out of sight.
     private static func fileName(_ r: ApprovalRequest) -> String {
         let name = (r.summary.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).lastPathComponent
@@ -56,6 +61,7 @@ public enum ApprovalCopy {
         if r.tool == "draft_email" { return "Open draft" }
         if r.tool == "browser_sign_in" { return "Sign in" }
         guard r.isHighRisk else { return "Allow" }
+        if pays(tool: r.tool, risk: r.risk) { return "Pay" }
         let t = r.tool.lowercased()
         if t.contains("send") || t.contains("email") || t.contains("post") { return "Send" }
         if t.contains("delete") || t.contains("remove") { return "Delete" }
@@ -70,6 +76,10 @@ public enum ApprovalCopy {
         if r.tool == "draft_email" {
             return [Impact(symbol: "envelope", text: "Opens a draft in your mail app. Heron doesn't send it."),
                     Impact(symbol: "hand.tap", text: "Nothing is sent until you press Send there. Close the draft to throw it away.")]
+        }
+        if pays(tool: r.tool, risk: r.risk) {
+            return [Impact(symbol: "creditcard", text: "Presses a button that buys or pays for something."),
+                    Impact(symbol: "exclamationmark.triangle", text: "It can't be undone.")]
         }
         if let asked = PasswordsCopy.signIn(r) {
             return [Impact(symbol: "key", text: "Types your saved login on \(asked.site) and signs in. The AI model doesn't see the password."),
@@ -120,6 +130,9 @@ public enum ApprovalCopy {
         if r.detail.contains("\n\nThis keeps running after the reply") {
             lines.append(Impact(symbol: "clock.arrow.circlepath", text: "It keeps running after the reply."))
         }
+        if r.detail.contains("\n\nThis runs outside Heron's sandbox.") {
+            lines.append(Impact(symbol: "shield.slash", text: "It runs outside Heron's sandbox and can reach everything your account can."))
+        }
         if r.detail.contains("\n\nInstalls ") {
             lines.append(Impact(symbol: "shippingbox", text: "It installs software, named at the end of the text above."))
         }
@@ -164,6 +177,8 @@ public struct ApprovalSheetView: View {
     let request: ApprovalRequest
     let avatarStyle: AvatarStyle
     let agentName: String
+    /// False where the card is part of a page: Esc then answers nothing.
+    let answersKeys: Bool
     /// Names the account of a sign-in.
     let passwords: PasswordsStore?
     let problem: String?
@@ -182,11 +197,12 @@ public struct ApprovalSheetView: View {
     /// - Parameter showDetails: whether "Show details" starts open.
     /// - Parameter problem: why the last answer did not arrive.
     public init(request: ApprovalRequest, avatarStyle: AvatarStyle = .ripple, agentName: String = "Heron",
-                showDetails: Bool = false, passwords: PasswordsStore? = nil, problem: String? = nil,
+                showDetails: Bool = false, answersKeys: Bool = true, passwords: PasswordsStore? = nil, problem: String? = nil,
                 onAnswer: @escaping (ApprovalDecision) -> Void) {
         self.request = request
         self.avatarStyle = avatarStyle
         self.agentName = agentName
+        self.answersKeys = answersKeys
         self.passwords = passwords
         self.problem = problem
         self._showDetails = State(initialValue: showDetails)
@@ -337,7 +353,7 @@ public struct ApprovalSheetView: View {
             // No button is the default one: Return answers nothing, Esc is "Don't allow".
             Button("Don't allow") { onAnswer(.deny) }
                 .buttonStyle(HButtonStyle(.secondary))
-                .keyboardShortcut(settled ? .cancelAction : nil)
+                .keyboardShortcut(settled && answersKeys ? .cancelAction : nil)
             Button(ApprovalCopy.primaryTitle(request)) {
                 // One request can follow another in the same place, so a second click must not answer the next one.
                 if settled { onAnswer(decision) }

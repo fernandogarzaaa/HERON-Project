@@ -37,6 +37,8 @@ pub struct Server {
     group: Option<u32>,
     /// What its network filter let through, where there is one.
     reached: Option<crate::egress::ProxyLog>,
+    /// It runs outside the sandbox.
+    outside: bool,
 }
 
 type Running = Mutex<HashMap<String, Vec<Server>>>;
@@ -56,9 +58,9 @@ pub fn of(session_id: &str) -> Vec<Server> {
 }
 
 impl Server {
-    /// Its output is outside text when it has fetched something.
+    /// Its output is outside text when it has fetched something, or runs outside the sandbox.
     fn note_outside_output(&self, ctx: &ToolCtx, args: &Value) {
-        if super::shell::may_print_outside_text(&self.command, self.reached.as_ref()) {
+        if self.outside || super::shell::may_print_outside_text(&self.command, self.reached.as_ref()) {
             super::shell::note_outside_output(ctx, args);
         }
     }
@@ -146,7 +148,7 @@ pub(super) async fn start(command: &str, args: &Value, ctx: &ToolCtx, folders: &
     let port = std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
     let mut started = super::shell::start(command, ctx, Some(port), folders).await?;
     let group = started.child.id();
-    let server = Server { port, command: command.to_string(), output: Default::default(), used: Arc::new(Mutex::new(Instant::now())), ended: Default::default(), stop: Default::default(), stopped: Default::default(), group, reached: started.proxy.as_ref().map(|p| p.log()) };
+    let server = Server { port, command: command.to_string(), output: Default::default(), used: Arc::new(Mutex::new(Instant::now())), ended: Default::default(), stop: Default::default(), stopped: Default::default(), group, reached: started.proxy.as_ref().map(|p| p.log()), outside: started.outside };
     // Its closing is what ends the group (see `END_WITH_HERON`), and waiting for a child closes it.
     let alive = started.child.stdin.take();
     let readers = [tokio::spawn(keep_output(started.child.stdout.take(), server.output.clone())), tokio::spawn(keep_output(started.child.stderr.take(), server.output.clone()))];

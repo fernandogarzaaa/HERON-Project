@@ -24,12 +24,13 @@ struct CallsView: View {
                     Text("No calls yet. Notes and suggested tasks appear here after each one.").foregroundStyle(theme.ink3)
                 }
                 if let note = store.deleteNote { Text(note).font(HeronFont.callout).foregroundStyle(theme.ink2) }
-                ForEach(store.past) { PastCallCard(store: store, call: $0) }
+                ForEach(store.past) { PastCallCard(store: store, followUps: model.followUps, call: $0) }
                 if store.list.server.hasKey { MeetingServerSection(store: store) }
             }
         }
         .task {
             await model.agents.load()
+            await model.followUps.load()
             await store.follow()
         }
     }
@@ -128,6 +129,7 @@ private struct LiveCallCard: View {
 
 private struct PastCallCard: View {
     @Bindable var store: CallsStore
+    let followUps: FollowUpsStore
     let call: AgentCall
     @State private var showsLines = false
     @State private var isDeleting = false
@@ -146,6 +148,7 @@ private struct PastCallCard: View {
                 Text(call.notes).foregroundStyle(theme.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
             if !call.suggestions.isEmpty { suggestions }
+            if !promises.isEmpty { promised }
             if call.meetingId != nil {
                 DisclosureGroup("What was said", isExpanded: $showsLines) {
                     if let lines = store.transcripts[call.id] { CallLines(lines: lines) }
@@ -168,7 +171,20 @@ private struct PastCallCard: View {
         .confirmationDialog("Delete this call?", isPresented: $isDeleting) {
             Button("Delete", role: .destructive) { Task { await store.delete(call) } }
         } message: {
-            Text("Its notes, suggested tasks and what was said go from this Mac. Tasks you already added stay.")
+            Text("Its notes, suggested tasks, promises and what was said go from this Mac. Tasks you already added stay.")
+        }
+    }
+
+    private var promises: [FollowUp] { followUps.from(call: call.id) }
+
+    private var promised: some View {
+        VStack(alignment: .leading, spacing: Spacing.s2) {
+            Text("Who promised what").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
+            ForEach(promises) { item in
+                (Text((item.isMine ? "You" : item.maybeMe ? "\(item.who) (you?)" : item.who) + ": ").fontWeight(.semibold) + Text(item.what + (item.dueText.map { ", by \($0)" } ?? "")))
+                    .foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
+            }
+            Text("Follow-ups has these, with a nudge or a start.").font(HeronFont.callout).foregroundStyle(theme.ink3)
         }
     }
 

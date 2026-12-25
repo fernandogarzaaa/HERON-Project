@@ -15,6 +15,12 @@ public struct OfficeColor: Equatable, Sendable {
         rgb = v3(linear(16), linear(8), linear(0))
     }
 
+    /// `#rrggbb`. Anything else is grey.
+    public init(css: String) {
+        let digits = css.dropFirst()
+        self.init(css.hasPrefix("#") && digits.count == 6 ? UInt32(digits, radix: 16) ?? 0x888888 : 0x888888)
+    }
+
     /// The same hue, lighter or darker.
     public func shaded(_ by: Float) -> OfficeColor {
         let high = rgb.max(), low = rgb.min(), light = (high + low) / 2, spread = high - low
@@ -173,6 +179,57 @@ public final class OfficeShape {
         return self
     }
 
+    /// A box with sharp edges, for what is too thin to have soft ones.
+    @discardableResult
+    public func crate(_ w: Float, _ h: Float, _ d: Float, _ color: OfficeColor, _ x: Float, _ y: Float, _ z: Float,
+                      rx: Float = 0, ry: Float = 0, rz: Float = 0) -> OfficeShape {
+        let half = v3(w, h, d) / 2
+        var solid = Solid()
+        for axis in 0..<3 {
+            for side: Float in [-1, 1] {
+                func corner(_ u: Float, _ v: Float) -> SIMD3<Float> {
+                    var p = v3(0, 0, 0)
+                    p[axis] = side
+                    p[(axis + 1) % 3] = u
+                    p[(axis + 2) % 3] = v
+                    return p * half
+                }
+                var out = v3(0, 0, 0)
+                out[axis] = side
+                solid.quad(corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, 1), out)
+            }
+        }
+        add(solid, color, v3(x, y, z), v3(rx, ry, rz), v3(1, 1, 1))
+        return self
+    }
+
+    /// A shape of `Characters/room.js`. The numbers come in the order the browser's builder takes them.
+    func add(_ part: OfficePart) {
+        let n = part.numbers, c = part.color
+        switch (part.kind, n.count) {
+        case ("box", 10):
+            if min(n[0], n[1], n[2]) < 0.05 { crate(n[0], n[1], n[2], c, n[3], n[4], n[5], rx: n[7], ry: n[8], rz: n[9]) }
+            else { box(n[0], n[1], n[2], c, n[3], n[4], n[5], n[6], rx: n[7], ry: n[8], rz: n[9]) }
+        case ("cyl", 10): cylinder(n[0], n[1], n[2], c, n[3], n[4], n[5], rx: n[6], ry: n[7], rz: n[8], sides: Int(n[9]))
+        case ("ball", 7): ball(n[0], c, n[1], n[2], n[3], scale: v3(n[4], n[5], n[6]))
+        case ("egg", 10): ball(n[0], c, n[1], n[2], n[3], scale: v3(n[7], n[8], n[9]), rx: n[4], ry: n[5], rz: n[6], sides: 14, rows: 10)
+        case ("pill", 8): pill(n[0], n[1], c, n[2], n[3], n[4], rx: n[5], rz: n[7])
+        case ("cone", 8): cone(n[0], n[1], c, n[2], n[3], n[4], rx: n[5], ry: n[6], rz: n[7])
+        case ("ring", 8): ring(n[0], n[1], c, n[2], n[3], n[4], rx: n[5], ry: n[6], rz: n[7])
+        case ("dome", 5): ball(n[0], c, n[1], n[2], n[3], scale: v3(1, n[4], 1), cap: .pi / 2)
+        case ("flag", 5):
+            let corners: [SIMD3<Float>] = [v3(-n[0] / 2, 0, 0), v3(0, -n[1], 0), v3(n[0] / 2, 0, 0)]
+            var solid = Solid()
+            for side: Float in [1, -1] {
+                let start = UInt32(solid.points.count)
+                for p in corners { solid.add(p, v3(0, 0, side)) }
+                solid.indices += [start, start + 1, start + 2]
+            }
+            add(solid, c, v3(n[2], n[3], n[4]), v3(0, 0, 0), v3(1, 1, 1))
+        default: assertionFailure("unknown shape \(part.kind) with \(n.count) numbers")
+        }
+    }
+
     @discardableResult
     public func cylinder(_ top: Float, _ bottom: Float, _ h: Float, _ color: OfficeColor, _ x: Float, _ y: Float, _ z: Float,
                   rx: Float = 0, ry: Float = 0, rz: Float = 0, sides: Int = 24) -> OfficeShape {
@@ -322,11 +379,26 @@ public final class OfficeShape {
     }
 }
 
+/// A lamp that lights what is around it.
+public struct OfficeLamp: Sendable {
+    public var at: SIMD3<Float>
+    public var color: OfficeColor
+    public var reach: Float
+    public var power: Float
+
+    public init(at: SIMD3<Float>, color: OfficeColor = OfficeColor(0xFFC98A), reach: Float = 6, power: Float = 0.9) {
+        self.at = at
+        self.color = color
+        self.reach = reach
+        self.power = power
+    }
+}
+
 /// How the room is lit. The sky lights what faces up and the floor what faces down, and one sun casts the shadows.
 public enum OfficeLight {
-    /// `lamps` are the places of warm lamps that reach 6 around them. They are worked out here and are no lights of the scene,
+    /// `lamps` are worked out here and are no lights of the scene,
     /// because SceneKit would shine them on the characters too, and those would turn white.
-    public static func clay(night: Bool, lamps: [SIMD3<Float>] = []) -> SCNMaterial {
+    public static func clay(night: Bool, lamps: [OfficeLamp] = []) -> SCNMaterial {
         let material = SCNMaterial()
         material.lightingModel = .lambert
         material.diffuse.contents = PlatformColor.white
@@ -342,17 +414,20 @@ public enum OfficeLight {
         return material
     }
 
-    private static func lit(by lamps: [SIMD3<Float>]) -> String {
-        let warm = OfficeColor(0xFFC98A).rgb * 0.9
+    private static func lit(by lamps: [OfficeLamp]) -> String {
+        func triple(_ v: SIMD3<Float>) -> String { "float3(\(v.x), \(v.y), \(v.z))" }
+        let places = lamps.map { triple($0.at) }, colors = lamps.map { triple($0.color.rgb * $0.power) }, reaches = lamps.map { "\($0.reach)" }
         return """
 
         float3 officeAt = (scn_frame.inverseViewTransform * float4(_surface.position, 1.0)).xyz;
         float3 officeOut = normalize((scn_frame.inverseViewTransform * float4(_surface.normal, 0.0)).xyz);
-        float3 officeLamps[\(lamps.count)] = { \(lamps.map { "float3(\($0.x), \($0.y), \($0.z))" }.joined(separator: ", ")) };
+        float3 officeLamps[\(lamps.count)] = { \(places.joined(separator: ", ")) };
+        float3 officeGlows[\(lamps.count)] = { \(colors.joined(separator: ", ")) };
+        float officeReach[\(lamps.count)] = { \(reaches.joined(separator: ", ")) };
         for (int i = 0; i < \(lamps.count); i++) {
             float3 officeWay = officeLamps[i] - officeAt;
-            float officeFar = length(officeWay), officeNear = saturate((6.0 - officeFar) / 5.6);
-            _output.color.rgb += _surface.diffuse.rgb * float3(\(warm.x), \(warm.y), \(warm.z)) * saturate(dot(officeOut, officeWay / officeFar)) * officeNear * officeNear * _output.color.a;
+            float officeFar = length(officeWay), officeNear = saturate((officeReach[i] - officeFar) / (officeReach[i] - 0.4));
+            _output.color.rgb += _surface.diffuse.rgb * officeGlows[i] * saturate(dot(officeOut, officeWay / officeFar)) * officeNear * officeNear * _output.color.a;
         }
         """
     }

@@ -25,6 +25,10 @@ A call works best with headphones. Heron takes its own voice out of what the mic
 says so on the call when the Mac can't do that. With a Bluetooth headset and other sound playing, it
 listens through the Mac's own microphone, so the headset keeps its music quality.
 
+## Heron can call you
+
+See [heron-calls-you.md](heron-calls-you.md).
+
 ## What a call may do
 
 The same as Talk. The words count as outside content, so every change asks, and only a click on the

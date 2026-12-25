@@ -280,6 +280,8 @@ if grep -q '__[A-Z_]*__' "$APP/Contents/Info.plist"; then
 fi
 plutil -lint "$APP/Contents/Info.plist"
 cp packaging/icons/icon.icns "$APP/Contents/Resources/icon.icns"
+# The ringing of a call from Heron is the iPhone app's (packaging/sounds/ring.py makes it).
+cp ios/Heron/App/heron-ring.wav "$APP/Contents/Resources/"
 cp LICENSE LICENSE-APACHE THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
 # App Intents metadata ("Ask Heron" in Siri and Shortcuts). Xcode's own extract step does not see
 # AskHeronIntent: swiftbuild runs it on HeronCore and HeronUI, which have no intents, and writes nothing.

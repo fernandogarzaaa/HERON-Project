@@ -79,6 +79,9 @@ public final class PhoneModel {
     /// What was just typed, until the computer has it.
     public private(set) var sending: String?
     public private(set) var live: [String: Live] = [:]
+    /// The call that rings on this screen.
+    public private(set) var ringing: Ringing?
+    @ObservationIgnored private var ringsUntil: Task<Void, Never>?
     /// What went wrong last, for the screen to say.
     public var problem: String?
 
@@ -100,6 +103,11 @@ public final class PhoneModel {
     @ObservationIgnored private let vault: any ComputerVault
     @ObservationIgnored private let signer: any Signer
     @ObservationIgnored private let settings: UserDefaults
+    @ObservationIgnored private let outbox: Outbox
+    /// What the share sheet left here because the computer didn't answer.
+    public private(set) var kept: [Outbox.Kept] = []
+    /// Some of it is on its way.
+    public private(set) var emptying = false
     @ObservationIgnored private var knowsFinished = false
     /// Conversations started from the lake, and who works in them.
     @ObservationIgnored private var given: [String: String] = [:]
@@ -124,10 +132,10 @@ public final class PhoneModel {
     /// What agents may ask of this phone.
     public let reach: PhoneReach
 
-    public init(vault: any ComputerVault = KeychainVault(), pushKeys: any PushKeys = KeychainPushKeys(), signer: any Signer = EnclaveSigner(), settings: UserDefaults = .standard, reach: PhoneReach? = nil,
+    public init(vault: any ComputerVault = KeychainVault(), pushKeys: any PushKeys = KeychainPushKeys(), signer: any Signer = EnclaveSigner(), settings: UserDefaults = AppGroup.settings, outbox: Outbox = Outbox(), reach: PhoneReach? = nil,
                 register: @escaping @Sendable (URL, String) async throws -> String = PushRelay.register,
                 registerCard: @escaping @Sendable (URL, String, String) async throws -> String = PushRelay.registerCard, connect: @escaping @Sendable (Computer) -> any HeronLink = { ComputerLink($0) }) {
-        (self.vault, self.pushKeys, self.signer, self.settings) = (vault, pushKeys, signer, settings)
+        (self.vault, self.pushKeys, self.signer, self.settings, self.outbox) = (vault, pushKeys, signer, settings, outbox)
         (self.register, self.registerCard, self.connect) = (register, registerCard, connect)
         self.reach = reach ?? .live(settings)
         do { computers = try vault.load() } catch { problem = Self.describe(error) }
@@ -154,7 +162,10 @@ public final class PhoneModel {
 
     /// Save a newly paired computer and switch to it. One paired again replaces its old self.
     func keep(_ made: Computer) throws {
-        for old in computers where old.fingerprint == made.fingerprint && old.id != made.id { signer.forget(old.id) }
+        for old in computers where old.fingerprint == made.fingerprint && old.id != made.id {
+            signer.forget(old.id)
+            outbox.move(from: old.id, to: made.id)
+        }
         let list = [made] + computers.filter { $0.fingerprint != made.fingerprint }
         try vault.save(list)
         computers = list
@@ -175,11 +186,12 @@ public final class PhoneModel {
         (finished, knowsFinished, looks, steps, catches, reply, given) = (Finished(), false, [:], [:], [], nil, [:])
         (teams, teamSaid) = (nil, nil)
         (approving, digits) = (.off, nil)
+        ring(nil)
         (voices, chosenVoices, cloning, packs) = ([], [:], nil, nil)
         (heardAt, askedFor, address) = (nil, nil, nil)
         // Kept here too, so the place is right before the computer answers.
         place = settings.data(forKey: Self.placeKey(id)).flatMap { try? JSONDecoder().decode(HeronPlace.self, from: $0) } ?? HeronPlace()
-        (ai, asksAI, allowedAI) = (nil, false, Set(settings.stringArray(forKey: Self.aiKey(id)) ?? []))
+        (ai, asksAI, allowedAI, kept) = (nil, false, Self.allowed(id, settings), [])
         callable = settings.data(forKey: Self.namesKey(id)).flatMap { try? JSONDecoder().decode([Callable].self, from: $0) } ?? Self.onlyHeron
     }
 
@@ -195,6 +207,7 @@ public final class PhoneModel {
             computers = left
             pushKeys.forget(id)
             signer.forget(id)
+            outbox.forget(id)
             settings.removeObject(forKey: Self.aiKey(id))
             settings.removeObject(forKey: Self.namesKey(id))
             reach.forget(id)
@@ -206,7 +219,7 @@ public final class PhoneModel {
         guard chosen == id else { return }
         if let next = left.first { choose(next.id); resume() } else {
             pause()
-            (chosen, link, callable) = (nil, nil, Self.onlyHeron)
+            (chosen, link, kept, callable) = (nil, nil, [], Self.onlyHeron)
         }
     }
 
@@ -216,6 +229,7 @@ public final class PhoneModel {
     public func resume() {
         reach.places.reread()
         guard listening == nil, let link else { return }
+        Task { await lookAtKept() }
         listening = Task { [weak self] in
             var wait = 1.0
             while !Task.isCancelled {
@@ -270,9 +284,12 @@ public final class PhoneModel {
             status = .awake
             pushRelay = hello.pushRelay
             follow(hello.approving ?? .off)
-            ai = hello.ai ?? [Self.unnamedAI]
+            ai = Self.readers(hello)
+            // The share sheet may have asked meanwhile.
+            if let chosen { allowedAI = Self.allowed(chosen, settings) }
             if !aiToAllow.isEmpty { asksAI = true }
             Task { await enrol() }
+            Task { await sendKept() }
             for try await event in events { await take(event) }
         } catch {
             if Task.isCancelled { return reached }
@@ -354,6 +371,7 @@ public final class PhoneModel {
         if let v = got.4 { self.looks = v }
         if let v = got.5 { live(in: v) }
         if let v = got.6 { self.chosenVoices = v }
+        await loadRinging()
         await loadFinished()
         if got.1 != nil, got.3 != nil, isCurrent(link) { heardAt = .now }
         await loadTeams()
@@ -451,6 +469,7 @@ public final class PhoneModel {
         case "approval", "approval_resolved", "approval_parked":
             await loadNeeds()
             await loadWorkers()
+        case "ring", "ring_end": await loadRinging()
         case "phone_ask":
             guard let ask = event.ask, let link, let chosen else { return }
             reach.take(ask, from: chosen, readers: readers, mayTalk: aiToAllow.isEmpty) { _ = try? await link.report($0) }
@@ -496,6 +515,60 @@ public final class PhoneModel {
         }
     }
 
+    // MARK: Calls from an agent
+
+    /// Looks whether it rings, or still rings, at the computer.
+    func loadRinging() async {
+        guard let link, let now = try? await link.ringing(), isCurrent(link) else { return ring(nil) }
+        ring(now)
+    }
+
+    private func ring(_ call: Ringing?) {
+        guard call?.id != ringing?.id else { return }
+        ringsUntil?.cancel()
+        ringing = call
+        // The computer says when it is over. This is for one that went away meanwhile.
+        ringsUntil = call.map { call in
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(call.secs + 5))
+                if !Task.isCancelled, self?.ringing?.id == call.id { self?.ringing = nil }
+            }
+        }
+    }
+
+    /// Takes the call that rings. Nil when another device was faster, or the owner has to agree to something first.
+    func answerRing() async -> Opening? {
+        guard let call = ringing, mayTalk() else { return nil }
+        return await take(call.id)
+    }
+
+    /// Declines the call that rings, or puts it off.
+    func endRing(_ how: Ringing.End) async {
+        guard let link, let call = ringing else { return }
+        ring(nil)
+        do { _ = try await link.endRing(call.id, how) } catch { if isCurrent(link) { problem = Self.describe(error) } }
+    }
+
+    /// Takes the call of a tapped notification. A missed one is called back, also when it is too late for what it was about.
+    func answer(_ target: PushTarget) async -> Opening? {
+        guard let id = target.ring, mayTalk() else { return nil }
+        guard target.kind == .missed else { return await take(id) }
+        guard let link else { return nil }
+        do { return try await link.endRing(id, .answered) } catch LinkError.refused { return Opening(agent: "heron", text: "") } catch {
+            if isCurrent(link) { problem = Self.describe(error) }
+            return nil
+        }
+    }
+
+    private func take(_ id: String) async -> Opening? {
+        guard let link else { return nil }
+        ring(nil)
+        do { return try await link.endRing(id, .answered) } catch {
+            if isCurrent(link) { problem = Self.describe(error) }
+            return nil
+        }
+    }
+
     // MARK: Talking
 
     public func open(_ id: String?) async {
@@ -507,20 +580,20 @@ public final class PhoneModel {
     @discardableResult
     public func send(_ words: String) async -> Bool {
         let asked = chosen
-        do { return try await deliver(words, to: nil) != nil } catch {
+        do { return try await deliver(words, [], to: nil) != nil } catch {
             if chosen == asked { problem = Self.describe(error) }
             return false
         }
     }
 
     /// The conversation it went to, or nil when it did not go out.
-    private func deliver(_ words: String, to agent: String?) async throws -> String? {
+    private func deliver(_ words: String, _ things: [SharedThing], to agent: String?) async throws -> String? {
         let text = words.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, sending == nil, let link, mayTalk() else { return nil }
         let from = openID
         sending = text
         defer { sending = nil }
-        let id = try await link.send(text, session: from, agent: agent)
+        let id = try await link.send(Outgoing(text, session: from, agent: agent, things: things))
         if isCurrent(link), openID == from {
             openID = id
             await load(id)
@@ -530,12 +603,12 @@ public final class PhoneModel {
 
     /// Give an agent something to do in a conversation of its own. The lake shows how it goes.
     @discardableResult
-    public func give(_ job: String, to agent: String) async -> Bool {
+    public func give(_ job: String, with things: [SharedThing] = [], to agent: String) async -> Bool {
         let asked = chosen
         reply = nil
         await open(nil)
         do {
-            guard let id = try await deliver(job, to: agent == "heron" ? nil : agent) else { return false }
+            guard let id = try await deliver(job, things, to: agent == "heron" ? nil : agent) else { return false }
             if chosen == asked {
                 given[id] = agent
                 // A quick answer may be over already.
@@ -546,6 +619,56 @@ public final class PhoneModel {
             if chosen == asked { problem = Self.describe(error) }
             return false
         }
+    }
+
+    /// What the share sheet could not send a moment ago goes out now. What has waited longer is the owner's to send.
+    /// Each has a name, so one that did arrive is not done twice.
+    func sendKept() async {
+        guard !emptying, let chosen, let link, !isDemo, aiToAllow.isEmpty else { return }
+        emptying = true
+        for file in outbox.waiting(for: chosen) where isCurrent(link) {
+            let age = outbox.age(file)
+            if age > Outbox.longest {
+                outbox.remove(file)
+                problem = "Something you shared more than a week ago was never sent, and is gone now. Share it again if you still need it."
+            } else if age <= Outbox.soon, await !post(file, over: link) { break }
+        }
+        emptying = false
+        await lookAtKept()
+    }
+
+    /// The owner sends one that waited.
+    func send(_ one: Outbox.Kept) async {
+        guard !emptying, let link, !isDemo, mayTalk() else { return }
+        emptying = true
+        if await !post(one.id, over: link), isCurrent(link) { problem = "Your computer doesn't answer. It still waits here." }
+        emptying = false
+        await lookAtKept()
+    }
+
+    func remove(_ one: Outbox.Kept) async {
+        outbox.remove(one.id)
+        await lookAtKept()
+    }
+
+    /// False when the computer didn't answer. One it refused stays, because the owner may do something about it there.
+    private func post(_ file: URL, over link: any HeronLink) async -> Bool {
+        guard let message = outbox.read(file) else { return true }
+        do {
+            _ = try await link.send(message)
+            outbox.remove(file)
+        } catch LinkError.refused(let why) {
+            if isCurrent(link) { problem = "Something you shared is still waiting. \(why)" }
+        } catch { return false }
+        return true
+    }
+
+    /// See again what waits.
+    func lookAtKept() async {
+        guard let asked = chosen, !isDemo else { return }
+        // They hold pictures, so reading them takes a moment.
+        let found = await Task.detached { [outbox] in outbox.list(for: asked) }.value
+        if chosen == asked { kept = found }
     }
 
     /// Jobs of the chosen computer that should have started at a place while it didn't answer.
@@ -576,10 +699,18 @@ public final class PhoneModel {
     private nonisolated static func aiKey(_ computer: String) -> String { "ai-allowed-\(computer)" }
     /// For a computer too old to name its AI.
     nonisolated static let unnamedAI = "the AI your computer uses"
+    private static func readers(_ hello: Hello) -> [String] { hello.ai ?? [unnamedAI] }
+    private static func allowed(_ computer: String, _ settings: UserDefaults) -> Set<String> { Set(settings.stringArray(forKey: aiKey(computer)) ?? []) }
 
     /// Whether the owner agreed to every one of these, also while the app is closed.
     nonisolated static func agreed(to readers: [String], computer: String, settings: UserDefaults) -> Bool {
         computer == demoID || Set(readers).isSubset(of: settings.stringArray(forKey: aiKey(computer)) ?? [])
+    }
+
+    /// The companies the owner has not said yes to, for the share sheet, which has no model of the whole app.
+    static func newAI(_ hello: Hello, computer: String, _ settings: UserDefaults) -> [String] { readers(hello).filter { !allowed(computer, settings).contains($0) } }
+    static func allowAI(_ names: [String], computer: String, _ settings: UserDefaults) {
+        settings.set(allowed(computer, settings).union(names).sorted(), forKey: aiKey(computer))
     }
 
     /// Who reads what goes to the chosen computer. Nobody in the demo.
@@ -593,9 +724,10 @@ public final class PhoneModel {
 
     public func allowAI() {
         guard let chosen else { return }
-        allowedAI.formUnion(ai ?? [])
-        settings.set(allowedAI.sorted(), forKey: Self.aiKey(chosen))
+        Self.allowAI(ai ?? [], computer: chosen, settings)
+        allowedAI = Self.allowed(chosen, settings)
         asksAI = false
+        Task { await sendKept() }
     }
 
     /// Take the yes back. The next words ask again before they go anywhere.

@@ -54,7 +54,7 @@ October 16, 2026. Read them again when that date on Apple's page changes.
 > microphone sign. Without that card the call ends as soon as the app leaves the screen. It also ends after five quiet
 > minutes. The sound is never sent to the computer or to us. To see it: start a call in the demo or on a paired Mac, then lock the phone.
 >
-> Permissions: the camera scans the pairing code. The microphone and speech recognition are used on calls, and
+> Permissions: the camera scans the pairing code and takes pictures the user sends to their agents. The microphone and speech recognition are used on calls, and
 > speech is recognized on the phone. The microphone also records three short texts when someone clones a voice: that person is
 > there, reads their yes aloud first, and the recording goes only to the user's own computer. The Watch app has a
 > microphone too: it records one phrase while the app is on screen, gives it to the iPhone to recognize, and both delete
