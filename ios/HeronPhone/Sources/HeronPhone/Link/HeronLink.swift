@@ -33,6 +33,10 @@ public protocol HeronLink: Sendable {
     func drawUp(_ words: String, from draft: BotDraft?) async throws -> DrawnBot
     /// Add the bot, and return its id. It always asks first: what it may do is not the phone's to say.
     func add(_ bot: BotDraft) async throws -> String
+    /// Chats where several bots work together, the one that changed last first.
+    func teams() async throws -> [TeamChat]
+    /// Put bots together on a job, by their ids. Returns their chat.
+    func startTeam(_ job: String, bots: [String]) async throws -> String
     /// A sentence in the agent's own voice: 16-bit little-endian samples, mono, 24,000 a second. Nil when the computer can't speak it.
     func speak(_ text: String, agent: String) async throws -> Data?
     /// Say something to an agent on a call. The first event says who took it, the rest is the answer.
@@ -306,6 +310,12 @@ public actor ComputerLink: HeronLink {
     public func starters() async throws -> [Starter] { try await get([Starter].self, "/team/starters") }
     public func drawUp(_ words: String, from draft: BotDraft?) async throws -> DrawnBot { try await think(DrawnBot.self, "/team/bots/describe", BotWish(words: words, draft: draft)) }
     public func add(_ bot: BotDraft) async throws -> String { try Wire.decode(Added.self, try await call("/team/bots", body: JSONEncoder().encode(bot))).id }
+
+    private struct TeamWish: Encodable { var goal: String; var agents: [String] }
+    private struct TeamStarted: Decodable { var sessionId: String }
+
+    public func teams() async throws -> [TeamChat] { try await get(TeamList.self, "/teams").teams }
+    public func startTeam(_ job: String, bots: [String]) async throws -> String { try Wire.decode(TeamStarted.self, try await call("/teams", body: JSONEncoder().encode(TeamWish(goal: job, agents: bots)))).sessionId }
 
     public func speak(_ text: String, agent: String) async throws -> Data? {
         let query = [URLQueryItem(name: "text", value: text), URLQueryItem(name: "agent_id", value: agent)]

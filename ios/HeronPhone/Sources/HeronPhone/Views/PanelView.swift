@@ -8,12 +8,18 @@ struct PanelView: View {
     enum Act {
         case close, show(LakeHome.Panel), call(String), read(String), keep(PhoneModel.Catch), readCatch(PhoneModel.Catch), wear(AgentLook, String)
         case tryOn(AgentLook, String), keepLook(AgentLook, String), tryPlace(HeronPlace), keepPlace(HeronPlace), hire(BotDraft)
+        /// Whom the next message in a team's chat is for, and who is picked for a new one.
+        case callOn(String?), gather([String])
     }
 
     let model: PhoneModel
     let panel: LakeHome.Panel
     /// Never so tall that nobody can be seen on the lake.
     let most: CGFloat
+    /// In a team's chat, the name of the bot that is called.
+    var called: String?
+    /// Who is picked for a new team.
+    var picked: [String] = []
     let act: (Act) -> Void
 
     var body: some View {
@@ -44,6 +50,11 @@ struct PanelView: View {
         case .everyone: everyone
         case .place: PlacePanel(model: model, show: { act(.tryPlace($0)) }, keep: { act(.keepPlace($0)) })
         case .newBot: NewBot(model: model) { act(.hire($0)) }
+        case .team(let id):
+            if let team = model.team(id) { TeamPanel(model: model, team: team, called: called, call: { act(.callOn($0)) }, read: { act(.read(id)) }) } else {
+                PanelHead("Working together", "This chat is no longer on your computer.")
+            }
+        case .gather: GatherPanel(model: model, picked: picked, pick: { act(.gather($0)) }, show: { act(.show(.team($0))) })
         }
     }
 
@@ -168,6 +179,7 @@ struct PanelView: View {
     private var everyone: some View {
         head("Everyone", "Five at a time stand around Heron, whoever works first.")
         Button { act(.show(.newBot)) } label: { Label("Add someone", systemImage: "person.badge.plus") }.buttonStyle(WideButton(quiet: true)).disabled(model.status != .awake)
+        if model.teams != nil, model.friends.count > 1 { Button { act(.show(.gather)) } label: { Label("Bring bots together", systemImage: "person.3") }.buttonStyle(WideButton(quiet: true)).disabled(model.status != .awake) }
         ForEach(model.workers.filter(\.saved)) { worker in
             Button { act(.show(model.needs(of: worker.id).isEmpty ? .bot(worker.id) : .ask(worker.id))) } label: {
                 HStack(spacing: 12) {

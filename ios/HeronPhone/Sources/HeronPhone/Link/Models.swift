@@ -212,6 +212,8 @@ public struct Need: Decodable, Equatable, Identifiable, Sendable {
     public var phoneMaySign = false
     /// The computer's name for what a parked question says now. A yes sends it back, so it counts for no other.
     public var card = ""
+    /// In a team's chat, the name of the bot that asks.
+    public var bot: String?
 
     public var id: String {
         switch kind {
@@ -220,7 +222,7 @@ public struct Need: Decodable, Equatable, Identifiable, Sendable {
         }
     }
 
-    enum CodingKeys: String, CodingKey { case id, tool, summary, detail, tainted, sessionId, phoneMayAllow, phoneMaySign, card }
+    enum CodingKeys: String, CodingKey { case id, tool, summary, detail, tainted, sessionId, phoneMayAllow, phoneMaySign, card, bot }
 
     public init(kind: Kind, tool: String, summary: String, detail: String = "", tainted: Bool = false, sessionId: String = "", phoneMayAllow: Bool, phoneMaySign: Bool = false) {
         (self.kind, self.tool, self.summary, self.detail) = (kind, tool, summary, detail)
@@ -238,6 +240,7 @@ public struct Need: Decodable, Equatable, Identifiable, Sendable {
         phoneMayAllow = try c.decodeIfPresent(Bool.self, forKey: .phoneMayAllow) ?? false
         phoneMaySign = try c.decodeIfPresent(Bool.self, forKey: .phoneMaySign) ?? false
         card = try c.decodeIfPresent(String.self, forKey: .card) ?? ""
+        bot = try c.decodeIfPresent(String.self, forKey: .bot)
     }
 
     /// What is asked, in plain words. `who` is the agent that asks.
@@ -269,6 +272,8 @@ public struct HeronEvent: Decodable, Equatable, Sendable {
     /// On a call, who took what was said.
     public var agentId: String?
     public var ok: Bool?
+    /// In a team's chat, the name of the bot whose turn it is or that said `text`.
+    public var bot: String?
     public var approving: Approving?
 
     public init(_ type: String, seq: Int? = nil, session: String? = nil, text: String? = nil, name: String? = nil, summary: String? = nil) {

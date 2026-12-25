@@ -31,6 +31,9 @@ public final class PhoneModel {
     /// An answer to something given from the lake that was no job: a plain reply.
     public struct Reply: Equatable, Sendable { public var agent: String; public var session: String; public var text: String }
 
+    /// What a bot just said to the others in a team's chat.
+    public struct TeamSaid: Equatable, Sendable { public var session: String; public var character: String; public var text: String; var number: Int }
+
     /// The id of the made-up computer.
     public static let demoID = "demo"
 
@@ -49,6 +52,9 @@ public final class PhoneModel {
     public private(set) var looks: [String: AgentLook] = [:]
     /// Where everyone lives.
     public private(set) var place = HeronPlace()
+    /// Chats of several bots. Nil from a computer too old to have them here.
+    public private(set) var teams: [TeamChat]?
+    public private(set) var teamSaid: TeamSaid?
     /// What each running conversation has done since the phone listens.
     public private(set) var steps: [String: [Step]] = [:]
     /// Jobs that finished while the owner could see it, for the lake to show, the oldest first.
@@ -144,6 +150,7 @@ public final class PhoneModel {
         (status, today, workers, conversations, needs, answering) = (.connecting, Today(), [], [], [], [])
         (openID, transcript, sending, live, lastSeq, pushRelay) = (nil, nil, nil, [:], nil, nil)
         (finished, knowsFinished, looks, steps, catches, reply, given) = (Finished(), false, [:], [:], [], nil, [:])
+        (teams, teamSaid) = (nil, nil)
         (approving, digits) = (.off, nil)
         // Kept here too, so the place is right before the computer answers.
         place = settings.data(forKey: Self.placeKey(id)).flatMap { try? JSONDecoder().decode(HeronPlace.self, from: $0) } ?? HeronPlace()
@@ -293,6 +300,7 @@ public final class PhoneModel {
         if let v = got.4 { self.looks = v }
         if let v = got.5 { live(in: v) }
         await loadFinished()
+        await loadTeams()
         if let openID { await load(openID) }
     }
 
@@ -317,6 +325,11 @@ public final class PhoneModel {
     private func loadWorkers() async {
         guard let link, let now = try? await link.workers(), isCurrent(link) else { return }
         workers = now
+    }
+
+    private func loadTeams() async {
+        guard let link, let now = try? await link.teams(), isCurrent(link) else { return }
+        teams = now
     }
 
     /// Reads the count again. What was added since the last time are jobs that just finished.
@@ -375,8 +388,27 @@ public final class PhoneModel {
             await loadNeeds()
         case "error":
             if id == openID { problem = event.message ?? "Heron could not finish this reply." }
+        case "team_turn":
+            // A turn's words stand by themselves: those before it are saved.
+            live[id] = Live()
+            if var now = teams, let i = now.firstIndex(where: { $0.id == id }), let who = now[i].members.firstIndex(where: { $0.name == event.bot }) {
+                (now[i].turn, now[i].busy, now[i].status) = (who, true, .working)
+                teams = now
+            } else { await loadTeams() }
+            await loadWorkers()
+        case "team_said":
+            live[id] = Live()
+            if let text = event.text {
+                teamSaid = TeamSaid(session: id, character: team(id)?.members.first { $0.name == event.bot }?.character ?? "heron", text: text, number: (teamSaid?.number ?? 0) + 1)
+            }
+            if id == openID { await load(id) }
+        case "team_message":
+            if id == openID { await load(id) }
+        case "team_tasks":
+            await loadTeams()
         case "run_end":
             if id == openID { await load(id) }
+            if team(id) != nil { await loadTeams() }
             live[id] = nil
             await ended(id)
             if let link, let list = try? await link.conversations(), isCurrent(link) { conversations = list }
@@ -444,8 +476,12 @@ public final class PhoneModel {
     }
 
     public func stop() async {
-        guard let link, let openID else { return }
-        do { try await link.stop(openID) } catch { problem = Self.describe(error) }
+        if let openID { await stop(openID) }
+    }
+
+    public func stop(_ session: String) async {
+        guard let link else { return }
+        do { try await link.stop(session) } catch { problem = Self.describe(error) }
     }
 
     // MARK: Whose AI reads along
@@ -566,6 +602,35 @@ public final class PhoneModel {
         }
     }
 
+    // MARK: Several bots in one chat
+
+    public func team(_ session: String?) -> TeamChat? { teams?.first { $0.id == session } }
+
+    /// Bots that can be brought together: Heron and the saved ones.
+    public var friends: [Worker] { workers.filter(\.saved) }
+
+    /// Put bots together on a job. Their chat, or nil when the computer did not start it.
+    public func startTeam(_ job: String, bots: [String]) async -> String? {
+        guard let link, mayTalk() else { return nil }
+        do {
+            let id = try await link.startTeam(job, bots: bots)
+            guard isCurrent(link) else { return nil }
+            await loadTeams()
+            await loadWorkers()
+            return id
+        } catch {
+            if isCurrent(link) { problem = Self.describe(error) }
+            return nil
+        }
+    }
+
+    /// Write in a team's chat, also while they work. `name` is whom it is for, or nil for everyone.
+    @discardableResult
+    public func write(_ words: String, in session: String, to name: String? = nil) async -> Bool {
+        if openID != session { await open(session) }
+        return await send(name.map { "@\($0) \(words)" } ?? words)
+    }
+
     /// What a call talks to.
     var line: (any HeronLink)? { link }
 
@@ -650,9 +715,16 @@ public final class PhoneModel {
     }
 
     /// The agent behind a need, by name.
-    public func who(_ need: Need) -> String { asker(need)?.name ?? "Heron" }
+    public func who(_ need: Need) -> String { need.bot ?? asker(need)?.name ?? "Heron" }
 
-    func asker(_ need: Need) -> Worker? { workers.first { $0.sessionId == need.sessionId } }
+    func asker(_ need: Need) -> Worker? {
+        // A team's bots share one chat, so there the name says who it is.
+        if let bot = need.bot {
+            let id = team(need.sessionId)?.members.first { $0.name == bot }?.character
+            if let worker = workers.first(where: { $0.id == id }) ?? workers.first(where: { $0.name == bot }) { return worker }
+        }
+        return workers.first { $0.sessionId == need.sessionId }
+    }
 
     /// What an agent waits for. Anything whose agent is not known is Heron's.
     public func needs(of agent: String) -> [Need] { needs.filter { (asker($0)?.id ?? "heron") == agent } }

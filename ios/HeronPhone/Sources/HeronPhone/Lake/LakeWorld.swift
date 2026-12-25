@@ -43,9 +43,11 @@ final class LakeWorld {
 
     private struct Mate {
         var bot: LakeBot
-        let slot: Int
+        var slot: Int
         var home: SCNNode
         let body: LakeCharacter
+        /// Which way it faces now.
+        var turn: Float = 0
     }
 
     private struct Slot { let home: LakeProps.Home; let at: SIMD2<Float>; let stand: SIMD2<Float>; let face: Float }
@@ -57,6 +59,16 @@ final class LakeWorld {
         Slot(home: .pad, at: SIMD2(3.0, -11.0), stand: .zero, face: -0.12),
     ]
     static var most: Int { slots.count }
+    /// Where the bots of one chat stand: in a half circle behind Heron, close enough to talk.
+    private static let circle = [
+        Slot(home: .pad, at: SIMD2(-1.8, -2.35), stand: .zero, face: 0.3),
+        Slot(home: .pad, at: SIMD2(1.8, -2.35), stand: .zero, face: -0.3),
+        Slot(home: .pad, at: SIMD2(-0.95, -4.3), stand: .zero, face: 0.12),
+        Slot(home: .pad, at: SIMD2(0.95, -4.3), stand: .zero, face: -0.12),
+    ]
+    /// The bots of one chat are together, and nobody else is there.
+    private var isGathered = false
+    private var slots: [Slot] { isGathered ? Self.circle : Self.slots }
 
     let scene = SCNScene()
     let camera = SCNNode()
@@ -105,6 +117,8 @@ final class LakeWorld {
     /// Whose sound the mouth follows on a call, and who speaks.
     weak var voice: (any AvatarVoice)?
     var speaker: String?
+    /// Who has the word in a chat of several. The others turn to them.
+    var talker: String?
     /// Something touched the water, for the buzz in the hand.
     var onSplash: (() -> Void)?
 
@@ -269,7 +283,7 @@ final class LakeWorld {
 
     // MARK: What it shows
 
-    func show(sky: LakeSky, place: HeronPlace, heron look: AgentLook, mood: LakeMood, bots: [LakeBot]) {
+    func show(sky: LakeSky, place: HeronPlace, heron look: AgentLook, mood: LakeMood, bots: [LakeBot], gathered: Bool = false) {
         let night = sky == .night, moved = place.scene != self.place.scene, turned = moved || night != (self.sky == .night)
         let rearranged = turned || place.things != self.place.things
         if sky != self.sky || place != self.place {
@@ -282,26 +296,30 @@ final class LakeWorld {
             heron.look = look
             sprinkle(.zero)
         }
-        let shown = Array(bots.prefix(Self.slots.count))
+        let regrouped = gathered != isGathered
+        isGathered = gathered
+        let shown = Array(bots.prefix(slots.count))
         for gone in mates where !shown.contains(where: { $0.id == gone.bot.id }) { gone.home.removeFromParentNode() }
         mates.removeAll { mate in !shown.contains { $0.id == mate.bot.id } }
+        // Everyone who stays gets a place of the other arrangement first, so no two stand on one.
+        if regrouped { for i in mates.indices { mates[i].slot = i } }
         for bot in shown {
             if let i = mates.firstIndex(where: { $0.bot.id == bot.id }) {
                 if mates[i].bot.look != bot.look {
                     mates[i].body.look = bot.look
                     mates[i].body.celebrate()
-                    sprinkle(Self.slots[mates[i].slot].at)
+                    sprinkle(slots[mates[i].slot].at)
                 }
                 mates[i].bot = bot
-                if turned {
+                if turned || regrouped {
                     mates[i].home.removeFromParentNode()
                     mates[i].home = home(mates[i].slot, night: night)
-                    stand(mates[i])
+                    stand(&mates[i])
                 }
-            } else if let slot = Self.slots.indices.first(where: { n in !mates.contains { $0.slot == n } }) {
-                let mate = Mate(bot: bot, slot: slot, home: home(slot, night: night), body: LakeCharacter(bot.look, rich: false))
+            } else if let slot = slots.indices.first(where: { n in !mates.contains { $0.slot == n } }) {
+                var mate = Mate(bot: bot, slot: slot, home: home(slot, night: night), body: LakeCharacter(bot.look, rich: false))
                 ready(mate.body)
-                stand(mate)
+                stand(&mate)
                 mates.append(mate)
                 warm?(mate.home)
             }
@@ -309,7 +327,7 @@ final class LakeWorld {
     }
 
     private func home(_ slot: Int, night: Bool) -> SCNNode {
-        let spot = Self.slots[slot], home = LakeProps.home(spot.home, in: place.scene, night: night)
+        let spot = slots[slot], home = LakeProps.home(spot.home, in: place.scene, night: night)
         home.simdPosition = SIMD3(spot.at.x, Self.water, spot.at.y)
         scene.rootNode.addChildNode(home)
         return home
@@ -355,8 +373,9 @@ final class LakeWorld {
         }
     }
 
-    private func stand(_ mate: Mate) {
-        let place = Self.slots[mate.slot]
+    private func stand(_ mate: inout Mate) {
+        let place = slots[mate.slot]
+        mate.turn = place.face
         mate.body.root.simdPosition = SIMD3(place.stand.x, 0.075, place.stand.y)
         mate.body.root.simdEulerAngles = SIMD3(0, place.face, 0)
         mate.body.root.simdScale = SIMD3(repeating: Self.botSize)
@@ -384,6 +403,9 @@ final class LakeWorld {
     /// At everyone, in the top `free` points of the screen.
     func lookAtAll(free: CGFloat) { aim = Aim(y: 1.75, free: Float(free)) }
 
+    /// At the bots of one chat, in the top `free` points of the screen.
+    func lookAtCircle(free: CGFloat) { aim = Aim(y: 1.75, wide: 5.3, free: Float(free)) }
+
     /// At one character, in the top `free` points of the screen.
     func look(at id: String, free: CGFloat) {
         if let at = place(id) { aim = Aim(x: at.x, y: 1.24, z: at.y, tall: 2.9, wide: 1.5, turn: at.x < 0 ? -0.2 : 0.08, free: Float(free)) } else { aim = Aim(x: 0, y: 1.2, z: 0, tall: 3.5, wide: 1.5, turn: -0.06, free: Float(free)) }
@@ -395,7 +417,7 @@ final class LakeWorld {
     }
 
     private func place(_ id: String) -> SIMD2<Float>? {
-        mates.first { $0.bot.id == id }.map { let s = Self.slots[$0.slot]; return s.at + s.stand }
+        mates.first { $0.bot.id == id }.map { let s = slots[$0.slot]; return s.at + s.stand }
     }
 
     /// Where the camera is, for the painted hills.
@@ -430,7 +452,7 @@ final class LakeWorld {
 
     /// Worked out here and not read from the scene, which is being drawn on another thread meanwhile.
     private func feet(_ mate: Mate) -> SIMD3<Float> {
-        let place = Self.slots[mate.slot]
+        let place = slots[mate.slot]
         return SIMD3(place.at.x + place.stand.x, bob(place) + 0.075, place.at.y + place.stand.y)
     }
 
@@ -550,15 +572,25 @@ final class LakeWorld {
         heron.show(heronMood)
         heron.step(dt, still: still, voice: speaker == "heron" ? voice : nil, eye: atan2(eye.x, eye.z), at: clock)
         for i in mates.indices {
-            let place = Self.slots[mates[i].slot], b = still ? 0 : time + place.at.x * 3
+            let place = slots[mates[i].slot], b = still ? 0 : time + place.at.x * 3
             let home = mates[i].home, body = mates[i].body
             home.simdPosition = SIMD3(place.at.x, bob(place), place.at.y)
             let rock: Float = isLake ? 1 : 0
             home.simdEulerAngles = SIMD3(0.010 * sin(b * 0.9), 0, 0.012 * sin(b * 1.25)) * rock
             let from = SIMD2(eye.x - place.at.x, eye.z - place.at.y)
+            mates[i].turn += (facing(mates[i], place) - mates[i].turn) * toward(4, dt)
+            body.root.simdEulerAngles = SIMD3(0, mates[i].turn, 0)
             body.show(mates[i].bot.mood)
-            body.step(dt, still: still, voice: speaker == mates[i].bot.id ? voice : nil, eye: atan2(from.x, from.y) - place.face, at: clock)
+            body.step(dt, still: still, voice: speaker == mates[i].bot.id ? voice : nil, eye: atan2(from.x, from.y) - mates[i].turn, at: clock)
         }
+    }
+
+    /// Toward whoever has the word, but never so far that its own face can't be seen.
+    private func facing(_ mate: Mate, _ home: Slot) -> Float {
+        guard isGathered, let talker, talker != mate.bot.id else { return home.face }
+        let way = (place(talker) ?? .zero) - home.at
+        // Straight ahead is toward the owner. Whoever stands behind is looked at sideways.
+        return min(max(atan2(way.x, max(way.y, 0.4)), -0.95), 0.95)
     }
 
     private func moveWater(_ dt: Float) {
@@ -566,7 +598,7 @@ final class LakeWorld {
         if beat != Int((time - dt) / 2.3) {
             if waiting == nil { ring(0, 0, 0.85, life: 3) }
             if !mates.isEmpty, isLake {
-                let at = Self.slots[mates[beat % mates.count].slot].at
+                let at = slots[mates[beat % mates.count].slot].at
                 ring(at.x, at.y, 1.5, life: 3.4)
             }
         }

@@ -79,7 +79,23 @@ final class LinkTests: XCTestCase {
         XCTAssertEqual(needs.map(\.phoneMayAllow), [false, true])
         XCTAssertEqual(needs[0].title(who: "Willow"), "Willow wants to run a command")
 
+        XCTAssertNil(needs[1].bot)
+
         let chat = try Wire.decode(Transcript.self, Data(#"{"id":"s","title":"T","busy":false,"team":false,"messages":[{"role":"user","content":"Save it"},{"role":"assistant","tool_calls":[{"id":"1","type":"function","function":{"name":"write_file","arguments":"{}"}}]},{"role":"tool","content":"wrote","tool_call_id":"1"},{"role":"assistant","content":"Done."}]}"#.utf8))
         XCTAssertEqual(chat.lines, [ChatLine(id: "0", mine: true, text: "Save it"), ChatLine(id: "3", mine: false, text: "Done.", steps: 1)])
+    }
+
+    /// As `team_json` in src/server/team.rs answers.
+    func testATeamAndItsPostsAreRead() throws {
+        let team = try XCTUnwrap(try Wire.decode(TeamList.self, Data("""
+        {"teams":[{"session_id":"t","copy":null,"title":"Write the news","status":"working","busy":true,"turn":1,"turn_text":"","seq":4,
+        "members":[{"name":"Willow","agent":"willow","character":"willow","look":{"body":"fox"},"roles":["lead","reviewer"],"model":"m","account":"settings","account_name":"Heron's model","standing_in":false},
+        {"name":"Heron's model","agent":null,"character":"heron","look":{"body":"heron"},"roles":["builder"],"model":"m","account":"settings","account_name":"Heron's model","standing_in":false}],
+        "tasks":[{"id":1,"title":"Draft it","owner":"Willow","state":"review","after":[],"review":true,"reopened":0}]}]}
+        """.utf8)).teams.first)
+        XCTAssertEqual([team.id, team.speaker?.character, team.members[0].look.body, team.tasks[0].state], ["t", "heron", "fox", "review"])
+        XCTAssertEqual(team.post("**Willow** · lead and reviewer · m\n\nI **split** it.\n\n**Heron's model** · builder\n\nNot from them."), .init(name: "Willow", about: "lead and reviewer · m", text: "I **split** it.\n\n**Heron's model** · builder\n\nNot from them."))
+        XCTAssertEqual(team.post("**Heron**\n\nThey reached the limit."), .init(name: "Heron", about: "", text: "They reached the limit."))
+        for plain in ["Hello", "**Bold** words first", "**Willow** went home", "**Willow"] { XCTAssertNil(team.post(plain), plain) }
     }
 }
