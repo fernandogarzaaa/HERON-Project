@@ -42,15 +42,49 @@ fn paragraph(style: Option<&str>, numbering: Option<(u32, u8)>, body: String) ->
     format!("<w:p>{props}{body}</w:p>")
 }
 
-fn document(blocks: &[Block]) -> String {
+/// `numId` 1 is every bulleted list. Each numbered list has its own, so that it counts from its own start.
+const FIRST_NUMBERED: u32 = 2;
+
+/// The numbered lists of a document: which one each block belongs to, and the depth and first number of each.
+fn numbered_lists(blocks: &[Block]) -> (Vec<Option<u32>>, Vec<(u8, u64)>) {
+    let mut lists: Vec<(u8, u64)> = vec![];
+    // The list open at each depth, with the number its next item has.
+    let mut open: Vec<Option<(u32, u64)>> = vec![];
+    let of = blocks
+        .iter()
+        .map(|block| match block {
+            Block::Item { depth, number, .. } => {
+                let at = usize::from(*depth);
+                open.resize(at + 1, None);
+                let list = number.map(|n| match open[at] {
+                    Some((list, next)) if next == n => (list, n + 1),
+                    _ => {
+                        lists.push((*depth, n));
+                        (FIRST_NUMBERED + lists.len() as u32 - 1, n + 1)
+                    }
+                });
+                open[at] = list;
+                list.map(|(list, _)| list)
+            }
+            // A list goes on past a code block or a second paragraph inside an item. A heading ends it.
+            Block::Heading(..) | Block::Rule => {
+                open.clear();
+                None
+            }
+            _ => None,
+        })
+        .collect();
+    (of, lists)
+}
+
+fn document(blocks: &[Block], list_of: &[Option<u32>]) -> String {
     let mut body = String::new();
-    for block in blocks {
+    for (block, list) in blocks.iter().zip(list_of) {
         body.push_str(&match block {
             Block::Heading(level, spans) => paragraph(Some(&format!("Heading{}", level.clamp(&1, &6))), None, runs(spans)),
             Block::Paragraph(spans) => paragraph(None, None, runs(spans)),
             Block::Quote(spans) => paragraph(Some("Quote"), None, runs(spans)),
-            // numId 1 is bullets, 2 numbers.
-            Block::Item { depth, number, spans } => paragraph(Some("ListParagraph"), Some((if number.is_some() { 2 } else { 1 }, *depth)), runs(spans)),
+            Block::Item { depth, spans, .. } => paragraph(Some("ListParagraph"), Some((list.unwrap_or(1), *depth)), runs(spans)),
             Block::Code(text) => text
                 .split('\n')
                 .map(|line| paragraph(Some("Code"), None, runs(&[Span { text: line.to_string(), code: true, ..Default::default() }])))
@@ -83,7 +117,11 @@ fn styles() -> String {
     )
 }
 
-fn numbering() -> String {
+fn numbering(lists: &[(u8, u64)]) -> String {
+    let numbered: String = (FIRST_NUMBERED..)
+        .zip(lists)
+        .map(|(id, (depth, start))| format!("<w:num w:numId=\"{id}\"><w:abstractNumId w:val=\"1\"/><w:lvlOverride w:ilvl=\"{depth}\"><w:startOverride w:val=\"{start}\"/></w:lvlOverride></w:num>"))
+        .collect();
     let levels = |bullet: bool| -> String {
         (0..=super::markdown::MAX_DEPTH)
             .map(|l| {
@@ -96,7 +134,7 @@ fn numbering() -> String {
     format!(
         "{DECL}<w:numbering xmlns:w=\"{W}\"><w:abstractNum w:abstractNumId=\"0\"><w:multiLevelType w:val=\"hybridMultilevel\"/>{}</w:abstractNum>\
          <w:abstractNum w:abstractNumId=\"1\"><w:multiLevelType w:val=\"hybridMultilevel\"/>{}</w:abstractNum>\
-         <w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num><w:num w:numId=\"2\"><w:abstractNumId w:val=\"1\"/></w:num></w:numbering>",
+         <w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>{numbered}</w:numbering>",
         levels(true),
         levels(false)
     )
@@ -111,6 +149,7 @@ fn core(title: &str) -> String {
 
 /// A complete DOCX file for these blocks.
 pub fn render(blocks: &[Block], title: &str) -> Result<Vec<u8>> {
+    let (list_of, lists) = numbered_lists(blocks);
     let content_types = format!(
         "{DECL}<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\
          <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/>\
@@ -132,10 +171,10 @@ pub fn render(blocks: &[Block], title: &str) -> Result<Vec<u8>> {
     zip(&[
         ("[Content_Types].xml".into(), content_types),
         ("_rels/.rels".into(), rels),
-        ("word/document.xml".into(), document(blocks)),
+        ("word/document.xml".into(), document(blocks, &list_of)),
         ("word/_rels/document.xml.rels".into(), doc_rels),
         ("word/styles.xml".into(), styles()),
-        ("word/numbering.xml".into(), numbering()),
+        ("word/numbering.xml".into(), numbering(&lists)),
         ("docProps/core.xml".into(), core(title)),
     ])
 }
@@ -145,6 +184,18 @@ mod tests {
     use super::*;
     use crate::tools::office::markdown::parse;
     use crate::tools::office::package::tests::{parts, well_formed};
+
+    #[test]
+    fn each_numbered_list_counts_for_itself() {
+        let md = "1. a\n2. b\n   1. inner\n3. c\n\ntext\n\n5. five\n6. six\n\n# Next\n\n1. again\n";
+        let blocks = parse(md);
+        let (of, lists) = numbered_lists(&blocks);
+        assert_eq!(of.iter().flatten().copied().collect::<Vec<_>>(), [2, 2, 3, 2, 4, 4, 5]);
+        assert_eq!(lists, [(0, 1), (1, 1), (0, 5), (0, 1)]);
+        let p = parts(&render(&blocks, "t").unwrap());
+        well_formed("word/numbering.xml", &p["word/numbering.xml"]);
+        assert!(p["word/numbering.xml"].contains("<w:num w:numId=\"4\"><w:abstractNumId w:val=\"1\"/><w:lvlOverride w:ilvl=\"0\"><w:startOverride w:val=\"5\"/>"));
+    }
 
     #[test]
     fn markdown_becomes_a_valid_docx() {

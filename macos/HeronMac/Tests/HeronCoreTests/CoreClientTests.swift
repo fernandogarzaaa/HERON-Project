@@ -847,13 +847,22 @@ final class CoreClientTests: XCTestCase {
         } catch { XCTAssertEqual(error as? CoreError, .failed(sentence)) }
     }
 
-    func testPausingASingleScheduleIsAKnownGap() async throws {
-        let client = makeClient { _ in .init(200) }
-        do { try await client.setScheduleEnabled(id: 1, enabled: false); XCTFail("expected an error") } catch {
-            guard case CoreError.failed(let message) = error else { return XCTFail("\(error)") }
-            XCTAssertTrue(message.contains("can't pause or resume"), message)
-        }
-        XCTAssertEqual(StubProtocol.seen.count, 0, "no request that the core would answer with 400")
+    func testPausingAndTurningOnASingleSchedule() async throws {
+        let client = makeClient { _ in .init(200, json: #"{"ok":true,"enabled":false}"#) }
+        try await client.setScheduleEnabled(id: 1, enabled: false)
+        try await client.setScheduleEnabled(id: 7, enabled: true)
+        let seen = StubProtocol.seen
+        XCTAssertEqual(seen.map(\.path), ["/api/schedules/1", "/api/schedules/7"])
+        XCTAssertEqual(seen.map(\.method), ["POST", "POST"])
+        XCTAssertEqual(try body(seen[0])["enabled"] as? Bool, false)
+        XCTAssertEqual(try body(seen[1])["enabled"] as? Bool, true)
+    }
+
+    func testACancelledRequestIsNotAnUnreachableCore() {
+        XCTAssertTrue(CoreClient.unreachable(URLError(.cancelled)) is CancellationError)
+        XCTAssertTrue(CoreClient.unreachable(CancellationError()) is CancellationError)
+        guard case CoreError.failed(let message) = CoreClient.unreachable(URLError(.cannotConnectToHost)) else { return XCTFail("expected a failure") }
+        XCTAssertTrue(message.hasPrefix("Can't reach Heron's core"), message)
     }
 
     func testEventsConnectionAsksForSinceAndYieldsLines() async throws {

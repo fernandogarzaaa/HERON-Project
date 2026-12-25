@@ -164,15 +164,16 @@ fn is_secret_field(name: &str) -> bool {
     .is_match(name)
 }
 
+/// Terminals, remote screens and virtual machines: a password typed there is in no password field.
 fn is_terminal(bundle: &str) -> bool {
     let b = bundle.to_lowercase();
-    ["com.apple.terminal", "iterm", "ghostty", "warp", "kitty", "alacritty", "wezterm", "hyper", "tabby", "raphaelamorim", "termius", "royaltsx"].iter().any(|w| b.contains(w))
+    ["com.apple.terminal", "iterm", "ghostty", "warp", "kitty", "alacritty", "wezterm", "hyper", "tabby", "raphaelamorim", "termius", "royaltsx", "screensharing", "remotedesktop", "teamviewer", "anydesk", "microsoft.rdc", "vncviewer", "p5sys.jump", "parallels.desktop", "vmware.fusion", "utmapp"].iter().any(|w| b.contains(w))
 }
 
 /// Editors with a terminal inside. Only a field that is named, and not as a terminal, is known to be something else.
 fn is_editor(bundle: &str) -> bool {
     let b = bundle.to_lowercase();
-    ["vscode", "vscodium", "todesktop", "cursor", "windsurf", "jetbrains", "android.studio", "dev.zed"].iter().any(|w| b.contains(w))
+    ["vscode", "vscodium", "todesktop", "cursor", "windsurf", "jetbrains", "android.studio", "dev.zed", "panic.nova"].iter().any(|w| b.contains(w))
 }
 
 /// Whether what is typed here may be a password that nothing marks as one, as in `sudo`.
@@ -219,7 +220,7 @@ pub fn lines(settings: &Settings, actions: &[Action]) -> Vec<Line> {
         let text = if hidden {
             "You did something in a window I leave out.".to_string()
         } else if terminal {
-            "You typed in a terminal. I didn't keep it.".to_string()
+            "You typed in a terminal or on another computer's screen. I didn't keep it.".to_string()
         } else if secret {
             "You typed something private. I didn't keep it.".to_string()
         } else {
@@ -654,10 +655,10 @@ mod tests {
         let typed = |bundle: &str, target: &str| lines(&Settings::default(), &[Action { bundle: bundle.into(), ..act(Did::Type, "App", "ssh sam@host", target, "hunter2") }]);
         for (bundle, target) in [
             ("com.apple.Terminal", "shell"), ("com.googlecode.iterm2", ""), ("com.mitchellh.ghostty", ""), ("dev.warp.Warp-Stable", ""), ("net.kovidgoyal.kitty", ""),
-            ("com.microsoft.VSCode", "Terminal 1, zsh"), ("com.microsoft.VSCode", ""), ("com.jetbrains.intellij", ""),
+            ("com.apple.ScreenSharing", ""), ("com.microsoft.rdc.macos", "Desktop"), ("com.microsoft.VSCode", "Terminal 1, zsh"), ("com.microsoft.VSCode", ""), ("com.jetbrains.intellij", ""),
         ] {
             let got = typed(bundle, target);
-            assert_eq!((got[0].private, got[0].text.as_str()), (true, "You typed in a terminal. I didn't keep it."), "{bundle}");
+            assert_eq!((got[0].private, got[0].text.as_str()), (true, "You typed in a terminal or on another computer's screen. I didn't keep it."), "{bundle}");
         }
         assert_eq!(typed("com.apple.Terminal", "")[0].window, "");
         assert_eq!(typed("com.microsoft.VSCode", "Search")[0].text, "Typed “hunter2” in “Search”");

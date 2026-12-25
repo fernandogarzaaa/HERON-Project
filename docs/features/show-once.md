@@ -20,7 +20,7 @@ From then on, press **Do it again** on the page or ask for the task by name in a
 |---|---|
 | The names of the apps, windows, buttons and fields you use | Video, pictures of the screen, sound |
 | What you type in ordinary fields, and shortcuts | What you type in password fields, or in a field Heron can't identify |
-| What you drag, and where to | What you type in a terminal, because a password there has no password field |
+| What you drag, and where to | What you type in a terminal, a virtual machine or a remote screen, because a password there has no password field |
 | | Anything in the password managers Heron knows, Keychain Access or System Settings, and apps on your own leave-out list |
 
 **Left out when Heron recognises it:** bank, health, sign-in and private browser windows. Heron goes by the window's title and the site's address, so it can miss one. Some browsers don't say which windows are private. If you use one, tick **Leave out my web browsers this time** before you start.

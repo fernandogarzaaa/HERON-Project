@@ -44,3 +44,25 @@ pub(super) fn to_v14(conn: &Connection) -> Result<()> {
     )?;
     Ok(())
 }
+
+/// Delete what a long run kept of a conversation. The run ends with the conversation it is in now.
+pub(super) fn forget_session(tx: &rusqlite::Transaction, id: &str) -> Result<()> {
+    for table in ["session_handoffs", "feedback_iterations"] {
+        tx.execute(&format!("DELETE FROM {table} WHERE run_id IN (SELECT id FROM persistent_runs WHERE session_id=?)"), [id])?;
+    }
+    tx.execute("DELETE FROM persistent_runs WHERE session_id=?", [id])?;
+    tx.execute("DELETE FROM session_handoffs WHERE from_session_id=?1 OR to_session_id=?1", [id])?;
+    tx.execute("DELETE FROM feedback_iterations WHERE session_id=?", [id])?;
+    Ok(())
+}
+
+/// Delete runs that ended before `cutoff`, with what belongs to them.
+pub(super) fn prune(conn: &mut Connection, cutoff: i64) -> Result<()> {
+    let tx = conn.transaction()?;
+    tx.execute("DELETE FROM persistent_runs WHERE status IN ('completed','cancelled','budget_exhausted') AND updated_at<?", [cutoff])?;
+    for table in ["session_handoffs", "feedback_iterations"] {
+        tx.execute(&format!("DELETE FROM {table} WHERE created_at<? AND run_id NOT IN (SELECT id FROM persistent_runs)"), [cutoff])?;
+    }
+    tx.commit()?;
+    Ok(())
+}

@@ -58,9 +58,10 @@ public struct ShowLimits: Sendable, Equatable {
     }
 
     static let browsers = ["safari", "chrome", "chromium", "firefox", "edgemac", "brave", "thebrowser", "opera", "vivaldi", "duckduckgo", "orion"]
-    static let terminals = ["com.apple.terminal", "iterm", "ghostty", "warp", "kitty", "alacritty", "wezterm", "hyper", "tabby", "raphaelamorim", "termius", "royaltsx"]
+    /// Terminals, remote screens and virtual machines: a password typed there is in no password field.
+    static let terminals = ["com.apple.terminal", "iterm", "ghostty", "warp", "kitty", "alacritty", "wezterm", "hyper", "tabby", "raphaelamorim", "termius", "royaltsx", "screensharing", "remotedesktop", "teamviewer", "anydesk", "microsoft.rdc", "vncviewer", "p5sys.jump", "parallels.desktop", "vmware.fusion", "utmapp"]
     /// Editors with a terminal inside.
-    static let editors = ["vscode", "vscodium", "todesktop", "cursor", "windsurf", "jetbrains", "android.studio", "dev.zed"]
+    static let editors = ["vscode", "vscodium", "todesktop", "cursor", "windsurf", "jetbrains", "android.studio", "dev.zed", "panic.nova"]
     static let sites = ["bank", "health", "patient", "pharmacy", "paypal"]
     static let signIns: Set<String> = ["login", "signin", "auth", "accounts", "sso", "idp"]
 
