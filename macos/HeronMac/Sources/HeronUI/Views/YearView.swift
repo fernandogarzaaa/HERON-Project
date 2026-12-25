@@ -194,6 +194,13 @@ struct YearPoster: View {
     /// Drawn characters by agent.
     let faces: [String: CGImage]
 
+    /// More night sky for a tall picture, kept clear of the words.
+    private static let stars: [(x: Double, y: Double, r: Double)] = [
+        (322, 74, 0.8), (356, 34, 1.3), (392, 92, 0.8), (428, 52, 0.9), (462, 24, 0.7), (498, 78, 1.4), (520, 40, 0.8),
+        (268, 128, 0.7), (306, 150, 1.2), (348, 126, 0.7), (384, 168, 0.9), (446, 142, 0.8), (480, 176, 0.7), (516, 134, 1.0),
+        (248, 200, 0.8), (290, 222, 0.7), (336, 206, 1.3), (402, 226, 0.7), (452, 210, 1.1), (506, 228, 0.8),
+    ]
+
     /// Heron, and the four agents that finished the most jobs.
     static func cast(_ year: RecapYear) -> [String] {
         [NamedAgent.defaultID] + year.agents.map(\.id).filter { $0 != NamedAgent.defaultID }.prefix(4)
@@ -203,7 +210,11 @@ struct YearPoster: View {
         ZStack(alignment: .top) {
             Canvas { ctx, size in
                 LakePainter(palette: LakeSky.night.palette, hour: 23, now: Date(timeIntervalSinceReferenceDate: 0), still: true, rings: [],
-                            lookedAt: nil, caughtAt: nil, legRing: .white, showsHeron: false).draw(ctx, size)
+                            lookedAt: nil, caughtAt: nil, legRing: .white, showsHeron: false, showsReeds: false).draw(ctx, size)
+                for star in Self.stars {
+                    ctx.fill(Path(ellipseIn: CGRect(x: star.x - star.r, y: star.y - star.r, width: star.r * 2, height: star.r * 2)),
+                             with: .color(.white.opacity(star.r > 1 ? 0.9 : 0.6)))
+                }
             }
             VStack(alignment: .leading, spacing: 0) {
                 Text(verbatim: "My \(year.year) with Heron Pro").font(.system(size: 22, weight: .semibold, design: .serif))

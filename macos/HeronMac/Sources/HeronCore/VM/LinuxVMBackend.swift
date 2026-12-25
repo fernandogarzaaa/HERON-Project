@@ -90,7 +90,8 @@ public final class LinuxVMBackend: HeronVMBackend {
         guard let session = slot.session else {
             throw VMError.unavailable("the guest agent is not connected, so Heron will not run this on the host")
         }
-        let transcript = try await session.roundTrip(VMFrames.execLine(id: UUID().uuidString, command: command, timeout: timeout), timeout: TimeInterval(max(timeout, 1) + 2))
+        let request = UUID().uuidString
+        let transcript = try await session.roundTrip(VMFrames.execLine(id: request, command: command, timeout: timeout), id: request, timeout: TimeInterval(max(timeout, 1) + 5))
         let collected = try VMFrames.collect(transcript: transcript)
         return VMExecResult(stdout: collected.stdout, stderr: collected.stderr, exitCode: collected.code)
     }
@@ -101,7 +102,8 @@ public final class LinuxVMBackend: HeronVMBackend {
         guard let session = slot.session else {
             throw VMError.unavailable("the guest agent is not connected, so Heron will not run this on the host")
         }
-        let transcript = try await session.roundTrip(VMFrames.guiLine(id: UUID().uuidString, action: action), timeout: 30)
+        let request = UUID().uuidString
+        let transcript = try await session.roundTrip(VMFrames.guiLine(id: request, action: action), id: request, timeout: 30)
         let png = transcript.split(separator: "\n").compactMap { line -> String? in
             guard let data = line.data(using: .utf8),
                   let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
@@ -155,7 +157,7 @@ public final class LinuxVMBackend: HeronVMBackend {
         if slot.instance.power == .running, slot.machine != nil { return slot.instance }
         guard slot.instance.power == .stopped else { throw VMError.rejected("cannot boot while \(slot.instance.power.rawValue)") }
         try validateShares(slot.instance.shares)
-        let dir = slot.instance.ephemeral ? try VMPathPolicy.ephemeralDirectory(home: home, taskId: slot.instance.taskId) : try VMPathPolicy.machineDirectory(home: home, id: id)
+        let dir = try folder(slot.instance)
         let disk = dir.appendingPathComponent("disk.img")
         guard FileManager.default.fileExists(atPath: disk.path) else { throw VMError.unavailable("the VM disk is missing") }
         let iso = dir.appendingPathComponent("seed.iso")
@@ -174,13 +176,19 @@ public final class LinuxVMBackend: HeronVMBackend {
         slot.session = session
         slot.watcher = watcher
         slot.instance.power = .starting
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            machine.start { result in
-                switch result {
-                case .success: continuation.resume()
-                case .failure(let error): continuation.resume(throwing: VMError.unavailable(error.localizedDescription))
+        do {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                machine.start { result in
+                    switch result {
+                    case .success: continuation.resume()
+                    case .failure(let error): continuation.resume(throwing: VMError.unavailable(error.localizedDescription))
+                    }
                 }
             }
+        } catch {
+            forget(slot)
+            slot.instance.power = .stopped
+            throw error
         }
         slot.instance.power = .running
         slot.instance.message = "running"
@@ -218,7 +226,8 @@ public final class LinuxVMBackend: HeronVMBackend {
         }
         slot.instance.power = target
         slot.instance.message = target.rawValue
-        if target == .stopped { slot.machine = nil }
+        if target == .stopped { forget(slot) }
+        keep(slot.instance)
         return slot.instance
     }
 
@@ -306,7 +315,14 @@ public final class LinuxVMBackend: HeronVMBackend {
                 guard let data = try? Data(contentsOf: config),
                       let instance = try? JSONDecoder.heron.decode(VMInstance.self, from: data),
                       instance.kind == .linux else { continue }
-                if slots[instance.id] == nil { slots[instance.id] = Slot(instance: instance) }
+                guard slots[instance.id] == nil else { continue }
+                // No machine outlives the app, whatever the file says.
+                var found = instance
+                if found.power != .stopped {
+                    found.power = .stopped
+                    found.message = "stopped"
+                }
+                slots[found.id] = Slot(instance: found)
             }
         }
     }
@@ -334,7 +350,7 @@ public final class LinuxVMBackend: HeronVMBackend {
         let slot = try require(id)
         var instance = slot.instance
         try body(&instance)
-        let dir = instance.ephemeral ? try VMPathPolicy.ephemeralDirectory(home: home, taskId: instance.taskId) : try VMPathPolicy.machineDirectory(home: home, id: id)
+        let dir = try folder(instance)
         try save(instance, in: dir)
         slot.instance = instance
         return instance
@@ -344,7 +360,23 @@ public final class LinuxVMBackend: HeronVMBackend {
         guard let slot = slots[id] else { return }
         slot.instance.power = .stopped
         slot.instance.message = "stopped"
+        forget(slot)
+        keep(slot.instance)
+    }
+
+    private func forget(_ slot: Slot) {
         slot.machine = nil
+        slot.session = nil
+        slot.watcher = nil
+    }
+
+    private func folder(_ instance: VMInstance) throws -> URL {
+        instance.ephemeral ? try VMPathPolicy.ephemeralDirectory(home: home, taskId: instance.taskId) : try VMPathPolicy.machineDirectory(home: home, id: instance.id)
+    }
+
+    /// Writes down a power change that already happened. `reload` puts a stale one right, so a failed write is not an error.
+    private func keep(_ instance: VMInstance) {
+        if let dir = try? folder(instance), FileManager.default.fileExists(atPath: dir.path) { try? save(instance, in: dir) }
     }
 }
 
