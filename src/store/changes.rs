@@ -64,7 +64,7 @@ pub(crate) const ALREADY_RAN: &str = "It has already run, so it can't be taken b
 fn read_row(conn: &Connection, table: RowTable, id: i64) -> Result<Option<RowJson>> {
     let mut st = conn.prepare(&format!("SELECT * FROM {} WHERE id=?", table.name()))?;
     let names: Vec<String> = st.column_names().map(str::to_string).collect();
-    let row = st
+    let mut row = st
         .query_row([id], |r| {
             let mut out = Map::new();
             for (i, name) in names.iter().enumerate() {
@@ -79,6 +79,9 @@ fn read_row(conn: &Connection, table: RowTable, id: i64) -> Result<Option<RowJso
             Ok(out)
         })
         .optional()?;
+    if let (RowTable::Tasks, Some(row)) = (table, row.as_mut()) {
+        row.insert(OUTSIDE.into(), Store::task_marked(conn, id)?.into());
+    }
     Ok(row)
 }
 
@@ -97,6 +100,10 @@ fn row_unchanged(table: RowTable, left: &RowJson, now: &RowJson) -> bool {
     let same = |k: &String| table.bookkeeping().contains(&k.as_str()) || left.get(k) == now.get(k);
     left.keys().chain(now.keys()).all(same)
 }
+
+/// Marks a task whose words may come from outside content. The mark is kept beside the table, and it
+/// is part of the row here, so putting a task back never loses it.
+const OUTSIDE: &str = "from_outside";
 
 /// Why the row can't be taken back to `before`, or None when it can. `left` is what Heron left.
 fn row_blocked(conn: &Connection, table: RowTable, id: i64, before: Option<&RowJson>, left: Option<&RowJson>) -> Result<Option<&'static str>> {
@@ -141,6 +148,10 @@ fn write_row(conn: &Connection, table: RowTable, id: i64, row: &RowJson, exists:
         format!("INSERT INTO {}({}, id) VALUES ({})", table.name(), names.join(", "), vec!["?"; values.len()].join(","))
     };
     conn.execute(&sql, rusqlite::params_from_iter(values))?;
+    if table == RowTable::Tasks {
+        let id = if exists { id } else { conn.last_insert_rowid() };
+        Store::mark_task(conn, id, row.get(OUTSIDE).and_then(Value::as_bool).unwrap_or(false))?;
+    }
     Ok(())
 }
 
@@ -203,10 +214,23 @@ impl Store {
                     tx.execute("DELETE FROM runs WHERE schedule_id=?", [id])?;
                 }
                 tx.execute(&format!("DELETE FROM {} WHERE id=?", table.name()), [id])?;
+                if table == RowTable::Tasks {
+                    Self::mark_task(&tx, id, false)?;
+                }
             }
         }
         tx.commit()?;
         Ok(PutBack::Done)
+    }
+
+    /// Delete a saved meeting, and its text in the undo notes with it.
+    pub(crate) fn delete_meeting(&self, key: &str, id: &str) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM kv WHERE k=?", [key])?;
+        crate::changes::meeting_deleted(&tx, id)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// The newest memory's number, so a caller can tell a memory it added from one it reworded.

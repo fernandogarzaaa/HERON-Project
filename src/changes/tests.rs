@@ -19,7 +19,7 @@ fn bench() -> Bench {
     cfg.ensure_home().unwrap();
     let store = Store::in_memory().unwrap();
     let session = store.create_session("Tidy the budget", "user").unwrap();
-    let ctx = ToolCtx { workspace: dunce::canonicalize(ws).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: session, cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default() };
+    let ctx = ToolCtx { workspace: dunce::canonicalize(ws).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: session, cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default(), from_phone: false };
     Bench { _dir: dir, ctx }
 }
 
@@ -415,4 +415,43 @@ fn meeting_notes_edited_in_between_are_kept() {
     assert!(!crate::meeting::put_notes_back(s, &m.id, "Heron's", "").unwrap());
     assert_eq!(crate::meeting::get(s, &m.id).unwrap().unwrap().notes, "the owner's");
     assert!(crate::meeting::put_notes_back(s, &m.id, "the owner's", "").unwrap());
+}
+
+#[tokio::test]
+async fn a_task_from_outside_content_comes_back_with_its_mark() {
+    let b = bench();
+    let s = &b.ctx.store;
+    let outside = || s.list_tasks(None).unwrap().into_iter().map(|t| t.outside).collect::<Vec<_>>();
+    let id = s.add_task_from("Wire the money", "", 2, None, true).unwrap();
+    b.call("task_update", json!({"id": id, "status": "deleted"})).await.unwrap();
+    assert!(b.undo(b.all()[0].row.id).undone);
+    assert_eq!(outside(), [true], "putting it back must not make its words Heron's own");
+
+    // Its number went to another task: the mark follows the task, not the number.
+    b.call("task_update", json!({"id": id, "status": "deleted"})).await.unwrap();
+    assert_eq!(s.add_task("The owner's own", "", 2, None).unwrap(), id);
+    assert!(b.undo(b.all()[0].row.id).undone);
+    for t in s.list_tasks(None).unwrap() {
+        assert_eq!(t.outside, t.title == "Wire the money", "{}", t.title);
+        s.delete_task(t.id).unwrap();
+    }
+
+    // Heron added one while reading outside content; taking it back leaves no mark for the next.
+    b.ctx.tainted.store(true, std::sync::atomic::Ordering::SeqCst);
+    b.call("task_add", json!({"title": "From a page"})).await.unwrap();
+    assert_eq!(outside(), [true]);
+    assert!(b.undo(b.all()[0].row.id).undone);
+    s.add_task("Mine", "", 2, None).unwrap();
+    assert_eq!(outside(), [false]);
+}
+
+#[tokio::test]
+async fn a_deleted_meeting_leaves_no_notes_behind() {
+    let b = bench();
+    let s = &b.ctx.store;
+    let m = crate::meeting::save(s, "Kickoff", "Ana: hello").unwrap();
+    b.call("save_meeting_notes", json!({"id": m.id, "notes": "Ana says hello"})).await.unwrap();
+    assert!(kept(&b).contains("Ana says hello"));
+    crate::meeting::remove(s, &m.id).unwrap();
+    assert!(!kept(&b).contains("Ana says hello"));
 }

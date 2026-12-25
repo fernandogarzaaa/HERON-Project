@@ -27,11 +27,13 @@ const SMALL_SERVER: usize = 15;
 /// Always described: what ordinary requests use, and what the system prompt tells the model to call.
 /// `offer_work` is here because no request asks for it: Heron uses it when it notices something.
 /// `other_computer` is offered only once the owner added a computer, and its description names them.
+/// `show_card` is offered only on a call held on a phone.
 const CORE: &[&str] = &[
     "read_file", "write_file", "edit_file", "list_dir", "search_files", "find_files", "shell", "web_search", "web_fetch", "remember", "recall", "search_knowledge", "task_add", "task_list",
     "schedule_add", "use_skill", "delegate", "run_program", "create_document", "describe_self", "offer_work",
     crate::context_arch::READ_TOOL,
     crate::computers::TOOL,
+    crate::tools::show_card::TOOL,
 ];
 
 /// Longest summary of a tool that is not described.
@@ -55,6 +57,9 @@ const HINTS: &[(&str, &[&str])] = &[
     ("save_skill", &["skill", "procedure", "workflow"]),
     ("upcoming_events", &["calendar", "event", "meeting", "agenda", "appointment", "today", "tomorrow", "week", "schedule", "busy", "free"]),
     ("open_connector", &["connect", "connected", "connector", "plugin", "app", "apps", "notion", "linear", "github", "todoist", "airtable", "sentry", "stripe", "hubspot", "granola"]),
+    ("phone_look", &["calendar", "agenda", "appointment", "free", "reminders", "near", "nearby", "here", "around", "where", "location", "contact", "phone", "iphone"]),
+    ("phone_add", &["remind", "reminder", "reminders", "calendar", "event", "appointment", "phone", "iphone"]),
+    ("phone_place_job", &["arrive", "arriving", "leave", "leaving", "get", "home", "office", "work", "place"]),
     ("page_watch", &["watch", "monitor", "track", "change", "price", "notify", "alert"]),
     ("recent_activity", &["recently", "lately", "working", "activity", "yesterday", "continue", "resume"]),
     ("session_search", &["earlier", "previous", "before", "last", "conversation", "chat", "discussed", "talked", "said"]),

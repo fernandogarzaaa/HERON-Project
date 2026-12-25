@@ -140,13 +140,23 @@ fn let_go(conn: &Connection, ids: Vec<i64>, keep: impl Fn(&Back, bool) -> bool) 
     Ok(())
 }
 
+/// The journal rows that have a note.
+fn noted(conn: &Connection) -> Result<Vec<i64>> {
+    Ok(conn.prepare("SELECT CAST(substr(k, 8) AS INTEGER) FROM kv WHERE k>='change:' AND k<'change;'")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+}
+
+/// A saved meeting was deleted, by the owner or because the list was full: its notes go here too.
+pub(crate) fn meeting_deleted(conn: &Connection, id: &str) -> Result<()> {
+    let_go(conn, noted(conn)?, |b, _| !matches!(b, Back::Notes { meeting, .. } if meeting == id))
+}
+
 /// The owner deleted a task or reminder: what the notes kept of it goes too, in the caller's
 /// transaction. When Heron deletes one, the text stays, because the owner may want it back.
 pub(crate) fn row_deleted(conn: &Connection, table: RowTable, id: i64) -> Result<()> {
     if crate::journal::current_entry().is_some() {
         return Ok(());
     }
-    let ids = conn.prepare("SELECT CAST(substr(k, 8) AS INTEGER) FROM kv WHERE k>='change:' AND k<'change;'")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    let ids = noted(conn)?;
     // A row Heron deleted, and nobody took back, is another one that had the same number.
     let_go(conn, ids, |b, undone| !matches!(b, Back::Row { table: t, id: i, left, .. } if *t == table && *i == id && (left.is_some() || undone)))
 }

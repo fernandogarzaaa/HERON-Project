@@ -78,6 +78,28 @@ pub struct UtteranceInput {
     pub heron_speaking: bool,
     /// Absent when Agent Link is off or before enrollment.
     pub evidence: Option<Evidence>,
+    /// How it was said. It changes only how the agent is told to answer, never whose words they are.
+    pub manner: Manner,
+}
+
+/// What the person on a call has in front of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Screen {
+    /// The conversation at the Mac.
+    #[default]
+    Mac,
+    /// The call screen of a paired phone, which shows cards.
+    Phone,
+    /// The road.
+    Car,
+}
+
+/// Part of a live call, and whether it cut the agent's last answer off. Talk only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Manner {
+    pub call: bool,
+    pub interrupted: bool,
+    pub screen: Screen,
 }
 
 /// The owner's enrolled face and voice, as far as the verdict needs them.
@@ -233,6 +255,7 @@ pub(crate) mod tests {
                 face_samples: 4,
                 enrollment_version: "v1".into(),
             }),
+            manner: Manner::default(),
         }
     }
 
