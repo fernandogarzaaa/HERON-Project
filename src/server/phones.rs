@@ -9,7 +9,7 @@ use super::*;
 use crate::phones::{self, Phone};
 
 /// The port tried first. Any free one is taken when it is in use, and the port is then kept.
-const FIRST_PORT: u16 = 7879;
+const FIRST_PORT: u16 = if cfg!(test) { 0 } else { 7879 };
 /// What the events of another conversation or of Heron itself may be on a phone's stream. The Mac
 /// app's own work orders (computer use, virtual machines, speech) are not among them.
 const PHONE_EVENTS: &[&str] = &[
@@ -451,6 +451,8 @@ pub(super) mod tests {
         let pem = std::fs::read(dir.path().join("home/tls/cert.pem")).unwrap();
         let web = reqwest::Client::builder()
             .no_proxy()
+            // A door that closed and opened again is reached over a new connection, never one kept from before.
+            .pool_max_idle_per_host(0)
             .tls_built_in_root_certs(false)
             .add_root_certificate(reqwest::Certificate::from_pem(&pem).unwrap())
             .resolve("heron.local", std::net::SocketAddr::from(([127, 0, 0, 1], port)))
