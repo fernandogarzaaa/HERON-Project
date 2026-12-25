@@ -709,18 +709,34 @@ impl Store {
         Ok(id)
     }
 
-    fn text_key(&self) -> Option<String> {
-        let path = self.path.as_ref()?;
-        let home = path.parent()?;
-        crate::config::Config::database_key(home).ok()
+    /// The key that stored text is sealed with. `Ok(None)` only for a store that has no file.
+    /// A key that cannot be read is an error: the caller must not go on as if there were none.
+    fn text_key(&self) -> Result<Option<String>> {
+        let Some(home) = self.path.as_ref().and_then(|p| p.parent()) else { return Ok(None) };
+        crate::config::Config::database_key(home).map(Some)
     }
 
-    fn seal_text(&self, text: &str) -> String {
-        self.text_key().and_then(|key| crate::fieldcrypt::seal(&key, text).ok()).unwrap_or_else(|| text.to_string())
+    /// Seal text for storing. Fails rather than store plain text when the key cannot be read.
+    fn seal_text(&self, text: &str) -> Result<String> {
+        match self.text_key()? {
+            Some(key) => crate::fieldcrypt::seal(&key, text).map_err(|()| anyhow::anyhow!("could not encrypt text for the database: the database key is not usable")),
+            None => Ok(text.to_string()),
+        }
     }
 
+    /// Open stored text for showing. Text that cannot be opened comes back as stored.
     fn open_text(&self, text: &str) -> String {
-        self.text_key().map(|key| crate::fieldcrypt::open(&key, text)).unwrap_or_else(|| text.to_string())
+        self.try_open_text(text).unwrap_or_else(|_| text.to_string())
+    }
+
+    /// Open stored text. Sealed text that cannot be opened (the key cannot be read, or is not the
+    /// key it was sealed with) is an error, so nothing is decided on text that was not read.
+    fn try_open_text(&self, text: &str) -> Result<String> {
+        if !crate::fieldcrypt::is_sealed(text) {
+            return Ok(text.to_string());
+        }
+        let key = self.text_key()?.ok_or_else(|| anyhow::anyhow!("this text is encrypted and the database has no key"))?;
+        crate::fieldcrypt::try_open(&key, text).map_err(|()| anyhow::anyhow!("this text was encrypted with a different database key"))
     }
 
     /// Every stored mail row from `sender`, for telling copies of one mail apart.
@@ -1612,6 +1628,86 @@ mod upgrade_tests {
         let first = crate::config::Config::database_key(&home).unwrap();
         let second = crate::config::Config::database_key(&alias).unwrap();
         assert_eq!(first, second, "a path alias must not mint a second key");
+    }
+
+    /// A database whose rows were sealed with another key, as after its key was lost or replaced.
+    fn store_with_a_lost_key() -> (tempfile::TempDir, Store, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, second) = (dir.path().join("first"), dir.path().join("second"));
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let id = {
+            let s = Store::open(&first.join("heron.db")).unwrap();
+            let id = s.create_session("notes", "user").unwrap();
+            s.append_message(&id, &Message::user("book the ferry")).unwrap();
+            s.append_message(&id, &Message::user("and the hotel")).unwrap();
+            id
+        };
+        for name in ["heron.db", "heron.db-wal"] {
+            if first.join(name).exists() {
+                std::fs::copy(first.join(name), second.join(name)).unwrap();
+            }
+        }
+        (dir, Store::open(&second.join("heron.db")).unwrap(), id)
+    }
+
+    #[test]
+    fn messages_that_cannot_be_opened_are_an_error_and_are_never_rewritten_away() {
+        let (_dir, s, id) = store_with_a_lost_key();
+        let count = |s: &Store| -> i64 { s.db().query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0)).unwrap() };
+        assert_eq!(count(&s), 2);
+        assert!(s.load_messages(&id).is_err(), "an unreadable conversation must not load as an empty one");
+        assert!(s.replace_messages(&id, &[]).is_err(), "and must not be rewritten from that empty view");
+        assert!(s.replace_messages(&id, &[Message::user("a new start")]).is_err());
+        assert_eq!(count(&s), 2, "the stored messages are still there");
+    }
+
+    #[test]
+    fn a_rewrite_keeps_a_stored_message_this_version_cannot_parse() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(&dir.path().join("heron.db")).unwrap();
+        let id = s.create_session("notes", "user").unwrap();
+        s.append_message(&id, &Message::user("one")).unwrap();
+        s.db().execute("INSERT INTO messages(session_id, json, created_at) VALUES (?, ?, 1)", params![id, r#"{"a_shape":"from another version"}"#]).unwrap();
+        s.append_message(&id, &Message::user("two")).unwrap();
+        assert_eq!(s.load_messages(&id).unwrap().len(), 2);
+        s.replace_messages(&id, &[Message::user("summary")]).unwrap();
+        let texts: Vec<_> = s.load_messages(&id).unwrap().into_iter().map(|m| m.text().to_string()).collect();
+        assert_eq!(texts, vec!["summary".to_string()]);
+        let kept: i64 = s.db().query_row("SELECT COUNT(*) FROM messages WHERE json LIKE '%another version%'", [], |r| r.get(0)).unwrap();
+        assert_eq!(kept, 1, "the unreadable row is kept, not deleted");
+    }
+
+    #[test]
+    fn nothing_is_stored_unencrypted_when_the_key_cannot_be_read() {
+        use crate::config::test_vault;
+        let dir = tempfile::tempdir().unwrap();
+        let (first, second) = (dir.path().join("first"), dir.path().join("second"));
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let id = {
+            let s = Store::open(&first.join("heron.db")).unwrap();
+            let id = s.create_session("notes", "user").unwrap();
+            s.append_message(&id, &Message::user("before")).unwrap();
+            id
+        };
+        for name in ["heron.db", "heron.db-wal"] {
+            if first.join(name).exists() {
+                std::fs::copy(first.join(name), second.join(name)).unwrap();
+            }
+        }
+        // The second folder's key is in a credential store that does not answer, as under a locked Keychain.
+        let canonical = dunce::canonicalize(&second).unwrap();
+        test_vault::enroll(&canonical);
+        test_vault::write(&canonical, "heron_db_key", &"ab".repeat(32)).unwrap();
+        test_vault::set_unreadable(&canonical, "heron_db_key", true);
+        let s = Store::open(&second.join("heron.db")).unwrap();
+        assert!(s.load_messages(&id).is_err());
+        assert!(s.append_message(&id, &Message::user("a secret plan")).is_err());
+        assert!(s.park_approval(&id, "shell", "echo a secret plan", "s", "d", "exec", false, "desktop").is_err());
+        let plain: i64 = s.db().query_row("SELECT (SELECT COUNT(*) FROM messages WHERE json LIKE '%secret plan%') + (SELECT COUNT(*) FROM approvals WHERE args LIKE '%secret plan%')", [], |r| r.get(0)).unwrap();
+        assert_eq!(plain, 0, "no plain text reached the file");
+        assert!(!second.join("db.key").exists(), "and no second key was made");
     }
 
     #[test]
