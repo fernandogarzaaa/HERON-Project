@@ -183,6 +183,10 @@ public final class SettingsStore {
     public private(set) var launchAtLogin = false
     /// Why installing or removing the login item failed, shown under the toggle.
     public private(set) var launchError: String?
+    /// Why unrestricted mode wasn't turned on, shown under its switch.
+    public private(set) var unrestrictedError: String?
+    /// Asks the Mac to confirm its owner. Replaced in tests, which have nobody to ask.
+    @ObservationIgnored public var confirmOwner: @Sendable (String) async -> OwnerCheck = { await OwnerCheck.ask($0) }
     /// Settings › Voice (`GET /api/voices` and the speech keys of `GET /api/settings`). The listing is nil until the core
     /// has answered; the picker then falls back on `VoiceCatalog`.
     public internal(set) var voiceListing: VoiceListing?
@@ -251,6 +255,25 @@ public final class SettingsStore {
     public var sandboxOn: Bool { state?.sandboxOn ?? false }
     public var mode: PermissionMode { settings?.mode ?? state?.mode ?? .ask }
     public var ruleNotices: [RuleNotice] { settings?.ruleNotices ?? [] }
+    public var unrestricted: Bool { settings?.unrestricted ?? state?.unrestricted ?? false }
+
+    /// Reads the settings again after something outside this page changed them.
+    public func reloadSettings() async {
+        guard settings != nil, let fresh = try? await client.settings() else { return }
+        settings = fresh
+    }
+
+    /// Turns unrestricted mode on, once the Mac has confirmed its owner.
+    public func turnOnUnrestricted() async {
+        unrestrictedError = nil
+        switch await confirmOwner(UnrestrictedCopy.reason) {
+        case .cancelled: return
+        case .failed(let why): unrestrictedError = why
+        case .confirmed:
+            do { try await client.setUnrestricted(true) } catch { unrestrictedError = describe(error) }
+            await reloadSettings()
+        }
+    }
 
     public func load() async {
         loadState = .loading
@@ -336,6 +359,42 @@ public final class SettingsStore {
     public func removeEgressHost(_ host: String) async {
         guard let current = settings else { return }
         await applySandbox(hosts: current.egressAllow.filter { $0 != host })
+    }
+
+    // MARK: Work folders, and commands outside the sandbox
+
+    /// Adds a folder where Heron may work besides the working folder. The core's sentence shows if it refuses.
+    @discardableResult
+    public func addWorkFolder(_ path: String) async -> Bool {
+        guard let current = settings else { return false }
+        if current.workFolders.contains(path) {
+            sandboxError = "\(path) is already on the list."
+            return false
+        }
+        return await changeSandbox { try await $0.setWorkFolders(current.workFolders + [path]) }
+    }
+
+    public func removeWorkFolder(_ path: String) async {
+        guard let current = settings else { return }
+        await changeSandbox { try await $0.setWorkFolders(current.workFolders.filter { $0 != path }) }
+    }
+
+    public func setAskOutsideSandbox(_ on: Bool) async {
+        await changeSandbox { try await $0.setAskOutsideSandbox(on) }
+    }
+
+    @discardableResult
+    private func changeSandbox(_ change: (any CoreClientProtocol) async throws -> Void) async -> Bool {
+        guard !isChangingSandbox else { return false }
+        isChangingSandbox = true
+        defer { isChangingSandbox = false }
+        sandboxError = nil
+        do { try await change(client) } catch {
+            sandboxError = describe(error)
+            return false
+        }
+        await reloadSettings()
+        return true
     }
 
     @discardableResult
@@ -705,7 +764,7 @@ public final class SettingsStore {
     }
 
     public func setMode(_ mode: PermissionMode) async {
-        do { try await client.setMode(mode); settings?.mode = mode; state?.mode = mode; error = nil } catch { self.error = describe(error) }
+        do { try await client.setMode(mode); settings?.mode = mode; state?.mode = mode; settings?.unrestricted = false; state?.unrestricted = false; error = nil } catch { self.error = describe(error) }
     }
 
     /// Reads `/api/providers` again, so a CLI installed outside Heron (or by the Install sheet) shows as installed.

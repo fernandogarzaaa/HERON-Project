@@ -18,6 +18,7 @@
   "suggestions": 0,
   "tools": 30,
   "unread": 0,
+  "unrestricted": false,
   "usage": {
     "completion_tokens": 0,
     "prompt_tokens": 0

@@ -4,6 +4,7 @@
     "shell:git *"
   ],
   "allow_unattended_subscription": false,
+  "ask_outside_sandbox": false,
   "auto_memory": false,
   "base_url": "demo",
   "browser": "Google Chrome",
@@ -195,6 +196,7 @@
   "run_snapshots": false,
   "secret_storage": "macOS Keychain",
   "switch_accounts": true,
+  "unrestricted": false,
   "urgent_senders": [],
   "voice_engine": "system",
   "voice_id": "system",
@@ -203,5 +205,6 @@
   "watch_calendar_conflicts": false,
   "watch_next_meeting": false,
   "watch_urgent_mail": false,
+  "work_folders": [],
   "workspace": "/tmp/heron-fixture/ws"
 }

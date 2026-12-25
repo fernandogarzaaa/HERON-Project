@@ -557,11 +557,13 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
         if let hook { await hook() }
         return with { d in
-            CoreState(name: d.persona.name, version: "1.0.0-preview", model: d.activeModel, modelLabel: d.servesModelLabel ? (d.modelLabel ?? d.activeModel) : nil, mode: d.mode,
+            var state = CoreState(name: d.persona.name, version: "1.0.0-preview", model: d.activeModel, modelLabel: d.servesModelLabel ? (d.modelLabel ?? d.activeModel) : nil, mode: d.mode,
                       workspace: d.workspace, paused: d.paused, waiting: d.parked.filter { $0.status == "pending" }.count,
                       unread: d.inbox.filter { !$0.read }.count, memories: d.memories.count, onboarded: d.onboarded,
                       riskNoticeAccepted: d.riskNotice.acceptedVersion == d.riskNotice.version,
                       sandbox: d.sandbox, hasKey: true)
+            state.unrestricted = d.unrestricted
+            return state
         }
     }
 
@@ -791,7 +793,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func setMode(_ mode: PermissionMode) async throws {
         if let failure = lock.withLock({ writeFailure }) { throw failure }
-        with { $0.mode = mode }
+        with { $0.mode = mode; $0.unrestricted = false }
+    }
+    public func setUnrestricted(_ on: Bool) async throws {
+        if let failure = lock.withLock({ writeFailure }) { throw failure }
+        with { $0.unrestricted = on }
     }
     public func setPaused(_ paused: Bool) async throws {
         if let failure = lock.withLock({ writeFailure }) { throw failure }
@@ -1231,6 +1237,9 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
                          keySource: d.apiKeySaved ? "saved" : "none",
                          conversationsExpireAfterDays: d.conversationsExpireAfterDays, keepWorking: d.keepWorking)
             settings.switchAccounts = d.switchAccounts
+            settings.workFolders = d.workFolders
+            settings.askOutsideSandbox = d.askOutsideSandbox
+            settings.unrestricted = d.unrestricted
             return settings
         }
     }
@@ -1553,6 +1562,18 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
             d.toolchain = ToolchainStatus(state: .trusted)
             return d.toolchain
         }
+    }
+
+    public func setWorkFolders(_ folders: [String]) async throws {
+        try with { d in
+            for folder in folders where !folder.hasPrefix("/") { throw CoreError.failed("A work folder needs its full path: \(folder).") }
+            d.workFolders = folders
+        }
+    }
+
+    public func setAskOutsideSandbox(_ on: Bool) async throws {
+        if let failure = lock.withLock({ writeFailure }) { throw failure }
+        with { $0.askOutsideSandbox = on }
     }
 
     /// Checks the fields as the core does (same sentences), then keeps them.
