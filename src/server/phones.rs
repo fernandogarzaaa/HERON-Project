@@ -9,7 +9,7 @@ use super::*;
 use crate::phones::{self, Phone};
 
 /// The port tried first. Any free one is taken when it is in use, and the port is then kept.
-const FIRST_PORT: u16 = if cfg!(test) { 0 } else { 7879 };
+const FIRST_PORT: u16 = 7879;
 /// What the events of another conversation or of Heron itself may be on a phone's stream. The Mac
 /// app's own work orders (computer use, virtual machines, speech) are not among them.
 const PHONE_EVENTS: &[&str] = &[
