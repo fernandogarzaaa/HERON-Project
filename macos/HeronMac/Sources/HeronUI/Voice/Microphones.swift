@@ -130,8 +130,8 @@ enum SoundDevices {
         var property = address(selector)
         var value: T = 0
         var size = UInt32(MemoryLayout<T>.size)
-        guard AudioObjectGetPropertyData(object, &property, 0, nil, &size, &value) == noErr else { return nil }
-        return value
+        let status = withUnsafeMutablePointer(to: &value) { AudioObjectGetPropertyData(object, &property, 0, nil, &size, $0) }
+        return status == noErr ? value : nil
     }
 }
 

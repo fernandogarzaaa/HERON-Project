@@ -20,6 +20,10 @@ pub const FOLLOW_UP_MS: i64 = 8_000;
 /// last sentences it said. A transcript contained in one of them is the 100% case.
 pub const ECHO_SHARE_PERCENT: usize = 80;
 
+/// How long after a sentence its echo may still start: the room, wireless speakers and the microphone
+/// each add a little. Speech that starts later is someone answering.
+pub const ECHO_TAIL_MS: i64 = 500;
+
 /// How many spoken sentences are kept.
 pub const KEEP: usize = 3;
 
@@ -160,13 +164,18 @@ fn follows_playback(start_ms: i64, last_playback_end_ms: Option<i64>) -> bool {
     last_playback_end_ms.is_some_and(|end| (0..=FOLLOW_UP_MS).contains(&start_ms.saturating_sub(end)))
 }
 
+/// Whether `heard` was said while `sentence` played, or right after it.
+fn could_be_echo(heard: &super::verdict::Span, sentence: &Played) -> bool {
+    heard.end >= sentence.start_ms && heard.start <= sentence.end_ms.saturating_add(ECHO_TAIL_MS)
+}
+
 /// Screen one spoken transcript. `names` are what may start it to address the agent (its name, its
 /// call names, the configured wake phrase) and `played` is what Heron last said.
 ///
 /// Both sources: a stop command is matched first, from any voice and during playback, and is exempt
 /// from the echo drop. Hands-free (`desk`) transcripts then pass, in this order:
-/// 1. the echo drop: what sounds like Heron's last sentences, and anything that overlaps Heron's
-///    own voice, since the microphone hears both;
+/// 1. the echo drop: anything that overlaps Heron's own voice, since the microphone hears both, and
+///    what sounds like the sentences that played meanwhile or just before;
 /// 2. addressing: kept only when it starts with one of `names`, and then only what follows the name
 ///    goes on, or when it starts within [`FOLLOW_UP_MS`] after Heron finished speaking and no other
 ///    app was playing sound.
@@ -183,7 +192,8 @@ pub fn screen(input: &UtteranceInput, names: &[String], played: &[Played]) -> Sc
     if wake::words(&input.text).is_empty() {
         return Screened::Dropped(Dropped::Unaddressed);
     }
-    if input.overlaps_playback || is_echo(&input.text, played) {
+    let played: Vec<Played> = played.iter().filter(|sentence| could_be_echo(&input.utterance, sentence)).cloned().collect();
+    if input.overlaps_playback || is_echo(&input.text, &played) {
         return Screened::Dropped(Dropped::Echo);
     }
     // Of the names that start it, the longest: "Heron two, hi" is for "Heron two", not "Heron".
@@ -249,7 +259,25 @@ mod tests {
     }
 
     fn said_text(text: &str) -> Played {
-        Played { text: text.into(), start_ms: 0, end_ms: 1 }
+        // While the turn of `passing` is spoken.
+        let during = passing(Source::Desk).utterance;
+        Played { text: text.into(), start_ms: during.start - 300, end_ms: during.end }
+    }
+
+    #[test]
+    fn an_answer_that_repeats_the_question_is_heard() {
+        let start = passing(Source::Desk).utterance.start;
+        let asked = |ended: i64| [Played { text: "Shall I send it now or later?".into(), start_ms: ended - 2_000, end_ms: ended }];
+        for (ended_before, echo) in [(-1_000, true), (0, true), (ECHO_TAIL_MS, true), (ECHO_TAIL_MS + 1, false), (3_000, false), (FOLLOW_UP_MS, false)] {
+            let ended = start - ended_before;
+            let screened = screen(&heard("later", Source::Desk, Some(ended.min(start))), &names(), &asked(ended));
+            assert_eq!(screened, if echo { Screened::Dropped(Dropped::Echo) } else { Screened::Forward("later".into()) }, "{ended_before} ms");
+        }
+        // Hours later the words mean nothing, so a name is all it takes.
+        assert_eq!(screen(&desk("Heron, send it now"), &names(), &asked(start - 7_200_000)), Screened::Forward("send it now".into()));
+        // What was said before Heron spoke is no echo of it.
+        let before = [Played { text: "Send it later.".into(), start_ms: start + 60_000, end_ms: start + 61_000 }];
+        assert_eq!(screen(&desk("Heron, send it"), &names(), &before), Screened::Forward("send it".into()));
     }
 
     /// A passing turn with `text` and `source`, and Heron's playback last ending at `last_end`.

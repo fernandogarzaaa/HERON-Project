@@ -92,8 +92,8 @@ The core takes these steps, in order:
     from any voice and during playback. Playback stops. "Not now" also mutes spoken alerts for an
     hour. The answer is `{"stop": true, "muted_until_ms": ...}`. No text is stored: the core writes
     a `link stop` audit row, and "not now" sets `link:mute_until`.
-3.  **Echo drop** (desk only). A transcript with at least 80% of its words in the last 3 sentences
-    Heron said, taken together, is dropped. So is one that overlaps Heron's own voice
+3.  **Echo drop** (desk only). A transcript with at least 80% of its words in the
+    sentences Heron said meanwhile or in the half second before (of the last 3), taken together, is dropped. So is one that overlaps Heron's own voice
     (`overlaps_playback`): while Heron speaks, only a stop command gets through.
 4.  **Addressing** (desk only). A transcript is kept when it starts with the agent's name, one of
     its call names or the `wake_phrase` setting (default "heron"), after lowercasing and removing

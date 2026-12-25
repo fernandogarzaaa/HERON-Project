@@ -27,15 +27,17 @@ public final class CoreProcess: @unchecked Sendable {
             self.environment = environment
         }
 
-        /// The core inside the app bundle. `HERON_CLI_PATH` points a development build (`swift run`) at another binary.
+        /// The core inside the app bundle. `HERON_CLI_PATH` points a debug build (`swift run`) at another binary; a release build ignores it.
         /// The bundled Kokoro model and voice sit in `Contents/Resources/kokoro`, and the core finds them through
         /// `HERON_KOKORO_DIR` (agent-link.md §4). A development build has no such folder, so nothing is set and the
         /// core uses the files Heron downloaded.
         public static func bundled(bundle: Bundle = .main, environment: [String: String] = ProcessInfo.processInfo.environment) -> Launch {
             let kokoro = kokoroEnvironment(resources: bundle.resourceURL, environment: environment)
+            #if DEBUG
             if let path = environment["HERON_CLI_PATH"], !path.isEmpty {
                 return Launch(executable: URL(fileURLWithPath: path), environment: kokoro)
             }
+            #endif
             return Launch(executable: bundle.bundleURL.appendingPathComponent("Contents/MacOS/heron-cli"), environment: kokoro)
         }
 
