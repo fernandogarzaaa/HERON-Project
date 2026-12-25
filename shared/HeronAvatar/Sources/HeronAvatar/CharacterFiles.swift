@@ -592,7 +592,7 @@ const HeronRoom = (() => {
 
   // ---------- the lists ----------
   const WALLS = { plain: 'Plain', half: 'Two colours', slats: 'Panels', stripes: 'Stripes', brick: 'Bricks', logs: 'Logs' }, FLOORS = { planks: 'Boards', tiles: 'Tiles', carpet: 'Carpet', stone: 'Stone', grass: 'Grass' };
-  const VIEWS = { hills: 'Hills', sea: 'Sea', city: 'City', forest: 'Forest', snow: 'Snowy mountains', space: 'Space' }, ARTS = { heron: 'Heron', lake: 'Lake', mountain: 'Mountain', shapes: 'Shapes', rainbow: 'Rainbow' };
+  const VIEWS = { hills: 'Hills', sea: 'Sea', city: 'City', forest: 'Forest', snow: 'Snow peaks', space: 'Space' }, ARTS = { heron: 'Heron', lake: 'Lake', mountain: 'Mountain', shapes: 'Shapes', rainbow: 'Rainbow' };
   const SIZES = [0.8, 1, 1.25], MOST = 40;
   const X0 = -7, X1 = 7, Z0 = -4.6, COLS = [-5.7, -3.75, -1.8, 0.15], ROW = 2.3, DESK_Z = -2.5, BOARD = 4.75, H = 2.9, WINDOWS = [[-2.7, 5.0], [2.05, 1.6]], RESERVED = [[-5.35, -0.05, 0.9, 2.55], [1.1, 3.0, 0.9, 2.55], [3.15, 6.35, 0.85, 2.65]];
 

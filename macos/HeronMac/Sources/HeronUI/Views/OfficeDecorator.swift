@@ -76,7 +76,7 @@ struct OfficeDecorator: View {
     private var describing: some View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             SectionLabel("Say what you want")
-            TextField("Blue walls and a red sofa", text: $words, axis: .vertical)
+            TextField("For example, blue walls and a red sofa", text: $words, axis: .vertical)
                 .textFieldStyle(.roundedBorder)
                 .lineLimit(1...4)
                 .onSubmit(ask)
