@@ -71,6 +71,12 @@ struct MemoryReviewView: View {
                 Text(m.content).font(HeronFont.body).foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }
+            if let old = m.corrects {
+                VStack(alignment: .leading, spacing: 2) {
+                    SectionLabel("Confirming replaces")
+                    Text(old).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                }
+            }
             if !store.history.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
                     SectionLabel("Earlier wording")

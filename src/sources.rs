@@ -19,6 +19,24 @@ pub const OAUTH_BASES: &[&str] = &["google_email", "google_calendar", "microsoft
 /// The members of the Email and Calendar cards, by base.
 pub(crate) const EMAIL_BASES: &[&str] = &["email", "google_email", "microsoft_email", "mail_local"];
 pub(crate) const CALENDAR_BASES: &[&str] = &["calendar", "google_calendar", "microsoft_calendar", "calendar_local"];
+
+/// Whether any mail is connected: by IMAP, through a Google or Microsoft account, or from the Mail app.
+fn mail_connected(cfg: &crate::config::Config, store: &Store) -> bool {
+    cfg.sources.email.is_some()
+        || store.kv_get("mail_local").is_some()
+        || crate::oauth::Provider::ALL.into_iter().any(|p| crate::oauth::connected_accounts(cfg, p).is_ok_and(|accounts| !accounts.is_empty()))
+}
+
+/// Why a job that waits for this event would never start, or None when it can.
+pub fn trigger_problem(cfg: &crate::config::Config, store: &Store, trigger: &str) -> Option<&'static str> {
+    if trigger.starts_with("@email") && !mail_connected(cfg, store) {
+        return Some("Connect your email first (under Getting to know you), then Heron can react to new messages.");
+    }
+    if trigger.starts_with("@file") && !cfg.agent.ambient_context {
+        return Some("Turn on Awareness in Settings first. Heron only notices changed files while it is on.");
+    }
+    None
+}
 const DAY: i64 = 86_400;
 
 /// The base of a source name: `google_email:<id>` gives `google_email`; a bare name is its own base.

@@ -210,7 +210,7 @@ impl Mode {
         }
     }
 
-    fn rank(self) -> u8 {
+    pub(crate) fn rank(self) -> u8 {
         match self {
             Mode::ReadOnly => 0,
             Mode::Ask => 1,
@@ -658,7 +658,12 @@ impl Policy {
             return Verdict::Ask;
         }
         // 6a. The owner approves every change to Heron's own persona, in every mode (D4).
-        if tool == "update_persona" {
+        //     So does a change of settings that gives Heron more room (`own_settings::loosens`).
+        if tool == "update_persona" || (tool == crate::own_settings::TOOL && effect == Effect::Privileged) {
+            return Verdict::Ask;
+        }
+        // The same goes for building and running a change to Heron's own code.
+        if tool == "request_evolution" && effect == Effect::Privileged {
             return Verdict::Ask;
         }
         // 6b. Operating another app. A permit names the apps and the goal; it is not an allow

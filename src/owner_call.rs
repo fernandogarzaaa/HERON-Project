@@ -317,7 +317,7 @@ impl App {
         }
         if agent.call_mail {
             let mail: Vec<_> = crate::brief::recent_mail(&self.store, clock).into_iter().filter(|m| wanted(&mail_key(m), m.ts)).collect();
-            if let Some(item) = self.first_urgent(mail).await {
+            if let Some(item) = self.first_urgent(mail, clock.now).await {
                 return Some(self.make(Kind::Mail, vec![mail_key(&item)], "heron", clock.now));
             }
         }

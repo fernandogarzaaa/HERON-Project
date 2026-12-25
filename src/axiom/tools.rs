@@ -31,6 +31,7 @@ const SMALL_SERVER: usize = 15;
 const CORE: &[&str] = &[
     "read_file", "write_file", "edit_file", "list_dir", "search_files", "find_files", "shell", "web_search", "web_fetch", "remember", "recall", "search_knowledge", "task_add", "task_list",
     "schedule_add", "use_skill", "delegate", "run_program", "create_document", "describe_self", "offer_work",
+    crate::own_settings::TOOL,
     crate::context_arch::READ_TOOL,
     crate::computers::TOOL,
     crate::tools::show_card::TOOL,
@@ -53,6 +54,10 @@ const HINTS: &[(&str, &[&str])] = &[
     ("vm_", &["linux", "sandbox", "virtual", "machine"]),
     ("schedule_", &["remind", "reminder", "cancel", "alarm", "recurring", "every", "daily", "weekly"]),
     ("create_slides", &["slide", "deck", "presentation", "powerpoint", "pptx", "pitch"]),
+    ("create_artifact", &["artifact", "document", "page", "plan", "report", "summary", "notes", "guide", "tracker", "track", "table", "checklist", "dashboard", "overview"]),
+    ("update_artifact", &["artifact", "document", "page", "plan", "report", "tracker", "table", "checklist", "dashboard"]),
+    ("read_artifact", &["artifact", "document", "page", "plan", "report", "tracker", "table", "checklist", "dashboard"]),
+    ("list_artifacts", &["artifact", "document", "page", "plan", "report", "tracker", "table", "checklist", "dashboard"]),
     ("save_automation", &["automate", "automation", "automatic", "every", "whenever", "daily", "weekly", "recurring", "monitor", "routine"]),
     ("save_skill", &["skill", "procedure", "workflow"]),
     ("upcoming_events", &["calendar", "event", "meeting", "agenda", "appointment", "today", "tomorrow", "week", "schedule", "busy", "free"]),

@@ -6,21 +6,23 @@ import HeronUI
 /// The app's runtime: the bundled core, and the client that follows it across restarts.
 ///
 /// `HERON_PREVIEW=1` runs on `PreviewCoreClient` instead, for working on the screens without a core binary
-/// (`swift run Heron`). Anything else is the real thing: `CoreClient` over `CoreProcess`.
+/// (`swift run Heron`, debug builds only). Anything else is the real thing: `CoreClient` over `CoreProcess`.
 @MainActor
 final class Runtime {
     let client: any CoreClientProtocol
     let process: CoreProcess?
 
     init(environment: [String: String] = ProcessInfo.processInfo.environment) {
+        #if DEBUG
         if environment["HERON_PREVIEW"] == "1" {
             client = PreviewCoreClient(pace: .milliseconds(450))
             process = nil
-        } else {
-            let process = CoreProcess(launch: .bundled(environment: environment), pidFile: HeronHome.corePidFile())
-            self.process = process
-            client = ManagedCoreClient(process: process)
+            return
         }
+        #endif
+        let process = CoreProcess(launch: .bundled(environment: environment), pidFile: HeronHome.corePidFile())
+        self.process = process
+        client = ManagedCoreClient(process: process)
     }
 
     /// Starts the core and feeds its status to the model (the banners and the "core stopped" card).

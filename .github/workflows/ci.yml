@@ -58,6 +58,12 @@ jobs:
       - name: Linux installer smoke test
         if: runner.os == 'Linux'
         run: bash tests/linux-install-smoke.sh
+      - name: Mac download installer and identity models
+        if: runner.os == 'Linux'
+        run: |
+          bash tests/mac-install-smoke.sh
+          bash packaging/macos/check-identity-models.sh
+          python3 -m unittest discover -s packaging/vm
       - name: Linux server smoke test
         if: runner.os == 'Linux'
         # Installs the service on this throwaway machine, checks it and removes it.
