@@ -14,7 +14,7 @@
 mod seal;
 mod settings;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use crate::config::Config;
 use crate::store::Store;
@@ -40,11 +40,12 @@ const FILES: [&str; 3] = ["config.toml", "persona.md", "connectors.json"];
 const FOLDERS: [&str; 2] = ["skills", "plugins"];
 /// Entries of the database that belong to one computer, as an SQL condition on `k`: who and what it
 /// trusts, what it is connected to, and records of files and programs on it. None goes into a backup
-/// file, and one found in a file is dropped: the computer that restores keeps its own.
+/// file, and one found in a file is dropped: the computer that restores keeps its own. An entry that moves
+/// is in `MOVES` in tests.rs instead, and a test that writes one of neither kind fails.
 const THIS_COMPUTER: &str = "k GLOB 'grants:*' OR k GLOB 'mcp_pin:*' OR k GLOB 'mcp_off:*' OR k GLOB 'telegram_*' OR k GLOB 'channel_*' OR k GLOB 'bot:*' \
      OR k GLOB 'hook:*' OR k GLOB 'computer:*' OR k GLOB 'link:*' OR k GLOB 'copy:*' OR k GLOB 'copy_of:*' OR k GLOB 'pull:*' OR k GLOB 'runfiles:*' \
      OR k GLOB 'toolchain:*' OR k GLOB 'cli_version_ok:*' OR k GLOB 'inherit:*' OR k GLOB 'backup:*' OR k GLOB 'phones:*' \
-     OR k IN ('phones', 'allow_rules', 'calls:server', 'risk_notice_version', 'voice_owner_recorded', 'voice_clones', 'mail_local', 'calendar_local', 'wake_listening', 'browser_handoff_paused')";
+     OR k IN ('phones', 'observe_settings', 'allow_rules', 'calls:server', 'risk_notice_version', 'voice_owner_recorded', 'voice_clones', 'mail_local', 'calendar_local', 'wake_listening', 'browser_handoff_paused')";
 const PENDING: &str = ".restore-pending";
 const WORK_PREFIX: &str = ".moving-";
 const REPORT: &str = "restore-report.json";
@@ -63,9 +64,10 @@ const MOST_BYTES: u64 = 8 << 20;
 static ONE: Mutex<()> = Mutex::new(());
 
 /// What a backup file does not hold, as every screen says it.
-pub const LEFT_OUT: [&str; 5] = [
+pub const LEFT_OUT: [&str; 6] = [
     "Sign-ins, passwords and API keys that your computer keeps for Heron, and so the apps on the Plugins page. Sign in and connect them again on the other computer.",
     "Your \"always allow\" answers, allowed folders and safety settings. Heron asks again there, and schedules and MCP servers wait until you turn them on.",
+    "Whether Heron may see your apps, screen and typing. It is off there until you turn it on.",
     "Your paired phone and chat apps, webhooks, the other computers you added, and your face and voice.",
     "What Heron noticed on your screen, the full text of very long tool results, and downloaded voices, models and virtual machines.",
     "Your own files and project folders, and the undo history of files. Copy those yourself.",
@@ -476,9 +478,10 @@ fn put_back(home: &Path, pending: &Path) -> Result<()> {
 /// Take out of the copy `conn` what belongs to the computer it was made on. How to undo a change to its
 /// files (`change:*` and the checkpoints) is no use anywhere else, and this computer's own is not kept
 /// either: it goes by the number of a step, and the restored steps have other numbers. A request that waited
-/// for an answer there is over.
+/// for an answer there is over, and a team at work there does not go on here by itself.
 fn drop_this_computers(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(&format!("PRAGMA secure_delete=ON; DELETE FROM kv WHERE {THIS_COMPUTER} OR k GLOB 'change:*'; DELETE FROM channel_settings; DELETE FROM checkpoints; UPDATE approvals SET status='dismissed' WHERE status='new';"))
+    conn.execute_batch(&format!("PRAGMA secure_delete=ON; DELETE FROM kv WHERE {THIS_COMPUTER} OR k GLOB 'change:*'; DELETE FROM channel_settings; DELETE FROM checkpoints; UPDATE approvals SET status='dismissed' WHERE status='new'; \
+         UPDATE kv SET v=json_set(v,'$.status','stopped') WHERE k GLOB 'team:*' AND CASE WHEN json_valid(v) THEN json_extract(v,'$.status')='working' END;"))
 }
 
 /// Whether a voice was made from a recording of a person. The recording never moves, so neither does the
