@@ -46,6 +46,8 @@ const THIS_COMPUTER: &str = "k GLOB 'grants:*' OR k GLOB 'opened_here:*' OR k GL
      OR k GLOB 'hook:*' OR k GLOB 'computer:*' OR k GLOB 'link:*' OR k GLOB 'copy:*' OR k GLOB 'copy_of:*' OR k GLOB 'pull:*' OR k GLOB 'piece:*' OR k GLOB 'runfiles:*' \
      OR k GLOB 'toolchain:*' OR k GLOB 'cli_version_ok:*' OR k GLOB 'inherit:*' OR k GLOB 'backup:*' OR k GLOB 'phones:*' OR k GLOB 'phone-sent:*' OR k GLOB 'job_proc:*' OR k GLOB 'check:*' OR k GLOB 'check_agent:*' \
      OR k IN ('phones', 'observe_settings', 'followups:settings', 'money:settings', 'allow_rules', 'calls:server', 'risk_notice_version', 'voice_owner_recorded', 'voice_clones', 'mail_local', 'calendar_local', 'wake_listening', 'browser_handoff_paused', 'ring:log')";
+/// Entries that go by a number only this database knows, so a restore keeps neither side's.
+const OF_ITS_OWN: &str = "k GLOB 'change:*' OR k GLOB 'phone_paused:*'";
 const PENDING: &str = ".restore-pending";
 const WORK_PREFIX: &str = ".moving-";
 const REPORT: &str = "restore-report.json";
@@ -477,10 +479,11 @@ fn put_back(home: &Path, pending: &Path) -> Result<()> {
 
 /// Take out of the copy `conn` what belongs to the computer it was made on. How to undo a change to its
 /// files (`change:*` and the checkpoints) is no use anywhere else, and this computer's own is not kept
-/// either: it goes by the number of a step, and the restored steps have other numbers. A request that waited
-/// for an answer there is over, and a team at work there does not go on here by itself.
+/// either: it goes by the number of a step, and the restored steps have other numbers. The same goes for
+/// the jobs a phone paused (`phone_paused:*`). A request that waited for an answer there
+/// is over, and a team at work there does not go on here by itself.
 fn drop_this_computers(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(&format!("PRAGMA secure_delete=ON; DELETE FROM kv WHERE {THIS_COMPUTER} OR k GLOB 'change:*'; DELETE FROM channel_settings; DELETE FROM checkpoints; UPDATE approvals SET status='dismissed' WHERE status='new'; \
+    conn.execute_batch(&format!("PRAGMA secure_delete=ON; DELETE FROM kv WHERE {THIS_COMPUTER} OR {OF_ITS_OWN}; DELETE FROM channel_settings; DELETE FROM checkpoints; UPDATE approvals SET status='dismissed' WHERE status='new'; \
          UPDATE kv SET v=json_set(v,'$.status','stopped') WHERE k GLOB 'team:*' AND CASE WHEN json_valid(v) THEN json_extract(v,'$.status')='working' END;"))
 }
 

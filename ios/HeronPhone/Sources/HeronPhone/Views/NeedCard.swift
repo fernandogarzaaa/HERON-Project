@@ -6,6 +6,8 @@ import SwiftUI
 struct NeedCard: View {
     let model: PhoneModel
     let need: Need
+    /// For a card that the owner opened: it was answered, with yes or no.
+    var done: ((Bool) -> Void)?
     @State private var card: ApprovalCard?
     @State private var cardAt = Date.distantPast
     @State private var changed = false
@@ -20,7 +22,7 @@ struct NeedCard: View {
             if changed { Text("This changed. Look at it again.").font(.subheadline.weight(.semibold)).foregroundStyle(Look.waiting) }
             if let card { signed(card) } else { plain }
             SideBySide {
-                Button("Don't allow") { Task { await model.answer(need, allow: false) } }.buttonStyle(WideButton(quiet: true))
+                Button(done == nil ? "Don't allow" : "Not now") { if let done { done(false) } else { Task { await model.answer(need, allow: false) } } }.buttonStyle(WideButton(quiet: true))
                 if let card {
                     Button("Allow once with \(Owner.face)") { allow(card) }.buttonStyle(WideButton())
                 } else if need.phoneMayAllow, !need.phoneMaySign, let way = Owner.way {
@@ -119,7 +121,7 @@ struct NeedCard: View {
                 guard let new = self.card, shown.shows(new) else { return }
                 card = new
             }
-            if await !model.allow(need, card), model.needs.contains(where: { $0.id == need.id }) { await draw() }
+            if await model.allow(need, card) { done?(true) } else if done != nil || model.needs.contains(where: { $0.id == need.id }) { await draw() }
         }
     }
 }

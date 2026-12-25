@@ -71,7 +71,7 @@ fn old_computer() -> (Home, String) {
     store.audit(&id, "shell", "pwd", "allowed", "/home");
     store.kv_set("deny_rules", r#"["shell:rm *"]"#).unwrap();
     store.kv_set("allow_rules", r#"["shell:*"]"#).unwrap();
-    for key in ["grants:x", "mcp_pin:files", "telegram_chat", "telegram_approval_key", "channel_pair:slack", "bot:slack:on", "bot:slack:allow", "hook:deploy:token", "computer:mini", "link:enrollment", "risk_notice_version", "runfiles:run1", "copy:abc", "change:7", "phones", "phones:port", "phones:code", "observe_settings", "followups:settings", "money:settings"] {
+    for key in ["grants:x", "mcp_pin:files", "telegram_chat", "telegram_approval_key", "channel_pair:slack", "bot:slack:on", "bot:slack:allow", "hook:deploy:token", "computer:mini", "link:enrollment", "risk_notice_version", "runfiles:run1", "copy:abc", "change:7", "phone_paused:1", "phones", "phones:port", "phones:code", "observe_settings", "followups:settings", "money:settings"] {
         store.kv_set(key, "of the old computer").unwrap();
     }
     store.kv_set("onboarded", "1").unwrap();
@@ -169,7 +169,7 @@ fn a_restore_gives_nothing_leave_here() {
     let store = new.store();
     assert_eq!(store.kv_get("allow_rules").as_deref(), Some("[]"));
     assert_eq!(store.kv_get("deny_rules").as_deref(), Some(r#"["web_fetch:*","shell:rm *"]"#));
-    for key in ["grants:x", "mcp_pin:files", "telegram_chat", "telegram_approval_key", "channel_pair:slack", "bot:slack:on", "bot:slack:allow", "hook:deploy:token", "risk_notice_version", "runfiles:run1", "copy:abc", "change:7", "phones", "phones:port", "phones:code", "observe_settings", "followups:settings", "money:settings"] {
+    for key in ["grants:x", "mcp_pin:files", "telegram_chat", "telegram_approval_key", "channel_pair:slack", "bot:slack:on", "bot:slack:allow", "hook:deploy:token", "risk_notice_version", "runfiles:run1", "copy:abc", "change:7", "phone_paused:1", "phones", "phones:port", "phones:code", "observe_settings", "followups:settings", "money:settings"] {
         assert_eq!(store.kv_get(key), None, "{key}");
     }
     assert_eq!((store.kv_get("computer:mini").as_deref(), store.kv_get("link:enrollment").as_deref()), (Some("mine"), Some("my face")));
@@ -652,7 +652,7 @@ pub(crate) fn has_a_place(k: &str) {
         return;
     }
     let moves = MOVES.iter().chain(MADE_UP).any(|m| *m == family || (m.ends_with('_') && family.starts_with(m)));
-    let stays: bool = Connection::open_in_memory().unwrap().query_row(&format!("SELECT {THIS_COMPUTER} OR k GLOB 'change:*' FROM (SELECT ?1 AS k)"), [k], |r| r.get(0)).unwrap();
+    let stays: bool = Connection::open_in_memory().unwrap().query_row(&format!("SELECT {THIS_COMPUTER} OR {OF_ITS_OWN} FROM (SELECT ?1 AS k)"), [k], |r| r.get(0)).unwrap();
     if moves || stays {
         known.insert(family);
         return;

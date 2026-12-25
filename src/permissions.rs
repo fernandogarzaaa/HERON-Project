@@ -5,7 +5,7 @@ use crate::config::Config;
 use crate::tools::ToolCtx;
 use anyhow::{anyhow, bail, Result};
 use async_trait::async_trait;
-use globset::{Glob, GlobMatcher};
+use globset::{Glob, GlobBuilder, GlobMatcher};
 use regex::Regex;
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -318,6 +318,12 @@ fn compile_rule(rule: &str) -> Option<(String, GlobMatcher)> {
     Glob::new(&pattern).ok().map(|g| (rule.to_string(), g.compile_matcher()))
 }
 
+/// An ask rule only ever makes Heron stricter, so it also covers what is written with other capitals:
+/// one about "invoice" asks for "Invoice" too.
+fn compile_ask(rule: &str) -> Option<(String, GlobMatcher)> {
+    GlobBuilder::new(rule).case_insensitive(true).build().ok().map(|g| (rule.to_string(), g.compile_matcher()))
+}
+
 /// Why a rule cannot be a standing allow rule, if it cannot.
 fn unloadable(rule: &str) -> Option<&'static str> {
     if rule.starts_with("read=:") {
@@ -358,7 +364,7 @@ impl Policy {
 
     /// The same policy, with ask rules loaded. An ask rule forces [`Verdict::Ask`] in every mode.
     pub fn with_ask(self, ask: &[String]) -> Self {
-        *self.ask.write().unwrap() = compile(ask);
+        *self.ask.write().unwrap() = ask.iter().filter_map(|r| compile_ask(r)).collect();
         self
     }
 
@@ -528,7 +534,7 @@ impl Policy {
 
     /// Add an ask rule. A rule that is not a valid glob is refused.
     pub fn add_ask(&self, rule: &str) -> Result<()> {
-        let (rule, matcher) = compile_rule(rule).ok_or_else(|| anyhow!("'{rule}' is not a valid rule"))?;
+        let (rule, matcher) = compile_ask(rule).ok_or_else(|| anyhow!("'{rule}' is not a valid rule"))?;
         let mut ask = self.ask.write().unwrap();
         if !ask.iter().any(|(r, _)| *r == rule) {
             ask.push((rule, matcher));

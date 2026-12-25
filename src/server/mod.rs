@@ -20,6 +20,7 @@ mod move_backup;
 mod approvals;
 mod phone_away;
 mod phone_card;
+mod phone_jobs;
 mod phone_push;
 mod phones;
 mod pieces;

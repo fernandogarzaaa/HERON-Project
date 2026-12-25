@@ -27,6 +27,8 @@ struct SettingsView: View {
                             LabeledContent { Text(approving) } label: { Label("Allow things from here", systemImage: "faceid").foregroundStyle(Look.ink) }
                         }
                     }
+                    NavigationLink { RulesView(model: model) } label: { Label("Ask me first", systemImage: "hand.raised") }
+                    NavigationLink { QuietView(model: model) } label: { Label("Quiet hours", systemImage: "moon") }
                     if let id = model.chosen {
                         NavigationLink { ReachView(model: model, computer: id) } label: { Label("What Heron can reach", systemImage: "iphone") }
                     }
