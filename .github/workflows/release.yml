@@ -268,6 +268,7 @@ jobs:
           notes=$(mktemp)
           awk -v header="## ${RELEASE_TAG#v} " '/^## / { showing = (index($0, header) == 1) } showing { print }' CHANGELOG.md > "$notes"
           test -s "$notes" || { echo "Missing release notes"; exit 1; }
+          printf '\n**Heron is free, and you bring your own AI.** AI usage runs on your own account with a provider. Heron includes no AI credits.\n' >> "$notes"
           # --clobber: the Mac files in the draft are replaced by the copies this run verified.
           gh release upload "$RELEASE_TAG" release-files/* --clobber
           gh release edit "$RELEASE_TAG" --draft=false --target "$RELEASE_TARGET" --title "Heron $RELEASE_TAG (Research preview)" --notes-file "$notes" --prerelease
