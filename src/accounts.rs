@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-const KEY: &str = "model_accounts";
+pub(crate) const KEY: &str = "model_accounts";
 const MAX_ACCOUNTS: usize = 24;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -247,6 +247,16 @@ fn delete_key(cfg: &Config, id: &str) -> Result<()> {
 pub fn key_for(cfg: &Config) -> Option<String> {
     let saved: SavedKey = serde_json::from_str(&cfg.secret(&secret_name(&cfg.llm.account))?).ok()?;
     (Some(saved.origin) == origin(&cfg.llm.base_url) && !saved.key.is_empty()).then_some(saved.key)
+}
+
+/// The saved list `raw`, brought from another computer: an account has a key only when this computer
+/// holds one for it. None when the list cannot be read.
+pub(crate) fn with_keys_of_this_computer(cfg: &Config, raw: &str) -> Option<String> {
+    let mut accounts: Vec<Account> = serde_json::from_str(raw).ok()?;
+    for account in accounts.iter_mut().filter(|a| a.has_key) {
+        account.has_key = cfg.secret(&secret_name(&account.id)).is_some();
+    }
+    serde_json::to_string(&accounts).ok()
 }
 
 fn name_free(accounts: &[Account], name: &str, id: &str) -> Result<()> {

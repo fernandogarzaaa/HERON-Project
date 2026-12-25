@@ -340,6 +340,7 @@ struct InboxView: View {
                 ForEach(Array(ApprovalCopy.impact(request).enumerated()), id: \.offset) { _, line in
                     Label(line.text, systemImage: line.symbol).foregroundStyle(theme.ink)
                 }
+                if ApprovalCopy.isIncomplete(request) { Label(ApprovalCopy.incompleteLine, systemImage: "scissors").foregroundStyle(theme.danger) }
                 if p.tainted {
                     Label(ApprovalCopy.taintedLine(request), systemImage: "globe").foregroundStyle(theme.outside)
                         .fixedSize(horizontal: false, vertical: true)
