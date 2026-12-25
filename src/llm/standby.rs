@@ -8,7 +8,8 @@
 //! What never changes with a switch:
 //! - Only accounts the owner connected take part, each with its own key at its own address. A key Heron
 //!   merely found in the environment is never switched to (`route::settings_ready`).
-//! - A model on this computer is not replaced by one that is not: what stays here was meant to.
+//! - A model on this computer or the owner's network is not replaced by a company's: what stays at home
+//!   was meant to.
 //! - A spending limit that stops the chosen model stops the turn, and every other account's calls pass
 //!   the same limits.
 //! - Work nobody attends uses a subscription login only when the owner allowed that.
@@ -232,7 +233,7 @@ fn name(store: &Store, id: &str, cfg: &Config) -> String {
     if id != SETTINGS {
         return route::name(store, id);
     }
-    accounts::company(&cfg.llm.provider, &cfg.llm.base_url).unwrap_or_else(|| "The model on this computer".into())
+    accounts::company(&cfg.llm.provider, &cfg.llm.base_url).unwrap_or_else(|| "Your own model".into())
 }
 
 /// The accounts that may take over from `id`, the best first.
@@ -243,13 +244,34 @@ fn others(settings: &Config, store: &Store, id: &str, cfg: &Config, attended: bo
     let here = local(cfg);
     let mut all = route::others(settings, store, cfg, attended).unwrap_or_default();
     all.retain(|(other, c)| other != id && (!here || local(c)));
-    // A model on this computer is usually the weaker one.
+    // A model of one's own is usually the weaker one.
     all.sort_by_key(|(_, c)| local(c));
     all
 }
 
+/// Is the model the owner's own: on this computer, or on another one of their network? This asks where
+/// the words go. Whether a key is needed is `endpoint_is_local`'s question, which is narrower.
 fn local(cfg: &Config) -> bool {
-    !crate::cli_llm::is_cli_provider(cfg.llm.provider.trim()) && super::endpoint_is_local(&cfg.llm.base_url)
+    !crate::cli_llm::is_cli_provider(cfg.llm.provider.trim()) && at_home(&cfg.llm.base_url)
+}
+
+fn at_home(base_url: &str) -> bool {
+    let address = base_url.trim();
+    if address.is_empty() {
+        return false;
+    }
+    let parse = |a: &str| url::Url::parse(a).ok().filter(url::Url::has_host);
+    // An address nobody can read is not taken for a company's.
+    let Some(url) = parse(address).or_else(|| parse(&format!("http://{address}"))) else { return true };
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => crate::permissions::is_private_ip(&ip.into()),
+        Some(url::Host::Ipv6(ip)) => crate::permissions::is_private_ip(&ip.into()),
+        Some(url::Host::Domain(name)) => {
+            let name = name.trim_end_matches('.').to_ascii_lowercase();
+            !name.contains('.') || [".local", ".localhost", ".lan", ".internal", ".home.arpa", ".ts.net"].iter().any(|end| name.ends_with(end))
+        }
+        None => true,
+    }
 }
 
 /// Could another account do unattended work the model in Settings cannot?
@@ -611,14 +633,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_model_on_this_computer_is_not_replaced_by_one_that_is_not() {
-        let s = set(Fails::new("all models failed; last error: [m] network error: refused"), |c| c.llm.base_url = "http://localhost:11434/v1".into());
-        let gpt = says("Hello.");
-        s.add("ChatGPT", OPENAI, gpt.clone());
-        assert!(s.ask(HERE).await.0.is_err());
-        assert!(gpt.requests.lock().unwrap().is_empty());
-        s.add("Studio", "http://localhost:1234/v1", says("From here."));
-        assert_eq!(s.ask(HERE).await.0.unwrap(), "From here.");
+    async fn a_model_of_ones_own_is_not_replaced_by_a_companys() {
+        for home in ["localhost:11434", "127.0.0.2:1234", "0.0.0.0:1234", "[::1]:1234", "192.168.1.20:1234", "10.0.0.5", "172.16.3.4", "169.254.1.1", "100.101.102.103", "[fd00::5]:1234", "[fe80::1]", "studio.local:1234", "Studio.local.", "studio:1234", "studio.tail1234.ts.net"] {
+            let s = set(Fails::new("all models failed; last error: [m] network error: refused"), |c| c.llm.base_url = format!("http://{home}/v1"));
+            let gpt = says("Hello.");
+            s.add("ChatGPT", OPENAI, gpt.clone());
+            assert!(s.ask(HERE).await.0.is_err(), "{home}");
+            assert!(gpt.requests.lock().unwrap().is_empty(), "{home}");
+            s.add("Studio", "http://localhost:1234/v1", says("From here."));
+            assert_eq!(s.ask(HERE).await.0.unwrap(), "From here.", "{home}");
+        }
+        for company in [OPENAI, GEMINI, "https://8.8.8.8/v1", "https://local.example.com/v1", "https://172.32.0.1/v1", ""] {
+            assert!(!at_home(company), "{company}");
+        }
+        assert!(at_home("192.168.1.20:1234/v1") && at_home("studio:1234/v1"), "without http:// too");
     }
 
     #[tokio::test]

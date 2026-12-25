@@ -35,12 +35,13 @@ It holds for Heron and every bot, in chats, calls, scheduled jobs and Telegram.
 - The conversation keeps its own account. Heron tries it again after a minute, or
   after 15 minutes when you have to repair something, or when its limit ends. A new
   key is tried at once.
-- Another company's account goes first, and a model on this computer last.
+- Another company's account goes first, and a model of your own last.
 - The account that answers gets the conversation and what you shared with the message,
   in the form its model takes.
 - Only accounts you connected take part, each with its own key at its own address. A
   key Heron found in the environment is never switched to.
-- If a model on this computer can't answer, only another model on this computer may.
+- If a model of your own can't answer, one on this computer or elsewhere on your
+  network, only another model of your own may.
 - [Spending limits](spending-limits.md) hold after a switch. A limit of yours that
   stops the chosen model stops the reply.
 - Work nobody asked for uses a subscription only when you allowed that.
