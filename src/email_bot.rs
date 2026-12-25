@@ -27,6 +27,8 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
 const BODY_BYTES: usize = 8000;
+/// Set while the owner has been told that the sign-in for sending was refused.
+const SIGN_IN_NOTED: &str = "bot:email:sign_in_refused_noted";
 /// How many message numbers one fetch asks for.
 const BATCH: u64 = 50;
 /// After more than this many message numbers away, only the newest this many are read.
@@ -414,6 +416,31 @@ async fn smtp_step<S: AsyncRead + AsyncWrite + Unpin>(reader: &mut BufReader<S>,
     Ok(code)
 }
 
+/// No connection to the mail server could be made, so nothing was sent.
+#[derive(Debug)]
+struct NotReached;
+
+impl std::fmt::Display for NotReached {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the mail server could not be reached")
+    }
+}
+
+impl std::error::Error for NotReached {}
+
+/// The mail server said no to the address and app password. Asking again cannot help, and many
+/// refused sign-ins can lock a mailbox.
+#[derive(Debug)]
+struct SignInRefused;
+
+impl std::fmt::Display for SignInRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the mail server refused Heron's sign-in; check the app password")
+    }
+}
+
+impl std::error::Error for SignInRefused {}
+
 #[derive(Debug)]
 struct SmtpRefused(u16);
 
@@ -466,9 +493,9 @@ impl Smtp {
         let auth = base64::engine::general_purpose::STANDARD.encode(format!("\0{}\0{}", mb.address, self.password));
         let local = mb.smtp_host == "127.0.0.1";
         let stream: Box<dyn bot_channel::Io> = if mb.smtp_port == 465 && !local {
-            bot_channel::tls_stream(&mb.smtp_host, mb.smtp_port).await?
+            bot_channel::tls_stream(&mb.smtp_host, mb.smtp_port).await.map_err(|err| err.context(NotReached))?
         } else {
-            let tcp = tokio::net::TcpStream::connect((mb.smtp_host.as_str(), mb.smtp_port)).await.with_context(|| format!("could not reach {}:{}", mb.smtp_host, mb.smtp_port))?;
+            let tcp = tokio::net::TcpStream::connect((mb.smtp_host.as_str(), mb.smtp_port)).await.map_err(|_| anyhow!(NotReached))?;
             if local {
                 Box::new(tcp)
             } else {
@@ -489,7 +516,11 @@ impl Smtp {
             bail!("the mail server did not greet Heron");
         }
         smtp_step(&mut reader, "EHLO heron\r\n", 250).await?;
-        smtp_step(&mut reader, &format!("AUTH PLAIN {auth}\r\n"), 235).await.map_err(|_| anyhow!("the mail server refused Heron's sign-in; check the app password"))?;
+        smtp_step(&mut reader, &format!("AUTH PLAIN {auth}\r\n"), 235).await.map_err(|err| match err.downcast_ref::<SmtpRefused>() {
+            // 5xx is the server's no. Anything else (a lost answer, a busy server) may pass.
+            Some(SmtpRefused(code)) if *code >= 500 => anyhow!(SignInRefused),
+            _ => anyhow!("the mail server did not accept Heron's sign-in just now"),
+        })?;
         smtp_step(&mut reader, &format!("MAIL FROM:<{}>\r\n", mb.address), 250).await?;
         smtp_step(&mut reader, &format!("RCPT TO:<{}>\r\n", header_safe(to)), 250).await?;
         smtp_step(&mut reader, "DATA\r\n", 354).await?;
@@ -518,7 +549,22 @@ impl Transport for Smtp {
         let reply: ReplyTo = thread_id.and_then(|t| self.store.kv_get(&reply_key(t))).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
         let message = compose(&self.mailbox.address, chat_id, &reply, text);
         match within(SEND_WAIT, self.send(chat_id, &message)).await {
-            Ok(()) => Delivery::Sent(None),
+            Ok(()) => {
+                let _ = self.store.kv_set(SIGN_IN_NOTED, "");
+                Delivery::Sent(None)
+            }
+            // Nothing was sent, so this is kept for a day and not counted.
+            Err(err) if err.downcast_ref::<NotReached>().is_some() => Delivery::Unreached,
+            Err(err) if err.downcast_ref::<SignInRefused>().is_some() => {
+                // Said once, until a mail goes out again.
+                if self.store.kv_get(SIGN_IN_NOTED).as_deref() != Some("1") {
+                    let _ = self.store.kv_set(SIGN_IN_NOTED, "1");
+                    let _ = self.store.add_inbox("Heron could not sign in to send mail", "The mail server refused the address and app password, so a reply by email was not sent and Heron stopped trying. Set a new app password for the email bot; the conversation is in Heron on the Mac.");
+                }
+                Delivery::Refused
+            }
+            // Anything after the connection was made may have gone out already (the answer after
+            // DATA can be lost), so it is tried a few times only.
             Err(err) => match err.downcast_ref::<SmtpRefused>() {
                 Some(SmtpRefused(code)) if *code >= 500 => Delivery::Refused,
                 _ => Delivery::Retry { after: Some(60) },
@@ -689,6 +735,86 @@ mod tests {
         assert!(app.store.kv_get(&reply_key(&short("<s@example.org>"))).is_none(), "a stranger's mail leaves nothing");
         assert!(app.store.kv_get(&reply_key(&short("<forged@example.org>"))).is_none(), "an unauthenticated mail cannot overwrite a thread's record");
         assert!(app.store.kv_get(&reply_key(&short("<m8@example.org>"))).is_some(), "the allowed sender's thread keeps what a reply needs");
+    }
+
+    /// A mail server that follows `script`: what it says to AUTH, and whether it answers after DATA.
+    async fn scripted_smtp(auth: &'static str, answers_after_data: bool, sign_ins: Arc<Mutex<usize>>) -> u16 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let (sock, _) = listener.accept().await.unwrap();
+                let sign_ins = sign_ins.clone();
+                tokio::spawn(async move {
+                    let mut s = BufReader::new(sock);
+                    s.get_mut().write_all(b"220 fake ESMTP\r\n").await.unwrap();
+                    let mut data = false;
+                    loop {
+                        let mut line = String::new();
+                        if s.read_line(&mut line).await.unwrap_or(0) == 0 {
+                            break;
+                        }
+                        if data {
+                            if line == ".\r\n" {
+                                if !answers_after_data {
+                                    break;
+                                }
+                                data = false;
+                                s.get_mut().write_all(b"250 queued\r\n").await.unwrap();
+                            }
+                            continue;
+                        }
+                        let reply = if line.starts_with("AUTH") {
+                            *sign_ins.lock().unwrap() += 1;
+                            auth
+                        } else if line.starts_with("DATA") {
+                            data = true;
+                            "354 go\r\n"
+                        } else {
+                            "250 ok\r\n"
+                        };
+                        s.get_mut().write_all(reply.as_bytes()).await.unwrap();
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    fn smtp_at(port: u16) -> Smtp {
+        let mailbox = Mailbox { address: ME.into(), imap_host: "127.0.0.1".into(), imap_port: 1, smtp_host: "127.0.0.1".into(), smtp_port: port };
+        Smtp { mailbox, password: "P".into(), store: crate::store::Store::in_memory().unwrap() }
+    }
+
+    #[tokio::test]
+    async fn a_refused_sign_in_is_final_and_the_owner_is_told_once() {
+        let sign_ins = Arc::new(Mutex::new(0));
+        let smtp = smtp_at(scripted_smtp("535 bad credentials\r\n", true, sign_ins.clone()).await);
+        assert_eq!(smtp.post("sam@example.org", None, "Friday.").await, Delivery::Refused, "asking again cannot help");
+        assert_eq!(smtp.post("sam@example.org", None, "Monday.").await, Delivery::Refused);
+        assert_eq!(*sign_ins.lock().unwrap(), 2, "one sign-in per message, none repeated");
+        let notes: Vec<_> = smtp.store.inbox(false, 10).unwrap().into_iter().map(|n| n.title).collect();
+        assert_eq!(notes, ["Heron could not sign in to send mail"], "said once");
+
+        // A server that is only busy at sign-in is not a refusal.
+        let busy = smtp_at(scripted_smtp("454 try later\r\n", true, Arc::new(Mutex::new(0))).await);
+        assert_eq!(busy.post("sam@example.org", None, "Friday.").await, Delivery::Retry { after: Some(60) });
+    }
+
+    #[tokio::test]
+    async fn a_lost_answer_after_the_mail_was_handed_over_is_a_counted_attempt() {
+        // The mail may already be out, so it must not be sent again all day.
+        let smtp = smtp_at(scripted_smtp("235 ok\r\n", false, Arc::new(Mutex::new(0))).await);
+        assert_eq!(smtp.post("sam@example.org", None, "Friday.").await, Delivery::Retry { after: Some(60) });
+    }
+
+    #[tokio::test]
+    async fn a_mail_server_that_cannot_be_reached_is_not_a_counted_attempt() {
+        // A port nothing listens on: bound, read, and closed again.
+        let port = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+        let smtp = smtp_at(port);
+        assert_eq!(smtp.post("sam@example.org", None, "Friday.").await, Delivery::Unreached);
+        assert!(smtp.store.inbox(false, 10).unwrap().is_empty());
     }
 
     #[tokio::test]

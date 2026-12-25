@@ -64,8 +64,9 @@ impl Transport for Discord {
             body["message_reference"] = json!({"message_id": message, "fail_if_not_exists": false});
         }
         let url = format!("{}/channels/{chat_id}/messages", self.base);
-        let Ok(resp) = self.client.post(url).header("Authorization", format!("Bot {}", self.token)).json(&body).send().await else {
-            return Delivery::Retry { after: None };
+        let resp = match self.client.post(url).header("Authorization", format!("Bot {}", self.token)).json(&body).send().await {
+            Ok(resp) => resp,
+            Err(err) => return Delivery::after_failed_request(&err),
         };
         let status = resp.status();
         if status.as_u16() == 429 {

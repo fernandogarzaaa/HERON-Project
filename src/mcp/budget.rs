@@ -16,13 +16,17 @@ pub const DEFAULT_MAX_PER_WINDOW: u32 = 8;
 pub const DEFAULT_WINDOW_SECS: u64 = 60;
 /// One quarter of a megabyte. Larger remote results are refused outright.
 pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 256 * 1024;
-/// The call count of a tool starts again after this long, so a long-running Heron does not lose a
-/// tool for good. Until then the count is a hard stop.
+/// With the built-in limit, the call count of a tool starts again after this long, so a
+/// long-running Heron does not lose a tool for good. Until then the count is a hard stop. A limit
+/// the owner set is a stop until Heron restarts.
 pub const CALLS_START_AGAIN_AFTER: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Clone, Debug)]
 pub struct Limits {
     pub max_calls: u32,
+    /// True where the owner wrote `max_calls` themselves: then it is a stop for as long as Heron
+    /// runs. The built-in number starts again every hour.
+    pub calls_start_again: bool,
     pub max_per_window: u32,
     pub window: Duration,
     pub max_output_bytes: usize,
@@ -32,6 +36,7 @@ impl Limits {
     pub fn from_server(cfg: &McpServerConfig) -> Self {
         Self {
             max_calls: nonzero(cfg.max_calls, DEFAULT_MAX_CALLS),
+            calls_start_again: cfg.max_calls == 0,
             max_per_window: nonzero(cfg.max_calls_per_window, DEFAULT_MAX_PER_WINDOW),
             window: Duration::from_secs(if cfg.budget_window_secs == 0 {
                 DEFAULT_WINDOW_SECS
@@ -96,11 +101,17 @@ impl Book {
             counter.window_started = now;
             counter.window_calls = 0;
         }
-        if now.duration_since(counter.total_started) >= CALLS_START_AGAIN_AFTER {
+        if self.limits.calls_start_again && now.duration_since(counter.total_started) >= CALLS_START_AGAIN_AFTER {
             counter.total_started = now;
             counter.total = 0;
         }
         if counter.total >= self.limits.max_calls {
+            if !self.limits.calls_start_again {
+                bail!(
+                    "MCP tool '{tool}' is out of calls ({}, the limit set for this server). It can be called again after Heron restarts.",
+                    self.limits.max_calls
+                );
+            }
             let left = CALLS_START_AGAIN_AFTER.saturating_sub(now.duration_since(counter.total_started));
             bail!(
                 "MCP tool '{tool}' is out of calls ({} an hour). It can be called again in about {} minutes.",
@@ -137,7 +148,7 @@ mod tests {
 
     #[test]
     fn a_tool_that_used_up_its_calls_works_again_after_an_hour() {
-        let book = Book::new(Limits { max_calls: 2, max_per_window: 100, window: Duration::from_secs(60), max_output_bytes: 1 });
+        let book = Book::new(Limits { max_calls: 2, calls_start_again: true, max_per_window: 100, window: Duration::from_secs(60), max_output_bytes: 1 });
         let start = Instant::now();
         book.admit_at("search", start).unwrap();
         book.admit_at("search", start + Duration::from_secs(10)).unwrap();
@@ -147,5 +158,19 @@ mod tests {
         book.admit_at("search", start + CALLS_START_AGAIN_AFTER).unwrap();
         book.admit_at("search", start + CALLS_START_AGAIN_AFTER + Duration::from_secs(1)).unwrap();
         assert!(book.admit_at("search", start + CALLS_START_AGAIN_AFTER + Duration::from_secs(2)).is_err(), "and the count holds again");
+    }
+
+    #[test]
+    fn a_limit_the_owner_set_is_a_stop_until_heron_restarts() {
+        let server = McpServerConfig { max_calls: 2, ..Default::default() };
+        let limits = Limits::from_server(&server);
+        assert!(!limits.calls_start_again);
+        assert!(Limits::from_server(&McpServerConfig::default()).calls_start_again, "the built-in number starts again");
+        let book = Book::new(limits);
+        let start = Instant::now();
+        book.admit_at("search", start).unwrap();
+        book.admit_at("search", start).unwrap();
+        let refused = book.admit_at("search", start + CALLS_START_AGAIN_AFTER * 3).unwrap_err().to_string();
+        assert!(refused.contains("the limit set for this server") && refused.contains("after Heron restarts"), "{refused}");
     }
 }
