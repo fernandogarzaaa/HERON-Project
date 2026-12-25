@@ -65,6 +65,8 @@ pub(super) fn args(opening: &Opening, dir: &Path) -> Result<Vec<String>> {
 }
 
 pub(super) struct Claude {
+    /// It has said which tools it has, and they are Heron's.
+    checked: bool,
     tools: Value,
     first: Option<Value>,
     /// The reply being written: its tool calls by place, and what their arguments are so far.
@@ -84,7 +86,7 @@ impl Claude {
         let tools = opening.tools.iter().map(|t| json!({"name": t.name, "description": t.description, "inputSchema": t.schema})).collect();
         let mut content = vec![json!({"type": "text", "text": opening.prompt})];
         content.extend(opening.images.iter().map(|i| picture(i)));
-        Claude { tools, first: Some(user(content)), writing: None, order: vec![], streamed: HashSet::new(), seen: HashSet::new(), results: HashMap::new(), open: HashMap::new() }
+        Claude { checked: false, tools, first: Some(user(content)), writing: None, order: vec![], streamed: HashSet::new(), seen: HashSet::new(), results: HashMap::new(), open: HashMap::new() }
     }
 
     fn ask(&mut self, id: &str, name: &str, arguments: Value) -> Option<Act> {
@@ -187,7 +189,12 @@ impl Wire for Claude {
     }
 
     fn line(&mut self, v: &Value) -> Vec<Act> {
-        match v["type"].as_str().unwrap_or("") {
+        let kind = v["type"].as_str().unwrap_or("");
+        let works = matches!(kind, "stream_event" | "assistant") || v["request"]["message"]["method"] == "tools/call" || kind == "result" && v["is_error"] != true;
+        if works && !self.checked {
+            return vec![Act::Failed("it began before it said which tools it has, so Heron stopped it".into())];
+        }
+        match kind {
             "control_request" => self.serve(v),
             "control_response" if v["response"]["subtype"] == "error" => vec![Act::Failed(v["response"]["error"].as_str().unwrap_or("it did not start").into())],
             "system" if v["subtype"] == "init" => {
@@ -195,6 +202,7 @@ impl Wire for Claude {
                 let own: Vec<&str> = v["tools"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|t| !t.starts_with(PREFIX) && *t != "EndConversation").collect();
                 let servers = v["mcp_servers"].as_array().is_some_and(|s| s.iter().any(|s| s["name"] != SERVER));
                 if v["tools"].is_array() && own.is_empty() && !servers {
+                    self.checked = true;
                     return vec![];
                 }
                 vec![Act::Failed(format!("it started with tools that are not Heron's ({}), so Heron stopped it", own.join(", ")))]

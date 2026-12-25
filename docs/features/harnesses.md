@@ -60,4 +60,5 @@ HERON_TEST_CLAUDE=$(which claude) HERON_TEST_CODEX=$(which codex) \
   cargo test --lib real_harness -- --ignored
 ```
 
-They passed with Claude Code 2.1.358 and Codex 0.180.0 on Linux.
+They passed with Claude Code 2.1.358 and Codex 0.180.0 on Linux. The CI runs them on macOS too, inside
+Heron's sandbox. There, install both programs outside `/Users`, as the CI does.

@@ -13,6 +13,13 @@ fn opening<'a>() -> Opening<'a> {
     Opening { instructions: "Be Heron.".into(), prompt: "hi".into(), images: vec![], tools: described(&[]), model: None, folder: "/tmp/x".into() }
 }
 
+/// Claude Code that has only Heron's tools and said so.
+fn started() -> claude::Claude {
+    let mut c = claude::Claude::new(opening());
+    assert!(acts(&mut c, json!({"type": "system", "subtype": "init", "tools": ["mcp__heron__shell"], "mcp_servers": [{"name": "heron"}]})).is_empty());
+    c
+}
+
 fn stream(event: Value) -> Value {
     json!({"type": "stream_event", "event": event, "parent_tool_use_id": null})
 }
@@ -69,7 +76,7 @@ fn a_tool_that_came_later_is_called_through_the_one_for_it() {
 
 #[test]
 fn claude_code_hands_over_the_calls_of_a_reply_together_and_once() {
-    let mut c = claude::Claude::new(opening());
+    let mut c = started();
     acts(&mut c, stream(json!({"type": "message_start", "message": {"id": "m", "usage": {"input_tokens": 10, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 5}}})));
     assert!(c.mid_reply());
     for (n, id) in [(0, "a"), (1, "b")] {
@@ -91,7 +98,7 @@ fn claude_code_hands_over_the_calls_of_a_reply_together_and_once() {
 
 #[test]
 fn claude_code_counts_a_reply_that_did_not_come_in_pieces() {
-    let mut c = claude::Claude::new(opening());
+    let mut c = started();
     let whole = json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "m", "content": [{"type": "text", "text": "hello"}]}});
     assert_eq!(acts(&mut c, whole.clone()), [Act::Text("hello".into())]);
     assert!(matches!(acts(&mut c, wants("r1", "a", "read_file"))[..], [Act::Ask(_)]));
@@ -101,7 +108,7 @@ fn claude_code_counts_a_reply_that_did_not_come_in_pieces() {
 
 #[test]
 fn a_reply_cut_short_makes_no_calls() {
-    let mut c = claude::Claude::new(opening());
+    let mut c = started();
     acts(&mut c, stream(json!({"type": "message_start", "message": {"id": "m", "usage": {}}})));
     acts(&mut c, stream(json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "a", "name": "mcp__heron__shell", "input": {}}})));
     let got = acts(&mut c, stream(json!({"type": "message_delta", "delta": {"stop_reason": "max_tokens"}, "usage": {}})));
@@ -116,10 +123,17 @@ fn a_harness_with_tools_of_its_own_is_stopped() {
     assert!(matches!(init(json!(["mcp__heron__shell", "Bash"]), ours.clone())[..], [Act::Failed(_)]));
     assert!(matches!(init(json!(["mcp__heron__shell"]), json!([{"name": "heron"}, {"name": "other"}]))[..], [Act::Failed(_)]));
     assert!(matches!(init(Value::Null, ours)[..], [Act::Failed(_)]), "it must say what it has");
+    for early in [wants("r", "a", "shell"), stream(json!({"type": "message_start", "message": {"id": "m"}})), json!({"type": "result", "subtype": "success", "is_error": false})] {
+        assert!(matches!(acts(&mut claude::Claude::new(opening()), early)[..], [Act::Failed(_)]), "nothing before it has said so");
+    }
 
     let mut x = codex::Codex::new(opening());
     assert!(matches!(acts(&mut x, json!({"id": 2, "result": {"thread": {"id": "t"}}}))[..], [Act::Failed(_)]), "an old Codex keeps its own tools");
-    assert!(matches!(acts(&mut x, json!({"method": "item/started", "params": {"item": {"type": "commandExecution"}}}))[..], [Act::Failed(_)]));
+    let item = |kind: &str| json!({"method": "item/started", "params": {"item": {"type": kind}}});
+    for theirs in ["commandExecution", "fileChange", "mcpToolCall", "webSearch", "collabAgentToolCall", "somethingNew"] {
+        assert!(matches!(acts(&mut x, item(theirs))[..], [Act::Failed(_)]), "{theirs}");
+    }
+    assert!(acts(&mut x, item("dynamicToolCall")).is_empty());
     let [Act::Send(no)] = &acts(&mut x, json!({"id": 9, "method": "item/commandExecution/requestApproval", "params": {}}))[..] else { panic!() };
     assert!(no["error"].is_object() && no["id"] == 9);
 }
@@ -169,9 +183,9 @@ fn program(dir: &Path, name: &str, script: &str) -> PathBuf {
     path
 }
 
-/// A turn in `<dir>/work`, led by `harness`, which is the program at `cli`.
+/// A turn in `<dir>/work`, led by `harness`, which is the program at `cli` with its settings in `own`.
 #[cfg(unix)]
-async fn turn(dir: &Path, harness: Harness, cli: &Path, approver: Arc<dyn Approver>, words: &str) -> (Result<String>, Vec<Message>) {
+async fn turn(dir: &Path, harness: Harness, cli: &Path, own: &Path, approver: Arc<dyn Approver>, words: &str) -> (Result<String>, Vec<Message>) {
     let work = dir.join("work");
     std::fs::create_dir_all(&work).unwrap();
     let store = Store::in_memory().unwrap();
@@ -180,6 +194,7 @@ async fn turn(dir: &Path, harness: Harness, cli: &Path, approver: Arc<dyn Approv
     cfg.agent.auto_memory = false;
     cfg.llm.provider = harness.provider().unwrap().into();
     cfg.llm.cli_command = cli.to_string_lossy().into_owned();
+    cfg.llm.cli_config_dir = own.to_string_lossy().into_owned();
     cfg.llm.request_timeout_secs = 30;
     let agent = Agent {
         cfg: Arc::new(cfg),
@@ -220,12 +235,15 @@ fn acting_claude(dir: &Path) -> PathBuf {
     .join("\n");
     let last = [
         line(stream(json!({"type": "message_start", "message": {"id": "m2", "usage": {"input_tokens": 20}}}))),
-        line(stream(json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Finished."}}))),
+        line(stream(json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Finished: HEARD"}}))),
         line(json!({"type": "result", "subtype": "success", "is_error": false, "result": "Finished."})),
     ]
     .join("\n");
-    let log = dir.join("heard");
-    let script = format!("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '2.1.358 (Claude Code)'; exit 0; fi\nread -r hello; read -r said; echo \"$said\" > '{0}'\necho $$ > '{0}.pid'\ncat <<'END'\n{first}\nEND\nread -r result; echo \"$result\" >> '{0}'\ncat <<'END'\n{last}\nEND\nsleep 300\n", log.display());
+    // What it heard goes into its reply: in the sandbox of a Mac it can't leave a file for the test.
+    let last = last.replace('"', "\\\"").replace("HEARD", "$asked, $done, $$");
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '2.1.358 (Claude Code)'; exit 0; fi\nread -r hello; read -r said\ncase \"$said\" in *'write a note'*) asked=asked;; *) asked=unasked;; esac\ncat <<'END'\n{first}\nEND\nread -r result\ncase \"$result\" in *'Permission denied'*) done=refused;; *) done=written;; esac\necho \"{last}\"\nsleep 300\n"
+    );
     program(dir, "claude", &script)
 }
 
@@ -235,15 +253,14 @@ async fn a_harness_works_with_herons_tools_and_herons_approvals() {
     for (approver, allowed) in [(Arc::new(AllowAll) as Arc<dyn Approver>, true), (Arc::new(DenyAll), false)] {
         let dir = tempfile::tempdir().unwrap();
         let cli = acting_claude(dir.path());
-        let (reply, messages) = turn(dir.path(), Harness::ClaudeCode, &cli, approver, "write a note").await;
-        assert_eq!(reply.unwrap(), "Finished.");
+        let (reply, messages) = turn(dir.path(), Harness::ClaudeCode, &cli, &dir.path().join("own"), approver, "write a note").await;
+        let reply = reply.unwrap();
+        let (heard, pid) = reply.rsplit_once(", ").unwrap();
+        assert_eq!(heard, if allowed { "Finished: asked, written" } else { "Finished: asked, refused" });
         assert_eq!(dir.path().join("work/note.txt").exists(), allowed);
         assert_eq!(messages.iter().map(|m| m.role.as_str()).collect::<Vec<_>>(), ["user", "assistant", "tool", "assistant"]);
-        let heard = std::fs::read_to_string(dir.path().join("heard")).unwrap();
-        assert!(heard.contains("write a note"));
-        assert_eq!(heard.contains("Permission denied"), !allowed, "{heard}");
         // The process of a finished turn is gone, although it would have stayed.
-        let pid: i32 = std::fs::read_to_string(dir.path().join("heard.pid")).unwrap().trim().parse().unwrap();
+        let pid: i32 = pid.parse().unwrap();
         let gone = (0..50).any(|_| {
             std::thread::sleep(Duration::from_millis(40));
             // A killed child that nobody has waited for yet still has an id, and no command line.
@@ -259,7 +276,7 @@ async fn a_harness_works_with_herons_tools_and_herons_approvals() {
 async fn a_harness_that_stops_early_says_why() {
     let dir = tempfile::tempdir().unwrap();
     let cli = program(dir.path(), "claude", "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '2.1.358 (Claude Code)'; exit 0; fi\necho 'the disk is full' >&2\nexit 1\n");
-    let (reply, _) = turn(dir.path(), Harness::ClaudeCode, &cli, Arc::new(DenyAll), "hi").await;
+    let (reply, _) = turn(dir.path(), Harness::ClaudeCode, &cli, &dir.path().join("own"), Arc::new(DenyAll), "hi").await;
     let said = format!("{:#}", reply.unwrap_err());
     assert!(said.contains("Claude Code failed: the disk is full"), "{said}");
 }
@@ -358,7 +375,7 @@ async fn real(harness: Harness, var: &str) {
         std::fs::write(own.join("config.toml"), servers).unwrap();
         let start = format!("#!/bin/sh\nexport HOME='{0}' CODEX_HOME='{0}' CLAUDE_CONFIG_DIR='{0}' ANTHROPIC_BASE_URL=http://127.0.0.1:{port} ANTHROPIC_API_KEY=none\nunset HTTP_PROXY HTTPS_PROXY\nexec '{program_path}' \"$@\"\n", own.display());
         let cli = program(dir.path(), harness.id(), &start);
-        let (reply, messages) = turn(dir.path(), harness, &cli, approver, "write two notes").await;
+        let (reply, messages) = turn(dir.path(), harness, &cli, &own, approver, "write two notes").await;
         assert_eq!(reply.unwrap(), "Finished.");
         assert_eq!(messages.len(), 5, "both calls are one step: {messages:?}");
         for name in ["one", "two"] {

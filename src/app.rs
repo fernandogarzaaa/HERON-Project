@@ -530,7 +530,7 @@ fn peek_permissions(path: &std::path::Path) -> Result<SavedPermissions> {
 /// the copy was made does not go back: present now, it is copied over; absent now, it is removed from
 /// the copy. Those in [`STRICTER_KV`] are the exception: the copy's own value counts as well, so a
 /// restore never loosens them (see [`write_current_into`]).
-const KEPT_KV: &str = "k GLOB 'grants:*' OR k GLOB 'mcp_pin:*' OR k GLOB 'phones:*' OR k IN ('phones', 'observe_settings', 'spending_limits', 'deny_rules_damaged', 'paused', 'telegram_chat', 'telegram_code', 'telegram_code_expires', 'telegram_wrong', 'telegram_session', 'telegram_locked', 'telegram_ever_paired', 'telegram_rebind_chat', 'telegram_rebind_expires', 'telegram_rebind_announce', 'telegram_mute_until', 'telegram_catchup')";
+const KEPT_KV: &str = "k GLOB 'grants:*' OR k GLOB 'mcp_pin:*' OR k GLOB 'phones:*' OR k GLOB 'check:*' OR k GLOB 'check_agent:*' OR k IN ('phones', 'observe_settings', 'spending_limits', 'deny_rules_damaged', 'paused', 'telegram_chat', 'telegram_code', 'telegram_code_expires', 'telegram_wrong', 'telegram_session', 'telegram_locked', 'telegram_ever_paired', 'telegram_rebind_chat', 'telegram_rebind_expires', 'telegram_rebind_announce', 'telegram_mute_until', 'telegram_catchup')";
 
 /// The entries of [`KEPT_KV`] that take the stricter of the current database's value and the copy's:
 /// the pause, the pairing lock, the spending limits and the record of damaged "never" rules.
@@ -4594,6 +4594,20 @@ mod tests {
         let store = Store::open(&cfg.db_path()).unwrap();
         assert_eq!((store.kv_get("phones").as_deref(), store.kv_get("phones:port"), store.kv_get("phones:code")), (Some("[\"mine\"]"), None, None));
         assert!(!crate::observe::Settings::load(&store).on());
+    }
+
+    /// A check is a command Heron runs, so an older copy does not bring one back.
+    #[test]
+    fn restore_keeps_the_checks_set_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        let copy = copy_with(dir.path(), "old", &[("check:s", "{\"command\":\"old\"}"), ("check_agent:heron", "{\"command\":\"old\"}"), ("check_agent:gone", "{\"command\":\"old\"}")]);
+        current_with(&cfg, &[("check_agent:heron", "{\"command\":\"new\"}")]);
+        restore_keeping_nevers(&cfg, &copy).unwrap();
+        let store = Store::open(&cfg.db_path()).unwrap();
+        assert_eq!((store.kv_get("check:s"), store.kv_get("check_agent:gone")), (None, None));
+        assert_eq!(store.kv_get("check_agent:heron").as_deref(), Some("{\"command\":\"new\"}"));
     }
 
     #[test]

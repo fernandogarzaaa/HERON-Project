@@ -96,7 +96,8 @@ impl Wire for Codex {
             }
             // Any other request is for something of its own: a command, a file, a permission.
             _ if v.get("id").is_some() => vec![Act::Send(json!({"id": v["id"], "error": {"code": -32601, "message": "Only Heron's tools may be used."}}))],
-            "item/started" if matches!(p["item"]["type"].as_str(), Some("commandExecution" | "fileChange" | "mcpToolCall" | "webSearch")) => vec![Act::Failed("it used a tool that is not Heron's, so Heron stopped it".into())],
+            // Words, thoughts and Heron's own tools. Anything else, also a kind that is new, is not Heron's.
+            "item/started" | "item/completed" if !matches!(p["item"]["type"].as_str(), Some("userMessage" | "agentMessage" | "reasoning" | "plan" | "dynamicToolCall" | "functionCallOutput" | "contextCompaction")) => vec![Act::Failed("it used a tool that is not Heron's, so Heron stopped it".into())],
             "item/agentMessage/delta" => vec![self.says(p["itemId"].as_str().unwrap_or(""), p["delta"].as_str().unwrap_or(""))],
             // A message that did not come in pieces.
             "item/completed" if p["item"]["type"] == "agentMessage" && p["item"]["id"] != self.message => vec![self.says(p["item"]["id"].as_str().unwrap_or(""), p["item"]["text"].as_str().unwrap_or(""))],
