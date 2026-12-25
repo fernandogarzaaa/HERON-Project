@@ -1053,6 +1053,11 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
         }
         _ => {}
     }
+    // A mistyped command is answered here. Sent on, the model would take it for a request.
+    if let Some(said) = crate::slips::unknown_command(&lower, &["/new", "/resume", "/start", "/help", "/stop", "/pause", "/status", "/pending", "/mute", "/catchup"]) {
+        bot.answer(chat, &said, &accepted).await;
+        return;
+    }
     let failed = {
         // The entry is written while the lock is held, so even a reply that finishes instantly finds
         // its own entry to clear instead of leaving a stale one behind.

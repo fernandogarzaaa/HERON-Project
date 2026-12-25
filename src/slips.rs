@@ -112,6 +112,25 @@ pub fn is_missing_file(error: &str) -> bool {
     error.contains("No such file or directory") || error.contains("cannot find the file") || error.contains("cannot find the path")
 }
 
+/// For a chat channel: the reply to a message that is a slash command Heron does not have, so a
+/// mistyped `/staus` is answered at once and not sent to the model as a request. `None` for anything
+/// that is not one word after one slash: a path (`/etc/hosts`) or a sentence is an ordinary message.
+pub fn unknown_command(message: &str, known: &[&str]) -> Option<String> {
+    let first = message.split_whitespace().next()?;
+    let name = first.strip_prefix('/')?;
+    // Telegram writes `/status@YourBot` in some chats.
+    let name = name.split('@').next().unwrap_or(name);
+    if name.is_empty() || name.len() > 24 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || known.iter().any(|k| k.trim_start_matches('/') == name) {
+        return None;
+    }
+    let near = closest(name, known.iter().map(|k| k.trim_start_matches('/')));
+    let hint = match near.first() {
+        Some(n) => format!(" Did you mean /{n}?"),
+        None => String::new(),
+    };
+    Some(format!("Heron has no command /{name}.{hint} Send /help for the list. To ask Heron about it in words, send the message without the slash."))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -180,6 +199,19 @@ mod tests {
         {
             std::os::unix::fs::symlink(outer.path(), ws.join("out")).unwrap();
             assert!(nearby_files(&ws, "out/private.txt").is_none(), "a link out of the folder is not followed");
+        }
+    }
+
+    #[test]
+    fn a_mistyped_command_is_answered_and_ordinary_messages_are_not() {
+        let known = ["/new", "/resume", "/start", "/help", "/stop", "/pause", "/status", "/pending", "/mute", "/catchup"];
+        let said = unknown_command("/staus", &known).unwrap();
+        assert_eq!(said, "Heron has no command /staus. Did you mean /status? Send /help for the list. To ask Heron about it in words, send the message without the slash.");
+        assert!(unknown_command("/unmute", &known).unwrap().contains("Did you mean /mute?"));
+        assert!(unknown_command("/paus now", &known).unwrap().contains("/pause"));
+        assert!(unknown_command("/xyzzy@MyHeronBot", &known).unwrap().starts_with("Heron has no command /xyzzy. Send /help"));
+        for ordinary in ["/status", "/mute 2h", "/etc/hosts has a strange line", "/Users/me/notes.md", "what does /staus do?", "/", "/ hello", "hello", "", "/c++ tips", "/status@MyHeronBot"] {
+            assert!(unknown_command(ordinary, &known).is_none(), "{ordinary}");
         }
     }
 }
