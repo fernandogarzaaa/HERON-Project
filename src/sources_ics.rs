@@ -323,7 +323,7 @@ pub(super) fn parse(feed: &str, now: i64) -> Vec<Event> {
                 // Keep what is still to come, and the one that has begun if it is today's or still going.
                 let today = Zone::Own.reading(now).map(|t| t.date());
                 let still_on = |m: i64| m + length.unwrap_or(0).max(0) > now || Zone::Own.reading(m).map(|t| t.date()) == today;
-                let begun = found.iter().copied().filter(|m| *m < now && still_on(*m)).next_back();
+                let begun = found.iter().copied().rfind(|m| *m < now && still_on(*m));
                 events.extend(begun.into_iter().chain(found.iter().copied().filter(|m| *m >= now)).map(|m| one(m, &repeats)));
             }
             None => events.push(one(start.moment, "")),

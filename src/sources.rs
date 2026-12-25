@@ -119,7 +119,6 @@ fn save_calendar(store: &crate::store::Store, mut rows: Vec<(String, String, Str
 
 /// Refresh every linked calendar, each on its own: one link that does not answer no longer keeps
 /// the others from being refreshed. Returns how many events are kept and what failed.
-
 pub async fn sync_calendar_links(app: &App) -> Result<(usize, Vec<anyhow::Error>)> {
     let urls = calendar_links(&app.cfg());
     let (mut all, mut failed) = (vec![], vec![]);
@@ -895,10 +894,10 @@ mod tests {
         };
         save_calendar(&store, vec![row("w1"), row("w2"), row("h1")], &[(work.clone(), vec!["w1".into(), "w2".into()]), (home.clone(), vec!["h1".into()])], &[]).unwrap();
         // Home does not answer; work cancelled one event. Home's event stays, the cancelled one goes.
-        save_calendar(&store, vec![row("w1")], &[(work.clone(), vec!["w1".into()])], &[home.clone()]).unwrap();
+        save_calendar(&store, vec![row("w1")], &[(work.clone(), vec!["w1".into()])], std::slice::from_ref(&home)).unwrap();
         assert_eq!(listed(&store), ["h1", "w1"]);
         // Work is disconnected while home still does not answer: its events go, home's stay.
-        save_calendar(&store, vec![], &[], &[home.clone()]).unwrap();
+        save_calendar(&store, vec![], &[], std::slice::from_ref(&home)).unwrap();
         assert_eq!(listed(&store), ["h1"]);
         assert!(store.kv_get(&work).is_none() && store.kv_get(&home).is_some());
         // A link Heron has no record of yet removes nothing while it is silent.
