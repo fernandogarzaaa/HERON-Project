@@ -229,6 +229,8 @@ final class FakeTalkCapture: TalkCapture, @unchecked Sendable {
     var muteChanges: [Bool] { lock.withLock { mutes } }
     var started: Bool { lock.withLock { running } }
     private var startCount = 0
+    /// Set: the microphone does not open, for this reason.
+    var startFailure: VoiceSessionError?
     /// How often the microphone was opened.
     var starts: Int { lock.withLock { startCount } }
     /// While true, `prepare` waits for `answer()`, as it does while macOS asks for the microphone.
@@ -256,6 +258,7 @@ final class FakeTalkCapture: TalkCapture, @unchecked Sendable {
 
     func startCall(onWords: @escaping @Sendable (String) -> Void, onUtterance: @escaping @Sendable (HeardPhrase) -> Void,
                    onProblem: @escaping @Sendable (String) -> Void) throws {
+        if let startFailure { throw startFailure }
         lock.withLock {
             running = true
             startCount += 1
@@ -272,6 +275,7 @@ final class FakeTalkCapture: TalkCapture, @unchecked Sendable {
     }
 
     func start(onUtterance: @escaping @Sendable (HeardPhrase) -> Void) throws {
+        if let startFailure { throw startFailure }
         lock.withLock {
             running = true
             startCount += 1

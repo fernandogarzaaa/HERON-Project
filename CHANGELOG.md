@@ -35,6 +35,14 @@
 - All 54 Kokoro voices now work in the Apple silicon app, for Heron and for each agent, and you can hear one before you save it. Before, every voice but Heart fell back to the Mac's own. A voice you chose earlier starts speaking by itself after the update, and Settings lists only voices that are on your Mac. The app comes with 13 voices; get the others in Settings › Voice with **Download** for one language or **Download all**. A voice you chose that is not on your Mac has its own Download button. Words are pronounced from a built-in dictionary instead of letter by letter.
 - Talk and calls keep working when you connect or remove headphones.
 - Talk and calls open the microphone once, however often you press while they start.
+- A long call keeps what was said up to the limit and says that the end is missing, instead of losing the notes. Finished calls can be deleted, in the Mac app and the browser, with everything said in them.
+- An approval stays in sight. Leaving a conversation that waits for your answer moves the question to the Inbox, coming back shows it again, and an answer that does not arrive says so and can be given again.
+- A reply you open while Heron is still writing it is complete when it ends.
+- The Mac app says when something you pressed did not happen (a task, a memory, a schedule, a setting, Pause), keeps what you typed, and shows nothing as done before it is.
+- Undo after forgetting a memory brings back the same memory, with its dates, uses and earlier wordings.
+- Agents can have names in any script, and an agent whose voice is not on this Mac can still be edited.
+- All-day events are no longer announced as the next meeting.
+- Talk says so when the Mac has no microphone connected.
 - Heron has a detailed 3D avatar, with feathers, shining eyes and a knitted scarf, that moves with what it is doing, and your agents' faces show on the Agents page and in team chats. Change how Heron or an agent looks by describing it ("a red fox with round glasses and a green cape"): you see it on the character first, and keep it or undo it. There are seven new characters (dog, fox, bear, rabbit, owl, dragon and frog), any colour, and hair, clothes, more hats and body shapes. The other avatar styles stay in the Mac app's Settings › Appearance. See [docs/features/avatars.md](docs/features/avatars.md).
 - Set how much Heron may spend. On the Usage page, and in Settings › Usage in the Mac app, limit the cost of the models you pay for by use: per day and per month in total, and per month for each bot. Heron tells you when 80% is spent, and stops with a clear message when all of it is. The amounts are estimates from the providers' published prices. Subscriptions and models on your own computer are not counted ([docs/features/spending-limits.md](docs/features/spending-limits.md)).
 - Connect a model with just an API key. Paste it on the Agents screen (web and Mac): Heron checks it, picks a good model and says when it works.

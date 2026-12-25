@@ -49,6 +49,29 @@ final class CallsStoreTests: XCTestCase {
         XCTAssertEqual(store.transcripts["c0"]?.count, 2)
     }
 
+    func test_deletingACallSaysWhenTheServerMayStillHaveIt() async {
+        let client = makeClient()
+        let sent = Sent()
+        client.interceptCalls { request in
+            await sent.add(request)
+            switch request {
+            case .calls:
+                let gone = await sent.all.contains(.delete("c0"))
+                return Data(#"{"server":{"address":"http://localhost:8000","has_key":true},"calls":[\#(gone ? "" : Self.past)]}"#.utf8)
+            case .delete: return Data(#"{"deleted":true,"server_copy_deleted":false}"#.utf8)
+            default: return nil
+            }
+        }
+        XCTAssertEqual(CallRequest.delete("a/b").wire.method, "DELETE")
+        XCTAssertEqual(CallRequest.delete("a/b").wire.path, "/calls/a%2Fb")
+        let store = CallsStore(client: client)
+        await store.load()
+        await store.delete(store.past[0])
+        XCTAssertTrue(store.past.isEmpty)
+        XCTAssertNil(store.problems["c0"])
+        XCTAssertEqual(store.deleteNote, "Deleted here. Your meeting server may still have its own copy.")
+    }
+
     func test_connectingTakesWhatTheScriptLeftOrWhatIsTyped() async {
         let client = makeClient()
         let sent = Sent()
