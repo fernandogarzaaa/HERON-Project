@@ -95,6 +95,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var inheritHook: (@Sendable (InheritRequest) async throws -> Data?)?
     private var phonesHook: (@Sendable (PhoneRequest) async throws -> Data?)?
     private var copiesHook: (@Sendable (CopyRequest) async throws -> Data?)?
+    private var moveBackupHook: (@Sendable (MoveBackupRequest) async throws -> Data?)?
+    private var crashReportsHook: (@Sendable (CrashReportRequest) async throws -> Data?)?
     private var slowProposal = false
     private var slowDrafts: [Int: IntelligenceExecution] = [:]
     private var slowPending: Set<Int> = []
@@ -349,6 +351,16 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { copiesHook = hook }
     }
 
+    /// Tests: answers backup requests before the preview does. Returning nil falls through to it.
+    public func interceptMoveBackup(_ hook: (@Sendable (MoveBackupRequest) async throws -> Data?)?) {
+        lock.withLock { moveBackupHook = hook }
+    }
+
+    /// Tests: answers crash-report requests before the preview does. Returning nil falls through to it.
+    public func interceptCrashReports(_ hook: (@Sendable (CrashReportRequest) async throws -> Data?)?) {
+        lock.withLock { crashReportsHook = hook }
+    }
+
     /// Tests and proofs: a model proposal answers 202 like a core whose model is slow, and the draft only
     /// appears in the task's executions after `finishSlowProposal()`.
     public func setSlowProposal(_ on: Bool) { lock.withLock { slowProposal = on } }
@@ -442,6 +454,18 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         if let hook = lock.withLock({ copiesHook }), let data = try await hook(request) { return data }
         guard request == .list else { throw CoreError.failed("The preview has no project copies.") }
         return Data(#"{"copies":[]}"#.utf8)
+    }
+
+    public func moveBackup(_ request: MoveBackupRequest) async throws -> Data {
+        if let hook = lock.withLock({ moveBackupHook }), let data = try await hook(request) { return data }
+        guard request == .status else { throw CoreError.failed("The preview makes no backups.") }
+        return Data(#"{"last_made":null,"left_out":[],"extension":"heronbackup","min_password":10,"pending":false,"report":null}"#.utf8)
+    }
+
+    public func crashReports(_ request: CrashReportRequest) async throws -> Data {
+        if let hook = lock.withLock({ crashReportsHook }), let data = try await hook(request) { return data }
+        guard request == .list else { throw CoreError.failed("The preview keeps no crash reports.") }
+        return Data(#"{"enabled":false,"can_send":false,"reports":[]}"#.utf8)
     }
 
     public func evolution(_ request: EvolutionRequest) async throws -> Data {
@@ -1677,7 +1701,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         case .approval:
             let request = ApprovalRequest(
                 id: "a-\(UUID().uuidString.prefix(8).lowercased())", tool: "write_file",
-                summary: "Create a file in your working folder", risk: "write",
+                summary: "~/Work/drafts/northwind-reply.md", risk: "write",
                 detail: "~/Work/drafts/northwind-reply.md", alwaysRule: "write_file:~/Work/drafts/**",
                 canAlways: true, canSession: true, tainted: false, outsideSource: nil,
                 reason: "Heron wants to save the reply draft for Northwind.", sessionID: sid)

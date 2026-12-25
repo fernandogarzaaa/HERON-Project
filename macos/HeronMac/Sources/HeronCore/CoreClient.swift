@@ -68,6 +68,17 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         return data
     }
 
+    /// Reading a large backup takes minutes, so this waits longer than other requests.
+    public func moveBackup(_ request: MoveBackupRequest) async throws -> Data {
+        let wire = request.wire
+        return try await send(wire.method, wire.path, body: wire.body, timeout: 3600)
+    }
+
+    public func crashReports(_ request: CrashReportRequest) async throws -> Data {
+        let wire = request.wire
+        return try await send(wire.method, wire.path, body: wire.body)
+    }
+
     public func phones(_ request: PhoneRequest) async throws -> Data {
         let wire = request.wire
         return try await send(wire.method, wire.path, body: wire.body?.mapValues(\.json))

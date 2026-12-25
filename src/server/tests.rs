@@ -1,5 +1,6 @@
     #[cfg(unix)]
     mod look_after;
+    mod move_backup;
     use super::*;
 use super::channels::TELEGRAM_CREDENTIAL_TRANSITION;
 use super::voice::MAX_SPEAK_CHARS;
@@ -6641,6 +6642,40 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(open[0]["type"], "computer_request");
         assert_eq!(h.send("POST", "/computer/result", json!({"id": id, "ok": false, "error": "declined"})).await.status, 204);
         assert_eq!(waiter.await.unwrap(), crate::computer::bridge::Answer::Refused(crate::computer::bridge::ErrorCode::Declined));
+    }
+
+    #[tokio::test]
+    async fn crash_reports_are_switched_shown_and_deleted_over_the_api() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        assert_eq!(h.json("GET", "/crash-reports", Value::Null).await, json!({"enabled": false, "can_send": false, "reports": []}));
+        let signal = json!({"kind": "signal", "number": 11});
+        assert_eq!(h.json("POST", "/crash-reports/exit", signal.clone()).await, json!({"recorded": false}), "off records nothing");
+        assert_eq!(h.json("POST", "/crash-reports", json!({"enabled": true})).await["enabled"], true);
+        // Saving another setting, from settings this server read before the switch, leaves it on.
+        h.json("POST", "/settings", json!({"wake_word": true})).await;
+        assert_eq!(h.json("POST", "/crash-reports/exit", signal).await, json!({"recorded": true}));
+
+        // Only a known kind and a number get in, never words.
+        for body in [json!({"kind": "my key is sk-1", "number": 11}), json!({"kind": "signal", "number": "sk-1"}), json!({"kind": "signal", "number": 11, "note": "sk-1"}), json!({"kind": "panic", "number": 1}), json!({"kind": "signal", "number": 900})] {
+            let status = h.send("POST", "/crash-reports/exit", body.clone()).await.status;
+            assert!(status == 400 || status == 422, "{body}: {status}");
+        }
+        let reports = h.json("GET", "/crash-reports", Value::Null).await["reports"].clone();
+        assert_eq!(reports.as_array().unwrap().len(), 1);
+        let id = reports[0]["id"].as_str().unwrap();
+        let file = std::fs::read_to_string(h.dir.path().join(format!("home/crashes/{id}.json"))).unwrap();
+        assert_eq!(reports[0]["text"], file, "the text is the whole file");
+        assert!(reports[0]["title"].as_str().unwrap().starts_with("Heron was stopped by signal 11, "));
+
+        let no_inbox = h.send("POST", &format!("/crash-reports/{id}/send"), Value::Null).await;
+        assert_eq!(no_inbox.status, 400);
+        assert_eq!(h.send("DELETE", &format!("/crash-reports/{id}"), Value::Null).await.status, 204);
+        assert_eq!(h.send("POST", &format!("/crash-reports/{id}/send"), Value::Null).await.status, 404);
+        assert_eq!(h.send("DELETE", &format!("/crash-reports/{id}"), Value::Null).await.status, 404);
+        h.json("POST", "/crash-reports/exit", json!({"kind": "exit_code", "number": 1})).await;
+        assert_eq!(h.send("DELETE", "/crash-reports", Value::Null).await.status, 204);
+        assert_eq!(h.json("POST", "/crash-reports", json!({"enabled": false})).await, json!({"enabled": false, "can_send": false, "reports": []}));
+        assert_eq!(h.send_with_token("GET", "/crash-reports", Value::Null, None).await.status, 401);
     }
 
     #[tokio::test]

@@ -19,6 +19,10 @@ public protocol CoreClientProtocol: Sendable {
     func phones(_ request: PhoneRequest) async throws -> Data
     /// Connected apps and plugins (`/api/apps`, `/api/plugins`).
     func plugins(_ request: PluginsRequest) async throws -> Data
+    /// One encrypted file that carries Heron to another Mac (`MoveBackupRequest` names the routes).
+    func moveBackup(_ request: MoveBackupRequest) async throws -> Data
+    /// Reports of Heron's own crashes, kept on this Mac (`CrashReportRequest` names the routes).
+    func crashReports(_ request: CrashReportRequest) async throws -> Data
     /// What the endpoint line said. `backgroundOwner == false` shows the "another Heron" banner.
     var endpoint: CoreEndpoint { get }
 
@@ -351,6 +355,14 @@ public extension CoreClientProtocol {
 
     func copies(_ request: CopyRequest) async throws -> Data {
         throw CoreError.failed("This client does not support project copies.")
+    }
+
+    func moveBackup(_ request: MoveBackupRequest) async throws -> Data {
+        throw CoreError.failed("This client does not support backups.")
+    }
+
+    func crashReports(_ request: CrashReportRequest) async throws -> Data {
+        throw CoreError.failed("This client does not support crash reports.")
     }
 
     func phones(_ request: PhoneRequest) async throws -> Data {
