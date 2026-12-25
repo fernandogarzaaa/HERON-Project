@@ -9,8 +9,7 @@ public final class OfficeStore {
     public let client: any CoreClientProtocol
     public private(set) var now = OfficeNow()
     public private(set) var loadState: LoadState = .idle
-    /// A look that was not saved.
-    public private(set) var lookError: String?
+    public let looks: LooksStore
     public var pickedID: String?
 
     @ObservationIgnored private var isOpen = false
@@ -18,7 +17,10 @@ public final class OfficeStore {
     @ObservationIgnored private var saves = 0
     @ObservationIgnored private var lastTextIn: String?
 
-    public init(client: any CoreClientProtocol) { self.client = client }
+    public init(client: any CoreClientProtocol, looks: LooksStore? = nil) {
+        self.client = client
+        self.looks = looks ?? LooksStore(client: client)
+    }
 
     public var picked: OfficeNow.Agent? { now.agents.first { $0.id == pickedID } }
 
@@ -45,6 +47,7 @@ public final class OfficeStore {
             soon?.cancel()
             soon = nil
             pickedID = nil
+            looks.undo()
         }
         while !Task.isCancelled {
             await load()
@@ -80,19 +83,17 @@ public final class OfficeStore {
     public func wear(_ look: AgentLook?) async {
         guard let id = pickedID, let index = now.agents.firstIndex(where: { $0.id == id }), now.agents[index].saved else { return }
         if let look { now.agents[index].look = look }
-        lookError = nil
         saves += 1
-        let before = lastSave
-        let save = Task { [client] in
-            // One at a time, in order, so the last choice is the one that stays.
-            _ = await before?.result
-            _ = try await client.office(.wear(agent: id, look))
-        }
-        lastSave = save
-        do { try await save.value } catch { lookError = "The look was not saved. " + describe(error) }
+        await looks.wear(look, agent: id)
         saves -= 1
         if saves == 0 { await load() }
     }
 
-    @ObservationIgnored private var lastSave: Task<Void, Error>?
+    /// The office with a described look on its agent, before it is kept.
+    public var shown: OfficeNow {
+        guard let preview = looks.preview, let i = now.agents.firstIndex(where: { $0.id == preview.agent }) else { return now }
+        var trying = now
+        trying.agents[i].look = preview.look
+        return trying
+    }
 }

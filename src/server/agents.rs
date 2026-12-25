@@ -56,12 +56,12 @@ fn agent_identity_field(b: &Value) -> std::result::Result<Option<crate::agents::
 }
 
 /// The `look` a request sets. None: not mentioned. Some(None): back to the first one.
-fn agent_look_field(b: &Value) -> std::result::Result<Option<Option<crate::looks::Look>>, super::ApiError> {
+pub(super) fn agent_look_field(b: &Value) -> std::result::Result<Option<Option<crate::looks::Look>>, super::ApiError> {
     let Some(look) = b.get("look") else { return Ok(None) };
     if look.is_null() {
         return Ok(Some(None));
     }
-    let look = serde_json::from_value::<crate::looks::Look>(look.clone()).ok().filter(|l| look.is_object() && l.validate().is_ok());
+    let look = serde_json::from_value::<crate::looks::Look>(look.clone()).ok().filter(|_| look.is_object()).and_then(|l| l.checked().ok());
     look.map(|l| Some(Some(l))).ok_or_else(|| super::bad("That look is not one Heron can draw."))
 }
 

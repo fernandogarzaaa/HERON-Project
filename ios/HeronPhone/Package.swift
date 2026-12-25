@@ -7,8 +7,11 @@ let package = Package(
     products: [
         .library(name: "HeronPhone", targets: ["HeronPhone"]),
     ],
+    dependencies: [
+        .package(path: "../../shared/HeronAvatar"),
+    ],
     targets: [
-        .target(name: "HeronPhone"),
+        .target(name: "HeronPhone", dependencies: [.product(name: "HeronAvatar", package: "HeronAvatar")]),
         .testTarget(name: "HeronPhoneTests", dependencies: ["HeronPhone"]),
     ]
 )

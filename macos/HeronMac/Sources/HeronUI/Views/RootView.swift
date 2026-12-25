@@ -29,6 +29,7 @@ public struct RootView: View {
             RootContent(model: model)
         }
         .environment(\.heronURLOpener, model.urlOpener)
+        .environment(\.agentFaces, model.looks.shown)
     }
 }
 
