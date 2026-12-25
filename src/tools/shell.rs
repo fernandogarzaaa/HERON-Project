@@ -788,7 +788,7 @@ pub(crate) mod tests {
         // Writing elsewhere fails and leaves nothing behind; the model is told why.
         let out = sh(format!("echo pwned > '{}/x.txt'", outside.display())).await;
         assert!(!outside.join("x.txt").exists(), "a sandboxed command wrote outside the working folder: {out}");
-        assert!(out.contains("exit code") && out.contains("Heron's sandbox"), "{out}");
+        assert!(out.contains("exit code") && out.contains("Heron's own protection") && out.contains("use write_file"), "{out}");
 
         // Heron's own data (and with it the saved keys) cannot be read, whatever the command line looks like.
         let out = sh(format!("cat '{}/secrets.json' || true; ls '{}' || true", cfg.home.display(), cfg.home.display())).await;

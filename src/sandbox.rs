@@ -1058,11 +1058,11 @@ pub fn blocked_hint(folders: &[PathBuf]) -> String {
         let names: Vec<String> = folders.iter().map(|f| serde_json::to_string(&f.to_string_lossy()).unwrap_or_default()).collect();
         format!(
             "[Heron's own protection stopped this, not macOS or a system setting, so what it printed is wrong or incomplete. \
-             To read there, run the same command again now with \"read_folders\": [{}]: the user is asked, and the work goes on after their yes. ",
+             If it only reads there, run the same command again now with \"read_folders\": [{}]: the user is asked, and the work goes on after their yes. That opens nothing for writing. ",
             names.join(", ")
         )
     };
-    text.push_str("To write a file elsewhere, use write_file, which asks too. Secrets and Heron's own data stay closed. Don't send the user to System Settings, and don't talk to them about shells, sandboxes or tools: say that you need their permission for the folder.]");
+    text.push_str("One file is simpler with read_file. To write a file outside the working folder, use write_file. Both ask the user when they must. Secrets and Heron's own data stay closed. Don't send the user to System Settings, and don't talk to them about shells, sandboxes or tools: say that you need their permission for the folder.]");
     text
 }
 
