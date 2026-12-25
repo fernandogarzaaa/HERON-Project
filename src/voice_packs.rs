@@ -8,7 +8,7 @@
 
 use crate::qwen::{self, QWEN};
 use crate::speech::{self, KOKORO_FILE, POCKET_FILES};
-use crate::voice_clones::{SPEAKER_FILE, SPEAKER_SHA256};
+use crate::voice_clones::{self, SPEAKER_FILE, SPEAKER_SHA256, WORDS_FILES};
 use crate::voices::{AgentVoice, KOKORO, POCKET};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
@@ -30,6 +30,10 @@ const RELEASES: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
 /// Name, size and SHA-256 of a file of an engine.
 type EngineFile = (&'static str, u64, &'static str);
 
+const POCKET_ARCHIVE: &str = "sherpa-onnx-pocket-tts-int8-2026-01-26.tar.bz2";
+/// What hears the words of a reading.
+const WORDS_ARCHIVE: &str = "sherpa-onnx-nemo-parakeet_tdt_ctc_110m-en-36000-int8.tar.bz2";
+
 /// An engine that is not part of the app. What it says of itself is shown before the download.
 struct Engine {
     id: &'static str,
@@ -49,10 +53,11 @@ const ENGINES: &[Engine] = &[
         about: "Clones a voice from a short reading. The copy sounds related to the person, not the same.",
         languages: "English",
         memory: 650_000_000,
-        credit: "Pocket TTS by Kyutai, CC BY 4.0",
+        credit: "Pocket TTS by Kyutai and Parakeet by NVIDIA, both CC BY 4.0",
         files: &[
             (SPEAKER_FILE, 26_534_404, SPEAKER_SHA256),
-            ("sherpa-onnx-pocket-tts-int8-2026-01-26.tar.bz2", 98_337_865, "f4da7c7bd465f7b91e89191487fe90504396a51d6f0bcf94d0787633e2657293"),
+            (WORDS_ARCHIVE, 104_337_827, "17f945007b52ccd8b7200ffc7c5652e9e8e961dfdf479cefcabd06cf5703630b"),
+            (POCKET_ARCHIVE, 98_337_865, "f4da7c7bd465f7b91e89191487fe90504396a51d6f0bcf94d0787633e2657293"),
         ],
     },
     // It speaks the copies that Pocket's voice check let through, and Pocket steps in when it can't, so Pocket comes with it.
@@ -171,7 +176,12 @@ impl Source {
         }
         if engine_file(file).is_some() {
             // Spelled as it is published.
-            return format!("{}/{}/{file}", self.releases, if file == SPEAKER_FILE { "speaker-recongition-models" } else { "tts-models" });
+            let release = match file {
+                SPEAKER_FILE => "speaker-recongition-models",
+                WORDS_ARCHIVE => "asr-models",
+                _ => "tts-models",
+            };
+            return format!("{}/{release}/{file}", self.releases);
         }
         format!("{}/{}/{file}", self.base, if file == KOKORO_FILE { "onnx" } else { "voices" })
     }
@@ -292,10 +302,12 @@ impl VoicePacks {
     }
 
     fn engine_needs(&self, home: &Path, engine: &Engine) -> Vec<Missing> {
-        let mut missing = vec![];
-        if !pocket().installed(home) {
-            missing.extend(pocket().files.iter().map(|f| (pocket().folder(home), f.0.to_string())));
-        }
+        let part = |file: &str| match file {
+            SPEAKER_FILE => voice_clones::speaker_ready(home),
+            WORDS_ARCHIVE => voice_clones::words_ready(home),
+            _ => speech::pocket_files_ok(&voice_clones::folder(home)),
+        };
+        let mut missing: Vec<Missing> = pocket().files.iter().filter(|f| !part(f.0)).map(|f| (pocket().folder(home), f.0.to_string())).collect();
         if engine.id == QWEN {
             // Each file was checked before it came to its place, so its size is enough to know it by.
             let here = |file: &str| std::fs::metadata(engine.folder(home).join(file)).is_ok_and(|m| m.len() == (self.source.size)(file));
@@ -333,8 +345,9 @@ impl VoicePacks {
             Want::Engine(id) if id == QWEN => qwen::FILES.iter().map(|f| qwen::folder(home).join(f.0)).collect(),
             Want::Engine(id) if id == POCKET && qwen::ready(home) => return Err(StartError::Needed),
             Want::Engine(id) if id == POCKET => {
-                let dir = crate::voice_clones::folder(home);
-                POCKET_FILES.iter().map(|(f, _)| *f).chain([SPEAKER_FILE, LICENSE]).map(|f| dir.join(f)).collect()
+                let (dir, words) = (voice_clones::folder(home), voice_clones::words_folder(home));
+                let files = POCKET_FILES.iter().map(|(f, _)| *f).chain([SPEAKER_FILE, LICENSE]).map(|f| dir.join(f));
+                files.chain(WORDS_FILES.iter().map(|(f, _)| words.join(f))).collect()
             }
             _ => {
                 let voices = voices_of(want).ok_or(StartError::Unknown)?;
@@ -463,10 +476,16 @@ const LICENSE: &str = "LICENSE";
 /// Take the engine's files out of the published archive, which goes away. Only the files named here are taken.
 async fn unpack(dir: &Path, archive: &str) -> Result<(), String> {
     let archive_file = Part(dir.join(archive));
+    // The names in the one archive begin with "./", which counts as a folder.
+    let (to, before, files): (PathBuf, &str, Vec<&str>) = match archive {
+        WORDS_ARCHIVE => (dir.join("words"), "./", WORDS_FILES.iter().map(|(f, _)| *f).collect()),
+        _ => (dir.into(), "", POCKET_FILES.iter().map(|(f, _)| *f).chain([LICENSE]).collect()),
+    };
+    std::fs::create_dir_all(&to).map_err(|e| disk_error(&e))?;
     let mut tar = tokio::process::Command::new("tar");
     let top = archive.trim_end_matches(".tar.bz2");
-    tar.arg("-xjf").arg(&archive_file.0).arg("-C").arg(dir).arg("--strip-components=1");
-    tar.args(POCKET_FILES.iter().map(|(f, _)| *f).chain([LICENSE]).map(|f| format!("{top}/{f}"))).kill_on_drop(true);
+    tar.arg("-xjf").arg(&archive_file.0).arg("-C").arg(&to).arg(format!("--strip-components={}", before.matches('/').count() + 1));
+    tar.args(files.iter().map(|f| format!("{before}{top}/{f}"))).kill_on_drop(true);
     let done = tar.output().await.map_err(|e| format!("The voice engine could not be unpacked: {e}"))?;
     if !done.status.success() {
         return Err("The voice engine could not be unpacked. Is there enough free space?".into());
@@ -738,7 +757,7 @@ pub(crate) mod tests {
         std::fs::write(dir.join("clone-1.wav"), "x").unwrap();
         packs.remove(home.path(), &Want::Engine(POCKET.into()), &[]).unwrap();
         let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
-        assert_eq!(left, ["clone-1.wav"]);
+        assert_eq!(left.iter().filter(|f| *f != "words").collect::<Vec<_>>(), ["clone-1.wav"]);
         assert_eq!(packs.status(home.path())["engines"][0]["installed"], false);
     }
 
@@ -779,7 +798,7 @@ pub(crate) mod tests {
         assert_eq!((warning(1, 16), warning(0, 8), ENGINES[1].warning(None)), (None, None, None));
     }
 
-    /// Downloads 125 MB, or 2.5 GB more with `HERON_TEST_ENGINE=qwen`. `HERON_TEST_CLONE_HOME` is the home it goes to.
+    /// Downloads 230 MB, or 2.5 GB more with `HERON_TEST_ENGINE=qwen`. `HERON_TEST_CLONE_HOME` is the home it goes to.
     #[tokio::test]
     #[ignore = "downloads the real engine"]
     async fn the_real_engine_arrives_and_is_ready() {

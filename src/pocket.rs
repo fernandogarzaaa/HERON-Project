@@ -110,6 +110,31 @@ fn synthesize(_model_dir: &Path, _clip: &Path, _text: &str, _session: &mut LiveV
     bail!("the Pocket runtime is not linked in this build")
 }
 
+/// The English words in 24 kHz samples. The model is loaded for each recording, which takes about a second.
+#[cfg(feature = "pocket")]
+pub fn words(home: &Path, samples: &[f32]) -> Result<String> {
+    if !crate::voice_clones::ready(home) {
+        bail!("the voice engine is not downloaded");
+    }
+    let file = |name: &str| Some(crate::voice_clones::words_folder(home).join(name).display().to_string());
+    let mut config = sherpa_onnx::OfflineRecognizerConfig::default();
+    config.model_config.nemo_ctc.model = file("model.int8.onnx");
+    config.model_config.tokens = file("tokens.txt");
+    config.model_config.num_threads = 2;
+    let heard = sherpa_onnx::OfflineRecognizer::create(&config).and_then(|ears| {
+        let stream = ears.create_stream();
+        stream.accept_waveform(crate::voice_clones::RATE as i32, samples);
+        ears.decode(&stream);
+        stream.get_result()
+    });
+    Ok(heard.ok_or_else(|| anyhow::anyhow!("the recording could not be checked"))?.text)
+}
+
+#[cfg(not(feature = "pocket"))]
+pub fn words(_home: &Path, _samples: &[f32]) -> Result<String> {
+    bail!("the Pocket runtime is not linked in this build")
+}
+
 /// The voice in 24 kHz samples as numbers, for telling whether two recordings are of one person.
 #[cfg(feature = "pocket")]
 pub fn voice_print(home: &Path, samples: &[f32]) -> Result<Vec<f32>> {

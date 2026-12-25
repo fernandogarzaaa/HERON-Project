@@ -1,9 +1,8 @@
 //! Voices copied from a person who agreed to it, for the agents to speak with inside Heron.
 //!
 //! A copy starts with that person reading three short texts aloud. The first is their yes. All three
-//! hold words picked at random for this one time, the phone says what it heard, and each recording must
-//! be the voice that said yes. So an old recording or a clip of somebody else does not fit. It is no proof
-//! against a changed phone app: the words heard are the phone's.
+//! hold words picked at random for this one time. This computer listens to each recording: it must hold
+//! those words, in the voice that said yes. So an old recording or a clip of somebody else does not fit.
 //!
 //! The recording is the copy. It stays in the Heron home, and the engine ([`crate::pocket`]) reads it
 //! each time it speaks, so another engine can later speak from the same recording. Copies are never used
@@ -104,8 +103,8 @@ pub fn remove(store: &Store, home: &Path, id: &str) -> Result<bool> {
 
 /// Everyday things that speech recognition hears well and spells one way.
 const WORDS: &[&str] = &[
-    "basket", "blanket", "bottle", "button", "camera", "candle", "carpet", "castle", "cookie", "dragon", "garden", "guitar", "hammer", "helmet", "jacket", "kettle", "ladder", "lemon", "market", "mirror", "monkey", "mountain",
-    "napkin", "pencil", "pillow", "rabbit", "rocket", "salad", "spider", "suitcase", "ticket", "tiger", "tunnel", "violin", "wallet", "window", "zebra",
+    "basket", "blanket", "bottle", "button", "camera", "candle", "carpet", "castle", "cookie", "dragon", "garden", "guitar", "hammer", "helmet", "jacket", "lemon", "monkey", "mountain",
+    "napkin", "pencil", "pillow", "rabbit", "rocket", "salad", "spider", "suitcase", "tiger", "tunnel", "violin", "wallet", "window", "zebra",
 ];
 const PER_PAGE: usize = 4;
 pub const PAGES: usize = 3;
@@ -137,8 +136,19 @@ fn tokens(text: &str) -> Vec<String> {
     text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
 }
 
-/// Whether `heard` is this page read aloud: nearly all of it in order, and the random words. One of
-/// those may be misheard. `name` is left out, since names are spelled many ways.
+/// Any of these in the first text, and it is no yes. "Don't" is heard as "don" and "t".
+const NO: &[&str] = &["no", "not", "never", "don", "dont"];
+
+/// Whether two words are the same but for one letter, as "rocket" and "rockets".
+fn close(a: &str, b: &str) -> bool {
+    let same = a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count();
+    let (a, b) = (&a.as_bytes()[same..], &b.as_bytes()[same..]);
+    let after = |s: &[u8]| s.get(1..).unwrap_or_default().to_vec();
+    a == b || after(a) == b || a == after(b) || after(a) == after(b)
+}
+
+/// Whether `heard` is this page read aloud: most of it in order, and the random words, give or take a letter.
+/// One of those may be misheard. `name` is left out, since names are spelled many ways.
 fn was_read(page: &Page, name: &str, heard: &str) -> bool {
     let (name, heard) = (tokens(name), tokens(heard));
     let wanted: Vec<String> = tokens(&page.text).into_iter().filter(|w| !name.contains(w)).collect();
@@ -153,8 +163,9 @@ fn was_read(page: &Page, name: &str, heard: &str) -> bool {
         }
     }
     let has = |w: &str| heard.iter().any(|h| h == w);
-    let agreed = !page.text.contains("agree") || (has("agree") && has("copy"));
-    agreed && row[heard.len()] * 10 >= wanted.len() * 7 && page.words.iter().filter(|w| has(w)).count() + 1 >= page.words.len()
+    let agreed = !page.text.contains("agree") || (has("agree") && has("copy") && !NO.iter().any(|w| has(w) && !name.iter().any(|n| n == w)));
+    let read = page.words.iter().filter(|w| heard.iter().any(|h| close(w, h))).count();
+    agreed && row[heard.len()] * 10 >= wanted.len() * 7 && read + 1 >= page.words.len()
 }
 
 /// What is wrong with a recording as sound, in words for the person who made it.
@@ -173,6 +184,8 @@ fn flaw(samples: &[f32]) -> Option<&'static str> {
 
 /// The voice in a recording, as numbers that are alike for one person. Tests bring their own.
 type Ears = fn(&Path, &[f32]) -> Result<Vec<f32>>;
+/// The words in a recording. Tests bring their own.
+type Words = fn(&Path, &[f32]) -> Result<String>;
 
 fn alike(a: &[f32], b: &[f32]) -> f32 {
     let dot = |x: &[f32], y: &[f32]| x.iter().zip(y).map(|(p, q)| p * q).sum::<f32>();
@@ -210,15 +223,16 @@ impl std::error::Error for Refused {}
 pub struct Studio {
     session: Mutex<Option<Session>>,
     ears: Ears,
+    words: Words,
 }
 
 impl Default for Studio {
     fn default() -> Self {
         #[cfg(not(test))]
-        let ears: Ears = crate::pocket::voice_print;
+        let (ears, words): (Ears, Words) = (crate::pocket::voice_print, crate::pocket::words);
         #[cfg(test)]
-        let ears: Ears = tests::pitch;
-        Studio { session: Default::default(), ears }
+        let (ears, words): (Ears, Words) = (tests::pitch, tests::words);
+        Studio { session: Default::default(), ears, words }
     }
 }
 
@@ -247,7 +261,7 @@ impl Studio {
     }
 
     /// One page as it was read. The last one makes the copy. Call it where blocking is fine.
-    pub fn take(&self, store: &Store, home: &Path, id: &str, page: usize, heard: &str, samples: Vec<f32>) -> Result<Option<VoiceClone>> {
+    pub fn take(&self, store: &Store, home: &Path, id: &str, page: usize, samples: Vec<f32>) -> Result<Option<VoiceClone>> {
         let mut slot = self.lock();
         if slot.as_ref().is_some_and(|s| s.until < Instant::now()) {
             *slot = None;
@@ -258,8 +272,8 @@ impl Studio {
         if let Some(why) = flaw(&samples) {
             return no(why);
         }
-        if !was_read(&session.pages[page], &session.name, heard) {
-            return no("Some words were missing. Read the text exactly as it is shown.");
+        if !was_read(&session.pages[page], &session.name, &(self.words)(home, &samples)?) {
+            return no("Some words were missing or hard to hear. Read the text exactly as it is shown, somewhere quiet.");
         }
         let voice = (self.ears)(home, &samples)?;
         if page == 0 {
@@ -330,9 +344,27 @@ fn wav(samples: &[f32]) -> Vec<u8> {
 pub const SPEAKER_FILE: &str = "wespeaker_en_voxceleb_resnet34.onnx";
 pub const SPEAKER_SHA256: &str = "6928c40c3b5c695352998c261cb6f2250c4e52a991e324c0f63c2e10fe7c31f8";
 
-/// Whether the engine and the voice check are on this computer, as they were published.
+/// Parakeet 110M by NVIDIA, English: the words in a recording. It comes with the engine too, in a folder of its own.
+pub const WORDS_FILES: &[(&str, &str)] = &[
+    ("model.int8.onnx", "9177a9146cf32ee0cc8152276ef95116f312018d316be37ccf57f7efea81fc1a"),
+    ("tokens.txt", "450e56bd2f036fe5b6aa821865838cc5aa9d8b0106134ce9a9ba0664abe6cd10"),
+];
+
+pub fn words_folder(home: &Path) -> PathBuf {
+    folder(home).join("words")
+}
+
+pub fn words_ready(home: &Path) -> bool {
+    WORDS_FILES.iter().all(|(name, sha)| speech::file_matches_pin(&words_folder(home).join(name), sha))
+}
+
+pub fn speaker_ready(home: &Path) -> bool {
+    speech::file_matches_pin(&folder(home).join(SPEAKER_FILE), SPEAKER_SHA256)
+}
+
+/// Whether the engine and what checks a reading are on this computer, as they were published.
 pub fn ready(home: &Path) -> bool {
-    speech::pocket_files_ok(&folder(home)) && speech::file_matches_pin(&folder(home).join(SPEAKER_FILE), SPEAKER_SHA256)
+    speech::pocket_files_ok(&folder(home)) && speaker_ready(home) && words_ready(home)
 }
 
 /// The numbers to take from a voice print before comparing: the average of many people.
@@ -373,6 +405,21 @@ pub(crate) mod tests {
         Ok(if crossings * RATE > 400 * samples.len() { vec![1.0, 0.0] } else { vec![0.0, 1.0] })
     }
 
+    /// Samples in which [`words`] hears `text`: its length and letters come first, too faint to change the pitch.
+    pub(crate) fn said(text: &str, pitch: f32) -> Vec<f32> {
+        let mut samples = hum(pitch);
+        for (sample, byte) in samples.iter_mut().zip(std::iter::once(text.len() as u8).chain(text.bytes())) {
+            *sample = f32::from(byte) / 1_024.0;
+        }
+        samples
+    }
+
+    pub(crate) fn words(_home: &Path, samples: &[f32]) -> Result<String> {
+        let mut bytes = samples.iter().map(|s| (s * 1_024.0).round() as u8);
+        let length = bytes.next().unwrap_or_default().into();
+        Ok(String::from_utf8_lossy(&bytes.take(length).collect::<Vec<_>>()).into_owned())
+    }
+
     fn texts(started: &Value) -> Vec<String> {
         serde_json::from_value(started["pages"].clone()).unwrap()
     }
@@ -387,10 +434,10 @@ pub(crate) mod tests {
         let started = studio.start(&store, "  Ana  Cruz ", false).unwrap();
         let (id, texts) = (started["id"].as_str().unwrap().to_string(), texts(&started));
         assert!(texts[0].starts_with("My name is Ana Cruz. I agree that Heron may copy my voice."));
-        assert_eq!(studio.take(&store, home.path(), &id, 0, &texts[0], hum(120.0)).unwrap(), None);
-        assert_eq!(studio.take(&store, home.path(), &id, 1, &texts[1], hum(125.0)).unwrap(), None);
+        assert_eq!(studio.take(&store, home.path(), &id, 0, said(&texts[0], 120.0)).unwrap(), None);
+        assert_eq!(studio.take(&store, home.path(), &id, 1, said(&texts[1], 125.0)).unwrap(), None);
         assert!(list(&store).is_empty(), "nothing is kept before the last text");
-        let made = studio.take(&store, home.path(), &id, 2, &texts[2], hum(118.0)).unwrap().unwrap();
+        let made = studio.take(&store, home.path(), &id, 2, said(&texts[2], 118.0)).unwrap().unwrap();
         assert_eq!((made.title().as_str(), made.agreed.as_str(), made.mine), ("Ana Cruz (cloned)", texts[0].as_str(), false));
         let clip = folder(home.path()).join(format!("{id}.wav"));
         assert!(speech::pocket_voice_ok(&clip, &id), "the engine takes the recording");
@@ -410,18 +457,20 @@ pub(crate) mod tests {
         let (home, store, studio) = (tempfile::tempdir().unwrap(), Store::in_memory().unwrap(), Studio::default());
         let started = studio.start(&store, "Ana", false).unwrap();
         let (id, texts) = (started["id"].as_str().unwrap().to_string(), texts(&started));
-        let take = |page: usize, heard: &str, sound: Vec<f32>| studio.take(&store, home.path(), &id, page, heard, sound);
-        assert!(why(take(0, "Four score and seven years ago", hum(120.0))).contains("exactly"));
-        assert!(why(take(0, &texts[0].replace("agree", "disagree"), hum(120.0))).contains("exactly"), "it has to be a yes");
-        assert!(why(take(1, &texts[1], hum(120.0))).contains("Start again"), "the yes comes first");
-        assert!(why(take(0, &texts[0], vec![0.0; RATE * 6])).contains("quiet"));
-        assert!(why(take(0, &texts[0], hum(120.0)[..RATE].to_vec())).contains("whole text"));
-        take(0, &texts[0], hum(120.0)).unwrap();
-        assert!(why(take(1, &texts[1], hum(300.0))).contains("same person"));
-        take(1, &texts[1], hum(120.0)).unwrap();
+        let take = |page: usize, sound: Vec<f32>| studio.take(&store, home.path(), &id, page, sound);
+        assert!(why(take(0, said("Four score and seven years ago", 120.0))).contains("exactly"));
+        for no in ["disagree", "do not agree", "don't agree"] {
+            assert!(why(take(0, said(&texts[0].replace("agree", no), 120.0))).contains("exactly"), "it has to be a yes: {no}");
+        }
+        assert!(why(take(1, said(&texts[1], 120.0))).contains("Start again"), "the yes comes first");
+        assert!(why(take(0, vec![0.0; RATE * 6])).contains("quiet"));
+        assert!(why(take(0, said(&texts[0], 120.0)[..RATE].to_vec())).contains("whole text"));
+        take(0, said(&texts[0], 120.0)).unwrap();
+        assert!(why(take(1, said(&texts[1], 300.0))).contains("same person"));
+        take(1, said(&texts[1], 120.0)).unwrap();
         // The words of a session that was replaced are no longer good.
         studio.start(&store, "Ana", false).unwrap();
-        assert!(why(take(2, &texts[2], hum(120.0))).contains("Start again"));
+        assert!(why(take(2, said(&texts[2], 120.0))).contains("Start again"));
         assert!(list(&store).is_empty() && !folder(home.path()).exists());
     }
 
@@ -433,13 +482,19 @@ pub(crate) mod tests {
             assert!(was_read(page, "Ana", &page.text.to_uppercase().replace('.', "")));
             assert!(was_read(page, "Ana", &page.text.replace(page.words[0], "something")));
             assert!(!was_read(page, "Ana", &page.text.replace(page.words[0], "something").replace(page.words[1], "else")));
+            let nearly = page.words.iter().fold(page.text.clone(), |t, w| t.replace(w, &format!("{w}s")));
+            assert!(was_read(page, "Ana", &nearly), "{nearly}");
         }
         // By chance two texts share three of their four words once in 500 times, so this looks for two that don't.
         let other = std::iter::repeat_with(|| pages("Ana", true).remove(0)).find(|p| a[0].words.iter().filter(|w| p.words.contains(w)).count() < 3).unwrap();
         assert!(!was_read(&a[0], "Ana", &other.text), "yesterday's recording");
         let all: std::collections::HashSet<_> = WORDS.iter().collect();
         assert_eq!(all.len(), WORDS.len());
+        assert!(WORDS.iter().all(|a| WORDS.iter().filter(|b| close(a, b)).count() == 1), "no word passes for another");
+        assert!(close("tiger", "tier") && close("tiger", "tigers") && close("tiger", "tigar") && !close("rocket", "jacket") && !close("lemon", ""));
         // A name that is spelled another way does not stand in the way.
+        let don = &pages("Don", false)[0];
+        assert!(was_read(don, "Don", &don.text));
         let page = &pages("Siobhán", false)[0];
         assert!(was_read(page, "Siobhán", &page.text.replace("Siobhán", "Shivon")));
     }
@@ -497,5 +552,20 @@ pub(crate) mod tests {
             assert!(turn == 0 || !closer || likeness > 0.7, "that was not the closer engine");
             assert!(said.len() > RATE);
         }
+        // The copy reads the texts itself, and the real checks listen.
+        let voice = AgentVoice { engine: POCKET.into(), voice_id: "clone-test".into() };
+        let (plan, _) = speech::prepare(&home, &voice, false).unwrap();
+        let speaker = speech::Speaker::open(&home, &plan, "").unwrap().unwrap();
+        let read = |text: &str| speaker.sentences(text).iter().flat_map(|s| speaker.render(s).unwrap()).collect::<Vec<f32>>();
+        let (store, studio) = (Store::in_memory().unwrap(), Studio { session: Default::default(), ears: crate::pocket::voice_print, words: crate::pocket::words });
+        let started = studio.start(&store, "Ana", true).unwrap();
+        let (id, texts) = (started["id"].as_str().unwrap().to_string(), texts(&started));
+        assert!(why(studio.take(&store, &home, &id, 0, a1.clone())).contains("missing"), "any other recording");
+        for (page, text) in texts.iter().enumerate() {
+            let sound = read(text);
+            eprintln!("{text}\n  heard: {}", crate::pocket::words(&home, &sound).unwrap());
+            assert_eq!(studio.take(&store, &home, &id, page, sound).unwrap().is_some(), page + 1 == PAGES);
+        }
+        assert!(remove(&store, &home, &id).unwrap());
     }
 }

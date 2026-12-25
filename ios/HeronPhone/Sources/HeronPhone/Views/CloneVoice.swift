@@ -1,5 +1,4 @@
 #if os(iOS)
-import Speech
 import SwiftUI
 
 /// Copy the voice of a person who is here and says yes. They read three texts aloud, and the first is their yes.
@@ -18,7 +17,9 @@ struct CloneVoice: View {
     @State private var waits = false
     /// Why a text has to be read again.
     @State private var again: String?
+    @State private var isGone = false
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         NavigationStack {
@@ -33,7 +34,9 @@ struct CloneVoice: View {
         .foregroundStyle(Look.ink)
         .modifier(Around(model: model))
         .task { await model.followDownload() }
+        .onChange(of: phase) { if phase != .active, records { cutShort() } }
         .onDisappear {
+            isGone = true
             recorder.stop()
             sample.stop()
             if case .reading = step { model.stopClone() }
@@ -126,25 +129,40 @@ struct CloneVoice: View {
         waits = true
         Task {
             do {
-                // The texts are in English, whatever the phone speaks.
-                try recorder.start(try await PhoneCall.recognizer(Locale(identifier: "en_US")))
+                try await PhoneCall.microphone()
+                // It may have been closed while iOS asked.
+                guard !isGone else { return }
+                try recorder.start { how in
+                    if how == .full, case .reading(let reading, let page) = step { finish(reading, page) } else { cutShort() }
+                }
                 records = true
             } catch { model.problem = (error as? PhoneCall.Off)?.errorDescription ?? "The microphone could not be opened. Try again." }
             waits = false
         }
     }
 
+    /// The app was left, or something else needed the microphone.
+    private func cutShort() {
+        recorder.stop()
+        records = false
+        again = "The recording stopped. Read the text again."
+    }
+
     private func finish(_ reading: Reading, _ page: Int) {
+        guard records else { return }
         (records, waits) = (false, true)
+        let sound = recorder.finish()
         Task {
-            let take = await recorder.finish()
             do {
-                let voice = try await model.read(reading, page: page, heard: take.heard, sound: take.sound)
+                let voice = try await model.read(reading, page: page, sound: sound)
                 Buzz.joy()
                 if let voice {
                     step = .made(voice)
                     await model.loadVoices()
-                } else { step = .reading(reading, page + 1) }
+                } else if page + 1 < reading.pages.count { step = .reading(reading, page + 1) } else {
+                    step = .about
+                    model.problem = "Your computer made no copy. Try again."
+                }
             } catch {
                 again = PhoneModel.describe(error)
                 UIAccessibility.post(notification: .announcement, argument: again)
@@ -179,7 +197,7 @@ private struct Loudness: View {
         TimelineView(.periodic(from: .now, by: 0.1)) { _ in
             VStack(alignment: .leading, spacing: 6) {
                 ProgressView(value: Double(recorder.level)).tint(Look.ok).accessibilityHidden(true)
-                Text(recorder.isFull ? "That is long enough. Tap I'm done." : "Recording").font(.subheadline).foregroundStyle(Look.ink2)
+                Text("Recording").font(.subheadline).foregroundStyle(Look.ink2)
             }
         }
     }

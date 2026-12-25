@@ -21,6 +21,24 @@ final class VoicesTests: XCTestCase {
         XCTAssertEqual(try Wire.decode(Reading.self, Data(#"{"id":"clone-1","pages":["a","b","c"]}"#.utf8)).pages.count, 3)
     }
 
+    #if os(iOS)
+    func testOnlyWhoeverHasTheSoundSwitchesItOff() throws {
+        final class User: Sendable {}
+        let recorder = User(), call = User(), told = expectation(description: "the recorder hears of it")
+        try AppSound.take(recorder, lost: { told.fulfill() }) {}
+        XCTAssertFalse(AppSound.isFree)
+        try AppSound.take(call, lost: {}) {}
+        wait(for: [told], timeout: 1)
+        AppSound.release(recorder) { XCTFail("the call goes on") }
+        XCTAssertFalse(AppSound.isFree)
+        var isOff = false
+        AppSound.release(call) { isOff = true }
+        XCTAssertTrue(isOff && AppSound.isFree)
+        XCTAssertThrowsError(try AppSound.take(call, lost: {}) { throw CocoaError(.featureUnsupported) })
+        XCTAssertTrue(AppSound.isFree)
+    }
+    #endif
+
     func testAVoiceIsHeardAndChosenInTheDemo() async throws {
         let model = PhoneModel(vault: MemoryVault(), settings: try XCTUnwrap(UserDefaults(suiteName: "voices-\(UUID().uuidString)")))
         model.choose(PhoneModel.demoID)

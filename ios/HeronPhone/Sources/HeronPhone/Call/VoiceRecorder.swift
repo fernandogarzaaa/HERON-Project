@@ -1,134 +1,99 @@
 #if os(iOS)
 import AVFoundation
-import Speech
 
-/// One text read aloud: its sound, and the words this phone hears in it. Neither is written to a file. The echo canceller of
-/// a call is not used, because it changes how a voice sounds.
+/// The sound of one text read aloud. It is not written to a file. The computer hears the words in it. The echo canceller of a
+/// call is not used, because it changes how a voice sounds.
 final class VoiceRecorder: @unchecked Sendable {
-    /// `sound` is 16-bit little-endian samples, mono, 24,000 a second.
-    struct Take: Sendable { let sound: Data; let heard: String }
+    enum End { case full, interrupted }
 
     private static let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24_000, channels: 1, interleaved: true)!
     /// The computer takes thirty seconds.
     private static let most = 24_000 * 2 * 30
 
-    /// Guards everything the audio thread and the recognizer touch.
+    /// Guards everything the audio thread touches.
     private let lock = NSLock()
     private var sound = Data()
     private var converter: AVAudioConverter?
     private var loudness: Float = 0
-    private var request: SFSpeechAudioBufferRecognitionRequest?
-    private var words = (before: "", now: "")
-    /// The recognizer has said its last word.
-    private var isOver = true
-    /// The microphone is on.
-    private var isOpen = false
-    private var turn = 0
 
     /// Touched only on the main thread.
     private var engine: AVAudioEngine?
-    private var recognizer: SFSpeechRecognizer?
-    private var task: SFSpeechRecognitionTask?
+    private var ended: (@MainActor (End) -> Void)?
+    private var turn = 0
+    private var watch: (any NSObjectProtocol)?
 
     /// How loud the last moment was, 0 to 1.
     var level: Float { lock.withLock { loudness } }
-    var isFull: Bool { lock.withLock { sound.count >= Self.most } }
 
+    /// `ended` is called once when the recording ends by itself: thirty seconds are full, or something else needs the sound.
     @MainActor
-    func start(_ recognizer: SFSpeechRecognizer) throws {
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.record, mode: .default)
-        try session.setActive(true)
-        lock.withLock {
-            (sound, converter, words, isOver, isOpen) = (Data(), nil, ("", ""), false, true)
-        }
-        self.recognizer = recognizer
-        listen()
-        let engine = AVAudioEngine(), format = engine.inputNode.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else {
-            stop()
-            throw CocoaError(.featureUnsupported)
-        }
-        engine.inputNode.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in self?.hear(buffer) }
-        self.engine = engine
-        engine.prepare()
-        do { try engine.start() } catch {
+    func start(ended: @escaping @MainActor (End) -> Void) throws {
+        stop()
+        turn += 1
+        self.ended = ended
+        let current = turn, session = AVAudioSession.sharedInstance()
+        let interrupted: @Sendable () -> Void = { [weak self] in DispatchQueue.main.async { self?.end(.interrupted, current) } }
+        do {
+            try AppSound.take(self, lost: interrupted) {
+                try session.setCategory(.record, mode: .default)
+                try session.setActive(true)
+            }
+            watch = NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: session, queue: nil) { note in
+                let kind = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init)
+                if kind == .began { interrupted() }
+            }
+            let engine = AVAudioEngine(), format = engine.inputNode.outputFormat(forBus: 0)
+            guard format.sampleRate > 0, format.channelCount > 0 else { throw CocoaError(.featureUnsupported) }
+            engine.inputNode.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
+                guard let self, hear(buffer) else { return }
+                DispatchQueue.main.async { self.end(.full, current) }
+            }
+            self.engine = engine
+            engine.prepare()
+            try engine.start()
+        } catch {
             stop()
             throw error
         }
     }
 
-    /// Stops, and waits a moment for the last words.
+    /// Stops, and gives what was recorded.
     @MainActor
-    func finish() async -> Take {
+    func finish() -> Data {
         closeMicrophone()
-        lock.withLock { request }?.endAudio()
-        for _ in 0..<30 where !lock.withLock({ isOver }) { try? await Task.sleep(for: .milliseconds(100)) }
-        let take = lock.withLock { Take(sound: sound, heard: words.before + words.now) }
+        let taken = lock.withLock { sound }
         stop()
-        return take
+        return taken
     }
 
     /// Stops and forgets.
     @MainActor
     func stop() {
+        ended = nil
         closeMicrophone()
-        lock.withLock {
-            turn += 1
-            (sound, request, isOver) = (Data(), nil, true)
-        }
-        task?.cancel()
-        (task, recognizer) = (nil, nil)
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        lock.withLock { (sound, converter, loudness) = (Data(), nil, 0) }
+        AppSound.release(self)
+    }
+
+    @MainActor
+    private func end(_ how: End, _ of: Int) {
+        guard turn == of, let ended else { return }
+        self.ended = nil
+        ended(how)
     }
 
     private func closeMicrophone() {
-        lock.withLock { isOpen = false }
+        if let watch { NotificationCenter.default.removeObserver(watch) }
+        watch = nil
         engine?.inputNode.removeTap(onBus: 0)
         engine?.stop()
         engine = nil
     }
 
-    private func listen() {
-        let next = SFSpeechAudioBufferRecognitionRequest()
-        next.requiresOnDeviceRecognition = true
-        next.shouldReportPartialResults = true
-        next.taskHint = .dictation
-        let current = lock.withLock { () -> Int in
-            turn += 1
-            request = next
-            return turn
-        }
-        task = recognizer?.recognitionTask(with: next) { [weak self] result, error in
-            self?.heard(result?.bestTranscription.formattedString, isOver: result?.isFinal == true || error != nil, turn: current)
-        }
-    }
-
-    private func heard(_ text: String?, isOver ends: Bool, turn heardIn: Int) {
-        let goesOn = lock.withLock { () -> Bool in
-            guard turn == heardIn else { return false }
-            if let text, !text.isEmpty {
-                // After a pause the recognizer may begin anew, and leave out what it said before.
-                if text.count * 2 < words.now.count { words.before += words.now + " " }
-                words.now = text
-            }
-            guard ends else { return false }
-            words = (words.before + words.now + " ", "")
-            isOver = !isOpen
-            return isOpen
-        }
-        // It ended by itself, such as after a long pause, and the reading goes on.
-        if goesOn { DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.listenOn(after: heardIn) } }
-    }
-
-    private func listenOn(after old: Int) {
-        if lock.withLock({ turn == old && isOpen }) { listen() }
-    }
-
-    private func hear(_ buffer: AVAudioPCMBuffer) {
+    /// Whether the recording is full now.
+    private func hear(_ buffer: AVAudioPCMBuffer) -> Bool {
         lock.withLock {
-            request?.append(buffer)
-            guard sound.count < Self.most, let out = convert(buffer), let samples = out.int16ChannelData?[0], out.frameLength > 0 else { return }
+            guard sound.count < Self.most, let out = convert(buffer), let samples = out.int16ChannelData?[0], out.frameLength > 0 else { return false }
             var sum: Float = 0
             for i in 0..<Int(out.frameLength) {
                 let value = UInt16(bitPattern: samples[i]), part = Float(samples[i]) / 32_768
@@ -137,6 +102,7 @@ final class VoiceRecorder: @unchecked Sendable {
                 sum += part * part
             }
             loudness = max(0, min(1, (10 * log10(sum / Float(out.frameLength) + 1e-9) + 50) / 35))
+            return sound.count >= Self.most
         }
     }
 

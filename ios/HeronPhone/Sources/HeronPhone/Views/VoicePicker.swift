@@ -8,7 +8,7 @@ final class VoiceSample {
     /// The voice being fetched or heard.
     private(set) var now: Voice?
     private(set) var isLoading = false
-    @ObservationIgnored private let sound = CallSound()
+    @ObservationIgnored private var sound: CallSound?
     @ObservationIgnored private let personal = PersonalVoice()
     @ObservationIgnored private var playing: Task<Void, Never>?
 
@@ -17,27 +17,30 @@ final class VoiceSample {
         stop()
         guard !same else { return }
         (now, isLoading) = (voice, true)
-        playing = Task { [sound] in
+        // One for each sample, so that ending an old one never ends the next.
+        let sound = CallSound()
+        self.sound = sound
+        let lost: @Sendable () -> Void = { [weak self] in Task { @MainActor in if self?.sound === sound { self?.stop() } } }
+        playing = Task {
+            defer { sound.close() }
             if voice.isPersonal {
-                isLoading = false
-                try? await sound.open(hear: nil) { }
-                await personal.say(DemoVoices.sample, voice.id)
                 guard !Task.isCancelled else { return }
-                sound.close()
-                now = nil
-                return
+                isLoading = false
+                try? await sound.open(hear: nil, lost: lost)
+                guard !Task.isCancelled else { return }
+                await personal.say(DemoVoices.sample, voice.id)
+            } else {
+                let data = await model.sample(voice)
+                guard !Task.isCancelled else { return }
+                isLoading = false
+                if let data {
+                    do {
+                        try await sound.open(hear: nil, lost: lost)
+                        if !Task.isCancelled { await sound.play(Spoken.samples(data)) }
+                    } catch { model.problem = "The sound could not be played. Try again." }
+                }
             }
-            let data = await model.sample(voice)
             guard !Task.isCancelled else { return }
-            isLoading = false
-            if let data {
-                do {
-                    try await sound.open(hear: nil) { }
-                    if !Task.isCancelled { await sound.play(Spoken.samples(data)) }
-                } catch { model.problem = "The sound could not be played. Try again." }
-            }
-            guard !Task.isCancelled else { return }
-            sound.close()
             now = nil
         }
     }
@@ -46,7 +49,8 @@ final class VoiceSample {
         playing?.cancel()
         playing = nil
         personal.stop()
-        if now != nil { sound.close() }
+        sound?.close()
+        sound = nil
         (now, isLoading) = (nil, false)
     }
 }
@@ -85,7 +89,11 @@ struct VoicePicker: View {
             await model.followDownload()
         }
         .onChange(of: sheet) { sample.stop() }
-        .onDisappear { sample.stop() }
+        .onChange(of: sheet != nil || sample.now != nil) { _, uses in model.usesVoices = uses }
+        .onDisappear {
+            sample.stop()
+            model.usesVoices = false
+        }
         .sheet(item: $sheet) { sheet in
             switch sheet {
             case .more: VoiceDownloads(model: model)
