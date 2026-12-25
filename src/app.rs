@@ -895,11 +895,7 @@ impl App {
         let home = cfg.home.clone();
         let live = Arc::new(RwLock::new(Arc::new(cfg)));
         llm.stand_by(live.clone());
-<<<<<<< HEAD
-        let app = App { cfg: live, store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::for_process(), native_app: AtomicBool::new(false), played: Default::default(), link: Default::default(), rings: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), #[cfg(test)] test_hooks: Default::default() };
-=======
-        let app = App { cfg: live, store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::for_process(), native_app: AtomicBool::new(false), played: Default::default(), link: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), unattended: Default::default(), #[cfg(test)] test_hooks: Default::default() };
->>>>>>> origin/integration/0.4.2
+        let app = App { cfg: live, store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::for_process(), native_app: AtomicBool::new(false), played: Default::default(), link: Default::default(), rings: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), unattended: Default::default(), #[cfg(test)] test_hooks: Default::default() };
         // "Look at this": the look broker asks the Mac app for a frame through this core's event bus.
         let bus = app.events.clone();
         crate::link::look::broker(&home).set_publisher(move |event| {
@@ -2973,64 +2969,47 @@ impl App {
         for alert in crate::brief::spoken_meetings(&self.store, &cfg.agent, clock) {
             self.speak_first_at(&alert, &presence, clock);
         }
-<<<<<<< HEAD
         let mut undecided = 0;
         for item in crate::brief::mail_to_triage(&self.store, &cfg.agent, clock) {
-            if self.is_urgent(&item, false, &mut undecided).await {
-=======
-        use crate::link::triage::TriageModel as _;
-        let model = BackgroundTriage { app: self };
-        let mut undecided = 0;
-        for item in crate::brief::mail_to_triage(&self.store, &cfg.agent, clock) {
-            let fingerprint = crate::brief::mail_fingerprint(&item);
-            if crate::link::triage::resting(&self.store, &fingerprint, clock.now) {
-                continue;
-            }
-            // A slow model must not hold up the scheduler: one new mail a tick, the rest on later ticks.
-            // While the model may not be asked nothing is slow, so every mail is looked at.
-            if !crate::link::triage::decided(&self.store, &fingerprint) {
-                if undecided >= TRIAGE_PER_TICK && model.available() {
-                    continue;
-                }
-                undecided += 1;
-            }
-            let (sender, dmarc_pass) = self.store.mail_auth(item.id);
-            let (known, urgent_sender) = crate::link::triage::sender_standing(&self.store, sender.as_deref(), &cfg.agent.urgent_senders, item.id, item.ts);
-            let mail = crate::link::triage::Mail { fingerprint, sender, subject: item.title.clone(), body: crate::brief::mail_text(&item.body).to_string(), dmarc_pass, known, urgent_sender };
-            if crate::link::triage::triage(&self.store, &model, &mail, Some(cfg.fast_model().to_string()), clock.now).await {
->>>>>>> origin/integration/0.4.2
+            if self.is_urgent(&item, false, clock.now, &mut undecided).await {
                 self.speak_first_at(&crate::brief::urgent_alert(&item), &presence, clock);
             }
         }
     }
 
-    /// Whether smart triage finds a mail urgent. One nobody has looked at yet costs a model call, and
-    /// `undecided` counts those: past [`TRIAGE_PER_TICK`] the mail waits for a later tick. With
+    /// Whether smart triage finds a mail urgent. One nobody has looked at yet may cost a model call,
+    /// and `undecided` counts those: past [`TRIAGE_PER_TICK`] the mail waits for a later tick. With
     /// `only_known`, a mail from a stranger is never urgent.
-    async fn is_urgent(&self, item: &crate::store::KnowledgeItem, only_known: bool, undecided: &mut usize) -> bool {
+    async fn is_urgent(&self, item: &crate::store::KnowledgeItem, only_known: bool, now: i64, undecided: &mut usize) -> bool {
+        use crate::link::triage::TriageModel as _;
         let cfg = self.cfg();
+        let model = BackgroundTriage { app: self };
         let fingerprint = crate::brief::mail_fingerprint(item);
+        if crate::link::triage::resting(&self.store, &fingerprint, now) {
+            return false;
+        }
         let (sender, dmarc_pass) = self.store.mail_auth(item.id);
         let (known, urgent_sender) = crate::link::triage::sender_standing(&self.store, sender.as_deref(), &cfg.agent.urgent_senders, item.id, item.ts);
         if only_known && !known {
             return false;
         }
         // A slow model must not hold up the scheduler: one new mail a tick, the rest on later ticks.
+        // While the model may not be asked nothing is slow, so every mail is looked at.
         if !crate::link::triage::decided(&self.store, &fingerprint) {
-            if *undecided >= TRIAGE_PER_TICK {
+            if *undecided >= TRIAGE_PER_TICK && model.available() {
                 return false;
             }
             *undecided += 1;
         }
         let mail = crate::link::triage::Mail { fingerprint, sender, subject: item.title.clone(), body: crate::brief::mail_text(&item.body).to_string(), dmarc_pass, known, urgent_sender };
-        crate::link::triage::triage(&self.store, &BackgroundTriage { app: self }, &mail, Some(cfg.fast_model().to_string())).await
+        crate::link::triage::triage(&self.store, &model, &mail, Some(cfg.fast_model().to_string()), now).await
     }
 
     /// The first mail worth calling the owner about. A stranger's never is: anyone can write "urgent".
-    pub(crate) async fn first_urgent(&self, mail: Vec<crate::store::KnowledgeItem>) -> Option<crate::store::KnowledgeItem> {
+    pub(crate) async fn first_urgent(&self, mail: Vec<crate::store::KnowledgeItem>, now: i64) -> Option<crate::store::KnowledgeItem> {
         let mut undecided = 0;
         for item in mail {
-            if self.is_urgent(&item, true, &mut undecided).await {
+            if self.is_urgent(&item, true, now, &mut undecided).await {
                 return Some(item);
             }
         }
