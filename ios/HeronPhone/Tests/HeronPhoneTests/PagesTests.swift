@@ -51,7 +51,7 @@ private actor ShelfLink: HeronLink {
     func transcript(_ id: String) -> Transcript { Transcript(id: id, title: "", messages: [], busy: false, team: false) }
     func needs() -> [Need] { [] }
     func answer(_ need: Need, allow: Bool) {}
-    func send(_ text: String, session: String?, agent: String?) -> String { "s" }
+    func send(_ message: Outgoing) -> String { "s" }
     func stop(_ session: String) {}
     func notify(at address: PushAddress?) {}
     nonisolated func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error> { AsyncThrowingStream { _ in } }
