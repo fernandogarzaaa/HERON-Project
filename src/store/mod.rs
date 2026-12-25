@@ -11,6 +11,7 @@ mod approvals;
 mod schedules;
 mod inbox;
 mod audit;
+mod changes;
 mod checkpoints;
 mod knowledge;
 mod suggestions;
@@ -36,6 +37,8 @@ pub use inbox::InboxItem;
 pub use knowledge::KnowledgeItem;
 pub use suggestions::{Card, NewCard, Suggestion, SuggestionRule};
 pub use audit::{AuditChain, AuditEntry, AuditRow, EgressEntry};
+pub use changes::{ChangeRow, PutBack, RowJson, RowTable};
+pub(crate) use changes::{ROW_CHANGED, ROW_GONE};
 pub use checkpoints::SavedFile;
 use migrations::*;
 use pool::*;
@@ -606,9 +609,10 @@ impl Store {
         tx.execute("DELETE FROM kv WHERE k=?", [format!("tainted:{id}")])?;
         // Its folder grants and marks, and what it parked or saved, go with it. The egress ledger
         // stays beside the activity log: the database refuses changes to it.
-        for key in ["grants", "egress-gate:secret-read", "session_from", "script_only", "session_account", "session_covering", "team", "team_phone", "team_member", "waiting", "copy_of", "words_outside"] {
+        for key in ["grants", "egress-gate:secret-read", "session_from", "script_only", "session_account", "session_covering", "team", "team_phone", "team_member", "waiting", "copy_of", "piece", "words_outside"] {
             tx.execute("DELETE FROM kv WHERE k=?", [format!("{key}:{id}")])?;
         }
+        crate::changes::session_deleted(tx, id)?;
         for table in ["approvals", "checkpoints", "suggestions"] {
             tx.execute(&format!("DELETE FROM {table} WHERE session_id=?"), [id])?;
         }

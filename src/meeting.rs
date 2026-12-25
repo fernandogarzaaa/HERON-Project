@@ -70,7 +70,7 @@ pub fn save(store: &Store, title: &str, transcript: &str) -> Result<Meeting> {
         for (k, _) in store.kv_with_prefix("meeting:")? {
             let Some(left) = k.strip_prefix("meeting:").filter(|l| is_id(l)) else { continue };
             if !order.iter().any(|kept| kept == left) && !listed(store, left) {
-                store.kv_delete(&k)?;
+                store.delete_meeting(&k, left)?;
             }
         }
     }
@@ -88,7 +88,7 @@ fn listed(store: &Store, id: &str) -> bool {
 /// Delete one meeting: its transcript and notes.
 pub fn remove(store: &Store, id: &str) -> Result<()> {
     store.kv_update(INDEX, |old| old.unwrap_or_default().lines().filter(|l| *l != id).collect::<Vec<_>>().join("\n"))?;
-    store.kv_delete(&key(id))
+    store.delete_meeting(&key(id), id)
 }
 
 pub fn get(store: &Store, id: &str) -> Result<Option<Meeting>> {
@@ -122,6 +122,18 @@ pub fn save_notes(store: &Store, id: &str, notes: &str) -> Result<Meeting> {
     Ok(meeting)
 }
 
+/// Put earlier notes back, which may be none at all, only while they are still `left`. The write
+/// happens only if nothing about the meeting changed since it was read here.
+pub(crate) fn put_notes_back(store: &Store, id: &str, left: &str, notes: &str) -> Result<bool> {
+    let Some(text) = store.kv_read(&key(id))? else { return Ok(false) };
+    let mut meeting: Meeting = serde_json::from_str(&text)?;
+    if meeting.notes != left {
+        return Ok(false);
+    }
+    meeting.notes = notes.to_string();
+    store.kv_replace(&key(id), &text, &serde_json::to_string(&meeting)?)
+}
+
 /// The transcript and notes, wrapped so a model treats them as data.
 pub fn render(meeting: &Meeting) -> String {
     let body = format!(
@@ -148,7 +160,9 @@ async fn read_tool(args: &serde_json::Value, ctx: &ToolCtx) -> Result<String> {
 async fn notes_tool(args: &serde_json::Value, ctx: &ToolCtx) -> Result<String> {
     let id = arg_str(args, "id")?;
     let notes = arg_str(args, "notes")?;
-    save_notes(&ctx.store, id, notes)?;
+    let before = get(&ctx.store, id)?.map(|m| m.notes);
+    let saved = save_notes(&ctx.store, id, notes)?;
+    crate::changes::note(&ctx.store, crate::changes::Back::Notes { meeting: id.to_string(), before: before.unwrap_or_default(), left: saved.notes });
     Ok(format!(
         "Saved notes for meeting {id}. They are not tasks. Add a task only if the owner asks."
     ))
