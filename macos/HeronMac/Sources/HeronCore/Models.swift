@@ -963,7 +963,7 @@ public struct AuditEntry: Sendable, Equatable, Identifiable {
     public var tainted: Bool
 
     public var isRefused: Bool { decision.contains("refus") || decision.contains("denied") }
-    public var isChange: Bool { !["read_file", "list_dir", "search_files", "find_files", "web_search"].contains(tool) }
+    public var isChange: Bool { !["read_file", "list_dir", "search_files", "find_files", "web_search", "read_artifact", "list_artifacts"].contains(tool) }
 
     public init(id: Int, timestamp: Date, sessionID: String, tool: String, args: String, decision: String, result: String, provider: String, cliVersion: String, agentID: String = NamedAgent.defaultID, agentName: String = "Heron", tainted: Bool = false) {
         self.id = id
