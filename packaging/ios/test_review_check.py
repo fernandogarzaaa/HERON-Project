@@ -21,6 +21,11 @@ class ReviewCheck(unittest.TestCase):
     def test_the_app_as_it_is(self):
         self.assertEqual(rc.check(self.root), [])
 
+    def test_the_car_gets_one_more_right_and_no_other(self):
+        usual, car = (rc.plist(rc.ROOT / rc.APP / f"{name}.entitlements") for name in ("Heron", "HeronCar"))
+        self.assertTrue(car.pop("com.apple.developer.carplay-voice-based-conversation"))
+        self.assertEqual(car, usual)
+
     def test_no_privacy_file(self):
         (self.root / rc.APP / "App/PrivacyInfo.xcprivacy").unlink()
         self.assertIn("PrivacyInfo.xcprivacy is missing", rc.check(self.root)[0])

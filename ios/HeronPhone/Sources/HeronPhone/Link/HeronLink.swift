@@ -347,11 +347,11 @@ public actor ComputerLink: HeronLink {
     private struct Utterance: Encodable {
         struct Span: Encodable { var start_ms: Int64; var end_ms: Int64 }
         var text: String; var source = "talk"; var agent_id: String; var session_id: String?
-        var utterance: Span; var heron_speaking = false; var call = true; var interrupted: Bool
+        var utterance: Span; var heron_speaking = false; var call = true; var interrupted: Bool; var screen: String
     }
 
     public func say(_ said: Said) async throws -> AsyncThrowingStream<HeronEvent, Error> {
-        let body = Utterance(text: said.text, agent_id: said.agent, session_id: said.session, utterance: .init(start_ms: said.start, end_ms: said.end), interrupted: said.interrupted)
+        let body = Utterance(text: said.text, agent_id: said.agent, session_id: said.session, utterance: .init(start_ms: said.start, end_ms: said.end), interrupted: said.interrupted, screen: said.inCar ? "car" : "phone")
         var request = Self.request(try await address(), "/voice/utterance", key: computer.key, body: try JSONEncoder().encode(body))
         // An answer may take a while to begin. The computer keeps the connection alive meanwhile.
         request.timeoutInterval = 120

@@ -35,8 +35,8 @@ public struct RootView: View {
             notifier.onScreen = now == .active ? model.chosen : nil
             if now == .active { showAsked() }
         }
-        // Nobody touches the screen on a call, and the agent should stay in sight.
-        .onChange(of: call.isOn) { _, on in UIApplication.shared.isIdleTimerDisabled = on }
+        // Nobody touches the screen on a call, and the agent should stay in sight. In the car nobody should look.
+        .onChange(of: call.isOn) { _, on in UIApplication.shared.isIdleTimerDisabled = on && !call.isInCar }
         // Asked once there is a computer that has something to say.
         .task(id: model.pushRelay) { if model.pushRelay != nil { await notifier.turnOn() } }
         .onChange(of: notifier.token, initial: true) { _, token in model.pushToken = token }
@@ -50,6 +50,16 @@ public struct RootView: View {
                     showsNeeds = true
                 } else if target.session != nil { page = .conversation }
             }
+        }
+        // Asked for from outside the app. iOS has unlocked the phone by then.
+        .onChange(of: stage.wanted, initial: true) { _, agent in
+            guard let agent else { return }
+            stage.wanted = nil
+            // Without a computer the pairing screen is up, which is what is needed first.
+            guard model.chosen != nil else { return }
+            (page, showsNeeds, offersFace) = (nil, false, false)
+            stage.show(.phone)
+            stage.ring(agent)
         }
         .onChange(of: model.chosen) {
             stage.switched()
@@ -92,7 +102,7 @@ public struct RootView: View {
 
     /// Once for each computer, when nothing else is on screen.
     private func offerFace() {
-        guard model.status == .awake, !model.asksAI, page == nil, model.canSign, model.approving == .off, let id = model.chosen else { return }
+        guard model.status == .awake, !model.asksAI, page == nil, !call.isOn, !call.isConnecting, !stage.isRinging, model.canSign, model.approving == .off, let id = model.chosen else { return }
         let asked = "face-offered-\(id)"
         guard !UserDefaults.standard.bool(forKey: asked) else { return }
         UserDefaults.standard.set(true, forKey: asked)
