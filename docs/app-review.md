@@ -55,8 +55,10 @@ October 16, 2026. Read them again when that date on Apple's page changes.
 > minutes. The sound is never sent to the computer or to us. To see it: start a call in the demo or on a paired Mac, then lock the phone.
 >
 > Permissions: the camera scans the pairing code and takes pictures the user sends to their agents. The microphone and speech recognition are used on calls, and
-> speech is recognized on the phone. The Watch app has a microphone too: it records one phrase while the app is on
-> screen, gives it to the iPhone to recognize, and both delete it. Face ID confirms approvals. Notifications are optional.
+> speech is recognized on the phone. The microphone also records three short texts when someone clones a voice: that person is
+> there, reads their yes aloud first, and the recording goes only to the user's own computer. The Watch app has a
+> microphone too: it records one phrase while the app is on screen, gives it to the iPhone to recognize, and both delete
+> it. Face ID confirms approvals. Notifications are optional.
 >
 > Calendar, reminders, contacts and location are optional and off. Each is asked for when it is first needed. All can
 > be tried in the demo, where what is read stays on the phone. Talk to Heron and write:

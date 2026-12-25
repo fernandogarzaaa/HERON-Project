@@ -110,8 +110,8 @@ public enum EvolutionRequest: Sendable {
         case .history: return ("GET", "/evolution/history", nil)
         case .diagnose: return ("POST", "/evolution/diagnose", Data("{}".utf8))
         case .accept(let body):
-            let json = #"{"approval_id":"\#(body.approvalId)","diff_hash":"\#(body.diffHash)","surface":"Desktop","nonce":"\#(body.nonce)","timestamp":\#(body.timestamp),"approval_tainted":false}"#
-            return ("POST", "/evolution/candidates/\(segment(body.approvalId))/accept", Data(json.utf8))
+            let json: [String: Any] = ["approval_id": body.approvalId, "diff_hash": body.diffHash, "surface": "Desktop", "nonce": body.nonce, "timestamp": body.timestamp, "approval_tainted": false]
+            return ("POST", "/evolution/candidates/\(segment(body.approvalId))/accept", try? JSONSerialization.data(withJSONObject: json))
         case .reject(let id):
             return ("POST", "/evolution/candidates/\(segment(id))/reject", Data("{}".utf8))
         }

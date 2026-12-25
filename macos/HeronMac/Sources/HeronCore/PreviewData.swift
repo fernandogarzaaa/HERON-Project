@@ -257,6 +257,7 @@ struct PreviewData {
     var voiceListing = PreviewData.sampleVoices
     var voicePacks = [PreviewData.sampleVoicePacks]
     var voiceWants: [VoiceWant] = []
+    var voiceRemovals: [VoiceWant] = []
     var voiceCancels = 0
     /// What `GET /api/voice/speak` answers (a test hook), and every request and played report it took.
     var speech = PreviewSpeech.pcm([Data(count: 4_800)])

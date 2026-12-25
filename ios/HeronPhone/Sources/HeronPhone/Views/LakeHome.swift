@@ -7,7 +7,7 @@ import SwiftUI
 /// The whole app after pairing: Heron and the bots on their lake, and what they are really doing. Everything else comes up over it.
 struct LakeHome: View {
     /// What the panel at the bottom shows.
-    enum Panel: Equatable { case bot(String), ask(String), outfits(String), caught(PhoneModel.Catch), hat(PhoneModel.Catch), book, everyone, place, newBot, mind(String), team(String), gather }
+    enum Panel: Equatable { case bot(String), ask(String), outfits(String), voice(String), caught(PhoneModel.Catch), hat(PhoneModel.Catch), book, everyone, place, newBot, mind(String), team(String), gather }
     /// What opens over the lake.
     enum Page: String, Identifiable {
         case conversation, settings, point, kept
@@ -69,7 +69,7 @@ struct LakeHome: View {
     /// Whom the panel is about.
     private var focus: String? {
         switch panel {
-        case .bot(let id), .ask(let id), .outfits(let id), .mind(let id): id
+        case .bot(let id), .ask(let id), .outfits(let id), .voice(let id), .mind(let id): id
         case .caught(let done), .hat(let done): done.job.agent
         case .book, .everyone, .place, .newBot, .team, .gather, nil: nil
         }
@@ -650,6 +650,8 @@ struct LakeHome: View {
     private func act(_ what: PanelView.Act) {
         switch what {
         case .close: close()
+        // A sample would come out in the middle of the call.
+        case .show(.voice) where call.isOn: model.problem = "End your call first, then choose a voice."
         case .show(let next): panel = next
         case .call(let id):
             panel = nil

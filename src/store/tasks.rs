@@ -11,6 +11,8 @@ pub struct Task {
     pub priority: i64,
     pub due: Option<String>,
     pub created_at: i64,
+    /// When it was last finished. Kept when it is opened again.
+    pub done_at: Option<i64>,
     /// Who is doing it: "user" or "heron".
     pub owner: String,
     /// Its words may come from outside content, and the owner has not written or confirmed them. They
@@ -75,11 +77,11 @@ impl Store {
     pub fn list_tasks(&self, status: Option<&str>) -> Result<Vec<Task>> {
         let db = self.read();
         let mut st = db.prepare(
-            "SELECT id, title, notes, status, priority, due, created_at, owner, EXISTS(SELECT 1 FROM kv WHERE k='task-outside:' || tasks.id) FROM tasks WHERE (?1 IS NULL OR status=?1)
+            "SELECT id, title, notes, status, priority, due, created_at, owner, EXISTS(SELECT 1 FROM kv WHERE k='task-outside:' || tasks.id), done_at FROM tasks WHERE (?1 IS NULL OR status=?1)
              ORDER BY status='done', priority, COALESCE(due,'9999'), id",
         )?;
         let v = st
-            .query_map(params![status], |r| Ok(Task { id: r.get(0)?, title: r.get(1)?, notes: r.get(2)?, status: r.get(3)?, priority: r.get(4)?, due: r.get(5)?, created_at: r.get(6)?, owner: r.get(7)?, outside: r.get(8)? }))?
+            .query_map(params![status], |r| Ok(Task { id: r.get(0)?, title: r.get(1)?, notes: r.get(2)?, status: r.get(3)?, priority: r.get(4)?, due: r.get(5)?, created_at: r.get(6)?, owner: r.get(7)?, outside: r.get(8)?, done_at: r.get(9)? }))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(v)
     }

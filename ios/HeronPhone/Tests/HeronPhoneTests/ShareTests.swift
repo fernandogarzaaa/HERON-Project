@@ -127,7 +127,8 @@ final class ShareTests: XCTestCase {
         try outbox.keep(Outgoing("later"), for: "old")
         outbox.move(from: "old", to: "../new")
         XCTAssertEqual(outbox.waiting(for: "../new").compactMap(outbox.read).map(\.text), ["later"])
-        XCTAssertTrue(outbox.waiting(for: "../new").allSatisfy { $0.path.hasPrefix(folder.path) })
+        // On a Mac the temporary folder is reached through a link, and a listing names the real place.
+        XCTAssertTrue(outbox.waiting(for: "../new").allSatisfy { $0.resolvingSymlinksInPath().path.hasPrefix(folder.resolvingSymlinksInPath().path) })
         outbox.forget("../new")
         XCTAssertTrue(outbox.waiting(for: "../new").isEmpty)
         for _ in 0..<Outbox.most { try outbox.keep(Outgoing("x"), for: "one") }

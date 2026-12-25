@@ -183,6 +183,7 @@ public final class PhoneModel {
         (finished, knowsFinished, looks, steps, catches, reply, given) = (Finished(), false, [:], [:], [], nil, [:])
         (teams, teamSaid) = (nil, nil)
         (approving, digits) = (.off, nil)
+        (voices, chosenVoices, cloning, packs) = ([], [:], nil, nil)
         (heardAt, askedFor, address) = (nil, nil, nil)
         // Kept here too, so the place is right before the computer answers.
         place = settings.data(forKey: Self.placeKey(id)).flatMap { try? JSONDecoder().decode(HeronPlace.self, from: $0) } ?? HeronPlace()
@@ -356,7 +357,8 @@ public final class PhoneModel {
         async let needs = try? link.needs()
         async let looks = try? link.looks()
         async let place = try? link.place()
-        let got = await (today, workers, conversations, needs, looks, place)
+        async let chosenVoices = try? link.chosenVoices()
+        let got = await (today, workers, conversations, needs, looks, place, chosenVoices)
         guard isCurrent(link) else { return }
         if let v = got.0 { self.today = v }
         if let v = got.1 { meet(v) }
@@ -364,6 +366,7 @@ public final class PhoneModel {
         if let v = got.3 { self.needs = v }
         if let v = got.4 { self.looks = v }
         if let v = got.5 { live(in: v) }
+        if let v = got.6 { self.chosenVoices = v }
         await loadFinished()
         if got.1 != nil, got.3 != nil, isCurrent(link) { heardAt = .now }
         await loadTeams()
@@ -704,6 +707,120 @@ public final class PhoneModel {
         guard let link, mayTalk() else { return nil }
         do { return try await link.describe(words, agent: agent, from: look ?? self.look(of: agent)) } catch {
             if isCurrent(link) { problem = Self.describe(error) }
+            return nil
+        }
+    }
+
+    // MARK: Voices
+
+    /// What this computer can speak with, the copies first and then what is already there.
+    public private(set) var voices: [Voice] = []
+    /// What each agent speaks with, by id.
+    private var chosenVoices: [String: Voice] = [:]
+    public private(set) var cloning: Cloning?
+    public private(set) var packs: VoicePacks?
+    /// The owner's Personal Voices on this phone, once iOS lets the app see them.
+    public internal(set) var personalVoices: [Voice] = []
+
+    private func personalKey(_ agent: String) -> String { "personal-voice-\(chosen ?? "")-\(agent)" }
+
+    /// The Personal Voice this phone speaks with for an agent. The computer knows nothing of it.
+    func personal(_ agent: String) -> String? {
+        _ = voiceChanges
+        return settings.string(forKey: personalKey(agent))
+    }
+
+    public func voice(of agent: String) -> Voice? {
+        if let id = personal(agent) { return personalVoices.first { $0.id == id } ?? Voice(engine: Voice.personal, id: id, name: "Personal Voice") }
+        return chosenVoices[agent]
+    }
+
+    public func loadVoices() async {
+        guard let link else { return }
+        async let all = link.voices()
+        async let chosen = link.chosenVoices()
+        async let cloning = link.cloning()
+        async let packs = link.voicePacks()
+        do {
+            let got = try await (all, chosen, cloning, packs)
+            guard isCurrent(link) else { return }
+            let offered = got.0.filter(\.isOffered)
+            voices = offered.filter(\.isClone) + offered.filter { !$0.isClone && $0.isHere } + (got.3.available ? offered.filter { !$0.isHere } : [])
+            (chosenVoices, self.cloning, self.packs) = (got.1, got.2, got.3)
+        } catch { if isCurrent(link), !Task.isCancelled { problem = Self.describe(error) } }
+    }
+
+    /// True when it was kept.
+    @discardableResult
+    public func speak(with voice: Voice, agent: String) async -> Bool {
+        if voice.isPersonal {
+            settings.set(voice.id, forKey: personalKey(agent))
+        } else {
+            guard let kept = await ask({ try await $0.choose(voice, agent: agent) }) else { return false }
+            settings.removeObject(forKey: personalKey(agent))
+            chosenVoices[agent] = kept
+        }
+        voiceChanges += 1
+        return true
+    }
+
+    /// Settings are not watched, so this tells the screens to look again.
+    private var voiceChanges = 0
+
+    /// A few words in this voice.
+    public func sample(_ voice: Voice) async -> Data? {
+        guard let heard = await ask({ try await $0.sample(voice) }) else { return nil }
+        if heard == nil { problem = "This voice can't speak on your computer right now." }
+        return heard
+    }
+
+    public func download(_ want: VoicePacks.Want) async {
+        guard packs?.job?.isRunning != true, let now = await ask({ try await $0.download(want) }) else { return }
+        packs = now
+        await followDownload()
+    }
+
+    /// Until the download ends. It goes on when nobody follows it.
+    public func followDownload() async {
+        while packs?.job?.isRunning == true, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(700))
+            guard !Task.isCancelled, let now = await ask({ try await $0.voicePacks() }) else { return }
+            packs = now
+        }
+        if !Task.isCancelled { await loadVoices() }
+    }
+
+    public func cancelDownload() async { if await ask({ try await $0.cancelDownload() }) != nil { await loadVoices() } }
+
+    public func remove(_ want: VoicePacks.Want) async {
+        guard let now = await ask({ try await $0.remove(want) }) else { return }
+        packs = now
+        await loadVoices()
+    }
+
+    public func startClone(_ name: String, mine: Bool) async -> Reading? { await ask { try await $0.startClone(name, mine: mine) } }
+
+    /// Give one read text to the computer. Throws in words for the reader when it has to be read again.
+    func read(_ reading: Reading, page: Int, heard: String, sound: Data) async throws -> Voice? {
+        guard let link else { throw LinkError.unreachable }
+        return try await link.read(reading, page: page, heard: heard, sound: sound)
+    }
+
+    /// The texts are not read to the end.
+    public func stopClone() { Task { [link] in try? await link?.stopClone() } }
+
+    public func deleteClone(_ id: String) async {
+        if await ask({ try await $0.deleteClone(id) }) != nil { await loadVoices() }
+    }
+
+    /// Ask the computer. What goes wrong is shown, and what another computer answers late is dropped.
+    private func ask<T>(_ what: (any HeronLink) async throws -> T) async -> T? {
+        guard let link else { return nil }
+        do {
+            let answer = try await what(link)
+            return isCurrent(link) ? answer : nil
+        } catch {
+            if isCurrent(link), !(error is CancellationError) { problem = Self.describe(error) }
             return nil
         }
     }
