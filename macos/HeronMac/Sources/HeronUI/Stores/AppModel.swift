@@ -112,6 +112,8 @@ public final class AppModel {
     /// Agent Link: the switch, Pause, "Not now", presence and hands-free listening, and the alerts Heron says on its own.
     public let link: AgentLinkStore
     public let settings: SettingsStore
+    /// "Keep working while I'm away" (Settings › General).
+    public let keepWorking: KeepWorkingStore
     /// "Heron needs you in the browser": a run waiting for the owner on a CAPTCHA, a code, a passkey or a sign-in.
     public let browserHandoff: BrowserHandoffStore
     /// Settings › Permissions › Saved logins.
@@ -170,7 +172,7 @@ public final class AppModel {
     public init(client: any CoreClientProtocol, preferences: DisplayPreferences? = nil,
                 userFirstName: String? = nil, notifier: (any NotificationPosting)? = nil, watchProbe: (any WatchProbe)? = nil,
                 audio: AudioOut? = nil, capture: (any TalkCapture)? = nil, link: AgentLinkStore? = nil,
-                urlOpener: URLOpener = URLOpener(),
+                urlOpener: URLOpener = URLOpener(), keepWorkingSystem: (any KeepWorkingSystem)? = nil,
                 now: @escaping () -> Date = Date.init) {
         self.client = client
         self.notifier = notifier
@@ -217,6 +219,7 @@ public final class AppModel {
         call = CallStore(voice: voice, audio: voiceOut, client: client, now: now)
         self.urlOpener = urlOpener
         settings = SettingsStore(client: client)
+        keepWorking = KeepWorkingStore(client: client, system: keepWorkingSystem)
         browserHandoff = BrowserHandoffStore(client: client)
         savedLogins = SavedLoginsStore(client: client)
         settings.installer.openURL = { [urlOpener] in urlOpener.open($0) }
@@ -227,7 +230,13 @@ public final class AppModel {
         watch.isHeronPaused = { [weak self] in self?.paused ?? false }
         chat.startInCopy = { [weak self] words in try await self?.copies.startIfAsked(for: words) }
         chat.onOtherApproval = { [weak self] event in self?.addToFeed(event) }
-        organism.onFollow = { [weak self] session in Task { await self?.chat.open(id: session) } }
+        chat.onApprovalLeft = { [weak self] request in self?.approvals.add(request) }
+        organism.onFollow = { [weak self] session in
+            Task {
+                await self?.chat.open(id: session)
+                await self?.sortLiveApprovals()
+            }
+        }
         organism.onCommand = { [weak self] command in
             Task { [weak self] in
                 guard let self else { return }
@@ -342,6 +351,7 @@ public final class AppModel {
         }
         await loadedPersona
         hasBootstrapped = true
+        await keepWorking.load()
         if state != nil, !needsFirstRun, !showsRiskNoticeSheet, !preferences.sawWayAround { showsWayAround = true }
         if needsFirstRun {
             firstRun.greet(today.userFirstName, known: false)
@@ -392,7 +402,7 @@ public final class AppModel {
     }
 
     public func finishFirstRun(opening destination: Destination = .today) async {
-        await firstRun.finish()
+        guard await firstRun.finish() else { return }
         preferences.setupLeftovers = openNextSteps
         needsFirstRun = false
         isRerunningSetup = false
@@ -519,7 +529,7 @@ public final class AppModel {
         switch event.kind {
         case .approval:
             // The guide's first job is asked about in the guide.
-            if selection == .chat || showsSetup, chat.isStartingTurn || event.sessionID == chat.currentSessionID {
+            if selection == .chat || showsSetup, chat.isHoldingEvents || event.sessionID == chat.currentSessionID {
                 // A held approval that turns out not to be this conversation's comes back through `onOtherApproval`.
                 chat.handle(event)
             } else {
@@ -720,7 +730,7 @@ public final class AppModel {
     /// After `resync`: reloads the open conversation and the parked approvals, then the approvals runs are
     /// waiting on now, since the events that announced them are not replayed.
     public func resynchronize() async {
-        if let id = chat.currentSessionID { await chat.open(id: id) }
+        if let id = chat.openOrOpeningID { await chat.open(id: id) }
         await approvals.load()
         await sortLiveApprovals()
     }
@@ -729,7 +739,7 @@ public final class AppModel {
     private func sortLiveApprovals() async {
         guard let live = try? await client.liveApprovals() else { return }
         var others: [ApprovalRequest] = []
-        for request in live {
+        for request in live where request.id != chat.liveApproval?.id {
             if selection == .chat, request.sessionID == chat.currentSessionID { chat.restore(liveApproval: request) } else { others.append(request) }
         }
         approvals.replaceLive(with: others)
@@ -783,13 +793,12 @@ public final class AppModel {
     public func openConversation(_ id: String) async {
         selection = .chat
         await chat.open(id: id)
-    }
-
-    /// Opens a chat that has been working on its own (a team's, one in a copy), with what it may be waiting on: that event came before this chat was open.
-    public func openTeam(_ id: String) async {
-        await openConversation(id)
+        // What it may be waiting on: that event came before this chat was open.
         await sortLiveApprovals()
     }
+
+    /// Opens a chat that has been working on its own (a team's, one in a copy).
+    public func openTeam(_ id: String) async { await openConversation(id) }
 
     /// Unfinished sessions are ticked as a source of offers, but Heron may not look for them yet.
     public var offersNeedSessions: Bool {
@@ -800,7 +809,6 @@ public final class AppModel {
     public func continueInherited(_ session: InheritedSession, account: String? = nil) async {
         guard let id = await inherit.resume(session, account: account) else { return }
         await openConversation(id)
-        await sortLiveApprovals()
     }
 
     /// Schedules › History › Open transcript. A run whose conversation was deleted has nothing to open.
@@ -834,14 +842,24 @@ public final class AppModel {
         await chat.send(TodayStore.prepPrompt, title: TodayStore.prepTitle(now: now()))
     }
 
+    /// Why Pause or the permission mode did not change, shown as a banner until it is closed or the next try works.
+    public private(set) var actionError: String?
+    public func dismissActionError() { actionError = nil }
+
     public func setPaused(_ paused: Bool) async {
-        try? await client.setPaused(paused)
+        do {
+            try await client.setPaused(paused)
+            actionError = nil
+        } catch { actionError = "Heron couldn't be \(paused ? "paused" : "resumed"). \(describe(error))" }
         await refreshState()
         await today.load()
     }
 
     public func setMode(_ mode: PermissionMode) async {
-        try? await client.setMode(mode)
+        do {
+            try await client.setMode(mode)
+            actionError = nil
+        } catch { actionError = "The permission mode didn't change. \(describe(error))" }
         await refreshState()
     }
 

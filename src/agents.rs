@@ -138,6 +138,8 @@ impl NamedAgent {
     }
 }
 
+/// Whether an agent can be saved and what it may do can be read. Its voice is left out: one this Mac can't play is spoken
+/// with the Mac's own, and `set_voice` checks a new choice.
 pub fn validate(agent: &NamedAgent) -> Result<()> {
     if agent.id == "heron" {
         bail!("heron is the default agent");
@@ -165,7 +167,6 @@ pub fn validate(agent: &NamedAgent) -> Result<()> {
         bail!("bad_agent mode_ceiling");
     }
     agent.identity.validate()?;
-    crate::voices::validate_voice(&agent.voice, false)?;
     if let Some(model) = &agent.model {
         crate::job_opts::check_model_pin(model).map_err(|_| anyhow::anyhow!("bad_agent model"))?;
     }
@@ -218,12 +219,16 @@ pub fn id_from_name(name: &str) -> String {
 
 /// Save a new agent. The id comes from the name. A name already used is refused.
 pub fn create(store: &Store, name: &str, instructions: &str, mode_ceiling: &str, call_names: Vec<String>) -> Result<NamedAgent> {
-    let id = id_from_name(name);
-    if id.is_empty() || id == "heron" {
+    let mut id = id_from_name(name);
+    if name.trim().is_empty() || id == "heron" {
         bail!("bad_agent name");
     }
     let others = load(store)?;
-    if others.iter().any(|a| a.id == id) {
+    // A name in another script has no id of its own, and "Zoë" would share "zo" with "Zo".
+    if id.is_empty() || others.iter().any(|a| a.id == id) {
+        id = format!("agent-{}", &crate::util::sha256_hex(name.trim().to_lowercase().as_bytes())[..12]);
+    }
+    if others.iter().any(|a| a.id == id || a.name.trim().to_lowercase() == name.trim().to_lowercase()) {
         bail!("name_taken");
     }
     // A voice of its own from the start, so the owner can tell who is talking.
@@ -708,6 +713,34 @@ mod tests {
             agent.model = Some(bad.into());
             assert!(validate(&agent).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_name_in_any_script_gets_an_agent_of_its_own() {
+        let store = Store::in_memory().unwrap();
+        let make = |name: &str| create(&store, name, "", "ask", vec![name.into()]);
+        assert_eq!(make("Zo").unwrap().id, "zo");
+        let ids: Vec<String> = ["李雷", "Мария", "علي", "Zoë"].iter().map(|n| make(n).unwrap().id).collect();
+        assert!(ids.iter().all(|id| id.starts_with("agent-")), "{ids:?}");
+        assert_eq!(list(&store).unwrap().len(), 5);
+        for again in ["李雷", " мария ", "zoë", "ZO"] {
+            assert!(make(again).unwrap_err().to_string().contains("name_taken"), "{again}");
+        }
+        for bad in ["", "  ", "Heron"] {
+            assert!(make(bad).unwrap_err().to_string().contains("bad_agent"), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_voice_this_mac_cannot_play_changes_nothing_else() {
+        let store = Store::in_memory().unwrap();
+        let mut agent = mango();
+        agent.voice = crate::voices::AgentVoice { engine: "kokoro".into(), voice_id: "no_longer_there".into() };
+        agent.mode_ceiling = "auto".into();
+        save(&store, &agent).unwrap();
+        assert!(narrowing(&agent).is_ok(), "it keeps its own ceiling");
+        assert_eq!(update(&store, "mango", "Papaya", None, None, vec![]).unwrap().voice, agent.voice);
+        assert!(set_voice(&store, "mango", agent.voice, false).is_err(), "it can't be chosen");
     }
 
     #[test]

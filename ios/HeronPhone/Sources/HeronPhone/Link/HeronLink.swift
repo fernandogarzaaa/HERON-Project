@@ -33,6 +33,10 @@ public protocol HeronLink: Sendable {
     func drawUp(_ words: String, from draft: BotDraft?) async throws -> DrawnBot
     /// Add the bot, and return its id. It always asks first: what it may do is not the phone's to say.
     func add(_ bot: BotDraft) async throws -> String
+    /// Chats where several bots work together, the one that changed last first.
+    func teams() async throws -> [TeamChat]
+    /// Put bots together on a job, by their ids. Returns their chat.
+    func startTeam(_ job: String, bots: [String]) async throws -> String
     /// The models set up on the computer, and what each bot answers with.
     func models() async throws -> ModelMenu
     /// Every model one account offers. The computer asks for them.
@@ -354,6 +358,12 @@ public actor ComputerLink: HeronLink {
     public func drawUp(_ words: String, from draft: BotDraft?) async throws -> DrawnBot { try await think(DrawnBot.self, "/team/bots/describe", BotWish(words: words, draft: draft)) }
     public func add(_ bot: BotDraft) async throws -> String { try Wire.decode(Added.self, try await call("/team/bots", body: JSONEncoder().encode(bot))).id }
 
+    private struct TeamWish: Encodable { var goal: String; var agents: [String] }
+    private struct TeamStarted: Decodable { var sessionId: String }
+
+    public func teams() async throws -> [TeamChat] { try await get(TeamList.self, "/teams").teams }
+    public func startTeam(_ job: String, bots: [String]) async throws -> String { try Wire.decode(TeamStarted.self, try await call("/teams", body: JSONEncoder().encode(TeamWish(goal: job, agents: bots)))).sessionId }
+
     public func models() async throws -> ModelMenu { try await get(ModelMenu.self, "/team/models") }
     public func models(of account: String) async throws -> [String] { try await get(Offer.self, "/team/models/\(account)").models }
     public func switchModel(of bot: String, to pick: ModelPick) async throws { _ = try await call("/team/bots/\(bot)/model", body: JSONEncoder().encode(pick)) }
@@ -372,11 +382,11 @@ public actor ComputerLink: HeronLink {
     private struct Utterance: Encodable {
         struct Span: Encodable { var start_ms: Int64; var end_ms: Int64 }
         var text: String; var source = "talk"; var agent_id: String; var session_id: String?
-        var utterance: Span; var heron_speaking = false; var call = true; var interrupted: Bool
+        var utterance: Span; var heron_speaking = false; var call = true; var interrupted: Bool; var screen: String
     }
 
     public func say(_ said: Said) async throws -> AsyncThrowingStream<HeronEvent, Error> {
-        let body = Utterance(text: said.text, agent_id: said.agent, session_id: said.session, utterance: .init(start_ms: said.start, end_ms: said.end), interrupted: said.interrupted)
+        let body = Utterance(text: said.text, agent_id: said.agent, session_id: said.session, utterance: .init(start_ms: said.start, end_ms: said.end), interrupted: said.interrupted, screen: said.inCar ? "car" : "phone")
         var request = Self.request(try await address(), "/voice/utterance", key: computer.key, body: try JSONEncoder().encode(body))
         // An answer may take a while to begin. The computer keeps the connection alive meanwhile.
         request.timeoutInterval = 120

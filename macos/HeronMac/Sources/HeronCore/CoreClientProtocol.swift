@@ -81,6 +81,8 @@ public protocol CoreClientProtocol: Sendable {
     func addMemory(content: String, kind: String, source: String, confirmed: Bool) async throws -> Int  // POST /api/memories
     func confirmMemory(id: Int) async throws                                 // POST /api/memories/{id}/confirm
     func deleteMemory(id: Int) async throws                                  // DELETE /api/memories/{id}
+    /// `POST /api/memories/{id}/restore`: puts back the memory deleted last, as it was. `CoreError.notFound` when the core no longer has it.
+    func restoreMemory(id: Int) async throws
     /// `POST /api/memories/{id}/revise {"content"}`: new wording that keeps the memory's standing (one still waiting for the
     /// owner keeps waiting). The old wording is kept as history. Returns the id of the current row.
     func reviseMemory(id: Int, content: String) async throws -> Int          // POST /api/memories/{id}/revise
@@ -144,7 +146,9 @@ public protocol CoreClientProtocol: Sendable {
     // Settings
     func settings() async throws -> CoreSettings                             // GET /api/settings
     func setUnattendedSubscription(_ allowed: Bool) async throws             // POST /api/settings
+    func setSwitchAccounts(_ on: Bool) async throws                          // POST /api/settings
     /// `conversations_expire_after_days`: 0, 7, 30 or 90. The core refuses any other value.
+    func setKeepWorking(_ on: Bool) async throws                             // POST /api/settings
     func setConversationsExpireAfterDays(_ days: Int) async throws           // POST /api/settings
     func setCLIModel(_ model: String) async throws                           // POST /api/settings
     /// Saves an API-key endpoint: `base_url`, `model`, and `api_key` when one is given (write-only; the core keeps it in

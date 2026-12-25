@@ -21,6 +21,14 @@
 	</array>
 	<key>HeronGroup</key>
 	<string>group.$(HERON_PHONE_ID)</string>
+	<!-- What Siri also takes for the app's name. -->
+	<key>INAlternativeAppNames</key>
+	<array>
+		<dict>
+			<key>INAlternativeAppName</key>
+			<string>Heron</string>
+		</dict>
+	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<!-- The owner's computer may be at any address, and it makes its own certificate, which iOS would refuse.
@@ -49,6 +57,26 @@
 	<string>When you ask about your reminders, $(APP_NAME) reads the open ones and sends them to your computer and the AI it uses. It adds a reminder only after you say yes to it.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>$(APP_NAME) turns what you say into words on this phone. Of a call, your computer gets the words and not the sound.</string>
+	<!-- The car's screen. It stays asleep until Apple has granted the CarPlay entitlement: docs/features/carplay.md. -->
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<true/>
+		<key>UISceneConfigurations</key>
+		<dict>
+			<key>CPTemplateApplicationSceneSessionRoleApplication</key>
+			<array>
+				<dict>
+					<key>UISceneClassName</key>
+					<string>CPTemplateApplicationScene</string>
+					<key>UISceneConfigurationName</key>
+					<string>Car</string>
+					<key>UISceneDelegateClassName</key>
+					<string>$(PRODUCT_MODULE_NAME).CarSceneDelegate</string>
+				</dict>
+			</array>
+		</dict>
+	</dict>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>UIBackgroundModes</key>
