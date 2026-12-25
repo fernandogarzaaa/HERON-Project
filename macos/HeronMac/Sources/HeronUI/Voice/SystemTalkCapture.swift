@@ -40,6 +40,8 @@ public final class SystemTalkCapture: TalkCapture, @unchecked Sendable {
         guard let recognizer = SFSpeechRecognizer(), recognizer.supportsOnDeviceRecognition else {
             throw VoiceSessionError.unavailable
         }
+        // One listener at a time: whatever was open closes first.
+        if lock.withLock({ self.ears }) != nil { stop() }
         let ears = CallEars(recognizer: recognizer, onWords: onWords, onUtterance: onUtterance, onProblem: onProblem)
         let engine = try openMicrophone { ears.hear($0) }
         ears.open()
