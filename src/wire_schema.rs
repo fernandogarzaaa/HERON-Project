@@ -95,6 +95,7 @@ pub struct CoreStateWire {
     pub model: String,
     pub model_label: Option<String>,
     pub mode: String,
+    pub unrestricted: bool,
     pub workspace: String,
     pub paused: bool,
     pub waiting: i64,
@@ -470,6 +471,7 @@ pub struct LocalCalendarEventWire {
     pub end: Option<i64>,
     pub all_day: bool,
     pub location: String,
+    pub reply: String,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -534,6 +536,9 @@ pub struct CoreSettingsWire {
     pub egress: String,
     pub egress_allow: Vec<String>,
     pub deny_local_ports: Vec<i64>,
+    pub work_folders: Vec<String>,
+    pub ask_outside_sandbox: bool,
+    pub unrestricted: bool,
     pub max_repeats: i64,
     pub voice_engine: String,
     pub voice_id: String,

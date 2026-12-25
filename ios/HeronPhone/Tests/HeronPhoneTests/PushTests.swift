@@ -46,6 +46,16 @@ final class PushTests: XCTestCase {
         XCTAssertFalse(note.isFresh())
     }
 
+    func testACallThatComesTooLateIsAMissedOne() throws {
+        let sent = Date(timeIntervalSince1970: 1_000)
+        let note = try JSONDecoder().decode(PushNote.self, from: Data(#"{"kind":"call","title":"Heron is calling","body":"Your morning call","session":"","level":"time-sensitive","computer":"one","at":1000,"ring":"a1"}"#.utf8))
+        XCTAssertEqual(note.now(sent.addingTimeInterval(5)), note)
+        let late = note.now(sent.addingTimeInterval(60))
+        XCTAssertEqual([late.kind.rawValue, late.title, late.body, late.level], ["missed_call", "Missed call", "Your morning call", "passive"])
+        let target = try XCTUnwrap(PushTarget(["heron-note": note.payload]))
+        XCTAssertEqual([target.kind.rawValue, target.ring, target.session], ["call", "a1", nil])
+    }
+
     func testOnlyThePairedComputersKeyOpensANotification() throws {
         let note = try XCTUnwrap(PushNote.open(box, keys: ["other": Data(repeating: 1, count: 32), "mac-1": key]))
         XCTAssertEqual([note.kind.rawValue, note.title, note.body, note.session, note.level, note.computer], ["needs", "Willow needs your answer", "npm install sharp", "s1", "time-sensitive", "mac-1"])

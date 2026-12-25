@@ -83,12 +83,22 @@ fn text(v: &str) -> String {
     v.replace("\\n", " ").replace("\\N", " ").replace("\\,", ",").replace("\\;", ";").replace("\\\\", "\\").trim().to_string()
 }
 
+/// An `ATTENDEE` line's address and answer. A name in quotes can hold any sign, so it is left out first.
+fn attendee(line: &str) -> (String, String) {
+    let plain: String = line.split('"').step_by(2).collect();
+    let (params, who) = plain.split_once(':').unwrap_or((&plain, ""));
+    // No answer means the same as "needs action" (RFC 5545, 3.2.12).
+    let answer = params.split(';').find_map(|p| p.strip_prefix("PARTSTAT=")).unwrap_or("NEEDS-ACTION");
+    (organizer_email(who), answer.to_string())
+}
+
 #[derive(Default)]
 struct Raw {
     uid: String,
     title: String,
     location: String,
     organizer: String,
+    attendees: Vec<(String, String)>,
     start: Option<Time>,
     end: Option<i64>,
     rule: String,
@@ -298,6 +308,7 @@ pub(super) fn parse(feed: &str, now: i64) -> Vec<Event> {
             "DTSTART" => e.start = time(params, value),
             "DTEND" => e.end = time(params, value).map(|t| t.moment),
             "ORGANIZER" => e.organizer = organizer_email(value),
+            "ATTENDEE" => e.attendees.push(attendee(&line)),
             _ => {}
         }
     }
@@ -312,7 +323,7 @@ pub(super) fn parse(feed: &str, now: i64) -> Vec<Event> {
             continue;
         }
         let length = e.end.map(|end| end - start.moment);
-        let one = |moment: i64, repeats: &str| Event { uid: e.uid.clone(), title: e.title.clone(), start: moment, end: length.map(|l| moment + l), all_day: start.all_day, location: e.location.clone(), repeats: repeats.to_string(), organizer: e.organizer.clone() };
+        let one = |moment: i64, repeats: &str| Event { uid: e.uid.clone(), title: e.title.clone(), start: moment, end: length.map(|l| moment + l), all_day: start.all_day, location: e.location.clone(), repeats: repeats.to_string(), organizer: e.organizer.clone(), attendees: e.attendees.clone() };
         match rule(&e.rule, start.zone).filter(|_| e.replaces.is_none()) {
             Some(r) => {
                 let mut without: HashSet<i64> = e.without.iter().copied().collect();
