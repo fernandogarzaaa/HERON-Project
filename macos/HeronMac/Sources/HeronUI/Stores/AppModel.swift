@@ -830,8 +830,9 @@ public final class AppModel {
     }
 
     /// AI sessions › Continue: goes on with the session in a new conversation and opens it.
-    public func continueInherited(_ session: InheritedSession, account: String? = nil) async {
-        guard let id = await inherit.resume(session, account: account) else { return }
+    public func continueInherited(_ session: InheritedSession, account: String? = nil, copy: Bool = false) async {
+        guard let id = await inherit.resume(session, account: account, copy: copy) else { return }
+        if copy { await copies.load() }
         await openConversation(id)
     }
 
