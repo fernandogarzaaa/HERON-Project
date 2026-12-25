@@ -78,8 +78,8 @@ public actor DemoLink: HeronLink {
     private static func plans() -> [Jobs.Job] {
         func at(_ hour: Int) -> Double? { Calendar.current.nextDate(after: .now, matching: DateComponents(hour: hour, minute: 0), matchingPolicy: .nextTime)?.timeIntervalSince1970 }
         return [
-            .init(id: 1, name: "Morning news", kind: .repeats, when: "Every weekday", on: true, next: at(8), last: Date.now.timeIntervalSince1970 - 40_000, result: "Three things today: rain until noon, your train is on time, and the review moved to ten.", mayResume: false, running: false),
-            .init(id: 2, name: "Tidy the downloads folder", kind: .repeats, when: "Every Sunday", on: true, next: at(18), last: nil, result: nil, mayResume: false, running: false),
+            .init(id: 1, name: "Morning news", kind: .repeats, when: "Every day", on: true, next: at(8), last: Date.now.timeIntervalSince1970 - 40_000, result: "Three things today: rain until noon, your train is on time, and the review moved to ten.", mayResume: false, running: false),
+            .init(id: 2, name: "Tidy the downloads folder", kind: .repeats, when: "Every day", on: true, next: at(18), last: nil, result: nil, mayResume: false, running: false),
             .init(id: 3, name: "Sum up mail from the school", kind: .event, when: "When an email arrives from or about \"school\"", on: true, next: nil, last: nil, result: nil, mayResume: false, running: false),
         ]
     }

@@ -25,6 +25,8 @@ pub struct Schedule {
 
 /// Under this and a job's id: a phone paused it.
 const PHONE_PAUSED: &str = "phone_paused:";
+/// These marks in `kv`. A restore drops them: it switches jobs off, and a phone must not switch those on.
+pub(crate) const PHONE_PAUSED_JOBS: &str = "k GLOB 'phone_paused:*'";
 
 fn phone_paused(id: i64) -> String {
     format!("{PHONE_PAUSED}{id}")

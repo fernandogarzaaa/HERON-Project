@@ -125,6 +125,8 @@ final class IncomingCallTests: XCTestCase {
         let preview = PreviewCoreClient(), speaker = FakePlaybackEngine()
         let audio = AudioOut(client: preview, engine: speaker, system: FakeSystemVoice())
         let call = CallStore(voice: VoiceStore(capture: FakeTalkCapture()), audio: audio, client: preview, now: { Date(timeIntervalSince1970: 1) })
+        // Without this it is over before anyone looks.
+        speaker.holdPlayback()
         await call.start(agent: "heron", name: "Heron", opening: "Two things today.")
         XCTAssertTrue(call.isOn)
         await settle { audio.saying != nil }

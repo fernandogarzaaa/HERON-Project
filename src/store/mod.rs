@@ -30,6 +30,7 @@ pub use memory::MemoryItem;
 pub use tasks::Task;
 pub use approvals::ParkedApproval;
 pub use schedules::Schedule;
+pub(crate) use schedules::PHONE_PAUSED_JOBS;
 pub use inbox::InboxItem;
 pub use knowledge::KnowledgeItem;
 pub use suggestions::{Card, NewCard, Suggestion, SuggestionRule};
@@ -1883,7 +1884,7 @@ pub(crate) mod upgrade_tests {
         let s = Store::in_memory().unwrap();
         let text = shape(&s.db()).join("\n");
         let fingerprint: String = Sha256::digest(text.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
-        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (16, "65091a9ec459eab1"), "the schema is now:\n{text}");
+        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (17, "ec3d17bbec45dcb7"), "the schema is now:\n{text}");
     }
 
     fn parked(s: &Store, n: usize) -> i64 {

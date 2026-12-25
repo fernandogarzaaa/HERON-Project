@@ -558,6 +558,7 @@ pub(super) async fn get_usage(State(st): super::S) -> super::ApiResult {
     out["session"] = serde_json::to_value(st.app.usage.lock().unwrap().clone()).unwrap_or_default();
     out["background_owner"] = json!(st.app.holds_background_work());
     out["demo"] = json!(crate::llm::is_demo(&cfg));
+    out["spending"] = json!(crate::spending::report(&st.app.store, &cfg)?);
     // Where the provider can say how much credit is left, show that too (OpenRouter can).
     if is_openrouter(&cfg.llm.base_url) {
         if let Some(key) = cfg.api_key() {
@@ -600,6 +601,14 @@ pub(super) async fn set_usage(State(st): super::S, Json(b): Json<Value>) -> supe
     get_usage(State(st)).await
 }
 
+/// Set or remove spending limits, and prices of models Heron does not know.
+async fn set_spending(State(st): super::S, headers: HeaderMap, Json(change): Json<crate::spending::Change>) -> super::ApiResult {
+    super::connectors::local_connector_admin(&st, &headers)?;
+    crate::spending::change(&st.app.store, change).map_err(|e| super::bad(&format!("{e:#}")))?;
+    st.app.store.audit("usage", "spending.limits", &serde_json::to_string(&crate::spending::limits(&st.app.store)?).unwrap_or_default(), "user-local", "");
+    get_usage(State(st)).await
+}
+
 pub(super) fn routes() -> Router<Arc<super::ServerState>> {
     Router::new()
         .route("/state", get(get_state))
@@ -616,6 +625,7 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
         .route("/tools", get(list_tools))
         .route("/tools/{name}", post(set_tool))
         .route("/usage", get(get_usage).post(set_usage))
+        .route("/usage/spending", post(set_spending))
         .route("/settings", get(get_settings).post(set_settings))
         .route("/risk-notice", get(get_risk_notice).post(accept_risk_notice))
         .route("/toolchain", get(get_toolchain))

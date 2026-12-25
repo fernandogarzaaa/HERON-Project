@@ -1074,6 +1074,7 @@ mod tests {
         assert_eq!(app.store.knowledge_count("calendar_local"), 1, "a refused sync changes nothing");
     }
 
+
     fn local_mail(id: &str, subject: &str, date: i64, account: &str) -> LocalMail {
         LocalMail { id: id.into(), from: "Dana <dana@example.com>".into(), subject: subject.into(), date, account: account.into(), body: "Please pay the invoice.".into() }
     }

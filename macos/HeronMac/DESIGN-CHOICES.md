@@ -32,8 +32,9 @@
 *   **The `approval` event carries `tainted`, but no outside source (U4b update).** The core's `approval` event has a `tainted` flag (`src/server.rs`, recorded in `events-approval.jsonl`), so `CoreClient` decodes it. It sends no name for the outside source, so `outsideSource` stays nil on a live approval and the sheet uses its generic wording. Showing the source needs a core change, which U4b may not make.
 *   **"High risk" is the core's `high()` set plus `external` and `egress`.** The visual doc says high risk means "sends, deletes, spends, can't be undone"; the core's `high()` does not include external writes or network egress, but a sent email can't be undone.
 *   **The primary button on a high-risk sheet is named from the tool ("Send", "Delete", "Pay") and falls back to "Do it".** The doc forbids a bare "Allow" there and names no fallback.
-*   **Impact lines come from the effect label.** The doc shows examples only; the lines in `ApprovalCopy.impact` are plain-word summaries per label, and say "you can undo it" only for writes, where the core offers `/api/undo`.
-*   **Esc on a normal sheet means "Don't allow"; on a high-risk sheet Return does.** Closing a sheet without an answer would leave the run waiting, and Return must never approve a high-risk action.
+*   **Impact lines come from the effect label, and undo is promised only where there is one.** The doc shows examples only; the lines in `ApprovalCopy` are plain-word summaries per label.
+*   **Esc always means "Don't allow", and Return only allows a simple action.** Closing a sheet without an answer would leave the run waiting. For a high-risk action, a command, anything after outside content, and a card that can't show the whole action, Return means "Don't allow" too, so allowing takes a click.
+*   **No key answers in the first second.** A sheet can open while someone is typing in the message box.
 *   **An approval for the open conversation shows as a sheet only while Chat is the visible destination.** Otherwise it goes to the Inbox feed and the sidebar count, so a sheet never opens over a screen the user isn't looking at.
 
 ### Screens
