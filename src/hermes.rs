@@ -280,6 +280,8 @@ mod tests {
     #[cfg(unix)]
     use std::os::unix::fs::symlink;
 
+    // Skills cannot be written on Windows at all yet, so there is nothing to replace there.
+    #[cfg(unix)]
     #[test]
     fn an_imported_skill_does_not_replace_the_owners_skill_of_that_name() {
         let dir = tempfile::tempdir().unwrap();
