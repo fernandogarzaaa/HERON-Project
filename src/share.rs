@@ -113,7 +113,7 @@ fn private(call: &Call) -> Option<(String, String)> {
     let (key, name) = match call.tool {
         "recall" | "recall_unconfirmed" | "task_list" => ("memories", "your memories and tasks"),
         "session_search" | "recent_activity" => ("conversations", "your other conversations and recent work"),
-        "search_knowledge" | "upcoming_events" | "read_meeting" | "list_bills" | "list_follow_ups" => ("sources", "your mail, calendar, calls, bills and documents"),
+        "search_knowledge" | "read_my_file" | "upcoming_events" | "read_meeting" | "list_bills" | "list_follow_ups" => ("sources", "your mail, calendar, calls, bills and documents"),
         "list_artifacts" | "read_artifact" => ("artifacts", "the documents and pages your bots made"),
         crate::reach::LOOK => ("phone", "your iPhone's calendar, reminders, contacts and location"),
         _ => return None,
@@ -892,7 +892,7 @@ mod tests {
         show::ask_first(&ctx.store, "t").unwrap();
         let place = std::path::Path::new("/srv/open/a.txt");
         let call = |tool: &'static str, effect| Call { tool, summary: "x", effect, read_target: (effect == Effect::OutsideRead).then_some(place) };
-        for (tool, effect) in [("recall", Effect::LocalRead), ("session_search", Effect::LocalRead), ("search_knowledge", Effect::LocalRead), ("list_bills", Effect::LocalRead), ("list_follow_ups", Effect::LocalRead), ("read_artifact", Effect::LocalRead), ("phone_look", Effect::LocalRead), ("read_file", Effect::OutsideRead), ("shell", Effect::LocalRead), ("task_add", Effect::LocalStateWrite)] {
+        for (tool, effect) in [("recall", Effect::LocalRead), ("session_search", Effect::LocalRead), ("search_knowledge", Effect::LocalRead), ("read_my_file", Effect::LocalRead), ("list_bills", Effect::LocalRead), ("list_follow_ups", Effect::LocalRead), ("read_artifact", Effect::LocalRead), ("phone_look", Effect::LocalRead), ("read_file", Effect::OutsideRead), ("shell", Effect::LocalRead), ("task_add", Effect::LocalStateWrite)] {
             assert_eq!(policy.decide(&call(tool, effect), &own), Verdict::Allow, "{tool} elsewhere");
             assert_eq!(policy.decide(&call(tool, effect), &ctx), Verdict::Ask, "{tool}");
         }

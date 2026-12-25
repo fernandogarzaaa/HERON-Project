@@ -123,6 +123,7 @@ Every CLI runs under the same containment on macOS:
    `USER`, `TMPDIR`, `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and
    `SSL_CERT_FILE` (those that are set), its config-folder variable
    (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`) when set, and, for claude-cli,
+   `CLAUDE_CODE_TMPDIR` pointing at the private run folder, and
    `DISABLE_AUTOUPDATER=1` and `DISABLE_FEEDBACK_COMMAND=1`, which keep it
    from updating itself past its tested version. API-key variables are passed
    only to providers listed in `cli_allow_api_key`.

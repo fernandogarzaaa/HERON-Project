@@ -674,7 +674,13 @@ fn seal_untrusted_preview(tool: &str, original: &str, preview: String, tainted: 
 
 impl Agent {
     fn ctx(&self, session_id: &str) -> ToolCtx {
-        ToolCtx { workspace: self.workspace.clone(), store: self.store.clone(), memory: self.memory.clone(), session_id: session_id.to_string(), cfg: self.cfg.clone(), tainted: Default::default(), seen_urls: Default::default(), from_phone: self.policy.is_for_phone() }
+        // The owner's other work folders are for their own work: what someone else wrote asks about them as
+        // about any folder.
+        let mut cfg = self.cfg.clone();
+        if !cfg.agent.work_folders.is_empty() && crate::show::borrowed(&self.store, session_id) {
+            Arc::make_mut(&mut cfg).agent.work_folders.clear();
+        }
+        ToolCtx { workspace: self.workspace.clone(), store: self.store.clone(), memory: self.memory.clone(), session_id: session_id.to_string(), cfg, tainted: Default::default(), seen_urls: Default::default(), from_phone: self.policy.is_for_phone() }
     }
 
     pub fn tool_ctx(&self, session_id: &str) -> ToolCtx {
@@ -4739,6 +4745,23 @@ pub(crate) mod tests {
         assert!(s.messages[2].text().contains(GATE_RUNNING), "{}", s.messages[2].text());
         assert!(!ws.path().join("a.txt").exists());
         assert_eq!(agent.store.get_approval(waiting).unwrap().status, "running");
+    }
+
+    #[tokio::test]
+    async fn work_folders_are_not_open_to_what_someone_else_wrote() {
+        let (ws, side) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let file = dunce::canonicalize(side.path()).unwrap().join("a.txt");
+        let (mut agent, _) = agent_with(ScriptedLlm::new(vec![]), Mode::Yolo, Answers::new(Approval::Once, true), ws.path());
+        Arc::make_mut(&mut agent.cfg).agent.work_folders = vec![side.path().to_string_lossy().into_owned()];
+        // A temporary folder lies in nobody's home, where reading is free anyway, so the test looks at a change.
+        let change = |sid: &str| {
+            let ctx = agent.tool_ctx(sid);
+            crate::permissions::classify_path(&file, &ctx.workspace, &ctx.cfg, true)
+        };
+        let sid = Session::create(&agent.store, "").unwrap().id;
+        assert_eq!(change(&sid), Effect::WorkspaceWrite);
+        crate::show::mark_borrowed(&agent.store, &sid).unwrap();
+        assert_eq!(change(&sid), Effect::Privileged, "a folder like any other");
     }
 
     #[tokio::test]

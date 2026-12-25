@@ -115,6 +115,7 @@ struct MainView: View {
             .interactiveDismissDisabled(true)
         }
         .sheet(isPresented: $model.showsRiskNoticeSheet) { riskNoticeSheet }
+        .opinionSheet(model)
         .sheet(isPresented: $model.showsWayAround) {
             WayAroundView(agentName: model.agentName, onStart: { model.showsWayAround = false; model.newConversation() },
                           onClose: { model.showsWayAround = false })

@@ -16,6 +16,7 @@ mod knowledge;
 mod suggestions;
 mod kv;
 pub mod waiting;
+mod opinions;
 mod organism;
 mod evolution;
 pub mod finished;
@@ -615,6 +616,8 @@ impl Store {
         for key in ["grants", "egress-gate:secret-read", "session_from", "script_only", "session_account", "session_covering", "team", "team_phone", "team_member", "waiting", "copy_of", "piece", "words_outside", "asks_first", "opened_here", "harness", "check", "check_result"] {
             tx.execute("DELETE FROM kv WHERE k=?", [format!("{key}:{id}")])?;
         }
+        let opinions = opinions::about(id);
+        tx.execute("DELETE FROM kv WHERE substr(k, 1, length(?1)) = ?1", [&opinions])?;
         crate::changes::session_deleted(tx, id)?;
         for table in ["approvals", "checkpoints", "suggestions"] {
             tx.execute(&format!("DELETE FROM {table} WHERE session_id=?"), [id])?;

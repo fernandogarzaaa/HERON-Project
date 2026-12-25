@@ -535,6 +535,13 @@ details.sec{padding-bottom:16px}
 .sheet h3{font:600 16px/1.3 var(--sans);margin:22px 0 8px}
 .sheet .lead{color:var(--muted);margin:0 0 14px;max-width:60ch;overflow-wrap:anywhere}
 .sheet .foot{display:flex;gap:8px;flex-wrap:wrap;margin-top:20px}
+.differ{border:1px solid var(--line);background:var(--surface);border-radius:10px;padding:12px 16px;margin:0 0 10px}
+.differ h4{margin:0 0 6px;font:600 15.5px/1.35 var(--sans)}
+.differ dl{margin:0;display:grid;grid-template-columns:130px 1fr;gap:6px 14px}
+.differ dt{font-weight:600;overflow-wrap:anywhere}
+.differ dd{margin:0;overflow-wrap:anywhere}
+.differ .settle{margin:8px 0 0;color:var(--muted);font-size:14px}
+@media (max-width:520px){.differ dl{grid-template-columns:1fr;gap:2px}.differ dd{margin:0 0 8px}}
 .sheet .switch{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border:1px solid var(--line);background:var(--surface);border-radius:10px;margin:0 0 10px}
 .sheet .switch input{width:18px;height:18px;margin-top:3px;accent-color:var(--slate);flex:none}
 .sheet .switch small{display:block;color:var(--muted);font-size:13.5px}
@@ -579,6 +586,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 /* what you can do with a finished reply */
 .acts{display:flex;gap:6px;margin:-2px 0 14px}
 .acts button{border:1px solid transparent;background:none;color:var(--muted);border-radius:7px;padding:5px 10px;font-size:13px;min-height:32px;transition:background-color .15s ease,color .15s ease,border-color .15s ease}
+#thread.ro .second{display:none}
 .acts button:hover,.acts button:focus-visible{color:var(--ink);background:var(--surface);border-color:var(--line)}
 /* ---------- the office ---------- */
 #v-office{display:flex;overflow:hidden}
@@ -697,6 +705,10 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
       <button class="btn" id="t-go">Start the team</button>
       <div class="fail" id="t-err" role="alert" hidden></div>
     </form>
+    <h3 class="part">Second opinion</h3>
+    <p>Ask several AIs the same question. They answer on their own, read each other’s answers and argue, and Heron shows you where they still disagree.</p>
+    <ul class="list" id="so-list"></ul>
+    <button class="btn quiet" type="button" id="so-new">Ask several AIs</button>
     <h3 class="part">Your agents</h3>
     <div id="a-list"></div>
     <form class="inline" id="a-add"><input id="a-name" aria-label="Name of the new agent" placeholder="Name a new agent"><button class="btn quiet">Add agent</button></form>
@@ -1368,7 +1380,7 @@ function showEmpty() {
   const own = el('div', 'owncopy'); own.hidden = true; renderOwnCopy(own);
   box.append(where, st, own); thread.append(box);
 }
-function addUser(text) { $('.empty', thread)?.remove(); const d = el('div', 'you', text); thread.append(d); return d; }
+function addUser(text) { $('.empty', thread)?.remove(); thread.querySelectorAll('.second').forEach(b => b.remove()); const d = el('div', 'you', text); thread.append(d); return d; }
 function newTurn(into = thread) {
   const turn = el('div', 'turn'); into.append(turn);
   let prose = null, raw = '', steps = {};
@@ -1384,7 +1396,9 @@ function newTurn(into = thread) {
       turn.querySelectorAll('.step.run').forEach(li => { li.classList.remove('run'); li.classList.add('stopped'); });
       if (prose && raw.trim()) { prose.innerHTML = md(raw); const text = raw, acts = el('div', 'acts'), b = el('button', '', 'Copy'); b.setAttribute('aria-label', 'Copy this reply');
         b.onclick = async () => { b.textContent = (await copyText(text)) ? 'Copied' : 'Could not copy'; setTimeout(() => { b.textContent = 'Copy'; }, 1600); };
-        acts.append(b); prose.after(acts); }
+        acts.append(b); prose.after(acts);
+        // Only the newest answer can be judged, and a team's bots already check each other.
+        if (into === thread && !team && !text.startsWith('**Second opinion**')) { thread.querySelectorAll('.second').forEach(o => o.remove()); const o = el('button', 'second', 'Second opinion'); o.title = 'Ask other AIs the same question and see where they disagree'; o.onclick = () => askOpinion(current); acts.append(o); } }
       prose = null;
     },
     step(id, name, what, cls) {
@@ -1465,7 +1479,7 @@ async function openSession(id) {
 }
 // A scheduled run's conversation can be read but not added to, as in the Mac app, so a message never mixes into the job's history.
 let readOnly = false;
-function setReadOnly(on) { readOnly = on; $('#send').hidden = on; $('#hint').hidden = on; $('#ro').hidden = !on; offerWork(); if (on) takeShares(); }
+function setReadOnly(on) { readOnly = on; thread.classList.toggle('ro', on); $('#send').hidden = on; $('#hint').hidden = on; $('#ro').hidden = !on; offerWork(); if (on) takeShares(); }
 $('#ro-new').onclick = () => startNew();
 function startNew() { if (!leave()) return; current = null; workNext = null; setReadOnly(false); setTitle('New conversation'); takeShares(); $('#undo').hidden = true; show('chat'); showEmpty(); refreshSessions(); refreshState().catch(() => {}); document.body.classList.remove('nav-open'); input.focus(); }
 
@@ -1933,6 +1947,7 @@ async function loadAgents() {
   for (const t of teams.teams) { const open = el('button', 'btn quiet', 'Open'); open.onclick = () => openSession(t.session_id);
     const li = row([el('b', '', t.title || 'Team')], `${{ working: 'Working', waiting: 'Waiting for you', done: 'Finished', stopped: 'Stopped' }[t.status]} · ${t.members.map(m => m.name).join(', ')}`); if (t.status === 'waiting') li.querySelector('.meta').classList.add('due'); li.append(open); list.append(li); }
   if (!teams.teams.length) blank(list, 'No team chats yet. Start one below.');
+  loadOpinions();
   renderAgentRows(); renderAccounts(); renderKinds(); renderKeyProviders(); renderPicks(); renderTeamCopy(); loadLooks();
 }
 const candidates = () => [...ag.agents.map(a => ({ key: 'agent:' + a.id, pick: { agent: a.id }, name: a.name, note: `${a.model || ag.accounts.find(x => x.id === a.account)?.model || 'its default model'} · ${ag.accounts.find(x => x.id === a.account)?.name || 'Heron’s provider'}` })),
@@ -1971,6 +1986,97 @@ $('#t-new').onsubmit = async e => { e.preventDefault(); const goal = $('#t-goal'
   $('#t-go').disabled = true;
   try { const r = await api('/teams', { method: 'POST', body: { goal, members: chosen(), ...(ag.roles ? { roles: ag.roles } : {}), ...(teamCopy.on ? { copy: true, folder: teamCopy.folder.trim() || null } : {}) } }); $('#t-goal').value = ''; teamCopy.on = false; renderTeamCopy(); await openSession(r.session_id); }
   catch (er) { say(err, er.message === 'risk_notice_not_accepted' ? 'Accept Heron’s risk notice first.' : er.message); } finally { $('#t-go').disabled = false; } };
+
+// ----- second opinions -----
+const SO_STAGE = { answering: 'Answering', arguing: 'Arguing', comparing: 'Comparing', done: 'Finished', stopped: 'Stopped', failed: 'Not finished' };
+const soOver = o => ['done', 'stopped', 'failed'].includes(o.stage);
+const points = n => n ? `${n} open ${n === 1 ? 'point' : 'points'}` : 'No disagreement that matters';
+async function loadOpinions() {
+  const list = $('#so-list'); let r; try { r = await api('/opinions'); } catch (e) { list.replaceChildren(); blank(list, e.message); return; } list.replaceChildren();
+  for (const o of r.opinions) { const open = el('button', 'btn quiet', 'Open'); open.onclick = () => showOpinion(o.id);
+    const li = row([el('b', '', o.question)], `${o.stage === 'done' ? points(o.differ) : SO_STAGE[o.stage]} · ${o.voices.join(', ')}`); li.append(open); list.append(li); }
+}
+$('#so-new').onclick = () => askOpinion(null);
+// What it will cost, in words. `f` is the core's forecast.
+function priceOf(f) {
+  const often = `${f.calls} calls to AI models, where one answer takes one.`;
+  if (!f.paid_calls) return `${often} None of them is paid by use: they go to your subscriptions or to models on this computer.`;
+  const known = f.most > 0 ? `About ${usd(f.likely)}, at most ${usd(f.most)}.` : '';
+  return [known, often, f.paid_calls < f.calls ? `${f.paid_calls} of them are paid by use.` : '', f.unpriced.length ? `Heron doesn’t know the price of ${f.unpriced.join(' and ')}, so that is not in the amount.` : '', 'It counts towards your spending limits.'].filter(Boolean).join(' ');
+}
+async function askOpinion(session) {
+  const s = sheet('Second opinion', session ? 'Other AIs answer the same question without seeing Heron’s answer. Then they all argue, and you see where they disagree.' : 'Several AIs answer your question on their own. Then they argue, and you see where they disagree.');
+  const wait = el('p', 'note', 'Looking for your AIs…'); s.add(wait);
+  try { await loadAgents(); } catch (e) { if (s.live()) { wait.remove(); s.end(); s.fail(e.message); } return; }
+  if (!s.live()) return;
+  const ask = el('textarea'); ask.rows = 3; ask.maxLength = 8000; ask.placeholder = 'e.g. Should I rent or buy with these numbers?';
+  const least = session ? 1 : 2, most = session ? 3 : 4;
+  // Heron suggests AIs on different models. With too few of them, the price line says what is missing.
+  let first; try { first = await api('/opinions/plan', { method: 'POST', body: { session_id: session, rounds: 1 } }); } catch (e) { first = null; }
+  if (!s.live()) return;
+  const keyOf = v => v.agent ? 'agent:' + v.agent : 'account:' + v.account, voices = first?.voices || [], given = voices.filter(v => v.given).map(keyOf);
+  // In a conversation, the one that answered takes part already.
+  const all = candidates().filter(c => !given.includes(c.key)), picked = new Set(voices.map(keyOf).filter(k => all.some(c => c.key === k)));
+  wait.remove();
+  const who = el('div'); who.setAttribute('role', 'group'); who.setAttribute('aria-label', 'Who to ask');
+  who.append(el('b', '', session ? 'Who else to ask' : 'Who to ask'));
+  for (const c of all) { const l = el('label', 'pick'), i = el('input'); i.type = 'checkbox'; i.checked = picked.has(c.key); i.disabled = !!c.blocked; i.onchange = () => { picked[i.checked ? 'add' : 'delete'](c.key); price(); };
+    const d = el('div', '', c.name); d.append(el('span', '', c.blocked || c.note)); l.append(i, d); who.append(l); }
+  if (all.filter(c => !c.blocked).length < least) who.append(el('p', 'note', 'Add another model account on the Agents page first. An API key or a subscription both work.'));
+  const rounds = el('select'); rounds.append(option('0', 'Don’t argue, only compare', '1'), option('1', 'One round', '1'), option('2', 'Up to two rounds', '1')); rounds.onchange = () => price();
+  const cost = el('p', 'note'); cost.setAttribute('role', 'status');
+  const body = () => ({ question: ask.value.trim(), session_id: session, members: all.filter(c => picked.has(c.key)).map(c => c.pick), rounds: Number(rounds.value) });
+  let asked = 0, allowed = false;
+  async function price() {
+    const n = ++asked; allowed = false; go.disabled = true; s.fail('');
+    if (picked.size < least || picked.size > most) { cost.textContent = `Choose ${session ? 'one to three' : 'two to four'} AIs.`; return; }
+    let p; try { p = await api('/opinions/plan', { method: 'POST', body: body() }); } catch (e) { if (n === asked && s.live()) { cost.textContent = ''; s.fail(e.message); } return; }
+    if (n !== asked || !s.live()) return;
+    if (session && !ask.value && p.question) ask.value = p.question;
+    cost.textContent = [priceOf(p.forecast), p.same_model].filter(Boolean).join(' '); allowed = !p.forecast.blocked; go.disabled = !allowed; if (p.forecast.blocked) s.fail(p.forecast.blocked);
+  }
+  let typing; ask.oninput = () => { clearTimeout(typing); typing = setTimeout(price, 500); };
+  const go = button('Ask them', false, () => { if (!ask.value.trim()) { s.fail('Type the question first.'); ask.focus(); return; }
+    working(s, go, 'Starting…', async () => { let o; try { o = await api('/opinions', { method: 'POST', body: body() }); } catch (e) { throw e.message === 'risk_notice_not_accepted' ? new Error('Accept Heron’s risk notice first.') : e; } if (s.live()) showOpinion(o.id); loadOpinions(); }); });
+  s.add(field('Question', ask), who, field('Arguing', rounds), el('p', 'note', `${session ? 'The question and Heron’s answer go' : 'The question goes'} to every AI you tick. They answer from what they know: they can’t search or open your files.`), cost);
+  s.end(go); price(); ask.focus();
+}
+async function showOpinion(id) {
+  const s = sheet('Second opinion'), box = el('div'), open = new Set(); let last = '';
+  const act = (fn, words) => () => working(s, talk, words, fn);
+  const talk = button('Talk about it with Heron', false, act(async () => { const r = await api(`/opinions/${id}/chat`, { method: 'POST' }); if (busy && !team) throw new Error('It is in the conversation now. Open it when Heron has finished replying in the other one.'); $('#sheet').close(); await openSession(r.session_id); }, 'Opening…'));
+  const halt = button('Stop', true, async () => { halt.disabled = true; try { draw(await api(`/opinions/${id}/stop`, { method: 'POST' })); } catch (e) { s.fail(e.message); } halt.disabled = false; });
+  const drop = button('Delete', true, async () => { try { await api('/opinions/' + id, { method: 'DELETE' }); $('#sheet').close(); loadOpinions(); } catch (e) { s.fail(e.message); } });
+  s.add(box); s.end(talk, halt, drop); talk.hidden = halt.hidden = drop.hidden = true;
+  const part = (title, ...n) => box.append(el('h3', '', title), ...n);
+  function draw(o) {
+    const now = JSON.stringify(o); if (now === last) return; last = now; box.replaceChildren();
+    talk.hidden = !o.comparison; halt.hidden = soOver(o); drop.hidden = !soOver(o);
+    box.append(el('p', 'lead', o.question));
+    if (!soOver(o)) box.append(thinking({ answering: 'Each AI is answering on its own…', arguing: 'They have read each other’s answers and are arguing…', comparing: 'Comparing the answers…' }[o.stage]));
+    if (o.stage === 'stopped') box.append(el('p', 'note', 'Stopped. What was said so far is below.'));
+    if (o.error) box.append(el('p', 'fail', o.error));
+    const c = o.comparison;
+    if (c) {
+      const a = el('div', 'prose'); a.innerHTML = md(c.answer); box.append(a);
+      part('Where they disagree', ...(c.differ.length ? c.differ.map(d => { const b = el('div', 'differ'), dl = el('dl'); b.append(el('h4', '', d.about));
+        for (const x of d.sides) dl.append(el('dt', '', x.who.join(', ')), el('dd', '', x.says)); b.append(dl); if (d.settle) b.append(el('p', 'settle', 'What would settle it: ' + d.settle)); return b; }) : [el('p', '', 'On nothing that matters. AIs can still be wrong together, so check what is important.')]));
+      if (c.agree.length) { const ul = el('ul'); c.agree.forEach(x => ul.append(el('li', '', x))); part('Where they agree', ul); }
+      const moved = o.voices.flatMap(v => v.said.filter(x => x.changed).map(x => el('li', '', `${v.name}: ${x.changed}`)));
+      if (moved.length) { const ul = el('ul'); ul.append(...moved); part('Who changed their mind', ul); }
+    }
+    part('What each one said', ...o.voices.map(v => { const d = el('details'); d.open = open.has(v.name); d.ontoggle = () => open[d.open ? 'add' : 'delete'](v.name);
+      d.append(el('summary', '', `${v.name}${v.model ? ' · ' + v.model : ''}${v.left ? ' · could not go on' : v.said.length ? '' : ' · ' + (soOver(o) ? 'no answer' : 'thinking')}`));
+      v.said.forEach((x, i) => { if (v.said.length > 1) d.append(el('p', 'note', i ? 'After arguing' + (v.said.length > 2 ? `, round ${i}` : '') : 'At first')); const t = el('div', 'prose'); t.innerHTML = md(x.text); d.append(t); });
+      if (v.left) d.append(el('p', 'note', 'Why it stopped: ' + v.left)); return d; }));
+    const end = [...o.notes, c ? `${c.by} wrote the comparison.` : '', o.cost > 0 ? `${soOver(o) ? 'It cost' : 'So far'} about ${usd(o.cost)}.` : ''].filter(Boolean).join(' '); if (end) box.append(el('p', 'note', end));
+  }
+  while (s.live()) {
+    let o; try { o = await api('/opinions/' + id); } catch (e) { if (s.live()) s.fail(e.message); return; }
+    if (!s.live()) return; draw(o); if (soOver(o)) { loadOpinions(); return; }
+    await new Promise(r => setTimeout(r, 1200));
+  }
+}
 const senses = a => a.senses && [{ yes: 'Sees pictures', no: 'Can’t see pictures', maybe: 'May see pictures' }[a.senses.see], a.senses.hear === 'yes' ? 'hears recordings' : 'reads what recordings say'].join(', ');
 // Who leads a bot's work and its check. They are read when its card opens, and again after a save: which harness fits depends on the provider.
 function agentWork(id, card) {

@@ -165,6 +165,8 @@ public struct SharedDraft: Sendable, Equatable, Decodable {
     public var removed: [Removed]
     /// Names and quoted words only the owner can judge. A packed file doesn't list them.
     public var lookAt: [String]?
+
+    public init(file: SharedThing, removed: [Removed], lookAt: [String]?) { (self.file, self.removed, self.lookAt) = (file, removed, lookAt) }
 }
 
 /// A file ready to be saved.
