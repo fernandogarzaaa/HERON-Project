@@ -560,6 +560,7 @@ struct TasksView: View {
                         ForEach(Array(tasks.yours.enumerated()), id: \.element.id) { i, t in
                             if i > 0 { RowDivider() }
                             taskRow(t, now: now)
+                            TaskArtifacts(taskID: t.id, model: model)
                         }
                         if !tasks.yours.isEmpty { RowDivider() }
                         HStack {
@@ -583,6 +584,7 @@ struct TasksView: View {
                                     Spacer()
                                     HTag("Working", tone: .accent)
                                 }.padding(.horizontal, Spacing.s4).padding(.vertical, 10)
+                                TaskArtifacts(taskID: t.id, model: model)
                             }
                         }
                     }
