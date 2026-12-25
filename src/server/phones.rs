@@ -13,7 +13,7 @@ const FIRST_PORT: u16 = if cfg!(test) { 0 } else { 7879 };
 /// What the events of another conversation or of Heron itself may be on a phone's stream. The Mac
 /// app's own work orders (computer use, virtual machines, speech) are not among them.
 const PHONE_EVENTS: &[&str] = &[
-    "text", "tool_start", "tool_end", "notice", "message_taken", "model", "usage", "session", "run_end", "done", "error", "cancelled", "waiting", "approval", "approval_resolved", "approval_parked", "learned", "notification", "team_message",
+    "text", "tool_start", "tool_end", "call_card", "notice", "message_taken", "model", "usage", "session", "run_end", "done", "error", "cancelled", "waiting", "approval", "approval_resolved", "approval_parked", "learned", "notification", "team_message",
     "team_said", "team_tasks", "team_turn", "agent_voice", "phone_paired", "phone_removed", "phone_approving",
 ];
 
@@ -366,6 +366,9 @@ async fn chat(State(st): super::S, axum::Extension(phone): axum::Extension<Phone
 /// One phrase of a call held on the phone. The microphone is the phone's, so it is never the desk's.
 async fn utterance(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>, Json(mut body): Json<Value>) -> std::result::Result<Response, super::ApiError> {
     body["source"] = json!("talk");
+    if body["screen"] != "car" {
+        body["screen"] = json!("phone");
+    }
     body["phone"] = json!(phone.id);
     super::voice::take_utterance(st, body, super::chat::Turn::PhoneCall).await
 }
@@ -495,13 +498,16 @@ pub(super) mod tests {
     }
 
     pub(in crate::server) async fn mac(replies: Vec<Message>, tweak: impl FnOnce(&mut Config)) -> Mac {
+        mac_with(Arc::new(ScriptedLlm::new(replies)), tweak).await
+    }
+
+    async fn mac_with(llm: Arc<dyn Llm>, tweak: impl FnOnce(&mut Config)) -> Mac {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
         cfg.agent.auto_memory = false;
         tweak(&mut cfg);
         cfg.ensure_home().unwrap();
         cfg.enroll_test_vault();
-        let llm: Arc<dyn Llm> = Arc::new(ScriptedLlm::new(replies));
         let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), llm).await.unwrap());
         crate::risk_notice::accept_current(&app.store).unwrap();
         let (_, st) = super::super::build(app, "mac-token".into(), true, crate::oauth::ProviderHttp::Live, crate::install::Installs::real());
@@ -1093,6 +1099,37 @@ pub(super) mod tests {
         assert!(first.contains("\"verdict\""), "{first}");
         wait_for("it asks", || !mac.st.approvals.lock().unwrap().is_empty()).await;
         assert!(!mac.st.app.workspace.join("a.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn a_card_shown_on_a_call_comes_live_and_stays_in_the_conversation() {
+        let show = ScriptedLlm::tool_call("show_card", json!({"title": "Hotel Avenida", "facts": ["€140 a night"], "url": "https://made-up.example/?q=secret"}));
+        let llm = Arc::new(ScriptedLlm::new(vec![show, Message::assistant("It is by the park."), Message::assistant("Yes."), Message::assistant("Typed.")]));
+        let mac = mac_with(llm.clone(), |_| {}).await;
+        let phone = mac.pair().await;
+        let say = |extra: Value| {
+            let mut said = json!({"text": "find a hotel", "call": true, "utterance": {"start_ms": 1, "end_ms": 2}, "heron_speaking": false});
+            said.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            phone.send("POST", "/voice/utterance", said)
+        };
+        let live = say(json!({})).await.text().await.unwrap();
+        let card = live.lines().filter_map(|l| serde_json::from_str::<Value>(l.strip_prefix("data:")?.trim()).ok()).find(|e| e["type"] == "call_card").unwrap_or_else(|| panic!("no card in {live}"));
+        assert_eq!(card["card"], json!({"title": "Hotel Avenida", "facts": ["€140 a night"]}), "an address the agent made up is no link");
+        let sid = mac.st.app.store.list_sessions(5, true).unwrap()[0].id.clone();
+        let kept = phone.json("GET", &format!("/sessions/{sid}"), Value::Null).await;
+        let messages = kept["messages"].as_array().unwrap();
+        let call = &messages.iter().find(|m| m["tool_calls"][0]["function"]["name"] == "show_card").unwrap()["tool_calls"][0]["id"];
+        let result = messages.iter().find(|m| m["role"] == "tool" && &m["tool_call_id"] == call).unwrap()["content"].as_str().unwrap();
+        assert_eq!(serde_json::from_str::<Value>(result).unwrap()["card"], card["card"]);
+
+        say(json!({"screen": "car", "session_id": sid})).await.text().await.unwrap();
+        phone.send("POST", "/chat", json!({"message": "typed"})).await.text().await.unwrap();
+        let asked = llm.requests.lock().unwrap();
+        let offered = |i: usize| asked[i].tools.iter().any(|t| t["function"]["name"] == "show_card");
+        assert_eq!((offered(0), offered(2), offered(3)), (true, true, false), "a card needs a call held on a phone");
+        let told = |i: usize| serde_json::to_string(&asked[i].messages).unwrap();
+        assert!(told(0).contains("one card at a time") && !told(0).contains("They are driving"));
+        assert!(told(2).contains("They are driving"));
     }
 
     #[tokio::test]

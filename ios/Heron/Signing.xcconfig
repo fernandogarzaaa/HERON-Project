@@ -10,5 +10,7 @@ MARKETING_VERSION = 0.4.2
 CURRENT_PROJECT_VERSION = 1
 // Where Apple sends notifications from. A build signed for TestFlight or the App Store sets "production".
 APS_ENVIRONMENT = development
+// HeronCar.entitlements adds CarPlay. Signing for a device fails with it until Apple has granted it: docs/features/carplay.md.
+HERON_ENTITLEMENTS = Heron.entitlements
 
 #include? "Signing.local.xcconfig"
