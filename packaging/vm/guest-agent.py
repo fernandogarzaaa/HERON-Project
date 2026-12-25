@@ -15,12 +15,15 @@ import shutil
 import signal
 import socket
 import subprocess
+import tempfile
 import time
 
 PORT = 5022
 HOST_CID = 2
 ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 MAX_FRAME = 8_000_000
+# Kept of each of stdout and stderr. The host refuses a reply over 8 MB, and JSON can make a byte six.
+MAX_OUTPUT = 500_000
 
 
 def send(sock: socket.socket, payload: dict) -> None:
@@ -74,6 +77,18 @@ def chunk_text(text: str, size: int = 4096) -> list[str]:
     return [text[i : i + size] for i in range(0, len(text), size)]
 
 
+def read_output(handle) -> bytes:
+    """The output in a file, or its two ends when it is long."""
+    size = handle.seek(0, os.SEEK_END)
+    handle.seek(0)
+    if size <= MAX_OUTPUT:
+        return handle.read(size)
+    half = MAX_OUTPUT // 2
+    head = handle.read(half)
+    handle.seek(size - half)
+    return head + f"\n[{size - 2 * half} bytes left out]\n".encode() + handle.read(half)
+
+
 def run_exec(sock: socket.socket, req: dict) -> None:
     ident = str(req.get("id") or "")
     command = str(req.get("command") or "")
@@ -81,26 +96,26 @@ def run_exec(sock: socket.socket, req: dict) -> None:
     timeout = max(1, min(timeout, 1800))
     cwd = "/mnt/heron/0" if os.path.isdir("/mnt/heron/0") else "/"
     try:
-        proc = subprocess.Popen(
-            ["/bin/bash", "-lc", command],
-            cwd=cwd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            stdin=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-        try:
-            out, err = proc.communicate(timeout=timeout)
-            code = proc.returncode if proc.returncode is not None else -1
-        except subprocess.TimeoutExpired:
-            # Everything the command started goes with it, or its pipes would never close.
-            os.killpg(proc.pid, signal.SIGKILL)
+        # Files, not pipes: a pipe stays open as long as anything the command left in the background.
+        with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+            proc = subprocess.Popen(
+                ["/bin/bash", "-lc", command],
+                cwd=cwd,
+                stdout=stdout,
+                stderr=stderr,
+                stdin=subprocess.DEVNULL,
+                start_new_session=True,
+            )
             try:
-                out, err = proc.communicate(timeout=1)
-            except subprocess.TimeoutExpired as late:
-                out, err = late.stdout or b"", late.stderr or b""
-            code = -1
-            err += b"\n[timed out]"
+                code = proc.wait(timeout=timeout)
+                note = b""
+            except subprocess.TimeoutExpired:
+                # The whole session: killing bash alone leaves what it started running.
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+                code = -1
+                note = b"\n[timed out]"
+            out, err = read_output(stdout), read_output(stderr) + note
     except OSError as exc:
         out, err, code = b"", str(exc).encode(), -1
     for piece in chunk_text(out.decode("utf-8", "replace")):
@@ -243,7 +258,7 @@ def main() -> None:
         try:
             serve(sock)
         except OSError:
-            pass
+            pass  # The host hung up. Connect again.
         finally:
             sock.close()
             mount_shares()

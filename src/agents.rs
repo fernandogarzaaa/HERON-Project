@@ -2,6 +2,7 @@
 //! rules that can only be "never" or "ask". An agent's rule cannot allow something.
 //! The default agent, `heron`, is not stored here and cannot be removed.
 
+use crate::harness::Harness;
 use crate::permissions::{Mode, Narrowing};
 use crate::store::Store;
 use anyhow::{bail, Result};
@@ -130,11 +131,18 @@ pub struct NamedAgent {
     /// How it looks in the office. None: a look worked out from its id.
     #[serde(default)]
     pub look: Option<crate::looks::Look>,
+    /// Who leads its work ([`crate::harness::Harness::id`]). None: Heron's own agent.
+    #[serde(default)]
+    pub harness: Option<String>,
 }
 
 impl NamedAgent {
     pub fn look(&self) -> crate::looks::Look {
         self.look.clone().unwrap_or_else(|| crate::looks::Look::from_seed(&self.id))
+    }
+
+    pub fn harness(&self) -> Harness {
+        self.harness.as_deref().and_then(Harness::parse).unwrap_or(Harness::Heron)
     }
 }
 
@@ -233,7 +241,7 @@ pub fn create(store: &Store, name: &str, instructions: &str, mode_ceiling: &str,
     }
     // A voice of its own from the start, so the owner can tell who is talking.
     let voice = crate::voices::cast(0, &others.into_iter().map(|a| a.voice).collect::<Vec<_>>());
-    let agent = NamedAgent { id, name: name.trim().to_string(), call_names, instructions: instructions.to_string(), mode_ceiling: mode_ceiling.to_string(), rules: vec![], voice, model: None, account: None, identity: Identity::default(), look: None };
+    let agent = NamedAgent { id, name: name.trim().to_string(), call_names, instructions: instructions.to_string(), mode_ceiling: mode_ceiling.to_string(), rules: vec![], voice, model: None, account: None, identity: Identity::default(), look: None, harness: None };
     save(store, &agent)?;
     Ok(agent)
 }
@@ -246,7 +254,7 @@ pub fn update(store: &Store, id: &str, name: &str, instructions: Option<&str>, m
     let existing = load(store)?.into_iter().find(|agent| agent.id == id).ok_or_else(|| anyhow::anyhow!("unknown_agent"))?;
     let name = if name.trim().is_empty() { existing.name } else { name.trim().to_string() };
     let call_names = if call_names.is_empty() { existing.call_names } else { call_names };
-    let agent = NamedAgent { id: id.to_string(), name, call_names, instructions: instructions.map_or(existing.instructions, str::to_string), mode_ceiling: mode_ceiling.map_or(existing.mode_ceiling, str::to_string), rules: existing.rules, voice: existing.voice, model: existing.model, account: existing.account, identity: existing.identity, look: existing.look };
+    let agent = NamedAgent { id: id.to_string(), name, call_names, instructions: instructions.map_or(existing.instructions, str::to_string), mode_ceiling: mode_ceiling.map_or(existing.mode_ceiling, str::to_string), rules: existing.rules, voice: existing.voice, model: existing.model, account: existing.account, identity: existing.identity, look: existing.look, harness: existing.harness };
     save(store, &agent)?;
     Ok(agent)
 }
@@ -329,6 +337,16 @@ pub fn set_account(store: &Store, id: &str, account: &str) -> Result<NamedAgent>
     Ok(saved)
 }
 
+/// Choose who leads one saved agent's work.
+pub fn set_harness(store: &Store, id: &str, harness: Harness) -> Result<NamedAgent> {
+    let mut agents = load(store)?;
+    let Some(agent) = agents.iter_mut().find(|agent| agent.id == id) else { bail!("unknown_agent") };
+    agent.harness = (harness != Harness::Heron).then(|| harness.id().to_string());
+    let saved = agent.clone();
+    store_all(store, &agents)?;
+    Ok(saved)
+}
+
 /// Dress one saved agent. None puts back the look worked out from its id.
 pub fn set_look(store: &Store, id: &str, look: Option<crate::looks::Look>) -> Result<NamedAgent> {
     if id == "heron" {
@@ -363,16 +381,17 @@ pub fn set_voice(store: &Store, id: &str, voice: crate::voices::AgentVoice, agen
         bail!("default_agent");
     }
     crate::voices::validate_voice_for(&voice, owner_voice_recorded(store), agent_link)?;
+    crate::voice_clones::check(store, &voice)?;
     let mut agents = load(store)?;
     let Some(agent) = agents.iter_mut().find(|agent| agent.id == id) else { bail!("unknown_agent") };
     agent.voice = voice;
     store_all(store, &agents)
 }
 
-/// The names of the saved agents that speak with the owner's cloned voice. Agent Link cannot turn
+/// The names of the saved agents that speak with a cloned voice. Agent Link cannot turn
 /// on while there are any.
-pub fn owner_voice_users(store: &Store) -> Vec<String> {
-    load(store).unwrap_or_default().into_iter().filter(|agent| crate::voices::is_owner_clone(&agent.voice)).map(|agent| agent.name).collect()
+pub fn clone_users(store: &Store) -> Vec<String> {
+    load(store).unwrap_or_default().into_iter().filter(|agent| crate::voices::is_clone(&agent.voice)).map(|agent| agent.name).collect()
 }
 
 /// Insert or replace one agent. A second agent with the same name is refused.
@@ -404,6 +423,7 @@ pub fn remove(store: &Store, id: &str) -> Result<bool> {
     store_all(store, &agents)?;
     crate::levels::forget(store, id)?;
     crate::small_talk::forget(store, id)?;
+    crate::done_check::set_agent(store, id, None)?;
     Ok(true)
 }
 
@@ -634,6 +654,7 @@ mod tests {
             account: None,
             identity: Identity::default(),
             look: None,
+            harness: None,
         }
     }
 
@@ -903,18 +924,18 @@ mod tests {
         // Recorded, so the only thing in the way is Agent Link.
         record_owner_voice(&store, 8_000).unwrap();
         let err = set_voice(&store, "mango", own.clone(), true).unwrap_err();
-        assert_eq!(err.to_string(), crate::voices::OWNER_LINK_MESSAGE);
+        assert_eq!(err.to_string(), crate::voices::CLONE_LINK_MESSAGE);
         assert_eq!(list(&store).unwrap()[0].voice, crate::voices::AgentVoice::default(), "nothing was saved");
-        assert!(owner_voice_users(&store).is_empty());
+        assert!(clone_users(&store).is_empty());
         // An agent that already holds the clone (saved while the link was off) is named, so the
         // switch can refuse to turn on while it does.
         let mut agents = load(&store).unwrap();
         agents[0].voice = own;
         store_all(&store, &agents).unwrap();
-        assert_eq!(owner_voice_users(&store), ["Mango"]);
+        assert_eq!(clone_users(&store), ["Mango"]);
         // Picking another voice gets it out of the way.
         let system = crate::voices::AgentVoice { engine: "system".into(), voice_id: "system".into() };
         set_voice(&store, "mango", system, true).unwrap();
-        assert!(owner_voice_users(&store).is_empty());
+        assert!(clone_users(&store).is_empty());
     }
 }

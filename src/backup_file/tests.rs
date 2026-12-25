@@ -602,6 +602,16 @@ fn the_phones_of_this_computer_stay_as_they_are() {
 }
 
 #[test]
+fn saved_passwords_stay_on_the_computer_they_were_saved_on() {
+    let (old, _) = old_computer();
+    old.write("passwords.json", "{\"made-up\":\"sealed logins\"}");
+    old.write("logins.json", "{\"made-up\":\"links\"}");
+    let entries = entries_of(&backup(&old));
+    assert!(entries.iter().all(|(name, bytes)| !name.contains("passwords") && !name.contains("logins") && !String::from_utf8_lossy(bytes).contains("made-up")));
+    assert!(LEFT_OUT[0].contains("Passwords page"), "and the owner is told");
+}
+
+#[test]
 fn a_team_at_work_does_not_go_on_by_itself_on_the_other_computer() {
     let old = home("");
     let store = old.store();
@@ -621,13 +631,13 @@ fn a_team_at_work_does_not_go_on_by_itself_on_the_other_computer() {
 /// Entries of the database that go along to another computer, by their name up to the first `:`.
 const MOVES: &[&str] = &[
     // About conversations and the work in them.
-    "archived:", "pinned:", "tainted:", "words_outside:", "script_only:", "egress-gate:", "session_account:", "session_agent:", "session_covering:", "session_from:",
+    "archived:", "pinned:", "calendar_link:", "tainted:", "words_outside:", "script_only:", "egress-gate:", "session_account:", "session_agent:", "session_covering:", "session_from:", "harness:", "check_result:",
     "team:", "team_member:", "team_phone:", "team_resumes:", "waiting:", "run:", "runs:", "call:", "calls:", "meeting:", "meetings:", "conversations_expired_at",
     // What the owner made or chose.
-    "deny_rules", "deny_rules_last_good", "deny_rules_damaged", "paused", "onboarded", "named_agents", "model_accounts", "heron_look", "place", "lake_choices", "focus", "manner:", "watch:", "spending_", "corrects:",
+    "deny_rules", "deny_rules_last_good", "deny_rules_damaged", "paused", "onboarded", "named_agents", "model_accounts", "heron_look", "harness_heron", "place", "lake_choices", "focus", "manner:", "watch:", "spending_", "corrects:",
     // How far a job has read, and what was already said or counted.
-    "account_limit:", "account_trouble:", "alert:", "axiom:", "bg_tokens:", "daemon:", "evolution-memory:", "hermes_proposals", "work_kinds:", "observer_last", "proactive_", "reflect_last",
-    "skill_check:", "sources_last", "trigger_cursor:", "trigger_cursor_v2:",
+    "account_limit:", "account_trouble:", "alert:", "axiom:", "bg_tokens:", "daemon:", "evolution-memory:", "gap:", "hermes_proposals", "work_kinds:", "observer_last", "proactive_", "reflect_last",
+    "recap:", "skill_check:", "sources_last", "trigger_cursor:", "trigger_cursor_v2:",
 ];
 /// Names that only tests use.
 const MADE_UP: &[&str] = &["", "first", "kept", "mcpXpin:", "not_a_switch", "reject", "xyzzy"];

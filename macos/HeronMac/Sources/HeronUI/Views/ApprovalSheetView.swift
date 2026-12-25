@@ -18,6 +18,7 @@ public enum ApprovalCopy {
         case "update_artifact": return "Change an artifact?"
         case "send_email": return "Send an email?"
         case "draft_email": return "Open an email draft in your mail app?"
+        case "browser_sign_in" where PasswordsCopy.signIn(r) != nil: return "Sign in to \(PasswordsCopy.signIn(r)?.site ?? "")?"
         case "read_file", "list_dir", "search_files", "find_files":
             return r.risk == "sensitive" ? "Read something that may hold a secret?" : "Read outside your working folder?"
         case "remember": return "Save this to memory?"
@@ -53,6 +54,7 @@ public enum ApprovalCopy {
     public static func primaryTitle(_ r: ApprovalRequest) -> String {
         // A draft is only opened: the owner presses Send in the mail app, never Heron.
         if r.tool == "draft_email" { return "Open draft" }
+        if r.tool == "browser_sign_in" { return "Sign in" }
         guard r.isHighRisk else { return "Allow" }
         let t = r.tool.lowercased()
         if t.contains("send") || t.contains("email") || t.contains("post") { return "Send" }
@@ -68,6 +70,10 @@ public enum ApprovalCopy {
         if r.tool == "draft_email" {
             return [Impact(symbol: "envelope", text: "Opens a draft in your mail app. Heron doesn't send it."),
                     Impact(symbol: "hand.tap", text: "Nothing is sent until you press Send there. Close the draft to throw it away.")]
+        }
+        if let asked = PasswordsCopy.signIn(r) {
+            return [Impact(symbol: "key", text: "Types your saved login on \(asked.site) and signs in. The AI model doesn't see the password."),
+                    Impact(symbol: "1.circle", text: "Covers this sign-in only. Heron asks again next time.")]
         }
         if r.tool == "create_artifact" || r.tool == "update_artifact" {
             return [Impact(symbol: "square.on.square", text: "Heron keeps it under Artifacts. No file is changed."),
@@ -130,8 +136,8 @@ public enum ApprovalCopy {
     public static func isIncomplete(_ r: ApprovalRequest) -> Bool { r.detail.contains("NOT ALL OF THIS IS SHOWN: ") }
     public static let incompleteLine = "This is only part of it. It was too long to show whole."
 
-    /// Whether the sheet warns "Can't be undone". A draft can: it is closed without sending.
-    public static func cannotBeUndone(_ r: ApprovalRequest) -> Bool { r.isHighRisk && r.tool != "draft_email" }
+    /// Whether the sheet warns "Can't be undone". A draft can: it is closed without sending. So can a sign-in: by signing out.
+    public static func cannotBeUndone(_ r: ApprovalRequest) -> Bool { r.isHighRisk && r.tool != "draft_email" && r.tool != "browser_sign_in" }
 
     /// The violet line for a conversation that has read outside content.
     public static func taintedLine(_ r: ApprovalRequest) -> String {
@@ -158,6 +164,10 @@ public struct ApprovalSheetView: View {
     let request: ApprovalRequest
     let avatarStyle: AvatarStyle
     let agentName: String
+    /// False where the card is part of a page: Esc then answers nothing.
+    let answersKeys: Bool
+    /// Names the account of a sign-in.
+    let passwords: PasswordsStore?
     let problem: String?
     let onAnswer: (ApprovalDecision) -> Void
 
@@ -174,11 +184,13 @@ public struct ApprovalSheetView: View {
     /// - Parameter showDetails: whether "Show details" starts open.
     /// - Parameter problem: why the last answer did not arrive.
     public init(request: ApprovalRequest, avatarStyle: AvatarStyle = .ripple, agentName: String = "Heron",
-                showDetails: Bool = false, problem: String? = nil,
+                showDetails: Bool = false, answersKeys: Bool = true, passwords: PasswordsStore? = nil, problem: String? = nil,
                 onAnswer: @escaping (ApprovalDecision) -> Void) {
         self.request = request
         self.avatarStyle = avatarStyle
         self.agentName = agentName
+        self.answersKeys = answersKeys
+        self.passwords = passwords
         self.problem = problem
         self._showDetails = State(initialValue: showDetails)
         self.onAnswer = onAnswer
@@ -220,6 +232,7 @@ public struct ApprovalSheetView: View {
         .overlay(RoundedRectangle(cornerRadius: Radius.sheet, style: .continuous).stroke(theme.cardBorder, lineWidth: theme.cardBorderWidth))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(ApprovalCopy.title(request))
+        .task(id: request.id) { if PasswordsCopy.signIn(request) != nil { await passwords?.load() } }
         // The Inbox shows one request after another in the same view.
         .task(id: request.id) {
             scope = .once
@@ -260,6 +273,13 @@ public struct ApprovalSheetView: View {
                     Image(systemName: line.symbol).foregroundStyle(theme.ink2).frame(width: 18)
                     Text(line.text).foregroundStyle(theme.ink)
                 }
+            }
+            if let account = passwords?.accountLine(for: request) {
+                HStack(alignment: .firstTextBaseline, spacing: Spacing.s2) {
+                    Image(systemName: "person.crop.circle").foregroundStyle(theme.ink2).frame(width: 18)
+                    Text(account).foregroundStyle(theme.ink)
+                }
+                .accessibilityElement(children: .combine)
             }
             if ApprovalCopy.isIncomplete(request) {
                 HStack(alignment: .firstTextBaseline, spacing: Spacing.s2) {
@@ -320,7 +340,7 @@ public struct ApprovalSheetView: View {
             // No button is the default one: Return answers nothing, Esc is "Don't allow".
             Button("Don't allow") { onAnswer(.deny) }
                 .buttonStyle(HButtonStyle(.secondary))
-                .keyboardShortcut(settled ? .cancelAction : nil)
+                .keyboardShortcut(settled && answersKeys ? .cancelAction : nil)
             Button(ApprovalCopy.primaryTitle(request)) {
                 // One request can follow another in the same place, so a second click must not answer the next one.
                 if settled { onAnswer(decision) }

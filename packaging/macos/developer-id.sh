@@ -96,6 +96,12 @@ build() {
   version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
   rm -f "dist/$MANIFEST"
 
+  # First compile, with the keychain still locked and Apple's key not named. Only then open the keychain, and sign.
+  # That is one layer, not a wall: a build runs as you and can read what you can read, $DIR included.
+  bash packaging/macos/build-app.sh --build-only
+  # The signing half runs scripts from this checkout, so it must still be the commit that was asked for.
+  [ "$(git rev-parse HEAD)" = "$commit" ] && [ -z "$(git status --porcelain)" ] || die "The checkout changed during the build, so nothing was signed."
+
   KEYCHAINS=()
   while IFS= read -r line; do
     line=${line#*\"}; line=${line%\"*}
@@ -110,7 +116,7 @@ build() {
   [ -n "$identity" ] || die "$KEYCHAIN holds no Developer ID Application certificate."
 
   CODESIGN_IDENTITY=$identity ASC_KEY_PATH=$p8 ASC_KEY_ID=$key_id ASC_ISSUER_ID=$issuer \
-    bash packaging/macos/build-app.sh --sign
+    bash packaging/macos/build-app.sh --sign --skip-build
   # The release workflow checks these against the tag and the uploaded files.
   { echo "commit $commit"; echo "version $version"
     (cd dist && shasum -a 256 Heron-macos-universal.dmg Heron-macos-universal.zip); } > "dist/$MANIFEST.part"

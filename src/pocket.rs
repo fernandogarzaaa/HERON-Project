@@ -1,5 +1,5 @@
 //! Pocket TTS through sherpa-onnx. The reference clip is a checksum-verified
-//! catalog voice, or the owner's own recording. Synthesis does not open a URL.
+//! catalog voice, or a recording of a person who agreed ([`crate::voice_clones`]). Synthesis does not open a URL.
 
 use crate::speech;
 use crate::voice::LiveVoice;
@@ -21,24 +21,46 @@ pub fn speak(model_dir: &Path, voice_id: &str, text: &str, session: &mut LiveVoi
     synthesize(model_dir, &clip, text, session)
 }
 
+/// The model, kept between sentences: loading it takes about a second. It is let go after some minutes
+/// without a word, since it holds several hundred megabytes.
 #[cfg(feature = "pocket")]
-fn synthesize(model_dir: &Path, clip: &Path, text: &str, session: &mut LiveVoice) -> Result<()> {
+struct Loaded {
+    dir: std::path::PathBuf,
+    tts: std::sync::Arc<sherpa_onnx::OfflineTts>,
+    used: std::time::Instant,
+}
+
+#[cfg(feature = "pocket")]
+static LOADED: std::sync::Mutex<Option<Loaded>> = std::sync::Mutex::new(None);
+#[cfg(feature = "pocket")]
+const IDLE: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Let go of the model, and with it of the voices it remembers.
+pub fn forget() {
+    #[cfg(feature = "pocket")]
+    LOADED.lock().unwrap_or_else(|e| e.into_inner()).take();
+}
+
+#[cfg(feature = "pocket")]
+fn engine(model_dir: &Path) -> Result<std::sync::Arc<sherpa_onnx::OfflineTts>> {
+    let mut slot = LOADED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(loaded) = slot.as_mut().filter(|l| l.dir == model_dir) {
+        loaded.used = std::time::Instant::now();
+        return Ok(loaded.tts.clone());
+    }
+    let file = |name: &str| Some(model_dir.join(name).display().to_string());
     let config = sherpa_onnx::OfflineTtsConfig {
         model: sherpa_onnx::OfflineTtsModelConfig {
             pocket: sherpa_onnx::OfflineTtsPocketModelConfig {
-                lm_flow: Some(model_dir.join("lm_flow.int8.onnx").display().to_string()),
-                lm_main: Some(model_dir.join("lm_main.int8.onnx").display().to_string()),
-                encoder: Some(model_dir.join("encoder.onnx").display().to_string()),
-                decoder: Some(model_dir.join("decoder.int8.onnx").display().to_string()),
-                text_conditioner: Some(
-                    model_dir
-                        .join("text_conditioner.onnx")
-                        .display()
-                        .to_string(),
-                ),
-                vocab_json: Some(model_dir.join("vocab.json").display().to_string()),
-                token_scores_json: Some(model_dir.join("token_scores.json").display().to_string()),
-                ..Default::default()
+                lm_flow: file("lm_flow.int8.onnx"),
+                lm_main: file("lm_main.int8.onnx"),
+                encoder: file("encoder.onnx"),
+                decoder: file("decoder.int8.onnx"),
+                text_conditioner: file("text_conditioner.onnx"),
+                vocab_json: file("vocab.json"),
+                token_scores_json: file("token_scores.json"),
+                // Reading a recording again for every sentence would cost more than the sentence.
+                voice_embedding_cache_capacity: 4,
             },
             num_threads: 2,
             debug: false,
@@ -46,33 +68,63 @@ fn synthesize(model_dir: &Path, clip: &Path, text: &str, session: &mut LiveVoice
         },
         ..Default::default()
     };
-    let tts = sherpa_onnx::OfflineTts::create(&config)
-        .ok_or_else(|| anyhow::anyhow!("Pocket could not load"))?;
-    let clip = clip
-        .to_str()
-        .ok_or_else(|| anyhow::anyhow!("the voice path is not unicode"))?;
-    let wave = sherpa_onnx::Wave::read(clip)
-        .ok_or_else(|| anyhow::anyhow!("Pocket could not read the voice"))?;
+    let tts = std::sync::Arc::new(sherpa_onnx::OfflineTts::create(&config).ok_or_else(|| anyhow::anyhow!("Pocket could not load"))?);
+    let watched = slot.is_some();
+    *slot = Some(Loaded { dir: model_dir.to_path_buf(), tts: tts.clone(), used: std::time::Instant::now() });
+    if !watched {
+        std::thread::spawn(|| loop {
+            std::thread::sleep(IDLE / 5);
+            let mut slot = LOADED.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.as_ref().is_none_or(|l| l.used.elapsed() > IDLE) {
+                *slot = None;
+                return;
+            }
+        });
+    }
+    Ok(tts)
+}
+
+#[cfg(feature = "pocket")]
+fn synthesize(model_dir: &Path, clip: &Path, text: &str, session: &mut LiveVoice) -> Result<()> {
+    let tts = engine(model_dir)?;
+    let clip = clip.to_str().ok_or_else(|| anyhow::anyhow!("the voice path is not unicode"))?;
+    let wave = sherpa_onnx::Wave::read(clip).ok_or_else(|| anyhow::anyhow!("Pocket could not read the voice"))?;
     let gen = sherpa_onnx::GenerationConfig {
         speed: 1.0,
         reference_audio: Some(wave.samples().to_vec()),
         reference_sample_rate: wave.sample_rate(),
         ..Default::default()
     };
-    let audio = tts
-        .generate_with_config(text, &gen, None::<fn(&[f32], f32) -> bool>)
-        .ok_or_else(|| anyhow::anyhow!("Pocket produced no audio"))?;
+    let audio = tts.generate_with_config(text, &gen, None::<fn(&[f32], f32) -> bool>).ok_or_else(|| anyhow::anyhow!("Pocket produced no audio"))?;
     session.play(audio.samples());
     Ok(())
 }
 
 #[cfg(not(feature = "pocket"))]
-fn synthesize(
-    _model_dir: &Path,
-    _clip: &Path,
-    _text: &str,
-    _session: &mut LiveVoice,
-) -> Result<()> {
+fn synthesize(_model_dir: &Path, _clip: &Path, _text: &str, _session: &mut LiveVoice) -> Result<()> {
+    bail!("the Pocket runtime is not linked in this build")
+}
+
+/// The voice in 24 kHz samples as numbers, for telling whether two recordings are of one person.
+#[cfg(feature = "pocket")]
+pub fn voice_print(home: &Path, samples: &[f32]) -> Result<Vec<f32>> {
+    if !crate::voice_clones::ready(home) {
+        bail!("the voice engine is not downloaded");
+    }
+    let model = home.join("voices").join(crate::voices::POCKET).join(crate::voice_clones::SPEAKER_FILE);
+    let config = sherpa_onnx::SpeakerEmbeddingExtractorConfig { model: Some(model.display().to_string()), num_threads: 2, ..Default::default() };
+    let print = sherpa_onnx::SpeakerEmbeddingExtractor::create(&config).and_then(|ears| {
+        let stream = ears.create_stream()?;
+        stream.accept_waveform(crate::voice_clones::RATE as i32, samples);
+        stream.input_finished();
+        ears.compute(&stream)
+    });
+    let print = print.ok_or_else(|| anyhow::anyhow!("the recording could not be checked"))?;
+    Ok(print.iter().zip(crate::voice_clones::mean()).map(|(p, m)| p - m).collect())
+}
+
+#[cfg(not(feature = "pocket"))]
+pub fn voice_print(_home: &Path, _samples: &[f32]) -> Result<Vec<f32>> {
     bail!("the Pocket runtime is not linked in this build")
 }
 
@@ -82,7 +134,9 @@ mod tests {
     use crate::speech::{accept_model, POCKET_BRIA_SHA256, POCKET_FILES};
     use crate::voices::{AgentVoice, POCKET};
 
+    /// Speaks with the real engine, unpacked into `/tmp/pocket`. Run it with `--ignored`.
     #[test]
+    #[ignore = "needs the Pocket engine's archive unpacked in /tmp/pocket"]
     fn pocket_speaks_in_the_live_session() {
         let src = Path::new("/tmp/pocket/sherpa-onnx-pocket-tts-int8-2026-01-26");
         let home = tempfile::tempdir().unwrap();

@@ -14,7 +14,7 @@
 //! listed, marked as not reached, so the owner can see everything the job would need.
 
 use crate::permissions::{Call, Effect, Verdict};
-use crate::util::{preview, redact_secrets};
+use crate::util::preview;
 use crate::workflow::{as_text, condition, render, Step, StepKind, Workflow, DEFAULT_LOOP_MAX, MAX_STEPS_PER_RUN};
 use anyhow::{anyhow, bail, Result};
 use serde::Serialize;
@@ -225,7 +225,7 @@ impl Walk<'_> {
         if self.out.len() >= MAX_LISTED {
             bail!("this automation has more than {MAX_LISTED} steps to list");
         }
-        let input = input.map(|t| redact_secrets(&preview(t, 600)));
+        let input = input.map(|t| crate::util::clean_preview(t, 600));
         self.out.push(DryStep { id: step.id.clone(), depth, kind, what, input, check, only_if: self.only_if(), reached: self.blocked.is_none() });
         Ok(())
     }

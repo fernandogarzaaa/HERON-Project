@@ -6,7 +6,7 @@
 use crate::agent::Event;
 use crate::levels::Kind;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
@@ -71,10 +71,47 @@ struct Worked {
     kinds: BTreeMap<Kind, u32>,
 }
 
+/// How long a run has been going, and how much of that it spent waiting for the owner.
+struct RunClock {
+    started: std::time::Instant,
+    started_ts: i64,
+    /// The approvals it waits for now, and since when it has waited without a break.
+    asks: HashSet<String>,
+    asking_since: std::time::Instant,
+    waited: std::time::Duration,
+}
+
+impl RunClock {
+    fn new() -> Self {
+        let now = std::time::Instant::now();
+        Self { started: now, started_ts: crate::util::now_ts(), asks: HashSet::new(), asking_since: now, waited: Default::default() }
+    }
+
+    fn asked(&mut self, id: &str) {
+        if self.asks.is_empty() {
+            self.asking_since = std::time::Instant::now();
+        }
+        self.asks.insert(id.to_string());
+    }
+
+    fn answered(&mut self, id: &str) {
+        if self.asks.remove(id) && self.asks.is_empty() {
+            self.waited += self.asking_since.elapsed();
+        }
+    }
+
+    fn worked(&self) -> std::time::Duration {
+        let waiting = if self.asks.is_empty() { Default::default() } else { self.asking_since.elapsed() };
+        self.started.elapsed().saturating_sub(self.waited + waiting)
+    }
+}
+
 struct Shared {
     ring: Mutex<VecDeque<Arc<BusEvent>>>,
     /// What the runs under way have done with their tools.
     worked: Mutex<HashMap<String, Worked>>,
+    /// The clocks of the runs under way.
+    clocks: Mutex<HashMap<String, RunClock>>,
     tx: broadcast::Sender<Arc<BusEvent>>,
     next_seq: AtomicU64,
     /// The first `seq` this bus issues.
@@ -115,11 +152,32 @@ impl EventBus {
 
     fn starting_at(first: u64) -> Self {
         let (tx, _) = broadcast::channel(LIVE_CAPACITY);
-        EventBus(Arc::new(Shared { ring: Mutex::new(VecDeque::new()), worked: Default::default(), tx, next_seq: AtomicU64::new(first), first }))
+        EventBus(Arc::new(Shared { ring: Mutex::new(VecDeque::new()), worked: Default::default(), clocks: Default::default(), tx, next_seq: AtomicU64::new(first), first }))
     }
 
     fn worked(&self) -> std::sync::MutexGuard<'_, HashMap<String, Worked>> {
         self.0.worked.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn clocks(&self) -> std::sync::MutexGuard<'_, HashMap<String, RunClock>> {
+        self.0.clocks.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn keep_time(&self, run_id: &str, json: &Value) {
+        let id = json["id"].as_str().unwrap_or_default();
+        match json["type"].as_str() {
+            Some("session") => _ = self.clocks().entry(run_id.to_string()).or_insert_with(RunClock::new),
+            Some("approval") => _ = self.clocks().get_mut(run_id).map(|c| c.asked(id)),
+            Some("approval_resolved" | "approval_parked") => _ = self.clocks().get_mut(run_id).map(|c| c.answered(id)),
+            Some("run_end") => _ = self.clocks().remove(run_id),
+            _ => {}
+        }
+    }
+
+    /// When a run that has not ended yet started, and how many seconds it worked since, without the
+    /// time it waited for the owner to answer.
+    pub fn time_worked(&self, run_id: &str) -> Option<(i64, u64)> {
+        self.clocks().get(run_id).map(|c| (c.started_ts, c.worked().as_secs()))
     }
 
     /// Whether a run that has not ended yet used a tool and got something back.
@@ -159,6 +217,7 @@ impl EventBus {
     /// Publish one event and return its `seq`.
     pub fn publish(&self, session_id: &str, run_id: &str, json: Value) -> u64 {
         self.note_work(run_id, &json);
+        self.keep_time(run_id, &json);
         // Numbering, the ring and the live channel change together under the ring lock, so every
         // subscriber sees events in `seq` order and none falls between its backlog and its live feed.
         let mut ring = self.0.ring.lock().unwrap_or_else(|e| e.into_inner());
@@ -381,6 +440,27 @@ mod tests {
 
     fn seqs(items: &[Item]) -> Vec<u64> {
         items.iter().filter_map(|i| if let Item::Event(e) = i { Some(e.seq) } else { None }).collect()
+    }
+
+    #[test]
+    fn time_worked_leaves_out_the_wait_for_the_owner() {
+        let pause = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+        let bus = EventBus::new();
+        let say = |json| bus.publish("s", "r", json);
+        assert!(bus.time_worked("r").is_none());
+        say(json!({"type": "session"}));
+        say(json!({"type": "approval", "id": "a"}));
+        say(json!({"type": "approval", "id": "b"}));
+        say(json!({"type": "approval_resolved", "id": "a"}));
+        pause(1200);
+        say(json!({"type": "approval_parked", "id": "b"}));
+        say(json!({"type": "approval_resolved", "id": "b"}));
+        assert_eq!(bus.time_worked("r").unwrap().1, 0, "over a second went by, all of it waiting");
+        say(json!({"type": "approval", "id": "c"}));
+        pause(1100);
+        assert_eq!(bus.time_worked("r").unwrap().1, 0, "a wait that goes on is left out too");
+        say(json!({"type": "run_end"}));
+        assert!(bus.time_worked("r").is_none());
     }
 
     #[tokio::test]
