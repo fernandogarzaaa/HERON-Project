@@ -207,7 +207,7 @@ struct ChatView: View {
             if let line = model.voice.echoLine {
                 Label(line, systemImage: "speaker.wave.2")
                     .font(HeronFont.sub)
-                    .foregroundStyle(theme.danger)
+                    .foregroundStyle(model.voice.sparesHeadset ? theme.ink3 : theme.danger)
                     .frame(maxWidth: Spacing.chatColumn, alignment: .leading)
                     .accessibilityLabel(line)
             }

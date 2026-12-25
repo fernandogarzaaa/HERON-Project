@@ -1,3 +1,4 @@
+    mod changes;
     mod hooks;
     #[cfg(unix)]
     mod look_after;
