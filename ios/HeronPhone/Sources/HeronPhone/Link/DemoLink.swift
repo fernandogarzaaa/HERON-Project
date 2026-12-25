@@ -98,7 +98,7 @@ public actor DemoLink: HeronLink {
 
     public func run(job: Int) async {
         guard let i = planned.firstIndex(where: { $0.id == job }) else { return }
-        _ = send(planned[i].name, session: nil, agent: nil)
+        _ = send(Outgoing(planned[i].name))
     }
 
     public func quietHours() -> QuietHours { quiet }
