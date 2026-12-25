@@ -21,6 +21,7 @@ public struct SettingsView: View {
             .task { await model.settings.load(); await model.persona.load() }
         }
         .environment(\.heronURLOpener, model.urlOpener)
+        .modifier(AsksBeforeOpeningLinks(opener: model.urlOpener))
         .environment(\.agentFaces, model.looks.shown)
     }
 }
@@ -94,7 +95,7 @@ private struct GeneralTab: View {
                     Task { await model.runSetupAgain() }
                     NSApp.windows.first { $0.identifier?.rawValue.contains("main") == true }?.makeKeyAndOrderFront(nil)
                 }.buttonStyle(HButtonStyle(.secondary))
-                Text("Goes through the risk notice, your model, your sources and your name again. Nothing is reset: what Heron already knows stays.")
+                Text("Goes through your name, the risk notice, your AI and a first job again. Nothing is reset: what Heron already knows stays.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
             group("Phone connection") {
@@ -105,6 +106,8 @@ private struct GeneralTab: View {
                     Text("Another Heron holds the phone connection.").font(HeronFont.callout).foregroundStyle(theme.ink2)
                 }
             }
+            MoveBackupView(store: model.moveBackup, restart: { model.restartCore?() })
+            CrashReportsView(store: model.crashReports)
         }
         .task { await model.settings.refreshLaunchAtLogin() }
     }
@@ -412,6 +415,7 @@ private struct UsageTab: View {
                         }.padding(.horizontal, Spacing.s4).padding(.vertical, 10)
                     }
                 }
+                if let spending = usage.spending { SpendingSection(store: model.settings, spending: spending) }
                 if let axiom = usage.axiom { tokenSaver(axiom) }
             } else {
                 SkeletonRows(count: 3)

@@ -94,7 +94,11 @@ final class CallTests: XCTestCase {
         await phone.model.startCall()
         XCTAssertTrue(call.isOn)
         XCTAssertTrue(phone.model.voice.isOnCall)
-        await waitUntil("the hello") { phone.preview.speakRequests.first?.text.hasPrefix("Hi, it's") == true && !phone.model.audio.isSpeaking }
+        // The two sentences are fetched side by side, so either request can come first.
+        await waitUntil("the hello") {
+            let asked = phone.preview.speakRequests
+            return asked.count == 2 && asked.contains { $0.text.hasPrefix("Hi, it's") } && !phone.model.audio.isSpeaking
+        }
         phone.capture.hearSoFar("What's on")
         await waitUntil("the caption") { call.hearing == "What's on" }
         XCTAssertEqual(call.phase, .hearing)
