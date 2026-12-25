@@ -27,13 +27,18 @@ extension PhoneModel {
         guard let link = line, await confirm(), isCurrent(link) else { return false }
         do {
             try await link.run(job: job.id)
-            if isCurrent(link), let i = jobs?.jobs.firstIndex(where: { $0.id == job.id }) { jobs?.jobs[i].running = true }
+            if isCurrent(link) { began(job) }
             return true
         } catch {
             if isCurrent(link) { problem = Self.describe(error) }
             await loadJobs()
             return false
         }
+    }
+
+    /// The computer has started it.
+    func began(_ job: Jobs.Job) {
+        if let i = jobs?.jobs.firstIndex(where: { $0.id == job.id }) { jobs?.jobs[i].running = true }
     }
 
     // MARK: Quiet hours

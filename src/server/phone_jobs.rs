@@ -2,7 +2,9 @@
 //!
 //! A phone can be lost, so nothing here lets Heron do more without asking. It pauses a job, and
 //! switches on again only one a phone paused. "Run now" runs a job that is switched on, under the job's
-//! own policy, so what waits for a yes at its usual time waits now too. An ask rule can be added and
+//! own policy, so what waits for a yes at its usual time waits now too. With the phone's key alone nobody
+//! counts as present, and a job with permissions of its own needs a yes signed with the owner's face
+//! ([`super::signed`]). The Mac says what a phone changed. An ask rule can be added and
 //! never removed. Quiet hours decide when Heron makes a sound and allow nothing.
 
 use super::*;
@@ -13,6 +15,8 @@ use crate::phones::Phone;
 const OWN: &[&str] = &["proactive", "organism"];
 /// "Run now" from phones, in one hour.
 const MAX_RUNS_AN_HOUR: usize = 20;
+/// Of these, for one job: one that sends something is not to be repeated all the time.
+const MAX_RUNS_OF_ONE: usize = 3;
 /// With this many ask rules in force, more are written at the Mac.
 const MAX_RULES: usize = 100;
 /// The longest word or name a phone can make a rule about.
@@ -32,7 +36,30 @@ fn no_job() -> super::ApiError {
 #[derive(Default)]
 pub(super) struct Runs {
     going: HashSet<i64>,
-    began: Vec<i64>,
+    /// When, and which job.
+    began: Vec<(i64, i64)>,
+}
+
+impl Runs {
+    /// Count a run of this job, unless this hour's are used up.
+    fn count(&mut self, id: i64) -> std::result::Result<(), super::ApiError> {
+        let now = crate::util::now_ts();
+        self.began.retain(|(at, _)| now - at < 3600);
+        let too_many = |why: String| Err(super::ApiError(StatusCode::TOO_MANY_REQUESTS, why));
+        if self.began.iter().filter(|(_, job)| *job == id).count() >= MAX_RUNS_OF_ONE {
+            return too_many(format!("Phones started this job {MAX_RUNS_OF_ONE} times in the last hour. Start it at the computer."));
+        }
+        if self.began.len() >= MAX_RUNS_AN_HOUR {
+            return too_many(format!("Phones started {MAX_RUNS_AN_HOUR} jobs in the last hour. Start this one at the computer."));
+        }
+        self.began.push((now, id));
+        Ok(())
+    }
+}
+
+/// Whether running this job now takes a signed yes: it acts without asking, or its model waits for the owner.
+fn needs_face(st: &super::ServerState, job: &crate::store::Schedule) -> bool {
+    !job.allow.trim().is_empty() || st.app.blocks_unattended_model(false)
 }
 
 /// Everything at work now, and every job that is still to come.
@@ -67,7 +94,7 @@ pub(super) async fn list_jobs(State(st): super::S) -> super::ApiResult {
                 c => ("repeats", crate::schedule::describe_repeat(c)),
             };
             json!({"id": s.id, "name": s.name, "kind": kind, "when": when, "on": s.enabled, "next": s.next_run.filter(|_| s.enabled), "last": s.last_run, "result": s.last_result,
-                "may_resume": !s.enabled && paused_here.contains(&s.id), "running": running.iter().any(|(id, _)| *id == s.id)})
+                "may_resume": !s.enabled && paused_here.contains(&s.id), "running": running.iter().any(|(id, _)| *id == s.id), "needs_face": needs_face(&st, s)})
         })
         .collect();
     Ok(Json(json!({"paused": st.app.paused(), "now": now, "jobs": jobs})))
@@ -83,41 +110,59 @@ pub(super) async fn switch_job(State(st): super::S, axum::Extension(phone): axum
     let store = &st.app.store;
     let job = store.get_schedule(id).ok_or_else(no_job)?;
     if job.enabled != b.on {
+        // A job for one time that has passed runs as soon as it is on again.
+        if b.on && job.cron.is_empty() && job.next_run.is_some_and(|at| at <= crate::util::now_ts()) && store.paused_from_phone()?.contains(&id) {
+            st.phones.jobs.lock().unwrap_or_else(|e| e.into_inner()).count(id)?;
+        }
         if !if b.on { store.resume_from_phone(id)? } else { store.pause_from_phone(id)? } {
             return Err(if b.on { conflict("This job was switched off at your computer, so switch it on there.") } else { conflict("This job is off already.") });
         }
         store.audit("", if b.on { "job.resume" } else { "job.pause" }, &job.name, "allowed", &format!("from the phone {}", phone.name));
+        super::signed::tell_change(&st, &phone, &format!("{} \u{201C}{}\u{201D}", if b.on { "went on with the job" } else { "paused the job" }, job.name));
     }
     list_jobs(State(st)).await
 }
 
-/// Run a job once, now. It has exactly the authority it has at its usual time.
+/// Run a job once, now, with nobody present. It has exactly the authority it has at its usual time.
 pub(super) async fn run_job(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>, Path(id): Path<i64>) -> super::ApiResult {
-    let store = &st.app.store;
-    if crate::risk_notice::blocks(store) {
+    if st.app.store.get_schedule(id).is_some_and(|job| needs_face(&st, &job)) {
+        return Err(super::ApiError(StatusCode::FORBIDDEN, "This job runs from a phone only after a yes with Face ID. Start it at the computer, or set up Face ID for Heron on the phone.".into()));
+    }
+    begin(&st, &phone, id, false)?;
+    Ok(Json(json!({"started": true})))
+}
+
+/// Why this job can't be run from a phone now, if it can't.
+pub(super) fn may_run(st: &super::ServerState, job: &crate::store::Schedule) -> std::result::Result<(), super::ApiError> {
+    if crate::risk_notice::blocks(&st.app.store) {
         return Err(super::ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
     }
-    let job = store.get_schedule(id).ok_or_else(no_job)?;
+    if st.app.channel_policy(crate::permissions::PHONE_CALL).mode() == Mode::ReadOnly {
+        return Err(super::ApiError(StatusCode::FORBIDDEN, "Your settings let a phone only look. Start this job at the computer.".into()));
+    }
     if st.app.paused() {
         return Err(conflict("Heron is paused at your computer. Switch it on there first."));
     }
     if !job.enabled {
         return Err(conflict("This job is off, so it can't run now."));
     }
+    Ok(())
+}
+
+/// Start a job for a phone. `attended` only when the owner signed for it.
+pub(super) fn begin(st: &Arc<super::ServerState>, phone: &Phone, id: i64, attended: bool) -> std::result::Result<(), super::ApiError> {
+    let store = &st.app.store;
+    let job = store.get_schedule(id).ok_or_else(no_job)?;
+    may_run(st, &job)?;
     {
         let mut runs = st.phones.jobs.lock().unwrap_or_else(|e| e.into_inner());
-        let now = crate::util::now_ts();
-        runs.began.retain(|at| now - at < 3600);
         if runs.going.contains(&id) || store.running_jobs()?.iter().any(|(j, _)| *j == id) {
             return Err(conflict("This job is running already."));
         }
-        if runs.began.len() >= MAX_RUNS_AN_HOUR {
-            return Err(super::ApiError(StatusCode::TOO_MANY_REQUESTS, format!("Phones started {MAX_RUNS_AN_HOUR} jobs in the last hour. Start this one at the computer.")));
-        }
-        runs.began.push(now);
+        runs.count(id)?;
         runs.going.insert(id);
     }
-    store.audit("", "job.run", &job.name, "allowed", &format!("from the phone {}", phone.name));
+    store.audit("", "job.run", &job.name, "allowed", &format!("from the phone {}{}", phone.name, if attended { ", with a signed yes" } else { "" }));
     /// Lets the job be started again, also when its run panicked.
     struct Over(Arc<super::ServerState>, i64);
     impl Drop for Over {
@@ -127,9 +172,9 @@ pub(super) async fn run_job(State(st): super::S, axum::Extension(phone): axum::E
     }
     let over = Over(st.clone(), id);
     tokio::spawn(async move {
-        let _ = over.0.app.run_now(id).await;
+        let _ = over.0.app.run_for_phone(id, attended).await;
     });
-    Ok(Json(json!({"started": true})))
+    Ok(())
 }
 
 // ---------- quiet hours ----------
@@ -165,9 +210,15 @@ pub(super) async fn set_quiet_hours(State(st): super::S, axum::Extension(phone):
         _ => return Err(super::bad("Quiet hours need both ends.")),
     };
     // The one setting that the Mac, its calls and its notifications go by.
+    let before = quiet_json(&st);
     super::settings::save_settings(&st.app, &json!({"quiet_hours": text}))?;
     st.app.store.audit("", "quiet_hours", if text.is_empty() { "off" } else { &text }, "allowed", &format!("from the phone {}", phone.name));
-    Ok(Json(quiet_json(&st)))
+    let now = quiet_json(&st);
+    if now != before {
+        let what = if text.is_empty() { "switched quiet hours off".to_string() } else { format!("set quiet hours to {}", text.replace('-', " to ")) };
+        super::signed::tell_change(&st, &phone, &what);
+    }
+    Ok(Json(now))
 }
 
 // ---------- ask rules ----------
@@ -270,9 +321,17 @@ pub(super) async fn add_ask_rule(State(st): super::S, axum::Extension(phone): ax
     if !new.is_empty() && now.len() + new.len() > MAX_RULES {
         return Err(conflict("There are very many rules already. Write this one at your computer."));
     }
+    let added = !new.is_empty();
     for rule in new {
         st.app.add_ask_rule(rule)?;
         st.app.store.audit("", "ask_rule", rule, "allowed", &format!("added from the phone {}", phone.name));
+    }
+    if added {
+        let words = match (READY.iter().find(|r| b.id.as_deref() == Some(r.id)), &b.mentions) {
+            (Some(ready), _) => ready.words.to_string(),
+            (None, word) => format!("When it mentions \u{201C}{}\u{201D}", word.as_deref().unwrap_or_default().trim()),
+        };
+        super::signed::tell_change(&st, &phone, &format!("added the rule to always ask you first. {words}"));
     }
     Ok(Json(rules_json(&st)))
 }
@@ -364,8 +423,40 @@ mod tests {
         mac.st.app.set_paused(true);
         assert_eq!(phone.send("POST", &path, json!({})).await.status(), 409, "Heron is paused");
         mac.st.app.set_paused(false);
-        mac.st.phones.jobs.lock().unwrap().began = vec![crate::util::now_ts(); MAX_RUNS_AN_HOUR];
-        assert_eq!(phone.send("POST", &path, json!({})).await.status(), 429);
+        let now = crate::util::now_ts();
+        for used in [vec![(now, id); MAX_RUNS_OF_ONE], (0..MAX_RUNS_AN_HOUR as i64).map(|n| (now, 1000 + n)).collect()] {
+            mac.st.phones.jobs.lock().unwrap().began = used;
+            assert_eq!(phone.send("POST", &path, json!({})).await.status(), 429);
+        }
+        mac.st.phones.jobs.lock().unwrap().began.clear();
+
+        // A job with permissions of its own needs more than the phone's key.
+        let own = store.add_schedule("Own", "0 8 * * *", "x", now + 5000, "write_file:*").unwrap();
+        assert_eq!(job(&phone.json("GET", "/jobs", Value::Null).await, own)["needs_face"], true);
+        assert_eq!(phone.send("POST", &format!("/jobs/{own}/run"), json!({})).await.status(), 403);
+        assert!(store.running_jobs().unwrap().is_empty() && mac.st.phones.jobs.lock().unwrap().going.is_empty());
+    }
+
+    #[tokio::test]
+    async fn going_on_with_a_job_whose_one_time_has_passed_counts_as_a_run_and_the_mac_hears_of_changes() {
+        let mac = mac(vec![], |_| {}).await;
+        let phone = mac.pair().await;
+        let store = &mac.st.app.store;
+        let once = store.add_schedule("Call Anna", "", "x", crate::util::now_ts() - 5, "").unwrap();
+        let path = format!("/jobs/{once}");
+        phone.json("POST", &path, json!({"on": false})).await;
+        mac.st.phones.jobs.lock().unwrap().began = vec![(crate::util::now_ts(), once); MAX_RUNS_OF_ONE];
+        assert_eq!(phone.send("POST", &path, json!({"on": true})).await.status(), 429);
+        mac.st.phones.jobs.lock().unwrap().began.clear();
+        phone.json("POST", &path, json!({"on": true})).await;
+        assert_eq!(mac.st.phones.jobs.lock().unwrap().began.len(), 1);
+
+        phone.json("POST", "/quiet-hours", json!({"from": "22:00", "to": "07:00"})).await;
+        phone.json("POST", "/quiet-hours", json!({"from": "22:00", "to": "07:00"})).await;
+        phone.json("POST", "/ask-rules", json!({"mentions": "Invoice"})).await;
+        let told: Vec<String> = store.inbox(false, 20).unwrap().into_iter().filter(|n| n.title == "Changed on your iPhone").map(|n| n.body).collect();
+        assert_eq!(told.len(), 4, "{told:?}");
+        assert!(told[0].contains("Invoice") && told[1].contains("22:00 to 07:00") && told[3].contains("paused the job"), "{told:?}");
     }
 
     #[tokio::test]

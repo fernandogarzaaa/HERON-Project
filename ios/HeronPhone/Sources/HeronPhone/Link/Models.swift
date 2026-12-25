@@ -197,8 +197,8 @@ public struct ChatLine: Equatable, Identifiable, Sendable {
 
 /// Something Heron may not do without the owner.
 public struct Need: Decodable, Equatable, Identifiable, Sendable {
-    /// `live`: a reply is stopped at it right now. `parked`: put aside, and done when allowed.
-    public enum Kind: Equatable, Sendable { case live(String), parked(Int) }
+    /// `live`: a reply is stopped at it right now. `parked`: put aside, and done when allowed. `job`: the owner wants to run this job now.
+    public enum Kind: Equatable, Sendable { case live(String), parked(Int), job(Int) }
     public var kind: Kind
     public var tool: String
     public var summary: String
@@ -219,6 +219,7 @@ public struct Need: Decodable, Equatable, Identifiable, Sendable {
         switch kind {
         case .live(let id): "live-\(id)"
         case .parked(let id): "parked-\(id)"
+        case .job(let id): "job-\(id)"
         }
     }
 
@@ -247,6 +248,7 @@ public struct Need: Decodable, Equatable, Identifiable, Sendable {
     public func title(who: String) -> String {
         switch tool {
         case "shell": "\(who) wants to run a command"
+        case "run_job": "Run this job now?"
         case "write_file", "edit_file": "\(who) wants to change a file"
         case "schedule_add", "save_automation": "\(who) wants to do this later by itself"
         case "web_fetch", "web_search", "browser": "\(who) wants to open a web page"

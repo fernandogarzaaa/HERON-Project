@@ -2021,6 +2021,11 @@ impl App {
         self.start_job(id, None, true).await
     }
 
+    /// Run a job right now for a paired phone. `attended` only when the owner signed for this run.
+    pub(crate) async fn run_for_phone(&self, id: i64, attended: bool) -> Result<()> {
+        self.start_job(id, None, attended).await
+    }
+
     /// Start a job because a loopback hook asked. The body is outside content, and nobody is attending.
     pub async fn run_hook(&self, id: i64, body: String) -> Result<()> {
         self.start_job(id, Some(body), false).await

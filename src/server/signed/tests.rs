@@ -523,3 +523,33 @@ fn the_bytes_both_sides_sign_are_the_ones_in_the_fixture() {
     let read: Card = serde_json::from_slice(&card).unwrap();
     assert_eq!(serde_json::to_vec(&read).unwrap(), card, "Heron still writes a card this way");
 }
+
+#[tokio::test]
+async fn a_job_with_permissions_of_its_own_runs_after_a_signed_yes_to_all_of_it() {
+    let mac = mac(vec![ScriptedLlm::tool_call("write_file", json!({"path": "a.txt", "content": "hi"})), Message::assistant("Done.")], |_| {}).await;
+    let (phone, hand) = trusted(&mac).await;
+    let store = &mac.st.app.store;
+    let id = store.add_schedule("Notes", "0 8 * * *", "write a.txt", crate::util::now_ts() + 5000, "write_file:*").unwrap();
+    let ask = || phone.json("POST", "/approvals/ask-yes", json!({"kind": "job", "id": id}));
+
+    let drawn = ask().await;
+    let card = read(&drawn);
+    assert_eq!((card.kind.as_str(), card.id.clone(), card.tool.as_str(), card.warnings.len()), ("job", id.to_string(), "run_job", 1));
+    assert!(card.text.contains("write a.txt") && card.text.contains("write_file:*"), "{}", card.text);
+    // It may do more than the card said, so that yes is worth nothing.
+    mac.st.app.store.with_conn(|c| Ok(c.execute("UPDATE schedules SET allow='shell:*' WHERE id=?", [id])?)).unwrap();
+    assert_eq!(status(&phone, hand.yes(&drawn)).await, 409);
+    mac.st.app.store.with_conn(|c| Ok(c.execute("UPDATE schedules SET allow='write_file:*' WHERE id=?", [id])?)).unwrap();
+    let wrong = ask().await;
+    assert_eq!(status(&phone, json!({"nonce": read(&wrong).nonce, "signature": Hand::new().sign(APPROVE, &bytes(&wrong))})).await, 403);
+    assert!(store.job_runs(5).unwrap().is_empty());
+
+    let good = hand.yes(&ask().await);
+    assert_eq!(status(&phone, good.clone()).await, 200);
+    wait_for("the job wrote its file", || mac.st.app.workspace.join("a.txt").exists()).await;
+    assert_eq!(status(&phone, good).await, 409, "one yes is for one run");
+    assert!(store.inbox(false, 10).unwrap().iter().any(|n| n.title == ALLOWED && n.body.contains("Notes")), "the Mac says so");
+
+    store.set_schedule_enabled(id, false).unwrap();
+    assert_eq!(phone.send("POST", "/approvals/ask-yes", json!({"kind": "job", "id": id})).await.status(), 409, "it is off");
+}

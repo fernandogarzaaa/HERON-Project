@@ -7,14 +7,15 @@ final class JobsTests: XCTestCase {
     func testJobsAreReadAndPutInOrder() throws {
         let jobs = try Wire.decode(Jobs.self, Data(#"""
         {"paused":false,"now":[{"session_id":"s","title":"Fix the menu","agent":"willow","job":null},{"session_id":"t","title":"News","agent":"heron","job":1}],
-        "jobs":[{"id":1,"name":"News","kind":"repeats","when":"Every day","on":true,"next":300,"last":null,"result":null,"may_resume":false,"running":true},
-        {"id":2,"name":"Call Anna","kind":"once","when":"Once","on":true,"next":200,"last":null,"result":null,"may_resume":false,"running":false},
-        {"id":3,"name":"Mail","kind":"event","when":"When a new email arrives","on":true,"next":null,"last":5,"result":"Done.","may_resume":false,"running":false},
-        {"id":4,"name":"Old","kind":"something new","when":"Repeats","on":false,"next":null,"last":null,"result":null,"may_resume":true,"running":false}]}
+        "jobs":[{"id":1,"name":"News","kind":"repeats","when":"Every day","on":true,"next":300,"last":null,"result":null,"may_resume":false,"running":true,"needs_face":true},
+        {"id":2,"name":"Call Anna","kind":"once","when":"Once","on":true,"next":200,"last":null,"result":null,"may_resume":false,"running":false,"needs_face":false},
+        {"id":3,"name":"Mail","kind":"event","when":"When a new email arrives","on":true,"next":null,"last":5,"result":"Done.","may_resume":false,"running":false,"needs_face":false},
+        {"id":4,"name":"Old","kind":"something new","when":"Repeats","on":false,"next":null,"last":null,"result":null,"may_resume":true,"running":false,"needs_face":false}]}
         """#.utf8))
         XCTAssertEqual(jobs.now.map(\.job), [nil, 1])
         XCTAssertEqual([jobs.next.map(\.id), jobs.onEvents.map(\.id), jobs.off.map(\.id)], [[2, 1], [3], [4]])
         XCTAssertTrue(jobs.off[0].mayResume)
+        XCTAssertEqual(jobs.next.map(\.needsFace), [false, true])
     }
 
     func testANeedMayBringARule() throws {

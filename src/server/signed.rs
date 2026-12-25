@@ -61,6 +61,8 @@ struct Card {
 pub(super) enum About {
     Live(String),
     Parked(i64),
+    /// Running this job now, with the permissions it has.
+    Job(i64),
 }
 
 /// A card a phone may still answer.
@@ -213,14 +215,20 @@ fn tell_state(st: &super::ServerState, id: &str) {
 }
 
 const ALLOWED: &str = "Allowed on your iPhone";
+const CHANGED: &str = "Changed on your iPhone";
 
 fn said_yes(phone: &Phone) -> String {
     format!("{} said yes to ", phone.name)
 }
 
 /// Whether a notice only tells this phone what its owner just did on it. The Mac and the other phones still get it.
-pub(super) fn is_its_own_yes(phone: &Phone, title: &str, body: &str) -> bool {
-    title == ALLOWED && body.starts_with(&said_yes(phone))
+pub(super) fn is_its_own(phone: &Phone, title: &str, body: &str) -> bool {
+    (title == ALLOWED && body.starts_with(&said_yes(phone))) || (title == CHANGED && body.starts_with(&format!("{}: ", phone.name)))
+}
+
+/// Say at the Mac what a phone changed there.
+pub(super) fn tell_change(st: &super::ServerState, phone: &Phone, what: &str) {
+    notice(st, CHANGED, &format!("{}: {what}", phone.name));
 }
 
 fn notice(st: &super::ServerState, title: &str, body: &str) {
@@ -276,6 +284,7 @@ fn draw(st: &super::ServerState, about: &About) -> std::result::Result<Drawn, su
     st.app.reload_rules();
     let store = &st.app.store;
     let (call, tainted, bot, again, row) = match about {
+        About::Job(id) => return draw_job(st, *id),
         About::Live(id) => {
             let (call, bot) = st.approvals.lock().unwrap().get(id).map(|p| (p.call.clone(), p.event["bot"].as_str().map(String::from))).ok_or_else(changed)?;
             let tainted = call.tainted || st.app.session_tainted(&call.session_id);
@@ -323,6 +332,29 @@ fn draw(st: &super::ServerState, about: &About) -> std::result::Result<Drawn, su
     }
     let warnings = warnings(&call, &now, again);
     Ok(Drawn { call, now, row, folder, target: target.flatten(), who, says, text, warnings })
+}
+
+/// A job as it would run now: its instructions, its steps and what it may do without asking.
+fn draw_job(st: &super::ServerState, id: i64) -> std::result::Result<Drawn, super::ApiError> {
+    let job = st.app.store.get_schedule(id).ok_or_else(changed)?;
+    super::phone_jobs::may_run(st, &job)?;
+    let allowed: Vec<&str> = job.allow.lines().map(str::trim).filter(|r| !r.is_empty()).collect();
+    let mut args = json!({"name": job.name, "instructions": job.prompt});
+    if !job.workflow.is_empty() {
+        args["steps"] = json!(job.workflow);
+    }
+    if !allowed.is_empty() {
+        args["may_do_without_asking"] = json!(allowed.join("\n"));
+    }
+    let folder = st.app.workspace.clone();
+    let shown = folder.to_str().filter(|p| as_written(p)).map(String::from);
+    let (Some(text), Some(shown)) = (whole(&args).filter(|t| as_written(t) && t.chars().count() <= MAX_TEXT_CHARS), shown) else {
+        return Err(super::ApiError(StatusCode::FORBIDDEN, "The phone can't show all of this job. Run it at the Mac.".into()));
+    };
+    let warnings = if allowed.is_empty() { vec![] } else { vec!["This job has permissions of its own. What they cover happens without another question.".to_string()] };
+    let now = CallNow { effect: Effect::ProcessExec, tainted: false, args_hash: crate::journal::args_hash(&args), folder, target: None };
+    let call = AskedCall { session_id: String::new(), tool: "run_job".into(), summary: job.name, detail: String::new(), risk: now.effect, tainted: false, args };
+    Ok(Drawn { call, now, row: String::new(), folder: shown, target: None, who: "Heron".into(), says: None, text, warnings })
 }
 
 /// Heron's own words about a tool's call: the longer text of the Mac's card, and the short one when the longer one
@@ -462,6 +494,7 @@ impl AskYes {
             ("live", Value::String(id)) => Some(About::Live(id.clone())),
             ("parked", Value::String(id)) => id.parse().ok().map(About::Parked),
             ("parked", id) => id.as_i64().map(About::Parked),
+            ("job", id) => id.as_i64().map(About::Job),
             _ => None,
         }
     }
@@ -489,7 +522,7 @@ pub(super) async fn ask_yes(State(st): super::S, axum::Extension(phone): axum::E
         kind: b.kind,
         id: match &about {
             About::Live(id) => id.clone(),
-            About::Parked(id) => id.to_string(),
+            About::Parked(id) | About::Job(id) => id.to_string(),
         },
         session: drawn.call.session_id,
         nonce: nonce.clone(),
@@ -554,6 +587,11 @@ pub(super) async fn yes(State(st): super::S, axum::Extension(phone): axum::Exten
             let given = super::chat::settle(&st, super::chat::ApproveBody { id: id.clone(), decision: "once".into() }, crate::capability_gate::signed_on_phone(card.now.tainted)).map_err(|_| changed())?;
             note(&st, &phone, &card, &drawn.call, &b.signature);
             Ok(given)
+        }
+        About::Job(id) => {
+            super::phone_jobs::begin(&st, &phone, id, true)?;
+            note(&st, &phone, &card, &drawn.call, &b.signature);
+            Ok(Json(json!({"started": true})))
         }
         About::Parked(id) => {
             note(&st, &phone, &card, &drawn.call, &b.signature);

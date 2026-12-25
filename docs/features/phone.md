@@ -52,11 +52,13 @@ the phone's own, also when your computer is in another time zone.
 
 - **Pause** stops a job from starting by itself. "Go on with it" starts it again at its next usual time. A job
   that was switched off at the computer is switched on there.
-- **Run now** asks for Face ID or your passcode, then runs the job once as it runs at its usual time. What would
-  wait for your yes then waits for it now. It doesn't start while Heron is paused or while the job is running, and
-  a phone can do it 20 times an hour.
+- **Run now** runs the job once as it runs at its usual time. What would wait for your yes then waits for it now.
+  A job with permissions of its own, or one that uses your AI plan, first shows all of itself and takes a yes
+  [with Face ID](#allowing-with-face-id). It doesn't start while Heron is paused or while the job is running, and a
+  phone can start one job 3 times an hour and 20 jobs in all.
+- A job for one time that passed while it was paused runs soon after you go on with it.
 
-The list doesn't have a job's instructions or permissions. Those are at the computer.
+The list doesn't have a job's instructions or permissions. Only the card you sign shows them.
 
 ## Quiet hours
 
@@ -156,7 +158,7 @@ Face ID" in Settings, Phone does the same; to switch it on again, begin again on
 Team chats can be read on the phone and
 written to at the Mac. A phone can add an "ask me first" rule, set the quiet hours, pause a job, go on with a job a phone
 paused, and run a job once with what that job is already allowed. It can't take a rule away, or change what a job does or
-may do. Besides looks, the place, new bots and which model a bot uses, it can't change any other setting. These changes are in the activity log with the phone's name.
+may do. Besides looks, the place, new bots and which model a bot uses, it can't change any other setting. The Mac says so each time, and the activity log has the phone's name.
 
 ## How it connects
 
@@ -177,11 +179,11 @@ certificate changes, pair again. `[server] bind` is not needed and stays as it i
 | Route, at the phone's door | What it does |
 |---|---|
 | `POST /api/phone/approve-key` | The phone's public key (`public`) and a signature made with it (`proof`). It then waits for its six numbers. |
-| `POST /api/approvals/ask-yes` | `{"kind": "live" or "parked", "id"}` gives the card to sign, as base64 of its JSON bytes. |
+| `POST /api/approvals/ask-yes` | `{"kind": "live", "parked" or "job", "id"}` gives the card to sign, as base64 of its JSON bytes. |
 | `POST /api/approvals/yes` | `{"nonce", "signature"}`, over `heron-approve-v1`, a zero byte and the card's bytes. |
 | `GET /api/jobs` | What is worked on now, and every job with its next time. |
 | `POST /api/jobs/{id}` | `{"on": false}` pauses a job. `{"on": true}` goes on with one a phone paused. |
-| `POST /api/jobs/{id}/run` | `{}` runs it once now. |
+| `POST /api/jobs/{id}/run` | `{}` runs it once now, unless it needs a signed yes. |
 | `GET`, `POST /api/quiet-hours` | `{"from": "22:30", "to": "07:00"}`, or `{}` for none. |
 | `GET`, `POST /api/ask-rules` | The rules and those to offer. `{"id"}` adds an offered one, `{"mentions"}` one for a word. |
 

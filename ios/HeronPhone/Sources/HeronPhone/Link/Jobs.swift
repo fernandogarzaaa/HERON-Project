@@ -32,6 +32,8 @@ public struct Jobs: Decodable, Equatable, Sendable {
         /// A phone paused it, so a phone may go on with it.
         public var mayResume: Bool
         public var running: Bool
+        /// Running it from here takes a signed yes: it acts without asking, or its AI waits for the owner.
+        public var needsFace = false
     }
 
     /// Heron starts nothing by itself. That is switched at the computer.

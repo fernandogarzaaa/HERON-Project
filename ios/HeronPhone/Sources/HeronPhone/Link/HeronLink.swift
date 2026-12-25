@@ -267,6 +267,8 @@ public actor ComputerLink: HeronLink {
         switch need.kind {
         case .live(let id): _ = try await call("/approve", body: JSONEncoder().encode(["id": id, "decision": allow ? "once" : "deny"]))
         case .parked(let id): _ = try await call("/approvals/\(id)", body: JSONEncoder().encode(["action": allow ? "approve" : "dismiss", "card": need.card]))
+        // A job is run with a signed yes or not at all.
+        case .job: break
         }
     }
 
@@ -293,6 +295,7 @@ public actor ComputerLink: HeronLink {
         let body = switch need.kind {
         case .live(let id): try JSONEncoder().encode(LiveAsk(id: id))
         case .parked(let id): try JSONEncoder().encode(ParkedAsk(id: id))
+        case .job(let id): try JSONEncoder().encode(ParkedAsk(kind: "job", id: id))
         }
         let bytes = try Wire.decode(Answered.self, try await call("/approvals/ask-yes", body: body)).card
         return try ApprovalCard(bytes, for: need, computer: computer.fingerprint, phone: computer.id)

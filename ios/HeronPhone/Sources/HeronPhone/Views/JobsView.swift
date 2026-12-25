@@ -109,6 +109,9 @@ private struct JobView: View {
     let id: Int
     let read: (String) -> Void
     @State private var working = false
+    /// All of the job is shown, for a signed yes.
+    @State private var asks = false
+    @State private var setsUp = false
 
     var body: some View {
         ScrollView {
@@ -119,6 +122,7 @@ private struct JobView: View {
         }
         .foregroundStyle(Look.ink).background(Look.window)
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $setsUp) { ApproveSetup(model: model) }
     }
 
     @ViewBuilder
@@ -129,9 +133,13 @@ private struct JobView: View {
             Button("Read along") { read(session) }.fontWeight(.semibold).frame(minHeight: 44)
         }
         if job.on {
-            Button("Run now") { run(job) }.buttonStyle(WideButton()).disabled(working || job.running || model.jobs?.paused == true || (Owner.way == nil && !model.isDemo))
+            if asks {
+                NeedCard(model: model, need: Need(kind: .job(id), tool: "run_job", summary: job.name, phoneMayAllow: false, phoneMaySign: true)) { yes in
+                    asks = false
+                    if yes { model.began(job) }
+                }
+            } else { runs(job) }
             Button("Pause") { turn(job, on: false) }.buttonStyle(WideButton(quiet: true)).disabled(working)
-            Text(Owner.way == nil && !model.isDemo ? "Set a passcode on this phone to run jobs from here." : "It runs as it does at its usual time. What needs your yes still waits for you.").font(.footnote).foregroundStyle(Look.ink2)
         } else if job.mayResume {
             Button("Go on with it") { turn(job, on: true) }.buttonStyle(WideButton()).disabled(working)
             Text(job.kind == .repeats ? "It goes on at its next usual time." : "It goes on as before. If its time has passed, it runs soon after.").font(.footnote).foregroundStyle(Look.ink2)
@@ -142,6 +150,20 @@ private struct JobView: View {
             Divider()
             Text(job.last.map { "Last time, \(JobWords.moment($0))" } ?? "Last time").font(.subheadline.weight(.semibold))
             ReplyText(text: result)
+        }
+    }
+
+    /// The way to run it now, or what is missing for that.
+    @ViewBuilder
+    private func runs(_ job: Jobs.Job) -> some View {
+        let signs = job.needsFace && !model.isDemo
+        if signs, model.approving != .on {
+            if model.canSign { Button(model.approving == .waiting ? "Show the six numbers" : "Allow things from this iPhone") { setsUp = true }.fontWeight(.semibold).frame(minHeight: 44) }
+            Text("To run this job from here, \(AppName.text) needs your yes with \(Owner.face), because it may do things without asking or uses your own AI plan. You can always run it at your computer.").font(.footnote).foregroundStyle(Look.ink2)
+        } else {
+            Button("Run now") { if signs { asks = true } else { run(job) } }.buttonStyle(WideButton())
+                .disabled(working || job.running || model.jobs?.paused == true || (Owner.way == nil && !model.isDemo))
+            Text(Owner.way == nil && !model.isDemo ? "Set a passcode on this phone to run jobs from here." : "It runs as it does at its usual time. What needs your yes still waits for you.").font(.footnote).foregroundStyle(Look.ink2)
         }
     }
 
