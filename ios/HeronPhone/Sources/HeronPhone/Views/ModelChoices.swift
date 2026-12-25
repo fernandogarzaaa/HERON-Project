@@ -33,6 +33,10 @@ struct ModelChoices: View {
                     ForEach(models(chosen), id: \.self) { name in Chip(text: name, isOn: pick.model == name) { pick.model = name } }
                 }
             }
+            if let chosen {
+                Label(chosen.company.map { "Its conversations go to \($0), and earlier ones do too when you continue them." } ?? "Its conversations stay on your computer.", systemImage: chosen.company == nil ? "house" : "arrow.up.right")
+                    .font(.subheadline.weight(.semibold))
+            }
             Text(menu.choices.count > 1 ? "These are set up on your computer. To add one or sign in, use Heron there." : "This is the only model set up on your computer. Add more in Heron there, and they show up here.")
                 .font(.footnote).foregroundStyle(Look.ink2)
         }

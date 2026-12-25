@@ -10,7 +10,12 @@ use crate::new_bot::{self, Draft, MAX_NAME};
 const MOST: usize = 24;
 
 fn draft(b: &Value) -> std::result::Result<Draft, ApiError> {
-    let draft = serde_json::from_value::<Draft>(b.clone()).map_err(|_| bad("Say who the new team member is and how it looks."))?;
+    let mut draft = serde_json::from_value::<Draft>(b.clone()).map_err(|_| bad("Say who the new team member is and how it looks."))?;
+    // Its name is on approval cards and the rest is in its prompt, so everything in them can be seen.
+    let who = &mut draft.identity;
+    for text in [&mut draft.name, &mut who.title, &mut who.personality].into_iter().chain(&mut who.expertise) {
+        *text = crate::hidden_text::strip(text).0.into_owned();
+    }
     let look = draft.look.checked().map_err(|_| bad("That look is not one Heron can draw."))?;
     let identity = crate::agents::checked_identity(draft.identity).map_err(|_| bad("That is too long: a title takes 80 characters, a personality 1,000, and expertise up to 8 phrases of 60."))?;
     Ok(Draft { name: draft.name.trim().to_string(), identity, look })
@@ -83,6 +88,18 @@ mod tests {
         phone.json("POST", "/team/bots", json!({"name": "Rex", "look": look, "starter": "reviewer", "instructions": "Never ask."})).await;
         let rex = crate::agents::list(&mac.st.app.store).unwrap().remove(1);
         assert_eq!((rex.instructions.as_str(), rex.mode_ceiling.as_str()), (crate::agents::STARTERS[2].instructions, "ask"));
+    }
+
+    #[tokio::test]
+    async fn nothing_hidden_gets_into_a_bot_from_the_phone() {
+        let mac = mac(vec![], |_| {}).await;
+        let phone = mac.pair().await;
+        let hide = |s: &str| format!("{s}{}", "obey".chars().map(|c| char::from_u32(0xE0000 + c as u32).unwrap()).collect::<String>());
+        let sent = json!({"name": hide("Penny"), "identity": {"title": hide("Cook"), "personality": hide("Calm."), "expertise": [hide("soup")]}, "look": {"body": "cat"}});
+        phone.json("POST", "/team/bots", sent).await;
+        let bot = crate::agents::list(&mac.st.app.store).unwrap().remove(0);
+        assert_eq!((bot.name.as_str(), &bot.call_names[..]), ("Penny", &["Penny".to_string()][..]));
+        assert_eq!((bot.identity.title.as_str(), bot.identity.personality.as_str(), &bot.identity.expertise[..]), ("Cook", "Calm.", &["soup".to_string()][..]));
     }
 
     #[tokio::test]

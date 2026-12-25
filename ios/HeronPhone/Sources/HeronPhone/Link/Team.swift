@@ -73,6 +73,8 @@ public struct ModelMenu: Decodable, Equatable, Sendable {
     public struct Choice: Decodable, Equatable, Identifiable, Sendable {
         public var id: String
         public var name: String
+        /// Who reads what a bot writes and is told there. Nil when it stays on the computer.
+        public var company: String?
         /// The usual model. Empty when the account decides that itself.
         public var model: String
         public var models: [String]

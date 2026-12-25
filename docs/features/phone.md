@@ -38,7 +38,7 @@ can't be given more freedom from the phone. Only the Mac can do that, and only t
 ## Which model answers
 
 Each bot's panel says which model it answers with. You can move a bot, or a new one, to any model that is already set
-up at your computer. Heron itself keeps the model in Settings there. The phone is sent a short name for each account,
+up at your computer. Heron itself keeps the model in Settings there. The phone is sent a short name for each account, which company it belongs to,
 the names of its models and whether it is ready. It is never sent a key, an address or anything about a login, and
 it can't add an account, change one or sign in. Do that in Heron on your computer, and the phone shows it after that.
 Moving a bot changes nothing about what it may do.
