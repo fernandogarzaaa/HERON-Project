@@ -63,6 +63,7 @@ pub mod login_import;
 pub mod login_vault;
 pub mod looks;
 pub mod new_bot;
+pub mod mac_folders;
 pub mod mail;
 pub mod mcp;
 pub mod meeting;

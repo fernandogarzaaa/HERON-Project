@@ -13,6 +13,7 @@ pub mod research;
 pub mod routes;
 pub mod signals;
 pub mod tool;
+pub mod ways;
 pub mod worktree;
 
 use serde::{Deserialize, Serialize};
