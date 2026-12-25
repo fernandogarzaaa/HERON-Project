@@ -32,6 +32,11 @@ public enum ApprovalCopy {
         }
     }
 
+    /// Pressing a button that buys or pays: the only thing these tools do that the core calls a sensitive write.
+    static func pays(tool: String, risk: String) -> Bool {
+        risk == "sensitive-write" && ["browser_click", "computer_act"].contains(tool)
+    }
+
     /// The file's own name, which a long path can't push out of sight.
     private static func fileName(_ r: ApprovalRequest) -> String {
         let name = (r.summary.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).lastPathComponent
@@ -52,6 +57,7 @@ public enum ApprovalCopy {
         // A draft is only opened: the owner presses Send in the mail app, never Heron.
         if r.tool == "draft_email" { return "Open draft" }
         guard r.isHighRisk else { return "Allow" }
+        if pays(tool: r.tool, risk: r.risk) { return "Pay" }
         let t = r.tool.lowercased()
         if t.contains("send") || t.contains("email") || t.contains("post") { return "Send" }
         if t.contains("delete") || t.contains("remove") { return "Delete" }
@@ -66,6 +72,10 @@ public enum ApprovalCopy {
         if r.tool == "draft_email" {
             return [Impact(symbol: "envelope", text: "Opens a draft in your mail app. Heron doesn't send it."),
                     Impact(symbol: "hand.tap", text: "Nothing is sent until you press Send there. Close the draft to throw it away.")]
+        }
+        if pays(tool: r.tool, risk: r.risk) {
+            return [Impact(symbol: "creditcard", text: "Presses a button that buys or pays for something."),
+                    Impact(symbol: "exclamationmark.triangle", text: "It can't be undone.")]
         }
         switch r.risk {
         case "write":
@@ -107,6 +117,9 @@ public enum ApprovalCopy {
         var lines: [Impact] = []
         if r.detail.contains("\n\nThis keeps running after the reply") {
             lines.append(Impact(symbol: "clock.arrow.circlepath", text: "It keeps running after the reply."))
+        }
+        if r.detail.contains("\n\nThis runs outside Heron's sandbox.") {
+            lines.append(Impact(symbol: "shield.slash", text: "It runs outside Heron's sandbox and can reach everything your account can."))
         }
         if r.detail.contains("\n\nInstalls ") {
             lines.append(Impact(symbol: "shippingbox", text: "It installs software, named at the end of the text above."))

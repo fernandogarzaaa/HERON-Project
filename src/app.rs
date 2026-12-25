@@ -1628,7 +1628,7 @@ impl App {
             FileLock::Held | FileLock::NotHeld => read_config_rules(&self.cfg().home),
         };
         seen.lock_held = matches!(lock, FileLock::TimedOut(_));
-        let mut still_unrestricted = true;
+        let mut still_unrestricted = false;
         let (disk_allow, file_deny) = match file {
             ConfigFile::Rules(rules, unrestricted) => {
                 still_unrestricted = unrestricted;
@@ -1638,7 +1638,6 @@ impl App {
                 (rules.allow, Some(rules.deny))
             }
             ConfigFile::Missing => {
-                still_unrestricted = false;
                 seen.unreadable = None;
                 (vec![], None)
             }
@@ -1650,7 +1649,7 @@ impl App {
                 (vec![], None)
             }
         };
-        // Turned off in another Heron program, or by hand: it ends here too. An "on" is only taken at
+        // Turned off in another Heron program, or by hand, or the file can't be read: it ends here too. An "on" is only taken at
         // the start, or from the owner's switch in this one.
         if !still_unrestricted && self.policy.unrestricted() {
             self.policy.set_unrestricted(false);
@@ -3359,11 +3358,19 @@ mod tests {
         std::fs::write(&file, &on).unwrap();
         app.reload_rules();
         assert!(!app.policy.unrestricted());
+        // A file that can't be read ends it too.
+        app.set_unrestricted(true).unwrap();
+        std::fs::write(&file, "not toml [").unwrap();
+        app.reload_rules();
+        assert!(!app.policy.unrestricted());
+        std::fs::write(&file, &on).unwrap();
+        app.reload_rules();
+        assert!(!app.policy.unrestricted());
         app.set_unrestricted(false).unwrap();
         // A run started with a mode of its own is held to it.
         assert!(!Config { permissions: crate::config::PermissionConfig { unrestricted: true, ..Default::default() }, ..Default::default() }.with_cli_overrides(Some("ask"), None).unwrap().permissions.unrestricted);
         let seen: Vec<String> = app.store.audit_log(50).unwrap().into_iter().map(|e| format!("{e:?}")).filter(|e| e.contains("unrestricted_mode")).collect();
-        assert_eq!(seen.len(), 4, "each switch is in the activity log: {seen:?}");
+        assert_eq!(seen.len(), 5, "each switch is in the activity log: {seen:?}");
     }
 
     fn set_llm(app: &App, f: impl FnOnce(&mut crate::config::LlmConfig)) {
