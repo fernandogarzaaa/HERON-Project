@@ -38,7 +38,9 @@ mod connectors;
 mod channels;
 mod organism;
 mod evolution;
+mod followups;
 mod inherit;
+mod money;
 mod providers;
 mod watchers;
 mod passwords;
@@ -227,6 +229,8 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(work::routes())
         .merge(team::routes())
         .merge(calls::routes())
+        .merge(followups::routes())
+        .merge(money::routes())
         .merge(looks::routes())
         .merge(office::routes())
         .merge(schedules::routes())

@@ -14,6 +14,10 @@ public protocol CoreClientProtocol: Sendable {
     func passwords(_ request: PasswordRequest) async throws -> Data
     /// What the bots made and keep (`ArtifactRequest` names the routes).
     func artifacts(_ request: ArtifactRequest) async throws -> Data
+    /// Who owes what (`FollowUpRequest` names the routes).
+    func followUps(_ request: FollowUpRequest) async throws -> Data
+    /// Bills and subscriptions (`BillRequest` names the routes).
+    func bills(_ request: BillRequest) async throws -> Data
     /// The agents' office and their looks.
     func office(_ request: OfficeRequest) async throws -> Data
     /// What happened while the owner was away, and the year in numbers.
@@ -386,6 +390,14 @@ public extension CoreClientProtocol {
 
     func artifacts(_ request: ArtifactRequest) async throws -> Data {
         throw CoreError.failed("This client keeps no artifacts.")
+    }
+
+    func followUps(_ request: FollowUpRequest) async throws -> Data {
+        throw CoreError.failed("This client does not keep follow-ups.")
+    }
+
+    func bills(_ request: BillRequest) async throws -> Data {
+        throw CoreError.failed("This client does not keep bills.")
     }
 
     func inherit(_ request: InheritRequest) async throws -> Data {
