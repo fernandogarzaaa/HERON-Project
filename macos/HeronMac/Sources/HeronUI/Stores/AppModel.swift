@@ -4,7 +4,7 @@ import HeronAvatar
 import HeronCore
 
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
-    case today, chat, artifacts, inbox, memory, tasks, schedules, activity, agents, office, sessions, runs, evolution, calls, plugins, passwords
+    case today, chat, artifacts, inbox, memory, tasks, schedules, activity, agents, office, sessions, runs, evolution, calls, practice, plugins, passwords
     public var id: String { rawValue }
     public var title: String { self == .sessions ? "AI sessions" : rawValue.capitalized }
     public var symbol: String {
@@ -23,6 +23,7 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         case .runs: "list.bullet.indent"
         case .evolution: "arrow.triangle.2.circlepath"
         case .calls: "video"
+        case .practice: "person.wave.2"
         case .passwords: "key"
         case .plugins: "puzzlepiece.extension"
         }
@@ -31,7 +32,7 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
     public static let everyday: [Destination] = [.today, .chat, .artifacts, .inbox, .memory, .tasks, .schedules]
     public static let behindTheScenes: [Destination] = allCases.filter { !everyday.contains($0) }
     /// Pages reached from the sidebar and the Go menu only.
-    private static let unnumbered: Set<Destination> = [.artifacts, .office, .sessions, .evolution, .calls, .plugins, .passwords]
+    private static let unnumbered: Set<Destination> = [.artifacts, .office, .sessions, .evolution, .calls, .practice, .plugins, .passwords]
     /// ⌘1 to ⌘9 for nine of the pages.
     public var shortcutDigit: Int? {
         guard !Self.unnumbered.contains(self) else { return nil }
@@ -119,6 +120,8 @@ public final class AppModel {
     public let voice: VoiceStore
     /// A voice call with an agent.
     public let call: CallStore
+    /// Rehearsing an interview, a pitch or a hard talk with a character.
+    public let practice: PracticeStore
     /// Heron's voice: what is said aloud, and the one place that stops it.
     public let audio: AudioOut
     /// Agent Link: the switch, Pause, "Not now", presence and hands-free listening, and the alerts Heron says on its own.
@@ -234,6 +237,7 @@ public final class AppModel {
         self.link = link ?? AgentLinkStore.system(client: client, audio: voiceOut, shared: shared, defaults: preferences.defaults)
         voice = VoiceStore(capture: capture ?? SystemTalkCapture(shared: shared))
         call = CallStore(voice: voice, audio: voiceOut, client: client, now: now)
+        practice = PracticeStore(client: client, voice: voice, audio: voiceOut, now: now)
         self.urlOpener = urlOpener
         settings = SettingsStore(client: client)
         keepWorking = KeepWorkingStore(client: client, system: keepWorkingSystem)
@@ -283,17 +287,26 @@ public final class AppModel {
         // Hands-free listening gives the microphone to Talk while it is open, and a "not now" heard in Talk mutes alerts too.
         voice.onOpenChanged = { [weak self] open in
             self?.link.talkOpened(open)
+            // The character on a practice call is none of the agents.
+            if open, self?.practice.isActive == true { return }
             self?.talkOpened(open)
+            if !open { self?.practice.closed() }
             // Nobody listens any more, so what is still being written is not read out either.
             if !open, let self, self.call.isOn {
                 self.call.closed()
                 self.spokenRuns = self.spokenRuns.intersection(self.deskRuns)
             }
         }
-        voice.onWords = { [weak self] words in self?.call.hears(words) }
-        voice.onProblem = { [weak self] reason in self?.call.failed(reason) }
+        voice.onWords = { [weak self] words in
+            self?.call.hears(words)
+            self?.practice.hears(words)
+        }
+        voice.onProblem = { [weak self] reason in
+            self?.call.failed(reason)
+            self?.practice.failed(reason)
+        }
         voiceOut.onVoice = { [weak self] agent, isSpeaking in
-            guard let self else { return }
+            guard let self, !self.practice.isActive || !isSpeaking else { return }
             self.report(agent, isSpeaking ? .speaking : agent == self.listeningAgent ? .listening : .idle)
         }
         voice.onMuted = { [weak self] untilMs in self?.link.muted(untilMs: untilMs) }
@@ -305,6 +318,8 @@ public final class AppModel {
         self.link.listener.onRiskNotice = { [weak self] in self?.chat.requestRiskNotice() }
         voice.onUtterance = { [weak self] phrase in
             guard let self else { return }
+            // Before anything else: what is said to the character is for nobody else.
+            if self.practice.isActive { return self.practice.takes(phrase) }
             guard self.call.isOn else {
                 await self.voice.apply(phrase.words, chat: self.chat, approvalWaiting: !self.approvals.live.isEmpty, startedAtMs: phrase.startMs)
                 return
@@ -824,6 +839,7 @@ public final class AppModel {
         case .runs: await runs.load()
         case .evolution: await evolution.load()
         case .calls: await calls.load()
+        case .practice: await practice.load()
         case .passwords: await passwords.load()
         case .plugins: await plugins.load()
         }
@@ -941,7 +957,7 @@ public final class AppModel {
 
     /// Nothing else has the owner's attention, so the recap may cover the window.
     public var recapMayOpen: Bool {
-        preferences.opensRecap && hasBootstrapped && !showsSetup && !showsRiskNoticeSheet && !showsWayAround && !call.isOn && !call.isConnecting && incoming.ringing == nil
+        preferences.opensRecap && hasBootstrapped && !showsSetup && !showsRiskNoticeSheet && !showsWayAround && !call.isOn && !call.isConnecting && !practice.isActive && incoming.ringing == nil
             && chat.liveApproval == nil && !chat.isRunning && chat.composer.isEmpty
     }
 

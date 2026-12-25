@@ -101,10 +101,12 @@ struct MainView: View {
         .frame(minWidth: WindowMinimum.main.width, minHeight: WindowMinimum.main.height)
         .overlay {
             if showsCall { CallView(model: model).transition(.opacity) }
+            if model.practice.isActive { PracticeCallView(model: model).transition(.opacity) }
         }
         .overlay {
             if model.recap.isOpen { RecapView(model: model).transition(.opacity) }
         }
+        .animation(reduceMotion ? Motion.crossfade : Motion.std, value: model.practice.isActive)
         .animation(reduceMotion ? Motion.crossfade : Motion.std, value: showsCall)
         .animation(reduceMotion ? Motion.crossfade : Motion.std, value: model.recap.isOpen)
         .modifier(RecapPresence(model: model))
@@ -306,6 +308,7 @@ struct DestinationView: View {
         case .runs: RunsView(model: model)
         case .evolution: EvolutionView(model: model)
         case .calls: CallsView(model: model)
+        case .practice: PracticeView(model: model)
         case .passwords: PasswordsView(model: model)
         case .plugins: PluginsView(model: model)
         }
@@ -569,7 +572,7 @@ public struct HeronCommands: Commands {
                 if model.call.isOn { model.call.hangUp() } else { Task { await model.startCall() } }
             }
             .keyboardShortcut("c", modifiers: [.command, .shift])
-            .disabled(model.call.isConnecting)
+            .disabled(model.call.isConnecting || model.practice.isActive)
             Button("Larger Text") { model.preferences.textSize = model.preferences.textSize.larger() }
                 .keyboardShortcut("+", modifiers: .command)
             Button("Smaller Text") { model.preferences.textSize = model.preferences.textSize.smaller() }

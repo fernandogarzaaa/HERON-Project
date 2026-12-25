@@ -3,6 +3,7 @@
 
 mod migrations;
 mod pool;
+mod practice;
 mod messages;
 mod memory;
 mod tasks;

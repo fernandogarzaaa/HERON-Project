@@ -164,6 +164,7 @@ reading outside the working folder.
 - Read [Agents, model accounts and teams](features/agent-teams.md) to put
   several AI models on one task.
 - Read [Agents in video calls](features/calls.md) to send an agent to a meeting.
+- Read [Practice room](features/practice.md) to rehearse an interview, a pitch or a hard talk.
 - Read [CLI providers](cli-providers.md) to switch to Codex, or to
   use a second account.
 - Read the [accepted risks](ACCEPTED_RISKS.md) again before pairing Telegram.

@@ -1539,6 +1539,57 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn a_practice_is_played_kept_and_judged_by_what_was_said() {
+        let feedback = |quote: &str| json!({"summary": "A clear start.", "good": [{"quote": quote, "note": "A number."}], "better": [], "next": "Give an example."}).to_string();
+        let llm = Arc::new(ScriptedLlm::new(vec![
+            Message::assistant("Hi, I'm Quill. Why this job?"),
+            Message::assistant("How many people?"),
+            Message::assistant("And who paid for that?"),
+            Message::assistant(feedback("I led a team of ninety")),
+            Message::assistant(feedback("a team of nine")),
+            Message::assistant(""),
+        ]));
+        let h = harness(llm.clone(), true, |_| {}).await;
+        h.json("POST", "/agents", json!({"name": "Mango", "instructions": "SECRET PLAN"})).await;
+        let room = h.json("GET", "/practice", Value::Null).await;
+        assert_eq!((room["kinds"].as_array().unwrap().len(), room["people"].as_array().unwrap().len(), &room["practices"]), (3, 6, &json!([])));
+
+        let setup = json!({"kind": "interview", "person": "quill", "about": "A design job", "minutes": 10});
+        let begun = h.json("POST", "/practice", setup.clone()).await;
+        let id = begun["id"].as_str().unwrap().to_string();
+        assert_eq!(begun["lines"], json!([{"you": false, "text": "Hi, I'm Quill. Why this job?"}]));
+        assert_eq!(h.send("POST", &format!("/practice/{id}/finish"), json!({})).await.status, 400, "nothing was said");
+
+        h.json("POST", &format!("/practice/{id}/say"), json!({"text": "I led a team.", "after": 1})).await;
+        // The owner went on talking, so the first answer was never heard.
+        let said = h.json("POST", &format!("/practice/{id}/say"), json!({"text": "I led a team. Well, a team of nine.", "after": 1, "cut_in": true})).await;
+        assert_eq!(said["lines"].as_array().unwrap().len(), 3);
+        assert_eq!(said["lines"][1], json!({"you": true, "text": "I led a team. Well, a team of nine.", "cut_in": true}));
+        assert_eq!(said["lines"][2]["text"], "And who paid for that?");
+        assert_eq!(h.send("POST", &format!("/practice/{id}/say"), json!({"text": "x", "after": 9})).await.status, 400);
+
+        assert_eq!(h.send("POST", &format!("/practice/{id}/finish"), json!({})).await.status, 502, "it quoted what nobody said");
+        assert_eq!(h.send("POST", &format!("/practice/{id}/say"), json!({"text": "x", "after": 3})).await.status, 409, "it is over all the same");
+        let done = h.json("POST", &format!("/practice/{id}/finish"), json!({})).await;
+        assert_eq!(done["feedback"]["good"][0]["quote"], "a team of nine.");
+        assert_eq!(h.json("POST", &format!("/practice/{id}/finish"), json!({})).await, done, "it is written once");
+        {
+            let requests = llm.requests.lock().unwrap();
+            assert_eq!(requests.len(), 5);
+            assert!(requests.iter().all(|r| r.tools.is_empty() && !r.messages.iter().any(|m| m.text().contains("SECRET PLAN"))));
+            assert!(!requests[2].messages.iter().any(|m| m.text() == "How many people?"));
+        }
+
+        assert_eq!(h.json("GET", "/practice", Value::Null).await["practices"][0]["headline"], "A clear start.");
+        assert_eq!(h.send("DELETE", &format!("/practice/{id}"), Value::Null).await.status, 204);
+        assert_eq!(h.send("GET", &format!("/practice/{id}"), Value::Null).await.status, 404);
+        assert_eq!(h.app.store.kv_get(&format!("practice:{id}")), None);
+        assert_eq!(h.send("POST", "/practice", json!({"kind": "interview", "person": "quill", "about": "", "minutes": 10})).await.status, 400);
+        assert_eq!(h.send("POST", "/practice", setup).await.status, 502, "nobody answered");
+        assert_eq!(h.json("GET", "/practice", Value::Null).await["practices"], json!([]), "a call that never connected is not kept");
+    }
+
+    #[tokio::test]
     async fn the_office_shows_what_a_team_is_really_doing() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let gpt = scripted(vec![Message { content: Some("Writing it.".into()), ..write("a.txt", "a") }, Message::assistant("Saved.\n```team\n{\"finish\": true}\n```")]);
