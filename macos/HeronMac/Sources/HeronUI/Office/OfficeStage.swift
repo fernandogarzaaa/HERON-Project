@@ -40,6 +40,8 @@ final class OfficeStage {
     private var people: [Person] = []
     private var time: Float = 0
     private var view = View(), aim = View()
+    /// How fast each part of the view is moving.
+    private var pace = View(yaw: 0, pitch: 0, zoom: 0, at: v3(0, 0, 0), shift: 0)
     private var size = CGSize(width: 1, height: 1)
     private var base: Float = 24
     private let sun = SCNNode()
@@ -464,8 +466,21 @@ final class OfficeStage {
 
     /// True while someone walks or the view moves, when it should be drawn as often as possible.
     var isBusy: Bool {
-        let moving = abs(view.zoom - aim.zoom) + abs(view.yaw - aim.yaw) + simd_distance(view.at, aim.at)
+        let moving = abs(view.zoom - aim.zoom) + abs(view.yaw - aim.yaw) + simd_distance(view.at, aim.at) + abs(pace.zoom) + abs(pace.yaw) + simd_length(pace.at)
         return moving > 0.01 || !confetti.isEmpty || people.contains { $0.walks }
+    }
+
+    /// Moves `x` toward `to` like a weight on a spring, keeping its speed in `v`. Small steps, so a slow frame can't throw it off.
+    private static func glide(_ x: inout Float, _ v: inout Float, to: Float, hz: Float, damp: Float, dt: Float) {
+        let steps = max(1, Int((dt * 90).rounded(.up)))
+        let h: Float = dt / Float(steps)
+        let q: Float = 2 * Float.pi * hz
+        for _ in 0..<steps {
+            let pull: Float = q * q * (to - x)
+            let drag: Float = 2 * damp * q * v
+            v += (pull - drag) * h
+            x += v * h
+        }
     }
 
     func frame(_ dt: Float, date: Date = Date()) {
@@ -476,12 +491,20 @@ final class OfficeStage {
         for p in people { live(p, dt, speaker) }
         converse()
         if let picked, let p = people.first(where: { $0.id == picked }) { aim.at = v3(p.at.x, 0.75, p.at.y) }
-        let k: Float = still ? 1 : 1 - exp(-5 * dt)
-        view.yaw += (aim.yaw - view.yaw) * k
-        view.pitch += (aim.pitch - view.pitch) * k
-        view.zoom += (aim.zoom - view.zoom) * k
-        view.shift += (aim.shift - view.shift) * k
-        view.at += (aim.at - view.at) * k
+        if still {
+            view = aim
+            pace = View(yaw: 0, pitch: 0, zoom: 0, at: v3(0, 0, 0), shift: 0)
+        } else {
+            // On springs, so the camera eases away, glides and settles. Where it looks swings a touch past; turning and zoom don't,
+            // so a drag stays under the hand. The same numbers as `glide` in assets/office/office.js.
+            Self.glide(&view.yaw, &pace.yaw, to: aim.yaw, hz: 1.6, damp: 1, dt: dt)
+            Self.glide(&view.pitch, &pace.pitch, to: aim.pitch, hz: 1.6, damp: 1, dt: dt)
+            Self.glide(&view.zoom, &pace.zoom, to: aim.zoom, hz: 1.6, damp: 1, dt: dt)
+            Self.glide(&view.shift, &pace.shift, to: aim.shift, hz: 1.6, damp: 1, dt: dt)
+            Self.glide(&view.at.x, &pace.at.x, to: aim.at.x, hz: 1.05, damp: 0.82, dt: dt)
+            Self.glide(&view.at.y, &pace.at.y, to: aim.at.y, hz: 1.05, damp: 0.82, dt: dt)
+            Self.glide(&view.at.z, &pace.at.z, to: aim.at.z, hz: 1.05, damp: 0.82, dt: dt)
+        }
         camera.simdTransform = Lens(view, distance: base / view.zoom, aspect: aspect).transform
         room.step(time: time, waiting: people.contains { $0.agent.state == .waiting }, still: still, date: date)
         fly(dt)

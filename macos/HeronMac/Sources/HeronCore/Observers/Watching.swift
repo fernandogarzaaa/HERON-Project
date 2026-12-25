@@ -130,6 +130,23 @@ public enum WatchExclusions {
         "com.1password.1password", "com.agilebits.onepassword7", "com.bitwarden.desktop", "com.lastpass.lastpass",
         "com.apple.keychainaccess", "com.apple.passwords", "com.apple.systempreferences",
     ]
+    /// Apps with a terminal or another computer inside: a password typed there is in no password field, so macOS can't
+    /// tell Heron to look away. The keyboard is never listened to while one of them is in front.
+    static let silentBundles: Set<String> = [
+        "com.apple.terminal", "com.googlecode.iterm2", "dev.warp.warp-stable", "net.kovidgoyal.kitty", "com.mitchellh.ghostty",
+        "org.alacritty", "io.alacritty", "com.github.wez.wezterm", "co.zeit.hyper", "org.tabby",
+        "com.microsoft.vscode", "com.microsoft.vscodeinsiders", "com.vscodium", "com.todesktop.230313mzl4w4u92", "com.exafunction.windsurf",
+        "dev.zed.zed", "com.panic.nova", "com.google.android.studio",
+        "com.apple.screensharing", "com.apple.remotedesktop", "com.teamviewer.teamviewer", "com.anydesk.anydeskosx", "com.philandro.anydesk",
+        "com.microsoft.rdc.macos", "com.realvnc.vncviewer", "com.p5sys.jump.mac.viewer", "com.lemonmojo.royaltsx.app", "com.termius-dmg.mac",
+        "com.parallels.desktop.console", "com.vmware.fusion", "com.utmapp.utm",
+    ]
+
+    public static func neverHearsKeys(_ window: FrontWindow) -> Bool {
+        let bundle = window.bundle.lowercased()
+        return silentBundles.contains(bundle) || bundle.hasPrefix("com.jetbrains.")
+    }
+
     static let titles = ["private browsing", "incognito", "inprivate", "bank", "health", "patient", "pharmacy", "1password", "bitwarden", "lastpass", "paypal"]
 
     public static func excludes(_ window: FrontWindow, extra: [String]) -> Bool {
@@ -164,7 +181,7 @@ public actor Watcher {
         }
         // Typing counts only when the same allowed window was in front at both looks around it, and the listener is
         // off outside allowed windows. Without a title a private window can't be told from any other.
-        let types = settings.keys && !window.title.isEmpty
+        let types = settings.keys && !window.title.isEmpty && !WatchExclusions.neverHearsKeys(window)
         probe.listen(types)
         let heard = types ? probe.typed(into: window.pid) : ""
         let typed = lastWindow == window && gap <= 20 ? heard : ""

@@ -1258,13 +1258,26 @@ pub async fn open_socket(url: &str) -> Result<Socket> {
     open_socket_as(url, None).await
 }
 
-/// The server answered and said no, with this HTTP status.
+/// The server answered and said no.
 #[derive(Debug)]
-pub struct SocketRefused(pub u16);
+pub struct SocketRefused {
+    pub status: u16,
+    /// It is Heron's relay, and it carries nothing more today.
+    pub full: bool,
+}
+
+impl SocketRefused {
+    /// The relay says so itself. When Cloudflare stops it for the day it can't, and Cloudflare answers 429;
+    /// the relay's own 429 says when to try again.
+    fn new(status: u16, headers: &tokio_tungstenite::tungstenite::http::HeaderMap) -> Self {
+        let full = headers.get("x-heron-relay").is_some_and(|v| v == "full") || (status == 429 && !headers.contains_key("retry-after"));
+        SocketRefused { status, full }
+    }
+}
 
 impl std::fmt::Display for SocketRefused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "the socket was refused ({})", self.0)
+        write!(f, "the socket was refused ({})", self.status)
     }
 }
 
@@ -1292,7 +1305,7 @@ pub async fn open_socket_as(url: &str, authorization: Option<&str>) -> Result<So
     }
     let work = tokio_tungstenite::client_async(request, io);
     let (socket, _) = tokio::time::timeout(Duration::from_secs(20), work).await.map_err(|_| anyhow!("the socket did not open in time"))?.map_err(|e| match e {
-        Error::Http(answer) => anyhow!(SocketRefused(answer.status().as_u16())),
+        Error::Http(answer) => anyhow!(SocketRefused::new(answer.status().as_u16(), answer.headers())),
         _ => anyhow!("the socket handshake failed"),
     })?;
     Ok(socket)

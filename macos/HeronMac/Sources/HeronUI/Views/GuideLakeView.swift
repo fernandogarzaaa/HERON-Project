@@ -1,7 +1,7 @@
 import AppKit
 import HeronAvatar
-import SwiftUI
 import HeronLake
+import SwiftUI
 
 /// What Heron is doing on the guide's lake, and what it says.
 struct GuideScene: Equatable {

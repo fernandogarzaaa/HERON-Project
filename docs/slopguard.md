@@ -29,8 +29,8 @@ careful does not fix it, so the check is made where installs happen.
   `pip.conf` or `pyproject.toml`. Heron does not send those names to a public registry.
 - A tool the project already has in `node_modules/.bin`, run with `npx`.
 
-It catches a model's mistakes. It does not see an install hidden in a script, a variable or
-`bash -c`. The shell sandbox and permissions still apply to those.
+It catches a model's mistakes. It reads installs inside `bash -c` and `eval`, but not one hidden in a
+script file or a variable. The shell sandbox and permissions still apply to those.
 
 ## Try it
 

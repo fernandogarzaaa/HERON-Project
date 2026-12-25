@@ -27,11 +27,13 @@ impl CommandRunner for RecordingRunner {
     }
 }
 
-/// Returns success without launching a compiler. Tests use this so CI stays deterministic.
+/// Returns success without launching a compiler, for tests.
+#[cfg(test)]
 pub struct ScriptedRunner {
     pub passed: bool,
 }
 
+#[cfg(test)]
 impl CommandRunner for ScriptedRunner {
     fn run(&self, _cwd: &Path, program: &str, args: &[String]) -> Result<CommandOutput> {
         let status = if self.passed { 0 } else { 1 };
@@ -56,7 +58,6 @@ impl CommandRunner for SystemRunner {
 pub fn runner_from_verify(verify: &str) -> Box<dyn CommandRunner> {
     match verify {
         "execute" => Box::new(SystemRunner),
-        "scripted" => Box::new(ScriptedRunner { passed: true }),
         _ => Box::new(RecordingRunner),
     }
 }
@@ -198,6 +199,20 @@ pub fn prepare(repo: &Path, worktree: &Path, id: &str, patch: &str, runner: &dyn
     }
     let receipt = verify(worktree, &files, runner)?;
     Ok(PreparedTree { worktree: worktree.to_path_buf(), diff: diff.clone(), diff_hash: diff_hash(&diff), files, receipt })
+}
+
+/// Remove the checkout of a candidate, and its branch too when `branch` says so.
+pub fn discard(repo: &Path, worktree: &Path, id: &str, branch: bool) {
+    if worktree.exists() {
+        let _ = std::fs::remove_dir_all(worktree);
+    }
+    if !repo.join(".git").exists() {
+        return;
+    }
+    let _ = run_git(repo, &["worktree".into(), "prune".into()]);
+    if branch {
+        let _ = run_git(repo, &["branch".into(), "-D".into(), format!("evolution/{id}")]);
+    }
 }
 
 pub fn commit(worktree: &Path, message: &str) -> Result<String> {
