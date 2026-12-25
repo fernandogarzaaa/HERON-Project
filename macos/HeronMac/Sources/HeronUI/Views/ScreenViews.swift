@@ -202,7 +202,7 @@ struct TodayView: View {
     private func finish(_ task: DueTask) async {
         guard await model.finishDueTask(task.id) else { await model.today.load(); return }
         if !reduceMotion {
-            withAnimation(Motion.std) { _ = finished.insert(task.id) }
+            withAnimation(Motion.spring) { _ = finished.insert(task.id) }
             lake.catchFish()
             try? await Task.sleep(for: .seconds(1))
         }
