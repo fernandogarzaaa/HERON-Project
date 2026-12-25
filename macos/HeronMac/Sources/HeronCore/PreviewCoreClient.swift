@@ -1678,7 +1678,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         case .approval:
             let request = ApprovalRequest(
                 id: "a-\(UUID().uuidString.prefix(8).lowercased())", tool: "write_file",
-                summary: "Create a file in your working folder", risk: "write",
+                summary: "~/Work/drafts/northwind-reply.md", risk: "write",
                 detail: "~/Work/drafts/northwind-reply.md", alwaysRule: "write_file:~/Work/drafts/**",
                 canAlways: true, canSession: true, tainted: false, outsideSource: nil,
                 reason: "Heron wants to save the reply draft for Northwind.", sessionID: sid)
