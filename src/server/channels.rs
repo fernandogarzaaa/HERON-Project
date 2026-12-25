@@ -75,14 +75,13 @@ pub(super) async fn set_telegram(State(st): super::S, Json(b): Json<Value>) -> s
     // below. A token an older build saved under an alias spelling of the home counts as saved.
     let old_token = cfg.secret_checked("telegram_token")?;
     let replacing = old_token.as_deref() != Some(token);
-    // Before the token is checked with Telegram: it leaves this computer only when it can be kept here.
-    if !cfg!(any(target_os = "macos", windows)) {
-        return Err(super::ApiError(StatusCode::NOT_IMPLEMENTED,
-            "Telegram bot credentials require a verified native vault; Linux is not yet supported.".into()));
-    }
     // A wrong or revoked token would otherwise unpair the phone and leave a gateway that never connects.
     if replacing {
         crate::telegram::verify_token(&cfg.telegram.api_base, token).await.map_err(|msg| super::bad(&msg))?;
+    }
+    if !cfg!(any(target_os = "macos", windows)) {
+        return Err(super::ApiError(StatusCode::NOT_IMPLEMENTED,
+            "Telegram bot credentials require a verified native vault; Linux is not yet supported.".into()));
     }
     if replacing {
         // Cursor initialization is a safe preflight. If SQLite cannot persist
