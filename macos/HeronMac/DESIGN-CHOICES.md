@@ -89,7 +89,6 @@
 
 ### Gaps in the core, surfaced rather than hidden
 
-*   **A single schedule can't be paused or resumed.** `POST /api/schedules/{id}` accepts only `may`. `setScheduleEnabled` throws a plain-words error instead of sending a request the core answers with 400. Pause and Resume on a schedule row therefore do nothing visible until the core grows the route (the store ignores the error, as U4a wrote it). A follow-up for the core, not this unit.
 *   **`/api/chat` has no title field.** `sendMessage(title:)` is accepted and not sent, so "Prep my day" is titled by the core from the message, not "Prep · Tue 18 Nov".
 
 ### The core process and the runtime client
@@ -99,7 +98,7 @@
 *   **Two exits within 60 seconds stop the core; exits further apart restart it each time.** The spec says "restarts once, stops after a second exit within 60 seconds"; a sliding window is the reading under which a core that runs for a week and crashes isn't treated as a crash loop. "Restart Heron's core" on the card clears the history.
 *   **A core that prints no endpoint within 20 seconds is terminated** and counts as an exit, so a hung start ends at the "core stopped" card.
 *   **Stdout and stderr are read to the end for as long as the core runs.** A pipe nobody reads fills and blocks the core. The last lines are kept and shown on the card.
-*   **`HERON_CLI_PATH` points a development build at another core binary, and `HERON_PREVIEW=1` runs on `PreviewCoreClient`.** `swift run Heron` has no `Contents/MacOS/heron-cli`; without these a development build could only show the "core stopped" card. Neither is read in a release build's normal path.
+*   **`HERON_CLI_PATH` points a development build at another core binary, and `HERON_PREVIEW=1` runs on `PreviewCoreClient`.** `swift run Heron` has no `Contents/MacOS/heron-cli`; without these a development build could only show the "core stopped" card. A release build has neither: they are compiled only into debug builds.
 
 ### Tests
 
