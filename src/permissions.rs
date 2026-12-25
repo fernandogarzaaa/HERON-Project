@@ -1208,6 +1208,8 @@ impl ReadRoots {
         let mut env: Vec<(String, String)> = config_dir_vars().iter().filter_map(|v| std::env::var(v).ok().map(|value| (v.to_string(), value))).collect();
         // A turn on a model account keeps the other logins' folders refused too.
         env.extend(cfg.llm.other_config_dirs.iter().map(|d| (String::new(), crate::cli_llm::normalize_config_dir(d.trim()))));
+        // Nor may any tool read a server's vault key.
+        env.extend(crate::file_vault::key_folder().map(|d| (String::new(), d.to_string_lossy().into_owned())));
         let key: RootsKey = (cfg.home.clone(), cfg.llm.cli_config_dir.clone(), env);
         static CACHE: OnceLock<Mutex<HashMap<RootsKey, Arc<ReadRoots>>>> = OnceLock::new();
         let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
@@ -1415,6 +1417,8 @@ pub fn heron_homes(cfg: &Config) -> Vec<PathBuf> {
     if !homes.contains(&default) {
         homes.push(default);
     }
+    // A server's vault key is as private as Heron's folder.
+    homes.extend(crate::file_vault::key_folder());
     homes
 }
 
