@@ -216,6 +216,9 @@ mod tests {
         note(&store, "write a garden report", &find(&cfg, &store, "write a garden report")).unwrap();
         let all = gaps(&cfg, &store).unwrap();
         assert_eq!((all.len(), all[0].count, all[0].now.clone()), (1, 2, None));
+        if cfg!(windows) {
+            return; // Skills are not loaded on Windows (`skills::secure_open`), so none can become ready.
+        }
         skill(&cfg, "garden-report", "Write the weekly garden report");
         let text = line_of(&gaps(&cfg, &store).unwrap(), false);
         assert!(text.contains("(2 times), but it may work now: there is the skill \"garden-report\" now"), "{text}");

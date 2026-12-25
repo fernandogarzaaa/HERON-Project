@@ -108,9 +108,9 @@ mod tests {
 
     #[test]
     fn it_knows_the_folders_macos_guards() {
-        let of = |p: &str| guarded(Path::new(p), Path::new(HOME)).map(|(f, _)| f.display().to_string());
-        assert_eq!(of("/Users/dana/Downloads/a/b.pdf").as_deref(), Some("/Users/dana/Downloads"));
-        assert_eq!(of("/Volumes/Backup/x").as_deref(), Some("/Volumes/Backup"));
+        let of = |p: &str| guarded(Path::new(p), Path::new(HOME)).map(|(f, _)| f);
+        assert_eq!(of("/Users/dana/Downloads/a/b.pdf").as_deref(), Some(Path::new("/Users/dana/Downloads")));
+        assert_eq!(of("/Volumes/Backup/x").as_deref(), Some(Path::new("/Volumes/Backup")));
         assert_eq!(of("/Users/dana/Downloads-old"), None);
         assert_eq!(of("/Users/dana/code"), None);
     }
