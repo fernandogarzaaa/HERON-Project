@@ -9,7 +9,7 @@ use crate::hidden_text::reveal;
 use crate::permissions::{always_rule, read_rule_covers, Approval, ApprovalRequest, Approver, Call, Effect, Policy, Verdict, READ_TOOLS};
 use crate::store::Store;
 use crate::tools::{ToolCtx, ToolRegistry};
-use crate::util::{estimate_tokens, preview, redact_secrets, truncate_middle, unwrap_untrusted, wrap_untrusted};
+use crate::util::{estimate_tokens, preview, truncate_middle, unwrap_untrusted, wrap_untrusted};
 use anyhow::Result;
 use futures_util::future::{join_all, BoxFuture};
 use serde_json::{json, Value};
@@ -1482,7 +1482,7 @@ impl Agent {
             // Read per call, so a delegate (which shares the session id) and a ceiling the owner
             // lowers mid-run both hold.
             let narrowing = crate::agents::narrowing_for_session(&self.store, &ctx.session_id);
-            let audit_args = redact_secrets(&preview(&call.function.arguments, 600));
+            let audit_args = crate::util::clean_preview(&call.function.arguments, 600);
             let tainted = ctx.tainted.load(std::sync::atomic::Ordering::SeqCst);
             let args_hash = crate::journal::args_hash(&args);
             let gate = if risk.mutates() { crate::journal::pending_ask_again(&ctx.store, &ctx.cfg.home, &ctx.session_id, name, &args_hash) } else { None };
@@ -1689,7 +1689,9 @@ impl Agent {
                 (false, true) => format!("Error: {}", wrap_untrusted(name, &shown)),
                 (false, false) => format!("Error: {shown}"),
             };
-            self.audit(&ctx.session_id, name, &audit_args, credential_decision(risk, decision), &redact_secrets(&preview(&text, 300)), tainted);
+            // What a stored-credential call returned is not copied into the log, only that it ran.
+            let recorded = if ok && matches!(risk, Effect::SensitiveRead | Effect::SensitiveWrite) { format!("[not recorded: {} characters]", text.chars().count()) } else { crate::util::clean_preview(&text, 300) };
+            self.audit(&ctx.session_id, name, &audit_args, credential_decision(risk, decision), &recorded, tainted);
             if ok {
                 if let Some(run) = current_run() {
                     let _ = crate::runs::note(&ctx.store, &run.run_id, &ctx.session_id, name, &summary);
@@ -3446,6 +3448,34 @@ pub(crate) mod tests {
         assert_eq!(decisions, ["approved-credential", "denied-credential"]);
         assert!(audit.iter().all(|a| a.tool == "read_file"));
         assert!(audit.iter().all(|a| !a.result.contains("BEGIN") && !a.result.contains("oauth_token")));
+    }
+
+    /// What an approved credential read returned stays out of the audit log.
+    #[tokio::test]
+    async fn the_audit_log_keeps_no_text_of_a_credential_that_was_read() {
+        struct Yes;
+        #[async_trait::async_trait]
+        impl Approver for Yes {
+            fn live(&self) -> bool {
+                true
+            }
+
+            async fn approve(&self, _: &ApprovalRequest) -> Approval {
+                Approval::Once
+            }
+        }
+        let ws = tempfile::tempdir().unwrap();
+        // Made-up text in the shape of a key file; nothing real is read.
+        let body = "bm90IGEgcmVhbCBrZXk".repeat(30);
+        std::fs::write(ws.path().join("id_ed25519"), format!("-----BEGIN OPENSSH PRIVATE KEY-----\n{body}\n-----END OPENSSH PRIVATE KEY-----\n")).unwrap();
+        let path = ws.path().join("id_ed25519").to_string_lossy().to_string();
+        let llm = ScriptedLlm::new(vec![ScriptedLlm::tool_call("read_file", json!({"path": path})), Message::assistant("Read.")]);
+        let (agent, _) = agent_with(llm, Mode::Ask, Arc::new(Yes), ws.path());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        agent.run_turn(&mut s, "read the key", &null_sink()).await.unwrap();
+        let audit = agent.store.audit_log(10).unwrap();
+        assert!(audit.iter().any(|a| a.decision == "approved-credential"), "{:?}", audit.iter().map(|a| &a.decision).collect::<Vec<_>>());
+        assert!(audit.iter().all(|a| !a.result.contains("bm90IGEg") && !a.args.contains("bm90IGEg")), "{:?}", audit.iter().map(|a| &a.result).collect::<Vec<_>>());
     }
 
     /// "Always" on a read outside the working folder stores one folder grant, which then covers the

@@ -14,7 +14,7 @@ use crate::hidden_text::reveal;
 use crate::llm::{FunctionCall, ToolCall};
 use crate::permissions::{Approval, ApprovalRequest, Call, Effect, Verdict};
 use crate::tools::ToolCtx;
-use crate::util::{preview, redact_secrets, truncate_middle, unwrap_untrusted, wrap_untrusted};
+use crate::util::{preview, truncate_middle, unwrap_untrusted, wrap_untrusted};
 use rhai::{Dynamic, Engine, EvalAltResult, Map, Position};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
@@ -318,7 +318,7 @@ impl Agent {
         let audit = |decision: &str, args: &str, result: &str| {
             self.store.audit_row(&crate::store::AuditRow { session_id: &ctx.session_id, tool: RUN_PROGRAM, args, decision, result, provider: &provider, cli_version: &cli_version, tainted: ctx.tainted.load(Ordering::SeqCst) });
         };
-        let code_preview = redact_secrets(&preview(code, 600));
+        let code_preview = crate::util::clean_preview(code, 600);
         let summary = preview(code.lines().find(|l| !l.trim().is_empty()).unwrap_or(""), 160);
 
         // The program is itself a call: a never or ask rule naming `run_program` holds before any of
@@ -390,7 +390,7 @@ impl Agent {
             ),
             End::Stopped(why) => (false, "program-stopped", format!("Error: the program stopped after {calls}: {why}.\n\nOutput before it stopped:\n{body}"), Settled::Failed),
         };
-        audit(decision, &code_preview, &redact_secrets(&preview(&format!("program {program}: {calls}; {}", text), 300)));
+        audit(decision, &code_preview, &crate::util::clean_preview(&format!("program {program}: {calls}; {}", text), 300));
         sink(Event::ToolEnd { id: call_id.into(), name: RUN_PROGRAM.into(), ok, preview: preview(&text, 200) });
         (text, settled)
     }
