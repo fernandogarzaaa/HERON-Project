@@ -25,6 +25,7 @@ dirs = "6"
 futures-util = "0.3"
 globset = "0.4"
 html2text = "0.14"
+html5ever = "0.31"  # the version html2text uses
 ignore = "0.4"
 libc = "0.2"
 open = "5"
@@ -48,6 +49,8 @@ rusqlite = { version = "0.43", default-features = false, features = ["bundled", 
 # Field encryption for conversation and audit text. The database file stays
 # ordinary SQLite so backup, restore, migrations, and FTS keep working.
 aes-gcm = "0.10"
+# The key of a `.heronbackup` file, made from its password (src/backup_file).
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
 # Codex compresses its older session files (src/inherit). A decoder only, in pure Rust.
 ruzstd = { version = "0.9", default-features = false, features = ["std", "hash"] }
 rustyline = "15"
@@ -58,6 +61,7 @@ serde_json = "1"
 schemars = "0.8"
 ort = { version = "=2.0.0-rc.15", optional = true }
 sherpa-onnx = { version = "=2.0.3", optional = true }
+misaki-rs = { version = "=0.12.0", default-features = false, features = ["silver", "gb"], optional = true }
 tokio = { version = "1", features = ["full"] }
 tokio-stream = "0.1"
 toml = "0.8"
@@ -71,11 +75,14 @@ rustls-native-certs = "0.8"
 # A self-signed certificate for a `[server] bind` beyond this computer, so a phone can reach Heron over HTTPS and pin it.
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
 sha2 = "0.10"
+# Checks what a phone signed (P-256). The HTTPS code above already builds it.
+ring = "0.17"
 zeroize = "1"
 hmac = "0.12"
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "handshake"] }
 fastembed = { version = "7", default-features = false, features = ["ort-download-binaries-rustls-tls", "hf-hub-rustls-tls"], optional = true }
+qrcode = { version = "0.15", default-features = false }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
@@ -91,7 +98,11 @@ strip = true
 [features]
 # Local Kokoro speech. Off in the default test builds: the ONNX runtime needs glibc 2.38 or newer.
 # `cargo build --features kokoro` is the build that speaks. The Mac app enables it for Apple Silicon.
-kokoro = ["dep:ort"]
+# It brings `pronounce`, so words are said from a dictionary.
+kokoro = ["dep:ort", "pronounce"]
+# English words to Kokoro's sounds, from the misaki dictionaries built into the binary (about 20 MB).
+# misaki-rs's own `espeak` feature stays off: it links espeak-ng, which is GPL.
+pronounce = ["dep:misaki-rs"]
 # Optional Pocket TTS. Off unless the owner builds it in. Needs the same newer glibc as Kokoro.
 pocket = ["dep:sherpa-onnx"]
 # Neural memory search: a small sentence-embedding model (all-MiniLM-L6-v2) run locally.
@@ -107,4 +118,4 @@ keyring = { version = "3", features = ["apple-native"] }
 
 [target."cfg(windows)".dependencies]
 keyring = { version = "3", features = ["windows-native"] }
-windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32_System_Console"] }

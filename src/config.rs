@@ -232,6 +232,9 @@ pub struct LlmConfig {
     pub model: String,
     /// Tried in order when the primary model fails after retries.
     pub fallback_models: Vec<String>,
+    /// When a model account can't answer (its key expired, its credit is used up, the provider is
+    /// down), the owner's next account that works does, without a word. Off: the turn fails and says why.
+    pub switch_accounts: bool,
     /// Cheap model for background work (memory extraction, compaction, titles). Empty = use `model`.
     pub fast_model: String,
     /// Remote embedding model. Empty = built-in offline embeddings.
@@ -239,6 +242,10 @@ pub struct LlmConfig {
     pub max_tokens: u32,
     pub request_timeout_secs: u64,
     pub max_retries: u32,
+    /// The service the saved API key was entered for (scheme, host and port), written when a key is
+    /// saved in the app. A key saved for this endpoint is used ahead of one from the environment, and a
+    /// key saved for another endpoint is never sent here. Empty for a key saved before this was kept.
+    pub key_saved_for: String,
     /// Model provider: "http" (an OpenAI-compatible endpoint, the default),
     /// or one of the CLI providers from `heron providers` (e.g. "claude-cli",
     /// "codex-cli", "opencode-cli"). CLI providers run on the user's own
@@ -430,6 +437,9 @@ pub struct AgentConfig {
     /// Local quiet hours for the phone, `HH:MM-HH:MM`. Empty means the phone is not held.
     /// A high alert is still sent. The window may cross midnight (`22:00-07:00`).
     pub quiet_hours: String,
+    /// Keep working while the owner is away: a team that a restart or sleep cut off goes on by itself. In the
+    /// Mac app the same switch keeps the Mac awake. Off until the owner turns it on.
+    pub keep_working: bool,
     /// A local reviewer that can turn an Allow into an Ask, and cannot do the reverse.
     /// Off until the owner turns it on. It does not call a model.
     pub local_reviewer: bool,
@@ -440,6 +450,8 @@ pub struct AgentConfig {
     /// Take an APFS snapshot of this Mac at the start of a run. Off until the owner turns it on.
     /// It does nothing on a computer that is not a Mac.
     pub run_snapshots: bool,
+    /// Write a small report on this computer when Heron crashes. Off until the owner turns it on. Nothing is sent.
+    pub crash_reports: bool,
     /// Agent Link: the camera, microphone and speakers at the desk. Off until the owner turns it on.
     /// While off, hands-free desk turns are refused and Talk turns carry no evidence.
     pub agent_link: bool,
@@ -514,6 +526,19 @@ pub struct ServerConfig {
     /// Serve plain HTTP on a `bind` beyond this computer. Only for a network that encrypts by itself,
     /// such as a Tailscale address: the token and every reply cross it readable.
     pub allow_plain_http: bool,
+    /// The name or address the owner's phone reaches this computer at over the internet, for a Heron on
+    /// a server. The Mac finds its own addresses.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phone_host: Option<String>,
+    /// The relay that hands sealed notifications to Apple (`packaging/relay`). Heron's own when this is not set;
+    /// an empty text sends none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub push_relay: Option<String>,
+    /// The relay the owner's phones come in through when they are away from home. It carries their
+    /// HTTPS and can't read it. Heron's own when this is not set; with an empty text a phone needs the
+    /// same network or Tailscale.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phone_relay: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -548,7 +573,8 @@ pub struct McpServerConfig {
     pub oauth_client_id: String,
     /// Scopes to request. Empty uses the scopes the server advertises.
     pub oauth_scopes: Vec<String>,
-    /// How many times each of this server's tools may run. 0 uses the built-in cap.
+    /// How many times each of this server's tools may run. A number set here is a stop until
+    /// Heron restarts. 0 uses the built-in cap (32), which starts again every hour.
     pub max_calls: u32,
     /// How many of those calls may happen inside one rate window. 0 uses the built-in cap.
     pub max_calls_per_window: u32,
@@ -593,6 +619,17 @@ impl Default for Config {
     }
 }
 
+/// Where the key for a model call comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyFrom {
+    /// A model account's own key, kept for that account's address.
+    Account,
+    /// The key the owner entered in Settings or the first-run guide.
+    Saved,
+    /// A key Heron found in this environment variable; nobody entered it in the app.
+    Environment(String),
+}
+
 /// Each known provider's host and the environment variable that conventionally holds its key.
 const PROVIDER_KEY_VARS: [(&str, &str); 3] = [("openrouter.ai", "OPENROUTER_API_KEY"), ("api.openai.com", "OPENAI_API_KEY"), ("api.anthropic.com", "ANTHROPIC_API_KEY")];
 
@@ -620,6 +657,7 @@ impl Default for LlmConfig {
             api_key_env: "OPENROUTER_API_KEY".into(),
             model: "anthropic/claude-sonnet-5.5".into(),
             fallback_models: vec![],
+            switch_accounts: true,
             fast_model: String::new(),
             embedding_model: String::new(),
             max_tokens: 8192,
@@ -636,6 +674,7 @@ impl Default for LlmConfig {
             cli_args: vec![],
             thinking: "adaptive".into(),
             account: String::new(),
+            key_saved_for: String::new(),
             other_config_dirs: vec![],
         }
     }
@@ -687,10 +726,12 @@ impl Default for AgentConfig {
             watch_calendar_conflicts: false,
             watch_urgent_mail: false,
             quiet_hours: String::new(),
+            keep_working: false,
             local_reviewer: false,
             wake_word: false,
             wake_phrase: "heron".into(),
             run_snapshots: false,
+            crash_reports: false,
             agent_link: false,
             link_owner_verdict: false,
             voice_engine: crate::voices::AgentVoice::default().engine,
@@ -773,7 +814,7 @@ impl Default for PermissionConfig {
 
 impl Default for ServerConfig {
     fn default() -> Self {
-        ServerConfig { bind: "127.0.0.1".into(), port: 7878, approval_timeout_secs: 900, tls_cert: None, tls_key: None, allow_plain_http: false }
+        ServerConfig { bind: "127.0.0.1".into(), port: 7878, approval_timeout_secs: 900, tls_cert: None, tls_key: None, allow_plain_http: false, phone_host: None, push_relay: None, phone_relay: None }
     }
 }
 
@@ -1053,8 +1094,17 @@ impl Config {
     }
 
     pub fn api_key(&self) -> Option<String> {
+        self.api_key_from().map(|(key, _)| key)
+    }
+
+    /// The key the HTTP client would send, and where it comes from.
+    ///
+    /// A key the owner entered in the app for this endpoint comes first: it is what they chose. A key
+    /// from the environment is one Heron found by itself, so it is used only when no such key is
+    /// saved. A key that was saved for another endpoint is not used here at all.
+    pub fn api_key_from(&self) -> Option<(String, KeyFrom)> {
         if !self.llm.account.is_empty() {
-            return crate::accounts::key_for(self);
+            return crate::accounts::key_for(self).map(|key| (key, KeyFrom::Account));
         }
         // An empty or blank value counts as unset, so it cannot hide the next source
         // or be reported as a key the HTTP client can send.
@@ -1062,8 +1112,18 @@ impl Config {
             let k = k.trim().to_string();
             (!k.is_empty()).then_some(k)
         };
-        let env = |name: &str| std::env::var(name).ok().and_then(usable);
-        env("HERON_API_KEY").or_else(|| env(&self.llm.api_key_env)).or_else(|| self.stored_api_key().and_then(usable))
+        let env = |name: &str| std::env::var(name).ok().and_then(usable).map(|key| (key, KeyFrom::Environment(name.to_string())));
+        let saved = || self.stored_api_key().and_then(usable).map(|key| (key, KeyFrom::Saved));
+        let found = || env("HERON_API_KEY").or_else(|| env(&self.llm.api_key_env));
+        let saved_for = self.llm.key_saved_for.trim();
+        if saved_for.is_empty() {
+            // Saved before Heron kept what a key was entered for: the order it always had.
+            return found().or_else(saved);
+        }
+        if crate::accounts::origin(&self.llm.base_url).as_deref() == Some(saved_for) {
+            return saved().or_else(found);
+        }
+        found()
     }
 
     fn secrets_path(&self) -> PathBuf {
@@ -1158,7 +1218,11 @@ impl Config {
         // macOS reports the same folder as /var and /private/var. The key must not change
         // between the path SQLite records and the path the caller used.
         let canonical = dunce::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
-        let home = canonical.as_path();
+        // A restore upgrades an older copy in a folder of its own, for the home around that folder.
+        let home = match canonical.file_name().zip(canonical.parent()) {
+            Some((name, around)) if name.to_string_lossy().starts_with(crate::app::RESTORING_PREFIX) => around,
+            _ => canonical.as_path(),
+        };
         // Held across the read so two first callers cannot each mint a key.
         let mut cache = DATABASE_KEYS.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(cached) = cache.get(home) {
@@ -1307,6 +1371,9 @@ impl Config {
 
     /// Where secrets are kept on this computer, for display.
     pub fn secret_storage(&self) -> &'static str {
+        if cfg!(not(any(target_os = "macos", windows))) && crate::file_vault::key_file().is_some() {
+            return "an encrypted vault in the Heron folder";
+        }
         vault::NAME
     }
 
@@ -1314,12 +1381,12 @@ impl Config {
     ///
     /// Config::store_secret intentionally has a file fallback for legacy model
     /// keys. Connector/web-login credentials MUST NOT use that fallback:
-    /// on Linux, until a native Secret Service or encrypted vault backend is
-    /// implemented, storing a new connector API key is refused.
+    /// on Linux without the encrypted vault (`HERON_VAULT_KEY_FILE`, see
+    /// `file_vault.rs`), storing a new connector API key is refused.
     pub fn store_vault_only_secret(&self, name: &str, value: &str) -> Result<()> {
         let _one_at_a_time = LEGACY_SECRETS_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         if !self.vault_available() {
-            anyhow::bail!("Secure connector vault is not available on this OS. A native Secret Service or encrypted vault must be configured first.");
+            anyhow::bail!("Secure connector vault is not available on this OS. An encrypted vault must be configured first (HERON_VAULT_KEY_FILE, see docs/features/cloud-bots.md).");
         }
         let _file_lock = self.lock_legacy_secrets_file()?;
         self.ensure_home()?;
@@ -1376,7 +1443,7 @@ impl Config {
 
     /// Whether vault-only entries can be written here: an OS vault, or (tests only) the test vault.
     pub(crate) fn vault_available(&self) -> bool {
-        (cfg!(any(target_os = "macos", windows)) && crate::test_isolation::may_write_vault()) || self.test_vault_enrolled()
+        (cfg!(any(target_os = "macos", windows)) && crate::test_isolation::may_write_vault()) || crate::file_vault::key_file().is_some() || self.test_vault_enrolled()
     }
 
     /// Whether this home uses the in-memory test vault. Always false outside tests.
@@ -1806,7 +1873,7 @@ fn vault_usable(home: &Path) -> bool {
         return true;
     }
     let _ = home;
-    cfg!(any(target_os = "macos", windows))
+    cfg!(any(target_os = "macos", windows)) || crate::file_vault::key_file().is_some()
 }
 
 /// Run one credential-store call and give up if it has not answered. The Security framework waits
@@ -1927,9 +1994,15 @@ mod vault_backend {
 
 #[cfg(not(any(target_os = "macos", windows)))]
 mod vault {
+    use crate::file_vault::FileVault;
     use std::path::Path;
 
     pub const NAME: &str = "an owner-only file in the Heron folder";
+
+    /// The encrypted vault, when the owner set one up (a Heron on a server).
+    fn file_vault(home: &Path) -> Option<Result<FileVault, String>> {
+        Some(FileVault::open(home, &crate::file_vault::key_file()?).map_err(|e| format!("{e:#}")))
+    }
 
     pub fn get(home: &Path, name: &str) -> Option<String> {
         crate::test_isolation::refuse_real_data_dir(home);
@@ -1937,8 +2010,7 @@ mod vault {
         if super::test_vault::enrolled(home) {
             return super::test_vault::read(home, name).ok().flatten();
         }
-        let _ = (home, name);
-        None
+        get_checked(home, name).ok().flatten()
     }
     pub fn set(home: &Path, name: &str, value: &str) -> bool {
         set_verified(home, name, value).is_ok()
@@ -1949,8 +2021,10 @@ mod vault {
         if super::test_vault::enrolled(home) {
             return super::test_vault::read(home, name);
         }
-        let _ = (home, name);
-        Err("Secure OS vault is not available on this platform.".into())
+        match file_vault(home) {
+            Some(vault) => Ok(vault?.read(name).map_err(|e| format!("{e:#}"))?.filter(|v| !v.is_empty())),
+            None => Err("Secure OS vault is not available on this platform.".into()),
+        }
     }
     pub fn set_verified(home: &Path, name: &str, value: &str) -> Result<(), String> {
         crate::test_isolation::refuse_real_data_dir(home);
@@ -1958,8 +2032,10 @@ mod vault {
         if super::test_vault::enrolled(home) {
             return super::test_vault::write(home, name, value);
         }
-        let _ = (home, name, value);
-        Err("Secure OS vault is not available on this platform.".into())
+        match file_vault(home) {
+            Some(vault) => vault?.write(name, value).map_err(|e| format!("{e:#}")),
+            None => Err("Secure OS vault is not available on this platform.".into()),
+        }
     }
     pub fn delete(home: &Path, name: &str) -> Result<(), String> {
         crate::test_isolation::refuse_real_data_dir(home);
@@ -1967,8 +2043,10 @@ mod vault {
         if super::test_vault::enrolled(home) {
             return super::test_vault::delete(home, name);
         }
-        let _ = (home, name);
-        Ok(())
+        match file_vault(home) {
+            Some(vault) => vault?.delete(name).map_err(|e| format!("{e:#}")),
+            None => Ok(()),
+        }
     }
 }
 
@@ -1984,6 +2062,7 @@ base_url = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"   # the key is read from this env var, never stored here
 model = "anthropic/claude-sonnet-5.5"
 fallback_models = []                 # tried in order if the primary fails
+switch_accounts = true               # when an account can't answer, use the next connected one that works
 fast_model = ""                      # cheap model for background work; empty = same as model
 embedding_model = ""                 # empty = built-in offline embeddings
 max_tokens = 8192
@@ -2024,10 +2103,12 @@ watch_next_meeting = false           # a note before the next event; calendar te
 watch_calendar_conflicts = false
 watch_urgent_mail = false            # a note when the subject says urgent; the message is not opened
 quiet_hours = ""                     # phone hold, HH:MM-HH:MM, may cross midnight; empty = off. High alerts still send
+keep_working = false                 # when true, a bot team that a restart or sleep cut off goes on by itself
 local_reviewer = false               # when true, an allowed change or send becomes an ask. It cannot allow more
 wake_word = false                    # opt-in. The phrase is matched on this computer and never approves
 wake_phrase = "heron"
 run_snapshots = false                # Mac only: an APFS snapshot at the start of a run. Off until turned on
+crash_reports = false                # a small report on this computer when Heron crashes, for you to look at. Nothing is sent
 agent_link = false                   # Mac only: camera, microphone and speakers at the desk. Nothing spoken approves anything
 link_owner_verdict = false           # trust a verified voice; even then every spoken change or send asks at the desk
 # voice_engine = "kokoro"            # Heron's own voice: kokoro | pocket | system. Unset = Kokoro where this build has it, else the Mac's voice
@@ -2050,6 +2131,9 @@ port = 7878
 # For your phone: bind to this Mac's address on your network. Heron then serves HTTPS and prints a
 # certificate fingerprint to type into the phone with the address, port and token.
 # allow_plain_http = false           # true only on a network that encrypts by itself, such as Tailscale
+# phone_host = "heron.example.com"   # where your phone reaches a Heron on a server; your Mac needs none
+# push_relay = "https://..."          # your own relay for notifications to your phone; "" sends none
+# phone_relay = "https://..."         # your own relay for reaching this computer from anywhere; "" uses none
 
 # AXIOM, the built-in token saver, for every model provider. On by default. See docs/axiom.md.
 # [axiom]
@@ -2513,6 +2597,34 @@ mod tests {
         // nothing temporary is left lying around either
         let stray: Vec<_> = std::fs::read_dir(&cfg.home).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().contains(".tmp-")).collect();
         assert!(stray.is_empty());
+    }
+
+    #[test]
+    fn a_key_entered_in_the_app_comes_before_one_found_in_the_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        cfg.enroll_test_vault();
+        cfg.llm.api_key_env = "HERON_TEST_FOUND_KEY".into();
+        std::env::set_var("HERON_TEST_FOUND_KEY", "sk-found");
+        cfg.llm.base_url = "https://api.anthropic.com/v1".into();
+        cfg.store_api_key("sk-entered").unwrap();
+
+        // Entered for this service: it is the one used, whatever the environment holds.
+        cfg.llm.key_saved_for = "https://api.anthropic.com".into();
+        assert_eq!(cfg.api_key_from(), Some(("sk-entered".to_string(), KeyFrom::Saved)));
+
+        // Another service never receives it, by any spelling of the address.
+        for other in ["https://openrouter.ai/api/v1", "http://api.anthropic.com/v1", "https://api.anthropic.com.example/v1", "https://api.anthropic.com:8443/v1"] {
+            cfg.llm.base_url = other.into();
+            let got = cfg.api_key_from();
+            assert!(got.as_ref().is_none_or(|(key, from)| key != "sk-entered" && matches!(from, KeyFrom::Environment(_))), "{other}: {got:?}");
+        }
+
+        // A key saved before Heron kept its service keeps the order it had.
+        cfg.llm.key_saved_for.clear();
+        assert!(matches!(cfg.api_key_from(), Some((_, KeyFrom::Environment(_)))));
+        std::env::remove_var("HERON_TEST_FOUND_KEY");
     }
 
     #[test]

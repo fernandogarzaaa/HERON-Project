@@ -1,0 +1,159 @@
+#if os(iOS)
+import SwiftUI
+
+/// One conversation, to read along and to go on with it. Opens over the lake.
+struct ConversationView: View {
+    let model: PhoneModel
+    @State private var words = ""
+    @FocusState private var typing: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var atEnd = true
+
+    private var working: Bool { model.transcript?.busy == true || model.sending != nil }
+    private var team: TeamChat? { model.team(model.openID) }
+    private var worker: Worker? { model.workers.first { $0.sessionId == model.openID } }
+
+    var body: some View {
+        NavigationStack {
+            ScrollViewReader { reader in
+                ScrollView {
+                    talk
+                    Color.clear.frame(height: 1).id("end")
+                        // Somebody who scrolled up to read is left there while the answer comes in.
+                        .onGeometryChange(for: Bool.self) { end in
+                            end.bounds(of: .scrollView).map { $0.maxY > -160 } ?? true
+                        } action: { atEnd = $0 }
+                }
+                .defaultScrollAnchor(.bottom)
+                .scrollDismissesKeyboard(.interactively)
+                .onChange(of: model.incoming) { if atEnd { reader.scrollTo("end", anchor: .bottom) } }
+                .onChange(of: model.transcript?.messages.count) { withAnimation { reader.scrollTo("end", anchor: .bottom) } }
+            }
+            .background(Look.window)
+            .foregroundStyle(Look.ink)
+            .safeAreaInset(edge: .bottom, spacing: 0) { composer }
+            .navigationTitle(model.transcript.map(\.title).flatMap { $0.isEmpty ? nil : $0 } ?? "Conversation").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .modifier(Around(model: model))
+    }
+
+    private var talk: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            ForEach(model.transcript?.lines ?? []) { line in
+                if let card = line.card {
+                    CallCardView(card: card, look: .chat).padding(.leading, 44)
+                } else if line.mine {
+                    mine(line.text)
+                } else if let post = team?.post(line.text) {
+                    theirs(post)
+                } else {
+                    theirs(line.text, line.steps)
+                }
+            }
+            if let text = model.sending, model.transcript?.lines.last?.text != text { mine(text) }
+            if working {
+                if let text = model.incoming { if let post = team?.post(text) { theirs(post) } else { theirs(text, 0) } }
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text(model.openID.flatMap { model.live[$0]?.doing } ?? team?.speaker.map { "\($0.name) has the word" } ?? "Working on it").foregroundStyle(Look.ink2).lineLimit(1)
+                }
+                .font(.subheadline)
+            }
+            ForEach(model.needs.filter { $0.sessionId == model.openID }) { NeedCard(model: model, need: $0) }
+            AwayNote(model: model)
+        }
+        .padding(.horizontal, 20).padding(.top, 12)
+    }
+
+    private func mine(_ text: String) -> some View {
+        Text(text)
+            .padding(.horizontal, 16).padding(.vertical, 11)
+            .foregroundStyle(Look.onAccent)
+            .background(Look.accent, in: .rect(topLeadingRadius: 20, bottomLeadingRadius: 20, bottomTrailingRadius: 5, topTrailingRadius: 20))
+            .frame(maxWidth: .infinity, alignment: .trailing).padding(.leading, 48)
+            .accessibilityLabel("You: \(text)")
+    }
+
+    private func theirs(_ text: String, _ steps: Int) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Face(look: model.look(of: worker?.id ?? "heron"), size: 32)
+            VStack(alignment: .leading, spacing: 6) {
+                if steps > 0 { Text(steps == 1 ? "Did 1 thing first" : "Did \(steps) things first").font(.footnote).foregroundStyle(Look.ink2) }
+                ReplyText(text: text)
+            }
+            .padding(.top, 4)
+        }
+    }
+
+    /// What one bot said in a team's chat, with its face and name.
+    private func theirs(_ post: TeamChat.Post) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Face(look: team?.members.first { $0.name == post.name }?.look ?? model.look(of: "heron"), size: 32)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(post.name).font(.subheadline.weight(.semibold)) + Text(post.about.isEmpty ? "" : "  \(post.about)").font(.footnote).foregroundStyle(Look.ink2)
+                ReplyText(text: post.text)
+            }
+            .padding(.top, 4)
+        }
+    }
+
+    private var composer: some View {
+        HStack(alignment: .bottom, spacing: 10) {
+            TextField(team.map { "Write to \($0.names)" } ?? "Write here", text: $words, axis: .vertical)
+                .lineLimit(1...6).focused($typing)
+                .padding(.horizontal, 16).padding(.vertical, 12)
+                .background(Look.window, in: .rect(cornerRadius: 23))
+                .overlay { RoundedRectangle(cornerRadius: 23).stroke(Look.hairline) }
+            if working && model.sending == nil {
+                round("stop.fill", "Stop") { Task { await model.stop() } }
+            }
+            // A team reads along while it works.
+            if !working || model.sending != nil || (team != nil && !words.isEmpty) {
+                round("arrow.up", "Send", action: send).disabled(words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.status != .awake || model.sending != nil)
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .background(Look.window)
+    }
+
+    private func round(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.body.weight(.bold)).foregroundStyle(Look.onAccent).frame(width: 46, height: 46).background(Look.accent, in: .circle)
+        }
+        .accessibilityLabel(label)
+    }
+
+    private func send() {
+        let text = words
+        words = ""
+        Task {
+            // Words that did not go out come back, unless something new was typed.
+            if await !model.send(text), words.isEmpty { words = text }
+        }
+    }
+}
+
+/// Earlier conversations, the newest first.
+struct HistoryView: View {
+    let model: PhoneModel
+    /// Shows the conversation with this id.
+    let read: (String) -> Void
+
+    var body: some View {
+        List(model.conversations) { chat in
+            Button {
+                read(chat.id)
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(chat.title.isEmpty ? "New conversation" : chat.title).foregroundStyle(Look.ink).lineLimit(2)
+                    Text(Date(timeIntervalSince1970: chat.updatedAt), format: .relative(presentation: .named)).font(.footnote).foregroundStyle(Look.ink2)
+                }
+            }
+        }
+        .overlay { if model.conversations.isEmpty { ContentUnavailableView("No conversations yet", systemImage: "bubble.left") } }
+        .navigationTitle("Conversations").navigationBarTitleDisplayMode(.inline)
+    }
+}
+#endif

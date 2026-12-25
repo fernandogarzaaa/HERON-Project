@@ -44,6 +44,8 @@ async fn a_reply_comes_with_the_passages_it_cites() {
 
     let events = h.send("POST", "/chat", json!({"message": "How much is my deposit?"})).await.events().until("done").await;
     let done = events.last().unwrap();
+    let written: String = events.iter().filter(|e| e["type"] == "text").filter_map(|e| e["text"].as_str()).collect();
+    assert!(written.ends_with("euros [1], as far as I can see."), "the numbers are there while it is written: {written}");
     assert_eq!(done["text"], "The deposit is 1,800 euros [1], as far as I can see.");
     let source = &done["sources"][0];
     assert_eq!((&source["number"], &source["name"], &source["place"]), (&json!(1), &json!("lease.md"), &json!("lines 1–2")));

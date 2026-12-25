@@ -23,6 +23,7 @@ struct CallsView: View {
                 if store.past.isEmpty {
                     Text("No calls yet. Notes and suggested tasks appear here after each one.").foregroundStyle(theme.ink3)
                 }
+                if let note = store.deleteNote { Text(note).font(HeronFont.callout).foregroundStyle(theme.ink2) }
                 ForEach(store.past) { PastCallCard(store: store, call: $0) }
                 if store.list.server.hasKey { MeetingServerSection(store: store) }
             }
@@ -129,6 +130,7 @@ private struct PastCallCard: View {
     @Bindable var store: CallsStore
     let call: AgentCall
     @State private var showsLines = false
+    @State private var isDeleting = false
     @Environment(\.heronTheme) private var theme
 
     private var when: String {
@@ -157,9 +159,17 @@ private struct PastCallCard: View {
                     Text("Your meeting server still has its own copy of this call.").font(HeronFont.callout).foregroundStyle(theme.ink3)
                 }
             }
+            Button("Delete…") { isDeleting = true }
+                .buttonStyle(HButtonStyle(.link)).disabled(store.busy.contains(call.id))
+                .accessibilityLabel("Delete the \(call.place) call from \(when)")
             if let problem = store.problems[call.id] { CallProblem(text: problem) }
         }
         .callCard()
+        .confirmationDialog("Delete this call?", isPresented: $isDeleting) {
+            Button("Delete", role: .destructive) { Task { await store.delete(call) } }
+        } message: {
+            Text("Its notes, suggested tasks and what was said go from this Mac. Tasks you already added stay.")
+        }
     }
 
     private var suggestions: some View {

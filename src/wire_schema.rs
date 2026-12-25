@@ -45,6 +45,8 @@ pub struct VoiceChoiceWire {
     pub engine: String,
     pub id: String,
     pub name: String,
+    /// False when its files are not on this Mac.
+    pub installed: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -175,6 +177,7 @@ pub struct ParkedApprovalWire {
     pub tainted: bool,
     pub origin: String,
     pub status: String,
+    pub card: String,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -534,9 +537,12 @@ pub struct CoreSettingsWire {
     pub model: String,
     pub key_source: String,
     pub conversations_expire_after_days: i64,
+    pub keep_working: bool,
     pub model_context_limit: i64,
     pub handoff_threshold: f64,
     pub organism_max_iterations: i64,
+    pub model_trouble: Option<String>,
+    pub switch_accounts: bool,
 }
 
 #[derive(Serialize, JsonSchema)]

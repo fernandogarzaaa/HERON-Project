@@ -9,9 +9,9 @@ pub const POCKET: &str = "pocket";
 pub const SYSTEM: &str = "system";
 pub const OWNER: &str = "owner";
 
-/// English and the other Kokoro v1.0 ONNX voices published with the model.
+/// The Kokoro v1.0 voices, English and others. Each has its checksum in `packaging/macos/kokoro.sha256`.
 const KOKORO_VOICES: &[&str] = &[
-    "af", "af_alloy", "af_aoede", "af_bella", "af_heart", "af_jessica", "af_kore", "af_nicole", "af_nova", "af_river", "af_sarah", "af_sky",
+    "af_alloy", "af_aoede", "af_bella", "af_heart", "af_jessica", "af_kore", "af_nicole", "af_nova", "af_river", "af_sarah", "af_sky",
     "am_adam", "am_echo", "am_eric", "am_fenrir", "am_liam", "am_michael", "am_onyx", "am_puck", "am_santa",
     "bf_alice", "bf_emma", "bf_isabella", "bf_lily", "bm_daniel", "bm_fable", "bm_george", "bm_lewis",
     "ef_dora", "em_alex", "em_santa", "ff_siwis", "hf_alpha", "hf_beta", "hm_omega", "hm_psi", "if_sara", "im_nicola",
@@ -65,10 +65,26 @@ pub fn cast(n: usize, taken: &[AgentVoice]) -> AgentVoice {
     AgentVoice { engine: KOKORO.into(), voice_id: id.into() }
 }
 
+/// Every voice [`cast`] can give.
+#[cfg(test)]
+pub(crate) fn cast_ids() -> &'static [&'static str] {
+    CAST
+}
+
 fn cast_id(n: usize, taken: impl Fn(&str) -> bool) -> &'static str {
     let free: Vec<&str> = CAST.iter().copied().filter(|id| !taken(id)).collect();
     let from = if free.is_empty() { CAST } else { &free };
     from[n % from.len()]
+}
+
+/// The Kokoro voice to use for a saved choice. `af` was the default of the model before v1.0, which
+/// has no such file: `af_heart`, the default since, speaks for it.
+pub fn current_kokoro_id(id: &str) -> &str {
+    if id == "af" {
+        "af_heart"
+    } else {
+        id
+    }
 }
 
 pub fn kokoro_voices() -> &'static [&'static str] {
@@ -87,7 +103,7 @@ pub fn validate_voice(voice: &AgentVoice, owner_ready: bool) -> Result<()> {
         SYSTEM if id == SYSTEM => Ok(()),
         KOKORO if !engine_linked(KOKORO) => bail!("the Kokoro voice engine is not linked into this build"),
         POCKET if !engine_linked(POCKET) => bail!("the Pocket voice engine is not linked into this build"),
-        KOKORO if KOKORO_VOICES.contains(&id) => Ok(()),
+        KOKORO if KOKORO_VOICES.contains(&current_kokoro_id(id)) => Ok(()),
         POCKET if POCKET_VOICES.contains(&id) => Ok(()),
         POCKET if id == OWNER && owner_ready => Ok(()),
         POCKET if id == OWNER => bail!("record your own voice before an agent can use it"),
@@ -193,6 +209,14 @@ mod tests {
         assert_eq!(cast_id(1, |id| used.contains(&id)), CAST[1], "all taken: shared");
         assert_ne!(cast_id(0, |_| false), cast_id(1, |_| false));
         validate_voice(&cast(0, &[]), false).unwrap();
+    }
+
+    #[test]
+    fn a_choice_of_the_old_default_still_works() {
+        assert!(!KOKORO_VOICES.contains(&"af"), "v1.0 has no such file");
+        assert_eq!((current_kokoro_id("af"), current_kokoro_id("bm_george")), ("af_heart", "bm_george"));
+        let saved = AgentVoice { engine: KOKORO.into(), voice_id: "af".into() };
+        assert_eq!(validate_voice(&saved, false).is_ok(), engine_linked(KOKORO));
     }
 
     #[test]

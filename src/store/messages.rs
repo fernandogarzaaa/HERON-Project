@@ -80,31 +80,61 @@ impl Store {
     pub fn append_message(&self, session_id: &str, msg: &Message) -> Result<()> {
         let now = now_ts();
         let db = self.db();
-        db.execute("INSERT INTO messages(session_id, json, created_at) VALUES (?,?,?)", params![session_id, self.seal_text(&serde_json::to_string(msg)?), now])?;
+        db.execute("INSERT INTO messages(session_id, json, created_at) VALUES (?,?,?)", params![session_id, self.seal_text(&serde_json::to_string(msg)?)?, now])?;
         db.execute("UPDATE sessions SET updated_at=? WHERE id=?", params![now, session_id])?;
         Ok(())
     }
 
 
+    /// The transcript of one conversation. A message that is encrypted and cannot be opened is an
+    /// error, never a gap: a caller that took the gap for the truth would later write it back.
     pub fn load_messages(&self, session_id: &str) -> Result<Vec<Message>> {
         let db = self.read();
         let mut st = db.prepare("SELECT json FROM messages WHERE session_id=? ORDER BY id")?;
         let rows: Vec<String> = st.query_map([session_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-        Ok(rows.iter().filter_map(|j| serde_json::from_str(&self.open_text(j)).ok()).collect())
+        let mut messages = Vec::with_capacity(rows.len());
+        for stored in &rows {
+            let text = self.try_open_text(stored).context("this conversation could not be read, and nothing in it was changed")?;
+            // A row this build cannot parse is left out here and kept by `replace_messages`.
+            if let Ok(message) = serde_json::from_str(&text) {
+                messages.push(message);
+            }
+        }
+        Ok(messages)
     }
 
 
-    /// Replace the whole transcript (used after compaction).
+    /// Replace the whole transcript (used after compaction). Only rows that `load_messages` hands
+    /// out are replaced: a row that cannot be opened stops the rewrite before anything is removed,
+    /// and a row this build cannot parse stays where it is.
     pub fn replace_messages(&self, session_id: &str, msgs: &[Message]) -> Result<()> {
+        let sealed = msgs.iter().map(|m| self.seal_text(&serde_json::to_string(m)?)).collect::<Result<Vec<_>>>()?;
         let mut db = self.db();
         let tx = db.transaction()?;
-        tx.execute("DELETE FROM messages WHERE session_id=?", [session_id])?;
-        for m in msgs {
-            tx.execute("INSERT INTO messages(session_id, json, created_at) VALUES (?,?,?)", params![session_id, self.seal_text(&serde_json::to_string(m)?), now_ts()])?;
+        let stored: Vec<(i64, String)> = {
+            let mut st = tx.prepare("SELECT id, json FROM messages WHERE session_id=? ORDER BY id")?;
+            let rows = st.query_map([session_id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+            rows
+        };
+        let mut kept = 0usize;
+        for (id, json) in &stored {
+            let text = self.try_open_text(json).context("this conversation was not rewritten, because a stored message could not be read")?;
+            if serde_json::from_str::<Message>(&text).is_ok() {
+                tx.execute("DELETE FROM messages WHERE id=?", [id])?;
+            } else {
+                kept += 1;
+            }
+        }
+        if kept > 0 {
+            eprintln!("heron: kept {kept} stored message(s) of conversation {session_id} that this version cannot read");
+        }
+        for json in &sealed {
+            tx.execute("INSERT INTO messages(session_id, json, created_at) VALUES (?,?,?)", params![session_id, json, now_ts()])?;
         }
         tx.commit()?;
         Ok(())
     }
+
 
 
     /// The most recently changed conversations. Without `include_runs`, the filter is in the query,

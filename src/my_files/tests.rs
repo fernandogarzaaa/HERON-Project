@@ -132,6 +132,21 @@ fn an_answer_names_the_file_and_the_place() {
         "The letter says (1) and (1), see [2](https://example.com). Hold it [1].",
         "a number Heron did not give never looks like a source"
     );
+    let reply = "Hold it [f1], [f1; f77]. The letter says [1], see [2](https://example.com) [f77]. Done [f1]";
+    for size in [1, 2, 3, 7, 500] {
+        let mut live = cite::Live::start(&desk.cfg.home, "s1", &[]).unwrap();
+        let parts: Vec<String> = reply.as_bytes().chunks(size).map(|c| live.add(std::str::from_utf8(c).unwrap())).collect();
+        let shown = format!("{}{}", parts.concat(), live.end());
+        assert_eq!(shown, "Hold it [1], [1]. The letter says (1), see [2](https://example.com). Done [1]", "{size}: numbers from the first word on");
+    }
+    assert!(cite::Live::start(&desk.cfg.home, "another", &[]).is_none());
+
+    // A reply with a step in it goes on counting, so no two sources share a number.
+    use crate::llm::Message;
+    let turn = [Message::assistant("Before [f1]."), Message::user("Where?"), Message::assistant("Looking on [f1]."), Message::assistant("Hold it [f1].")];
+    let (last, sources) = cite::reply(&desk.cfg.home, "s1", &turn).unwrap();
+    assert_eq!((last.as_str(), sources.iter().map(|s| s.number).collect::<Vec<_>>()), ("Hold it [2].", vec![1, 2]));
+    assert_eq!(cite::Live::start(&desk.cfg.home, "s1", &turn[..3]).unwrap().add("Hold it [f1]."), "Hold it [2].");
     assert_eq!(desk.cited("Use `x[f1]` here [f1]\n```\na[f1]\n```\n").unwrap().0, "Use `x[f1]` here [1]\n```\na[f1]\n```\n");
     assert_eq!(cited(&desk.cfg.home, "another", "See [f1]."), None);
 
