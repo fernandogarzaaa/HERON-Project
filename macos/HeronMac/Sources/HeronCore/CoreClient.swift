@@ -504,6 +504,12 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func runSchedule(id: Int) async throws { try await send("POST", "/schedules/\(id)/run", body: [:]) }
 
     public func setScheduleEnabled(id: Int, enabled: Bool) async throws { try await send("POST", "/schedules/\(id)", body: ["enabled": enabled]) }
+    public func deleteSchedule(id: Int) async throws { try await send("DELETE", "/schedules/\(id)") }
+    /// The core may wait 30 seconds for the site, so this waits a little longer.
+    public func lookAtPage(url: String) async throws -> PagePreview {
+        try CoreWire.pagePreview(try await send("POST", "/page-watches/look", body: ["url": url], timeout: 45))
+    }
+    public func addPageWatch(_ draft: PageWatchDraft) async throws { try await send("POST", "/page-watches", body: draft.body) }
 
     public func audit() async throws -> AuditLog { try CoreWire.audit(try await send("GET", "/audit")) }
     public func egress() async throws -> [EgressEntry] { try CoreWire.egress(try await send("GET", "/egress")) }

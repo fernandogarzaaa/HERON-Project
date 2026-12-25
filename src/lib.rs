@@ -76,6 +76,7 @@ pub mod observe;
 pub mod opinion;
 pub mod organism;
 pub mod own_settings;
+pub mod page_watch;
 pub mod permissions;
 pub mod phone_relay;
 pub mod phones;
