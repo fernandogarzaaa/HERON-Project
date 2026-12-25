@@ -478,9 +478,10 @@ fn put_back(home: &Path, pending: &Path) -> Result<()> {
 /// Take out of the copy `conn` what belongs to the computer it was made on. How to undo a change to its
 /// files (`change:*` and the checkpoints) is no use anywhere else, and this computer's own is not kept
 /// either: it goes by the number of a step, and the restored steps have other numbers. A request that waited
-/// for an answer there is over.
+/// for an answer there is over, and a team at work there does not go on here by itself.
 fn drop_this_computers(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(&format!("PRAGMA secure_delete=ON; DELETE FROM kv WHERE {THIS_COMPUTER} OR k GLOB 'change:*'; DELETE FROM channel_settings; DELETE FROM checkpoints; UPDATE approvals SET status='dismissed' WHERE status='new';"))
+    conn.execute_batch(&format!("PRAGMA secure_delete=ON; DELETE FROM kv WHERE {THIS_COMPUTER} OR k GLOB 'change:*'; DELETE FROM channel_settings; DELETE FROM checkpoints; UPDATE approvals SET status='dismissed' WHERE status='new'; \
+         UPDATE kv SET v=json_set(v,'$.status','stopped') WHERE k GLOB 'team:*' AND CASE WHEN json_valid(v) THEN json_extract(v,'$.status')='working' END;"))
 }
 
 /// Whether a voice was made from a recording of a person. The recording never moves, so neither does the

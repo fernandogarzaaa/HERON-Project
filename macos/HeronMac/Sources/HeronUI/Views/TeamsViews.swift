@@ -250,6 +250,10 @@ struct ModelAccountsSection: View {
                 Text("At its limit until \(Fmt.time(Date(timeIntervalSince1970: TimeInterval(until)))). Another account stands in for it.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
+            if let trouble = account.trouble {
+                Text("\(account.name) \(trouble). Another account answers when it can.")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2)
+            }
             HStack(spacing: Spacing.s2) {
                 let methods = store.accounts.clis.first { account.cli && $0.id == account.provider }?.signIn ?? []
                 if !methods.isEmpty {

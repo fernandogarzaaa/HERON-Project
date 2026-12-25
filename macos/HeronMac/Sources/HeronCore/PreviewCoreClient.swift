@@ -1159,7 +1159,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func settings() async throws -> CoreSettings {
         try with { d in
             if let failure = d.settingsFailure { d.settingsFailure = nil; throw failure }
-            return CoreSettings(workspace: d.workspace, mode: d.mode, ruleNotices: d.ruleNotices,
+            var settings = CoreSettings(workspace: d.workspace, mode: d.mode, ruleNotices: d.ruleNotices,
                          allowSubscriptionUnattended: d.allowSubscriptionUnattended, connections: d.connections,
                          awareness: d.awareness, phoneConnected: false, cliModel: d.cliModel,
                          egress: d.egress, egressAllow: d.egressAllow, denyLocalPorts: d.denyLocalPorts, maxRepeats: d.maxRepeats,
@@ -1167,7 +1167,9 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
                          agentLink: d.agentLink, urgentSenders: d.urgentSenders,
                          provider: d.providers.first(where: \.isActive)?.id ?? "http", baseURL: d.baseURL, model: d.httpModel,
                          keySource: d.apiKeySaved ? "saved" : "none",
-                         conversationsExpireAfterDays: d.conversationsExpireAfterDays)
+                         conversationsExpireAfterDays: d.conversationsExpireAfterDays, keepWorking: d.keepWorking)
+            settings.switchAccounts = d.switchAccounts
+            return settings
         }
     }
 
@@ -1193,6 +1195,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public var apiKeyModelSaves: [PreviewAPIKeySave] { with { $0.apiKeyModelSaves } }
 
     public func setUnattendedSubscription(_ allowed: Bool) async throws { with { $0.allowSubscriptionUnattended = allowed } }
+    public func setSwitchAccounts(_ on: Bool) async throws { with { $0.switchAccounts = on } }
     public func setCLIModel(_ model: String) async throws { with { $0.cliModel = model } }
     public func setAwareness(_ enabled: Bool) async throws { with { $0.awareness = enabled } }
     public func watching() async throws -> WatchSettings { with { $0.watching } }
@@ -1611,6 +1614,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     /// Publishes a `presence` or `speak` event, as the core does (a test hook).
     public func publishSpeak(kind: String, key: String, text: String) { publish("", "", .speak(kind: kind, key: key, text: text)) }
     public func publishPresence(faces: Int, owner: Bool) { publish("", "", .presence(faces: faces, owner: owner)) }
+
+    public func setKeepWorking(_ on: Bool) async throws { with { $0.keepWorking = on } }
 
     /// As the core does: 0, 7, 30 or 90, and anything else is refused with nothing changed.
     public func setConversationsExpireAfterDays(_ days: Int) async throws {

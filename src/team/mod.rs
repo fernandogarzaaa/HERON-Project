@@ -140,8 +140,11 @@ pub struct Pick {
     pub account: Option<String>,
 }
 
+/// Where teams are kept: this, then the team chat's id.
+pub(crate) const KEY: &str = "team:";
+
 fn key(session: &str) -> String {
-    format!("team:{session}")
+    format!("{KEY}{session}")
 }
 
 fn phone_key(session: &str) -> String {
@@ -687,9 +690,18 @@ pub fn prompt_block(store: &Store, session: &str) -> Option<String> {
     ))
 }
 
+/// Is the account a subscription login that work nobody attends must not use?
+pub fn held(cfg: &Config, store: &Store, account: &str) -> bool {
+    match account {
+        SETTINGS => crate::accounts::subscription_held(cfg),
+        id => crate::accounts::get(store, id).is_ok_and(|a| crate::accounts::subscription_held(&crate::accounts::config_for(cfg, &a, None))),
+    }
+}
+
 /// The account that takes over from one at its limit: the strongest for the bot's first role among
-/// those that can work now, one no teammate uses if there is one.
-pub fn stand_in(cfg: &Config, store: &Store, team: &Team, who: usize) -> Option<String> {
+/// those that can work now, one no teammate uses if there is one. `away`: the team goes on by itself,
+/// so a login it may not use for that is left out.
+pub fn stand_in(cfg: &Config, store: &Store, team: &Team, who: usize, away: bool) -> Option<String> {
     let me = &team.members[who];
     let mut ids: Vec<String> = crate::accounts::available(store).ok()?.into_iter().map(|a| a.id).collect();
     if crate::accounts::limited_until(store, SETTINGS).is_none() {
@@ -697,7 +709,7 @@ pub fn stand_in(cfg: &Config, store: &Store, team: &Team, who: usize) -> Option<
     }
     let skill = me.roles.first().map_or(roles::Skill::Building, |r| r.skill());
     ids.into_iter()
-        .filter(|id| id != me.current_account())
+        .filter(|id| id != me.current_account() && !(away && held(cfg, store, id)))
         .map(|id| {
             let used = team.members.iter().any(|m| m.current_account() == id);
             let model = model_on(cfg, store, None, &id);

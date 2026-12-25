@@ -68,10 +68,13 @@ pub(super) async fn get_settings(State(st): super::S) -> super::ApiResult {
         "rule_notices": st.app.policy.rule_notices().into_iter().map(|(rule, notice)| json!({"rule": rule, "notice": notice})).collect::<Vec<_>>(),
         "mcp": st.app.mcp_status, "mcp_changed": st.app.mcp_pending.keys().collect::<Vec<_>>(),
     });
+    settings["switch_accounts"] = json!(cfg.llm.switch_accounts);
+    settings["model_trouble"] = json!(crate::llm::standby::trouble_now(&st.app.store, crate::accounts::SETTINGS, &cfg));
     settings["browser_minimized"] = json!(cfg.agent.browser_minimized);
     settings["model_context_limit"] = json!(cfg.agent.model_context_limit);
     settings["handoff_threshold"] = json!(cfg.agent.handoff_threshold);
     settings["organism_max_iterations"] = json!(cfg.agent.organism_max_iterations);
+    settings["keep_working"] = json!(cfg.agent.keep_working);
     settings["local_reviewer"] = json!(cfg.agent.local_reviewer);
     settings["wake_word"] = json!(cfg.agent.wake_word);
     settings["wake_phrase"] = json!(cfg.agent.wake_phrase);
@@ -254,6 +257,9 @@ pub(super) fn apply_settings(body: &Value, cfg: &mut Config) -> std::result::Res
         }
         cfg.llm.cli_subscription = subs;
     }
+    if let Some(v) = body.get("switch_accounts").and_then(|v| v.as_bool()) {
+        cfg.llm.switch_accounts = v;
+    }
     if let Some(v) = body.get("allow_unattended_subscription").and_then(|v| v.as_bool()) {
         cfg.llm.allow_unattended_subscription = v;
     }
@@ -345,6 +351,9 @@ pub(super) fn apply_settings(body: &Value, cfg: &mut Config) -> std::result::Res
             return Err(super::bad("quiet_hours must be empty or HH:MM-HH:MM, such as 22:00-07:00."));
         }
         cfg.agent.quiet_hours = v;
+    }
+    if let Some(v) = body.get("keep_working").and_then(|v| v.as_bool()) {
+        cfg.agent.keep_working = v;
     }
     if let Some(v) = body.get("local_reviewer").and_then(|v| v.as_bool()) {
         cfg.agent.local_reviewer = v;
