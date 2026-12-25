@@ -2460,7 +2460,7 @@ impl App {
     fn background_budget_left(&self) -> bool {
         let (used, limit) = self.background_budget();
         // Work nobody asked for stops first when the user's overall allowance is running low.
-        (limit == 0 || used < limit) && crate::usage::Budget::now(&self.store, &self.cfg()).background_allowed()
+        (limit == 0 || used < limit) && crate::usage::Budget::now(&self.store, &self.cfg()).background_allowed() && crate::spending::allows_background(&self.store)
     }
 
     fn spend_background(&self, usage: &Usage) {

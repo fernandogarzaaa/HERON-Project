@@ -71,6 +71,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var seq = 0
     private var ring: [CoreEvent] = []
     private var subscribers: [UUID: AsyncStream<CoreEvent>.Continuation] = [:]
+    /// What each scripted run left in the working folder, as `runDiff` tells it.
+    private var runFiles: [String: [RunFileDiff]] = [:]
     private var waiters: [String: (sid: String, continuation: CheckedContinuation<ApprovalDecision, Never>)] = [:]
     private var activeRuns: Set<String> = []
     /// Approvals a run is waiting on, as `GET /api/approvals/live` returns them.
@@ -806,8 +808,9 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         RunUndoResult(undone: ["notes.md"], conflict: nil, confirm: nil)
     }
 
-    public func runDiff(id _: String) async throws -> [RunFileDiff] {
-        [RunFileDiff(path: "notes.md", status: "changed",
+    public func runDiff(id: String) async throws -> [RunFileDiff] {
+        if let files = lock.withLock({ runFiles[id] }) { return files }
+        return [RunFileDiff(path: "notes.md", status: "changed",
                      lines: ["@@ -1,3 +1,3 @@", " # Trip", "-Ferry at 10", "+Ferry at 9", " Pack the charger"],
                      added: 1, removed: 1, truncated: false, note: nil)]
     }
@@ -1365,6 +1368,25 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
             return d.usage
         }
     }
+    public func setSpending(_ change: SpendingChange) async throws -> UsageReport {
+        with { d in
+            guard var spending = d.usage.spending else { return d.usage }
+            spending.dayLimit = change.day
+            spending.monthLimit = change.month
+            for index in spending.bots.indices {
+                if let limit = change.bots[spending.bots[index].id] { spending.bots[index].limit = limit }
+            }
+            for (model, price) in change.prices {
+                spending.ownPrices.removeAll { $0.model == model }
+                if let price {
+                    spending.unpriced.removeAll { $0 == model }
+                    spending.ownPrices.append(Spending.OwnPrice(model: model, input: price.input, output: price.output))
+                }
+            }
+            d.usage.spending = spending
+            return d.usage
+        }
+    }
 
     // MARK: Sandbox
 
@@ -1638,6 +1660,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     private func run(script: Script, sid: String, runID: String) async {
         func alive() -> Bool { lock.withLock { activeRuns.contains(sid) } }
+        lock.withLock { runFiles[runID] = [] }
         await pause()
         guard alive() else { return }
         publish(sid, runID, .toolStart(id: "t1", name: "upcoming_events", summary: "Reading your calendar…", risk: "safe"))
@@ -1671,6 +1694,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
             }
             publish(sid, runID, .toolStart(id: "t2", name: "write_file", summary: "Saving the draft", risk: "write"))
             await pause()
+            lock.withLock {
+                runFiles[runID] = [RunFileDiff(path: "northwind-reply.md", status: "created",
+                                               lines: ["@@ -0,0 +1,3 @@", "+# Reply to Northwind", "+Thank you, Maria.", "+Would Thursday at 14:00 suit you?"],
+                                               added: 3, removed: 0, truncated: false, note: nil)]
+            }
             publish(sid, runID, .toolEnd(id: "t2", name: "write_file", ok: true, preview: "Saved northwind-reply.md"))
             fallthroughReply(sid: sid, runID: runID, text: "I saved the draft in ~/Work/drafts. It thanks Maria and offers Thursday.")
         case .plain:

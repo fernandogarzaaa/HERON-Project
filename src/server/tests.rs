@@ -913,6 +913,35 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.send("GET", &format!("/accounts/{id}/login"), Value::Null).await.status, 404);
     }
 
+    #[tokio::test]
+    async fn a_key_for_another_provider_is_refused_before_it_is_sent() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let r = h.send("POST", "/accounts/key", json!({"provider": "openai", "key": "sk-ant-api03-never-shown"})).await;
+        assert_eq!(r.status, 400);
+        assert_eq!(h.send("POST", "/accounts/key", json!({"key": "unmarked"})).await.status, 400);
+        assert_eq!(h.json("GET", "/accounts", Value::Null).await["accounts"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn spending_limits_are_set_and_shown_and_stop_the_next_call() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let made = h.json("POST", "/accounts", json!({"name": "ChatGPT", "provider": "http", "model": "my-own-model", "base_url": "https://api.openai.com/v1", "key": "k"})).await;
+        let bot = format!("account:{}", made["id"].as_str().unwrap());
+        let s = h.json("GET", "/usage", Value::Null).await["spending"].clone();
+        assert_eq!((s["month"].as_f64(), s["month_limit"].clone()), (Some(0.0), Value::Null));
+        assert!(s["unpriced"].as_array().unwrap().contains(&json!("my-own-model")), "{s}");
+        let s = h.json("POST", "/usage/spending", json!({"month": 20, "bots": {bot.clone(): 5}, "prices": {"my-own-model": {"input": 1, "output": 2}}})).await["spending"].clone();
+        assert_eq!((s["month_limit"].as_f64(), s["day_limit"].clone()), (Some(20.0), Value::Null));
+        assert_eq!(s["bots"].as_array().unwrap().iter().find(|b| b["id"] == bot.as_str()).unwrap()["limit"], 5.0);
+        assert!(!s["unpriced"].as_array().unwrap().contains(&json!("my-own-model")));
+        assert_eq!(h.send("POST", "/usage/spending", json!({"month": -1})).await.status, 400);
+        h.app.store.record_spending(&crate::usage::day_key(chrono::Local::now().date_naive()), &bot, Some(6_000_000)).unwrap();
+        let stop = crate::spending::as_bot(bot, async { crate::spending::before(&h.app.store, "my-own-model") }).await.unwrap_err();
+        assert!(stop.to_string().contains("ChatGPT's spending limit of $5.00"), "{stop}");
+        let s = h.json("POST", "/usage/spending", json!({"month": null})).await["spending"].clone();
+        assert_eq!((s["month_limit"].clone(), s["month"].as_f64()), (Value::Null, Some(6.0)));
+    }
+
     /// A model that always fails with `0`.
     struct FailingLlm(&'static str);
 
@@ -1152,9 +1181,11 @@ use super::voice::MAX_SPEAK_CHARS;
         // One bot read something from outside: from the next turn that holds for all, and for the chat.
         let team = crate::team::load(&h.app.store, chat).unwrap().unwrap();
         h.app.store.kv_set(&format!("tainted:{}", team.members[0].session), "1").unwrap();
+        h.app.store.kv_set(&format!("egress-gate:secret-read:{}", team.members[0].session), "1").unwrap();
         h.chat(json!({"session_id": chat, "message": "Blue"})).await.all().await;
         assert_eq!(team_run(&h, chat).await["status"], "done");
         assert!([chat, &team.members[1].session].iter().all(|s| h.app.store.kv_get(&format!("tainted:{s}")).is_some()));
+        assert!([chat, &team.members[1].session].iter().all(|s| h.app.store.kv_get(&format!("egress-gate:secret-read:{s}")).is_some()), "and a credential one bot read");
         assert_eq!(h.send("DELETE", &format!("/sessions/{}", team.members[0].session), Value::Null).await.status, 400);
     }
 

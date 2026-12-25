@@ -19,6 +19,9 @@ final class TeamsTests: XCTestCase {
         let keyless = TeamRequest.addAccount(ModelAccountDraft(name: "Work", provider: "claude-cli", model: "")).wire.body
         guard case .object(let fields)? = keyless else { return XCTFail("a draft is an object") }
         XCTAssertNil(fields["key"], "no key typed, so none is sent")
+        let connect = TeamRequest.connectKey("k", provider: "openai", model: "").wire
+        XCTAssertEqual(connect.path, "/accounts/key")
+        XCTAssertEqual(connect.body, .object(["key": .string("k"), "provider": .string("openai"), "model": .string("")]))
     }
 
     func test_aPlanSaysWhyABotSuitsARole() async throws {
