@@ -95,6 +95,13 @@ pub fn acting() -> Option<Acting> {
     RUN.try_with(|r| r.acting.lock().unwrap_or_else(|e| e.into_inner()).clone()).ok().flatten()
 }
 
+/// Do `work` as if `account` were answering in place of the chosen one.
+#[cfg(test)]
+pub fn standing_in<T>(account: &str, model: &str, work: impl FnOnce() -> T) -> T {
+    let acting = Acting { account: account.into(), model: model.into(), why: String::new(), identity: Default::default() };
+    RUN.sync_scope(Run { rule: Rule::default(), acting: Mutex::new(Some(acting)), shared: Mutex::default() }, work)
+}
+
 /// The answering account's `(provider, cli_version)`, for the activity log.
 pub(super) fn identity() -> Option<(String, String)> {
     acting().map(|a| a.identity)
@@ -402,7 +409,7 @@ pub(super) async fn chat(home: &dyn Llm, chosen: Chosen<'_>, req: ChatRequest, o
     Err(no_pictures.unwrap_or_else(|| none_works(&failed).into()))
 }
 
-/// The client of a bot's own account, with the owner's other accounts behind it.
+/// The client of a bot's own account, or of a harness, with the owner's other accounts behind it.
 pub struct OnAccount {
     pub own: Arc<dyn Llm>,
     pub cfg: Arc<Config>,
@@ -414,7 +421,7 @@ pub struct OnAccount {
 #[async_trait::async_trait]
 impl Llm for OnAccount {
     async fn chat(&self, req: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
-        let chosen = Chosen { id: &self.cfg.llm.account, cfg: &self.cfg, settings: &self.settings, main: Some(self.main.as_ref()), store: &self.store };
+        let chosen = Chosen { id: crate::harness::account_of(&self.cfg), cfg: &self.cfg, settings: &self.settings, main: Some(self.main.as_ref()), store: &self.store };
         chat(self.own.as_ref(), chosen, req, on_delta).await
     }
     async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {

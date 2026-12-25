@@ -136,6 +136,10 @@ pub struct SpokenUtteranceWire {
     pub end_ms: i64,
     pub heron_speaking: bool,
     pub last_playback_end_ms: Option<i64>,
+    /// Heron's own voice was playing during the phrase itself.
+    pub overlaps_playback: bool,
+    /// Another app was playing sound, or could have been.
+    pub others_playing: bool,
     /// Face and voice scores for the phrase (Agent Link U10): `faces_min`, `faces_max`, `face_span_ms`,
     /// `face_score`, `voice_score`, `face_samples`, `enrollment_version`. Numbers only, never a frame or audio.
     pub evidence: Option<serde_json::Value>,
@@ -278,6 +282,8 @@ pub struct TaskItemWire {
     pub status: String,
     pub due: Option<String>,
     pub owner: String,
+    /// When it was last finished. Kept when it is opened again.
+    pub done_at: Option<i64>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -353,7 +359,8 @@ pub struct SavedLoginSiteWire {
 }
 
 /// One entry of `GET /api/logins` `logins`. `vault` is `{kind: "keychain", service, account?}` or
-/// `{kind: "1password", item, vault?}`. There is no secret on the wire.
+/// `{kind: "1password", item, vault?}` or, for Heron's own vault, `{kind: "heron", named, username, opens}`. There is no
+/// password on the wire.
 #[derive(Serialize, JsonSchema)]
 pub struct SavedLoginWire {
     pub id: String,

@@ -77,7 +77,7 @@ struct OfficeView: View {
         .onChange(of: store.pickedID) { store.looks.undo() }
         .sheet(item: $answering) { request in
             ApprovalSheetView(request: request, avatarStyle: model.preferences.avatarStyle, agentName: store.picked?.name ?? model.agentName,
-                              problem: model.approvals.error) { decision in
+                              passwords: model.passwords, problem: model.approvals.error) { decision in
                 Task {
                     await model.approvals.answer(request, decision)
                     await store.load()

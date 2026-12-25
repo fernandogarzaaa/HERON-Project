@@ -94,11 +94,14 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var intelligenceHook: (@Sendable (IntelligenceRequest) async throws -> Data?)?
     private var officeHook: (@Sendable (OfficeRequest) async throws -> Data?)?
     private var teamsHook: (@Sendable (TeamRequest) async throws -> Data?)?
+    private var passwordsHook: (@Sendable (PasswordRequest) async throws -> Data?)?
     private var artifactsHook: (@Sendable (ArtifactRequest) async throws -> Data?)?
     private var callsHook: (@Sendable (CallRequest) async throws -> Data?)?
     private var inheritHook: (@Sendable (InheritRequest) async throws -> Data?)?
     private var phonesHook: (@Sendable (PhoneRequest) async throws -> Data?)?
+    private var workHook: (@Sendable (WorkRequest) async throws -> Data?)?
     private var copiesHook: (@Sendable (CopyRequest) async throws -> Data?)?
+    private var changesHook: (@Sendable (ChangeRequest) async throws -> Data?)?
     private var moveBackupHook: (@Sendable (MoveBackupRequest) async throws -> Data?)?
     private var crashReportsHook: (@Sendable (CrashReportRequest) async throws -> Data?)?
     private var slowProposal = false
@@ -342,6 +345,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { teamsHook = hook }
     }
 
+    /// Tests: answers password requests before the preview does. Returning nil falls through to it.
+    public func interceptPasswords(_ hook: (@Sendable (PasswordRequest) async throws -> Data?)?) {
+        lock.withLock { passwordsHook = hook }
+    }
+
     /// Tests: answers artifact requests before the preview does. Returning nil falls through to it.
     public func interceptArtifacts(_ hook: (@Sendable (ArtifactRequest) async throws -> Data?)?) {
         lock.withLock { artifactsHook = hook }
@@ -362,9 +370,19 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { phonesHook = hook }
     }
 
+    /// Tests: answers requests about who leads the work before the preview does.
+    public func interceptWork(_ hook: (@Sendable (WorkRequest) async throws -> Data?)?) {
+        lock.withLock { workHook = hook }
+    }
+
     /// Tests: answers project-copy requests before the preview does. Returning nil falls through to it.
     public func interceptCopies(_ hook: (@Sendable (CopyRequest) async throws -> Data?)?) {
         lock.withLock { copiesHook = hook }
+    }
+
+    /// Tests: answers change-timeline requests before the preview does. Returning nil falls through to it.
+    public func interceptChanges(_ hook: (@Sendable (ChangeRequest) async throws -> Data?)?) {
+        lock.withLock { changesHook = hook }
     }
 
     /// Tests: answers backup requests before the preview does. Returning nil falls through to it.
@@ -450,6 +468,12 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
+    public func passwords(_ request: PasswordRequest) async throws -> Data {
+        if let hook = lock.withLock({ passwordsHook }), let data = try await hook(request) { return data }
+        guard request == .list else { throw CoreError.failed("The preview keeps no passwords.") }
+        return Data(#"{"logins":[],"vault":{"available":true,"problem":null}}"#.utf8)
+    }
+
     public func artifacts(_ request: ArtifactRequest) async throws -> Data {
         if let hook = lock.withLock({ artifactsHook }), let data = try await hook(request) { return data }
         guard request == .all else { throw CoreError.notFound }
@@ -474,10 +498,21 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         return Data(#"{"on":false,"port":null,"fingerprint":null,"hosts":[],"pairing":false,"problem":null,"phones":[]}"#.utf8)
     }
 
+    public func work(_ request: WorkRequest) async throws -> Data {
+        if let hook = lock.withLock({ workHook }), let data = try await hook(request) { return data }
+        return Data(#"{"harness":"heron","agent_harness":"heron","harnesses":[{"id":"heron","name":"Heron","blocked":null}],"check":null}"#.utf8)
+    }
+
     public func copies(_ request: CopyRequest) async throws -> Data {
         if let hook = lock.withLock({ copiesHook }), let data = try await hook(request) { return data }
         guard request == .list else { throw CoreError.failed("The preview has no project copies.") }
         return Data(#"{"copies":[]}"#.utf8)
+    }
+
+    public func changes(_ request: ChangeRequest) async throws -> Data {
+        if let hook = lock.withLock({ changesHook }), let data = try await hook(request) { return data }
+        guard case .list = request else { throw CoreError.failed("The preview has nothing to undo.") }
+        return Data(#"{"changes":[],"next":null}"#.utf8)
     }
 
     public func moveBackup(_ request: MoveBackupRequest) async throws -> Data {
@@ -1543,6 +1578,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func setVoicePacks(_ answers: [VoicePackListing]) { with { $0.voicePacks = answers } }
     /// What was asked to be downloaded, and how often a download was cancelled (a test hook).
     public var voiceWants: [VoiceWant] { with { $0.voiceWants } }
+    public var voiceRemovals: [VoiceWant] { with { $0.voiceRemovals } }
     public var voiceCancels: Int { with { $0.voiceCancels } }
 
     public func voicePacks() async throws -> VoicePackListing {
@@ -1551,6 +1587,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func downloadVoices(_ want: VoiceWant) async throws -> VoicePackListing {
         with { $0.voiceWants.append(want) }
+        return try await voicePacks()
+    }
+
+    public func removeVoices(_ want: VoiceWant) async throws -> VoicePackListing {
+        with { $0.voiceRemovals.append(want) }
         return try await voicePacks()
     }
 

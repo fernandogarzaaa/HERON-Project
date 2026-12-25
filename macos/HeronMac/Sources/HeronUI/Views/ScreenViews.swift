@@ -307,7 +307,7 @@ struct InboxView: View {
             if let p = inbox.approvals.parked.first(where: { $0.id == id }) { HScroll { parkedDetail(p) } } else { placeholder }
         case .live(let id):
             if let r = inbox.approvals.live.first(where: { $0.id == id }) {
-                ApprovalSheetView(request: r, avatarStyle: model.preferences.avatarStyle, agentName: model.agentName) { decision in
+                ApprovalSheetView(request: r, avatarStyle: model.preferences.avatarStyle, agentName: model.agentName, passwords: model.passwords) { decision in
                     Task { await inbox.approvals.answer(r, decision) }
                 }.padding(Spacing.s6)
             } else { placeholder }
@@ -851,6 +851,20 @@ struct ActivityView: View {
             }
             .padding(.horizontal, Spacing.s4).padding(.vertical, Spacing.s2)
             Rectangle().fill(theme.hairline).frame(height: 1)
+            if activity.filter == .changes {
+                ChangesTimeline(store: model.changes)
+                    .task(id: activity.generation) { await model.changes.load() }
+            } else {
+                actions
+            }
+        }
+        .task(id: activity.generation) { await activity.load() }
+        .sheet(isPresented: $showsAskRules) {
+            AskRulesSheet(store: model.askRules, onDone: { showsAskRules = false })
+        }
+    }
+
+    private var actions: some View {
             ScreenScaffold(loading: activity.loadState.isLoading, failure: activity.failure, isEmpty: activity.isEmpty,
                            empty: emptyState) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -870,11 +884,6 @@ struct ActivityView: View {
                     }
                 }
             }
-            .task(id: activity.generation) { await activity.load() }
-        }
-        .sheet(isPresented: $showsAskRules) {
-            AskRulesSheet(store: model.askRules, onDone: { showsAskRules = false })
-        }
     }
 
     private var emptyState: EmptyStateView {
