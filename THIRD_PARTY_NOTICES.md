@@ -11,6 +11,8 @@ These parts keep their own licenses. The [license](LICENSE) does not change them
 | Pronunciation dictionaries of [misaki](https://github.com/hexgrad/misaki), through the Rust library [misaki-rs](https://github.com/MicheleYin/misaki-rs) | Built into the Mac app's core | Apache 2.0 for the dictionaries, MIT for the library |
 | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), which speaks with cloned voices | Linked into the Mac app's core on Apple silicon | Apache 2.0 |
 | [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) by Kyutai, in the [ONNX version](https://k2-fsa.github.io/sherpa/onnx/tts/pocket.html) | Not in the app. Downloaded when the owner asks for it, unchanged | CC BY 4.0 |
+| [qwen3-tts](https://github.com/gabriele-mastrapasqua/qwen3-tts) by Gabriele Mastrapasqua, which speaks closer copies of a voice, with [ingot](https://github.com/mynah-org/ingot), [KleidiAI](https://github.com/ARM-software/kleidiai) by Arm and [LZ4](https://github.com/lz4/lz4) by Yann Collet | `qwen-tts`, a program inside the Mac app | MIT, below. KleidiAI is Apache 2.0, LZ4 BSD 2-Clause, below |
+| [Qwen3-TTS-12Hz-0.6B-Base](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base) by Alibaba's Qwen team | Not in the app. Downloaded when the owner asks for it, unchanged | Apache 2.0 |
 | [WeSpeaker](https://github.com/wenet-e2e/wespeaker) ResNet34, which checks that one person reads every text | Not in the app. Downloaded with Pocket TTS, unchanged | Apache 2.0 or CC BY 4.0, as for the Core ML model above |
 | [Sparkle](https://github.com/sparkle-project/Sparkle) 2.10.1, which updates the app | Mac app | MIT and the licenses below |
 | [ONNX Runtime](https://github.com/microsoft/onnxruntime), which runs the voice model | Built into the Mac app | MIT, below |
@@ -45,6 +47,64 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+## qwen3-tts and ingot
+
+```text
+MIT License
+
+Copyright (c) 2025-2026 Gabriele Mastrapasqua
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## LZ4
+
+```text
+LZ4 - Fast LZ compression algorithm
+Copyright (C) 2011-2023, Yann Collet.
+
+BSD 2-Clause License (http://www.opensource.org/licenses/bsd-license.php)
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+    * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
 ## Sparkle

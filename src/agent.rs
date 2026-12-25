@@ -671,6 +671,31 @@ fn seal_untrusted_preview(tool: &str, original: &str, preview: String, tainted: 
     wrap_untrusted(source, &preview)
 }
 
+/// A reply on its way to the screen, with marks for the owner's files already shown as numbers.
+struct LiveText {
+    marks: Mutex<Option<crate::my_files::cite::Live>>,
+    sink: EventSink,
+}
+
+impl LiveText {
+    fn add(&self, text: &str) {
+        let shown = match self.marks.lock().unwrap().as_mut() {
+            Some(marks) => marks.add(text),
+            None => text.to_string(),
+        };
+        if !shown.is_empty() {
+            (self.sink)(Event::Text(shown));
+        }
+    }
+
+    fn end(&self) {
+        let rest = self.marks.lock().unwrap().as_mut().map(|m| m.end()).unwrap_or_default();
+        if !rest.is_empty() {
+            (self.sink)(Event::Text(rest));
+        }
+    }
+}
+
 impl Agent {
     fn ctx(&self, session_id: &str) -> ToolCtx {
         ToolCtx { workspace: self.workspace.clone(), store: self.store.clone(), memory: self.memory.clone(), session_id: session_id.to_string(), cfg: self.cfg.clone(), tainted: Default::default(), seen_urls: Default::default(), from_phone: self.policy.is_for_phone() }
@@ -929,6 +954,9 @@ impl Agent {
                 if connected.contains("calendar") {
                     text.push_str("For the user's schedule, call `upcoming_events`; search older or specific entries with `search_knowledge` (source \"calendar\").\n");
                 }
+                if connected.contains("documents") {
+                    text.push_str("Passages from the user's own files start with a mark such as [f3]. Put the mark right after each thing you take from that passage, and never write a mark you were not given: the user sees it as a link to the source. For a question about their files, answer only from the passages. Search again with other words before you give up, read on with `read_my_file` when a passage stops too early, and say so when the files don't have the answer.\n");
+                }
                 blocks.push(PromptBlock { source: PromptSource::ConnectedSources, text });
             }
             // Names only, which the owner chose. What a service says about itself stays out of the
@@ -1036,6 +1064,10 @@ impl Agent {
     }
 
     /// Run one user turn to completion. Returns the assistant's final text.
+    fn live_text(&self, session: &Session, sink: EventSink) -> LiveText {
+        LiveText { marks: Mutex::new(crate::my_files::cite::Live::start(&self.cfg.home, &session.id, &session.messages)), sink }
+    }
+
     pub async fn run_turn(&self, session: &mut Session, input: &str, sink: &EventSink) -> Result<String> {
         let bound = self.on_account(&session.id)?;
         let led = self.on_harness(bound.as_ref().unwrap_or(self), &session.id, sink)?;
@@ -1053,7 +1085,11 @@ impl Agent {
                 let _ = crate::accounts::note_limited(&self.store, if id.is_empty() { crate::accounts::SETTINGS } else { id }, until);
             }
         }
-        result
+        // A sub-agent hands its marks on, so the agent it works for can cite them too.
+        if self.depth > 0 {
+            return result;
+        }
+        result.map(|text| crate::my_files::plain(&self.cfg.home, &session.id, &text))
     }
 
     /// This agent on the model account the conversation is bound to, or else on the one its named
@@ -1272,7 +1308,8 @@ impl Agent {
             }
             let has_images = messages.iter().any(|m| !m.images.is_empty());
             let request = ChatRequest { messages, tools: offered.tools.clone(), model, max_tokens: budget.reply_tokens(self.cfg.llm.max_tokens) };
-            let on_delta = move |t: &str| s(Event::Text(t.to_string()));
+            let live = self.live_text(session, s);
+            let on_delta = |t: &str| live.add(t);
             let (answered, cut) = crate::llm::cut::watch(self.llm.chat(if has_images { request.clone() } else { request }, &on_delta)).await;
             let resp = match answered {
                 Ok(resp) => resp,
@@ -1291,6 +1328,7 @@ impl Agent {
                 }
                 Err(e) => return Err(e),
             };
+            live.end();
             {
                 let mut u = self.usage.lock().unwrap();
                 u.prompt_tokens += resp.usage.prompt_tokens;
@@ -1425,7 +1463,9 @@ impl Agent {
         // The closing report is subject to the same economy as the rest of the turn: the cheaper model
         // when the allowance is nearly gone, and the reduced reply allowance.
         let closing_model = if let Some(pin) = &pin { Some(pin.clone()) } else { route.model.clone().filter(|_| route.escalate_after.is_none()) };
-        let resp = self.llm.chat(ChatRequest { messages, tools: vec![], model: closing_model, max_tokens: budget.reply_tokens(self.cfg.llm.max_tokens) }, &move |t| s(Event::Text(t.to_string()))).await?;
+        let live = self.live_text(session, s);
+        let resp = self.llm.chat(ChatRequest { messages, tools: vec![], model: closing_model, max_tokens: budget.reply_tokens(self.cfg.llm.max_tokens) }, &|t: &str| live.add(t)).await?;
+        live.end();
         let text = resp.message.text().to_string();
         self.push(session, Message::assistant(text.clone()), sink);
         Ok(text)
@@ -2679,6 +2719,7 @@ pub(crate) mod tests {
             ("schedule_list", json!({}), LocalRead),
             ("schedule_remove", json!({"id": 1}), LocalStateWrite),
             ("search_knowledge", json!({"query": "x"}), LocalRead),
+            ("read_my_file", json!({"file": "f1"}), LocalRead),
             ("session_search", json!({"query": "x"}), LocalRead),
             ("upcoming_events", json!({"days": 2}), LocalRead),
             ("save_automation", json!({"name": "x"}), Privileged),

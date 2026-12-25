@@ -50,6 +50,10 @@ extension HeronLink {
     func switchModel(of bot: String, to pick: ModelPick) async throws { throw LinkError.unreachable }
     func speak(_ text: String, agent: String) async throws -> Data? { throw LinkError.unreachable }
     func say(_ said: Said) async throws -> AsyncThrowingStream<HeronEvent, Error> { throw LinkError.unreachable }
+    func pages() async throws -> [LittlePage] { throw LinkError.unreachable }
+    func page(_ id: Int) async throws -> PageReading { throw LinkError.unreachable }
+    func change(page id: Int, base: Int, content: String) async throws -> Int { throw LinkError.unreachable }
+    func keep(page id: Int, _ kept: Bool) async throws { throw LinkError.unreachable }
 }
 
 @MainActor

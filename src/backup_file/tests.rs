@@ -85,6 +85,7 @@ fn old_computer() -> (Home, String) {
     let plugin = crate::plugins::Plugin { id: "gardening".into(), name: "Gardening".into(), source: "/somewhere".into(), enabled: true, ..Default::default() };
     old.write("plugins/gardening.json", &serde_json::to_string(&plugin).unwrap());
     old.write("connections.json", "{\"version\":1,\"apps\":[]}");
+    old.write("connectors.json", "{}");
     (old, id)
 }
 
@@ -224,7 +225,7 @@ fn the_file_holds_only_what_the_screens_say() {
     }
     let entries = entries_of(&file);
     let names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(names, [MANIFEST, KEY, DB, "config.toml", "persona.md", "skills/weekly/SKILL.md", "plugins/gardening.json"]);
+    assert_eq!(names, [MANIFEST, KEY, DB, "config.toml", "persona.md", "connectors.json", "skills/weekly/SKILL.md", "plugins/gardening.json"]);
     let db = &entries[2].1;
     for gone in [&b"of the old computer"[..], b"private.txt", b"what the file held"] {
         assert!(!db.windows(gone.len()).any(|w| w == gone), "{} is in the file", String::from_utf8_lossy(gone));
@@ -609,6 +610,23 @@ fn saved_passwords_stay_on_the_computer_they_were_saved_on() {
     let entries = entries_of(&backup(&old));
     assert!(entries.iter().all(|(name, bytes)| !name.contains("passwords") && !name.contains("logins") && !String::from_utf8_lossy(bytes).contains("made-up")));
     assert!(LEFT_OUT[0].contains("Passwords page"), "and the owner is told");
+    let has = |file: &str| entries.iter().any(|(name, _)| name == file);
+    assert!(has("connectors.json") && !has("connections.json"), "the list of connectors moves, the connected apps do not");
+}
+
+#[test]
+fn keys_of_mcp_servers_stay_and_the_owner_is_told_to_enter_them_again() {
+    let old = home("[mcp.servers.mail]\ncommand = \"npx\"\nargs = [\"mail\", \"--token\", \"made-up-1\"]\nenv = { MAIL_KEY = \"made-up-2\" }\n[mcp.servers.plain]\ncommand = \"plain\"\n");
+    let file = backup(&old);
+    let entries = entries_of(&file);
+    assert!(entries.iter().all(|(_, bytes)| !String::from_utf8_lossy(bytes).contains("made-up")));
+    let new = home("");
+    prepare(&new.cfg, &file, PASSWORD).unwrap();
+    let report = apply_pending(&new.cfg).unwrap();
+    let mail = &Config::read_saved(&new.cfg.home).unwrap().mcp.servers["mail"];
+    assert_eq!((mail.args[1].as_str(), mail.env["MAIL_KEY"].as_str()), ("--token", ""), "what to fill in can be seen");
+    assert!(report.ok && report.notes.iter().any(|n| n.contains("Enter the ones") && n.ends_with(": mail.")), "{report:?}");
+    assert!(LEFT_OUT[0].contains("MCP servers"));
 }
 
 #[test]

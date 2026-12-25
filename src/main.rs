@@ -16,6 +16,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use zeroize::Zeroizing;
 
+/// Counts only in the process that reads a document.
+#[global_allocator]
+static MEMORY: heron::memory_cap::Capped = heron::memory_cap::Capped::new();
+
 #[derive(Parser)]
 #[command(name = "heron", version, about = "Heron — a local-first personal AI agent", long_about = None)]
 struct Cli {
@@ -125,6 +129,9 @@ enum Cmd {
     },
     /// Show results delivered by scheduled jobs
     Inbox,
+    /// Heron runs this itself: one document on stdin, its text on stdout
+    #[command(name = "read-document", hide = true)]
+    ReadDocument { kind: String },
     /// Show the audit log of tool actions
     Audit,
     /// Look up a package in its public registry before installing it
@@ -859,6 +866,14 @@ async fn turn(app: &App, agent: &Agent, session: &mut Session, input: &str) -> R
     println!();
     app.persist_rules();
     let text = result?;
+    // The answer was printed as it came. Its sources are known only now.
+    let sources = heron::my_files::cite::reply(&agent.cfg.home, &session.id, &session.messages).map(|(_, all)| all).unwrap_or_default();
+    if !sources.is_empty() {
+        println!("{}", style().dim("\nFrom your files:"));
+    }
+    for s in &sources {
+        println!("{}", style().dim(&format!("[{}] {}", s.number, s.label())));
+    }
     let learned = agent.learn(session, input, &text).await;
     for l in learned {
         println!("{}", style().dim(&format!("  remembered: {l}")));
@@ -1810,6 +1825,11 @@ fn finish_restore(cfg: Config, reload: impl FnOnce() -> Result<Config>) -> Resul
 
 async fn real_main() -> Result<()> {
     let cli = Cli::parse();
+    // Before the settings are read: it handles a file from anywhere and needs none of them.
+    if let Some(Cmd::ReadDocument { kind }) = &cli.command {
+        MEMORY.limit(heron::my_files::extract::CHILD_MEMORY);
+        return heron::my_files::extract::child_main(kind);
+    }
     let load = || Config::load()?.with_cli_overrides(cli.mode.as_deref(), cli.model.as_deref());
     let cfg = load()?;
     heron::crash_reports::start(&cfg.home);
@@ -1845,6 +1865,7 @@ async fn real_main() -> Result<()> {
     }
 
     match command {
+        Cmd::ReadDocument { .. } => unreachable!("handled before the settings are read"),
         Cmd::Chat { cont, session } => {
             let session = match (session, cont) {
                 (Some(id), _) => Session::load(&app.store, &id)?,

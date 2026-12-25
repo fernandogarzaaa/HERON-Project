@@ -215,7 +215,7 @@ pub struct Ask {
 }
 
 /// The last question and answer of a conversation, and whose answer it was.
-fn last_answer(cfg: &Config, store: &Store, session: &str) -> Result<(String, Voice)> {
+pub(crate) fn last_answer(cfg: &Config, store: &Store, session: &str) -> Result<(String, Voice)> {
     let session = store.resolve_session(session)?;
     if crate::team::is_team(store, &session) || crate::team::is_member(store, &session) {
         bail!("A team's bots already check each other. Ask for a second opinion in one of your own conversations.");
@@ -228,13 +228,16 @@ fn last_answer(cfg: &Config, store: &Store, session: &str) -> Result<(String, Vo
     let asked = answer.and_then(|a| messages[..a].iter().rev().find(|m| m.role == "user"));
     let (Some(answer), Some(asked)) = (answer, asked) else { bail!("There is no answer in this conversation yet.") };
     let agent = crate::agents::bound_agent(store, &session)?;
+    // As the owner saw it: the marks for passages of their files mean nothing to anyone else.
+    let text = messages[answer].text().trim();
+    let text = crate::my_files::cited(&cfg.home, &session, text).map_or_else(|| text.to_string(), |(shown, _)| shown);
     let account = crate::accounts::session_account(store, &session)?.or_else(|| agent.as_ref().and_then(|a| a.account.clone())).unwrap_or_else(|| SETTINGS.into());
     let voice = Voice {
         name: agent.as_ref().map_or_else(|| "Heron".into(), |a| a.name.clone()),
         model: crate::team::model_on(cfg, store, agent.as_ref(), &account),
         agent: agent.map(|a| a.id),
         account,
-        said: vec![Said { text: messages[answer].text().trim().to_string(), changed: String::new() }],
+        said: vec![Said { text, changed: String::new() }],
         given: true,
         left: None,
     };

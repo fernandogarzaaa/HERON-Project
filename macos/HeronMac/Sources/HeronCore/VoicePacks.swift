@@ -34,10 +34,12 @@ public struct CloningEngine: Sendable, Equatable, Identifiable, Decodable {
     public var credit: String
     public var available: Bool
     public var installed: Bool
+    /// Why this Mac will have a hard time with it.
+    public var warning: String?
 
-    public init(id: String, title: String, about: String, languages: String, bytes: Int64, memory: Int64, credit: String, available: Bool, installed: Bool) {
+    public init(id: String, title: String, about: String, languages: String, bytes: Int64, memory: Int64, credit: String, available: Bool, installed: Bool, warning: String? = nil) {
         (self.id, self.title, self.about, self.languages, self.bytes) = (id, title, about, languages, bytes)
-        (self.memory, self.credit, self.available, self.installed) = (memory, credit, available, installed)
+        (self.memory, self.credit, self.available, self.installed, self.warning) = (memory, credit, available, installed, warning)
     }
 }
 

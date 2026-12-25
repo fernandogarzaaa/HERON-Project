@@ -1,0 +1,109 @@
+//! Ask my files: answers from the owner's own documents, showing where each one came from.
+//!
+//! The owner picks folders. Every file in them that Heron can read becomes passages in an index on
+//! this computer ([`index`]); files that look like they hold secrets are left out whole
+//! ([`secrets`]). An agent gets passages through `search_knowledge` and `read_my_file`, each with a
+//! mark such as `[f3]`. When its reply is shown, [`cite`] turns the marks into numbered sources.
+//!
+//! Indexing sends nothing anywhere. The passages an agent reads go to the model it runs on.
+//! See docs/designs/ask-my-files.md.
+
+pub mod cite;
+pub mod extract;
+pub mod index;
+pub mod passages;
+pub mod secrets;
+pub mod sync;
+
+pub use cite::{cited, plain, Source};
+pub use index::Index;
+
+use crate::config::Config;
+use crate::store::Store;
+use anyhow::{bail, Result};
+
+/// The source name, as the settings, the learned facts and `search_knowledge` have it.
+pub const SOURCE: &str = "documents";
+/// The tool that reads on in a file.
+pub const READ_TOOL: &str = "read_my_file";
+
+/// The most text one `read_my_file` call returns, in characters.
+const READ_CHARS: usize = 12_000;
+/// The most passages of one file in a search, while other files have something too.
+const PER_FILE: usize = 3;
+
+/// What a search or a read gives the agent: its passages, each with a mark this conversation can cite.
+pub fn search(store: &Store, cfg: &Config, session: &str, query: &str, limit: usize) -> Result<Option<String>> {
+    let Some(mut index) = Index::existing(&cfg.home)? else { return Ok(None) };
+    let mut found = index.search(query, limit * 6)?;
+    // A passage is used only while its file still says it. One more look is enough: what changed is
+    // now read, and what is gone has been dropped.
+    if sync::refresh(store, cfg, &mut index, found.iter().map(|h| h.path.as_str()))? {
+        found = index.search(query, limit * 6)?;
+    }
+    let mut kept: Vec<index::Hit> = vec![];
+    let mut spare = vec![];
+    for hit in found {
+        if kept.iter().filter(|h| h.path == hit.path).count() < PER_FILE { kept.push(hit) } else { spare.push(hit) }
+    }
+    kept.extend(spare);
+    kept.truncate(limit);
+    if kept.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(show(&mut index, session, &kept)?))
+}
+
+fn show(index: &mut Index, session: &str, hits: &[index::Hit]) -> Result<String> {
+    let mut out = vec![];
+    for hit in hits {
+        let mark = index.mark(session, hit)?;
+        out.push(format!("[f{mark}] {}\n{}", cite::unmarked(&hit.label()), cite::unmarked(&hit.text)));
+    }
+    Ok(out.join("\n---\n"))
+}
+
+/// Read on in one file: from a passage the conversation has a mark for, or from the start of a file
+/// named by `file`.
+pub fn read(store: &Store, cfg: &Config, session: &str, file: &str, from: Option<usize>) -> Result<String> {
+    let nothing = "There is no such file in the user's chosen folders. Search with `search_knowledge` first, and use a mark or a file name from what it returns.";
+    let Some(mut index) = Index::existing(&cfg.home)? else { bail!("{nothing}") };
+    let asked = file.trim().trim_matches(['[', ']']);
+    let marked = asked.strip_prefix(['f', 'F']).and_then(|n| n.parse::<i64>().ok());
+    let (path, start) = match marked.map(|n| index.marked(session, n)).transpose()?.flatten() {
+        Some(at) => (at.path, at.number),
+        None => {
+            let mut names = index.files_named(asked)?;
+            match names.len() {
+                0 => bail!("{nothing}"),
+                1 => (names.remove(0).0, 0),
+                _ => {
+                    let list: Vec<String> = names.into_iter().take(20).map(|(_, name)| format!("- {}", cite::unmarked(&name))).collect();
+                    return Ok(format!("Several files match. Give more of the name:\n{}", list.join("\n")));
+                }
+            }
+        }
+    };
+    sync::refresh(store, cfg, &mut index, [path.as_str()].into_iter())?;
+    let start = from.map_or(start, |n| n.saturating_sub(1));
+    let (hits, total) = index.passages_from(&path, start, 60)?;
+    if hits.is_empty() {
+        bail!("There is nothing there to read. The file has {total} passages.");
+    }
+    let mut room = READ_CHARS;
+    let fits = hits.iter().take_while(|h| { let ok = room > 0; room = room.saturating_sub(h.text.len()); ok }).count();
+    let end = start + fits;
+    let text = show(&mut index, session, &hits[..fits])?;
+    let rest = if end < total { format!("To read on, call `{READ_TOOL}` with the same file and from: {}.", end + 1) } else { "That is the end of the file.".into() };
+    Ok(format!("Passages {}–{end} of {total}. {rest}\n\n{text}", start + 1))
+}
+
+/// Forget what a conversation was shown, when it is deleted.
+pub fn forget_session(home: &std::path::Path, session: &str) {
+    if let Ok(Some(index)) = Index::existing(home) {
+        let _ = index.forget_session(session);
+    }
+}
+
+#[cfg(test)]
+mod tests;

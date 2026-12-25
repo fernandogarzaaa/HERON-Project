@@ -5,7 +5,7 @@ import HeronCore
 /// The words on the Connections rows and sheets, in one place so a test can read them.
 enum SourceCopy {
     static let scanSentence = "Reads your operating system, time zone, which developer tools are installed, the names of the folders in your home folder, and your Git name. It opens no files."
-    static let documentsSentence = "Pick a folder of notes or documents. Heron reads the files in it and remembers what it learns. Folders that hold keys or passwords are refused."
+    static let documentsSentence = "Pick a folder and ask about what is in it: PDF, Word, slides, spreadsheets and notes. The index stays on this Mac. When you ask, the passages Heron uses go to your AI model. Files that look like they hold passwords or keys are left out."
     static let calendarHint = "Google Calendar: Settings › your calendar › “Secret address in iCal format”. iCloud: the calendar's public (subscription) link. Anyone with the link can read the calendar, so keep it private."
     static let iCloudWhy = "iCloud doesn't let apps use your Apple ID password. Create an app-specific password for Heron under Sign-In and Security › App-Specific Passwords. Heron stores it only in its own protected secret store."
     static let iCloudURL = "https://account.apple.com"
@@ -96,7 +96,7 @@ enum SourceCopy {
     /// What the confirm sheet says Heron will forget.
     static func forgetSentence(_ source: ConnectionInfo) -> String {
         switch source.id {
-        case "documents": "Heron will stop reading your folders and forget the notes and facts it learned from them."
+        case "documents": "Heron will stop reading your folders and forget what it read in them, with the facts it learned. Your files stay where they are."
         case "calendar": "Heron will stop reading your calendar and forget the events and facts it learned from it."
         case "mail_local": "Heron will stop reading the Mail app on this Mac and forget the messages and facts it learned from it. Mail itself is not touched."
         case "calendar_local": "Heron will stop reading the Calendar app on this Mac and forget the events and facts it learned from it."
@@ -135,7 +135,7 @@ enum SourceCopy {
 
 /// Which sheet is open.
 enum SourceSheet: String, Identifiable {
-    case calendar, email, icloud
+    case calendar, email, icloud, files
     var id: String { rawValue }
 }
 
@@ -184,6 +184,7 @@ struct ConnectionsPanel: View {
             case .calendar: CalendarConnectSheet(store: store)
             case .email: EmailConnectSheet(store: store)
             case .icloud: ICloudConnectSheet(store: store)
+            case .files: MyFilesSheet(client: store.client) { sheet = nil; Task { await store.load() } }
             }
         }
         .sheet(item: Binding(get: { store.pendingDisconnect }, set: { if $0 == nil { store.cancelDisconnect() } })) { pending in
@@ -475,7 +476,7 @@ struct SourceRows: View {
                 RowGroup {
                     ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
                         if i > 0 { RowDivider() }
-                        SourceRow(row: row, store: store, onConnect: { connect(row.id) })
+                        SourceRow(row: row, store: store, onConnect: { connect(row.id) }, onManage: { onSheet(.files) })
                     }
                 }
             }
@@ -494,14 +495,8 @@ struct SourceRows: View {
     }
 
     private func chooseFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        panel.message = "Choose a folder of notes or documents for Heron to read."
-        panel.prompt = "Connect"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        Task { await store.connect(.documents(path: url.path)) }
+        guard let path = FolderPicker.choose() else { return }
+        Task { await store.connect(.documents(path: path)) }
     }
 }
 
@@ -509,6 +504,7 @@ private struct SourceRow: View {
     let row: ConnectionInfo
     let store: SettingsStore
     let onConnect: () -> Void
+    let onManage: () -> Void
     @Environment(\.heronTheme) private var theme
 
     private var busy: Bool { store.isBusy(source: row.id) }
@@ -534,6 +530,9 @@ private struct SourceRow: View {
                     if row.connected {
                         if row.id == "computer" {
                             Button("Scan again", action: onConnect).buttonStyle(HButtonStyle(.secondary))
+                        }
+                        if row.id == "documents" {
+                            Button("Folders and files…", action: onManage).buttonStyle(HButtonStyle(.secondary))
                         }
                         Button("Disconnect") { store.askToDisconnect(row.id) }
                             .buttonStyle(HButtonStyle(.secondary))

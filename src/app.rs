@@ -925,6 +925,12 @@ impl App {
         self.cfg.read().unwrap().clone()
     }
 
+    /// The settings as they are each time it is called, for work that outlives a change to them.
+    pub fn config_reader(&self) -> impl Fn() -> Arc<Config> + Send + 'static {
+        let cfg = self.cfg.clone();
+        move || cfg.read().unwrap().clone()
+    }
+
     #[cfg(test)]
     pub(crate) fn set_cfg_for_test(&self, change: impl FnOnce(&mut Config)) {
         let mut cfg = (*self.cfg()).clone();
@@ -1496,10 +1502,27 @@ impl App {
             crate::recap::note(&self.store, session_id, run_id, self.events.time_worked(run_id), outcome.is_ok());
         }
         let json = match outcome {
-            Ok(text) => serde_json::json!({"type": "done", "text": text, "title": self.store.session_title(session_id)}),
+            Ok(text) => {
+                let (text, sources) = self.with_sources(session_id, text);
+                serde_json::json!({"type": "done", "text": text, "sources": sources, "title": self.store.session_title(session_id)})
+            }
             Err(e) => crate::events::error_json(e),
         };
         self.events.publish(session_id, run_id, json);
+    }
+
+    /// A finished reply with the sources it cites from the owner's files. `run_turn` lists them below
+    /// the text for surfaces that show only text; the apps get them on their own.
+    fn with_sources(&self, session_id: &str, text: &str) -> (String, Vec<crate::my_files::Source>) {
+        use crate::my_files::cite;
+        let home = self.cfg().home.clone();
+        cite::has_marks(&home, session_id)
+            .then(|| self.store.load_messages(session_id).ok())
+            .flatten()
+            // Only the saved reply itself, not another text a run ended with.
+            .filter(|saved| saved.iter().rfind(|m| m.role == "assistant" && !m.text().is_empty()).is_some_and(|m| cite::plain(&home, session_id, m.text()) == text))
+            .and_then(|saved| cite::reply(&home, session_id, &saved))
+            .unwrap_or_else(|| (text.to_string(), vec![]))
     }
 
     /// Publish the first event of a run: `session {id, run_id, agent}`.

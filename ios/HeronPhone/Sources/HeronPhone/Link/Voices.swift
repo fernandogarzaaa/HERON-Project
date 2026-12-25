@@ -67,6 +67,8 @@ public struct VoicePacks: Decodable, Equatable, Sendable {
         public var credit: String
         public var available: Bool
         public var installed: Bool
+        /// Why the computer will have a hard time with it.
+        public var warning: String?
     }
 
     public struct Job: Decodable, Equatable, Sendable {
@@ -100,6 +102,9 @@ public struct VoicePacks: Decodable, Equatable, Sendable {
     public var packs: [Pack]
     public var engines: [Engine]
     public var job: Job?
+
+    /// Whether copies speak with the engine that comes closer to the person.
+    var closer: Bool { engines.contains { $0.id == "qwen" && $0.installed } }
 }
 
 /// The texts one person reads aloud. The first is their yes.
