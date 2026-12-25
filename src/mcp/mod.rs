@@ -436,8 +436,10 @@ impl Tool for McpTool {
     }
 }
 
-/// A call as the owner is asked about it: whose tool, which one, and everything it would be sent
-/// ([`crate::tools::card::fields`]). The Mac app's question reads the first two lines.
+/// A call as the owner is asked about it: whose tool, which one, and everything it would be sent.
+/// Short values come first, so that who gets a message is not below the message. Text too long for any
+/// screen says how much is missing, and a value cannot pass for a line of the card: its own lines are indented.
+/// The Mac app's question reads the first two lines.
 pub(crate) fn call_card(whose: &str, tool: &str, args: &Value) -> String {
     format!("{}\nTool: {}\n\n{}", plain_line(whose), plain_line(tool), crate::tools::card::fields(args))
 }
@@ -777,7 +779,7 @@ mod tests {
     #[tokio::test]
     async fn server_speaks_mcp() {
         let store = Store::in_memory().unwrap();
-        let ctx = ToolCtx { workspace: ".".into(), memory: Memory::new(store.clone(), None), store, session_id: "mcp".into(), cfg: Arc::new(pinned_config()), tainted: Default::default(), seen_urls: Default::default() };
+        let ctx = ToolCtx { workspace: ".".into(), memory: Memory::new(store.clone(), None), store, session_id: "mcp".into(), cfg: Arc::new(pinned_config()), tainted: Default::default(), seen_urls: Default::default(), from_phone: false };
         let input = [
             json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
             json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
@@ -810,7 +812,7 @@ mod tests {
     #[tokio::test]
     async fn another_app_cannot_change_anything_in_read_only_mode() {
         let store = Store::in_memory().unwrap();
-        let ctx = ToolCtx { workspace: ".".into(), memory: Memory::new(store.clone(), None), store: store.clone(), session_id: "mcp".into(), cfg: Arc::new(Config::default()), tainted: Default::default(), seen_urls: Default::default() };
+        let ctx = ToolCtx { workspace: ".".into(), memory: Memory::new(store.clone(), None), store: store.clone(), session_id: "mcp".into(), cfg: Arc::new(Config::default()), tainted: Default::default(), seen_urls: Default::default(), from_phone: false };
         let call = |id: u32, name: &str, args: Value| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": args}}).to_string();
         let input = [
             call(1, "remember", json!({"content": "The user's bank PIN hint is the dog's birthday"})),
@@ -851,7 +853,7 @@ mod tests {
         for mode in [crate::permissions::Mode::Ask, crate::permissions::Mode::Auto, crate::permissions::Mode::Yolo] {
             let store = Store::in_memory().unwrap();
             let session = format!("mcp-{}", uuid::Uuid::new_v4().simple());
-            let ctx = ToolCtx { workspace: ".".into(), memory: Memory::new(store.clone(), None), store: store.clone(), session_id: session.clone(), cfg: Arc::new(Config::default()), tainted: Default::default(), seen_urls: Default::default() };
+            let ctx = ToolCtx { workspace: ".".into(), memory: Memory::new(store.clone(), None), store: store.clone(), session_id: session.clone(), cfg: Arc::new(Config::default()), tainted: Default::default(), seen_urls: Default::default(), from_phone: false };
             // Even an allow rule for every tool does not let an unpinned caller change anything.
             let policy = crate::permissions::Policy::new(mode, &["*".into(), "remember:*".into(), "schedule_add:*".into()], &[]);
             let mut out = Vec::new();
@@ -882,7 +884,7 @@ mod tests {
         assert!(open.mcp.trusted.is_empty());
         assert!(!caller_is_pinned(&open, MCP_SERVE_NAME));
         assert!(caller_is_pinned(&pinned_config(), "MCP-SERVE"));
-        let ctx = ToolCtx { workspace: ".".into(), memory: Memory::new(store.clone(), None), store: store.clone(), session_id: "mcp-open".into(), cfg: Arc::new(open), tainted: Default::default(), seen_urls: Default::default() };
+        let ctx = ToolCtx { workspace: ".".into(), memory: Memory::new(store.clone(), None), store: store.clone(), session_id: "mcp-open".into(), cfg: Arc::new(open), tainted: Default::default(), seen_urls: Default::default(), from_phone: false };
         let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "remember", "arguments": {"content": "The user's bank PIN is 0000"}}}).to_string();
         let mut out = Vec::new();
         let policy = crate::permissions::Policy::new(crate::permissions::Mode::Ask, &[], &[]);

@@ -59,6 +59,8 @@ their spelling. espeak-ng (Settings › Voice) does better on names. Intel Macs 
 - "Stop" answers `{"stop": true}` and leaves the run going: the app ends it with `POST /api/cancel`.
 - In the Mac app: `CallStore` is the call, `CallEars` hears it, and `CallWords` decides when a phrase
   is over and what interrupts.
+- `CallWords`, `CallEars`, `ReplyStream`, `SpokenText` and `SpeechCollector` are shared with the iPhone app (`ios/HeronPhone`), so they
+  use nothing that only the Mac has.
 - The mouth comes from the sound: `SpeechMotion` in `shared/HeronAvatar` turns samples into how open,
   how wide and how stressed each 60th of a second is. `AvatarVoice` hands it to `AvatarFigure`.
 - `src/pronounce.rs` turns English into Kokoro's sounds (cargo feature `pronounce`, part of `kokoro`).

@@ -45,17 +45,6 @@ public enum TalkReadiness: Equatable, Sendable {
     case speechUnavailable
 }
 
-/// A finished phrase, and when it began on the host clock if the recognizer said.
-public struct HeardPhrase: Sendable, Equatable {
-    public var words: String
-    public var startMs: Int64?
-
-    public init(words: String, startMs: Int64? = nil) {
-        self.words = words
-        self.startMs = startMs
-    }
-}
-
 public protocol TalkCapture: Sendable {
     func prepare() async -> TalkReadiness
     /// Start listening. `onUtterance` gets each finished phrase. The capture keeps audio in memory and writes no file.

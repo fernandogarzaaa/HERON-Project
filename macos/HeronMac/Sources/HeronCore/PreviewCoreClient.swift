@@ -91,6 +91,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var teamsHook: (@Sendable (TeamRequest) async throws -> Data?)?
     private var callsHook: (@Sendable (CallRequest) async throws -> Data?)?
     private var inheritHook: (@Sendable (InheritRequest) async throws -> Data?)?
+    private var phonesHook: (@Sendable (PhoneRequest) async throws -> Data?)?
     private var copiesHook: (@Sendable (CopyRequest) async throws -> Data?)?
     private var slowProposal = false
     private var slowDrafts: [Int: IntelligenceExecution] = [:]
@@ -336,6 +337,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { inheritHook = hook }
     }
 
+    /// Tests: answers paired-phone requests before the preview does. Returning nil falls through to it.
+    public func interceptPhones(_ hook: (@Sendable (PhoneRequest) async throws -> Data?)?) {
+        lock.withLock { phonesHook = hook }
+    }
+
     /// Tests: answers project-copy requests before the preview does. Returning nil falls through to it.
     public func interceptCopies(_ hook: (@Sendable (CopyRequest) async throws -> Data?)?) {
         lock.withLock { copiesHook = hook }
@@ -422,6 +428,12 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         if let hook = lock.withLock({ inheritHook }), let data = try await hook(request) { return data }
         guard request == .sessions else { throw CoreError.failed("The preview has no sessions from other tools.") }
         return Data(#"{"enabled":false,"days":14,"on_limit":"auto","tools":[],"sessions":[]}"#.utf8)
+    }
+
+    public func phones(_ request: PhoneRequest) async throws -> Data {
+        if let hook = lock.withLock({ phonesHook }), let data = try await hook(request) { return data }
+        guard request == .list else { throw CoreError.failed("The preview can't pair a phone.") }
+        return Data(#"{"on":false,"port":null,"fingerprint":null,"hosts":[],"pairing":false,"problem":null,"phones":[]}"#.utf8)
     }
 
     public func copies(_ request: CopyRequest) async throws -> Data {
