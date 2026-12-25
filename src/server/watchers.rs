@@ -181,21 +181,25 @@ pub(super) async fn answer_suggestion(State(st): super::S, Path(id): Path<i64>, 
 
 /// The audit row plus the agent that owned that conversation. Missing rows stay Heron.
 /// The extra fields are additive: a client that does not know them ignores them.
-pub(super) fn audit_with_agent(store: &crate::store::Store, row: crate::store::AuditEntry) -> Value {
-    let agent_id = crate::agents::session_agent(store, &row.session_id);
-    let mut value = json!(row);
-    value["agent_id"] = json!(agent_id);
-    value["agent_name"] = json!(crate::agents::agent_label(store, &agent_id));
-    value
-}
-
 pub(super) async fn get_egress(State(st): super::S) -> super::ApiResult {
     Ok(Json(json!({"entries": st.app.store.egress_log(200)?})))
 }
 
 pub(super) async fn get_audit(State(st): super::S) -> super::ApiResult {
     let (checked, altered) = st.app.store.verify_audit()?;
-    let entries: Vec<Value> = st.app.store.audit_log(200)?.into_iter().map(|row| audit_with_agent(&st.app.store, row)).collect();
+    // Many rows share a conversation: its agent is looked up once, not once per row.
+    let mut agents: std::collections::HashMap<String, (String, String)> = Default::default();
+    let entries: Vec<Value> = st.app.store.audit_log(200)?.into_iter().map(|row| {
+        let (agent_id, agent_name) = agents.entry(row.session_id.clone()).or_insert_with(|| {
+            let id = crate::agents::session_agent(&st.app.store, &row.session_id);
+            let name = crate::agents::agent_label(&st.app.store, &id);
+            (id, name)
+        }).clone();
+        let mut value = json!(row);
+        value["agent_id"] = json!(agent_id);
+        value["agent_name"] = json!(agent_name);
+        value
+    }).collect();
     Ok(Json(json!({"entries": entries, "checked": checked, "intact": altered.is_none()})))
 }
 
