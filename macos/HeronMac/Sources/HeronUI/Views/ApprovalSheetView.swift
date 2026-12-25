@@ -24,7 +24,7 @@ public enum ApprovalCopy {
         case "schedule_remove": return "Remove a schedule?"
         case "task_add": return "Add a task?"
         case "task_update": return "Change a task?"
-        case "web_search", "fetch_url": return "Look something up on the web?"
+        case "web_search", "web_fetch": return "Look something up on the web?"
         case let tool where tool.hasPrefix("mcp__"): return connected(r)
         default:
             let s = r.summary.trimmingCharacters(in: .whitespaces)
@@ -101,10 +101,23 @@ public enum ApprovalCopy {
         }
     }
 
-    /// Whether Return may allow it. Not for a command, not after outside content, and not when the card
-    /// leaves something out: those take a click, and Return is "Don't allow".
-    public static func returnAllows(_ r: ApprovalRequest) -> Bool {
-        !r.isHighRisk && r.risk != "exec" && !r.tainted && !isIncomplete(r)
+    /// What the core adds below a command (`detail` in src/tools/shell.rs), said again outside the scrolling text.
+    static func notes(_ r: ApprovalRequest) -> [Impact] {
+        guard r.tool == "shell" else { return [] }
+        var lines: [Impact] = []
+        if r.detail.contains("\n\nThis keeps running after the reply") {
+            lines.append(Impact(symbol: "clock.arrow.circlepath", text: "It keeps running after the reply."))
+        }
+        if r.detail.contains("\n\nInstalls ") {
+            lines.append(Impact(symbol: "shippingbox", text: "It installs software, named at the end of the text above."))
+        }
+        return lines
+    }
+
+    /// The line under an action that is taller than its box.
+    static func moreBelow(_ r: ApprovalRequest) -> String {
+        let lines = r.detail.split(separator: "\n", omittingEmptySubsequences: false).count
+        return lines > 1 ? "There is more below. Scroll to read all \(lines) lines." : "There is more below. Scroll to read all of it."
     }
 
     /// The core says so when an action is too long to show whole (src/tools/card.rs).
@@ -144,8 +157,9 @@ public struct ApprovalSheetView: View {
     @Environment(\.heronTheme) private var theme
     @State private var scope: Scope = .once
     @State private var showDetails: Bool
-    /// False for a moment after the sheet appears, so a key meant for the message box answers nothing.
-    @State private var takesKeys = false
+    /// The request that has been on screen for a moment. Before that a key, meant for the message box, answers nothing.
+    @State private var settledID: ApprovalRequest.ID?
+    @State private var detailHeight: CGFloat = 0
 
     /// The tallest the action text and "Show details" get before they scroll. Short ones get no scroll view.
     static let detailMaxHeight: CGFloat = 160
@@ -161,25 +175,27 @@ public struct ApprovalSheetView: View {
         self.onAnswer = onAnswer
     }
 
+    private var settled: Bool { settledID == request.id }
+
     private var offersScope: Bool { request.canSession || request.canAlways }
-
-    private var returnAllows: Bool { ApprovalCopy.returnAllows(request) }
-
-    /// Esc denies also where Return does. Nil otherwise: there "Don't allow" carries the cancel shortcut.
-    private var escapeAction: (() -> Void)? {
-        guard takesKeys, !returnAllows else { return nil }
-        return { onAnswer(.deny) }
-    }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
             header
             // The action text and "Show details" share one scroll view that exists only when they are tall.
             // The buttons below stay visible.
-            HScroll(maxHeight: Self.detailMaxHeight) {
-                VStack(alignment: .leading, spacing: Spacing.s4) {
-                    detail
-                    if showDetails { rawDetails }
+            VStack(alignment: .leading, spacing: Spacing.s1) {
+                HScroll(maxHeight: Self.detailMaxHeight) {
+                    VStack(alignment: .leading, spacing: Spacing.s4) {
+                        detail
+                        if showDetails { rawDetails }
+                    }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { detailHeight = $0 }
+                }
+                // macOS hides scroll bars until you scroll.
+                if detailHeight > Self.detailMaxHeight + 1 {
+                    Label(ApprovalCopy.moreBelow(request), systemImage: "arrow.down")
+                        .font(HeronFont.callout.weight(.semibold)).foregroundStyle(theme.ink)
                 }
             }
             impact
@@ -192,15 +208,11 @@ public struct ApprovalSheetView: View {
         .overlay(RoundedRectangle(cornerRadius: Radius.sheet, style: .continuous).stroke(theme.cardBorder, lineWidth: theme.cardBorderWidth))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(ApprovalCopy.title(request))
-        // Where Return is "Don't allow" (the default button), Esc can't be its cancel shortcut too. Esc still
-        // denies, as it does through that shortcut on the other sheets.
-        .onExitCommand(perform: escapeAction)
         // The Inbox shows one request after another in the same view.
         .task(id: request.id) {
-            takesKeys = false
             scope = .once
             try? await Task.sleep(for: .seconds(1))
-            if !Task.isCancelled { takesKeys = true }
+            if !Task.isCancelled { settledID = request.id }
         }
     }
 
@@ -231,7 +243,7 @@ public struct ApprovalSheetView: View {
 
     private var impact: some View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
-            ForEach(Array(ApprovalCopy.impact(request).enumerated()), id: \.offset) { _, line in
+            ForEach(Array((ApprovalCopy.impact(request) + ApprovalCopy.notes(request)).enumerated()), id: \.offset) { _, line in
                 HStack(alignment: .firstTextBaseline, spacing: Spacing.s2) {
                     Image(systemName: line.symbol).foregroundStyle(theme.ink2).frame(width: 18)
                     Text(line.text).foregroundStyle(theme.ink)
@@ -293,13 +305,15 @@ public struct ApprovalSheetView: View {
             Button(showDetails ? "Hide details" : "Show details") { withAnimation(Motion.fast) { showDetails.toggle() } }
                 .buttonStyle(HButtonStyle(.link))
             Spacer()
-            // "Don't allow" is the default button wherever Return must not approve.
+            // No button is the default one: Return answers nothing, Esc is "Don't allow".
             Button("Don't allow") { onAnswer(.deny) }
                 .buttonStyle(HButtonStyle(.secondary))
-                .keyboardShortcut(takesKeys ? (returnAllows ? .cancelAction : .defaultAction) : nil)
-            Button(ApprovalCopy.primaryTitle(request)) { onAnswer(decision) }
+                .keyboardShortcut(settled ? .cancelAction : nil)
+            Button(ApprovalCopy.primaryTitle(request)) {
+                // One request can follow another in the same place, so a second click must not answer the next one.
+                if settled { onAnswer(decision) }
+            }
                 .buttonStyle(HButtonStyle(request.isHighRisk ? .danger : .primary))
-                .keyboardShortcut(takesKeys && returnAllows ? .defaultAction : nil)
         }
     }
 

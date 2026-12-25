@@ -10,6 +10,7 @@ On the phone you can:
 - answer what is waiting for you,
 - see every job in one list, pause one or run it now,
 - set your quiet hours, and have Heron ask you first about more things.
+- let Heron use your calendar, reminders, contacts and location, each only if you switch it on.
 
 ## The lake
 
@@ -91,6 +92,44 @@ service is added. "Stop sending" in the app's Settings takes your yes back.
 An agent can call you too, for a morning call or when something can't wait. You turn that on at the Mac
 ([heron-calls-you.md](heron-calls-you.md)). It comes as a notification that rings for up to 28 seconds: hold it
 for Answer and In 10 minutes, or tap it to answer. It is not a phone call, so Focus and the silent switch count as they do for any other app.
+
+## What Heron can reach on the phone
+
+Five things, all off at first. Each is offered once, on a card, the first time Heron needs it. The card says where
+the answer goes. After a "Not now" Heron doesn't ask again. All five are in Settings, under "What Heron can reach",
+for each paired computer by itself. Switching one off stops it at once.
+
+| | What Heron gets | What it can change |
+|---|---|---|
+| Places | Your own words for a job, when you arrive at a place or leave it | Nothing |
+| Reminders | Your open reminders | Adds one after you say yes to it, also one that rings at a place |
+| Calendar | What events are called, when and where they are, and which calendar they are in | Adds one after you say yes to it |
+| Where I am | The part of town, to about a kilometre | Nothing |
+| People | The name, numbers and email addresses of one person you pick | Nothing |
+
+- Heron can ask only while the app is open, and only in a conversation with you. Schedules, channels, teams and
+  work Heron starts by itself can't. The computer is never told what is switched on: it asks, and the phone decides.
+- What the phone answers goes to your computer and to the AI you agreed to, and stays in that conversation as any
+  other message does. Heron treats it as something from outside, so an invitation can't give it orders. The activity
+  log says that the phone was asked, not what it said.
+- People opens iOS's own contacts. You pick somebody each time, and the app never sees the rest.
+
+### Jobs at places
+
+Say "when I leave the office, tell me what is open", or add one in Settings. The phone shows the place and the words,
+and nothing starts before you save them. iOS then asks to allow location Always, which it needs to notice a place
+while the app is closed. It is asked for nothing else.
+
+- The place's coordinates stay on the phone, and in no backup. If you ask for a job or reminder in a chat, the place
+  you name is part of that chat. The app keeps only when each job last started. Your computer keeps the conversation
+  each job starts, until you delete it.
+- When Heron had read something from outside before it proposed the job, the phone says so, and keeps that with the job.
+  Each time it starts, the computer treats the words as coming from outside: it asks before it changes or sends anything.
+- iOS can't watch places while Precise Location is off for the app, so a job waits until it is on.
+- iOS watches at most 20 places, 150 metres around each, and may take a few minutes to notice. If you close the app by
+  swiping it away, iOS may stop telling it until you open it again.
+- A job starts at most once in ten minutes, and is under the same rules as anything you write on the phone. If the
+  computer doesn't take it, the phone tells you, and you can start it with a tap when the app is open.
 
 ## Pair a phone
 
@@ -180,6 +219,7 @@ certificate changes, pair again. `[server] bind` is not needed and stays as it i
 |---|---|
 | `POST /api/phone/approve-key` | The phone's public key (`public`) and a signature made with it (`proof`). It then waits for its six numbers. |
 | `POST /api/approvals/ask-yes` | `{"kind": "live", "parked" or "job", "id"}` gives the card to sign, as base64 of its JSON bytes. |
+| `POST /api/phone/answer` | `{"id", "state"}` answers a `phone_ask` event: `asking` while the owner decides, `done` with `text`, or `no` with `why` (`off`, `blocked`, `unknown`, `failed`). |
 | `POST /api/approvals/yes` | `{"nonce", "signature"}`, over `heron-approve-v1`, a zero byte and the card's bytes. |
 | `GET /api/jobs` | What is worked on now, and every job with its next time. |
 | `POST /api/jobs/{id}` | `{"on": false}` pauses a job. `{"on": true}` goes on with one a phone paused. |

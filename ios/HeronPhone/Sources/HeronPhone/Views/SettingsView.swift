@@ -23,6 +23,9 @@ struct SettingsView: View {
                     }
                     NavigationLink { RulesView(model: model) } label: { Label("Ask me first", systemImage: "hand.raised") }
                     NavigationLink { QuietView(model: model) } label: { Label("Quiet hours", systemImage: "moon") }
+                    if let id = model.chosen {
+                        NavigationLink { ReachView(model: model, computer: id) } label: { Label("What Heron can reach", systemImage: "iphone") }
+                    }
                     Toggle(isOn: $buzzes) { Label("Vibrations", systemImage: "hand.tap") }
                 }
                 Section {
@@ -108,7 +111,7 @@ struct Around: ViewModifier {
                 }
             }
             .animation(.snappy, value: model.problem)
-            .overlay { if model.asksAI { question } }
+            .overlay { if model.asksAI { question } else { ReachCard(model: model) } }
     }
 
     private var names: String { model.aiToAllow.formatted(.list(type: .and)) }
