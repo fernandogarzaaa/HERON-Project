@@ -3195,6 +3195,9 @@ mod tests {
         app.store.kv_set("telegram_chat", "42").unwrap();
         let gateway = tokio::spawn(run_test(app.clone(), base.clone(), "CATCHUP".into()));
         until("the old message is held", || sent.lock().unwrap().iter().any(|t| t.contains("Held") && t.contains("/catchup"))).await;
+        // Cut off in the middle of sending, a notice would hold back later replies for a minute.
+        let spool = ChannelStore::open(&app.cfg().home.join("channels.db")).unwrap();
+        until("the notice is recorded as sent", || spool.count_pending().unwrap() == 0).await;
         // Heron quits and starts again before the owner answers.
         gateway.abort();
         let _ = gateway.await;
