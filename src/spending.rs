@@ -138,6 +138,20 @@ pub fn limits(store: &Store) -> Result<Limits> {
     Ok(store.kv_read(LIMITS)?.map(|raw| serde_json::from_str(&raw)).transpose()?.unwrap_or_default())
 }
 
+/// The limits that hold after a restore, from the records here now and in the copy: the lower one where both
+/// have it. A record that can't be read wins, because it stops spending until the owner sets the limits again.
+pub(crate) fn stricter(now: Option<String>, copy: Option<String>) -> Option<String> {
+    let (Some(here), Some(there)) = (&now, &copy) else { return now.or(copy) };
+    let Ok(a) = serde_json::from_str::<Limits>(here) else { return now };
+    let Ok(b) = serde_json::from_str::<Limits>(there) else { return copy };
+    let lower = |x: Option<f64>, y: Option<f64>| x.into_iter().chain(y).reduce(f64::min);
+    let mut bots = a.bots;
+    for (bot, limit) in b.bots {
+        bots.entry(bot).and_modify(|l| *l = l.min(limit)).or_insert(limit);
+    }
+    serde_json::to_string(&Limits { day: lower(a.day, b.day), month: lower(a.month, b.month), bots }).ok()
+}
+
 /// Why a model call was not made. Never mistaken for a provider's own limit, which moves a bot to
 /// another account.
 #[derive(Debug)]
@@ -480,5 +494,16 @@ mod tests {
             assert!(change(&store, serde_json::from_value(bad).unwrap()).is_err());
         }
         assert_eq!(limits(&store).unwrap().month, Some(5.0), "a refused change changes nothing");
+    }
+
+    #[test]
+    fn a_restore_keeps_the_lower_limit() {
+        let held = |now: &str, copy: &str| -> Limits { serde_json::from_str(&stricter(Some(now.into()), Some(copy.into())).unwrap()).unwrap() };
+        let both = held(r#"{"day":5.0,"bots":{"a":2.0}}"#, r#"{"day":9.0,"month":40.0,"bots":{"a":1.0,"b":3.0}}"#);
+        assert_eq!(both, Limits { day: Some(5.0), month: Some(40.0), bots: BTreeMap::from([("a".into(), 1.0), ("b".into(), 3.0)]) });
+        assert_eq!(held(r#"{"day":0.0}"#, "{}").day, Some(0.0));
+        let one = Some(r#"{"day":5.0}"#.to_string());
+        assert_eq!((stricter(one.clone(), None), stricter(None, one.clone()), stricter(None, None)), (one.clone(), one.clone(), None));
+        assert_eq!(stricter(one, Some("damaged".into())).as_deref(), Some("damaged"));
     }
 }

@@ -1,0 +1,180 @@
+import Foundation
+import HeronGlance
+
+extension PhoneModel {
+    /// What the widgets and the Watch may know of the chosen computer. Nil for the demo, and until the computer said it.
+    public var glance: Glance? {
+        guard let chosen, !isDemo, !workers.isEmpty, let heardAt else { return nil }
+        let asking = Set(needs.map { asker($0)?.id ?? "heron" })
+        let all = workers.map { worker in
+            let works = [.working, .talking, .thinking, .listening].contains(worker.state)
+            return Glance.Agent(id: worker.id, name: worker.name, state: asking.contains(worker.id) ? .waiting : works ? .working : .resting)
+        }
+        let agents = [Glance.State.waiting, .working, .resting].flatMap { state in all.filter { $0.state == state } }
+        return Glance(computer: chosen, at: heardAt, waiting: needs.count, working: all.filter { $0.state == .working }.count, finished: finished.total,
+                      agents: Array(agents.prefix(12)), asks: needs.prefix(12).map { Glance.Ask(id: $0.id, agent: asker($0)?.id ?? "heron", words: $0.title(who: who($0))) })
+    }
+}
+
+#if os(iOS)
+import BackgroundTasks
+import HeronAvatar
+import Observation
+import UIKit
+import WatchConnectivity
+import WidgetKit
+
+/// Keeps the widgets and the Watch up to date with what the app knows.
+@MainActor
+@Observable
+public final class GlanceKeeper: NSObject, WCSessionDelegate {
+    /// The background task that asks the computer how things are. Info.plist names it too.
+    public nonisolated static let task = (Bundle.main.bundleIdentifier ?? "app.heron.phone") + ".glance"
+
+    /// The question the owner chose on the Watch, until the app shows it.
+    private(set) var asked: String?
+    @ObservationIgnored private var askedAt = Date.distantPast
+    @ObservationIgnored private var last: Glance?
+    @ObservationIgnored private var reloadedAt = Date.distantPast
+    @ObservationIgnored private var drawing: Task<Void, Never>?
+    private nonisolated let store = GlanceStore()
+
+    /// Made as the app starts, also when it starts out of sight, so nothing the Watch sends is missed.
+    public override init() {
+        super.init()
+        last = store?.read()
+        guard WCSession.isSupported() else { return }
+        WCSession.default.delegate = self
+        WCSession.default.activate()
+    }
+
+    // MARK: Writing it down
+
+    /// Another computer was chosen, or one is gone.
+    func follow(chosen: String?, paired: [String]) {
+        guard store?.follow(chosen: chosen, paired: paired) == true else { return }
+        drawing?.cancel()
+        last = nil
+        reload()
+        send(news: true)
+    }
+
+    func keep(_ model: PhoneModel) {
+        guard let store, var glance = model.glance else { return }
+        var sketches: [String: Sketch] = [:]
+        func name(_ sketch: Sketch) -> String {
+            sketches[sketch.name] = sketch
+            return sketch.name
+        }
+        for i in glance.agents.indices {
+            let look = model.look(of: glance.agents[i].id)
+            glance.agents[i].face = name(Sketch(look: look, mood: .idle, framing: .portrait))
+            if glance.agents[i].state == .waiting { glance.agents[i].figure = name(Sketch(look: look, mood: .waiting, framing: .full)) }
+        }
+        let heron = model.look(of: "heron")
+        glance.heron = .init(waving: name(Sketch(look: heron, mood: .waiting, framing: .full)), fishing: name(Sketch(look: heron, mood: .fishing, framing: .full)),
+                             sleeping: name(Sketch(look: heron, mood: .sleeping, framing: .full)))
+        // A notification may have changed it since.
+        let before = store.read(), news = before.map { !$0.says(glance) } ?? true
+        // While a job runs the same is said many times a minute.
+        if !news, let before, glance.at.timeIntervalSince(before.at) < 60 { return }
+        guard store.write(glance) else { return }
+        last = glance
+        if news || reloadedAt.timeIntervalSinceNow < -600 { reload() }
+        send(news: news)
+        draw(sketches, for: glance)
+    }
+
+    /// Any widget, on this phone. The Watch sees to its own.
+    private func reload() {
+        reloadedAt = .now
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    /// One picture to draw. Its name changes with the look.
+    private struct Sketch {
+        let look: AgentLook, mood: AvatarMood, framing: AvatarFraming
+
+        @MainActor var name: String {
+            var look = look
+            look.desk = ""
+            return GlanceStore.name(for: "1|\(look)|\(mood.rawValue)|\(framing.rawValue)")
+        }
+    }
+
+    private func draw(_ sketches: [String: Sketch], for glance: Glance) {
+        guard let store, !store.missing(glance).isEmpty else { return }
+        drawing?.cancel()
+        drawing = Task {
+            // The lake is on screen and goes first.
+            try? await Task.sleep(for: .seconds(2))
+            for name in store.missing(glance) {
+                // iOS lets no app draw in 3D out of sight. The next time it opens will do.
+                guard !Task.isCancelled, UIApplication.shared.applicationState == .active, let sketch = sketches[name] else { return }
+                guard let picture = await AvatarPicture.load(look: sketch.look, mood: sketch.mood, framing: sketch.framing, pixels: sketch.framing == .portrait ? 160 : 360),
+                      let data = UIImage(cgImage: picture).pngData(), !Task.isCancelled else { continue }
+                store.add(data, named: name)
+            }
+            guard !Task.isCancelled else { return }
+            store.tidy(glance)
+            reload()
+        }
+    }
+
+    // MARK: Out of sight
+
+    /// Ask iOS for a moment later on. It decides when, or whether.
+    func plan(_ model: PhoneModel) {
+        guard !model.computers.isEmpty, !model.isDemo else { return }
+        let request = BGAppRefreshTaskRequest(identifier: Self.task)
+        request.earliestBeginDate = .now.addingTimeInterval(20 * 60)
+        try? BGTaskScheduler.shared.submit(request)
+    }
+
+    /// That moment has come.
+    public func ask(_ stage: Stage) async {
+        let model = stage.model
+        plan(model)
+        await model.refresh()
+        keep(model)
+        // The app may have been opened meanwhile, and then goes on listening.
+        stage.rest()
+    }
+
+    // MARK: The Watch
+
+    /// The question to show first, once, unless the owner tapped it long ago.
+    func takeAsked() -> String? {
+        defer { asked = nil }
+        return askedAt.timeIntervalSinceNow > -600 ? asked : nil
+    }
+
+    private func send(news: Bool) {
+        let session = WCSession.default
+        guard WCSession.isSupported(), session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else { return }
+        let packed = GlanceWire.pack(.glance(last))
+        try? session.updateApplicationContext(packed)
+        // The watch face hears of real news at once. iOS allows some of these a day.
+        if news, session.isComplicationEnabled, session.remainingComplicationUserInfoTransfers > 0 { session.transferCurrentComplicationUserInfo(packed) }
+    }
+
+    private nonisolated func hear(_ packed: [String: Any]) {
+        switch GlanceWire.open(packed) {
+        case .want(let names):
+            for name in names.prefix(40) {
+                if let file = store?.picture(name) { WCSession.default.transferFile(file, metadata: ["name": name]) }
+            }
+        case .show(let need): Task { @MainActor in (askedAt, asked) = (.now, need) }
+        case .glance, nil: break
+        }
+    }
+
+    public nonisolated func session(_ session: WCSession, activationDidCompleteWith state: WCSessionActivationState, error: Error?) { Task { @MainActor in send(news: false) } }
+    public nonisolated func sessionWatchStateDidChange(_ session: WCSession) { Task { @MainActor in send(news: false) } }
+    public nonisolated func sessionDidBecomeInactive(_ session: WCSession) {}
+    /// Another Watch is on the wrist.
+    public nonisolated func sessionDidDeactivate(_ session: WCSession) { session.activate() }
+    public nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) { hear(message) }
+    public nonisolated func session(_ session: WCSession, didReceiveUserInfo info: [String: Any]) { hear(info) }
+}
+#endif

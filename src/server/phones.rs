@@ -9,7 +9,7 @@ use super::*;
 use crate::phones::{self, Phone};
 
 /// The port tried first. Any free one is taken when it is in use, and the port is then kept.
-const FIRST_PORT: u16 = 7879;
+const FIRST_PORT: u16 = if cfg!(test) { 0 } else { 7879 };
 /// What the events of another conversation or of Heron itself may be on a phone's stream. The Mac
 /// app's own work orders (computer use, virtual machines, speech) are not among them.
 const PHONE_EVENTS: &[&str] = &[
@@ -37,6 +37,8 @@ pub(super) struct Door {
     pub(super) cards: Mutex<super::signed::Cards>,
     /// The way in through the relay.
     pub(super) away: tokio::sync::Mutex<Option<super::phone_away::Away>>,
+    /// The cards phones show on their Lock Screen while something runs.
+    pub(super) follows: super::phone_card::Cards,
 }
 
 /// The last few ids noted.
@@ -72,7 +74,7 @@ impl Door {
 
 impl Default for Door {
     fn default() -> Self {
-        Door { open: Default::default(), problem: Default::default(), gone: tokio::sync::broadcast::channel(16).0, asked: Default::default(), told: Default::default(), cards: Default::default(), away: Default::default() }
+        Door { open: Default::default(), problem: Default::default(), gone: tokio::sync::broadcast::channel(16).0, asked: Default::default(), told: Default::default(), cards: Default::default(), away: Default::default(), follows: Default::default() }
     }
 }
 
@@ -111,13 +113,14 @@ async fn open(st: &Arc<super::ServerState>) -> Result<(u16, String)> {
     let tls = crate::server_tls::prepare_for_phones(&st.app.cfg().server, &st.app.cfg().home)?;
     // Tests are reached from this computer only.
     let bind = if cfg!(test) { std::net::Ipv4Addr::LOCALHOST } else { any };
-    let listener = match phones::port(&st.app.store) {
-        // Phones know this port, so another one would only hide the trouble.
-        Some(port) => tokio::net::TcpListener::bind((bind, port)).await.map_err(|e| anyhow::anyhow!("port {port}, where your phone looks for Heron, can't be used: {e}"))?,
-        None => match tokio::net::TcpListener::bind((bind, FIRST_PORT)).await {
-            Ok(l) => l,
-            Err(_) => tokio::net::TcpListener::bind((bind, 0)).await?,
-        },
+    let known = phones::port(&st.app.store);
+    let listener = match tokio::net::TcpListener::bind((bind, known.unwrap_or(FIRST_PORT))).await {
+        Ok(l) => l,
+        // Paired phones know this port, so another one would only hide the trouble.
+        Err(e) if known.is_some() && phones::list(&st.app.store).map_or(true, |p| !p.is_empty()) => {
+            anyhow::bail!("port {}, where your phone looks for Heron, can't be used: {e}", known.unwrap_or_default())
+        }
+        Err(_) => tokio::net::TcpListener::bind((bind, 0)).await?,
     };
     let port = listener.local_addr()?.port();
     phones::set_port(&st.app.store, port)?;
@@ -271,6 +274,7 @@ fn router(st: Arc<super::ServerState>) -> Router {
         .route("/phone", get(hello))
         .route("/phone/approve-key", post(super::signed::new_key))
         .route("/phone/push", post(take_push).delete(no_push))
+        .route("/phone/card", post(super::phone_card::follow).delete(super::phone_card::unfollow))
         .route("/phone/answer", post(answer_ask).layer(axum::extract::DefaultBodyLimit::max(256 * 1024)))
         .route("/today", get(super::watchers::get_today))
         .route("/office", get(super::office::get_office))
@@ -361,11 +365,7 @@ async fn hello(State(st): super::S, axum::Extension(phone): axum::Extension<Phon
 
 /// Where this phone takes notifications: its address at the relay, and the key to seal them with.
 async fn take_push(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>, Json(to): Json<phones::PushTo>) -> super::ApiResult {
-    use base64::Engine;
-    let key = base64::engine::general_purpose::STANDARD.decode(&to.key).map(|k| k.len());
-    if key != Ok(32) || to.address.is_empty() || to.address.len() > 4096 {
-        return Err(super::bad("That is not an address and a 32-byte key."));
-    }
+    super::phone_push::check(&to)?;
     phones::set_push(&st.app.store, &phone.id, Some(to))?;
     Ok(Json(json!({"ok": true})))
 }
@@ -696,12 +696,16 @@ pub(super) mod tests {
             }
         };
         assert!(is_open(false).await, "no phone and no code: the door closes");
+        // Another program takes the port meanwhile. No phone knows it any more, so the door moves.
+        let old = phones::port(store).unwrap();
+        let _other = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, old)).await.unwrap();
         phones::start_code(store, crate::util::now_ts()).unwrap();
         assert!(is_open(true).await, "a code made elsewhere opens it");
+        assert_ne!(phones::port(store), Some(old));
     }
 
     /// A relay that notes what it is sent and answers `status`.
-    async fn relay(status: u16) -> (String, Arc<Mutex<Vec<Value>>>) {
+    pub(in crate::server) async fn relay(status: u16) -> (String, Arc<Mutex<Vec<Value>>>) {
         let got = Arc::new(Mutex::new(vec![]));
         let kept = got.clone();
         let app = Router::new().route("/v1/push", post(move |Json(b): Json<Value>| async move {
@@ -749,6 +753,11 @@ pub(super) mod tests {
         let sent = got.lock().unwrap().clone();
         assert!(!json!(sent).to_string().contains("Secret") && !json!(sent).to_string().contains("a.txt"), "only sealed: {sent:?}");
         assert_eq!(sent[0]["collapse"], sent[1]["collapse"], "the end replaces the question");
+        let counts = |i: usize| {
+            let note = super::super::phone_push::tests::open(sent[i]["box"].as_str().unwrap(), &[7; 32]).unwrap();
+            (note["working"].as_u64(), note["waiting"].as_u64())
+        };
+        assert_eq!([counts(0), counts(1)], [(Some(0), Some(1)), (Some(0), Some(0))], "for the widgets: first a question, then nothing");
         assert_eq!((sent[0]["address"].as_str(), sent[0]["urgent"].as_bool()), (Some("phone-at-relay"), Some(true)));
 
         phone.json("DELETE", "/phone/push", Value::Null).await;
