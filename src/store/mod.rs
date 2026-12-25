@@ -67,6 +67,8 @@ pub struct Store {
     path: Option<PathBuf>,
     /// The live permission policy of the app that owns this store (see [`Store::live_policy`]).
     live_policy: Arc<std::sync::RwLock<std::sync::Weak<crate::permissions::Policy>>>,
+    /// The app that owns this store (see [`Store::live_app`]).
+    live_app: Arc<std::sync::RwLock<std::sync::Weak<crate::app::App>>>,
     /// Bumped when a fact's vector or visibility changes. Shared by every clone of this store.
     embed_generation: Arc<AtomicU64>,
     /// Decoded embedding rows for one embedder, confirmed-filter, and vector length.
@@ -539,6 +541,16 @@ impl Store {
     /// Make `policy` the one [`Store::live_policy`] returns, for this store and its clones.
     pub(crate) fn set_live_policy(&self, policy: &Arc<crate::permissions::Policy>) {
         *self.live_policy.write().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(policy);
+    }
+
+    /// The running app that owns this store, for a tool that changes Heron's own settings. None in a
+    /// program that only opened the database.
+    pub(crate) fn live_app(&self) -> Option<Arc<crate::app::App>> {
+        self.live_app.read().unwrap_or_else(|e| e.into_inner()).upgrade()
+    }
+
+    pub(crate) fn set_live_app(&self, app: &Arc<crate::app::App>) {
+        *self.live_app.write().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(app);
     }
 
     /// The writing connection. Reads that only look go through [`Store::read`] instead, so they do

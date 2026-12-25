@@ -39,7 +39,7 @@ pub enum ActionKind {
     McpTool,
     VmExec,
     SelfEvolution,
-    /// Saving a skill, an automation, or the persona. These change how later turns behave.
+    /// Saving a skill, an automation, the persona, or Heron's own settings. These change how later turns behave.
     Config,
 }
 
@@ -73,7 +73,7 @@ impl ActionKind {
             "computer_start" | "computer_act" | "computer_open_app" | "computer_stop" => Some(ActionKind::ComputerUse),
             "vm_exec" | "vm_gui" | "vm_task" => Some(ActionKind::VmExec),
             "request_evolution" => Some(ActionKind::SelfEvolution),
-            "save_skill" | "save_automation" | "update_persona" => Some(ActionKind::Config),
+            "save_skill" | "save_automation" | "update_persona" | crate::own_settings::TOOL => Some(ActionKind::Config),
             other if other.starts_with("mcp__") => Some(ActionKind::McpTool),
             _ => None,
         }
@@ -741,7 +741,7 @@ mod tests {
 
     #[test]
     fn skill_automation_and_persona_saves_are_gated() {
-        for tool in ["save_skill", "save_automation", "update_persona"] {
+        for tool in ["save_skill", "save_automation", "update_persona", "my_settings"] {
             assert_eq!(ActionKind::for_tool(tool), Some(ActionKind::Config), "{tool}");
         }
         let ctx = test_ctx(false);

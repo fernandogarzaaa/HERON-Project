@@ -1,0 +1,7 @@
+{
+  "name": "heron-relay",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test push.test.mjs connect.test.mjs" },
+  "devDependencies": { "miniflare": "5.20261217.1" }
+}

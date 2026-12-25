@@ -19,6 +19,19 @@ pub(super) async fn get_awareness(State(st): super::S) -> super::ApiResult {
     })))
 }
 
+/// Set in `cfg` what a `POST /api/awareness` body asks for, its sources aside. The level is checked first.
+pub(super) fn apply_awareness(b: &Value, cfg: &mut Config) {
+    if let Some(v) = b.get("enabled").and_then(|v| v.as_bool()) {
+        cfg.agent.ambient_context = v;
+    }
+    if let Some(v) = b.get("reflect").and_then(|v| v.as_bool()) {
+        cfg.agent.reflect = v;
+    }
+    if let Some(v) = b.get("proactive").and_then(|v| v.as_str()) {
+        cfg.agent.proactive = v.to_string();
+    }
+}
+
 pub(super) async fn set_awareness(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
     let proactive = b.get("proactive").and_then(|v| v.as_str());
     if proactive.is_some_and(|v| !["off", "suggest", "prepare", "takeover"].contains(&v)) {
@@ -26,15 +39,7 @@ pub(super) async fn set_awareness(State(st): super::S, Json(b): Json<Value>) -> 
     }
     let sources = b.get("sources").map(cards::parse_sources).transpose()?;
     st.app.update_config(ConfigChange::edit(|cfg| {
-        if let Some(v) = b.get("enabled").and_then(|v| v.as_bool()) {
-            cfg.agent.ambient_context = v;
-        }
-        if let Some(v) = b.get("reflect").and_then(|v| v.as_bool()) {
-            cfg.agent.reflect = v;
-        }
-        if let Some(v) = proactive {
-            cfg.agent.proactive = v.to_string();
-        }
+        apply_awareness(&b, cfg);
         if let Some(v) = &sources {
             cfg.agent.proactive_sources = v.clone();
         }
