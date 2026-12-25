@@ -170,7 +170,8 @@ public final class AppModel {
                 now: @escaping () -> Date = Date.init) {
         self.client = client
         self.notifier = notifier
-        self.preferences = preferences ?? DisplayPreferences()
+        let preferences = preferences ?? DisplayPreferences()
+        self.preferences = preferences
         self.now = now
         avatar = AvatarModel()
         intelligence = IntelligenceStore(client: client)
@@ -205,7 +206,7 @@ public final class AppModel {
         let shared = SharedAudioEngine()
         let voiceOut = audio ?? AudioOut(client: client, engine: SystemPlaybackEngine(shared: shared), system: SystemVoiceRenderer())
         self.audio = voiceOut
-        self.link = link ?? AgentLinkStore.system(client: client, audio: voiceOut, shared: shared)
+        self.link = link ?? AgentLinkStore.system(client: client, audio: voiceOut, shared: shared, defaults: preferences.defaults)
         voice = VoiceStore(capture: capture ?? SystemTalkCapture(shared: shared))
         call = CallStore(voice: voice, audio: voiceOut, client: client, now: now)
         self.urlOpener = urlOpener
