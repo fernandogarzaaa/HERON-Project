@@ -703,6 +703,9 @@ final class ModelDecodingTests: XCTestCase {
 
         let tasks = try CoreWire.tasks(Data(#"[{"id":1,"title":"File taxes","notes":"","status":"open","priority":2,"due":"2026-11-30","created_at":1,"owner":"user"}]"#.utf8))
         XCTAssertEqual(tasks, [TaskItem(id: 1, title: "File taxes", notes: "", status: "open", due: "2026-11-30", owner: "user", progress: nil, completedAt: nil)])
+        // The time of an earlier finish stays with a task that was opened again, and says nothing then.
+        let times = try CoreWire.tasks(Data(#"[{"id":1,"title":"a","notes":"","status":"done","owner":"user","done_at":1800000000},{"id":2,"title":"b","notes":"","status":"open","owner":"user","done_at":1800000000}]"#.utf8)).map(\.completedAt)
+        XCTAssertEqual(times, [Date(timeIntervalSince1970: 1_800_000_000), nil])
 
         let inbox = try CoreWire.inbox(Data(#"[{"id":5,"ts":1795000000,"title":"Done","body":"Receipts sorted","read":false}]"#.utf8))
         XCTAssertEqual(inbox.first?.title, "Done")

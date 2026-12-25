@@ -238,13 +238,13 @@ pub fn restore_known_good(known_good: &Path, current: &Path) -> Result<()> {
     if !known_good.exists() {
         bail!("no known-good bundle at {}", known_good.display());
     }
-    if current.exists() {
-        remove_path(current)?;
+    // The whole copy first, beside the app: one that fails half way leaves the app that is there.
+    let staged = PathBuf::from(format!("{}.restoring", current.display()));
+    if let Err(e) = copy_dir(known_good, &staged) {
+        let _ = remove_path(&staged);
+        return Err(e);
     }
-    if let Some(parent) = current.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    copy_dir(known_good, current)
+    snapshot_and_swap(current, &staged)
 }
 
 fn write_marker(bundle: &Path, bytes: &[u8]) -> Result<()> {
@@ -264,7 +264,13 @@ fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     copy_recursive(from, to)
 }
 
+/// Links are copied as links: a framework in an app is made of them, and its signature covers them.
 fn copy_recursive(from: &Path, to: &Path) -> Result<()> {
+    #[cfg(unix)]
+    if from.is_symlink() {
+        std::os::unix::fs::symlink(std::fs::read_link(from)?, to)?;
+        return Ok(());
+    }
     if from.is_dir() {
         std::fs::create_dir_all(to)?;
         for entry in std::fs::read_dir(from)? {
@@ -282,9 +288,9 @@ fn copy_recursive(from: &Path, to: &Path) -> Result<()> {
 }
 
 fn remove_path(path: &Path) -> Result<()> {
-    if path.is_dir() {
+    if path.is_dir() && !path.is_symlink() {
         std::fs::remove_dir_all(path)?;
-    } else if path.exists() {
+    } else if path.exists() || path.is_symlink() {
         std::fs::remove_file(path)?;
     }
     Ok(())
@@ -318,6 +324,25 @@ mod tests {
         assert_eq!(build_script_args("self-signed").unwrap(), vec!["--self-signed".to_string()]);
         assert!(build_script_args("sign").is_err());
         assert!(build_script_args("notarize").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_copied_app_keeps_its_links_and_a_failed_restore_keeps_the_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let (good, app) = (dir.path().join("good"), dir.path().join("Heron.app"));
+        std::fs::create_dir_all(good.join("Sparkle.framework/Versions/B")).unwrap();
+        std::fs::write(good.join("Sparkle.framework/Versions/B/Sparkle"), "code").unwrap();
+        std::os::unix::fs::symlink("B", good.join("Sparkle.framework/Versions/Current")).unwrap();
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join("broken"), "x").unwrap();
+        restore_known_good(&good, &app).unwrap();
+        assert_eq!(std::fs::read_link(app.join("Sparkle.framework/Versions/Current")).unwrap(), Path::new("B"));
+        assert_eq!(std::fs::read(app.join("Sparkle.framework/Versions/Current/Sparkle")).unwrap(), b"code");
+        assert!(!app.join("broken").exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2, "nothing is left beside them");
+        assert!(restore_known_good(&dir.path().join("none"), &app).is_err());
+        assert!(app.join("Sparkle.framework").exists());
     }
 
     #[test]

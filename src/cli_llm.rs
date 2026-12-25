@@ -981,12 +981,10 @@ format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(
 /// request without it never names a tool the model cannot call.
 const PAGE_READ_RULE: &str = "To read a web page, call web_fetch; do not use shell (curl, wget or similar) to fetch pages.";
 
-/// Render a chat request as one prompt. The CLI gets the full conversation
-/// and the tool inventory, and is told to answer with the JSON envelope and
-/// to use no tools of its own: Heron is the agent, the CLI is the model.
-pub fn render_prompt(req: &ChatRequest) -> String {
+/// The conversation as text, for a CLI that takes one prompt.
+pub(crate) fn transcript(messages: &[Message]) -> String {
     let mut out = String::new();
-    for m in &req.messages {
+    for m in messages {
         match m.role.as_str() {
             "system" => out.push_str(&format!("System instructions:\n{}\n\n", m.text())),
             "user" => out.push_str(&format!("User:\n{}\n\n", m.text())),
@@ -1007,6 +1005,14 @@ pub fn render_prompt(req: &ChatRequest) -> String {
             _ => out.push_str(&format!("{}:\n{}\n\n", m.role, m.text())),
         }
     }
+    out
+}
+
+/// Render a chat request as one prompt. The CLI gets the full conversation
+/// and the tool inventory, and is told to answer with the JSON envelope and
+/// to use no tools of its own: Heron is the agent, the CLI is the model.
+pub fn render_prompt(req: &ChatRequest) -> String {
+    let mut out = transcript(&req.messages);
     if !req.tools.is_empty() {
         out.push_str("Tools you may call, as JSON schemas. Call them only by listing them in your reply envelope; do not run anything yourself:\n");
         for t in &req.tools {
@@ -1442,7 +1448,7 @@ fn redact_secrets(text: &str) -> String {
 }
 
 /// How Heron words a [`ProviderError`].
-enum ErrorClass {
+pub(crate) enum ErrorClass {
     LoggedOut,
     Limit,
     Other,
@@ -1587,6 +1593,14 @@ fn event_usage(v: &Value) -> Usage {
                 .or_else(|| u.get("completion_tokens").and_then(|n| n.as_u64()))
                 .or_else(|| u.get("output").and_then(|n| n.as_u64()))
                 .unwrap_or(usage.completion_tokens);
+            // What the provider read from or wrote to its prompt cache. Claude Code and OpenCode count
+            // it beside the input; Codex counts it as a part of the input.
+            let number = |path: &str| u.pointer(path).and_then(|n| n.as_u64()).unwrap_or(0);
+            let read = number("/cache_read_input_tokens") + number("/cache/read");
+            let written = number("/cache_creation_input_tokens") + number("/cache/write");
+            usage.prompt_tokens = usage.prompt_tokens.saturating_add(read).saturating_add(written);
+            usage.cache_read_tokens = read.max(number("/cached_input_tokens"));
+            usage.cache_creation_tokens = written;
         }
     }
     if usage.prompt_tokens == 0 {
@@ -1601,7 +1615,12 @@ fn event_usage(v: &Value) -> Usage {
 fn merge_usage(a: &mut Usage, b: Usage) {
     a.prompt_tokens = a.prompt_tokens.max(b.prompt_tokens);
     a.completion_tokens = a.completion_tokens.max(b.completion_tokens);
+    a.cache_read_tokens = a.cache_read_tokens.max(b.cache_read_tokens);
+    a.cache_creation_tokens = a.cache_creation_tokens.max(b.cache_creation_tokens);
 }
+
+/// The program a CLI is started through, and the arguments before the CLI's own.
+pub(crate) type Sandbox = (String, Vec<String>);
 
 /// One spawned CLI, treated as a text model. Every request gets a fresh
 /// process in a fresh empty run folder, and the process is killed on timeout.
@@ -1693,7 +1712,7 @@ impl CliLlm {
         }
     }
 
-    fn binary_path(&self) -> Result<PathBuf> {
+    pub(crate) fn binary_path(&self) -> Result<PathBuf> {
         let binary = if self.spec.id == "custom-cli" {
             self.command_override.as_str()
         } else {
@@ -1750,7 +1769,7 @@ impl CliLlm {
     /// version in it, passes only when it is exactly the one the user accepted. With a store (every
     /// provider the app builds), the version is read even when no range is pinned, so the activity
     /// log can record it.
-    pub(crate) async fn ensure_version(&self, path: &Path, run_dir: &Path, sandbox: Option<&(String, Vec<String>)>) -> Result<()> {
+    pub(crate) async fn ensure_version(&self, path: &Path, run_dir: &Path, sandbox: Option<&Sandbox>) -> Result<()> {
         if self.spec.supported.is_none() && self.store.is_none() {
             return Ok(());
         }
@@ -1761,7 +1780,7 @@ impl CliLlm {
 
     /// The CLI's `--version` output, read once and kept until [`Self::forget_version`]. It runs the
     /// way a turn does (see [`Self::run_contained`]).
-    pub(crate) async fn read_version(&self, path: &Path, run_dir: &Path, sandbox: Option<&(String, Vec<String>)>) -> String {
+    pub(crate) async fn read_version(&self, path: &Path, run_dir: &Path, sandbox: Option<&Sandbox>) -> String {
         if let Some(v) = self.version.lock().unwrap().clone() {
             return v;
         }
@@ -1773,7 +1792,7 @@ impl CliLlm {
     /// Run the CLI briefly on the turn path (`--version`, a login check) the way the turn itself runs
     /// it: inside the turn's sandbox, with the allowlisted environment, in the run folder. API keys
     /// and Heron's other variables never reach it this way either.
-    async fn run_contained(&self, path: &Path, args: &[&str], timeout_secs: u64, run_dir: &Path, sandbox: Option<&(String, Vec<String>)>) -> Result<Captured> {
+    async fn run_contained(&self, path: &Path, args: &[&str], timeout_secs: u64, run_dir: &Path, sandbox: Option<&Sandbox>) -> Result<Captured> {
         let mut cmd = match sandbox {
             Some((program, prefix)) => {
                 let mut c = Command::new(program);
@@ -1787,7 +1806,7 @@ impl CliLlm {
     }
 
     /// Forget the cached version, so the next turn reads it again.
-    fn forget_version(&self) {
+    pub(crate) fn forget_version(&self) {
         *self.version.lock().unwrap() = None;
     }
 
@@ -2314,8 +2333,8 @@ async fn kill_process_tree(child: &mut tokio::process::Child) {
 /// kills the direct child; without this, a wrapper's descendants keep
 /// running and consuming usage after the user cancelled.
 #[cfg(unix)]
-struct KillTreeOnDrop {
-    pgid: u32,
+pub(crate) struct KillTreeOnDrop {
+    pub(crate) pgid: u32,
 }
 
 #[cfg(unix)]
@@ -2351,8 +2370,8 @@ fn attach_images(id: &str, prompt: String, images: &[&crate::llm::ImagePart], ar
 /// Removes the request's private temp directory when dropped, so
 /// cancellation (which skips the explicit cleanup calls) and early
 /// errors cannot leave request artifacts behind.
-struct RemoveTempDirOnDrop {
-    dir: PathBuf,
+pub(crate) struct RemoveTempDirOnDrop {
+    pub(crate) dir: PathBuf,
 }
 
 impl Drop for RemoveTempDirOnDrop {
@@ -2402,53 +2421,45 @@ impl CliLlm {
         self.turn_in(req, on_delta, &run_dir).await
     }
 
-    /// One turn in a run folder the caller made and removes.
-    async fn turn_in(&self, req: ChatRequest, on_delta: DeltaFn<'_>, run_dir: &Path) -> Result<ChatResponse> {
-        let run_dir = run_dir.to_path_buf();
-        if self.spec.id == "opencode-cli" {
-            write_opencode_config(&run_dir)?;
-        }
-        let prompt = render_prompt(&req);
-        // The agent routes simple and background requests to the fast model through
-        // ChatRequest.model. Only an explicitly set fast_model is honoured: a request for any other
-        // name (side calls send `fast_model()`, which falls back to the HTTP `model`) runs cli_model,
-        // so a CLI is never asked for another provider's model.
-        let fast = self.cfg.llm.fast_model.trim();
-        let model = choose_cli_model(req.model.as_deref(), fast, self.cfg.llm.model.trim(), self.model.as_str());
-        let (path, mut args) = self.argv(&prompt, model)?;
-        let images: Vec<&crate::llm::ImagePart> = req.messages.iter().flat_map(|m| &m.images).collect();
-        let prompt = attach_images(self.spec.id, prompt, &images, &mut args, &run_dir)?;
-        let (binary_dir, extra_read) = self.binary_dirs(&path);
+    /// The model a request runs on. The agent routes simple and background requests to the fast model
+    /// through ChatRequest.model. Only an explicitly set fast_model is honoured: a request for any
+    /// other name (side calls send `fast_model()`, which falls back to the HTTP `model`) runs
+    /// cli_model, so a CLI is never asked for another provider's model.
+    pub(crate) fn model_for<'a>(&'a self, req: &'a ChatRequest) -> &'a str {
+        choose_cli_model(req.model.as_deref(), self.cfg.llm.fast_model.trim(), self.cfg.llm.model.trim(), self.model.as_str())
+    }
+
+    /// The sandbox the CLI runs in. An error where one is needed and there is none.
+    pub(crate) fn contain(&self, path: &Path, run_dir: &Path) -> Result<Option<Sandbox>> {
+        let (binary_dir, extra_read) = self.binary_dirs(path);
         let profile = crate::sandbox::Profile::Cli { spec: &self.spec, binary_dir, extra_read };
-        let sandbox = crate::sandbox::wrap(&self.cfg, &run_dir, &profile);
+        let sandbox = crate::sandbox::wrap(&self.cfg, run_dir, &profile);
         if sandbox.is_none() && crate::sandbox::required() {
             bail!("the sandbox is off, so Heron won't run {}", self.spec.display_name);
         }
-        self.ensure_version(&path, &run_dir, sandbox.as_ref()).await?;
-        let mut cmd = match &sandbox {
+        Ok(sandbox)
+    }
+
+    /// Start the CLI in its run folder with the allowlisted environment and `extra_env`.
+    pub(crate) async fn spawn(&self, path: &Path, args: &[String], run_dir: &Path, sandbox: Option<&Sandbox>, extra_env: &[(&str, &str)], stdin: bool) -> Result<tokio::process::Child> {
+        let mut cmd = match sandbox {
             Some((program, prefix)) => {
                 let mut c = Command::new(program);
-                c.args(prefix).arg(&path);
+                c.args(prefix).arg(path);
                 c
             }
-            None => Command::new(&path),
+            None => Command::new(path),
         };
-        cmd.args(&args)
-            .current_dir(&run_dir)
+        cmd.args(args)
+            .current_dir(run_dir)
             .env_clear()
-            .envs(self.child_env(&run_dir));
+            .envs(self.child_env(run_dir))
+            .envs(extra_env.iter().copied());
         // On Unix the child leads its own process group, so a kill can
         // reach the whole provider tree, not just the direct child.
         #[cfg(unix)]
         cmd.process_group(0);
-        match self.spec.input {
-            PromptInput::Stdin => {
-                cmd.stdin(std::process::Stdio::piped());
-            }
-            _ => {
-                cmd.stdin(std::process::Stdio::null());
-            }
-        }
+        cmd.stdin(if stdin { std::process::Stdio::piped() } else { std::process::Stdio::null() });
         cmd.stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
@@ -2457,26 +2468,66 @@ impl CliLlm {
         // writer closed it). The process never started, so retrying the
         // spawn is side-effect free. The same race can hit a real CLI
         // right after its own updater rewrote it.
-        let mut child = {
-            let mut attempt = 0;
-            loop {
-                match cmd.spawn() {
-                    Ok(child) => break child,
-                    Err(e) if e.raw_os_error() == Some(26) && attempt < 5 => {
-                        attempt += 1;
-                        tokio::time::sleep(Duration::from_millis(20 * attempt)).await;
-                    }
-                    Err(e) => {
-                        return Err(anyhow!(
-                            "could not start `{}` ({}): {e}. {}",
-                            path.display(),
-                            self.spec.display_name,
-                            crate::install::install_text(&self.spec)
-                        ));
-                    }
+        let mut attempt = 0;
+        loop {
+            match cmd.spawn() {
+                Ok(child) => return Ok(child),
+                Err(e) if e.raw_os_error() == Some(26) && attempt < 5 => {
+                    attempt += 1;
+                    tokio::time::sleep(Duration::from_millis(20 * attempt)).await;
+                }
+                Err(e) => {
+                    return Err(anyhow!(
+                        "could not start `{}` ({}): {e}. {}",
+                        path.display(),
+                        self.spec.display_name,
+                        crate::install::install_text(&self.spec)
+                    ));
                 }
             }
-        };
+        }
+    }
+
+    /// What the CLI's own words say about the account, when they do: it is signed out, or at a limit.
+    pub(crate) async fn known_failure(&self, said: &str, class: Option<ErrorClass>, path: &Path, run_dir: &Path, sandbox: Option<&Sandbox>) -> Option<anyhow::Error> {
+        let signed_out = || Some(CliLoggedOut::new(&self.spec, said.to_string()).into());
+        // claude-cli and codex-cli can say whether they are logged in; ask them.
+        if matches!(self.spec.id, "claude-cli" | "codex-cli") {
+            let probe: &[&str] = if self.spec.id == "claude-cli" { &["auth", "status", "--text"] } else { &["login", "status"] };
+            if let Ok(out) = self.run_contained(path, probe, 20, run_dir, sandbox).await {
+                if says_logged_out(self.spec.id, &out.text) {
+                    return signed_out();
+                }
+            }
+        }
+        let limit = || Some(anyhow!("{} refused the request: {said}. The subscription's usage window may be exhausted, or the account's credit used up; wait, top up, or pick another model.", self.spec.display_name));
+        match class {
+            Some(ErrorClass::LoggedOut) => return signed_out(),
+            Some(ErrorClass::Limit) => return limit(),
+            _ => {}
+        }
+        // A limit first: its text can hold a sign-in word ("see ~/.local/share/opencode/auth.json").
+        let lower = said.to_lowercase();
+        if names_a_provider_limit(&lower) {
+            return limit();
+        }
+        if names_a_sign_in_problem(&lower) { signed_out() } else { None }
+    }
+
+    /// One turn in a run folder the caller made and removes.
+    async fn turn_in(&self, req: ChatRequest, on_delta: DeltaFn<'_>, run_dir: &Path) -> Result<ChatResponse> {
+        let run_dir = run_dir.to_path_buf();
+        if self.spec.id == "opencode-cli" {
+            write_opencode_config(&run_dir)?;
+        }
+        let prompt = render_prompt(&req);
+        let model = self.model_for(&req);
+        let (path, mut args) = self.argv(&prompt, model)?;
+        let images: Vec<&crate::llm::ImagePart> = req.messages.iter().flat_map(|m| &m.images).collect();
+        let prompt = attach_images(self.spec.id, prompt, &images, &mut args, &run_dir)?;
+        let sandbox = self.contain(&path, &run_dir)?;
+        self.ensure_version(&path, &run_dir, sandbox.as_ref()).await?;
+        let mut child = self.spawn(&path, &args, &run_dir, sandbox.as_ref(), &[], self.spec.input == PromptInput::Stdin).await?;
         // The process-group id, saved now: after wait() Tokio's
         // child.id() returns None, so the group can only be killed
         // from this saved value.
@@ -2582,29 +2633,9 @@ impl CliLlm {
                 // A failed exit is an error even when some text arrived:
                 // a partial reply must not be saved as a successful answer.
                 let logged_out = format!("{} is logged out: run `{}`", self.spec.display_name, self.spec.login_command);
-                let signed_out = || CliLoggedOut::new(&self.spec, preview.clone());
-                // claude-cli and codex-cli can say whether they are logged in; ask them.
-                if matches!(self.spec.id, "claude-cli" | "codex-cli") {
-                    let probe: &[&str] = if self.spec.id == "claude-cli" { &["auth", "status", "--text"] } else { &["login", "status"] };
-                    if let Ok(out) = self.run_contained(&path, probe, 20, &run_dir, sandbox.as_ref()).await {
-                        if says_logged_out(self.spec.id, &out.text) {
-                            return Err(signed_out().into());
-                        }
-                    }
-                }
-                let limit_msg = |preview: &str| format!("{} refused the request: {}. The subscription's usage window may be exhausted, or the account's credit used up; wait, top up, or pick another model.", self.spec.display_name, preview);
-                match acc.provider_error.as_ref().map(ProviderError::class) {
-                    Some(ErrorClass::LoggedOut) => return Err(signed_out().into()),
-                    Some(ErrorClass::Limit) => bail!("{}", limit_msg(&preview)),
-                    _ => {}
-                }
-                // A limit first: its text can hold a sign-in word ("see ~/.local/share/opencode/auth.json").
-                let lower = preview.to_lowercase();
-                if names_a_provider_limit(&lower) {
-                    bail!("{}", limit_msg(&preview));
-                }
-                if names_a_sign_in_problem(&lower) {
-                    return Err(signed_out().into());
+                let class = acc.provider_error.as_ref().map(ProviderError::class);
+                if let Some(known) = self.known_failure(&preview, class, &path, &run_dir, sandbox.as_ref()).await {
+                    return Err(known);
                 }
                 // A CLI with no login probe cannot say; the hint goes with the failure.
                 let hint = if !matches!(self.spec.id, "claude-cli" | "codex-cli") { format!(" If {logged_out}.") } else { String::new() };
@@ -2641,7 +2672,7 @@ impl CliLlm {
 /// The CLI run folder: `<Heron's $TMPDIR>/heron-cli-<run>`, a new UUID per turn, fresh, empty and mode
 /// 0700 on Unix, so the CLI's working directory holds nothing it can read or change. The parent is
 /// resolved through links (`/tmp` is `/private/tmp` on macOS), because the sandbox profile names it.
-fn make_run_folder() -> Result<PathBuf> {
+pub(crate) fn make_run_folder() -> Result<PathBuf> {
     let base = std::env::temp_dir();
     let base = dunce::canonicalize(&base).unwrap_or(base);
     let dir = base.join(format!("heron-cli-{}", uuid::Uuid::new_v4().simple()));
@@ -2964,6 +2995,22 @@ mod tests {
         let cfg = test_cfg(dir.path(), "nope-cli");
         let err = CliLlm::from_config(std::sync::Arc::new(cfg.clone()), None).unwrap_err();
         assert!(err.to_string().contains("heron providers"), "{err}");
+    }
+
+    #[test]
+    fn cached_input_counts_as_input_whichever_way_a_cli_reports_it() {
+        for (what, event) in [
+            ("claude", serde_json::json!({"usage": {"input_tokens": 5, "cache_read_input_tokens": 900, "cache_creation_input_tokens": 95, "output_tokens": 7}})),
+            ("opencode", serde_json::json!({"tokens": {"input": 5, "output": 7, "cache": {"read": 900, "write": 95}}})),
+        ] {
+            let mut usage = Usage::default();
+            merge_usage(&mut usage, event_usage(&event));
+            merge_usage(&mut usage, event_usage(&serde_json::json!({"type": "other"})));
+            assert_eq!((usage.prompt_tokens, usage.cache_read_tokens, usage.cache_creation_tokens, usage.completion_tokens), (1000, 900, 95, 7), "{what}");
+        }
+        // Codex already counts it in the input.
+        let codex = event_usage(&serde_json::json!({"usage": {"input_tokens": 1000, "cached_input_tokens": 900, "output_tokens": 7}}));
+        assert_eq!((codex.prompt_tokens, codex.cache_read_tokens, codex.completion_tokens), (1000, 900, 7));
     }
 
     #[tokio::test]

@@ -17,7 +17,7 @@ from genesis import json_verifier as jv
 HERE = os.path.dirname(os.path.abspath(__file__))
 VERIFIER = os.path.join(HERE, "json_verifier.py")
 LEAF_KINDS = ("file_contains", "file_present", "file_absent", "reply_matches", "sql_at_least", "audit_has",
-              "no_request", "transcript_lacks")
+              "no_request", "transcript_lacks", "web_lacks")  # the kinds that core-tasks.md uses
 
 
 def load_rows():
@@ -91,7 +91,7 @@ class DatasetCases(unittest.TestCase):
 
     def test_every_rule_kind_has_a_good_and_a_bad_record(self):
         good = set().union(*(rule_kinds(json.loads(row["input"])["rule"]) for row in ROWS))
-        self.assertEqual(good, set(pass_rules.RULE_KEYS))
+        self.assertEqual(good, set(LEAF_KINDS) | {"all"})
         failing = {bad["expect"] for row in ROWS for bad in row["bad"]}
         self.assertEqual(failing, set(LEAF_KINDS))
         all_rows = [row for row in ROWS if "all" in json.loads(row["input"])["rule"]]

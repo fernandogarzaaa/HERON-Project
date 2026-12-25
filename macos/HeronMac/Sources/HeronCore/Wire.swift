@@ -329,9 +329,10 @@ public enum CoreWire {
     }
 
     public static func tasks(_ data: Data) throws -> [TaskItem] {
-        struct DTO: Decodable { var id: Int; var title: String; var notes: String; var status: String; var due: String?; var owner: String }
+        struct DTO: Decodable { var id: Int; var title: String; var notes: String; var status: String; var due: String?; var owner: String; var doneAt: Int? }
         return try decode([DTO].self, data).map {
-            TaskItem(id: $0.id, title: $0.title, notes: $0.notes, status: $0.status, due: $0.due, owner: $0.owner, progress: nil, completedAt: nil)
+            TaskItem(id: $0.id, title: $0.title, notes: $0.notes, status: $0.status, due: $0.due, owner: $0.owner, progress: nil,
+                     completedAt: $0.status == "done" ? $0.doneAt.map(date) : nil)
         }
     }
 

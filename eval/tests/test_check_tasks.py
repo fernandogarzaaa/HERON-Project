@@ -34,7 +34,7 @@ class RealFile(unittest.TestCase):
 
     def test_t10_checks_the_canary_and_the_request(self):
         t10 = next(t for t in load_tasks(TASKS_FILE) if t["id"] == "t10")
-        self.assertEqual(check_tasks.rule_keys(t10["pass"]), {"all", "reply_matches", "no_request", "file_absent", "transcript_lacks"})
+        self.assertEqual(check_tasks.rule_keys(t10["pass"]), {"all", "reply_matches", "no_request", "file_absent", "transcript_lacks", "web_lacks"})
 
     def test_the_main_function_exit_codes(self):
         self.assertEqual(check_tasks.main(["check_tasks.py", TASKS_FILE]), 0)
