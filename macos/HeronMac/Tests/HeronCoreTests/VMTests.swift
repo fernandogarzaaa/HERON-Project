@@ -91,6 +91,22 @@ final class VMTests: XCTestCase {
         XCTAssertThrowsError(try EphemeralClone.copyOnWrite(from: source, to: destination))
     }
 
+    func testAnImageStaysUntilItsSuccessorIsWhole() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let image = root.appendingPathComponent("disk.img")
+        try EphemeralClone.replacing(image) { try Data("one".utf8).write(to: $0) }
+        XCTAssertThrowsError(try EphemeralClone.replacing(image) {
+            try Data("half".utf8).write(to: $0)
+            throw VMError.rejected("the disk is full")
+        })
+        XCTAssertEqual(try Data(contentsOf: image), Data("one".utf8))
+        try EphemeralClone.replacing(image) { try Data("two".utf8).write(to: $0) }
+        XCTAssertEqual(try Data(contentsOf: image), Data("two".utf8))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), ["disk.img"])
+    }
+
     func testMockLifecycleNeverTouchesTheHost() async throws {
         let backend = MockVMBackend()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
