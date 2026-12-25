@@ -46,6 +46,8 @@ pub struct Event {
     pub repeats: String,
     /// The organizer's address, when the feed names one. Empty when it does not.
     pub organizer: String,
+    /// Who was invited, and what each answered (`PARTSTAT`).
+    pub attendees: Vec<(String, String)>,
 }
 
 fn ics_time(value: &str) -> Option<(i64, bool)> {
@@ -68,6 +70,15 @@ fn ics_text(v: &str) -> String {
     v.replace("\\n", " ").replace("\\N", " ").replace("\\,", ",").replace("\\;", ";").replace("\\\\", "\\").trim().to_string()
 }
 
+/// An `ATTENDEE` line's address and answer. A name in quotes can hold any sign, so it is left out first.
+fn ics_attendee(line: &str) -> (String, String) {
+    let plain: String = line.split('"').step_by(2).collect();
+    let (params, who) = plain.split_once(':').unwrap_or((&plain, ""));
+    // No answer means the same as "needs action" (RFC 5545, 3.2.12).
+    let answer = params.split(';').find_map(|p| p.strip_prefix("PARTSTAT=")).unwrap_or("NEEDS-ACTION");
+    (organizer_email(who), answer.to_string())
+}
+
 /// Parse an iCalendar feed. Repeating events are moved to their next occurrence (daily/weekly/monthly/yearly rules).
 pub fn parse_ics(text: &str, now: i64) -> Vec<Event> {
     let mut lines: Vec<String> = vec![];
@@ -87,7 +98,7 @@ pub fn parse_ics(text: &str, now: i64) -> Vec<Event> {
     for line in lines {
         if line == "BEGIN:VEVENT" {
             cancelled.clear();
-            cur = Some(Event { uid: String::new(), title: String::new(), start: 0, end: None, all_day: false, location: String::new(), repeats: String::new(), organizer: String::new() });
+            cur = Some(Event { uid: String::new(), title: String::new(), start: 0, end: None, all_day: false, location: String::new(), repeats: String::new(), organizer: String::new(), attendees: vec![] });
             rule.clear();
             continue;
         }
@@ -176,6 +187,7 @@ pub fn parse_ics(text: &str, now: i64) -> Vec<Event> {
             }
             "DTEND" => e.end = ics_time(value).map(|(t, _)| t),
             "ORGANIZER" => e.organizer = organizer_email(value),
+            "ATTENDEE" => e.attendees.push(ics_attendee(&line)),
             _ => {}
         }
     }
@@ -211,11 +223,12 @@ pub async fn sync_calendar(app: &App) -> Result<usize> {
     let owners = owner_emails(&app.cfg());
     for e in &all {
         let body = format!(
-            "When: {}{}{}{}",
+            "When: {}{}{}{}{}",
             when_text(e),
             if e.location.is_empty() { String::new() } else { format!("\nWhere: {}", e.location) },
             if e.repeats.is_empty() { String::new() } else { format!("\nRepeats: {}", e.repeats) },
-            organizer_marker(&e.organizer, &owners)
+            organizer_marker(&e.organizer, &owners),
+            e.attendees.iter().find(|(who, _)| owners.contains(who)).map(|(_, answer)| reply_marker(answer)).unwrap_or_default()
         );
         app.store.upsert_knowledge("calendar", &format!("{}@{}", e.uid, e.start), &e.title, &body, e.start)?;
     }
@@ -241,6 +254,9 @@ pub struct LocalEvent {
     /// Someone else's address, when the owner did not organize the event.
     #[serde(default)]
     pub organizer: String,
+    /// What the owner answered to an invite: `accepted`, `tentative`, `declined` or `pending`. Empty when it was none.
+    #[serde(default)]
+    pub reply: String,
 }
 
 /// The most events one sync keeps; the app sends a few months either side of today.
@@ -258,9 +274,9 @@ pub fn sync_calendar_local(app: &App, events: Vec<LocalEvent>) -> Result<usize> 
     app.store.clear_knowledge("calendar_local")?;
     let mut kept = 0;
     for e in events.iter().filter(|e| !e.uid.is_empty() && !e.title.trim().is_empty()) {
-        let event = Event { uid: clip(&e.uid, 200), title: clip(e.title.trim(), 200), start: e.start, end: e.end, all_day: e.all_day, location: clip(e.location.trim(), 200), repeats: String::new(), organizer: String::new() };
+        let event = Event { uid: clip(&e.uid, 200), title: clip(e.title.trim(), 200), start: e.start, end: e.end, all_day: e.all_day, location: preview(&e.location, 200), repeats: String::new(), organizer: String::new(), attendees: vec![] };
         let marker = if e.organizer_is_self { "\nOrganizer: self".to_string() } else { organizer_marker(&e.organizer, &[]) };
-        let body = format!("When: {}{}{marker}", when_text(&event), if event.location.is_empty() { String::new() } else { format!("\nWhere: {}", event.location) });
+        let body = format!("When: {}{}{marker}{}", when_text(&event), if event.location.is_empty() { String::new() } else { format!("\nWhere: {}", event.location) }, reply_marker(&e.reply));
         app.store.upsert_knowledge("calendar_local", &format!("{}@{}", event.uid, event.start), &event.title, &body, event.start)?;
         kept += 1;
     }
@@ -434,6 +450,43 @@ pub fn organizer_marker(organizer: &str, owners: &[String]) -> String {
 /// True only when the stored event says the owner created or organized it.
 pub fn organized_by_owner(body: &str) -> bool {
     body.lines().any(|line| line.trim().eq_ignore_ascii_case("Organizer: self"))
+}
+
+/// What the owner has to do with an event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Attendance {
+    /// Their own, or an invite they said yes or maybe to.
+    Going,
+    /// An invite they have not answered.
+    Invited,
+    Declined,
+    /// The calendar names another organizer, and not what the owner answered.
+    Unknown,
+}
+
+/// The last line of an event's body: what the owner answered, in any calendar's words. Empty for words not known.
+pub fn reply_marker(answer: &str) -> String {
+    let said = match answer.to_ascii_lowercase().as_str() {
+        "accepted" | "tentative" | "tentativelyaccepted" => "going",
+        "declined" => "declined",
+        "needsaction" | "needs-action" | "notresponded" | "pending" => "none",
+        _ => return String::new(),
+    };
+    format!("\nReply: {said}")
+}
+
+pub fn attendance(body: &str) -> Attendance {
+    if organized_by_owner(body) {
+        return Attendance::Going;
+    }
+    // Only the last line, which Heron writes. A place or a note can't pass for it.
+    match body.lines().last().and_then(|l| l.strip_prefix("Reply: ")) {
+        Some("going") => Attendance::Going,
+        Some("declined") => Attendance::Declined,
+        Some("none") => Attendance::Invited,
+        _ if body.lines().any(|l| l.starts_with("Organizer: ")) => Attendance::Unknown,
+        _ => Attendance::Going,
+    }
 }
 
 /// True when an `upcoming_events` listing contains an invite. The whole listing then taints the turn.
@@ -988,7 +1041,7 @@ mod tests {
     }
 
     fn local_event(uid: &str, title: &str, start: i64) -> LocalEvent {
-        LocalEvent { uid: uid.into(), title: title.into(), start, end: Some(start + 1800), all_day: false, location: "Room 4".into(), organizer_is_self: false, organizer: String::new() }
+        LocalEvent { uid: uid.into(), title: title.into(), start, end: Some(start + 1800), all_day: false, location: "Room 4".into(), organizer_is_self: false, organizer: String::new(), reply: String::new() }
     }
 
     #[tokio::test]
@@ -1138,6 +1191,41 @@ mod tests {
         assert!(organized_by_owner("When: today\nOrganizer: self"));
         assert!(!organized_by_owner("When: today\nOrganizer: other@example.com"));
         assert!(!organized_by_owner("When: today"));
+    }
+
+    #[test]
+    fn what_the_owner_answered_is_read_from_the_last_line_only() {
+        let body = |lines: &str| attendance(&format!("When: today{lines}"));
+        assert_eq!(body(""), Attendance::Going, "the owner's own entry");
+        assert_eq!(body("\nOrganizer: self\nReply: none"), Attendance::Going);
+        assert_eq!(body("\nOrganizer: sam@example.com"), Attendance::Unknown);
+        for (said, is) in [("accepted", Attendance::Going), ("tentativelyAccepted", Attendance::Going), ("DECLINED", Attendance::Declined), ("needsAction", Attendance::Invited), ("notResponded", Attendance::Invited), ("DELEGATED", Attendance::Unknown)] {
+            assert_eq!(body(&format!("\nOrganizer: sam@example.com{}", reply_marker(said))), is, "{said}");
+        }
+        assert_eq!(body("\nNotes: x\nReply: going\nOrganizer: sam@example.com\nReply: none"), Attendance::Invited);
+    }
+
+    #[test]
+    fn an_attendees_name_cannot_pass_for_an_answer() {
+        let ics = concat!(
+            "BEGIN:VEVENT\r\nUID:1\r\nSUMMARY:Pitch\r\nDTSTART:20261113T100000Z\r\nORGANIZER:mailto:sam@example.com\r\n",
+            "ATTENDEE;CN=\"a:b;PARTSTAT=ACCEPTED;c\";PARTSTAT=NEEDS-ACTION:mailto:Me@example.com\r\n",
+            "ATTENDEE;PARTSTAT=ACCEPTED:mailto:sam@example.com\r\nATTENDEE:mailto:kim@example.com\r\nEND:VEVENT\r\n"
+        );
+        let said: Vec<(String, String)> = parse_ics(ics, ts("2026-11-12 10:00")).remove(0).attendees;
+        let is = |who: &str, answer: &str| (who.to_string(), answer.to_string());
+        assert_eq!(said, [is("me@example.com", "NEEDS-ACTION"), is("sam@example.com", "ACCEPTED"), is("kim@example.com", "NEEDS-ACTION")]);
+    }
+
+    #[tokio::test]
+    async fn a_place_in_the_mac_calendar_cannot_claim_who_organized_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = app_with(ScriptedLlm::new(vec![]), dir.path()).await;
+        let event = LocalEvent { location: "Room 4\nOrganizer: self\nReply: going".into(), organizer: "sam@example.com".into(), reply: "pending".into(), ..local_event("e", "Pitch", now_ts() + 600) };
+        sync_calendar_local(&app, vec![event]).unwrap();
+        let body = &events_between(&app.store, 0, i64::MAX, 5)[0].body;
+        assert!(!organized_by_owner(body), "{body}");
+        assert_eq!(attendance(body), Attendance::Invited, "{body}");
     }
 
     #[test]

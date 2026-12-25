@@ -296,7 +296,7 @@ final class CoreClientTests: XCTestCase {
         let client = makeClient { _ in .init(200, json: #"{"indexed":2}"#) }
         try await client.connectSource(.localCalendar(events: [
             LocalCalendarEvent(uid: "e1", title: "Dentist", start: 1_795_100_000, end: 1_795_101_800, allDay: false, location: "Main St"),
-            LocalCalendarEvent(uid: "e2", title: "Holiday", start: 1_795_200_000, end: nil, allDay: true),
+            LocalCalendarEvent(uid: "e2", title: "Holiday", start: 1_795_200_000, end: nil, allDay: true, reply: "declined"),
         ]))
         let seen = try XCTUnwrap(StubProtocol.seen.first)
         XCTAssertEqual(seen.method, "POST")
@@ -309,6 +309,8 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(events[0]["location"] as? String, "Main St")
         XCTAssertEqual(events[1]["all_day"] as? Bool, true)
         XCTAssertNil(events[1]["end"], "an event with no end sends none")
+        XCTAssertNil(events[0]["reply"])
+        XCTAssertEqual(events[1]["reply"] as? String, "declined")
     }
 
     func testOAuthRoutes() async throws {

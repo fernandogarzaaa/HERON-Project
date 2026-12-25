@@ -1230,8 +1230,11 @@ public struct LocalCalendarEvent: Sendable, Equatable {
     public var end: Int?
     public var allDay: Bool
     public var location: String
+    /// What the owner answered to an invite: `accepted`, `tentative`, `declined` or `pending`. Empty when it was none.
+    public var reply: String
 
-    public init(uid: String, title: String, start: Int, end: Int? = nil, allDay: Bool = false, location: String = "") {
+    public init(uid: String, title: String, start: Int, end: Int? = nil, allDay: Bool = false, location: String = "", reply: String = "") {
+        self.reply = reply
         self.uid = uid; self.title = title; self.start = start; self.end = end; self.allDay = allDay; self.location = location
     }
 }
