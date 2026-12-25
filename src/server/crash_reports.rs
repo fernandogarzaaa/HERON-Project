@@ -28,10 +28,20 @@ async fn delete_report(State(st): S, Path(id): Path<String>) -> std::result::Res
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn send_report(State(st): S, Path(id): Path<String>) -> std::result::Result<StatusCode, ApiError> {
+/// The text the owner was shown. Only that is sent.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SendBody {
+    text: String,
+}
+
+async fn send_report(State(st): S, Path(id): Path<String>, Json(b): Json<SendBody>) -> std::result::Result<StatusCode, ApiError> {
     let Some(report) = crash_reports::one(&st.app.cfg().home, &id)? else {
         return Err(ApiError(StatusCode::NOT_FOUND, "That report is not there any more.".into()));
     };
+    if report.text != b.text {
+        return Err(ApiError(StatusCode::CONFLICT, "This report changed since it was shown, so nothing was sent. Open the list again and read it first.".into()));
+    }
     let Some(inbox) = crash_reports::inbox() else { return Err(super::bad("This Heron has no place to send reports to.")) };
     crash_reports::send(&inbox, &report).await.map_err(|e| ApiError(StatusCode::BAD_GATEWAY, e.to_string()))?;
     Ok(StatusCode::NO_CONTENT)

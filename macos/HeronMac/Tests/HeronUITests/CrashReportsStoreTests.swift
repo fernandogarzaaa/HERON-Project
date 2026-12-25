@@ -18,7 +18,8 @@ final class CrashReportsStoreTests: XCTestCase {
                 case .delete(let id):
                     guard ids.contains(id) else { throw CoreError.failed("That report is not there any more.") }
                     ids.removeAll { $0 == id }
-                case .send(let id):
+                case .send(let id, let text):
+                    guard text.contains("panic") else { throw CoreError.failed("It is not the text that was shown.") }
                     if id == "a" { throw CoreError.failed("The report could not be sent.") }
                 case .deleteAll: ids = []
                 }
