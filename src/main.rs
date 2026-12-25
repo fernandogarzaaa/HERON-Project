@@ -1881,24 +1881,25 @@ async fn real_main() -> Result<()> {
             repl(app, session).await
         }
         Cmd::Run { prompt, session, copy, from } => {
-            let mut text = prompt.join(" ");
+            let (asked, mut piped) = (prompt.join(" "), String::new());
             if !std::io::stdin().is_terminal() {
-                let mut piped = String::new();
                 std::io::stdin().read_to_string(&mut piped)?;
-                if !piped.trim().is_empty() {
-                    text = if text.is_empty() { piped } else { format!("{text}\n\n<stdin>\n{piped}\n</stdin>") };
-                }
             }
-            if text.trim().is_empty() {
+            if asked.trim().is_empty() && piped.trim().is_empty() {
                 bail!("nothing to do: pass a prompt, e.g. `heron run \"summarize README.md\"`");
             }
             let mut session = match session {
                 Some(id) => Session::load(&app.store, &id)?,
                 None => Session::create(&app.store, "")?,
             };
+            let text = session.asked_about(&app.store, &asked, &piped)?;
+            let topic = if asked.trim().is_empty() { &piped } else { &asked };
+            if app.store.session_title(&session.id).trim().is_empty() {
+                app.store.set_session_title(&session.id, &heron::util::preview(topic, 60))?;
+            }
             if copy {
-                let (made, uncommitted) = heron::project_copy::create_from(&app.store, &app.cfg(), &session.id, &app.workspace, &heron::util::preview(&text, 40), from.as_deref())?;
-                app.store.set_session_title(&session.id, &heron::util::preview(&text, 60))?;
+                let (made, uncommitted) = heron::project_copy::create_from(&app.store, &app.cfg(), &session.id, &app.workspace, &heron::util::preview(topic, 40), from.as_deref())?;
+                app.store.set_session_title(&session.id, &heron::util::preview(topic, 60))?;
                 eprintln!("Working in a copy: {}\nConversation {}. See its changes with `heron copy show {}`.", made.path.display(), session.id, &session.id[..8]);
                 if uncommitted > 0 {
                     eprintln!("{uncommitted} file(s) not committed in the project are not in the copy.");

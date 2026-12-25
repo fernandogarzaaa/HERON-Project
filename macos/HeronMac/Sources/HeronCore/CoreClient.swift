@@ -94,6 +94,14 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         return try await send(wire.method, wire.path, query: wire.query, body: body)
     }
 
+    public func shared(_ request: SharedRequest) async throws -> Data {
+        let wire = request.wire
+        let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
+        let (data, response) = try await transport(try urlRequest(wire.method, wire.path, body: body))
+        guard (200..<300).contains(response.statusCode) else { throw Self.error(status: response.statusCode, body: data) }
+        return data
+    }
+
     /// Writing the steps waits for the model.
     public func show(_ request: ShowRequest) async throws -> Data {
         let wire = request.wire

@@ -245,7 +245,7 @@ public actor DemoLink: HeronLink {
     public func models(of account: String) -> [String] { ["small", "medium", "large"] }
     public func switchModel(of bot: String, to pick: ModelPick) { minds[bot] = pick }
 
-    public func offer(_ key: SigningKey) {}
+    public func offer(_ key: SigningKey) -> Data { Data() }
     public func card(for need: Need) throws -> ApprovalCard { throw LinkError.refused("The demo has nothing to sign.") }
     public func allow(_ card: ApprovalCard, signature: Data) {}
 

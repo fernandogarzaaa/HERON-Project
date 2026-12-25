@@ -12,7 +12,8 @@ public protocol HeronLink: Sendable {
     func needs() async throws -> [Need]
     func answer(_ need: Need, allow: Bool) async throws
     /// Offer the computer the key this phone will sign with. It counts once the six digits are typed there.
-    func offer(_ key: SigningKey) async throws
+    /// Returns the salt for those digits.
+    func offer(_ key: SigningKey) async throws -> Data
     /// The exact action behind a need, to show and to sign.
     func card(for need: Need) async throws -> ApprovalCard
     /// Send the signed yes. It works once.
@@ -356,8 +357,13 @@ public actor ComputerLink: HeronLink {
         throw LinkError.unreachable
     }
 
-    public func offer(_ key: SigningKey) async throws {
-        _ = try await call("/phone/approve-key", body: JSONEncoder().encode(["public": key.publicKey.base64EncodedString(), "proof": key.proof.base64EncodedString()]))
+    private struct NewKey: Encodable { var `public`: Data; var proof: Data; var salted = true }
+    private struct Offered: Decodable { var salt: Data? }
+
+    public func offer(_ key: SigningKey) async throws -> Data {
+        let answer = try await call("/phone/approve-key", body: JSONEncoder().encode(NewKey(public: key.publicKey, proof: key.proof)))
+        guard let salt = try Wire.decode(Offered.self, answer).salt else { throw LinkError.refused("Update Heron on your computer first, then set this up.") }
+        return salt
     }
 
     private struct LiveAsk: Encodable { var kind = "live"; var id: String }
@@ -432,7 +438,13 @@ public actor ComputerLink: HeronLink {
 
     func sound(_ query: [URLQueryItem]) async throws -> Data? {
         let request = Self.request(try await address(), "/voice/speak", query: query, key: computer.key)
-        let (data, response) = try await session.data(for: request)
+        let (data, response): (Data, URLResponse)
+        do { (data, response) = try await session.data(for: request) } catch let e as URLError {
+            if e.code == .cancelled { throw CancellationError() }
+            good = nil
+            throw LinkError.unreachable
+        }
+        if (response as? HTTPURLResponse)?.statusCode == 401 { try Self.check(response, data) }
         // 503: no voice is installed there, or the chosen one is the Mac's own.
         return (response as? HTTPURLResponse)?.statusCode == 200 ? data : nil
     }

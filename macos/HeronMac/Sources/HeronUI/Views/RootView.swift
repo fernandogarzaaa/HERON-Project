@@ -312,6 +312,7 @@ struct DestinationView: View {
         case .office: OfficeView(model: model)
         case .sessions: InheritView(model: model)
         case .shown: ShowView(model: model)
+        case .jobs: JobsView(model: model)
         case .runs: RunsView(model: model)
         case .evolution: EvolutionView(model: model)
         case .calls: CallsView(model: model)

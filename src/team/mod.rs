@@ -279,6 +279,11 @@ pub fn create(cfg: &Config, store: &Store, goal: &str, picks: &[Pick], roles: Op
     }
     let title = crate::util::preview(goal, 60);
     let chat = Session::create_with_origin(store, &title, origin)?;
+    // A bot that someone else wrote is introduced to its teammates, so its words reach all of them.
+    let borrowed: Vec<String> = crate::agents::list(store)?.into_iter().filter(|a| a.borrowed).map(|a| a.id).collect();
+    if bots.iter().any(|b| b.agent.as_ref().is_some_and(|a| borrowed.contains(a))) {
+        crate::show::mark_borrowed(store, &chat.id)?;
+    }
     let mut members: Vec<Member> = vec![];
     for (i, bot) in bots.into_iter().enumerate() {
         let mut name = bot.name.clone();

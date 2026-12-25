@@ -29,6 +29,10 @@ struct AgentsView: View {
                 if let error = store.saveError {
                     Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
                 }
+                if let error = model.jobs.error, model.jobs.outgoing == nil {
+                    Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                }
+                if let note = model.jobs.note { Text(note).foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true) }
                 if store.editingID != nil { editor }
                 RowGroup {
                     ForEach(Array(store.agents.enumerated()), id: \.element.id) { index, agent in
@@ -46,6 +50,7 @@ struct AgentsView: View {
             await model.teams.load()
             if model.settings.voiceListing == nil { await model.settings.loadVoice() }
         }
+        .modifier(SharingSheets(store: model.jobs))
         .sheet(isPresented: $showsHeronsWork) { WorkSheet(title: "How Heron works", client: store.client, target: .agent(NamedAgent.defaultID)) }
         .confirmationDialog(archiveTitle, isPresented: Binding(get: { pendingArchive != nil }, set: { if !$0 { pendingArchive = nil } }),
                             titleVisibility: .visible) {
@@ -185,6 +190,7 @@ struct AgentsView: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: Spacing.s2) {
                     Text(agent.name).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
+                    if agent.borrowed { FromOtherTag() }
                     if let voice = store.voices[agent.id] {
                         Label(voice == .speaking ? "Speaking" : "Listening", systemImage: voice == .speaking ? "waveform" : "ear")
                             .font(HeronFont.sub).foregroundStyle(theme.accent)
@@ -217,6 +223,7 @@ struct AgentsView: View {
             } else {
                 VStack(alignment: .trailing, spacing: Spacing.s2) {
                     Button("Edit") { store.beginEdit(agent, desktop: desktop) }.buttonStyle(HButtonStyle(.secondary))
+                    Button("Share…") { Task { await share(agent) } }.buttonStyle(HButtonStyle(.secondary)).disabled(model.jobs.isBusy)
                     Button("Archive") { pendingArchive = agent }.buttonStyle(HButtonStyle(.secondary))
                 }
             }
@@ -224,6 +231,12 @@ struct AgentsView: View {
         .padding(.horizontal, Spacing.s4)
         .padding(.vertical, 10)
         .accessibilityElement(children: .contain)
+    }
+
+    /// The jobs are loaded first, so some can go with it.
+    private func share(_ agent: NamedAgent) async {
+        await model.jobs.load()
+        await model.jobs.share(bot: agent.id)
     }
 
     private func modelLine(_ agent: NamedAgent) -> String {

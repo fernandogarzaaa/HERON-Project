@@ -1799,6 +1799,7 @@ impl AppRules {
                 ctx.store.session_origin(&ctx.session_id).as_deref(),
                 Some("user" | "team")
             )
+            && !crate::show::borrowed(&ctx.store, &ctx.session_id)
             && AskedTurn::is_on(&ctx.session_id)
             && only_known_addresses(args, &ctx.seen_urls)
             && !crate::egress::gate::holds_secret(ctx)

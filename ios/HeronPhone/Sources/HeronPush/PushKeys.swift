@@ -38,6 +38,8 @@ public struct KeychainPushKeys: PushKeys {
         // Notifications also come while the phone is locked.
         let new = items.merging([kSecAttrAccount: computer, kSecValueData: key, kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]) { $1 }
         let status = SecItemAdd(new as CFDictionary, nil)
+        // Someone else asked at the same time and was first.
+        if status == errSecDuplicateItem, let key = all()[computer] { return key }
         guard status == errSecSuccess else { throw Failed(status: status) }
         return key
     }

@@ -21,7 +21,7 @@ fn senses_json(st: &super::ServerState, agent: &crate::agents::NamedAgent) -> Va
 }
 
 pub(super) fn agent_json(st: &super::ServerState, agent: &crate::agents::NamedAgent) -> Value {
-    json!({"senses": senses_json(st, agent), "id": agent.id, "name": agent.name, "call_names": agent.call_names, "instructions": agent.instructions, "mode_ceiling": agent.mode_ceiling, "voice": {"engine": agent.voice.engine, "voice_id": agent.voice.voice_id}, "model": agent.model, "account": agent.account, "identity": agent.identity, "look": agent.look()})
+    json!({"senses": senses_json(st, agent), "id": agent.id, "name": agent.name, "call_names": agent.call_names, "instructions": agent.instructions, "mode_ceiling": agent.mode_ceiling, "voice": {"engine": agent.voice.engine, "voice_id": agent.voice.voice_id}, "model": agent.model, "account": agent.account, "identity": agent.identity, "look": agent.look(), "borrowed": agent.borrowed})
 }
 
 /// The `model` a request sets, checked before anything is saved. None: not mentioned. Some(""): clear it.

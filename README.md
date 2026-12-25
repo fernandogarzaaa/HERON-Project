@@ -31,6 +31,7 @@ Heron reads and writes files, runs commands, searches and reads the web, keeps l
 | **Checks its own work** | When Heron builds a web page it can start the project, open the page, click and type on it, and read the script errors and failed requests before it says it is done. The page opens in a fresh browser that reaches only that project's own servers. See [docs/features/check-own-work.md](docs/features/check-own-work.md). |
 | **Watches web pages** | Tell Heron to act when a page changes, says something, or its price drops. Checks use no AI model, and what a page says never decides what Heron does. See [docs/features/page-watches.md](docs/features/page-watches.md). |
 | **Looks after its pull requests** | After it opened a pull request, Heron can work on the checks that fail, the review comments and the conflicts, and merge it when everything passed. You choose for each pull request whether it may send fixes and whether it may merge. See [docs/features/pull-requests.md](docs/features/pull-requests.md). |
+| **Ready-made jobs, and sharing** | Start a job from the Jobs page, or send a job or a bot to someone as a file. The file carries no accounts, permissions or memories, and one from someone else shows every step before you add it and asks before every change. See [docs/features/share.md](docs/features/share.md). |
 | **Your other computers** | Add a Mac mini or a server once, and Heron can run commands and change files there over your own `ssh`. Nothing is installed on it, and each command asks first. See [docs/features/other-computers.md](docs/features/other-computers.md). |
 | **Keep working while you are away** | One switch keeps a plugged-in Mac awake and Heron running after you close the window, and bot teams go on after a restart. See [docs/features/keep-working.md](docs/features/keep-working.md). |
 | **Bots while your computer is off** | Put a second Heron on a Linux server of your own. It opens no port to the internet, keeps its keys encrypted, and starts again by itself. See [docs/features/cloud-bots.md](docs/features/cloud-bots.md). |
@@ -131,7 +132,7 @@ cargo install --path .
 ```text
 heron                     interactive chat in the current folder
 heron -c                  continue the last conversation
-heron run "summarize README.md"        one request, then exit (stdin is included if piped)
+heron run "summarize README.md"        one request, then exit (piped text is included, as outside content)
 heron serve               the app in your browser + scheduler
 heron daemon              scheduler only
 heron init                write a commented starter config

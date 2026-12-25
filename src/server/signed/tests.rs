@@ -21,9 +21,11 @@ impl Hand {
     async fn enrol(&self, phone: &Paired<'_>) -> String {
         let public = self.0.public_key().as_ref();
         let message = enrol_message(&super::super::phones::fingerprint(&phone.mac.st).await.unwrap(), &phone.id, public);
-        let said = phone.json("POST", "/phone/approve-key", json!({"public": BASE64.encode(public), "proof": self.sign(ENROL, &message)})).await;
-        assert_eq!(said, json!({"approving": "waiting"}));
-        digits(&message)
+        let said = phone.json("POST", "/phone/approve-key", json!({"public": BASE64.encode(public), "proof": self.sign(ENROL, &message), "salted": true})).await;
+        assert_eq!(said["approving"], "waiting");
+        assert_eq!(phone.json("GET", "/phone", Value::Null).await["approve_salt"], said["salt"], "for a phone that did not hear this answer");
+        assert_eq!(phone.json("GET", "/phone", Value::Null).await["approve_key"], BASE64.encode(public), "so it knows which of its keys is meant");
+        digits(&message, &BASE64.decode(said["salt"].as_str().unwrap()).unwrap())
     }
 
     fn yes(&self, card: &Value) -> Value {
@@ -48,6 +50,7 @@ async fn trusted(mac: &Mac) -> (Paired<'_>, Hand) {
     let (phone, hand) = (mac.pair().await, Hand::new());
     let digits = hand.enrol(&phone).await;
     assert_eq!(at_the_mac(mac, &phone.id, json!({"digits": digits})).await.unwrap(), json!({"approving": "on"}));
+    assert_eq!(phone.json("GET", "/phone", Value::Null).await["approve_key"], BASE64.encode(hand.0.public_key().as_ref()));
     (phone, hand)
 }
 
@@ -101,8 +104,11 @@ async fn a_key_counts_after_its_numbers_were_typed_at_the_mac() {
     let public = BASE64.encode(hand.0.public_key().as_ref());
     let message = enrol_message(&super::super::phones::fingerprint(&mac.st).await.unwrap(), "another phone", hand.0.public_key().as_ref());
     for proof in [other.sign(ENROL, &message), hand.sign(ENROL, &message), String::new()] {
-        assert_eq!(phone.send("POST", "/phone/approve-key", json!({"public": public, "proof": proof})).await.status(), 400);
+        assert_eq!(phone.send("POST", "/phone/approve-key", json!({"public": public, "proof": proof, "salted": true})).await.status(), 400);
     }
+    let message = enrol_message(&super::super::phones::fingerprint(&mac.st).await.unwrap(), &phone.id, hand.0.public_key().as_ref());
+    let old = phone.send("POST", "/phone/approve-key", json!({"public": public, "proof": hand.sign(ENROL, &message)})).await;
+    assert!(old.text().await.unwrap().contains("Update Heron"), "an app that makes the numbers another way");
     assert_eq!(state().await, "off");
 
     let digits = hand.enrol(&phone).await;
@@ -115,7 +121,9 @@ async fn a_key_counts_after_its_numbers_were_typed_at_the_mac() {
     assert!(at_the_mac(&mac, &phone.id, json!({"digits": digits})).await.is_err(), "three wrong ones end it");
     assert_eq!(state().await, "off");
 
+    let before = hand.enrol(&phone).await;
     let digits = hand.enrol(&phone).await;
+    assert_ne!(before, digits, "the same key gets other numbers each time");
     assert_eq!(at_the_mac(&mac, &phone.id, json!({"digits": format!("{} {}", &digits[..3], &digits[3..])})).await.unwrap()["approving"], "on");
     assert_eq!(phone.json("GET", "/approvals", Value::Null).await[0]["phone_may_sign"], true);
     assert_eq!(at_the_mac(&mac, &phone.id, json!({"on": true})).await.unwrap_err(), "Send the six numbers, or \"on\": false.", "on only with the numbers");
@@ -548,7 +556,7 @@ fn the_bytes_both_sides_sign_are_the_ones_in_the_fixture() {
             "computer": computer,
             "phone": phone,
             "public": BASE64.encode(public),
-            "enrol": {"prefix": BASE64.encode(ENROL), "message": BASE64.encode([ENROL, &message].concat()), "digits": digits(&message), "proof": hand.sign(ENROL, &message)},
+            "enrol": {"prefix": BASE64.encode(ENROL), "message": BASE64.encode([ENROL, &message].concat()), "salt": BASE64.encode([9u8; 32]), "digits": digits(&message, &[9u8; 32]), "proof": hand.sign(ENROL, &message)},
             "approve": {"prefix": BASE64.encode(APPROVE), "card": BASE64.encode(&card), "message": BASE64.encode([APPROVE, &card].concat()), "signature": hand.sign(APPROVE, &card)},
         });
         std::fs::write(&path, serde_json::to_string_pretty(&fixture).unwrap() + "\n").unwrap();
@@ -558,7 +566,7 @@ fn the_bytes_both_sides_sign_are_the_ones_in_the_fixture() {
     let public = data(&f["public"]);
     let message = enrol_message(&text(&f["computer"]), &text(&f["phone"]), &public);
     assert_eq!((data(&f["enrol"]["prefix"]).as_slice(), data(&f["enrol"]["message"])), (ENROL, [ENROL, &message].concat()));
-    assert_eq!(digits(&message), text(&f["enrol"]["digits"]));
+    assert_eq!(digits(&message, &data(&f["enrol"]["salt"])), text(&f["enrol"]["digits"]));
     assert!(public.len() == 65 && signature_holds(&text(&f["public"]), ENROL, &message, &text(&f["enrol"]["proof"])));
     let card = data(&f["approve"]["card"]);
     assert_eq!((data(&f["approve"]["prefix"]).as_slice(), data(&f["approve"]["message"])), (APPROVE, [APPROVE, &card].concat()));

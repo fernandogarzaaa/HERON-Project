@@ -3,6 +3,8 @@
     #[cfg(unix)]
     mod look_after;
     #[cfg(unix)]
+    mod share;
+    #[cfg(unix)]
     mod show;
     mod pieces;
     mod move_backup;
