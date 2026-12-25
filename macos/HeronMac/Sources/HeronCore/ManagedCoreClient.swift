@@ -131,6 +131,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func followUps(_ request: FollowUpRequest) async throws -> Data { try await current().followUps(request) }
     public func bills(_ request: BillRequest) async throws -> Data { try await current().bills(request) }
     public func inherit(_ request: InheritRequest) async throws -> Data { try await current().inherit(request) }
+    public func show(_ request: ShowRequest) async throws -> Data { try await current().show(request) }
     public func phones(_ request: PhoneRequest) async throws -> Data { try await current().phones(request) }
     public func incomingCalls(_ request: IncomingCallRequest) async throws -> Data { try await current().incomingCalls(request) }
     public func work(_ request: WorkRequest) async throws -> Data { try await current().work(request) }
