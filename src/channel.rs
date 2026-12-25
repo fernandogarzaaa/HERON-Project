@@ -305,7 +305,9 @@ impl ChannelStore {
             .file_name()
             .context("The channel spool path must include a file name")?;
         let path = parent.join(filename);
-        let text_key = crate::config::Config::database_key(&parent).ok();
+        // Without the key nothing here can be sealed or read, and a queue opened that way would
+        // store new text plain and give up the messages it holds. So it does not open.
+        let text_key = Some(crate::config::Config::database_key(&parent).context("the message queue was not opened, because the database key could not be read")?);
         // Never follow a pre-existing symlink to an arbitrary database or
         // chmod another file through a symlinked channels.db path.
         match std::fs::symlink_metadata(&path) {
@@ -1878,6 +1880,42 @@ mod tests {
         keyless.enqueue(&owner(), None, "no key here", "k", 100).unwrap();
         assert_eq!(raw_texts(&keyless, "channel_outbox"), ["no key here"]);
         assert_eq!(keyless.due(ChannelKind::Telegram, "bot-1", 100, 5).unwrap()[0].text, "no key here");
+    }
+
+    #[test]
+    fn the_queue_does_not_open_without_its_key_and_keeps_what_it_holds() {
+        use crate::config::test_vault;
+        let dir = tempfile::tempdir().unwrap();
+        // Two Heron folders with the same key in a credential store; the second stands for the
+        // first as another process finds it, while the credential store does not answer.
+        let folder = |name: &str| {
+            let home = dir.path().join(name);
+            std::fs::create_dir_all(&home).unwrap();
+            let home = dunce::canonicalize(&home).unwrap();
+            std::fs::write(home.join("heron.db"), b"").unwrap();
+            test_vault::enroll(&home);
+            test_vault::write(&home, "heron_db_key", KEY_A).unwrap();
+            home
+        };
+        let (first, second) = (folder("first"), folder("second"));
+        {
+            let store = ChannelStore::open(&first.join("channels.db")).unwrap();
+            store.enqueue(&owner(), None, "for your eyes only", "secret", 100).unwrap();
+            assert!(raw_texts(&store, "channel_outbox").iter().all(|t| crate::fieldcrypt::is_sealed(t)));
+        }
+        for name in ["channels.db", "channels.db-wal"] {
+            if first.join(name).exists() {
+                std::fs::copy(first.join(name), second.join(name)).unwrap();
+            }
+        }
+        let path = second.join("channels.db");
+        test_vault::set_unreadable(&second, "heron_db_key", true);
+        assert!(ChannelStore::open(&path).is_err(), "no queue without its key");
+        test_vault::set_unreadable(&second, "heron_db_key", false);
+        let store = ChannelStore::open(&path).unwrap();
+        let due = store.due(ChannelKind::Telegram, "bot-1", 100, 5).unwrap();
+        assert_eq!(due.len(), 1, "the message is still there");
+        assert_eq!(due[0].text, "for your eyes only");
     }
 
     #[test]
