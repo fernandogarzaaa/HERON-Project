@@ -318,7 +318,7 @@ pub(super) async fn start(command: &str, ctx: &ToolCtx, port: Option<u16>) -> Re
     } else {
         None
     };
-    let protect = if seatbelt { scan_workspace(&ctx.workspace).await } else { Default::default() };
+    let protect = if sandboxed { scan_workspace(&ctx.workspace).await } else { Default::default() };
     let scan_cut = protect.truncated;
     let egress = proxy.as_ref().map(|p| crate::sandbox::EgressRules { deny_ports: denied_ports(&ctx.cfg, p.port) });
     let sandbox = crate::sandbox::wrap(sandbox_cfg, &ctx.workspace, &crate::sandbox::Profile::Shell { grants, protect, egress, toolchain: toolchain.clone() });
@@ -367,7 +367,7 @@ pub(super) async fn start(command: &str, ctx: &ToolCtx, port: Option<u16>) -> Re
             cmd.env("PORT", port.to_string()).env("BROWSER", "none");
         }
         #[cfg(unix)]
-        cmd.process_group(0); // so a timeout kills the whole process tree, not just the shell
+        crate::util::own_session(cmd.as_std_mut()); // so a timeout kills the whole process tree, not just the shell
         match spawn_with_capability(&permit, &mut cmd) {
             Ok(child) => {
                 spawned = Some(child);
@@ -442,7 +442,7 @@ impl GroupGuard {
 impl Drop for GroupGuard {
     fn drop(&mut self) {
         if let Some(pgid) = self.0.filter(|p| *p > 1) {
-            // SAFETY: SIGKILL to the command's own process group, which `process_group(0)` made.
+            // SAFETY: SIGKILL to the command's own process group, which `own_session` made.
             unsafe {
                 libc::kill(-pgid, libc::SIGKILL);
             }
@@ -1674,14 +1674,16 @@ pub(crate) mod tests {
         let ws = tempfile::tempdir().unwrap();
         let ws = dunce::canonicalize(ws.path()).unwrap();
         let ctx = test_ctx(&cfg, &ws, "t");
-        let out = run(&json!({"command": "sleep 60 & echo $! > child.pid; wait", "timeout_secs": 1}), &ctx).await.unwrap();
+        // The child is known by what it writes: in a sandbox its number is the sandbox's own.
+        let out = run(&json!({"command": "(while :; do echo >> beats; sleep 0.05; done) & wait", "timeout_secs": 1}), &ctx).await.unwrap();
         assert!(out.starts_with("[timed out after 1s"), "{out}");
-        let pid: libc::pid_t = std::fs::read_to_string(ws.join("child.pid")).unwrap().trim().parse().unwrap();
-        let gone = (0..200).any(|_| {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            (unsafe { libc::kill(pid, 0) }) != 0
+        let beats = || std::fs::metadata(ws.join("beats")).unwrap().len();
+        let gone = (0..8).any(|_| {
+            let before = beats();
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            beats() == before
         });
-        assert!(gone, "the shell's background child {pid} outlived the timeout");
+        assert!(gone, "the shell's background child outlived the timeout");
     }
 
     #[tokio::test]

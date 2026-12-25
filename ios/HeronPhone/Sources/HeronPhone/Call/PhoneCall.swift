@@ -23,19 +23,25 @@ final class PhoneCall: AvatarVoice {
     private(set) var isConnecting = false
     /// The call goes on in the corner while the owner looks at something else.
     var isSmall = false
+    /// Nobody looks at the app, so what matters is said.
+    @ObservationIgnored var isOutOfSight = false
     private(set) var agent = "heron"
     private(set) var startedAt = Date.now
     /// The phrase the owner is saying now.
     private(set) var hearing = ""
     private(set) var lines: [Line] = []
     private(set) var isMuted = false
+    /// What the agent shows now. The conversation keeps it.
+    var card: CallCard?
+    /// The app is on a car's screen, so the owner is taken to be driving: nothing asks them to look at the phone.
+    var isInCar = false
     /// Why the call doesn't go as it should, or why it ended by itself.
     var note: String?
     /// The agent waits for a yes, which only the screen can give.
     var onAsk: ((String) -> Void)?
 
-    /// A call nobody speaks on for this long hangs up.
-    private static let quiet: TimeInterval = 300
+    /// A call nobody speaks on for this many minutes hangs up. A car's microphone is for talking only.
+    private var quiet: Int { isInCar ? 1 : 5 }
 
     private struct Piece { let text: String; let sound: Task<Spoken?, Never> }
     private struct Off: LocalizedError { var errorDescription: String? }
@@ -95,7 +101,7 @@ final class PhoneCall: AvatarVoice {
         self.agent = agent
         (isConnecting, isSmall, isMuted, hasAnswered, cutIn) = (true, false, false, false, false)
         isGivenUp = false
-        (note, session, hearing) = (nil, nil, "")
+        (note, session, hearing, card) = (nil, nil, "", nil)
         lines = []
     }
 
@@ -174,7 +180,7 @@ final class PhoneCall: AvatarVoice {
 
     private func endIfQuiet() {
         if isSpeaking || isAsking { lastSound = .now }
-        if Date.now.timeIntervalSince(lastSound) >= Self.quiet { end("Your call ended because nobody spoke for five minutes.") }
+        if Date.now.timeIntervalSince(lastSound) >= Double(quiet) * 60 { end("Your call ended because nobody spoke for \(isInCar ? "a minute" : "five minutes").") }
     }
 
     private static func recognizer() async throws -> SFSpeechRecognizer {
@@ -218,7 +224,7 @@ final class PhoneCall: AvatarVoice {
             return stopAnswer()
         }
         // A yes can't be given by voice, and sent on it would only end the work that waits.
-        if CallWords.isAssent(words), !model.needs(of: agent).isEmpty { return say("That needs your yes on the screen.") }
+        if CallWords.isAssent(words), !model.needs(of: agent).isEmpty { return say(isInCar ? "That needs your yes on the iPhone, once you've parked." : "That needs your yes on the screen.") }
         ask(phrase)
     }
 
@@ -241,13 +247,13 @@ final class PhoneCall: AvatarVoice {
         guard let line = model.line, model.mayTalk() else { return }
         _ = add(phrase.words, mine: true)
         let now = HostClock.nowMs()
-        let said = Said(text: phrase.words, agent: agent, session: session, start: phrase.startMs ?? now, end: now, interrupted: cutIn)
+        let said = Said(text: phrase.words, agent: agent, session: session, start: phrase.startMs ?? now, end: now, interrupted: cutIn, inCar: isInCar)
         (cutIn, note, isAsking) = (false, nil, true)
         // The computer ends the answer before this one by itself.
         asking?.cancel()
         asking = Task { [weak self] in
             do { for try await event in try await line.say(said) { self?.follow(event) } } catch {
-                if !Task.isCancelled { self?.note = PhoneModel.describe(error) }
+                if !Task.isCancelled { self?.failed(error) }
             }
             if !Task.isCancelled { self?.answered() }
         }
@@ -270,11 +276,24 @@ final class PhoneCall: AvatarVoice {
             if let ready = reply.next(flush: true) { say(ready) }
         case "approval":
             if let ready = reply.next(flush: true) { say(ready) }
-            say("I need your OK for that. It's on your screen.")
-            onAsk?(agent)
-        case "error": note = event.message ?? "\(name) could not finish this answer."
+            asksOwner()
+        case "call_card": card = event.card ?? card
+        case "error": failed(event.message ?? "\(name) could not finish this answer.")
         default: break
         }
+    }
+
+    /// Only the phone's screen can say yes. In the car it isn't even brought up.
+    private func asksOwner() {
+        guard !isInCar else { return say("I need your OK for that on your iPhone. Leave it until you've parked, and ask me again then if it's gone.") }
+        say(isOutOfSight ? "I need your OK for that. Open \(AppName.text) to answer." : "I need your OK for that. It's on your screen.")
+        onAsk?(agent)
+    }
+
+    /// The screen says what went wrong. In the car the voice does.
+    private func failed(_ why: String) {
+        note = why
+        if isInCar { say(why) }
     }
 
     private func write(_ text: String) {
@@ -284,12 +303,20 @@ final class PhoneCall: AvatarVoice {
         if let ready = reply.next() { say(ready) }
     }
 
+    private func failed(_ error: Error) {
+        failed(PhoneModel.describe(error))
+        if isOutOfSight { say("I couldn't get an answer. Your computer may be out of reach.") }
+    }
+
     private func answered() {
         if let ready = reply.next(flush: true) { say(ready) }
         (isAsking, hasAnswered) = (false, true)
     }
 
     // MARK: Speaking
+
+    /// The open app has a question, and nobody sees it.
+    func pointToPhone() { say(isInCar ? "I need to ask you something on your iPhone. Leave it until you've parked." : "I need to ask you something. Open \(AppName.text) to answer.") }
 
     /// Says it after whatever is being said.
     private func say(_ text: String) {

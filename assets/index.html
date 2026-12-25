@@ -686,6 +686,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
       <div class="fail" id="c-err" role="alert" hidden></div>
     </form>
     <h3 class="part">Past calls</h3>
+    <p class="note" id="c-past-note" role="status" hidden></p>
     <div id="c-past"></div>
     <h3 class="part" id="c-server-h">Your meeting server</h3>
     <form class="src" id="c-server">
@@ -731,7 +732,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 
   <section class="view page" id="v-onboarding" hidden><div class="col">
     <h2>Help Heron get to know you</h2>
-    <p>The more Heron knows about you and your world, the more it can do without being told. Everything you connect is read-only and is indexed on this computer. Nothing is sent to your AI model until you press “Learn from it”.</p>
+    <p>The more Heron knows about you and your world, the more it can do without being told. Everything you connect is read-only and is indexed on this computer. When a request needs it, Heron looks things up there, and what it finds goes to your AI model with the conversation. “Learn from it” also sends excerpts so Heron can remember lasting facts.</p>
     <ol class="steps">
       <li id="ob-model"><h3>Connect an AI model</h3><p id="ob-model-st"></p><div class="row" id="ob-model-row" style="display:flex;gap:8px;flex-wrap:wrap"></div></li>
       <li id="ob-about"><h3>Tell Heron about yourself</h3><p>A few sentences are enough. You can change or remove any of it later under Memory.</p>
@@ -895,6 +896,8 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
       <label class="field" data-for="http"><span>API key</span><input id="s-key" type="password" autocomplete="off"><small id="s-keynote"></small></label>
       <label class="field" data-for="http"><span>Backup models</span><input id="s-fallback" placeholder="none"><small>Used in order if the main model is unavailable. Separate with commas.</small></label>
       <label class="field"><span>Model for background work</span><input id="s-fast" placeholder="same as main model"><small>A cheaper model for summaries and learning about you.</small></label>
+      <label class="pick"><input type="checkbox" id="s-switch"><div>Use another account when one can’t answer<span>If a key expires, credit runs out or a provider is down, the next AI account you connected answers instead. That account’s provider may charge you for it.</span></div></label>
+      <p class="st" id="s-trouble" role="status" hidden></p>
       </section>
       <section class="sec" id="set-persona">
       <h3>Personality</h3>
@@ -1210,7 +1213,7 @@ function newTurn(into = thread) {
     ask(ev) {
       const askTitle = t => ev.bot ? askTitleOf(t).replace('Heron', ev.bot) : askTitleOf(t);
       const box = el('div', 'ask' + (['DANGEROUS', 'sensitive'].includes(ev.risk) && !['save_automation', 'update_persona', 'save_skill'].includes(ev.tool) ? ' danger' : '')); box.setAttribute('role', 'alertdialog'); box.setAttribute('aria-label', askTitle(ev.tool));
-      box.append(el('h3', '', askTitle(ev.tool)));
+      const h = el('h3', '', askTitle(ev.tool)); box.append(h);
       const standing = ['save_automation', 'update_persona', 'save_skill'].includes(ev.tool);
       if (standing) box.append(el('p', 'why', 'This changes what Heron does from now on, so it always needs your OK. Read it through before allowing.'));
       else if (ev.risk === 'DANGEROUS') box.append(el('p', 'warn', 'This could delete data, reach outside your folder, or be hard to undo.'));
@@ -1227,7 +1230,9 @@ function newTurn(into = thread) {
       if (ev.can_session ?? ev.can_always) { const here = el('button', 'link', ev.tool === 'web_search' ? 'Allow searches for this conversation' : 'Allow for this conversation'); here.onclick = () => answer('session', ev.tool === 'shell' ? 'You allowed this, and the same command for the rest of this conversation.' : 'You allowed this, and the same kind of action for the rest of this conversation.'); wider.append(here); }
       if (ev.can_always) { const al = el('button', 'link', ev.tool === 'shell' ? `Always allow “${ev.always_rule.replace(/^shell:/, '').replace(/ \*$/, '')}” commands` : 'Always allow this kind of action'); al.onclick = () => answer('always', 'You allowed this, and similar actions from now on.'); wider.append(al); }
       const no = el('button', 'btn quiet', "Don't allow"); no.onclick = () => answer('deny', "You didn't allow this.");
-      row.append(no); box.append(row); if (wider.childElementCount) box.append(wider); track().append(box); yes.focus();
+      row.append(no); box.append(row); if (wider.childElementCount) box.append(wider); track().append(box);
+      // The keyboard never lands on a button, and stays where someone is writing. The question is read out there instead.
+      const at = document.activeElement; if (at?.matches('input, textarea, select, [contenteditable]')) h.setAttribute('role', 'alert'); else { box.tabIndex = -1; box.focus(); }
     },
     fail(msg) { const f = el('div', 'fail'); f.append(el('b', '', 'Heron could not finish. '), document.createTextNode(msg)); if (/key|401|403/i.test(msg)) { const b = el('button', 'btn quiet', 'Open settings'); b.style.marginLeft = '10px'; b.onclick = () => show('settings'); f.append(b); } turn.append(f); },
   };
@@ -1468,7 +1473,7 @@ async function watch(open, only, next) {
         else if (ev.type === 'approval') { if (asked.has(ev.id)) continue; turn.ask(ev); teamWaits(ev.bot, true); }
         else if (ev.type === 'approval_resolved' || ev.type === 'approval_parked') teamWaits(null, false);
         else if (ev.type === 'notice') turn.note(ev.text);
-        else if (ev.type === 'model' && !team) turn.note(`Using ${ev.name}: ${ev.why}.`);
+        else if (ev.type === 'model' && !team) turn.note(`Using ${ev.name || 'another model'}: ${ev.why}.`);
         else if (ev.type === 'learned') turn.note('Saved to memory: ' + ev.items.join(' / '));
         else if (ev.type === 'error') { turn.done(); turn.fail(ev.message); mood('error'); finished = stopped = true; if (abortCtl === requestCtl) setBusy(false); }
         else if (ev.type === 'cancelled') { turn.done(); turn.note('Stopped.'); finished = stopped = true; if (abortCtl === requestCtl) setBusy(false); }
@@ -1745,7 +1750,7 @@ function renderAccounts() {
   const box = $('#m-list'); box.replaceChildren(); if (!ag.accounts.length) box.append(el('p', 'note', 'No accounts yet. Heron uses the model in Settings.'));
   for (const a of ag.accounts) {
     const c = el('div', 'src'); c.append(el('h4', '', a.name)); const st = el('p', 'st', `${a.provider_name} · ${a.model || 'default model'}`); c.append(st);
-    if (a.blocked) c.append(el('div', 'fail', a.blocked)); if (a.limited_until) c.append(el('p', 'st', `At its limit until ${fmtTime(a.limited_until)}. Another account stands in for it.`));
+    if (a.blocked) c.append(el('div', 'fail', a.blocked)); if (a.limited_until) c.append(el('p', 'st', `At its limit until ${fmtTime(a.limited_until)}. Another account stands in for it.`)); if (a.trouble) c.append(el('p', 'st', `${a.name} ${a.trouble}. Another account answers when it can.`));
     const note = el('div'); note.setAttribute('role', 'status'); const r = el('div', 'row');
     const act = (text, fn) => { const b = el('button', 'btn quiet', text); b.onclick = async () => { b.disabled = true; note.className = 'st'; note.textContent = 'One moment…'; try { await fn(note); } catch (e) { note.className = 'fail'; note.textContent = e.message; } b.disabled = false; }; r.append(b); };
     for (const m of ag.clis.find(x => a.cli && x.id === a.provider)?.sign_in || []) act('Sign in with ' + m.label, n => signIn(a, m.id, n));
@@ -1847,7 +1852,9 @@ function pastCall(c) {
     if (!c.notes) box.append(act(el('button', 'btn quiet', 'Write the notes again'), 'notes'));
     if (!c.server_copy_deleted) box.append(el('small', '', 'Your meeting server still has its own copy of this call.'));
   }
-  box.append(err); return box;
+  const del = el('button', 'btn quiet stop', 'Delete'); del.type = 'button'; del.setAttribute('aria-label', `Delete the ${c.place} call from ${fmtTime(c.started_at)}`);
+  del.onclick = async () => { if (!confirm('Delete this call? Its notes, suggested tasks and what was said go from this computer. Tasks you already added stay.')) return; del.disabled = true; say(err, ''); try { const r = await api('/calls/' + c.id, { method: 'DELETE' }); await loadCalls(); if (!r.server_copy_deleted) say($('#c-past-note'), 'Deleted here. Your meeting server may still have its own copy.'); } catch (er) { say(err, er.message); del.disabled = false; } };
+  box.append(del, err); return box;
 }
 $('#c-join').onsubmit = async e => { e.preventDefault(); const err = $('#c-err'), go = $('#c-go'); say(err, ''); go.disabled = true;
   try { await api('/calls', { method: 'POST', body: { link: $('#c-link').value.trim(), agent_id: $('#c-agent').value, brief: $('#c-brief').value.trim() } }); $('#c-link').value = $('#c-brief').value = ''; } catch (er) { say(err, er.message); }
@@ -1888,7 +1895,7 @@ function sourceCard(name, st, info) {
   if (on && name !== 'computer') { const learn = el('button', 'btn', 'Learn from it'); learn.type = 'button'; learn.disabled = info.demo || !info.has_model && !info.demo; learn.title = learn.disabled ? 'Connect an AI model first' : ''; learn.onclick = () => busy(learn, 'Reading…', async () => { const r = await api(`/sources/${name}/learn`, { method: 'POST' }); return r.learned.length ? r.learned : ['Nothing new worth remembering.']; }); row.append(learn); }
   if (on) { const off = el('button', 'btn quiet', 'Disconnect and forget'); off.type = 'button'; off.onclick = () => { if (confirm(`Disconnect ${def.title.toLowerCase()} and forget everything Heron indexed and learned from it?`)) busy(off, 'Removing…', async () => { await api('/sources/' + name, { method: 'DELETE' }); return null; }); }; row.append(off); }
   form.append(row); c.append(form);
-  if (on && name !== 'computer') c.append(el('small', '', 'Learning sends excerpts to your AI model, which picks out lasting facts about people, projects and commitments. Until then everything stays on this computer.'));
+  if (on && name !== 'computer') c.append(el('small', '', 'Learning sends excerpts to your AI model, which picks out lasting facts about people, projects and commitments. Without it, Heron still looks things up here when a request needs it, and what it finds goes to your AI model.'));
   const m = obMessages[name];
   if (m?.err) c.append(el('div', 'fail', m.err));
   if (m?.ok) { const ul = el('ul'); for (const item of m.ok) ul.append(el('li', '', item)); c.append(ul); }
@@ -2021,7 +2028,7 @@ async function loadMemory() {
   const names = { profile: 'About me', preference: 'Preference', workflow: 'How I like things done', project: 'Project', person: 'Person', fact: 'Fact' };
   if (!items.length) blank(list, q ? `Nothing in memory matches “${q}”.` : 'Nothing remembered yet. Tell Heron about yourself, or add something above.');
   const from = { email: 'your email', calendar: 'your calendar', documents: 'your documents', observed: 'watching your folder', computer: 'looking around this computer' };
-  for (const m of items) { const li = row([el('span', 'kind', names[m.kind] || m.kind), document.createTextNode(m.content)], m.confirmed ? `${({ user: 'You added this', onboarding: 'You told Heron while getting set up', agent: 'Heron saved this during a conversation', auto: 'Heron picked this up from a conversation' })[m.source] || 'Saved'}, ${fmtTime(m.updated_at)}${m.uses === 0 && Date.now() / 1000 - m.updated_at > 30 * 86400 ? '. Not used in over a month' : ''}` : `Picked up from ${from[m.source] || 'outside'}, not confirmed by you. Heron treats it as possibly wrong.`, async () => { await api('/memories/' + m.id, { method: 'DELETE' }); loadMemory(); refreshState(); }, 'Forget');
+  for (const m of items) { const li = row([el('span', 'kind', names[m.kind] || m.kind), document.createTextNode(m.content)], m.confirmed ? `${({ user: 'You added this', onboarding: 'You told Heron while getting set up', agent: 'Heron saved this during a conversation', auto: 'Heron picked this up from a conversation' })[m.source] || 'Saved'}, ${fmtTime(m.updated_at)}${m.uses === 0 && Date.now() / 1000 - m.updated_at > 30 * 86400 ? '. Not used in over a month' : ''}` : `Picked up from ${from[m.source] || 'outside'}, not confirmed by you. Heron treats it as possibly wrong.${m.corrects ? ` Confirming it replaces “${m.corrects}”.` : ''}`, async () => { await api('/memories/' + m.id, { method: 'DELETE' }); loadMemory(); refreshState(); }, 'Forget');
     if (!m.confirmed) { const ok = el('button', 'x', 'Confirm'); ok.style.color = 'var(--ok)'; ok.onclick = async () => { await api(`/memories/${m.id}/confirm`, { method: 'POST' }); loadMemory(); }; li.insertBefore(ok, li.lastChild); }
     list.append(li); }
 }
@@ -2344,9 +2351,10 @@ async function loadSettings() {
   $('#s-base').value = s.base_url; $('#s-model').value = s.model; $('#s-fallback').value = s.fallback_models; $('#s-fast').value = s.fast_model; $('#s-key').value = '';
   const prov = $('#s-provider'); if (prov.options.length === 1 && s.providers) { for (const p of s.providers) { const o = document.createElement('option'); o.value = p.id; o.textContent = `${p.name} — ${p.auth}`; prov.append(o); } }
   prov.value = s.provider || 'http'; $('#s-cli-command').value = s.cli_command || ''; $('#s-cli-model').value = s.cli_model || ''; providerFields();
+  $('#s-switch').checked = s.switch_accounts; $('#s-trouble').hidden = !s.model_trouble; $('#s-trouble').textContent = s.model_trouble ? `This model’s provider ${s.model_trouble}. ${s.switch_accounts ? 'Another account you connected answers when it can.' : ''}` : '';
   $('#s-key').placeholder = s.key_source === 'none' ? 'Paste your key' : 'Leave empty to keep the current key';
   const where = s.secret_storage;
-  $('#s-keynote').textContent = s.base_url === 'demo' ? 'Demo mode needs no key.' : { environment: 'A key is already set through an environment variable on this computer.', saved: `A key is saved in ${where}. It is never shown again or sent anywhere except to the service above.`, none: `Kept in ${where}. Not needed for models running locally, like Ollama.` }[s.key_source];
+  $('#s-keynote').textContent = s.base_url === 'demo' ? 'Demo mode needs no key.' : { environment: 'Heron is using a key it found in an environment variable on this computer, not one entered here. Paste a key to use yours instead.', saved: `A key is saved in ${where}. It is never shown again or sent anywhere except to the service above.`, none: `Kept in ${where}. Not needed for models running locally, like Ollama.` }[s.key_source];
   document.querySelectorAll('#s-mode input').forEach(r => r.checked = r.value === s.mode); daemonMode(s.daemon_mode);
   $('#s-sandbox').textContent = state.sandbox && state.sandbox !== 'none' ? 'Commands run inside a sandbox on this computer: they can change files only in your working folder, and cannot read Heron\'s own data or your key folders, whatever the command says.' : (state.os === 'windows' ? 'Commands are not sandboxed on Windows yet, so the approval settings above are the safeguard.' : 'No sandbox is available on this computer (on Linux, install bubblewrap), so the approval settings above are the safeguard.');
   loadPhone().catch(() => {});
@@ -2387,7 +2395,7 @@ function daemonMode(saved) { const pick = $('#s-daemon'); pick.querySelector('[d
   pick.value = saved; pick.dataset.was = saved; }
 const chosenDaemonMode = () => { const pick = $('#s-daemon'); return pick.value === pick.dataset.was ? undefined : pick.value; };
 $('#settings').onsubmit = async e => { e.preventDefault(); const err = $('#s-err'); err.hidden = true; $('#s-saved').textContent = '';
-  try { await api('/settings', { method: 'POST', body: { base_url: $('#s-base').value, model: $('#s-model').value, fallback_models: $('#s-fallback').value, fast_model: $('#s-fast').value, provider: $('#s-provider').value, cli_command: $('#s-cli-command').value, cli_model: $('#s-cli-model').value, api_key: $('#s-key').value, mode: $('#s-mode input:checked')?.value, daemon_mode: chosenDaemonMode(), auto_memory: $('#s-auto').checked, neural_memory: $('#s-neural').checked, browser_visible: $('#s-browser').checked, workspace: $('#s-ws').value } });
+  try { await api('/settings', { method: 'POST', body: { base_url: $('#s-base').value, model: $('#s-model').value, fallback_models: $('#s-fallback').value, fast_model: $('#s-fast').value, provider: $('#s-provider').value, cli_command: $('#s-cli-command').value, cli_model: $('#s-cli-model').value, switch_accounts: $('#s-switch').checked, api_key: $('#s-key').value, mode: $('#s-mode input:checked')?.value, daemon_mode: chosenDaemonMode(), auto_memory: $('#s-auto').checked, neural_memory: $('#s-neural').checked, browser_visible: $('#s-browser').checked, workspace: $('#s-ws').value } });
     $('#s-saved').textContent = 'Settings saved'; await refreshState(); loadSettings(); }
   catch (er) { err.textContent = er.message; err.hidden = false; } };
 

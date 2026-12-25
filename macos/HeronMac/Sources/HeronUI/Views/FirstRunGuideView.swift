@@ -51,7 +51,7 @@ public struct FirstRunView: View {
         .task(id: job.needsSettling) { await job.settle() }
         // The same question, in the same sheet, as everywhere else in the app.
         .sheet(item: Binding(get: { model.chat.liveApproval }, set: { _ in })) { request in
-            ApprovalSheetView(request: request, avatarStyle: model.preferences.avatarStyle, agentName: model.agentName) { decision in
+            ApprovalSheetView(request: request, avatarStyle: model.preferences.avatarStyle, agentName: model.agentName, problem: model.chat.answerProblem) { decision in
                 Task { await job.answer(decision) }
             }
             .interactiveDismissDisabled(true)
@@ -374,6 +374,7 @@ public struct FirstRunView: View {
                         }
                     }
                 }
+                if let error = store.error { problem(error) }
                 HStack {
                     Spacer()
                     Button("Go to Heron") { Task { await model.finishFirstRun() } }.buttonStyle(HButtonStyle(.primary)).keyboardShortcut(.defaultAction)

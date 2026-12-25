@@ -108,6 +108,9 @@ pub(super) async fn delete_session(State(st): super::S, Path(id): Path<String>) 
     if st.running.lock().unwrap().contains_key(&id) {
         return Err(super::ApiError(StatusCode::CONFLICT, "Stop the running reply before deleting this conversation.".into()));
     }
+    if st.app.unattended.contains(&id) {
+        return Err(super::ApiError(StatusCode::CONFLICT, "Heron is still working in this conversation. Delete it when the work is done.".into()));
+    }
     if crate::project_copy::of(&st.app.store, &id)?.is_some_and(|c| c.state == crate::project_copy::State::Open) {
         return Err(super::ApiError(StatusCode::CONFLICT, "This conversation has its own copy of a project. Throw the copy away first, then delete the conversation.".into()));
     }
@@ -212,6 +215,14 @@ pub(super) struct ChatBody {
     /// base64 ([`crate::senses::parse`]).
     #[serde(default)]
     attachments: Vec<Value>,
+    /// The words may be someone else's: a job at a place that an agent proposed after it read
+    /// something from outside. The new conversation is marked before its first turn. This only ever
+    /// adds the mark.
+    #[serde(default)]
+    outside: bool,
+    /// The phone it was written on. Never read from the message itself.
+    #[serde(skip)]
+    pub(super) phone: Option<String>,
 }
 
 pub(super) fn session_busy() -> Response {
@@ -225,6 +236,9 @@ pub(super) async fn chat(State(st): super::S, Json(body): Json<ChatBody>) -> std
 /// A message the owner typed, here (`Turn::Typed`) or on a paired phone (`Turn::Phone`).
 pub(super) fn send_message(st: &Arc<super::ServerState>, body: ChatBody, turn: Turn) -> std::result::Result<Response, super::ApiError> {
     let phone = turn == Turn::Phone;
+    if body.outside && body.session_id.is_some() {
+        return Err(super::bad("A job from outside starts a conversation of its own."));
+    }
     let shared = crate::senses::parse(&body.attachments).map_err(|e| super::bad(&e))?;
     let mut message = body.message.trim().to_string();
     if message.is_empty() {
@@ -238,14 +252,10 @@ pub(super) fn send_message(st: &Arc<super::ServerState>, body: ChatBody, turn: T
         return Err(super::ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
     }
     if let Some(id) = body.session_id.as_deref().filter(|id| crate::team::is_team(&st.app.store, id)) {
-        // A team's bots run at the desktop's settings, which a phone's message may not use.
-        if phone {
-            return Err(super::ApiError(StatusCode::FORBIDDEN, "Write to a team at the Mac for now. From the phone you can write to Heron or to one agent.".into()));
-        }
-        return super::team::message(st, id, &message, shared);
+        return super::team::message(st, id, &message, shared, phone);
     }
     if phone && body.session_id.as_deref().is_some_and(|id| crate::team::is_member(&st.app.store, id)) {
-        return Err(super::bad("This belongs to a team. Write to the team's chat at the Mac."));
+        return Err(super::bad("This belongs to a team. Write in the team's chat."));
     }
     let from = if phone { crate::agent::Origin::Phone } else { crate::agent::Origin::User };
     let route = crate::agents::route_chat(&st.app.store, body.session_id.as_deref(), &message, body.agent.as_deref(), from).map_err(|e| {
@@ -258,6 +268,10 @@ pub(super) fn send_message(st: &Arc<super::ServerState>, body: ChatBody, turn: T
             super::ApiError(StatusCode::BAD_REQUEST, msg)
         }
     })?;
+    if body.outside {
+        Session::mark_words_outside(&st.app.store, &route.session_id)?;
+    }
+    crate::reach::for_home(&st.app.cfg().home).message_from(&route.session_id, body.phone.as_deref());
     // A waiting message is read by the run in progress, at that run's settings, so a phone's never waits.
     let while_busy = body.while_busy.filter(|_| shared.is_empty() && !phone);
     if let Some(when) = while_busy {
@@ -265,7 +279,7 @@ pub(super) fn send_message(st: &Arc<super::ServerState>, body: ChatBody, turn: T
             return Ok(kept);
         }
     }
-    if st.running.lock().unwrap().contains_key(&route.session_id) {
+    if st.running.lock().unwrap().contains_key(&route.session_id) || st.app.unattended.contains(&route.session_id) {
         return Ok(session_busy());
     }
     let mut session = Session::load(&st.app.store, &route.session_id).map_err(|e| super::ApiError(StatusCode::NOT_FOUND, e.to_string()))?;
@@ -544,7 +558,7 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     // The frame ends before the outcome is published, so a protected-file notice reaches the stream.
     let sink = st.app.sink_for(&sid, &run_id);
     let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.folder_for(&sid).unwrap_or_else(|_| st.app.workspace.clone()), st.app.store.clone(), sink.clone());
-    st.app.snapshot_run(&run_id);
+    st.app.snapshot_run(&run_id).await;
     let turned = super::inherit::run_turn(&st, &agent, &mut session, &message, &sink, &run_id, matches!(turn, Turn::Typed | Turn::Phone | Turn::Spoken | Turn::PhoneCall));
     let outcome = crate::agent::in_run(frame, turned).await;
     drop(asked);
@@ -563,7 +577,18 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
         // What broke this reply would likely break the next one too.
         hold_waiting(&st, &sid, &run_id);
     }
-    st.app.publish_outcome(&sid, &run_id, outcome.as_deref());
+    // On a phone's call the reply is heard, so a model that could not be used is said in one sentence.
+    let on_call = match (&outcome, turn) {
+        (Err(e), Turn::PhoneCall) => crate::events::call_failure_json(e, st.app.events.has_said(&run_id)),
+        _ => None,
+    };
+    match on_call {
+        Some((say, error)) => {
+            st.app.events.publish(&sid, &run_id, say);
+            st.app.events.publish(&sid, &run_id, error);
+        }
+        None => st.app.publish_outcome(&sid, &run_id, outcome.as_deref()),
+    }
     // Nothing is learned from a spoken turn or from a pull request's findings: neither is the owner's typing.
     if let (Ok(text), Turn::Typed | Turn::Phone | Turn::SelfStarted) = (&outcome, turn) {
         let learned = agent.learn(&session, &message, text).await;
@@ -595,6 +620,7 @@ pub(super) async fn ask(State(st): super::S, peer: Option<axum::Extension<Connec
     let title = crate::util::preview(&message, 60);
     let mut session = crate::agent::Session::create_with_origin(&st.app.store, &title, if remote { crate::agent::Origin::Phone } else { crate::agent::Origin::User })?;
     let sid = session.id.clone();
+    let _held = (st.app.runs.hold(&sid), st.app.unattended.hold(&sid));
     let run_id = crate::events::new_run_id();
     st.app.publish_run_start(&sid, &run_id);
     let origin = if remote { "Phone" } else { "Shortcuts" };
@@ -606,8 +632,8 @@ pub(super) async fn ask(State(st): super::S, peer: Option<axum::Extension<Connec
     }
     let sink = st.app.sink_for(&sid, &run_id);
     let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.workspace.clone(), st.app.store.clone(), sink.clone());
-    st.app.snapshot_run(&run_id);
-    let outcome = crate::agent::in_run(frame, agent.run_turn(&mut session, &message, &sink)).await;
+    st.app.snapshot_run(&run_id).await;
+    let outcome = crate::agent::in_run(frame, crate::llm::standby::run(crate::llm::standby::Rule { attended: true, ..Default::default() }, agent.run_turn(&mut session, &message, &sink))).await;
     st.app.publish_outcome(&sid, &run_id, outcome.as_deref());
     st.app.publish_run_end(&sid, &run_id);
     let reply = outcome.map_err(|e| super::ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
@@ -703,6 +729,8 @@ pub(super) async fn stop_run(st: &Arc<super::ServerState>, sid: &str, for_a_call
     let (st, sid) = (st.clone(), sid.to_string());
     let ended = tokio::spawn(async move {
         let _ = handle.await;
+        // A team the owner stopped must not count as one a restart cut off.
+        super::team::note_stopped(&st, &sid);
         // An approval that step registered after the ones above were cleared goes too.
         let late: Vec<(String, super::PendingApproval)> = {
             let mut approvals = st.approvals.lock().unwrap();

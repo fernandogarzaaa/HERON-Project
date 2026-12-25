@@ -21,6 +21,7 @@ public struct SettingsView: View {
             .task { await model.settings.load(); await model.persona.load() }
         }
         .environment(\.heronURLOpener, model.urlOpener)
+        .modifier(AsksBeforeOpeningLinks(opener: model.urlOpener))
         .environment(\.agentFaces, model.looks.shown)
     }
 }
@@ -34,6 +35,9 @@ struct SettingsTabContent: View {
     var body: some View {
         HScroll {
             VStack(alignment: .leading, spacing: Spacing.s5) {
+                if let problem = model.settings.error {
+                    Text(problem).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                }
                 switch tab {
                 case .general: GeneralTab(model: model)
                 case .heron: PersonaTab(model: model)
@@ -69,6 +73,17 @@ private struct GeneralTab: View {
                 }
                 Text("Heron reads and writes here. Folders that hold secrets are refused in every mode.").font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
+            group("While you are away") {
+                Toggle("Keep working while I'm away", isOn: Binding(get: { model.keepWorking.isOn }, set: { on in Task { await model.keepWorking.set(on) } }))
+                Text("Your agents, bot teams and schedules go on after you close the window. The Mac stays awake while it is plugged in, and the screen can turn off.")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2)
+                Text("It can't work while the Mac sleeps: with a MacBook's lid closed (unless it is plugged in and uses an external display), or on battery. Teams pause then and go on when the Mac wakes. After a restart they go on once you sign in. Quitting Heron stops them.")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2)
+                if model.keepWorking.isOn { awayNotes }
+                if let error = model.keepWorking.error {
+                    Text(error).font(HeronFont.callout).foregroundStyle(theme.danger)
+                }
+            }
             group("Startup") {
                 Toggle("Launch Heron at login", isOn: Binding(get: { model.settings.launchAtLogin }, set: { on in Task { await model.settings.setLaunchAtLogin(on) } }))
                 Text("Keeps the scheduler running after you quit. A job that needs a subscription login still waits until you allow that.")
@@ -77,6 +92,8 @@ private struct GeneralTab: View {
                     Text(error).font(HeronFont.callout).foregroundStyle(theme.danger)
                 }
                 Toggle("Show Heron in the menu bar", isOn: Bindable(model.preferences).showMenuBarExtra)
+                    .disabled(model.keepWorking.isOn)
+                    .help(model.keepWorking.isOn ? "Shown while “Keep working while I'm away” is on." : "")
                 Text("The menu bar item keeps Heron, and its schedules, running when you close the window.").font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
             group("Conversations") {
@@ -105,8 +122,32 @@ private struct GeneralTab: View {
                     Text("Another Heron holds the phone connection.").font(HeronFont.callout).foregroundStyle(theme.ink2)
                 }
             }
+            MoveBackupView(store: model.moveBackup, restart: { model.restartCore?() })
+            CrashReportsView(store: model.crashReports)
         }
-        .task { await model.settings.refreshLaunchAtLogin() }
+        .task { await model.settings.refreshLaunchAtLogin(); await model.keepWorking.load() }
+    }
+
+    /// What still stands in the way while the switch is on.
+    @ViewBuilder private var awayNotes: some View {
+        if !model.keepWorking.isPluggedIn {
+            Label("On battery, so this Mac may sleep. Plug it in to keep it awake.", systemImage: "battery.50percent")
+                .font(HeronFont.callout).foregroundStyle(theme.ink)
+        }
+        if !model.keepWorking.opensAtLogin {
+            HStack(alignment: .firstTextBaseline) {
+                Label("Heron won't open after a restart until you allow it in Login Items.", systemImage: "arrow.clockwise")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink)
+                Button("Open Login Items…") { model.keepWorking.openLoginItems() }.buttonStyle(HButtonStyle(.link))
+            }
+        }
+        if model.settings.settings?.allowSubscriptionUnattended == false {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Schedules, and teams after a restart, wait for you when they use a subscription login.")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2)
+                Button("Permissions…") { model.openSettings(.permissions) }.buttonStyle(HButtonStyle(.link))
+            }
+        }
     }
 
     private func chooseFolder() {
@@ -148,6 +189,9 @@ private struct PersonaTab: View {
             HStack {
                 Button("Save") { Task { await persona.save() } }.buttonStyle(HButtonStyle(.primary)).disabled(!persona.canSave)
                 if persona.saved && !persona.isDirty { Label("Saved", systemImage: "checkmark").foregroundStyle(theme.ok) }
+            }
+            if let problem = persona.loadState.failureText {
+                Text(problem).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
             }
             Divider().overlay(theme.hairline)
             VStack(alignment: .leading, spacing: Spacing.s2) {
@@ -198,6 +242,10 @@ private struct ModelTab: View {
         let store = model.settings
         VStack(alignment: .leading, spacing: Spacing.s4) {
             APIKeyModelSection(model: model)
+            if let trouble = store.settings?.modelTrouble {
+                Text("Your main model's provider \(trouble). \(store.settings?.switchAccounts == true ? "Another account you connected answers when it can." : "")")
+                    .font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+            }
             RowGroup {
                 ForEach(Array(store.providers.enumerated()), id: \.element.id) { i, p in
                     if i > 0 { RowDivider() }
@@ -228,6 +276,13 @@ private struct ModelTab: View {
                 .font(HeronFont.callout).foregroundStyle(theme.ink2)
             if let active = store.activeCLIProvider {
                 CLIModelField(store: store, providerName: active.displayName)
+            }
+            if let on = store.settings?.switchAccounts {
+                VStack(alignment: .leading, spacing: Spacing.s1) {
+                    Toggle("Use another account when this one can't answer", isOn: Binding(get: { on }, set: { v in Task { await store.setSwitchAccounts(v) } }))
+                    Text("Only accounts you connected under Agents. The one that answers gets the conversation, and it may charge by use.")
+                        .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                }
             }
             VStack(alignment: .leading, spacing: Spacing.s1) {
                 Toggle("Let schedules use a subscription login", isOn: Binding(get: { store.settings?.allowSubscriptionUnattended ?? false },

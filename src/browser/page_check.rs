@@ -22,7 +22,7 @@ const QUIET: Duration = Duration::from_millis(500);
 const WHOLE_CHECK: Duration = Duration::from_secs(90);
 const MAX_STEPS: usize = 12;
 const MAX_PROBLEMS: usize = 25;
-/// The number a step's item gets, above every number [`LOOK`] gives.
+/// The number a step's item gets, above every number [`LOOK`] gives here.
 const STEP_ITEM: i64 = 1_000_000;
 
 /// What the page did while it was open.
@@ -325,6 +325,15 @@ fn pictures() -> &'static Mutex<HashMap<String, ImagePart>> {
     PICTURES.get_or_init(Default::default)
 }
 
+/// Keep the screen of a virtual machine for the conversation's next model call.
+pub fn keep_vm_picture(session_id: &str, image: ImagePart) {
+    pictures().lock().unwrap_or_else(|e| e.into_inner()).insert(format!("vm:{session_id}"), image);
+}
+
+pub fn take_vm_picture(session_id: &str) -> Option<ImagePart> {
+    take_picture(&format!("vm:{session_id}"))
+}
+
 pub fn take_picture(session_id: &str) -> Option<ImagePart> {
     pictures().lock().unwrap_or_else(|e| e.into_inner()).remove(session_id)
 }
@@ -332,15 +341,32 @@ pub fn take_picture(session_id: &str) -> Option<ImagePart> {
 /// Stands in the transcript for a picture, which is only ever in memory.
 pub const PICTURE: &str = "[picture of the page, as page_check saw it]";
 const OLD_PICTURE: &str = "[an earlier picture of the page, no longer attached]";
+/// The same for the screen of a virtual machine.
+const VM_PICTURE: &str = "[picture of the virtual machine's screen, as vm_gui saw it]";
+const OLD_VM_PICTURE: &str = "[an earlier picture of the virtual machine's screen, no longer attached]";
+
+/// Whether a message holds a picture that a tool took, of a page or a virtual machine.
+pub fn is_tool_picture(message: &crate::llm::Message) -> bool {
+    message.text().contains(PICTURE) || message.text().contains(VM_PICTURE)
+}
+
+/// The message that carries a virtual machine's screen to the model. Anything can be on it.
+pub fn vm_picture_message(earlier: &mut [crate::llm::Message], image: ImagePart) -> crate::llm::Message {
+    message_with(earlier, image, VM_PICTURE, OLD_VM_PICTURE, Some("vm_gui"))
+}
 
 /// The message that carries a page's picture to the model. Only the newest one is sent along, so
 /// a long round of changes and checks does not pay for every picture again at each step.
 pub fn picture_message(earlier: &mut [crate::llm::Message], image: ImagePart, outside: bool) -> crate::llm::Message {
-    for m in earlier.iter_mut().filter(|m| !m.images.is_empty() && m.text().contains(PICTURE)) {
+    message_with(earlier, image, PICTURE, OLD_PICTURE, outside.then_some(TOOL))
+}
+
+fn message_with(earlier: &mut [crate::llm::Message], image: ImagePart, label: &str, old: &str, outside: Option<&str>) -> crate::llm::Message {
+    for m in earlier.iter_mut().filter(|m| !m.images.is_empty() && m.text().contains(label)) {
         m.images.clear();
-        m.content = Some(m.text().replace(PICTURE, OLD_PICTURE));
+        m.content = Some(m.text().replace(label, old));
     }
-    let mut message = crate::llm::Message::user(if outside { crate::util::wrap_untrusted(TOOL, PICTURE) } else { PICTURE.to_string() });
+    let mut message = crate::llm::Message::user(outside.map_or(label.to_string(), |tool| crate::util::wrap_untrusted(tool, label)));
     message.images = vec![image];
     message
 }
@@ -385,7 +411,7 @@ async fn look_at(args: &Value, ctx: &ToolCtx, url: &url::Url, own: Vec<u16>, fil
             }
         }
     }
-    let raw = page.conn.eval(&LOOK.replace("LIMIT", &MAX_ELEMENTS.to_string())).await?;
+    let raw = page.conn.eval(&look_script(0)).await?;
     let shown: Value = serde_json::from_str(raw.as_str().unwrap_or("{}")).unwrap_or_default();
     let picture = if crate::cli_llm::is_cli_provider(&ctx.cfg.llm.provider) {
         None // these models take no pictures

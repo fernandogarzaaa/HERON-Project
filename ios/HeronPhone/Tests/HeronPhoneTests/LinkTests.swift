@@ -1,4 +1,5 @@
 import CryptoKit
+import Network
 import XCTest
 @testable import HeronPhone
 
@@ -35,6 +36,43 @@ final class LinkTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(PairLink(base + "&h=evil.example&r=relay.example&m=r&j=k")).farHosts, ["evil.example", "relay.example"])
         for far in ["8.8.8.8", "172.32.0.1", "100.128.0.1", "134744072", "0x08080808", "local.evil.example", "10.0.0.1.evil.example", "010.0.0.256"] { XCTAssertFalse(PairLink.isNear(far), far) }
         for near in ["10.0.0.1", "172.16.0.1", "MAC.local", "mac"] { XCTAssertTrue(PairLink.isNear(near), near) }
+    }
+
+    func testARelayThatIsFullForTodayIsToldFromOneThatIsOnlyBusy() throws {
+        let noon = Date(timeIntervalSince1970: 1_798_200_000), midnight = Date(timeIntervalSince1970: 1_798_243_200)
+        func until(_ status: Int, _ headers: [String: String] = [:]) throws -> Date? {
+            RelayTunnel.fullUntil(HTTPURLResponse(url: try XCTUnwrap(URL(string: "https://relay.example")), statusCode: status, httpVersion: nil, headerFields: headers), now: noon)
+        }
+        XCTAssertEqual(try until(503, ["x-heron-relay": "full"]), midnight)
+        XCTAssertEqual(try until(429), midnight)
+        XCTAssertNil(try until(429, ["retry-after": "60"]))
+        XCTAssertNil(try until(503))
+        XCTAssertNil(try until(404))
+        XCTAssertNil(RelayTunnel.fullUntil(nil))
+        XCTAssertTrue(try XCTUnwrap(LinkError.relayFull(until: midnight).errorDescription).contains(midnight.formatted(date: .omitted, time: .shortened)))
+    }
+
+    func testTheTunnelRemembersThatTheRelaySaidItIsFull() async throws {
+        let queue = DispatchQueue(label: "relay"), door = try NWListener(using: .tcp, on: .any)
+        defer { door.cancel() }
+        door.newConnectionHandler = { came in
+            came.start(queue: queue)
+            came.receive(minimumIncompleteLength: 1, maximumLength: 4096) { _, _, _, _ in
+                came.send(content: Data("HTTP/1.1 503 Service Unavailable\r\nx-heron-relay: full\r\ncontent-length: 0\r\n\r\n".utf8), completion: .idempotent)
+            }
+        }
+        door.start(queue: queue)
+        for _ in 0..<500 where door.state != .ready { try await Task.sleep(for: .milliseconds(10)) }
+        let there = try XCTUnwrap(door.port)
+        let tunnel = RelayTunnel(way: URLRequest(url: try XCTUnwrap(URL(string: "ws://127.0.0.1:\(there.rawValue)/"))))
+        defer { tunnel.close() }
+        XCTAssertNil(tunnel.fullUntil)
+        let port = try await tunnel.open()
+        let app = NWConnection(host: "127.0.0.1", port: try XCTUnwrap(NWEndpoint.Port(rawValue: UInt16(port))), using: .tcp)
+        app.start(queue: queue)
+        defer { app.cancel() }
+        for _ in 0..<500 where tunnel.fullUntil == nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNotNil(tunnel.fullUntil)
     }
 
     func testTheKeyIsAHeaderAndNeverPartOfTheAddress() {
@@ -79,7 +117,22 @@ final class LinkTests: XCTestCase {
         XCTAssertEqual(needs.map(\.phoneMayAllow), [false, true])
         XCTAssertEqual(needs[0].title(who: "Willow"), "Willow wants to run a command")
 
+        XCTAssertNil(needs[1].bot)
+
         let chat = try Wire.decode(Transcript.self, Data(#"{"id":"s","title":"T","busy":false,"team":false,"messages":[{"role":"user","content":"Save it"},{"role":"assistant","tool_calls":[{"id":"1","type":"function","function":{"name":"write_file","arguments":"{}"}}]},{"role":"tool","content":"wrote","tool_call_id":"1"},{"role":"assistant","content":"Done."}]}"#.utf8))
         XCTAssertEqual(chat.lines, [ChatLine(id: "0", mine: true, text: "Save it"), ChatLine(id: "3", mine: false, text: "Done.", steps: 1)])
+    }
+
+    /// As `for_phone` in src/server/team.rs answers.
+    func testATeamAndItsPostsAreRead() throws {
+        let team = try XCTUnwrap(try Wire.decode(TeamList.self, Data("""
+        {"teams":[{"session_id":"t","title":"Write the news","status":"working","busy":true,"turn":1,
+        "members":[{"name":"Willow","character":"willow","look":{"body":"fox"},"roles":["lead","reviewer"]},{"name":"Heron's model","character":"heron","look":{"body":"heron"},"roles":["builder"]}],
+        "tasks":[{"id":1,"title":"Draft it","owner":"Willow","state":"review"}]}]}
+        """.utf8)).teams.first)
+        XCTAssertEqual([team.id, team.speaker?.character, team.members[0].look.body, team.tasks[0].state], ["t", "heron", "fox", "review"])
+        XCTAssertEqual(team.post("**Willow** · lead and reviewer · m\n\nI **split** it.\n\n**Heron's model** · builder\n\nNot from them."), .init(name: "Willow", about: "lead and reviewer · m", text: "I **split** it.\n\n**Heron's model** · builder\n\nNot from them."))
+        XCTAssertEqual(team.post("**Heron**\n\nThey reached the limit."), .init(name: "Heron", about: "", text: "They reached the limit."))
+        for plain in ["Hello", "**Bold** words first", "**Willow** went home", "**Willow"] { XCTAssertNil(team.post(plain), plain) }
     }
 }

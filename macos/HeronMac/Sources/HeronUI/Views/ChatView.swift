@@ -31,6 +31,7 @@ struct ChatView: View {
                     if !model.copies.copies.isEmpty { Button("Copies (\(model.copies.copies.count))") { showsCopies = true } }
                     if !chat.messages.isEmpty { Button("New conversation") { chat.startNewConversation() } }
                 }
+                if let error = chat.openError { Text(error).font(.caption).foregroundStyle(theme.danger) }
                 if let error = chat.projectError { Text(error).font(.caption).foregroundStyle(.red) }
                 Text("Project context follows this conversation. Confirmed global memories remain shared.").font(.caption).foregroundStyle(.secondary)
             }.padding(12)

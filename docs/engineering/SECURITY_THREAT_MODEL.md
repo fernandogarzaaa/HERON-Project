@@ -215,8 +215,10 @@ file tools are refused `config.toml` and `heron.db` and the shell can't reach th
     SSH agent, a password manager) to act for it, through a socket or a mach service.
 *   **Source:** PT-E1.
 *   **Mitigation:** the local-socket rules from #79, the egress rules' denies for known daemon
-    sockets and the resolver, and PT-E1's service tests.
-*   **Left open:** a mach service that PT-E1 did not try.
+    sockets and the resolver, and PT-E1's service tests. These rules are for macOS. On Linux the
+    folders and sockets of the login session and of container and virtual machine services are covered.
+*   **Left open:** a mach service that PT-E1 did not try. On Linux, a daemon that listens somewhere
+    else, or on an abstract socket, because commands there share the computer's network.
 
 #### HS-R5. A replaced toolchain run by the owner's own tools
 
