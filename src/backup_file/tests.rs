@@ -71,12 +71,13 @@ fn old_computer() -> (Home, String) {
     store.audit(&id, "shell", "pwd", "allowed", "/home");
     store.kv_set("deny_rules", r#"["shell:rm *"]"#).unwrap();
     store.kv_set("allow_rules", r#"["shell:*"]"#).unwrap();
-    for key in ["grants:x", "mcp_pin:files", "telegram_chat", "telegram_approval_key", "channel_pair:slack", "bot:slack:on", "bot:slack:allow", "hook:deploy:token", "computer:mini", "link:enrollment", "risk_notice_version", "runfiles:run1", "copy:abc", "change:7"] {
+    for key in ["grants:x", "mcp_pin:files", "telegram_chat", "telegram_approval_key", "channel_pair:slack", "bot:slack:on", "bot:slack:allow", "hook:deploy:token", "computer:mini", "link:enrollment", "risk_notice_version", "runfiles:run1", "copy:abc", "change:7", "phones", "phones:port", "phones:code"] {
         store.kv_set(key, "of the old computer").unwrap();
     }
     store.kv_set("onboarded", "1").unwrap();
     store.set_channel_ceiling("telegram", "auto").unwrap();
     store.save_checkpoint(&id, "/home/me/private.txt", Some(b"what the file held"), None).unwrap();
+    store.park_approval(&id, "shell", "{}", "ls", "ls", "exec", false, "user").unwrap();
     store.add_schedule("Backup", "0 9 * * *", "tidy up", 0, "").unwrap();
     old.write("persona.md", "Kind and brief.");
     old.write("skills/weekly/SKILL.md", "# Weekly review");
@@ -166,12 +167,13 @@ fn a_restore_gives_nothing_leave_here() {
     let store = new.store();
     assert_eq!(store.kv_get("allow_rules").as_deref(), Some("[]"));
     assert_eq!(store.kv_get("deny_rules").as_deref(), Some(r#"["web_fetch:*","shell:rm *"]"#));
-    for key in ["grants:x", "mcp_pin:files", "telegram_chat", "telegram_approval_key", "channel_pair:slack", "bot:slack:on", "bot:slack:allow", "hook:deploy:token", "risk_notice_version", "runfiles:run1", "copy:abc", "change:7"] {
+    for key in ["grants:x", "mcp_pin:files", "telegram_chat", "telegram_approval_key", "channel_pair:slack", "bot:slack:on", "bot:slack:allow", "hook:deploy:token", "risk_notice_version", "runfiles:run1", "copy:abc", "change:7", "phones", "phones:port", "phones:code"] {
         assert_eq!(store.kv_get(key), None, "{key}");
     }
     assert_eq!((store.kv_get("computer:mini").as_deref(), store.kv_get("link:enrollment").as_deref()), (Some("mine"), Some("my face")));
     assert_eq!(store.channel_ceiling("telegram").unwrap().as_deref(), Some("readonly"));
     assert!(store.list_schedules().unwrap().iter().all(|s| !s.enabled), "schedules wait");
+    assert!(store.pending_approvals().unwrap().is_empty(), "a request from before is over");
     assert_eq!(store.kv_get("mcp_off:notes").as_deref(), Some("1"), "a program from the backup does not start by itself");
     assert_eq!(store.kv_get("mcp_off:files"), None, "the one of this computer goes on");
 
@@ -201,7 +203,7 @@ fn trust_put_into_a_made_up_file_is_dropped() {
     prepare(&new.cfg, &file, PASSWORD).unwrap();
     assert!(apply_pending(&new.cfg).unwrap().ok);
     let (store, cfg) = (new.store(), Config::read_saved(&new.cfg.home).unwrap());
-    let left: Vec<_> = ["grants:", "mcp_pin:", "telegram_", "channel_", "bot:", "hook:", "computer:", "link:", "copy:", "runfiles:", "change:"].iter().flat_map(|p| store.kv_with_prefix(p).unwrap()).collect();
+    let left: Vec<_> = ["grants:", "mcp_pin:", "telegram_", "channel_", "bot:", "hook:", "computer:", "link:", "copy:", "runfiles:", "change:", "phones"].iter().flat_map(|p| store.kv_with_prefix(p).unwrap()).collect();
     assert_eq!(left, vec![]);
     assert_eq!((store.kv_get("allow_rules").as_deref(), store.channel_ceiling("telegram").unwrap()), (Some("[]"), None));
     assert!(cfg.permissions.allow.is_empty() && cfg.permissions.mode == Config::default().permissions.mode && cfg.agent.notify_command.is_empty() && cfg.mcp.trusted.is_empty());
@@ -579,4 +581,18 @@ fn a_voice_made_from_a_recording_does_not_move() {
     let voices: Vec<_> = crate::agents::list(&store).unwrap().into_iter().map(|a| a.voice.voice_id).collect();
     assert_eq!(voices, [usual.clone(), usual, "bm_george".into()]);
     assert_eq!(Config::read_saved(&new.cfg.home).unwrap().agent.voice_id, "bm_lewis");
+}
+
+#[test]
+fn the_phones_of_this_computer_stay_as_they_are() {
+    let here = home("");
+    here.store().kv_set("phones", "[\"lost\", \"mine\"]").unwrap();
+    let file = backup(&here);
+    // One was removed after the backup, and the door has another port.
+    here.store().kv_set("phones", "[\"mine\"]").unwrap();
+    here.store().kv_set("phones:port", "5555").unwrap();
+    prepare(&here.cfg, &file, PASSWORD).unwrap();
+    assert!(apply_pending(&here.cfg).unwrap().ok);
+    let store = here.store();
+    assert_eq!((store.kv_get("phones").as_deref(), store.kv_get("phones:port").as_deref()), (Some("[\"mine\"]"), Some("5555")));
 }
