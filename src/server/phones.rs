@@ -373,7 +373,7 @@ async fn pair(State(st): super::S, Json(b): Json<PairBody>) -> super::ApiResult 
 
 /// Who the phone reached, and every address it may use next time.
 async fn hello(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>) -> super::ApiResult {
-    Ok(Json(json!({"computer": phones::computer_name(), "version": env!("CARGO_PKG_VERSION"), "hosts": hosts(&st), "phone": phone_json(&phone), "approving": phone.approving(crate::util::now_ts()), "marks_outside": true, "ready": !crate::risk_notice::blocks(&st.app.store), "push_relay": super::phone_push::relay(&st.app.cfg()).map(String::from), "relay": super::phone_away::way(&st, &phone.id),
+    Ok(Json(json!({"computer": phones::computer_name(), "version": env!("CARGO_PKG_VERSION"), "hosts": hosts(&st), "phone": phone_json(&phone), "approving": phone.approving(crate::util::now_ts()), "approve_salt": phone.salt(crate::util::now_ts()), "approve_key": phone.key_now(crate::util::now_ts()), "marks_outside": true, "ready": !crate::risk_notice::blocks(&st.app.store), "push_relay": super::phone_push::relay(&st.app.cfg()).map(String::from), "relay": super::phone_away::way(&st, &phone.id),
         "ai": crate::accounts::companies(&st.app.store, &st.app.cfg())?})))
 }
 
@@ -755,6 +755,25 @@ pub(super) mod tests {
         assert!(sent_to(store, &name).unwrap().is_some());
         note_sent(store, "phone-sent:x:later", "s", later + 60).unwrap();
         assert_eq!(store.kv_with_prefix(SENT).unwrap().len(), 1);
+    }
+
+    /// The same in a team's chat, where the message is written into a conversation that is there already.
+    #[tokio::test]
+    async fn a_message_to_a_team_sent_again_is_not_done_twice() {
+        let mac = team_mac(vec![Message::assistant(FINISH), Message::assistant(FINISH), Message::assistant(FINISH), Message::assistant(FINISH)]).await;
+        let phone = mac.pair().await;
+        let made = phone.json("POST", "/teams", json!({"goal": "Go", "agents": ["willow", "pip"]})).await;
+        let chat = made["session_id"].as_str().unwrap();
+        stopped(&phone, chat).await;
+        for _ in 0..2 {
+            let answer = mac.web.post(format!("{}/chat", mac.base)).header("x-heron-token", &phone.key).header(MESSAGE_NAME, "m1").json(&json!({"message": "and the tests", "session_id": chat})).send().await.unwrap();
+            assert_eq!(answer.status(), 200);
+            let text = answer.text().await.unwrap();
+            assert!(text.contains(chat), "it says where the message went: {text}");
+            stopped(&phone, chat).await;
+        }
+        let said = mac.st.app.store.load_messages(chat).unwrap();
+        assert_eq!(said.iter().filter(|m| m.role == "user" && m.content.as_deref().is_some_and(|c| c.contains("and the tests"))).count(), 1);
     }
 
     /// The same address and the same key work after Heron restarts.

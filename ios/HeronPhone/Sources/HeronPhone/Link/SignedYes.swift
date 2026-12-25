@@ -17,8 +17,9 @@ public struct SigningKey: Equatable, Sendable {
     }
 
     /// Six digits that phone and computer work out by themselves. The owner carries them over by hand, so nobody in between can.
-    static func digits(publicKey: Data, computer: Computer) -> String {
-        let number = SHA256.hash(data: message(publicKey: publicKey, computer: computer)).prefix(8).reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+    /// The computer draws the salt once it has the key, so nobody knows the digits before.
+    static func digits(publicKey: Data, computer: Computer, salt: Data) -> String {
+        let number = SHA256.hash(data: message(publicKey: publicKey, computer: computer) + salt).prefix(8).reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
         return String(format: "%06d", Int(number % 1_000_000))
     }
 }
@@ -79,12 +80,12 @@ public struct ApprovalCard: Equatable, Sendable {
 /// Holds the keys, one for each computer, so one computer can't pass on another's question.
 public protocol Signer: Sendable {
     var isAvailable: Bool { get }
-    /// The key in use. Nil while a newer one waits, since the computer may have either of the two.
-    func publicKey(for computer: String) -> Data?
-    /// A new key beside the one in use, which stays until `keep`. Nil when the owner stopped.
+    /// Whether this public key is of the key in use or of the newer one.
+    func has(_ key: Data, for computer: String) -> Bool
+    /// A new key beside the one in use, which stays until the computer turns the new one on. Nil when the owner stopped.
     func make(for computer: Computer) async throws -> SigningKey?
-    /// The computer took the new key, so it replaces the old one.
-    func keep(_ computer: String) throws
+    /// This is the key the computer turned on, so it replaces an older one here. False when this phone doesn't have it.
+    func use(_ key: Data, for computer: String) throws -> Bool
     /// DER signature. The key itself asks for the owner's face or finger. Nil when the owner stopped.
     func sign(_ message: Data, for computer: String, why: String) async throws -> Data?
     func forget(_ computer: String)
@@ -116,22 +117,26 @@ public struct EnclaveSigner: Signer {
 
     public var isAvailable: Bool { SecureEnclave.isAvailable && LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) }
 
-    /// `new` is the key the computer did not take yet.
+    /// `new` is the key that is not on at the computer yet.
     private func item(_ computer: String, new: Bool = false) -> [CFString: Any] {
         [kSecClass: kSecClassGenericPassword, kSecAttrService: "app.heron.phone.signing" + (new ? ".new" : ""), kSecAttrAccount: computer, kSecUseDataProtectionKeychain: true]
     }
 
     /// The key's wrapped form. Only this phone's Secure Enclave can use it, and only for the owner.
-    private func wrapped(_ computer: String, new: Bool = false) -> Data? {
+    private func wrapped(_ computer: String, new: Bool = false) throws -> Data? {
         var found: CFTypeRef?
         let status = SecItemCopyMatching(item(computer, new: new).merging([kSecReturnData: true, kSecMatchLimit: kSecMatchLimitOne]) { $1 } as CFDictionary, &found)
-        return status == errSecSuccess ? found as? Data : nil
+        if status == errSecItemNotFound { return nil }
+        // While the phone is locked it can't be read, which is not the same as having none.
+        guard status == errSecSuccess else { throw KeychainVault.Failed(status: status) }
+        return found as? Data
     }
 
-    public func publicKey(for computer: String) -> Data? {
-        guard wrapped(computer, new: true) == nil else { return nil }
-        return wrapped(computer).flatMap { try? SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: $0) }?.publicKey.x963Representation
+    private func publicKey(_ computer: String, new: Bool) throws -> Data? {
+        try wrapped(computer, new: new).flatMap { try? SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: $0) }?.publicKey.x963Representation
     }
+
+    public func has(_ key: Data, for computer: String) -> Bool { [false, true].contains { (try? publicKey(computer, new: $0)) == key } }
 
     public func make(for computer: Computer) async throws -> SigningKey? {
         guard isAvailable else { throw Problem.noFace }
@@ -150,10 +155,12 @@ public struct EnclaveSigner: Signer {
         return SigningKey(publicKey: open, proof: proof)
     }
 
-    public func keep(_ computer: String) throws {
-        guard let new = wrapped(computer, new: true) else { throw Problem.lost }
+    public func use(_ key: Data, for computer: String) throws -> Bool {
+        if try publicKey(computer, new: false) == key { return true }
+        guard try publicKey(computer, new: true) == key, let new = try wrapped(computer, new: true) else { return false }
         try save(new, item(computer))
         SecItemDelete(item(computer, new: true) as CFDictionary)
+        return true
     }
 
     /// What was there stays when this fails.
@@ -165,7 +172,7 @@ public struct EnclaveSigner: Signer {
     }
 
     public func sign(_ message: Data, for computer: String, why: String) async throws -> Data? {
-        guard let kept = wrapped(computer) else { throw Problem.lost }
+        guard let kept = try wrapped(computer) else { throw Problem.lost }
         // A context of its own each time, so one look at the phone never answers two questions.
         let context = Self.context(why)
         defer { context.invalidate() }

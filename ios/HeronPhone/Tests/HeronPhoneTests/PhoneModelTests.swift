@@ -22,20 +22,26 @@ final class OpenSigner: Signer, @unchecked Sendable {
     private var new: [String: P256.Signing.PrivateKey] = [:]
     let isAvailable = true
     var stops = false
-    func publicKey(for computer: String) -> Data? { lock.withLock { new[computer] == nil ? keys[computer]?.publicKey.x963Representation : nil } }
+    func inUse(_ computer: String) -> Data? { lock.withLock { keys[computer]?.publicKey.x963Representation } }
+    func has(_ key: Data, for computer: String) -> Bool { lock.withLock { [keys, new].contains { $0[computer]?.publicKey.x963Representation == key } } }
     func make(for computer: Computer) throws -> SigningKey? {
         let key = P256.Signing.PrivateKey(), open = key.publicKey.x963Representation
         lock.withLock { new[computer.id] = key }
         return SigningKey(publicKey: open, proof: try key.signature(for: SigningKey.message(publicKey: open, computer: computer)).derRepresentation)
     }
-    func keep(_ computer: String) { lock.withLock { keys[computer] = new.removeValue(forKey: computer) } }
+    func use(_ key: Data, for computer: String) -> Bool {
+        lock.withLock {
+            if new[computer]?.publicKey.x963Representation == key { keys[computer] = new.removeValue(forKey: computer) }
+            return keys[computer]?.publicKey.x963Representation == key
+        }
+    }
     func sign(_ message: Data, for computer: String, why: String) throws -> Data? { stops ? nil : try lock.withLock { keys[computer] }?.signature(for: message).derRepresentation }
     func forget(_ computer: String) { lock.withLock { (keys[computer], new[computer]) = (nil, nil) } }
 }
 
 /// What a test's computer doesn't say, nobody answers.
 extension HeronLink {
-    func offer(_ key: SigningKey) async throws { throw LinkError.unreachable }
+    func offer(_ key: SigningKey) async throws -> Data { throw LinkError.unreachable }
     func card(for need: Need) async throws -> ApprovalCard { throw LinkError.unreachable }
     func allow(_ card: ApprovalCard, signature: Data) async throws { throw LinkError.unreachable }
     func finished() async throws -> Finished { throw LinkError.unreachable }
@@ -148,24 +154,40 @@ final class PhoneModelTests: XCTestCase {
         XCTAssertTrue(model.needs.isEmpty)
     }
 
-    func testANewKeyThatDidNotArriveLeavesTheOldOneInUse() async throws {
+    func testANewKeyReplacesTheOldOneOnlyWhenTheComputerTurnsItOn() async throws {
         let link = SigningLink(), signer = OpenSigner()
         let model = await signing(link, signer)
+        func again() async {
+            model.pause()
+            model.resume()
+            await until("connected") { model.status == .awake }
+        }
         await model.startApproving()
-        let old = try XCTUnwrap(signer.publicKey(for: "one"))
+        await link.type()
+        await again()
+        await until("on") { model.approving == .on }
+        let old = try XCTUnwrap(signer.inUse("one"))
+
         await link.lose()
         await model.startApproving()
-        XCTAssertNil(model.digits, "numbers that may be the wrong ones are not shown")
+        XCTAssertNil(model.digits)
         XCTAssertNotNil(model.problem)
-        XCTAssertNil(signer.publicKey(for: "one"), "it is not known which key the computer has")
-        let signed = try XCTUnwrap(try signer.sign(Data("a".utf8), for: "one", why: ""))
-        XCTAssertTrue(try P256.Signing.PublicKey(x963Representation: old).isValidSignature(.init(derRepresentation: signed), for: Data("a".utf8)))
+        await again()
+        XCTAssertEqual(model.approving, .on)
+        XCTAssertEqual(signer.inUse("one"), old, "the computer never got the new one")
+
         await link.find()
         await model.startApproving()
-        let digits = await link.digits
-        XCTAssertNotNil(digits)
-        XCTAssertEqual(model.digits, digits)
-        XCTAssertNotEqual(signer.publicKey(for: "one"), old)
+        XCTAssertNotNil(model.digits)
+        XCTAssertEqual(signer.inUse("one"), old, "its numbers were not typed yet")
+        await link.type()
+        await again()
+        await until("the new key") { signer.inUse("one") != old }
+        XCTAssertEqual(model.approving, .on)
+
+        signer.forget("one")
+        await again()
+        await until("off") { model.approving == .off }
     }
 
     private func signing(_ link: SigningLink, _ signer: OpenSigner) async -> PhoneModel {
@@ -174,6 +196,19 @@ final class PhoneModelTests: XCTestCase {
         model.resume()
         await until("connected") { model.status == .awake }
         return model
+    }
+
+    func testTheNumbersComeBackWhenTheAnswerGotLost() async {
+        let link = SigningLink()
+        await link.loseTheAnswer()
+        let model = await signing(link, OpenSigner())
+        await model.startApproving()
+        XCTAssertNil(model.digits)
+        model.pause()
+        model.resume()
+        await until("the numbers") { model.digits != nil }
+        let digits = await link.digits
+        XCTAssertEqual(model.digits, digits)
     }
 
     func testAYesIsSignedForExactlyWhatTheCardSays() async throws {
@@ -421,9 +456,16 @@ private actor SigningLink: HeronLink {
     private var isLost = false
     func lose() { isLost = true }
     func find() { isLost = false }
+    /// The key that is on, once the owner typed the digits of the one that waits.
+    private var on: Data?
+    func type() { (on, salt) = (key, nil) }
     private let me = Computer(id: "one", name: "one", hosts: ["one.local"], port: 7879, fingerprint: String(repeating: "AB", count: 32), key: "k")
 
-    func hello() -> Hello { Hello(computer: "one", hosts: [], ready: true, ai: ["Anthropic"]) }
+    func hello() -> Hello {
+        var hello = Hello(computer: "one", hosts: [], ready: true, ai: ["Anthropic"])
+        if let salt { (hello.approving, hello.approveSalt, hello.approveKey) = (.waiting, salt, key) } else if let key = on { (hello.approving, hello.approveKey) = (.on, key) }
+        return hello
+    }
     func today() -> Today { Today() }
     func workers() -> [Worker] { [] }
     func conversations() -> [Conversation] { [] }
@@ -435,10 +477,18 @@ private actor SigningLink: HeronLink {
     func notify(at address: PushAddress?) {}
     nonisolated func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error> { AsyncThrowingStream { _ in } }
 
-    func offer(_ key: SigningKey) throws {
+    private var salt: Data?
+    private var isOff = false
+
+    func offer(_ key: SigningKey) throws -> Data {
         if isLost { throw LinkError.unreachable }
-        (self.key, digits) = (key.publicKey, SigningKey.digits(publicKey: key.publicKey, computer: me))
+        let salt = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
+        (self.key, self.salt, digits) = (key.publicKey, salt, SigningKey.digits(publicKey: key.publicKey, computer: me, salt: salt))
+        if isOff { throw LinkError.unreachable }
+        return salt
     }
+    /// The computer takes the next key, and its answer gets lost.
+    func loseTheAnswer() { isOff = true }
     func card(for need: Need) throws -> ApprovalCard {
         let said: [String: Any] = ["v": 2, "computer": me.fingerprint, "phone": me.id, "kind": "parked", "id": "4", "nonce": "bm9uY2U=", "until": 9_999_999_999, "tool": "shell", "tainted": false, "who": "Heron", "text": "command: rm old.txt", "warnings": ["This deletes or throws away: rm old.txt"]]
         return try ApprovalCard(JSONSerialization.data(withJSONObject: said), for: need, computer: me.fingerprint, phone: me.id)

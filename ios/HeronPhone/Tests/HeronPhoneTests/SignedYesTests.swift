@@ -6,7 +6,7 @@ import XCTest
 /// (src/server/signed/tests.rs).
 final class SignedYesTests: XCTestCase {
     private struct Fixture: Decodable {
-        struct Enrol: Decodable { var digits: String, message: Data, proof: Data }
+        struct Enrol: Decodable { var salt: Data, digits: String, message: Data, proof: Data }
         struct Approve: Decodable { var card: Data, message: Data, signature: Data }
         var computer: String, phone: String, `public`: Data, enrol: Enrol, approve: Approve
     }
@@ -21,7 +21,7 @@ final class SignedYesTests: XCTestCase {
     func testANewKeyIsSignedAndCountedAsTheComputerDoes() throws {
         let f = try fixture()
         XCTAssertEqual(SigningKey.message(publicKey: f.public, computer: computer(f)), f.enrol.message)
-        XCTAssertEqual(SigningKey.digits(publicKey: f.public, computer: computer(f)), f.enrol.digits)
+        XCTAssertEqual(SigningKey.digits(publicKey: f.public, computer: computer(f), salt: f.enrol.salt), f.enrol.digits)
         let key = try P256.Signing.PublicKey(x963Representation: f.public)
         XCTAssertTrue(key.isValidSignature(try .init(derRepresentation: f.enrol.proof), for: f.enrol.message))
     }
