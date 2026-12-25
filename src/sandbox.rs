@@ -213,6 +213,10 @@ pub const SEATBELT_SECRET_PATTERNS: &[&str] = &[
     r"^.*/\.zsh_sessions(/.*)?$",
     r"^.*/\.local/share/fish/fish_history$",
     r"^.*/(login data|login data for account|cookies|web data)(-journal)?$",
+    r"^.*/[^/]*passwords?[^/]*\.csv$",
+    r"^.*/logins\.csv$",
+    r"^.*\.1pux$",
+    r"^.*/[^/]*(bitwarden|lastpass|dashlane|nordpass|proton ?pass|keepass|1password)[^/]*\.(csv|json|zip)$",
     r"^.*\.(p8|p12|pfx)$",
     r"^.*/\.?heron-signing(/.*)?$",
 ];
@@ -1118,6 +1122,8 @@ mod tests {
             "/Users/u/.heron/heron.db", "/Users/u/.heron/heron.db-wal", "/Users/u/.heron/secrets.json", "/Users/u/.config/gh/hosts.yml", "/Users/u/.config/git/credentials", "/Users/u/.cargo/credentials.toml",
             "/Users/u/.bash_history", "/Users/u/.zsh_history", "/Users/u/.python_history", "/Users/u/.lesshst", "/Users/u/.zsh_sessions/abc.history", "/Users/u/.local/share/fish/fish_history",
             "/Users/u/Library/Application Support/Google/Chrome/Default/Login Data", "/Users/u/Library/x/Cookies", "/Users/u/Library/x/Web Data-journal",
+            "/Users/u/Downloads/Chrome Passwords.csv", "/Users/u/Downloads/passwords.csv", "/Users/u/Downloads/logins.csv", "/Users/u/Downloads/x.1PUX", "/Users/u/Downloads/bitwarden_export_20261224.json", "/Users/u/Downloads/Proton Pass_export.csv",
+            "/Users/u/p/password_reset.rs", "/Users/u/p/data.csv", "/Users/u/p/keepass.md",
             "/Users/u/p/notes.md", "/Users/u/p/src/main.rs", "/Users/u/p/keys.txt", "/Users/u/p/monkey", "/Users/u/p/history.md", "/Users/u/.cargo/config.toml", "/Users/u/p/.github/workflows/ci.yml",
             "/Users/u/p/environment.ts", "/Users/u/p/.envy/x", "/opt/homebrew/bin/git", "/Users/u/p/my.pem.txt", "/Users/u/p/sshd/x",
         ];

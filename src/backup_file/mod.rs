@@ -65,7 +65,7 @@ static ONE: Mutex<()> = Mutex::new(());
 
 /// What a backup file does not hold, as every screen says it.
 pub const LEFT_OUT: [&str; 6] = [
-    "Sign-ins, passwords and API keys that your computer keeps for Heron, and so the apps on the Plugins page. Sign in and connect them again on the other computer.",
+    "Sign-ins, passwords and API keys that your computer keeps for Heron, and so the apps on the Plugins page and the logins on the Passwords page. Sign in, connect and import them again on the other computer.",
     "Your \"always allow\" answers, allowed folders and safety settings. Heron asks again there, and schedules and MCP servers wait until you turn them on.",
     "Whether Heron may see your apps, screen and typing. It is off there until you turn it on.",
     "Your paired phone and chat apps, webhooks, the other computers you added, and your face and voice.",

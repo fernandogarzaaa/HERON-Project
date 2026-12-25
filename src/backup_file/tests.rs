@@ -602,6 +602,16 @@ fn the_phones_of_this_computer_stay_as_they_are() {
 }
 
 #[test]
+fn saved_passwords_stay_on_the_computer_they_were_saved_on() {
+    let (old, _) = old_computer();
+    old.write("passwords.json", "{\"made-up\":\"sealed logins\"}");
+    old.write("logins.json", "{\"made-up\":\"links\"}");
+    let entries = entries_of(&backup(&old));
+    assert!(entries.iter().all(|(name, bytes)| !name.contains("passwords") && !name.contains("logins") && !String::from_utf8_lossy(bytes).contains("made-up")));
+    assert!(LEFT_OUT[0].contains("Passwords page"), "and the owner is told");
+}
+
+#[test]
 fn a_team_at_work_does_not_go_on_by_itself_on_the_other_computer() {
     let old = home("");
     let store = old.store();

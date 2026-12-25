@@ -59,6 +59,8 @@ pub mod link;
 pub mod llm;
 pub mod login_broker;
 pub mod login_fill;
+pub mod login_import;
+pub mod login_vault;
 pub mod looks;
 pub mod new_bot;
 pub mod mail;
