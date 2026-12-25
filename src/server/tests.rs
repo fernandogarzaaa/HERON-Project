@@ -1380,6 +1380,60 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn a_follow_up_starts_only_on_the_owners_press_and_only_once() {
+        use crate::followups::{self, tests::a_promise, Side};
+        let h = harness(scripted(vec![Message::assistant("Here is a first draft.")]), true, |_| {}).await;
+        let store = &h.app.store;
+        let (mine, theirs) = (a_promise(Side::Mine, "write the price list", crate::util::now_ts()), a_promise(Side::Theirs, "book the room", 1_700_000_000));
+        followups::add(store, vec![mine.clone(), theirs.clone()]).unwrap();
+        let list = h.json("GET", "/follow-ups", Value::Null).await;
+        assert_eq!((list["open"].as_array().unwrap().len(), &list["mail"], &list["can_read_mail"], &list["wait_days"]), (2, &json!(false), &json!(false), &json!(3)));
+        assert_eq!((&list["open"][0]["is_due"], &list["open"][1]["is_due"]), (&json!(false), &json!(true)));
+        assert_eq!(h.send("POST", &format!("/follow-ups/{}/start", theirs.id), json!({})).await.status, 400, "only the owner's own");
+        assert_eq!(h.send("POST", "/follow-ups/nope/start", json!({})).await.status, 404);
+        assert_eq!(h.send("POST", &format!("/follow-ups/{}/close", theirs.id), json!({"state": "answered"})).await.status, 400);
+        let first = h.json("POST", &format!("/follow-ups/{}/start", mine.id), json!({})).await;
+        let again = h.json("POST", &format!("/follow-ups/{}/start", mine.id), json!({})).await;
+        assert_eq!((&first["session_id"], &again["run_id"]), (&again["session_id"], &Value::Null));
+        let sid = first["session_id"].as_str().unwrap();
+        assert_eq!(store.kv_get(&format!("tainted:{sid}")).as_deref(), Some("1"), "a promise is outside content");
+        assert_eq!(store.session_origin(sid).as_deref(), Some("proactive"));
+        assert_eq!(h.json("POST", &format!("/follow-ups/{}/close", theirs.id), json!({"state": "done"})).await["state"], "done");
+        assert_eq!(h.send("POST", "/follow-ups", json!({"wait_days": 0})).await.status, 400);
+        assert_eq!(h.json("POST", "/follow-ups", json!({"mail": true, "wait_days": 7})).await["wait_days"], 7);
+        assert_eq!(h.json("POST", "/follow-ups/me", json!({"call": "c1", "name": "Sam", "me": true})).await["me"], json!(["Sam"]));
+        assert_eq!(h.send("POST", "/follow-ups", json!({"forget_mail": true})).await.status, 400, "the switch is on");
+        assert_eq!(h.json("POST", "/follow-ups", json!({"mail": false, "forget_mail": true})).await["has_mail"], json!(false));
+    }
+
+    #[tokio::test]
+    async fn bills_are_marked_by_the_owner_and_nothing_is_sent() {
+        use crate::money::{self, tests::a_fact, Every, What};
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let (store, now) = (&h.app.store, crate::util::now_ts());
+        money::add(store, vec![a_fact("Streamly", What::Charge, 1299, Some(Every::Month), None, now - 86_400), a_fact("Shop", What::Charge, 500, None, None, now)]).unwrap();
+        let list = h.json("GET", "/bills", Value::Null).await;
+        assert_eq!((list["bills"].as_array().unwrap().len(), &list["on"], &list["can_read_mail"], &list["a_month"]), (1, &json!(false), &json!(false), &json!([])));
+        let b = &list["bills"][0];
+        assert_eq!((&b["is_new"], &b["amount"], &b["next"]["what"], &b["write_to"]), (&json!(true), &json!({"cents": 1299, "currency": "USD"}), &json!("renews"), &json!("billing@streamly.test")));
+        let id = b["id"].as_str().unwrap();
+        assert_eq!(h.send("POST", &format!("/bills/{id}/draft"), json!({})).await.status, 400, "the owner says first that it is theirs");
+        assert_eq!(h.json("POST", &format!("/bills/{id}/mark"), json!({"said": "mine"})).await["is_new"], false);
+        assert_eq!(h.json("GET", "/bills", Value::Null).await["a_month"], json!([{"cents": 1299, "currency": "USD"}]));
+        assert!(h.json("POST", &format!("/bills/{id}/mark"), json!({"said": "asked_to_cancel"})).await["asked_to_cancel"].is_i64());
+        assert!(h.json("POST", &format!("/bills/{id}/mark"), json!({"said": "ended"})).await["ended"].is_i64());
+        assert_eq!(h.send("POST", &format!("/bills/{id}/draft"), json!({})).await.status, 400);
+        h.json("POST", &format!("/bills/{id}/mark"), json!({"said": "not_mine"})).await;
+        assert_eq!(h.json("GET", "/bills", Value::Null).await["bills"], json!([]));
+        assert_eq!(h.send("POST", "/bills/nope/mark", json!({"said": "mine"})).await.status, 404);
+        assert_eq!(h.send("POST", "/bills", json!({"days": 0})).await.status, 400);
+        assert_eq!(h.json("POST", "/bills", json!({"on": true, "days": 7})).await["on"], true);
+        assert_eq!(h.send("POST", "/bills", json!({"forget": true})).await.status, 400, "it would find them again");
+        h.json("POST", "/bills", json!({"on": false, "forget": true})).await;
+        assert!(money::list(store).is_empty());
+    }
+
+    #[tokio::test]
     async fn calls_never_give_the_meeting_servers_key_back() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let empty = h.json("GET", "/calls", Value::Null).await;
