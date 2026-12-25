@@ -267,7 +267,8 @@ pub fn event_json(e: Event) -> Value {
 
 /// The `error` event for a run that failed, with the `code` a client acts on.
 pub fn error_json(e: &anyhow::Error) -> Value {
-    let mut v = json!({"type": "error", "message": format!("{e:#}"), "code": Value::Null});
+    // A failed model call is said in plain words first; anything else is shown as it is.
+    let mut v = json!({"type": "error", "message": crate::llm::explain::for_user(&format!("{e:#}")), "code": Value::Null});
     for cause in e.chain() {
         if let Some(u) = cause.downcast_ref::<crate::cli_llm::CliVersionUntested>() {
             v["code"] = json!("cli_version_untested");

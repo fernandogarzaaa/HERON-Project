@@ -120,6 +120,7 @@ impl HttpLlm {
     }
 
     async fn chat_once(&self, model: &str, req: &ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse, CallError> {
+        super::cut::clear();
         let body = self.chat_body(model, req);
         let resp = self.post("/chat/completions").json(&body).send().await.map_err(|e| CallError::retryable(format!("network error: {e}")))?;
         let status = resp.status();
@@ -245,6 +246,9 @@ impl StreamAccumulator {
         if choice.get("finish_reason").map(|f| !f.is_null()).unwrap_or(false) || choice.get("message").is_some() {
             self.done = true;
         }
+        if choice.get("finish_reason").and_then(|f| f.as_str()) == Some("length") {
+            super::cut::mark();
+        }
         let delta = choice.get("delta").or_else(|| choice.get("message"));
         let Some(delta) = delta else { return Ok(()) };
         if ["reasoning", "reasoning_content"].iter().any(|k| delta.get(*k).and_then(|r| r.as_str()).map(|r| !r.is_empty()).unwrap_or(false)) {
@@ -324,6 +328,12 @@ impl StreamAccumulator {
 #[async_trait]
 impl Llm for HttpLlm {
     async fn chat(&self, req: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
+        // With no key this provider can only refuse: say so now, not after the retries.
+        if self.key().is_none() {
+            if let Some(said) = super::explain::no_key(&self.base_url) {
+                return Err(anyhow!(said));
+            }
+        }
         let models: Vec<String> = match &req.model {
             Some(m) => std::iter::once(m.clone()).chain(self.models.iter().filter(|x| *x != m).cloned()).collect(),
             None => self.models.clone(),
