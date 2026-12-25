@@ -215,7 +215,10 @@ final class PagesTests: XCTestCase {
 
     func testOnlyTheWishIsShownOfAnAsk() {
         XCTAssertEqual(PageWish.short(PageWish.make("a trip")), "a trip")
-        XCTAssertEqual(PageWish.short("Make me a little page: a trip"), "a trip")
+        // As the computer names a conversation.
+        XCTAssertEqual(PageWish.short("Make me a little page: a trip Make it one artifact that I ca…"), "a trip")
+        XCTAssertEqual(PageWish.short("Make me a little page: a packing list for a long weekend in…"), "a packing list for a long weekend in…")
+        XCTAssertEqual(PageWish.short("Change artifact #4: add milk and bread Keep what I ticked an…"), "Change a page: add milk and bread")
         XCTAssertEqual(PageWish.short(PageWish.change(4, "add milk: two")), "Change a page: add milk: two")
         XCTAssertEqual(PageWish.short(PageWish.keepUp(4, .mondays)), "Keep a page up to date")
         XCTAssertEqual(PageWish.short("Plan my week\nand the next"), "Plan my week\nand the next")

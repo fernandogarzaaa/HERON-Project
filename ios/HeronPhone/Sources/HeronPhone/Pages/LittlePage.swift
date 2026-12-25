@@ -172,18 +172,32 @@ public enum PageWish {
     static let start = "Make me a little page: "
 
     static func make(_ words: String) -> String {
-        start + words + "\n\nMake it one artifact that I can keep and tick off on my phone: a tracker with a check column when it is a list, a document when it is a plan."
+        start + words + "\n\n" + shape
     }
 
-    static func change(_ id: Int, _ words: String) -> String { "Change artifact #\(id): \(words)\n\nKeep what I ticked and wrote there." }
+    private static let shape = "Make it one artifact that I can keep and tick off on my phone: a tracker with a check column when it is a list, a document when it is a plan."
+    private static let ticks = "Keep what I ticked and wrote there."
 
-    /// A conversation or a job is named after its first message. Of Heron's own words around a wish only the wish is shown.
+    static func change(_ id: Int, _ words: String) -> String { "Change artifact #\(id): \(words)\n\n\(ticks)" }
+
+    /// A conversation or a job is named after its first message, and the computer makes one line of it and cuts it short.
+    /// Of Heron's own words around a wish only the wish is shown.
     static func short(_ title: String) -> String {
         if title.hasPrefix("Keep artifact #") { return "Keep a page up to date" }
-        let line = String(title.prefix { !$0.isNewline })
-        if line.hasPrefix(start) { return String(line.dropFirst(start.count)) }
-        if line.hasPrefix("Change artifact #"), let colon = line.range(of: ": ") { return "Change a page: " + line[colon.upperBound...] }
+        if title.hasPrefix(start) { return without(shape, String(title.dropFirst(start.count))) }
+        if title.hasPrefix("Change artifact #"), let colon = title.range(of: ": ") { return "Change a page: " + without(ticks, String(title[colon.upperBound...])) }
         return title
+    }
+
+    /// `text` without `words` at its end, also when only their beginning is left there.
+    private static func without(_ words: String, _ text: String) -> String {
+        let cut = text.hasSuffix("…"), said = cut ? String(text.dropLast()) : text
+        for count in cut ? Array((1...words.count).reversed()) : [words.count] {
+            let end = String(words.prefix(count))
+            guard said.hasSuffix(" " + end) || said.hasSuffix("\n" + end) else { continue }
+            return said.dropLast(count).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return text
     }
 
     public enum Often: String, CaseIterable, Identifiable, Sendable {
