@@ -1,5 +1,5 @@
 //! Voices a named agent can use. Kokoro is the default. Pocket is optional.
-//! Cloning is the id `owner` on Pocket, and only after the owner has recorded himself.
+//! A voice copied from a person is a `clone-…` id on Pocket ([`crate::voice_clones`]). `owner` is an older id for the owner's own.
 
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
@@ -8,6 +8,8 @@ pub const KOKORO: &str = "kokoro";
 pub const POCKET: &str = "pocket";
 pub const SYSTEM: &str = "system";
 pub const OWNER: &str = "owner";
+/// How the id of a voice copied from a person begins ([`crate::voice_clones`]).
+pub const CLONE: &str = "clone-";
 
 /// The Kokoro v1.0 voices, English and others. Each has its checksum in `packaging/macos/kokoro.sha256`.
 const KOKORO_VOICES: &[&str] = &[
@@ -106,6 +108,8 @@ pub fn validate_voice(voice: &AgentVoice, owner_ready: bool) -> Result<()> {
         KOKORO if KOKORO_VOICES.contains(&current_kokoro_id(id)) => Ok(()),
         POCKET if POCKET_VOICES.contains(&id) => Ok(()),
         POCKET if id == OWNER && owner_ready => Ok(()),
+        // Whether there is such a copy is for `voice_clones::check`, which knows the list.
+        POCKET if id.strip_prefix(CLONE).is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric())) => Ok(()),
         POCKET if id == OWNER => bail!("record your own voice before an agent can use it"),
         KOKORO | POCKET | SYSTEM => bail!("unknown voice"),
         _ => bail!("unknown voice engine"),
@@ -113,19 +117,19 @@ pub fn validate_voice(voice: &AgentVoice, owner_ready: bool) -> Result<()> {
 }
 
 /// What the owner sees when Agent Link and the cloned voice meet.
-pub const OWNER_LINK_MESSAGE: &str =
-    "Your own cloned voice is off while Agent Link is on: Heron's speech would sound like you to its own microphone. Pick another voice.";
+pub const CLONE_LINK_MESSAGE: &str =
+    "A cloned voice is off while Agent Link is on: Heron's own microphone could take its speech for the person's. Pick another voice.";
 
-/// The owner's cloned voice, Pocket `owner`. With Agent Link on it is refused everywhere (T1).
-pub fn is_owner_clone(voice: &AgentVoice) -> bool {
-    voice.engine.trim() == POCKET && voice.voice_id.trim() == OWNER
+/// A voice copied from a person, the owner included. With Agent Link on it is refused everywhere (T1).
+pub fn is_clone(voice: &AgentVoice) -> bool {
+    voice.engine.trim() == POCKET && (voice.voice_id.trim() == OWNER || voice.voice_id.trim().starts_with(CLONE))
 }
 
-/// [`validate_voice`], plus the Agent Link rule: `pocket/owner` is refused while Agent Link is on.
+/// [`validate_voice`], plus the Agent Link rule: a cloned voice is refused while Agent Link is on.
 /// The rule comes first, so it holds in a build that has no Pocket too.
 pub fn validate_voice_for(voice: &AgentVoice, owner_ready: bool, agent_link: bool) -> Result<()> {
-    if agent_link && is_owner_clone(voice) {
-        bail!(OWNER_LINK_MESSAGE);
+    if agent_link && is_clone(voice) {
+        bail!(CLONE_LINK_MESSAGE);
     }
     validate_voice(voice, owner_ready)
 }
@@ -181,7 +185,7 @@ mod tests {
         // Refused whatever else is true: recorded or not, and in a build with or without Pocket.
         for owner_ready in [false, true] {
             let err = validate_voice_for(&own, owner_ready, true).unwrap_err();
-            assert_eq!(err.to_string(), OWNER_LINK_MESSAGE, "owner_ready={owner_ready}");
+            assert_eq!(err.to_string(), CLONE_LINK_MESSAGE, "owner_ready={owner_ready}");
         }
         // With the link off the older rules apply unchanged.
         assert_eq!(validate_voice_for(&own, true, false).is_ok(), validate_voice(&own, true).is_ok());
@@ -190,9 +194,9 @@ mod tests {
         assert_eq!(validate_voice_for(&kokoro, false, true).is_ok(), validate_voice(&kokoro, false).is_ok());
         let system = AgentVoice { engine: SYSTEM.into(), voice_id: SYSTEM.into() };
         validate_voice_for(&system, false, true).unwrap();
-        assert!(is_owner_clone(&own) && !is_owner_clone(&kokoro));
+        assert!(is_clone(&own) && !is_clone(&kokoro));
         // `owner` on another engine is not the clone.
-        assert!(!is_owner_clone(&AgentVoice { engine: KOKORO.into(), voice_id: OWNER.into() }));
+        assert!(!is_clone(&AgentVoice { engine: KOKORO.into(), voice_id: OWNER.into() }));
     }
 
     #[test]

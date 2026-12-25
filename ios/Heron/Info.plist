@@ -52,11 +52,11 @@
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>When you ask about what is near you, $(APP_NAME) tells your computer and the AI it uses which part of town you are in. It is also needed for jobs that start at a place.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>$(APP_NAME) listens to you while you are on a call with one of your agents. The sound is never saved.</string>
+	<string>$(APP_NAME) listens to you while you are on a call with one of your agents, and never saves a call. When you clone a voice, it records the three texts that are read aloud and sends them to your own computer.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
 	<string>When you ask about your reminders, $(APP_NAME) reads the open ones and sends them to your computer and the AI it uses. It adds a reminder only after you say yes to it.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>$(APP_NAME) turns what you say on a call into words on this phone, and sends your computer the words, not the sound.</string>
+	<string>$(APP_NAME) turns what you say into words on this phone. Of a call, your computer gets the words and not the sound.</string>
 	<!-- The car's screen. It stays asleep until Apple has granted the CarPlay entitlement: docs/features/carplay.md. -->
 	<key>UIApplicationSceneManifest</key>
 	<dict>

@@ -283,6 +283,8 @@ pub struct TaskItemWire {
     pub status: String,
     pub due: Option<String>,
     pub owner: String,
+    /// When it was last finished. Kept when it is opened again.
+    pub done_at: Option<i64>,
 }
 
 #[derive(Serialize, JsonSchema)]

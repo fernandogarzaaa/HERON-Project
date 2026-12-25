@@ -5,7 +5,7 @@ use super::bridge::{self, VmBridge};
 use super::policy::{ephemeral_dir, golden_disk, image_dir, machine_dir, VmResources};
 use super::runtime::{VmFail, VmRequest, VmResponse, VmStatus};
 use crate::server::{ApiError, ServerState};
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -163,10 +163,16 @@ async fn host_hello(State(st): S) -> R {
     Ok(Json(json!({"ok": true})))
 }
 
-async fn pending(State(st): S) -> R {
+#[derive(Deserialize)]
+struct PendingQuery {
+    /// Seconds to wait for a request when there is none yet.
+    #[serde(default)]
+    wait: u64,
+}
+
+async fn pending(State(st): S, Query(q): Query<PendingQuery>) -> R {
     let bridge = bridge_of(&st)?;
-    bridge.hello();
-    Ok(Json(json!({"pending": bridge.pending()})))
+    Ok(Json(json!({"pending": bridge.next_within(std::time::Duration::from_secs(q.wait.min(25))).await})))
 }
 
 async fn result(State(st): S, Json(response): Json<VmResponse>) -> R {
