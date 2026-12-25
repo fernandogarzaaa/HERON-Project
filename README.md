@@ -131,7 +131,7 @@ cargo install --path .
 ```text
 heron                     interactive chat in the current folder
 heron -c                  continue the last conversation
-heron run "summarize README.md"        one request, then exit (stdin is included if piped)
+heron run "summarize README.md"        one request, then exit (piped text is included, as outside content)
 heron serve               the app in your browser + scheduler
 heron daemon              scheduler only
 heron init                write a commented starter config
