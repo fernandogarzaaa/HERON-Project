@@ -14,6 +14,8 @@ public enum ApprovalCopy {
             default: return "\(verb) \(fileName(r)) outside your working folder?"
             }
         case "shell", "run_command": return r.isHighRisk ? "Run a risky command on this Mac?" : "Run a command on this Mac?"
+        case "create_artifact": return "Keep a new artifact?"
+        case "update_artifact": return "Change an artifact?"
         case "send_email": return "Send an email?"
         case "draft_email": return "Open an email draft in your mail app?"
         case "browser_sign_in" where PasswordsCopy.signIn(r) != nil: return "Sign in to \(PasswordsCopy.signIn(r)?.site ?? "")?"
@@ -72,6 +74,10 @@ public enum ApprovalCopy {
         if let asked = PasswordsCopy.signIn(r) {
             return [Impact(symbol: "key", text: "Types your saved login on \(asked.site) and signs in. The AI model doesn't see the password."),
                     Impact(symbol: "1.circle", text: "Covers this sign-in only. Heron asks again next time.")]
+        }
+        if r.tool == "create_artifact" || r.tool == "update_artifact" {
+            return [Impact(symbol: "square.on.square", text: "Heron keeps it under Artifacts. No file is changed."),
+                    Impact(symbol: "arrow.uturn.backward", text: r.tool == "create_artifact" ? "You can delete it afterwards." : "The version from before this run is kept, and you can restore it.")]
         }
         switch r.risk {
         case "write":
