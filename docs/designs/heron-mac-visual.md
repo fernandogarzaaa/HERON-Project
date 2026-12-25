@@ -357,7 +357,7 @@ Rules for the variants. The core decides what can be saved (`src/server.rs:419`,
 *   **Clean, everything offered:** all three scope rows, as in the screenshot below.
 *   **`can_session` and `can_always` both false for another reason:** the scope group is hidden and the sheet just asks. The states mock shows this case.
 *   **`risk` high** (sends, deletes, spends, can't be undone): a red "Can't be undone" tag next to the title. The primary button names the action ("Send", "Delete"), never just "Allow". No button on an approval sheet is the default one, so Return answers nothing.
-*   **Normal risk:** "Allow" is the default button.
+*   **Normal risk:** the primary button says "Allow". It is not the default button either.
 *   **Answered elsewhere** (`approval_resolved` from the phone or another window): the sheet closes by itself and the thread shows "Answered from your phone" for 3 seconds.
 *   **Parked** (`approval_parked`, nobody answered in time): the sheet closes, the step shows "Moved to your Inbox", and the item appears under Waiting for you.
 

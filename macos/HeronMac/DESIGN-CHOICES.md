@@ -35,7 +35,7 @@
 *   **Impact lines come from the effect label, and undo is promised only where there is one.** The doc shows examples only; the lines in `ApprovalCopy` are plain-word summaries per label.
 *   **Esc means "Don't allow", and Return does nothing.** Closing a sheet without an answer would leave the run waiting. No button is the default one, so allowing means choosing that button.
 *   **A long action says that there is more below.** macOS hides scroll bars until you scroll, so the sheet says how many lines there are, and repeats outside the box that a command keeps running or installs something.
-*   **No key answers in the first second.** A sheet can open while someone is typing in the message box.
+*   **Only "Don't allow" with the mouse counts in the first second.** A sheet can open while someone is typing in the message box, and in the Inbox and the office one request can follow another in the same place.
 *   **An approval for the open conversation shows as a sheet only while Chat is the visible destination.** Otherwise it goes to the Inbox feed and the sidebar count, so a sheet never opens over a screen the user isn't looking at.
 
 ### Screens

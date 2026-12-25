@@ -157,8 +157,8 @@ public struct ApprovalSheetView: View {
     @Environment(\.heronTheme) private var theme
     @State private var scope: Scope = .once
     @State private var showDetails: Bool
-    /// The request that keys may answer. Set a moment after it appears, so a key meant for the message box answers nothing.
-    @State private var keysAnswer: ApprovalRequest.ID?
+    /// The request that has been on screen for a moment. Before that a key, meant for the message box, answers nothing.
+    @State private var settledID: ApprovalRequest.ID?
     @State private var detailHeight: CGFloat = 0
 
     /// The tallest the action text and "Show details" get before they scroll. Short ones get no scroll view.
@@ -174,6 +174,8 @@ public struct ApprovalSheetView: View {
         self._showDetails = State(initialValue: showDetails)
         self.onAnswer = onAnswer
     }
+
+    private var settled: Bool { settledID == request.id }
 
     private var offersScope: Bool { request.canSession || request.canAlways }
 
@@ -210,7 +212,7 @@ public struct ApprovalSheetView: View {
         .task(id: request.id) {
             scope = .once
             try? await Task.sleep(for: .seconds(1))
-            if !Task.isCancelled { keysAnswer = request.id }
+            if !Task.isCancelled { settledID = request.id }
         }
     }
 
@@ -306,8 +308,11 @@ public struct ApprovalSheetView: View {
             // No button is the default one: Return answers nothing, Esc is "Don't allow".
             Button("Don't allow") { onAnswer(.deny) }
                 .buttonStyle(HButtonStyle(.secondary))
-                .keyboardShortcut(keysAnswer == request.id ? .cancelAction : nil)
-            Button(ApprovalCopy.primaryTitle(request)) { onAnswer(decision) }
+                .keyboardShortcut(settled ? .cancelAction : nil)
+            Button(ApprovalCopy.primaryTitle(request)) {
+                // One request can follow another in the same place, so a second click must not answer the next one.
+                if settled { onAnswer(decision) }
+            }
                 .buttonStyle(HButtonStyle(request.isHighRisk ? .danger : .primary))
         }
     }
