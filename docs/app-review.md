@@ -13,6 +13,8 @@ October 16, 2026. Read them again when that date on Apple's page changes.
 - [ ] 2.1 The notes for the reviewer below match the build, and the contact's phone number and email are right.
 - [ ] 2.3 The description, pictures and keywords show only what this build does.
 - [ ] 2.3 Heron is free on the Mac and the iPhone. The price is set to free, and no text, picture or linked page names a price.
+- [ ] 2.3 The description says that AI use runs on the user's own account with a provider and that no AI credits are included.
+- [ ] 2.3 A Mac version that can pair with the iPhone is public. Without it, nobody who gets the app can use more than the demo.
 - [ ] 5.1.1 The privacy answers in App Store Connect match PrivacyInfo.xcprivacy and docs/privacy.html.
 - [ ] 2.3.6 The age questions are answered as below, and the age is set to 16+ or higher.
 - [ ] 5.2.1 A lawyer has looked at the name, or its owner accepts the risk.
@@ -25,6 +27,9 @@ October 16, 2026. Read them again when that date on Apple's page changes.
 
 > Heron Pro is a companion to the Heron assistant that runs on the user's own Mac. Both are free, and nothing is sold
 > in the app or outside it. There is no account and no sign-in.
+>
+> AI use runs on the user's own account with an AI provider, connected in Heron on the Mac, or on a model on the Mac.
+> The app includes no AI credits, sells none, and has no button or link to get any. Nothing in the app is locked.
 >
 > To review it without a Mac, tap "Look around first" on the first screen. This opens a built-in demo with made-up
 > data. Nothing leaves the phone. In it you can tap a character to see its job, answer the question that waits
