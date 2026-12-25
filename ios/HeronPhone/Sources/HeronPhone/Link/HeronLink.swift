@@ -144,9 +144,24 @@ public actor ComputerLink: HeronLink {
 
     /// Straight to the computer when it can be reached, and through the relay when it can't.
     private static func reach(_ hosts: [String], port: Int, tunnel: RelayTunnel?, session: URLSession) async -> Address? {
-        if let found = await firstToAnswer(hosts.map { Address(host: $0, port: port) }, session: session) { return found }
-        guard let tunnel, let port = try? await tunnel.open() else { return nil }
-        return await firstToAnswer([Address(host: "127.0.0.1", port: port)], session: session)
+        await withTaskGroup(of: Address?.self) { group in
+            group.addTask { await firstToAnswer(hosts.map { Address(host: $0, port: port) }, session: session) }
+            if let tunnel {
+                group.addTask {
+                    // At home the computer answers well within this. Elsewhere its addresses stay silent for long.
+                    try? await Task.sleep(for: .seconds(1))
+                    guard !Task.isCancelled, let port = try? await tunnel.open() else { return nil }
+                    return await firstToAnswer([Address(host: "127.0.0.1", port: port)], session: session)
+                }
+            }
+            for await found in group {
+                if let found {
+                    group.cancelAll()
+                    return found
+                }
+            }
+            return nil
+        }
     }
 
     private func address() async throws -> Address {

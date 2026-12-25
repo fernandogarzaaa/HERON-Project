@@ -10,6 +10,9 @@ list and won't continue until you accept it.
 
 ## What you need
 
+Heron is free and includes no AI credits. AI usage runs on your own account with
+the provider.
+
 - A Mac with macOS 14 (Sonoma) or later.
 - A subscription for one of the Tier 1 CLIs: Claude Pro or Max (Claude Code),
   ChatGPT Plus, Pro or Team (Codex). See

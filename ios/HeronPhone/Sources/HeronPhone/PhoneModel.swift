@@ -82,6 +82,7 @@ public final class PhoneModel {
     @ObservationIgnored private let connect: @Sendable (Computer) -> any HeronLink
     @ObservationIgnored private var link: (any HeronLink)?
     @ObservationIgnored private var listening: Task<Void, Never>?
+    @ObservationIgnored private var fading: Task<Void, Never>?
     @ObservationIgnored private var lastSeq: Int?
 
     /// Where the chosen computer's notifications go through. Nil when it sends none.
@@ -187,6 +188,7 @@ public final class PhoneModel {
 
     /// The app is out of sight: hang up. The computer goes on working.
     public func pause() {
+        fading?.cancel()
         listening?.cancel()
         listening = nil
         // The relay's addresses end after some weeks, so each time the app opens a new one is sent.
@@ -211,6 +213,7 @@ public final class PhoneModel {
             // Listening first, so nothing that happens while the rest loads is missed.
             let events = link.events(since: lastSeq)
             await refresh()
+            fading?.cancel()
             status = .awake
             pushRelay = hello.pushRelay
             follow(hello.approving ?? .off)
@@ -220,9 +223,20 @@ public final class PhoneModel {
             for try await event in events { await take(event) }
         } catch {
             if Task.isCancelled { return reached }
-            if case LinkError.notPaired(let why) = error { status = .notPaired(why) } else { status = .away(Self.describe(error)) }
+            if case LinkError.notPaired(let why) = error { status = .notPaired(why) } else { fade(Self.describe(error)) }
         }
         return reached
+    }
+
+    /// A line that breaks for a moment is mostly back in the next. Only after that the lake shows that nobody answers.
+    private func fade(_ why: String) {
+        guard status == .awake else { return status = .away(why) }
+        fading?.cancel()
+        fading = Task { [weak self, chosen] in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled, let self, self.chosen == chosen, self.status == .awake else { return }
+            self.status = .away(why)
+        }
     }
 
     /// The computer's name and addresses may have changed.
@@ -380,15 +394,16 @@ public final class PhoneModel {
     @discardableResult
     public func send(_ words: String) async -> Bool {
         let asked = chosen
-        do { return try await deliver(words, to: nil) } catch {
+        do { return try await deliver(words, to: nil) != nil } catch {
             if chosen == asked { problem = Self.describe(error) }
             return false
         }
     }
 
-    private func deliver(_ words: String, to agent: String?) async throws -> Bool {
+    /// The conversation it went to, or nil when it did not go out.
+    private func deliver(_ words: String, to agent: String?) async throws -> String? {
         let text = words.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, sending == nil, let link, mayTalk() else { return false }
+        guard !text.isEmpty, sending == nil, let link, mayTalk() else { return nil }
         let from = openID
         sending = text
         defer { sending = nil }
@@ -397,7 +412,7 @@ public final class PhoneModel {
             openID = id
             await load(id)
         }
-        return true
+        return id
     }
 
     /// Give an agent something to do in a conversation of its own. The lake shows how it goes.
@@ -407,11 +422,11 @@ public final class PhoneModel {
         reply = nil
         await open(nil)
         do {
-            guard try await deliver(job, to: agent == "heron" ? nil : agent) else { return false }
-            if let openID, chosen == asked {
-                given[openID] = agent
+            guard let id = try await deliver(job, to: agent == "heron" ? nil : agent) else { return false }
+            if chosen == asked {
+                given[id] = agent
                 // A quick answer may be over already.
-                if transcript?.busy == false { await ended(openID) }
+                if openID == id, transcript?.busy == false { await ended(id) }
             }
             return true
         } catch {

@@ -177,7 +177,7 @@ struct KeyConnectForm: View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             if titled {
                 Text("Connect with an API key").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
-                Text("Paste a key. Heron checks it, picks a good model and tells you when it works.")
+                Text("Paste a key. Heron checks it, picks a good model and tells you when it works. You pay that company for what Heron uses.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: Spacing.s3) {

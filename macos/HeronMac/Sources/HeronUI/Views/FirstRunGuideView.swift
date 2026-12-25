@@ -189,7 +189,7 @@ public struct FirstRunView: View {
 
     @ViewBuilder private var aiApps: some View {
         heading(store.recommendedID == nil ? "Which AI do you have?" : "Found one on this Mac",
-                "Heron thinks with an AI app you're already signed in to on this Mac. You won't type a password here.")
+                "Heron thinks with an AI app you're already signed in to on this Mac. You won't type a password here. AI use runs on your own account there. Heron includes no AI credits.")
         HScroll(maxHeight: 380) {
             ProviderRows(providers: store.providers, recommendedID: store.recommendedID, selection: Bindable(store).selectedProviderID,
                          onAcceptUntested: { p in Task { await model.settings.acceptVersion(p); await store.checkAgain() } },
@@ -208,7 +208,7 @@ public struct FirstRunView: View {
     }
 
     @ViewBuilder private var apiKey: some View {
-        heading("Use an API key", "Paste a key from the company's own page. I check it and pick a good model. You pay that company for what Heron uses.")
+        heading("Use an API key", "Paste a key from the company's own page. I check it and pick a good model. You pay that company for what Heron uses. Heron includes no AI credits.")
         if let failure = model.teams.loadError { problem(failure) }
         KeyConnectForm(store: model.teams, mainModelChanged: {
             await model.settings.load()

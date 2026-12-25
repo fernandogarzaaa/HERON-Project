@@ -58,6 +58,8 @@ final class PhoneCall: AvatarVoice {
     @ObservationIgnored private var hasAnswered = false
     /// The owner talked over the last answer. It goes with their next phrase.
     @ObservationIgnored private var cutIn = false
+    /// Ended while it was still connecting.
+    @ObservationIgnored private var isGivenUp = false
     @ObservationIgnored private var lastSound = Date.now
     @ObservationIgnored private var watch: Task<Void, Never>?
 
@@ -86,12 +88,13 @@ final class PhoneCall: AvatarVoice {
         clear(for: agent)
         let isOpen = await openSound()
         isConnecting = false
-        if isOpen { begin() }
+        if isOpen, isGivenUp { closeSound() } else if isOpen { begin() }
     }
 
     private func clear(for agent: String) {
         self.agent = agent
         (isConnecting, isSmall, isMuted, hasAnswered, cutIn) = (true, false, false, false, false)
+        isGivenUp = false
         (note, session, hearing) = (nil, nil, "")
         lines = []
     }
@@ -147,12 +150,17 @@ final class PhoneCall: AvatarVoice {
     func hangUp() { end(nil) }
 
     func end(_ why: String?) {
+        if isConnecting { (isGivenUp, note) = (true, why) }
         guard isOn else { return }
         (isOn, isSmall, note, hearing) = (false, false, why, "")
         watch?.cancel()
         asking?.cancel()
         (asking, isAsking) = (nil, false)
         hush()
+        closeSound()
+    }
+
+    private func closeSound() {
         ears?.close()
         ears = nil
         sound.close()

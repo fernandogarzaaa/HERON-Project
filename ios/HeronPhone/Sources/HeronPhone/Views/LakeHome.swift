@@ -32,6 +32,7 @@ struct LakeHome: View {
     @State private var flight: CGPoint?
     @State private var bump = false
     @State private var quip = 0
+    @State private var warmsUp = false
     @FocusState private var typing: Bool
     @Environment(\.accessibilityReduceMotion) private var still
 
@@ -52,6 +53,8 @@ struct LakeHome: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
+            // The first panel takes a moment to be laid out. That happens here, behind the lake, and not while the camera moves.
+            if warmsUp { PanelView(model: model, panel: .bot("heron"), most: size.height * 0.5, act: { _ in }).accessibilityHidden(true) }
             LakeStage(world: world, sky: sky, still: still, tapped: tapped)
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0; aim() }
             if !inCall {
@@ -68,6 +71,12 @@ struct LakeHome: View {
         .foregroundStyle(Look.ink)
         .preferredColorScheme(sky.isDark ? .dark : .light)
         .onAppear(perform: open)
+        .task {
+            try? await Task.sleep(for: .seconds(1.5))
+            warmsUp = true
+            try? await Task.sleep(for: .seconds(1))
+            warmsUp = false
+        }
         .task {
             // The sky follows the hour.
             while !Task.isCancelled {
@@ -88,7 +97,11 @@ struct LakeHome: View {
         }
         .onChange(of: model.catches, initial: true) { next() }
         .onChange(of: typing) { next() }
-        .onChange(of: page) { next() }
+        .onChange(of: call.agent) { aim() }
+        .onChange(of: page) {
+            world?.isCovered = page != nil
+            next()
+        }
         .onChange(of: model.needs) { checkPanel() }
         .onChange(of: model.chosen) { (panel, said) = (nil, nil) }
         .onChange(of: model.reply) { _, reply in
@@ -333,7 +346,9 @@ struct LakeHome: View {
                     let at = world?.spot(bot.id, up: 1.72) ?? .zero
                     mark(bot).position(x: min(max(at.x, 84), max(84, size.width - 84)), y: at.y - 16)
                 }
-                if !model.needs(of: "heron").isEmpty, let at = world?.spot("heron", up: 2.25) { waits("Heron", "heron").position(x: at.x, y: at.y - 16) }
+                if let at = world?.spot("heron", up: 1.98) {
+                    Group { if model.needs(of: "heron").isEmpty { mark("Heron", "heron", nil) } else { waits("Heron", "heron") } }.position(x: at.x, y: at.y - 16)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -343,17 +358,19 @@ struct LakeHome: View {
 
     @ViewBuilder
     private func mark(_ bot: Worker) -> some View {
-        if !model.needs(of: bot.id).isEmpty { waits(bot.name, bot.id) } else {
-            Button { tapped(bot.id) } label: {
-                Text(bot.isBusy ? bot.detail ?? "Working" : bot.name)
-                    .font(.footnote.weight(.semibold)).lineLimit(1).frame(maxWidth: 130)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 10).padding(.vertical, 7)
-                    .background(Look.window, in: .capsule)
-                    .frame(minHeight: 44).contentShape(.rect)
-            }
-            .accessibilityLabel(bot.isBusy ? "\(bot.name): \(bot.detail ?? "Working")" : bot.name)
+        if !model.needs(of: bot.id).isEmpty { waits(bot.name, bot.id) } else { mark(bot.name, bot.id, bot.isBusy ? bot.detail ?? "Working" : nil) }
+    }
+
+    private func mark(_ name: String, _ id: String, _ work: String?) -> some View {
+        Button { tapped(id) } label: {
+            Text(work ?? name)
+                .font(.footnote.weight(.semibold)).lineLimit(1).frame(maxWidth: 130)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 10).padding(.vertical, 7)
+                .background(Look.window, in: .capsule)
+                .frame(minHeight: 44).contentShape(.rect)
         }
+        .accessibilityLabel(work.map { "\(name): \($0)" } ?? name).accessibilityHint("Shows what you can do with \(name)")
     }
 
     private func waits(_ name: String, _ id: String) -> some View {
@@ -396,7 +413,8 @@ struct LakeHome: View {
         VStack(spacing: 0) {
             if let panel {
                 PanelView(model: model, panel: panel, most: size.height * (typing ? 0.3 : 0.5), act: act).id(focus ?? "none")
-                    .transition(still ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    // The old one is gone at once, so two panels are never read through each other.
+                    .transition(still ? .opacity : .asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity.animation(.easeOut(duration: 0.1))))
             } else if model.status != .awake, model.status != .connecting {
                 AwayNote(model: model).padding(.horizontal, 14).padding(.bottom, 10)
             } else if !typing { quests }

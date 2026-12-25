@@ -14,6 +14,7 @@ struct CallView: View {
                 Text(call.name).font(.title2.weight(.bold))
                 if call.isOn { Text(call.startedAt, style: .timer).monospacedDigit() }
             }
+            .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
             .padding(.top, 8)
             .accessibilityElement(children: .combine)
             Spacer()
@@ -35,7 +36,7 @@ struct CallView: View {
         .foregroundStyle(.white)
         .background {
             let dark = Color(hex: 0x0B1830)
-            LinearGradient(stops: [.init(color: dark.opacity(0.5), location: 0), .init(color: .clear, location: 0.22), .init(color: .clear, location: 0.55), .init(color: dark.opacity(0.88), location: 1)], startPoint: .top, endPoint: .bottom)
+            LinearGradient(stops: [.init(color: dark.opacity(0.65), location: 0), .init(color: .clear, location: 0.22), .init(color: .clear, location: 0.55), .init(color: dark.opacity(0.88), location: 1)], startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea().allowsHitTesting(false)
         }
     }

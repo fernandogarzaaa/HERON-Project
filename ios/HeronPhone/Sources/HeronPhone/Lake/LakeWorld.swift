@@ -90,6 +90,8 @@ final class LakeWorld {
     var still = false
     /// Something changed that must be drawn, also when everything stands still.
     var isStale = true
+    /// A page is over the lake, so nobody would see it move.
+    var isCovered = false
     /// Gets someone new ready for the graphics chip before they are seen, so nothing stops when they are.
     var warm: ((SCNNode) -> Void)?
     /// Whose legs the gold ring is around.
@@ -355,10 +357,19 @@ final class LakeWorld {
         return CGPoint(x: size.width / 2 + CGFloat(simd_dot(d, right) * k), y: size.height / 2 - CGFloat(simd_dot(d, up) * k))
     }
 
+    /// Worked out here and not read from the scene, which is being drawn on another thread meanwhile.
+    private func feet(_ mate: Mate) -> SIMD3<Float> {
+        let place = Self.slots[mate.slot]
+        return SIMD3(place.at.x + place.stand.x, bob(place) + 0.075, place.at.y + place.stand.y)
+    }
+
+    /// How high a home floats now.
+    private func bob(_ place: Slot) -> Float { Self.water + (still ? 0 : 0.014 * sin((time + place.at.x * 3) * 1.25)) }
+
     /// Where someone is on the screen, `up` above their feet.
     func spot(_ id: String, up: Float) -> CGPoint {
         guard let mate = mates.first(where: { $0.bot.id == id }) else { return project(SIMD3(0, up, 0)) }
-        return project(mate.body.root.simdWorldPosition + SIMD3(0, up, 0))
+        return project(feet(mate) + SIMD3(0, up, 0))
     }
 
     /// Who is under a finger.
@@ -466,7 +477,7 @@ final class LakeWorld {
         for i in mates.indices {
             let place = Self.slots[mates[i].slot], b = still ? 0 : time + place.at.x * 3
             let home = mates[i].home, body = mates[i].body
-            home.simdPosition = SIMD3(place.at.x, Self.water + 0.014 * sin(b * 1.25), place.at.y)
+            home.simdPosition = SIMD3(place.at.x, bob(place), place.at.y)
             home.simdEulerAngles = SIMD3(0.010 * sin(b * 0.9), 0, 0.012 * sin(b * 1.25))
             let from = SIMD2(eye.x - place.at.x, eye.z - place.at.y)
             body.show(mates[i].bot.mood)
@@ -524,7 +535,7 @@ final class LakeWorld {
         gold.opacity += ((waiting == nil ? 0 : 0.95) - gold.opacity) * CGFloat(toward(6, dt))
         guard let waiting else { return }
         if let mate = mates.first(where: { $0.bot.id == waiting }) {
-            gold.simdPosition = mate.body.root.simdWorldPosition + SIMD3(0, 0.012, 0.02)
+            gold.simdPosition = feet(mate) + SIMD3(0, 0.012, 0.02)
         } else {
             gold.simdPosition = SIMD3(0, Self.water + 0.008, 0)
         }
