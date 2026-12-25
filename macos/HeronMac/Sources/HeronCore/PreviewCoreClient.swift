@@ -468,7 +468,9 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         switch request {
         case .now: return Data(#"{"agents":[{"id":"heron","name":"Heron","look":{},"saved":true,"state":"idle","team":false,"outside":false}],"board":null}"#.utf8)
         case .looks: return Data(#"{"looks":[{"id":"heron","name":"Heron","look":{}}]}"#.utf8)
-        case .describe: throw CoreError.failed("The preview has no model to ask.")
+        case .describe, .redecorate: throw CoreError.failed("The preview has no model to ask.")
+        case .room: return Data(#"{"plan":{"style":"lakeside"}}"#.utf8)
+        case .arrange(let plan): return try JSONEncoder().encode(["plan": JSONDecoder().decode(IntelligenceJSON.self, from: plan)])
         case let .wear(agent, look):
             let row: IntelligenceJSON = .object(["id": .string(agent), "name": .string(agent), "look": (look ?? AgentLook()).json])
             return try JSONEncoder().encode(row)
