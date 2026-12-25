@@ -1,11 +1,14 @@
 import AVFoundation
 import Foundation
-import HeronCore
 import Speech
+#if canImport(HeronCore)
+import HeronCore
+#endif
 
 /// Hears Talk and calls: phrase after phrase from one open microphone. The recognizer would wait until the audio ends, so each phrase
 /// is cut off as soon as the speaker pauses (`PhraseEnd`) and the next recognition takes over from there. Audio lives only in
-/// the recognition request: nothing is written, and it is recognized on this Mac.
+/// the recognition request: nothing is written, and it is recognized on this device.
+/// The iPhone app is built from this file too.
 final class CallEars: @unchecked Sendable {
     private static let tickSeconds = 0.1
     /// A recognition that fails sooner than this never worked. After a few in a row the call says so instead of trying on.
@@ -153,7 +156,7 @@ final class CallEars: @unchecked Sendable {
         quickFailures = failed && quick ? quickFailures + 1 : 0
         letGo()
         guard quickFailures < Self.maxQuickFailures else {
-            onProblem("Speech recognition on this Mac stopped working. End the call and try again.")
+            onProblem("Speech recognition stopped working. End the call and try again.")
             return
         }
         let waiting = turn
@@ -173,5 +176,36 @@ final class CallEars: @unchecked Sendable {
         letGo()
         listen()
         onUtterance(done)
+    }
+}
+
+/// A finished phrase, and when it began on the host clock if the recognizer said.
+public struct HeardPhrase: Sendable, Equatable {
+    public var words: String
+    public var startMs: Int64?
+
+    public init(words: String, startMs: Int64? = nil) {
+        self.words = words
+        self.startMs = startMs
+    }
+}
+
+/// When the recognizer's audio began on the host clock. Segment timestamps count from the request's first buffer.
+final class AudioStart: @unchecked Sendable {
+    private let lock = NSLock()
+    private var startMs: Int64?
+
+    /// The first buffer arrives once it has been recorded, so its length is taken off.
+    func mark(_ buffer: AVAudioPCMBuffer) {
+        lock.withLock {
+            guard startMs == nil else { return }
+            let lengthMs = Int64(Double(buffer.frameLength) / max(buffer.format.sampleRate, 1) * 1_000)
+            startMs = HostClock.nowMs() - lengthMs
+        }
+    }
+
+    func hostMs(after offset: TimeInterval?) -> Int64? {
+        guard let offset else { return nil }
+        return lock.withLock { startMs.map { $0 + Int64(offset * 1_000) } }
     }
 }

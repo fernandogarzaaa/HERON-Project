@@ -68,6 +68,11 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         return data
     }
 
+    public func phones(_ request: PhoneRequest) async throws -> Data {
+        let wire = request.wire
+        return try await send(wire.method, wire.path, body: wire.body?.mapValues(\.json))
+    }
+
     public func office(_ request: OfficeRequest) async throws -> Data {
         let wire = request.wire
         let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
@@ -341,9 +346,9 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     public func liveApprovals() async throws -> [ApprovalRequest] { try CoreWire.liveApprovals(try await send("GET", "/approvals/live")) }
 
-    public func answerParked(id: Int, action: ParkedAction) async throws {
+    public func answerParked(id: Int, card: String, action: ParkedAction) async throws {
         // The core answers once the approved action has run, and a build or a test run takes minutes.
-        try await send("POST", "/approvals/\(id)", body: ["action": action.rawValue], timeout: Self.approvedActionTimeout)
+        try await send("POST", "/approvals/\(id)", body: ["action": action.rawValue, "card": card], timeout: Self.approvedActionTimeout)
     }
 
     // MARK: Mode and pause

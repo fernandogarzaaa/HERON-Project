@@ -6,3 +6,6 @@ dist/
 .skein/graph.json
 .skein/graph.meta.json
 .skein/log.ndjson
+ios/Heron/Signing.local.xcconfig
+xcuserdata/
+__pycache__/
