@@ -16,6 +16,9 @@ pub const DEFAULT_MAX_PER_WINDOW: u32 = 8;
 pub const DEFAULT_WINDOW_SECS: u64 = 60;
 /// One quarter of a megabyte. Larger remote results are refused outright.
 pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 256 * 1024;
+/// The call count of a tool starts again after this long, so a long-running Heron does not lose a
+/// tool for good. Until then the count is a hard stop.
+pub const CALLS_START_AGAIN_AFTER: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Clone, Debug)]
 pub struct Limits {
@@ -54,6 +57,7 @@ fn nonzero(value: u32, default: u32) -> u32 {
 
 struct Counter {
     total: u32,
+    total_started: Instant,
     window_started: Instant,
     window_calls: u32,
 }
@@ -77,10 +81,14 @@ impl Book {
 
     /// Reserve one call for `tool`. The reservation stands even if the server later fails.
     pub fn admit(&self, tool: &str) -> Result<()> {
+        self.admit_at(tool, Instant::now())
+    }
+
+    fn admit_at(&self, tool: &str, now: Instant) -> Result<()> {
         let mut tools = self.tools.lock().unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
         let counter = tools.entry(tool.to_string()).or_insert(Counter {
             total: 0,
+            total_started: now,
             window_started: now,
             window_calls: 0,
         });
@@ -88,10 +96,16 @@ impl Book {
             counter.window_started = now;
             counter.window_calls = 0;
         }
+        if now.duration_since(counter.total_started) >= CALLS_START_AGAIN_AFTER {
+            counter.total_started = now;
+            counter.total = 0;
+        }
         if counter.total >= self.limits.max_calls {
+            let left = CALLS_START_AGAIN_AFTER.saturating_sub(now.duration_since(counter.total_started));
             bail!(
-                "MCP tool '{tool}' is out of calls ({})",
-                self.limits.max_calls
+                "MCP tool '{tool}' is out of calls ({} an hour). It can be called again in about {} minutes.",
+                self.limits.max_calls,
+                left.as_secs() / 60 + 1
             );
         }
         if counter.window_calls >= self.limits.max_per_window {
@@ -114,5 +128,24 @@ impl Book {
             );
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tool_that_used_up_its_calls_works_again_after_an_hour() {
+        let book = Book::new(Limits { max_calls: 2, max_per_window: 100, window: Duration::from_secs(60), max_output_bytes: 1 });
+        let start = Instant::now();
+        book.admit_at("search", start).unwrap();
+        book.admit_at("search", start + Duration::from_secs(10)).unwrap();
+        let refused = book.admit_at("search", start + Duration::from_secs(20)).unwrap_err().to_string();
+        assert!(refused.contains("out of calls (2 an hour)") && refused.contains("60 minutes"), "{refused}");
+        assert!(book.admit_at("search", start + Duration::from_secs(59 * 60)).is_err(), "still a hard stop within the hour");
+        book.admit_at("search", start + CALLS_START_AGAIN_AFTER).unwrap();
+        book.admit_at("search", start + CALLS_START_AGAIN_AFTER + Duration::from_secs(1)).unwrap();
+        assert!(book.admit_at("search", start + CALLS_START_AGAIN_AFTER + Duration::from_secs(2)).is_err(), "and the count holds again");
     }
 }

@@ -27,6 +27,10 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
 const BODY_BYTES: usize = 8000;
+/// How many message numbers one fetch asks for.
+const BATCH: u64 = 50;
+/// After more than this many message numbers away, only the newest this many are read.
+const BACKLOG: u64 = 300;
 /// A reply body Heron will send.
 const MAX_CHARS: usize = 20_000;
 /// RFC 2177 asks for a new IDLE every 29 minutes at most; a half-open socket (sleep, a dropped
@@ -301,27 +305,40 @@ async fn read_new<S: AsyncRead + AsyncWrite + Unpin>(c: &mut Conn<S>, gateway: &
     if next <= last + 1 {
         return Ok(());
     }
-    let fetched = c.command(&format!("UID FETCH {}:* (UID BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.{BODY_BYTES}>)", last + 1)).await.context("could not read new mail")?;
-    let mut newest = last;
-    for item in fetched {
-        let Some(uid) = fetched_uid(&item.text) else { continue };
-        // `n:*` always returns the newest message, even when it is older than `n`.
-        if uid <= last {
-            continue;
-        }
-        newest = newest.max(uid);
-        let headers = item.literals.iter().find(|(l, _)| l.to_ascii_uppercase().contains("BODY[HEADER]")).map(|(_, d)| String::from_utf8_lossy(d).to_string()).unwrap_or_default();
-        let body = item.literals.iter().find(|(l, _)| l.to_ascii_uppercase().contains("BODY[TEXT]")).map(|(_, d)| d.clone()).unwrap_or_default();
-        if let Some((heard, reply)) = heard_from(&headers, &body, me) {
-            // What a reply needs is kept only for mail Heron may answer: a stranger's mail, or a
-            // forged one from an allowed address, must not write to (or overwrite) the store.
-            if let Some(thread) = heard.thread_id.as_ref().filter(|_| bot_channel::is_answerable(store, &heard)) {
-                let _ = store.kv_set(&reply_key(thread), &serde_json::to_string(&reply)?);
-            }
-            gateway.hear(heard).await;
-        }
+    // The highest number a message can have. After a long time away the mail in between is not
+    // answered weeks late: the oldest part is passed over, and the owner is told.
+    let end = next - 1;
+    let mut last = last;
+    if end - last > BACKLOG {
+        let passed = end - last - BACKLOG;
+        last = end - BACKLOG;
+        store.kv_set("bot:email:cursor", &format!("{validity}:{last}"))?;
+        let _ = store.add_inbox("Older mail was not answered", &format!("Heron was away from the mailbox for a while. It passed over about {passed} older messages and reads the newest {BACKLOG}. Nothing was deleted; the mail is still in your inbox."));
     }
-    store.kv_set("bot:email:cursor", &format!("{validity}:{newest}"))?;
+    // In parts, with the place saved after each, so a slow or cut connection goes on where it
+    // stopped and memory holds one part at a time.
+    while last < end {
+        let upto = (last + BATCH).min(end);
+        let fetched = c.command(&format!("UID FETCH {}:{upto} (UID BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.{BODY_BYTES}>)", last + 1)).await.context("could not read new mail")?;
+        for item in fetched {
+            let Some(uid) = fetched_uid(&item.text) else { continue };
+            if uid <= last || uid > upto {
+                continue;
+            }
+            let headers = item.literals.iter().find(|(l, _)| l.to_ascii_uppercase().contains("BODY[HEADER]")).map(|(_, d)| String::from_utf8_lossy(d).to_string()).unwrap_or_default();
+            let body = item.literals.iter().find(|(l, _)| l.to_ascii_uppercase().contains("BODY[TEXT]")).map(|(_, d)| d.clone()).unwrap_or_default();
+            if let Some((heard, reply)) = heard_from(&headers, &body, me) {
+                // What a reply needs is kept only for mail Heron may answer: a stranger's mail, or a
+                // forged one from an allowed address, must not write to (or overwrite) the store.
+                if let Some(thread) = heard.thread_id.as_ref().filter(|_| bot_channel::is_answerable(store, &heard)) {
+                    let _ = store.kv_set(&reply_key(thread), &serde_json::to_string(&reply)?);
+                }
+                gateway.hear(heard).await;
+            }
+        }
+        last = upto;
+        store.kv_set("bot:email:cursor", &format!("{validity}:{last}"))?;
+    }
     Ok(())
 }
 
@@ -583,6 +600,55 @@ mod tests {
         assert!(!message.contains("\r\nBcc:"), "{message}");
         assert!(message.contains("Subject: Re: Release?  Bcc: victim@example.com\r\n"));
         assert_eq!(encode_subject("Café"), "=?UTF-8?B?Q2Fmw6k=?=");
+    }
+
+    #[tokio::test]
+    async fn a_long_backlog_is_read_in_parts_and_a_cut_connection_goes_on_where_it_stopped() {
+        let (_dir, app, _llm) = app_with(vec![]).await;
+        turn_on(&app.store, Some(Surface::Email)).unwrap();
+        app.store.kv_set("bot:email:cursor", "42:5").unwrap();
+        // A mailbox with 1000 messages; the server answers `cut_after` fetches and then hangs up.
+        let serve = |cut_after: usize| {
+            let (client, server) = tokio::io::duplex(1 << 16);
+            let asked = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let seen = asked.clone();
+            tokio::spawn(async move {
+                let mut s = BufReader::new(server);
+                loop {
+                    let mut line = String::new();
+                    if s.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let line = line.trim_end().to_string();
+                    let (tag, cmd) = line.split_once(' ').unwrap();
+                    let reply = if cmd.starts_with("EXAMINE") {
+                        format!("* 1000 EXISTS\r\n* OK [UIDVALIDITY 42] ok\r\n* OK [UIDNEXT 1001] ok\r\n{tag} OK [READ-ONLY] done\r\n")
+                    } else {
+                        let mut seen = seen.lock().unwrap();
+                        if seen.len() == cut_after {
+                            break;
+                        }
+                        seen.push(cmd.split_whitespace().nth(2).unwrap_or_default().to_string());
+                        format!("{tag} OK fetch done\r\n")
+                    };
+                    s.get_mut().write_all(reply.as_bytes()).await.unwrap();
+                }
+            });
+            (client, asked)
+        };
+        let gateway = Gateway::new(app.clone(), Surface::Email, ME, Arc::new(crate::bot_channel::tests::Recorder::default())).unwrap();
+
+        let (client, asked) = serve(2);
+        assert!(read_new(&mut Conn::new(client), &gateway, ME).await.is_err(), "the connection was cut");
+        assert_eq!(*asked.lock().unwrap(), ["701:750", "751:800"], "the newest 300, fifty at a time");
+        assert_eq!(app.store.kv_get("bot:email:cursor").as_deref(), Some("42:800"), "the place is kept after each part");
+
+        let (client, asked) = serve(usize::MAX);
+        read_new(&mut Conn::new(client), &gateway, ME).await.unwrap();
+        assert_eq!(*asked.lock().unwrap(), ["801:850", "851:900", "901:950", "951:1000"], "it goes on where it stopped");
+        assert_eq!(app.store.kv_get("bot:email:cursor").as_deref(), Some("42:1000"));
+        let notes: Vec<_> = app.store.inbox(false, 10).unwrap().into_iter().filter(|n| n.title == "Older mail was not answered").collect();
+        assert_eq!(notes.len(), 1, "the owner is told once that older mail was passed over");
     }
 
     #[tokio::test]
