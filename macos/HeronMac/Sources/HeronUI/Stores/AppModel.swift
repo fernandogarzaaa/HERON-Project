@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import HeronAvatar
 import HeronCore
 
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
@@ -81,10 +82,13 @@ public final class AppModel {
     /// Agents in video calls.
     public let calls: CallsStore
     public let office: OfficeStore
+    /// How Heron and the agents look.
+    public let looks: LooksStore
     /// Sessions other AI tools left unfinished on this Mac.
     public let inherit: InheritStore
     /// Conversations with their own copy of a project.
     public let copies: CopiesStore
+    public let phones: PhonesStore
     /// "Always ask" rules, opened from the Activity screen.
     public let askRules: AskRulesStore
     /// The Memory screen's review sheet.
@@ -99,6 +103,8 @@ public final class AppModel {
     /// Persistent-run continuity: context pressure, handoffs, and the feedback loop.
     public let organism: OrganismStore
     public let voice: VoiceStore
+    /// A voice call with an agent.
+    public let call: CallStore
     /// Heron's voice: what is said aloud, and the one place that stops it.
     public let audio: AudioOut
     /// Agent Link: the switch, Pause, "Not now", presence and hands-free listening, and the alerts Heron says on its own.
@@ -110,14 +116,15 @@ public final class AppModel {
     public let savedLogins: SavedLoginsStore
     public let persona: PersonaStore
     public let firstRun: FirstRunStore
+    public let firstJob: FirstJobStore
 
     public var selection: Destination = .today
     public var settingsTab: SettingsTab = .general
-    /// Set when first run's "Use an API key instead" finishes: Settings › Model opens with the API key field focused.
-    public var focusAPIKeySection = false
     public private(set) var state: CoreState?
     /// True until the first bootstrap says the user is onboarded.
     public private(set) var needsFirstRun = true
+    /// "Find your way around" is open.
+    public var showsWayAround = false { didSet { if showsWayAround { preferences.sawWayAround = true } } }
     public private(set) var hasBootstrapped = false
     /// "Run setup again" (Settings › General): the setup steps show over the main window for someone already onboarded.
     /// The core's `onboarded` flag is not touched, so quitting mid-way leaves nothing half-reset.
@@ -174,7 +181,8 @@ public final class AppModel {
         inbox = InboxStore(client: client, approvals: approvals)
         offers = OffersStore(client: client)
         watch = WatchStore(client: client, probe: watchProbe)
-        today = TodayStore(client: client, userFirstName: userFirstName ?? TodayStore.systemFirstName())
+        let chosenName = self.preferences.ownerName
+        today = TodayStore(client: client, userFirstName: userFirstName ?? (chosenName.isEmpty ? TodayStore.systemFirstName() : chosenName))
         memory = MemoryStore(client: client)
         tasks = TasksStore(client: client, now: now)
         schedules = SchedulesStore(client: client)
@@ -183,9 +191,12 @@ public final class AppModel {
         teams = TeamsStore(client: client)
         opinions = OpinionStore(client: client)
         calls = CallsStore(client: client)
-        office = OfficeStore(client: client)
+        let looks = LooksStore(client: client)
+        self.looks = looks
+        office = OfficeStore(client: client, looks: looks)
         inherit = InheritStore(client: client)
         copies = CopiesStore(client: client)
+        phones = PhonesStore(client: client)
         askRules = AskRulesStore(client: client)
         memoryReview = MemoryReviewStore(client: client)
         recipes = RecipesStore(client: client)
@@ -199,6 +210,7 @@ public final class AppModel {
         self.audio = voiceOut
         self.link = link ?? AgentLinkStore.system(client: client, audio: voiceOut, shared: shared)
         voice = VoiceStore(capture: capture ?? SystemTalkCapture(shared: shared))
+        call = CallStore(voice: voice, audio: voiceOut, client: client, now: now)
         self.urlOpener = urlOpener
         settings = SettingsStore(client: client)
         browserHandoff = BrowserHandoffStore(client: client)
@@ -206,6 +218,7 @@ public final class AppModel {
         settings.installer.openURL = { [urlOpener] in urlOpener.open($0) }
         persona = PersonaStore(client: client)
         firstRun = FirstRunStore(client: client)
+        firstJob = FirstJobStore(client: client, chat: chat)
         watch.onSwitched = { [weak self] in Task { await self?.offers.load() } }
         watch.isHeronPaused = { [weak self] in self?.paused ?? false }
         chat.startInCopy = { [weak self] words in try await self?.copies.startIfAsked(for: words) }
@@ -224,13 +237,28 @@ public final class AppModel {
         chat.spokenEvidence = { [weak self] phrase in await self?.link.identity.evidence(for: phrase) }
         // A Talk press or a stop command ends Heron's speech at once.
         voice.onTalkPress = { [weak voiceOut] in voiceOut?.stop() }
-        voice.onStop = { [weak voiceOut] in voiceOut?.stop() }
-        voice.onReplyStarted = { [weak self] runID in self?.replyIsSpoken(runID: runID) }
+        voice.onLocked = { [weak self] in self?.call.screenLocked() }
+        voice.onStop = { [weak self, weak voiceOut] in
+            voiceOut?.stop()
+            self?.call.stopHeard()
+        }
+        voice.onReplyStarted = { [weak self] runID in
+            guard let self else { return }
+            if let verdict = self.voice.lastVerdict { self.call.answering(run: runID, session: verdict.sessionID, agent: verdict.agentID) }
+            self.replyIsSpoken(runID: runID)
+        }
         // Hands-free listening gives the microphone to Talk while it is open, and a "not now" heard in Talk mutes alerts too.
         voice.onOpenChanged = { [weak self] open in
             self?.link.talkOpened(open)
             self?.talkOpened(open)
+            // Nobody listens any more, so what is still being written is not read out either.
+            if !open, let self, self.call.isOn {
+                self.call.closed()
+                self.spokenRuns = self.spokenRuns.intersection(self.deskRuns)
+            }
         }
+        voice.onWords = { [weak self] words in self?.call.hears(words) }
+        voice.onProblem = { [weak self] reason in self?.call.failed(reason) }
         voiceOut.onVoice = { [weak self] agent, isSpeaking in
             guard let self else { return }
             self.report(agent, isSpeaking ? .speaking : agent == self.listeningAgent ? .listening : .idle)
@@ -244,7 +272,20 @@ public final class AppModel {
         self.link.listener.onRiskNotice = { [weak self] in self?.chat.requestRiskNotice() }
         voice.onUtterance = { [weak self] phrase in
             guard let self else { return }
-            await self.voice.apply(phrase.words, chat: self.chat, approvalWaiting: !self.approvals.live.isEmpty, startedAtMs: phrase.startMs)
+            guard self.call.isOn else {
+                await self.voice.apply(phrase.words, chat: self.chat, approvalWaiting: !self.approvals.live.isEmpty, startedAtMs: phrase.startMs)
+                return
+            }
+            guard self.call.takes(phrase, name: self.callName) else { return }
+            if self.waitingForClick, CallWords.isAssent(phrase.words) {
+                self.audio.enqueue("That one needs a click on your screen.", agent: self.call.agentID)
+                return
+            }
+            await self.call.inOrder {
+                guard self.call.isOn else { return }
+                await self.voice.apply(phrase.words, chat: self.chat, approvalWaiting: !self.approvals.live.isEmpty,
+                                       startedAtMs: phrase.startMs, interrupted: self.call.takeCutIn())
+            }
         }
     }
 
@@ -297,12 +338,20 @@ public final class AppModel {
         }
         await loadedPersona
         hasBootstrapped = true
-        if needsFirstRun { await firstRun.load() } else { await loadAll() }
+        if state != nil, !needsFirstRun, !showsRiskNoticeSheet, !preferences.sawWayAround { showsWayAround = true }
+        if needsFirstRun {
+            firstRun.greet(today.userFirstName, known: false)
+            await firstRun.load()
+        } else {
+            await loadAll()
+        }
     }
 
     /// Starts the setup steps again: from the risk notice, with what the core already holds.
     public func runSetupAgain() async {
         firstRun.restart()
+        firstJob.reset()
+        firstRun.greet(today.userFirstName, known: true)
         isRerunningSetup = true
         await firstRun.load()
         await refreshState()
@@ -311,18 +360,40 @@ public final class AppModel {
         await settings.reloadConnections()
     }
 
-    /// Leaves a re-run without finishing it.
+    /// Leaves a re-run without finishing it. A job under way goes on in its conversation.
     public func cancelSetupAgain() {
         isRerunningSetup = false
         firstRun.restart()
+        firstJob.reset()
     }
 
-    public func finishFirstRun() async {
-        await firstRun.finish(persona: persona)
+    /// What Heron calls the owner, on Today too.
+    public func keepOwnerName() {
+        let name = firstRun.ownerName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name != today.userFirstName else { return }
+        preferences.ownerName = name
+        today.userFirstName = name
+    }
+
+    /// The optional steps still open, in the guide's order.
+    public var openNextSteps: [NextStep] { NextStep.allCases.filter { !isDone($0) } }
+
+    public func isDone(_ next: NextStep) -> Bool {
+        switch next {
+        case .sources: settings.settings?.connections.contains { $0.connected && ["email", "calendar", "mail_local", "calendar_local"].contains($0.id) } ?? false
+        case .phone: !(phones.listing?.phones.isEmpty ?? true)
+        case .look: looks.look(of: NamedAgent.defaultID).map { $0 != AgentLook() } ?? false
+        case .team: agents.agents.contains { !$0.isDefault }
+        }
+    }
+
+    public func finishFirstRun(opening destination: Destination = .today) async {
+        await firstRun.finish()
+        preferences.setupLeftovers = openNextSteps
         needsFirstRun = false
         isRerunningSetup = false
-        if firstRun.wantsAPIKey { settingsTab = .model; focusAPIKeySection = true }
-        selection = .today
+        selection = destination
+        showsWayAround = destination == .today && !preferences.sawWayAround
         await refreshState()
         await loadAll()
     }
@@ -338,7 +409,8 @@ public final class AppModel {
         async let g: Void = agents.load()
         async let h: Void = runs.load()
         async let i: Void = offers.load()
-        _ = await (a, b, c, d, e, f, g, h, i)
+        async let j: Void = looks.load()
+        _ = await (a, b, c, d, e, f, g, h, i, j)
         await carryVoiceToCore()
         await settings.loadVoice()
         await link.load()
@@ -362,6 +434,14 @@ public final class AppModel {
         } catch {
             // The core may be busy starting. The keys stay, and the next launch tries again.
         }
+    }
+
+    /// A key was just connected, or Heron already thinks with one. A key connected beside an AI app stays an extra
+    /// account, and Heron goes on with the app.
+    var hasWorkingKey: Bool {
+        if teams.keyNote != nil { return true }
+        guard let s = settings.settings else { return false }
+        return ["http", "anthropic"].contains(s.provider) && s.keySource != "none"
     }
 
     public func refreshState() async {
@@ -421,7 +501,12 @@ public final class AppModel {
         switch event.kind {
         case .text(let chunk): replyGrew(event.runID, by: chunk)
         // The words before a step are said while it runs.
-        case .toolStart, .approval: sayStream(event.runID, flush: true)
+        case .toolStart: sayStream(event.runID, flush: true)
+        case .approval:
+            sayStream(event.runID, flush: true)
+            call.asks(run: event.runID)
+        case .runEnd:
+            if let run = event.runID { call.ended(run: run) }
         case .teamSaid(_, let speaker, let text):
             if settings.readRepliesAloud, !link.isLocked, event.sessionID == chat.currentSessionID { audio.enqueue(text, agent: speaker) }
         case .done(let text, _): replyFinished(event, text: text)
@@ -429,7 +514,8 @@ public final class AppModel {
         }
         switch event.kind {
         case .approval:
-            if selection == .chat, chat.isStartingTurn || event.sessionID == chat.currentSessionID {
+            // The guide's first job is asked about in the guide.
+            if selection == .chat || showsSetup, chat.isStartingTurn || event.sessionID == chat.currentSessionID {
                 // A held approval that turns out not to be this conversation's comes back through `onOtherApproval`.
                 chat.handle(event)
             } else {
@@ -448,6 +534,45 @@ public final class AppModel {
             chat.handle(event)
             approvals.handle(event)
         }
+    }
+
+    // MARK: Calls
+
+    private var waitingForClick: Bool { chat.liveApproval != nil || !approvals.live.isEmpty }
+
+    /// The name of the agent on the call.
+    public var callName: String {
+        guard call.agentID != NamedAgent.defaultID else { return agentName }
+        return agents.agents.first { $0.id == call.agentID }?.name ?? agentName
+    }
+
+    /// Calls `agent`, or whoever the composer is set to. Its answers land in the conversation the core keeps for what is said.
+    public func startCall(with agent: NamedAgent? = nil) async {
+        if let agent { chat.select(agent) }
+        if agents.agents.isEmpty { await agents.load() }
+        if settings.voiceListing == nil { await settings.loadVoice() }
+        if looks.look(of: chat.selectedAgentID) == nil { await looks.load() }
+        let id = chat.selectedAgentID
+        await call.start(agent: id, name: id == NamedAgent.defaultID ? agentName : chat.selectedAgentName)
+    }
+
+    /// How the agent on the call looks. nil for one that has no 3D character.
+    var callLook: AgentLook? { looks.look(of: call.agentID) ?? (call.agentID == NamedAgent.defaultID ? looks.shown.heron : nil) }
+
+    /// The voice the agent on the call speaks with.
+    public var callVoice: AgentVoice {
+        agents.agents.first { $0.id == call.agentID && !$0.isDefault }?.voice ?? settings.voice
+    }
+
+    /// Gives the agent on the call another voice, from its next words on.
+    public func setCallVoice(_ voice: AgentVoice) async {
+        if call.agentID == NamedAgent.defaultID {
+            await settings.setVoice(voice)
+            if let error = settings.voiceError { return call.failed(error) }
+        } else if let reason = await agents.setVoice(voice, of: call.agentID) {
+            return call.failed(reason)
+        }
+        await audio.preview(agentName: callName, agent: call.agentID)
     }
 
     // MARK: Speech
@@ -625,6 +750,7 @@ public final class AppModel {
         case .agents:
             await agents.load()
             await teams.load()
+            await looks.load()
         case .office:
             // The page asks who is there itself. Requests that came before it opened are fetched here.
             await approvals.load()
@@ -691,6 +817,13 @@ public final class AppModel {
     }
 
     /// "Prep my day": a new conversation titled "Prep · Tue 18 Nov" that sends the D6 prompt.
+    /// What is typed on Today starts a conversation of its own. If it can't be sent, the words wait in Chat's box.
+    public func ask(_ words: String) async {
+        newConversation()
+        chat.composer = words
+        await chat.send()
+    }
+
     public func prepMyDay() async {
         chat.startNewConversation()
         selection = .chat
@@ -774,7 +907,7 @@ public final class AppModel {
         await firstRun.accept()
         if firstRun.noticeUpdated == false && firstRun.step == .model {
             showsRiskNoticeSheet = false
-            firstRun.step = .risks
+            firstRun.step = .hello
             await refreshState()
         }
     }

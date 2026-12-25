@@ -24,7 +24,7 @@ use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 
 pub const MAX_STEPS_PER_RUN: usize = 200;
-const DEFAULT_LOOP_MAX: usize = 50;
+pub(crate) const DEFAULT_LOOP_MAX: usize = 50;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Workflow {
@@ -102,7 +102,7 @@ fn lookup<'a>(ctx: &'a Value, path: &str) -> Result<&'a Value> {
     Ok(cur)
 }
 
-fn as_text(v: &Value) -> String {
+pub(crate) fn as_text(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
         Value::Null => String::new(),
@@ -353,7 +353,7 @@ fn references(text: &str) -> Vec<String> {
     out
 }
 
-fn collect_strings(v: &Value, out: &mut Vec<String>) {
+pub(crate) fn collect_strings(v: &Value, out: &mut Vec<String>) {
     match v {
         Value::String(s) => out.push(s.clone()),
         Value::Array(a) => a.iter().for_each(|x| collect_strings(x, out)),
@@ -963,18 +963,22 @@ impl Run<'_> {
     }
 }
 
-/// Run an automation. `event` is what set it off (for triggers), available as `{{ trigger.event }}`.
-pub async fn run(host: &dyn Host, workflow: &Workflow, event: Option<&str>) -> RunRecord {
-    let now = chrono::Local::now();
-    let ctx = json!({
+/// What a run's templates can read before its first step.
+pub(crate) fn start_context(at: chrono::DateTime<chrono::Local>, event: &str) -> Value {
+    json!({
         "steps": {},
-        "trigger": {"event": event.unwrap_or("")},
-        "now": now.format("%Y-%m-%d %H:%M").to_string(),
-        "today": now.format("%Y-%m-%d").to_string(),
-        "weekday": now.format("%A").to_string(),
+        "trigger": {"event": event},
+        "now": at.format("%Y-%m-%d %H:%M").to_string(),
+        "today": at.format("%Y-%m-%d").to_string(),
+        "weekday": at.format("%A").to_string(),
         "item": null,
         "index": 0,
-    });
+    })
+}
+
+/// Run an automation. `event` is what set it off (for triggers), available as `{{ trigger.event }}`.
+pub async fn run(host: &dyn Host, workflow: &Workflow, event: Option<&str>) -> RunRecord {
+    let ctx = start_context(chrono::Local::now(), event.unwrap_or(""));
     let mut run = Run {
         host,
         ctx,

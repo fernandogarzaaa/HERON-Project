@@ -79,16 +79,30 @@ descriptions of its tools, and the text of a plugin HERON did not write are outs
 mark the conversation, so every later change or send asks.
 
 One switch loosens this, by the owner's decision of 2026-12-22. It is per app and off at first. With
-it on, a tool the service marks as read-only runs without asking, also after outside content. It is
+it on, a look-up runs without asking, also after outside content. A look-up is a tool on the list in
+`src/connect/lookups.rs`, checked by hand to read the owner's own account and nothing else, that the
+service also marks as read-only. A call with a web address the owner did not give asks. The switch is
 offered only for services in HERON's own list, at the listed address, where a look-up asks the owner's
 own account. It applies only to turns the owner typed and to their teams: never in a conversation from
-an outside channel, a schedule, an automation or a turn HERON started, since an email someone else sent
-can set those off, nor in a conversation that holds a credential. It stops when the app's tools change until the owner has looked at them.
+an outside channel, a schedule, an automation, a shortcut or a turn HERON started, since an email someone else sent
+can set those off, nor in a conversation or team that holds a credential. What counts as typed is held
+in memory for the length of the turn (`mcp::AskedTurn`), so a new way to start one asks by default. The
+switch stops when the app's tools change, until the owner has looked at them.
+
+A sign-in is tied to the service it is for. The sign-in page, its token address and its registration
+address must be one site, and that site the app's own; otherwise the owner is told where the page is
+and agrees first, and another listed service's site is refused (`Hub::check_sign_in`). Which hosts
+share an owner is judged from their names (`src/connect/site.rs`), so for an app HERON does not list any
+other host is asked about. Tokens and keys are saved with the origin they were given for and are not
+loaded for another.
 
 What remains: a page with hidden instructions can make an agent put words from the conversation into a
 search in an app that has the switch on. Those words reach that service, in the owner's account. A
-service that marks a tool as read-only when it is not would also be believed; the owner can set any
-tool to Never, or leave the switch off so that each use asks.
+listed service could change what a listed tool does without saying so. An app the owner adds by address
+runs its own sign-in page and can send the browser on from there to another service, which HERON cannot
+see. The page that waits tells the owner to close one that belongs to another service, and an answer that
+names another issuer is refused. The owner can set any tool to
+Never, or leave the switch off so that each use asks.
 
 ## Chat stream backpressure
 
@@ -143,6 +157,8 @@ not replace per-client rate limits or a complete denial-of-service analysis.
 | T5 | One browser and one "last seen" table for all conversations. | Element numbers from one conversation could be used in another. |
 | T6 | A page listing many addresses can signal a few bits by which the user approves. | Low-bandwidth leak with user approval. |
 | T7 | Command classification is pattern based. | A cleverly written command may be rated lower than it deserves; the sandbox is the real boundary where it exists. |
+| T14 | Where Heron has no network filter (Linux and Windows), a command's output counts as outside content when the command names a program that fetches. A script that fetches under another name is not noticed. What `git log` and `git show` print from other people's commits counts as part of the working folder, like its files. | Text from elsewhere may be read as the project's own. |
+| T15 | An approval follows the files a command names, not the ones that those files use in turn (`make`, `npm test`). | A build step changed while the question waits runs as it is then. |
 | T8 | The activity log is hash-chained but lives in the same database. | Someone who can rewrite the database can rewrite the whole chain. |
 | T9 | The local API's own endpoints (the buttons in the app) are not subject to the permission mode. | By design they are the user's direct actions; a program that steals the launch token can use them. |
 | T10 | Installers are unsigned. | A user cannot verify who built them. |

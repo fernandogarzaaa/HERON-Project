@@ -150,7 +150,10 @@ pub fn tools() -> Vec<FnTool> {
             parameters: schema(serde_json::json!({"id": {"type": "string"}, "notes": {"type": "string"}}), &["id", "notes"]),
             summary: |a| format!("notes for meeting {}", a.get("id").and_then(|v| v.as_str()).unwrap_or("")),
             risk: |_, _| Effect::LocalStateWrite,
-            detail: None,
+            detail: Some(|a, _| {
+                let text = |key| a.get(key).and_then(|v| v.as_str()).unwrap_or("");
+                format!("Replace the notes of meeting {} with:\n\n{}", text("id"), crate::tools::card::whole(text("notes")))
+            }),
             untrusted: false,
             target: None,
             run: |a, c| Box::pin(notes_tool(a, c)),

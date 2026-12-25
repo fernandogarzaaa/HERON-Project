@@ -58,16 +58,14 @@ pub fn secret_in(store: &crate::store::Store, session: &str) -> anyhow::Result<b
     Ok(store.kv_read(&key(session))?.is_some())
 }
 
-/// Conversations that read each other's words: a credential one of them holds counts for all.
-pub fn share_secret(store: &crate::store::Store, sessions: &[String]) -> anyhow::Result<()> {
+/// Of conversations that share what they know, a credential in one is in all of them.
+pub fn share_secret_mark(store: &crate::store::Store, sessions: &[String]) -> anyhow::Result<()> {
     let mut held = false;
     for sid in sessions {
         held |= secret_in(store, sid)?;
     }
-    if held {
-        for sid in sessions {
-            store.kv_set(&key(sid), "1")?;
-        }
+    for sid in sessions.iter().filter(|_| held) {
+        store.kv_set(&key(sid), "1")?;
     }
     Ok(())
 }
@@ -128,6 +126,18 @@ mod tests {
 
     fn decide(p: &Policy, ctx: &ToolCtx, tool: &str, summary: &str, effect: Effect) -> Verdict {
         p.decide(&Call { tool, summary, effect, read_target: None }, ctx)
+    }
+
+    #[test]
+    fn a_credential_in_one_bots_conversation_is_in_the_whole_teams() {
+        let ctx = test_ctx(false);
+        let team = ["a", "b"].map(String::from);
+        share_secret_mark(&ctx.store, &team).unwrap();
+        let of = |sid: &str| holds_secret(&ToolCtx { session_id: sid.into(), ..ctx.clone() });
+        assert!(!of("a") && !of("b"));
+        note_secret(&ToolCtx { session_id: "b".into(), ..ctx.clone() });
+        share_secret_mark(&ctx.store, &team).unwrap();
+        assert!(of("a") && of("b") && !of("c"));
     }
 
     /// M-1 as found: a working-folder file (no taint) leads to a credential read, then a fetch of an

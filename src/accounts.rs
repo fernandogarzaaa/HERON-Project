@@ -87,6 +87,46 @@ pub fn suggested_models(provider: &str) -> &'static [&'static str] {
     }
 }
 
+/// The companies whose AI may read what the owner writes: the model in Settings and every account's, each
+/// once. A model on this computer is no company. For the phone, which asks its owner before it sends anything.
+pub fn companies(store: &Store, cfg: &Config) -> Result<Vec<String>> {
+    let mut names: Vec<String> = company(&cfg.llm.provider, &cfg.llm.base_url).into_iter().chain(list(store)?.iter().filter_map(|a| company(&a.provider, &a.base_url))).collect();
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+
+fn company(provider: &str, base_url: &str) -> Option<String> {
+    if let Some(spec) = spec_for(provider) {
+        return Some(match spec.id {
+            "claude-cli" => "Anthropic".into(),
+            "codex-cli" => "OpenAI".into(),
+            "gemini-cli" | "antigravity-cli" => "Google".into(),
+            "grok-cli" => "xAI".into(),
+            "copilot-cli" => "GitHub".into(),
+            "cursor-cli" => "Cursor".into(),
+            // These send it on to whatever they are set up with, which Heron can't see.
+            _ => format!("the AI set up in {}", spec.display_name.split(" (").next().unwrap_or(spec.id)),
+        });
+    }
+    let url = url::Url::parse(base_url.trim()).ok();
+    if url.as_ref().is_some_and(is_loopback) {
+        return None;
+    }
+    Some(match url.as_ref().and_then(|u| u.host_str()).unwrap_or_default() {
+        "api.openai.com" => "OpenAI".into(),
+        "generativelanguage.googleapis.com" => "Google".into(),
+        "openrouter.ai" => "OpenRouter".into(),
+        "api.groq.com" => "Groq".into(),
+        "api.mistral.ai" => "Mistral".into(),
+        "api.x.ai" => "xAI".into(),
+        "api.deepseek.com" => "DeepSeek".into(),
+        "api.anthropic.com" => "Anthropic".into(),
+        "" => "an AI provider".into(),
+        other => other.into(),
+    })
+}
+
 pub fn list(store: &Store) -> Result<Vec<Account>> {
     match store.kv_read(KEY)? {
         None => Ok(vec![]),
@@ -598,6 +638,20 @@ mod tests {
     }
 
     #[test]
+    fn the_phone_hears_which_companies_read_along() {
+        let (_d, mut cfg, store) = home();
+        (cfg.llm.provider, cfg.llm.base_url) = ("http".into(), "http://localhost:11434/v1".into());
+        assert!(companies(&store, &cfg).unwrap().is_empty(), "a model on this computer is no company");
+        create(&cfg, &store, &openai("sk-one")).unwrap();
+        create(&cfg, &store, &Draft { name: "Second".into(), ..openai("sk-two") }).unwrap();
+        assert_eq!(companies(&store, &cfg).unwrap(), ["OpenAI"], "each company once");
+        cfg.llm.provider = "claude-cli".into();
+        assert_eq!(companies(&store, &cfg).unwrap(), ["Anthropic", "OpenAI"]);
+        assert_eq!(company("http", "https://ai.example.com/v1").as_deref(), Some("ai.example.com"));
+        assert!(company("http", "").is_some(), "an address nobody can read is still named as someone else's");
+    }
+
+    #[test]
     fn a_key_is_used_only_by_its_account_and_only_at_its_server() {
         let (_d, cfg, store) = home();
         cfg.store_api_key("main-key").unwrap();
@@ -657,6 +711,7 @@ mod tests {
     #[tokio::test]
     async fn a_key_alone_makes_an_account_that_has_answered() {
         let (_d, cfg, store) = home();
+        crate::risk_notice::accept_current(&store).unwrap();
         let p = provider(&["other", "second"]).await;
         let e = connect(&cfg, &store, &p, "bad", "").await.err().unwrap().to_string();
         assert!(e.contains("not saved") && e.contains("no credit left"), "{e}");

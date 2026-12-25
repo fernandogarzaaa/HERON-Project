@@ -505,6 +505,23 @@ pub struct ServerConfig {
     pub port: u16,
     /// How long a live approval waits for an answer before it is parked for later.
     pub approval_timeout_secs: u64,
+    /// The owner's own certificate chain and private key (PEM), for HTTPS on a `bind` beyond this
+    /// computer. Both or neither: without them Heron makes its own, in `<home>/tls/`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tls_cert: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tls_key: Option<PathBuf>,
+    /// Serve plain HTTP on a `bind` beyond this computer. Only for a network that encrypts by itself,
+    /// such as a Tailscale address: the token and every reply cross it readable.
+    pub allow_plain_http: bool,
+    /// The name or address the owner's phone reaches this computer at over the internet, for a Heron on
+    /// a server. The Mac finds its own addresses.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phone_host: Option<String>,
+    /// The relay that hands sealed notifications to Apple . Heron's own when this is not set;
+    /// an empty text sends none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub push_relay: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -764,7 +781,7 @@ impl Default for PermissionConfig {
 
 impl Default for ServerConfig {
     fn default() -> Self {
-        ServerConfig { bind: "127.0.0.1".into(), port: 7878, approval_timeout_secs: 900 }
+        ServerConfig { bind: "127.0.0.1".into(), port: 7878, approval_timeout_secs: 900, tls_cert: None, tls_key: None, allow_plain_http: false, phone_host: None, push_relay: None }
     }
 }
 
@@ -2038,6 +2055,11 @@ ask = []                             # e.g. ["shell:*git push*"]; asks every tim
 [server]
 bind = "127.0.0.1"
 port = 7878
+# For your phone: bind to this Mac's address on your network. Heron then serves HTTPS and prints a
+# certificate fingerprint to type into the phone with the address, port and token.
+# allow_plain_http = false           # true only on a network that encrypts by itself, such as Tailscale
+# phone_host = "heron.example.com"   # where your phone reaches a Heron on a server; your Mac needs none
+# push_relay = "https://..."          # your own relay for notifications to your phone; "" sends none
 
 # AXIOM, the built-in token saver, for every model provider. On by default. See docs/axiom.md.
 # [axiom]
