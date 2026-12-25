@@ -56,7 +56,7 @@ the summary waits until you ask for it.
 ## Good to know
 
 - A copy of another branch opens its pull request into that branch. It can be brought into the project only while the project is on that branch, or already has its work.
-- The conversation is given the project's `AGENTS.md`, or else its `CLAUDE.md`, as the project has it. What the conversation writes in that file counts only after you brought it in and updated the copy.
+- The conversation is given the project's `AGENTS.md`, or else its `CLAUDE.md`, from your own local branch it started from, or from the branch the project is on when you have no such branch here. What the conversation writes in that file, or what a branch on the remote has there, counts only once it is in your own branch.
 - A copy starts from the project's last commit. Files you have not committed are not in it, and Heron says how many there are.
 - Files git ignores, such as installed packages and `.env`, are not in it either.
 - Copies share ports, databases and other things on this computer. Two dev servers still need two ports.

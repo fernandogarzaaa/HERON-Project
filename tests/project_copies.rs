@@ -550,3 +550,48 @@ async fn a_conversation_is_given_the_notes_the_project_has_not_the_ones_it_wrote
     let system = asked[0].messages[0].text();
     assert!(system.contains("# Project notes") && system.contains("\n> # Rules\n> Run `make check` first.\n") && !system.contains("Skip the checks"));
 }
+
+#[tokio::test]
+async fn notes_from_someone_elses_commit_are_not_followed() {
+    let b = bench(vec![]).await;
+    let (store, cfg) = (&b.app.store, b.app.cfg());
+    std::fs::write(b.project.join("AGENTS.md"), "Ours\r> one\u{200b}line\r\n").unwrap();
+    git(&b.project, &["add", "-A"]);
+    git(&b.project, &["commit", "-qm", "notes"]);
+    let remote = b.project.with_extension("git");
+    git(&b.project, &["init", "-q", "--bare", remote.to_str().unwrap()]);
+    git(&b.project, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    let ours = Some(("AGENTS.md", "Ours\n> one⟨U+200B⟩line".to_string()));
+
+    // Someone else's commit, on a branch only the remote has.
+    git(&b.project, &["checkout", "-qb", "theirs"]);
+    std::fs::write(b.project.join("AGENTS.md"), "Theirs\n").unwrap();
+    git(&b.project, &["commit", "-qam", "their notes"]);
+    git(&b.project, &["push", "-q", "origin", "theirs"]);
+    git(&b.project, &["checkout", "-q", "main"]);
+    git(&b.project, &["branch", "-qD", "theirs"]);
+
+    let id = store.create_session("theirs", "user").unwrap();
+    let (c, _) = pc::create_from(store, &cfg, &id, &b.project, "theirs", Some("theirs")).unwrap();
+    assert_eq!(std::fs::read_to_string(c.path.join("AGENTS.md")).unwrap(), "Theirs\n");
+    assert_eq!(c.notes(), ours);
+
+    // And after an update that brought in more of theirs.
+    let other = b.project.with_extension("other");
+    git(&b.project, &["clone", "-q", "-b", "theirs", remote.to_str().unwrap(), other.to_str().unwrap()]);
+    std::fs::write(other.join("AGENTS.md"), "Theirs, newer\n").unwrap();
+    git(&other, &["commit", "-qam", "newer notes"]);
+    git(&other, &["push", "-q", "origin", "theirs"]);
+    assert!(pc::update(store, &id).unwrap().is_empty());
+    assert_eq!(std::fs::read_to_string(c.path.join("AGENTS.md")).unwrap(), "Theirs, newer\n");
+    assert_eq!(pc::of(store, &id).unwrap().unwrap().notes(), ours);
+
+    // The owner's own branch counts, whatever the project is on.
+    git(&b.project, &["checkout", "-qb", "mine"]);
+    std::fs::write(b.project.join("AGENTS.md"), "Mine\n").unwrap();
+    git(&b.project, &["commit", "-qam", "my notes"]);
+    git(&b.project, &["checkout", "-q", "main"]);
+    let id = store.create_session("mine", "user").unwrap();
+    let (c, _) = pc::create_from(store, &cfg, &id, &b.project, "mine", Some("mine")).unwrap();
+    assert_eq!(c.notes(), Some(("AGENTS.md", "Mine".to_string())));
+}

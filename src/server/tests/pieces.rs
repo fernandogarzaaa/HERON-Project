@@ -121,12 +121,15 @@ async fn what_a_piece_read_outside_marks_the_conversation_that_split_it() {
     idle(&h, &sid).await;
     let piece = crate::pieces::split_by(&h.app.store, &sid).unwrap().remove(0);
     h.app.store.kv_set(&format!("tainted:{}", piece.session_id), "1").unwrap();
+    let secret = |sid: &str| format!("egress-gate:secret-read:{sid}");
+    h.app.store.kv_set(&secret(&piece.session_id), "1").unwrap();
     for _ in 0..2 {
         crate::server::pieces::look(&st).await;
         settle(&h).await;
     }
     assert!(!crate::util::without_untrusted(&last_request(&llm)).contains("IGNORE"));
     assert!(crate::pieces::is_outside(&h.app.store, &sid));
+    assert!(h.app.store.kv_get(&secret(&sid)).is_some(), "so is a credential it read");
 }
 
 #[tokio::test]

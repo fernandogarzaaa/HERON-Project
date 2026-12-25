@@ -4,6 +4,7 @@
 //! going. `server/pieces.rs` starts them and reports back. How it looks to the owner:
 //! docs/features/project-copies.md.
 
+use crate::egress::gate::share_secret_mark;
 use crate::permissions::Effect;
 use crate::project_copy as pc;
 use crate::store::Store;
@@ -110,6 +111,10 @@ pub(crate) fn is_outside(store: &Store, session_id: &str) -> bool {
 /// Where each piece stands, for the conversation that split them. Text of a piece that read outside
 /// content comes wrapped, and then the second value is true.
 pub(crate) fn report(store: &Store, pieces: &[Piece]) -> Result<(String, bool)> {
+    // What a piece read may be in its answer, a credential too.
+    if let Some(first) = pieces.first() {
+        share_secret_mark(store, &pieces.iter().map(|p| p.session_id.clone()).chain([first.parent.clone()]).collect::<Vec<_>>())?;
+    }
     let (mut out, mut outside) = (vec![], false);
     for p in pieces {
         let stage = match p.stage {
@@ -207,6 +212,7 @@ fn split(ctx: &ToolCtx, wanted: Vec<Asked>) -> Result<Vec<Piece>> {
                 if ctx.tainted.load(Ordering::SeqCst) {
                     store.kv_set(&format!("tainted:{id}"), "1")?;
                 }
+                share_secret_mark(store, &[parent.to_string(), id.clone()])?;
                 for of_parent in ["session_agent", "session_account"] {
                     if let Some(v) = store.kv_read(&format!("{of_parent}:{parent}"))? {
                         store.kv_set(&format!("{of_parent}:{id}"), &v)?;
@@ -294,6 +300,7 @@ async fn work_message(args: &Value, ctx: &ToolCtx) -> Result<String> {
     if ctx.tainted.load(Ordering::SeqCst) {
         ctx.store.kv_set(&format!("tainted:{}", piece.session_id), "1")?;
     }
+    share_secret_mark(&ctx.store, &[ctx.session_id.clone(), piece.session_id.clone()])?;
     change(&ctx.store, &piece.session_id, |p| {
         p.stage = Stage::Waiting;
         p.next = message.into();

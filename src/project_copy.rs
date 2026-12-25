@@ -33,6 +33,8 @@ const MAX_BRANCHES: usize = 200;
 const NOTES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
 /// The most of those notes a conversation is given.
 const MAX_NOTES_CHARS: usize = 16_000;
+/// What the branches of copies start with.
+const BRANCHES: &str = "heron/";
 const KEY: &str = "copy:";
 const ATTACHED: &str = "copy_of:";
 
@@ -425,12 +427,18 @@ impl ProjectCopy {
             .unwrap_or_else(|| "origin".into())
     }
 
-    /// The project's own notes for whoever works on it, as the project has them: what the conversation
-    /// writes in its copy does not change them.
+    /// The project's own notes for whoever works on it. Only from a commit the owner has in the
+    /// project: the local branch the copy was made from, else the one the project is on. `base` can be
+    /// someone else's commit from the remote, and a branch of Heron's own holds what a conversation wrote.
     pub fn notes(&self) -> Option<(&'static str, String)> {
+        let local = format!("refs/heads/{}", self.from_branch);
+        let theirs = self.from_branch.is_empty() || self.from_branch.starts_with(BRANCHES) || !in_project(&self.project, &["show-ref", "--verify", "--quiet", &local]).is_ok_and(|o| o.status.success());
+        let at = if theirs { "HEAD" } else { &local };
         NOTES.into_iter().find_map(|name| {
-            let out = in_project(&self.project, &["cat-file", "blob", &format!("{}:{name}", self.base)]).ok().filter(|o| o.status.success())?;
-            Some((name, crate::util::truncate_middle(&text(&out), MAX_NOTES_CHARS))).filter(|(_, t)| !t.is_empty())
+            let out = in_project(&self.project, &["cat-file", "blob", &format!("{at}:{name}")]).ok().filter(|o| o.status.success())?;
+            // Every line end is one the reader sees, and so is every hidden character.
+            let notes = text(&out).replace("\r\n", "\n").replace(['\r', '\u{2028}', '\u{2029}', '\u{85}'], "\n");
+            Some((name, crate::util::truncate_middle(&crate::hidden_text::reveal(&notes), MAX_NOTES_CHARS))).filter(|(_, t)| !t.is_empty())
         })
     }
 
@@ -622,7 +630,7 @@ pub fn create_from(store: &Store, cfg: &Config, session_id: &str, folder: &Path,
     let uncommitted = checked("git status", in_project_plainly(&project, &["status", "--porcelain", "-z", "--no-renames", "--ignore-submodules=all"])?)?.stdout.split(|b| *b == 0).filter(|l| !l.is_empty()).count();
 
     let id = uuid::Uuid::new_v4().simple().to_string()[..6].to_string();
-    let branch = format!("heron/{}-{id}", slug(name));
+    let branch = format!("{BRANCHES}{}-{id}", slug(name));
     let project_name = project.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "project".into());
     let parent = copies_dir(cfg)?;
     std::fs::create_dir_all(&parent).with_context(|| format!("creating {}", parent.display()))?;
