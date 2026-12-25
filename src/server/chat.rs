@@ -212,6 +212,14 @@ pub(super) struct ChatBody {
     /// base64 ([`crate::senses::parse`]).
     #[serde(default)]
     attachments: Vec<Value>,
+    /// The words may be someone else's: a job at a place that an agent proposed after it read
+    /// something from outside. The new conversation is marked before its first turn. This only ever
+    /// adds the mark.
+    #[serde(default)]
+    outside: bool,
+    /// The phone it was written on. Never read from the message itself.
+    #[serde(skip)]
+    pub(super) phone: Option<String>,
 }
 
 pub(super) fn session_busy() -> Response {
@@ -225,6 +233,9 @@ pub(super) async fn chat(State(st): super::S, Json(body): Json<ChatBody>) -> std
 /// A message the owner typed, here (`Turn::Typed`) or on a paired phone (`Turn::Phone`).
 pub(super) fn send_message(st: &Arc<super::ServerState>, body: ChatBody, turn: Turn) -> std::result::Result<Response, super::ApiError> {
     let phone = turn == Turn::Phone;
+    if body.outside && body.session_id.is_some() {
+        return Err(super::bad("A job from outside starts a conversation of its own."));
+    }
     let shared = crate::senses::parse(&body.attachments).map_err(|e| super::bad(&e))?;
     let mut message = body.message.trim().to_string();
     if message.is_empty() {
@@ -254,6 +265,10 @@ pub(super) fn send_message(st: &Arc<super::ServerState>, body: ChatBody, turn: T
             super::ApiError(StatusCode::BAD_REQUEST, msg)
         }
     })?;
+    if body.outside {
+        Session::mark_words_outside(&st.app.store, &route.session_id)?;
+    }
+    crate::reach::for_home(&st.app.cfg().home).message_from(&route.session_id, body.phone.as_deref());
     // A waiting message is read by the run in progress, at that run's settings, so a phone's never waits.
     let while_busy = body.while_busy.filter(|_| shared.is_empty() && !phone);
     if let Some(when) = while_busy {

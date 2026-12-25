@@ -10,6 +10,8 @@ A personal AI agent that runs on your own Mac, with a full command-line interfac
 
 Heron reads and writes files, runs commands, searches and reads the web, keeps long-term memory about you, manages your tasks, and runs reminders and recurring jobs on a schedule — with every action gated by a permission system and recorded in an audit log.
 
+**Heron is free, and you bring your own AI.** AI usage runs on your own account with a provider, through an AI tool you are signed in to, such as Claude Code or Codex, or your own API key. That provider's price, limits and terms apply. Heron includes no AI credits. A model that runs on your own computer needs no provider account.
+
 ## What makes it different
 
 | | |

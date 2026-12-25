@@ -28,7 +28,7 @@ class ReviewCheck(unittest.TestCase):
     def test_what_a_line_of_code_can_break(self):
         for line, rule in {
             "let up = ProcessInfo.processInfo.systemUptime": "SystemBootTime",
-            "let places = CLLocationManager()": "NSLocationWhenInUseUsageDescription",
+            "let store = CNContactStore()": "NSContactsUsageDescription",
             'let words = "Heron costs $50"': "3.1.1",
             'let words = "Coming soon"': "2.1",
         }.items():
