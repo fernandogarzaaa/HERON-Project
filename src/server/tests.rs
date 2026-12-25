@@ -6668,10 +6668,11 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(reports[0]["text"], file, "the text is the whole file");
         assert!(reports[0]["title"].as_str().unwrap().starts_with("Heron was stopped by signal 11, "));
 
-        let no_inbox = h.send("POST", &format!("/crash-reports/{id}/send"), Value::Null).await;
-        assert_eq!(no_inbox.status, 400);
+        let shown = json!({"text": file});
+        assert_eq!(h.send("POST", &format!("/crash-reports/{id}/send"), json!({"text": format!("{file} ")})).await.status, 409, "only what was shown is sent");
+        assert_eq!(h.send("POST", &format!("/crash-reports/{id}/send"), shown.clone()).await.status, 400, "there is no inbox");
         assert_eq!(h.send("DELETE", &format!("/crash-reports/{id}"), Value::Null).await.status, 204);
-        assert_eq!(h.send("POST", &format!("/crash-reports/{id}/send"), Value::Null).await.status, 404);
+        assert_eq!(h.send("POST", &format!("/crash-reports/{id}/send"), shown).await.status, 404);
         assert_eq!(h.send("DELETE", &format!("/crash-reports/{id}"), Value::Null).await.status, 404);
         h.json("POST", "/crash-reports/exit", json!({"kind": "exit_code", "number": 1})).await;
         assert_eq!(h.send("DELETE", "/crash-reports", Value::Null).await.status, 204);

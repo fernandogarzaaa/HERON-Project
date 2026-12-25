@@ -6,6 +6,7 @@ final class CrashReportsTests: XCTestCase {
         XCTAssertEqual(CrashReportRequest.list.wire.path, "/crash-reports")
         XCTAssertEqual(CrashReportRequest.set(enabled: true).wire.body as? [String: Bool], ["enabled": true])
         XCTAssertEqual(CrashReportRequest.delete(id: "a/b").wire.path, "/crash-reports/a%2Fb")
+        XCTAssertEqual(CrashReportRequest.send(id: "a", text: "shown").wire.body as? [String: String], ["text": "shown"])
         XCTAssertEqual(CrashReportRequest.deleteAll.wire.method, "DELETE")
         let ended = CrashReportRequest.coreEnded(.init(kind: .exitCode, number: 3)).wire
         XCTAssertEqual(ended.path, "/crash-reports/exit")

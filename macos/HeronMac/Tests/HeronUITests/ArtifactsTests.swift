@@ -212,11 +212,32 @@ final class ArtifactsTests: XCTestCase {
         XCTAssertEqual(answer("about:blank", loaded: false), .load)
         XCTAssertEqual(answer("https://example.com", loaded: false), .refuse)
         XCTAssertEqual(answer("about:blank"), .refuse)
-        XCTAssertEqual(answer("about:blank#link-2", clicked: true), .ask(link: 2))
+        for link in ["about:blank#link-2", "about:blank%23link-2"] {
+            XCTAssertEqual(answer(link, clicked: true), .ask(link: 2), "read as \(URL(string: link)?.absoluteString ?? "nothing")")
+        }
         for bad in ["about:blank#link-2x", "about:blank#link--1", "https://example.com/#link-2", "file:///etc/hosts", "data:text/html,x"] {
             XCTAssertEqual(answer(bad, clicked: true), .refuse, bad)
         }
         XCTAssertEqual(answer("about:blank#link-2"), .refuse, "only a click asks")
+    }
+
+    func test_aClickOnALinkInThePageIsOnlyTold() async throws {
+        let loadedRules = await ArtifactPageRules.load()
+        let view = ArtifactWebView.make(rules: try XCTUnwrap(loadedRules, "no rule list, no page"))
+        let told = expectation(description: "the link was told to the app")
+        let policy = ArtifactPageGuard(onLink: { XCTAssertEqual($0, 1); told.fulfill() }, onStopped: {})
+        view.navigationDelegate = policy
+        view.uiDelegate = policy
+        view.loadHTMLString("<html><body><a href=\"#link-0\">a</a><a id=\"second\" href=\"#link-1\">b</a></body></html>", baseURL: nil)
+        var links = 0
+        for _ in 0..<100 where links < 2 {
+            try await Task.sleep(for: .milliseconds(50))
+            links = try await view.evaluateJavaScript("document.links.length") as? Int ?? 0
+        }
+        XCTAssertEqual(links, 2)
+        _ = try await view.evaluateJavaScript("document.getElementById('second').click(); 0")
+        await fulfillment(of: [told], timeout: 10)
+        XCTAssertEqual(view.url?.absoluteString, "about:blank", "the page stayed where it was")
     }
 
     /// The web view on its own, given a page the core would never let through.
