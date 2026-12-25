@@ -30,6 +30,7 @@ mod signed;
 mod owner_call;
 mod voice;
 mod settings;
+mod show;
 mod schedules;
 mod agents;
 mod oauth;
@@ -241,6 +242,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(watchers::routes())
         .merge(passwords::routes())
         .merge(observe::routes())
+        .merge(show::routes())
         .merge(connectors::routes())
         .merge(apps_api::routes())
         .merge(plugins_api::routes())

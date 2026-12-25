@@ -5,9 +5,10 @@ import HeronCore
 /// The menu bar icon: a template image of the `ripple` avatar, drawn in code. While something waits for
 /// you it gets a small dot at the top right. While Agent Link runs it gets a state dot at the bottom right: a ring while
 /// the camera is watching, filled while Heron listens or speaks, none while it is paused or the screen is locked.
-/// While Heron watches the apps or the screen of this Mac there is a dot at the bottom left. It never animates.
+/// While Heron watches the apps or the screen of this Mac there is a dot at the bottom left. While you show Heron a task it is a
+/// filled disc with a square cut out. It never animates.
 public enum MenuBarIcon {
-    public static func image(waiting: Bool, link: AgentLinkStore.Status = .off, watching: Bool = false) -> NSImage {
+    public static func image(waiting: Bool, link: AgentLinkStore.Status = .off, watching: Bool = false, showing: Bool = false) -> NSImage {
         let size = NSSize(width: 18, height: 18)
         let image = NSImage(size: size, flipped: false) { rect in
             NSColor.black.setStroke()
@@ -19,6 +20,12 @@ public enum MenuBarIcon {
                 ring.stroke()
             }
             NSBezierPath(ovalIn: NSRect(x: c.x - 2.3, y: c.y - 2.3, width: 4.6, height: 4.6)).fill()
+            if showing {
+                NSBezierPath(ovalIn: NSRect(x: c.x - 8, y: c.y - 8, width: 16, height: 16)).fill()
+                NSGraphicsContext.current?.compositingOperation = .clear
+                NSBezierPath(rect: NSRect(x: c.x - 2.8, y: c.y - 2.8, width: 5.6, height: 5.6)).fill()
+                NSGraphicsContext.current?.compositingOperation = .sourceOver
+            }
             if waiting {
                 let dot = NSRect(x: rect.maxX - 6, y: rect.maxY - 6, width: 6, height: 6)
                 // Knock out a ring around the dot so it reads against the rings behind it.
@@ -57,7 +64,7 @@ public enum MenuBarIcon {
         case .speaking: linkWords = ", Agent Link speaking"
         case .off, .paused, .locked, .steppingAside: linkWords = ""
         }
-        image.accessibilityDescription = (waiting ? "Heron, waiting for you" : "Heron") + linkWords + (watching ? ", watching this Mac" : "")
+        image.accessibilityDescription = (waiting ? "Heron, waiting for you" : "Heron") + linkWords + (watching ? ", watching this Mac" : "") + (showing ? ", recording the task you show" : "")
         return image
     }
 }
@@ -149,6 +156,9 @@ private struct Panel: View {
             }
             RowDivider()
             VStack(alignment: .leading, spacing: Spacing.s1) {
+                if model.show.isShowing {
+                    action("Stop showing (\(model.show.clockText))", symbol: "stop.circle") { Task { await model.show.stop() }; model.go(.shown); openMain() }
+                }
                 if model.watch.isOn {
                     if model.watch.isPaused {
                         action("Resume watching this Mac", symbol: "eye") { Task { await model.watch.pause(.resume) } }
@@ -159,6 +169,7 @@ private struct Panel: View {
                 if model.link.isOn { agentLinkActions }
                 action("Prep my day", symbol: "sun.max") { Task { await model.prepMyDay() }; openMain() }
                 action("New conversation", symbol: "square.and.pencil", shortcut: "⌘N") { model.newConversation(); openMain() }
+                if !model.show.isShowing { action("Show Heron a task", symbol: "hand.point.up.left") { model.go(.shown); openMain() } }
                 action("Open Heron", symbol: "macwindow") { openMain() }
                 action(model.paused ? "Resume Heron" : "Pause Heron", symbol: "pause.circle") { Task { await model.setPaused(!model.paused) } }
             }.padding(Spacing.s2)

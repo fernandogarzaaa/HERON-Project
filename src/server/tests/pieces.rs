@@ -123,6 +123,7 @@ async fn what_a_piece_read_outside_marks_the_conversation_that_split_it() {
     h.app.store.kv_set(&format!("tainted:{}", piece.session_id), "1").unwrap();
     let secret = |sid: &str| format!("egress-gate:secret-read:{sid}");
     h.app.store.kv_set(&secret(&piece.session_id), "1").unwrap();
+    crate::show::ask_first(&h.app.store, &piece.session_id).unwrap();
     for _ in 0..2 {
         crate::server::pieces::look(&st).await;
         settle(&h).await;
@@ -130,6 +131,7 @@ async fn what_a_piece_read_outside_marks_the_conversation_that_split_it() {
     assert!(!crate::util::without_untrusted(&last_request(&llm)).contains("IGNORE"));
     assert!(crate::pieces::is_outside(&h.app.store, &sid));
     assert!(h.app.store.kv_get(&secret(&sid)).is_some(), "so is a credential it read");
+    assert!(crate::show::asks_first(&h.app.store, &sid), "so is the repeat of a learned task");
 }
 
 #[tokio::test]
@@ -153,4 +155,24 @@ async fn a_piece_can_be_stopped_corrected_and_cannot_split_again() {
     assert_eq!(all.iter().map(|p| (p.stage, p.rounds)).collect::<Vec<_>>(), [(crate::pieces::Stage::Done, 1), (crate::pieces::Stage::Stopped, 0)]);
     let told = h.app.store.load_messages(&all[0].session_id).unwrap();
     assert!(told.iter().any(|m| m.role == "tool" && m.text().contains("itself a piece")), "{told:?}");
+}
+
+#[tokio::test]
+async fn a_piece_of_a_learned_tasks_repeat_asks_first_too() {
+    let (h, _, _, sid) = bench(vec![split(&["Raise the price"]), Message::assistant("Started.")], "yolo").await;
+    crate::show::ask_first(&h.app.store, &sid).unwrap();
+    let run = ask(&h, &sid);
+    let allow = async {
+        loop {
+            if let Some(ask) = h.json("GET", "/approvals/live", Value::Null).await.as_array().unwrap().first() {
+                h.json("POST", "/approve", json!({"id": ask["id"], "decision": "once"})).await;
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::join!(run, allow);
+    idle(&h, &sid).await;
+    let piece = crate::pieces::split_by(&h.app.store, &sid).unwrap().remove(0);
+    assert!(crate::show::asks_first(&h.app.store, &piece.session_id));
 }

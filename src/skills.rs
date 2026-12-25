@@ -526,6 +526,23 @@ pub fn find(dir: &Path, name: &str) -> Option<Skill> {
         .find(|skill| skill.name.eq_ignore_ascii_case(name))
 }
 
+/// Write one new skill file. One that is already there is never replaced.
+pub(crate) fn write(cfg: &crate::config::Config, name: &str, body: &str) -> anyhow::Result<()> {
+    use std::io::Write as _;
+    validate_skill_size(body)?;
+    cfg.ensure_home()?;
+    let dir = cfg.skills_dir();
+    let _lock = lock_skill_writes(&cfg.home)?;
+    let root = validate_skills_root(&dir)?;
+    let filename = std::ffi::OsString::from(format!("{name}.md"));
+    let existed = validate_entry_capacity(&dir, &filename)?;
+    anyhow::ensure!(!existed, "a skill with this name is already there");
+    let mut file = open_skill_for_write(&dir, &filename, &root)?;
+    file.write_all(body.as_bytes())?;
+    file.sync_all()?;
+    Ok(())
+}
+
 /// Remove the file `load_all` would read for `name`. The name is never joined
 /// onto the directory, and a symlink is left in place.
 pub fn remove(dir: &Path, name: &str) -> std::io::Result<bool> {

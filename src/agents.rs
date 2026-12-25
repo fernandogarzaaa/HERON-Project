@@ -588,6 +588,8 @@ pub fn route_chat(store: &Store, session_id: Option<&str>, message: &str, explic
                 if store.kv_read(&format!("tainted:{id}"))?.is_some() {
                     store.kv_set(&format!("tainted:{}", opened.id), "1")?;
                 }
+                // So does a repeat of a learned task, which asks before each risky step.
+                crate::show::carry(store, id, &opened.id)?;
                 (opened.id, Some(id.to_string()))
             }
         }
