@@ -19,6 +19,9 @@ const MAX_PENDING: i64 = 1000;
 const MAX_ATTEMPTS: i64 = 10;
 /// Messages kept for `/catchup`, per account.
 const MAX_HELD: i64 = 50;
+/// While the server cannot be reached at all, a message is kept this long before it is given up,
+/// so an evening without network loses nothing. Every other failure keeps to `MAX_ATTEMPTS`.
+const GIVE_UP_AFTER_SECS: i64 = 24 * 60 * 60;
 /// Keep terminal deduplication keys long enough to cover ordinary provider replay windows.
 /// Adapters with a longer replay horizon must increase this before they become active.
 const TERMINAL_HISTORY_RETENTION_SECS: i64 = 30 * 24 * 60 * 60;
@@ -951,6 +954,32 @@ impl ChannelStore {
         Ok(outcome)
     }
 
+    /// Try again later after a send that never reached the server (no connection at all). Such a
+    /// try is not counted as an attempt: nothing was sent and nobody was asked. The message is
+    /// given up only once it is a day old.
+    pub fn retry_unreached(&self, id: i64, identity: &ChannelIdentity, lease: &str, now: i64) -> Result<RetryOutcome> {
+        identity.validate()?;
+        let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = Self::write_tx(&mut db)?;
+        if Self::held_attempts(&tx, id, identity, lease)?.is_none() {
+            return Ok(RetryOutcome::NotHeld);
+        }
+        let queued_at: i64 = tx.query_row("SELECT queued_at FROM channel_outbox WHERE id=?1", params![id], |row| row.get(0))?;
+        let age = now.saturating_sub(queued_at);
+        let outcome = if age >= GIVE_UP_AFTER_SECS {
+            Self::fail_message(&tx, id, now)?;
+            RetryOutcome::GaveUp
+        } else {
+            tx.execute(
+                "UPDATE channel_outbox SET next_attempt=?1,status='pending',lease_token=NULL WHERE id=?2",
+                params![now.saturating_add(age.clamp(5, 300)), id],
+            )?;
+            RetryOutcome::Scheduled
+        };
+        tx.commit()?;
+        Ok(outcome)
+    }
+
     /// Give up at once on a delivery the provider refused for good (a 4xx other than 429),
     /// together with the rest of its logical message.
     pub fn fail(&self, id: i64, identity: &ChannelIdentity, lease: &str, now: i64) -> Result<RetryOutcome> {
@@ -1119,6 +1148,33 @@ mod tests {
         store.delivered(id, &owner(), &current.lease, Some("tg-1"), 161).unwrap();
         assert_eq!(store.count_pending().unwrap(), 0, "delivered once, not queued again");
         assert_eq!(store.count_failed().unwrap(), 0);
+    }
+
+    #[test]
+    fn an_evening_without_network_does_not_lose_a_queued_reply() {
+        let store = ChannelStore::in_memory().unwrap();
+        store.enqueue(&owner(), None, "still here", "reply", 100).unwrap();
+        // Three hours in which the server is never reached: far more tries than the attempt limit.
+        let mut at = 100;
+        let mut tries = 0;
+        while at < 100 + 3 * 60 * 60 {
+            let claim = store.due(ChannelKind::Telegram, "bot-1", at, 10).unwrap();
+            if let Some(msg) = claim.first() {
+                assert_eq!(store.retry_unreached(msg.id, &owner(), &msg.lease, at).unwrap(), RetryOutcome::Scheduled);
+                tries += 1;
+            }
+            at += 60;
+        }
+        assert!(tries > MAX_ATTEMPTS, "{tries}");
+        assert_eq!(store.count_failed().unwrap(), 0);
+        // They were not counted, so the ten real attempts are all still there once it is reached.
+        let claim = store.due(ChannelKind::Telegram, "bot-1", at + 300, 10).unwrap();
+        assert_eq!((claim[0].text.as_str(), claim[0].attempts), ("still here", 0));
+        assert_eq!(store.retry(claim[0].id, &owner(), &claim[0].lease, at + 300, None).unwrap(), RetryOutcome::Scheduled);
+        // A day without any connection gives it up.
+        let late = 100 + GIVE_UP_AFTER_SECS;
+        let claim = store.due(ChannelKind::Telegram, "bot-1", late, 10).unwrap();
+        assert_eq!(store.retry_unreached(claim[0].id, &owner(), &claim[0].lease, late).unwrap(), RetryOutcome::GaveUp);
     }
 
     #[test]

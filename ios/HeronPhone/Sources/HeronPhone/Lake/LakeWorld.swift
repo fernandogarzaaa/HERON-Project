@@ -55,7 +55,7 @@ final class LakeWorld {
     private static let slots = [
         Slot(home: .raft, at: SIMD2(-1.18, -3.3), stand: SIMD2(0.34, 0.12), face: 0.22),
         Slot(home: .dock, at: SIMD2(1.34, -2.7), stand: .zero, face: -0.22),
-        Slot(home: .pad, at: SIMD2(0.22, -9.2), stand: .zero, face: 0),
+        Slot(home: .pad, at: SIMD2(0.7, -9.2), stand: .zero, face: 0),
         Slot(home: .pad, at: SIMD2(-2.7, -11.5), stand: .zero, face: 0.12),
         Slot(home: .pad, at: SIMD2(3.0, -11.0), stand: .zero, face: -0.12),
     ]
@@ -402,14 +402,17 @@ final class LakeWorld {
     func lookAtAll() { aim = Aim() }
 
     /// At everyone, in the top `free` points of the screen.
-    func lookAtAll(free: CGFloat) { aim = Aim(y: 1.75, free: Float(free)) }
+    func lookAtAll(free: CGFloat) { aim = Aim(y: 1.75, turn: 0.04, free: Float(free)) }
 
     /// At the bots of one chat, in the top `free` points of the screen.
     func lookAtCircle(free: CGFloat) { aim = Aim(y: 1.75, wide: 5.3, free: Float(free)) }
 
     /// At one character, in the top `free` points of the screen.
     func look(at id: String, free: CGFloat) {
-        if let at = place(id) { aim = Aim(x: at.x, y: 1.24, z: at.y, tall: 2.9, wide: 1.5, turn: at.x < 0 ? -0.2 : at.x > 1 ? 0.2 : 0.08, free: Float(free)) } else { aim = Aim(x: 0, y: 1.2, z: 0, tall: 3.5, wide: 1.5, turn: -0.06, free: Float(free)) }
+        if let at = place(id), at.y < -6, abs(at.x) < 1 {
+            // Right behind Heron and beside the dock. From nearer by, the camera is past them both.
+            aim = Aim(x: at.x, y: 1.24, z: at.y, tall: 2.6, wide: 1.5, turn: -0.05, free: Float(free))
+        } else if let at = place(id) { aim = Aim(x: at.x, y: 1.24, z: at.y, tall: 2.9, wide: 1.5, turn: at.x < 0 ? -0.2 : at.x > 1 ? 0.2 : 0.08, free: Float(free)) } else { aim = Aim(x: 0, y: 1.2, z: 0, tall: 3.5, wide: 1.5, turn: -0.06, free: Float(free)) }
     }
 
     /// Face to face, for a call.

@@ -708,8 +708,19 @@ pub enum Delivery {
     Sent(Option<String>),
     /// Network trouble, a server error or a rate limit; `after` is the platform's wait in seconds.
     Retry { after: Option<i64> },
+    /// The server was never reached: no connection could be made, so nothing was sent. The message
+    /// is kept for a day and these tries are not counted.
+    Unreached,
     /// The platform refused this message; sending it again cannot help.
     Refused,
+}
+
+impl Delivery {
+    /// What a failed request means for the queued message: `Unreached` only when no connection
+    /// was made, since after that the request may have arrived.
+    pub fn after_failed_request(err: &reqwest::Error) -> Delivery {
+        if err.is_connect() { Delivery::Unreached } else { Delivery::Retry { after: None } }
+    }
 }
 
 /// How an adapter posts. Implementations must never put a token in an error or a log line.
@@ -1122,6 +1133,7 @@ impl Gateway {
                     let now = crate::util::now_ts();
                     self.spool.retry(msg.id, &msg.identity, &msg.lease, now, after.map(|s| now.saturating_add(s)))
                 }
+                Delivery::Unreached => self.spool.retry_unreached(msg.id, &msg.identity, &msg.lease, crate::util::now_ts()),
                 Delivery::Refused => self.spool.fail(msg.id, &msg.identity, &msg.lease, crate::util::now_ts()),
             };
             if matches!(outcome, Ok(RetryOutcome::GaveUp)) {
