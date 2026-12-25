@@ -8,6 +8,7 @@ use crate::accounts::SETTINGS;
 use crate::events::BusEvent;
 use crate::looks::Look;
 use crate::office_room as plans;
+use crate::small_talk;
 use crate::team::{Status, Team};
 use std::collections::HashSet;
 
@@ -36,6 +37,12 @@ const FAILED: Duration = Duration::from_secs(10 * 60);
 const QUIET: Duration = Duration::from_secs(120);
 /// How far back a team that waits for the owner, or its board, is still shown.
 const TEAM_DAYS: i64 = 2 * 24 * 3600;
+
+/// What the seasons, the weather and the visitors look like, for the page to draw.
+const LAKE_PICTURES: &str = include_str!("../../shared/HeronLake/Lake/lake.json");
+
+/// How many characters an office shows (`MAX` in office.js, `OfficeStage.most`).
+const SHOWN: usize = 12;
 
 /// What one agent is doing, most pressing first: an agent with several runs shows the first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
@@ -206,6 +213,9 @@ fn office(st: &super::ServerState) -> Result<Value> {
         let states = found.remove(&id).unwrap_or_default();
         found.entry("heron".into()).or_default().extend(states);
     }
+    let clock = crate::brief::Clock::local_now();
+    let today = store.finished_since(clock.day_start)?;
+    let mut free = vec![];
     let mut rows = vec![("heron".to_string(), "Heron".to_string(), crate::looks::heron(store), true, String::new())];
     rows.extend(agents.iter().map(|a| (a.id.clone(), a.name.clone(), a.look(), true, a.identity.title.clone())));
     rows.extend(guests.into_iter().map(|(id, name)| {
@@ -218,12 +228,73 @@ fn office(st: &super::ServerState) -> Result<Value> {
             let mut states = found.remove(&id).unwrap_or_default();
             states.sort_by(|a, b| a.doing.cmp(&b.doing).then_with(|| a.session.cmp(&b.session)));
             let a = states.into_iter().next().filter(|a| a.doing != Doing::Idle);
-            json!({"id": id, "name": name, "title": title, "look": look, "saved": saved, "state": a.as_ref().map_or(Doing::Idle, |a| a.doing),
+            let rank = if saved { crate::levels::rank(store, &id) } else { None };
+            let manner = saved.then(|| small_talk::manner(store, &id, agents.iter().find(|a| a.id == id).map_or("", |a| &a.identity.personality)));
+            if let (None, Some(manner)) = (&a, manner) {
+                let risen = rank.as_ref().filter(|r| r.rose_at >= clock.day_start).map(|r| r.title);
+                free.push(small_talk::Free { id: id.clone(), name: name.clone(), manner, today: today.get(&id).map_or(0, |n| *n as usize), risen });
+            }
+            json!({"rank": rank, "manner": manner, "id": id, "name": name, "title": title, "look": look, "saved": saved, "state": a.as_ref().map_or(Doing::Idle, |a| a.doing),
                 "session_id": a.as_ref().and_then(|a| a.session.clone()), "tool": a.as_ref().and_then(|a| a.tool.clone()), "detail": a.as_ref().and_then(|a| a.detail.clone()),
                 "team": a.as_ref().is_some_and(|a| a.team), "outside": a.as_ref().is_some_and(|a| a.outside)})
         })
         .collect();
-    Ok(json!({"agents": rows, "board": board}))
+    let choices = crate::lake::choices(store);
+    let season = crate::lake::season_now(&choices, &clock.day).1;
+    // An office shows its first twelve, so only they talk.
+    free.retain(|f| rows.iter().take(SHOWN).any(|r| r["id"] == f.id));
+    let talk = if choices.small_talk { small_talk::talk(&free, season, clock.now) } else { None };
+    Ok(json!({"agents": rows, "board": board, "talk": talk}))
+}
+
+/// Choose how an agent makes small talk. It changes nothing about its work.
+async fn set_manner(State(st): super::S, Path(id): Path<String>, Json(b): Json<Value>) -> super::ApiResult {
+    let store = &st.app.store;
+    let manner: small_talk::Manner = serde_json::from_value(b["manner"].clone()).map_err(|_| super::bad("Choose cheerful, dry, calm, curious or careful."))?;
+    if id != "heron" && !crate::agents::list(store)?.iter().any(|a| a.id == id) {
+        return Err(super::ApiError(StatusCode::NOT_FOUND, "That agent is not on this computer.".into()));
+    }
+    small_talk::set_manner(store, &id, manner)?;
+    Ok(Json(json!({"id": id, "manner": manner})))
+}
+
+/// The lake on the Today page: the season, the weather and who visits, each with its reason.
+pub(super) async fn get_lake(State(st): super::S) -> super::ApiResult {
+    let running: HashSet<String> = st.running.lock().unwrap().values().map(|(run, _)| run.clone()).collect();
+    let going: Vec<i64> = crate::runs::list(&st.app.store, 100)?
+        .into_iter()
+        .filter(|r| r.status == "running" && (running.contains(&r.id) || st.app.runs.contains(&r.session_id)))
+        .map(|r| r.started)
+        .collect();
+    Ok(Json(crate::lake::now(&st.app.store, &st.app.cfg(), &crate::brief::Clock::local_now(), &going)?))
+}
+
+/// Heron fishes on the lake while the owner works for `minutes`. Nothing else changes.
+pub(super) async fn start_focus(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
+    let minutes = b["minutes"].as_i64().filter(|m| crate::focus::LENGTH.contains(m)).ok_or_else(|| super::bad("Choose between 5 and 180 minutes."))?;
+    crate::focus::start(&st.app.store, &crate::brief::Clock::local_now(), minutes)?;
+    get_lake(State(st)).await
+}
+
+/// Stop early. It is not counted, and nothing is lost.
+pub(super) async fn stop_focus(State(st): super::S) -> super::ApiResult {
+    crate::focus::stop(&st.app.store, &crate::brief::Clock::local_now())?;
+    get_lake(State(st)).await
+}
+
+async fn lake_pictures() -> Response {
+    ([(header::CONTENT_TYPE, "application/json")], LAKE_PICTURES).into_response()
+}
+
+/// Change some of the owner's choices about the lake and the small talk.
+async fn set_lake(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
+    let mut choices = json!(crate::lake::choices(&st.app.store));
+    for (key, value) in b.as_object().ok_or_else(|| super::bad("Say what to change."))? {
+        choices[key] = value.clone();
+    }
+    let choices: crate::lake::Choices = serde_json::from_value(choices).map_err(|e| super::bad(&format!("That is not a choice for the lake: {e}")))?;
+    crate::lake::set_choices(&st.app.store, &choices)?;
+    get_lake(State(st)).await
 }
 
 /// What the agents have finished: how much each did, and the latest conversations with finished work.
@@ -284,4 +355,8 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
         .route("/office/scene.js", get(scene))
         .route("/office/room", get(get_room).post(set_room))
         .route("/office/room/describe", post(describe_room))
+        .route("/office/manner/{id}", post(set_manner))
+        .route("/lake", get(get_lake).post(set_lake))
+        .route("/lake/focus", post(start_focus).delete(stop_focus))
+        .route("/lake/pictures", get(lake_pictures))
 }

@@ -91,6 +91,8 @@ public final class AppModel {
     public private(set) var startedOffers: [StartedOffer] = []
     public let agents: AgentsStore
     public let teams: TeamsStore
+    /// Several AIs on one question.
+    public let opinions: OpinionStore
     /// The logins Heron signs in to websites with.
     public let passwords: PasswordsStore
     /// Agents in video calls.
@@ -102,6 +104,7 @@ public final class AppModel {
     /// Bills and subscriptions, from mail.
     public let bills: BillsStore
     public let office: OfficeStore
+    public let lake: LakeStore
     /// "While you were away", and the year in numbers.
     public let recap: RecapStore
     /// How Heron and the agents look.
@@ -226,12 +229,14 @@ public final class AppModel {
         changes = ChangesStore(client: client)
         agents = AgentsStore(client: client)
         teams = TeamsStore(client: client)
+        opinions = OpinionStore(client: client)
         calls = CallsStore(client: client)
         followUps = FollowUpsStore(client: client)
         bills = BillsStore(client: client)
         let looks = LooksStore(client: client)
         self.looks = looks
         office = OfficeStore(client: client, looks: looks)
+        lake = LakeStore(client: client, now: now)
         recap = RecapStore(client: client, now: now)
         artifacts = ArtifactsStore(client: client)
         inherit = InheritStore(client: client)

@@ -13,6 +13,9 @@ public final class OfficeStore {
     public let room: OfficeRoomStore
     public var pickedID: String?
 
+    /// Why a way of talking was not saved, for the agent it belongs to.
+    public private(set) var mannerFailure: (agent: String, text: String)?
+
     @ObservationIgnored private var isOpen = false
     @ObservationIgnored private var soon: Task<Void, Never>?
     @ObservationIgnored private var saves = 0
@@ -93,6 +96,20 @@ public final class OfficeStore {
         await looks.wear(look, agent: id)
         saves -= 1
         if saves == 0 { await load() }
+    }
+
+    /// How the chosen agent makes small talk.
+    public func setManner(_ manner: String) async {
+        guard let id = pickedID, let index = now.agents.firstIndex(where: { $0.id == id }), now.agents[index].saved else { return }
+        let old = now.agents[index].manner
+        now.agents[index].manner = manner
+        mannerFailure = nil
+        do {
+            _ = try await client.office(.manner(agent: id, manner))
+        } catch {
+            mannerFailure = (id, describe(error))
+            if let i = now.agents.firstIndex(where: { $0.id == id }) { now.agents[i].manner = old }
+        }
     }
 
     /// The office with a described look on its agent, before it is kept.

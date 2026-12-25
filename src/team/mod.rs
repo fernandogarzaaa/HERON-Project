@@ -190,7 +190,7 @@ pub fn model_of(cfg: &Config, store: &Store, member: &Member) -> String {
     model_on(cfg, store, agent.as_ref(), member.current_account())
 }
 
-fn model_on(cfg: &Config, store: &Store, agent: Option<&crate::agents::NamedAgent>, account: &str) -> String {
+pub(crate) fn model_on(cfg: &Config, store: &Store, agent: Option<&crate::agents::NamedAgent>, account: &str) -> String {
     let home = agent.map_or(SETTINGS, |a| a.account.as_deref().unwrap_or(SETTINGS));
     let own = agent.filter(|_| home == account).and_then(|a| a.model.clone()).filter(|m| !m.is_empty());
     own.unwrap_or_else(|| if account == SETTINGS { cfg.llm.model.clone() } else { crate::accounts::get(store, account).map(|a| a.model).unwrap_or_default() })

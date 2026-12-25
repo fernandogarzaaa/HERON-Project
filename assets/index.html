@@ -171,6 +171,20 @@ main{display:flex;flex-direction:column;min-width:0;height:100vh;height:100dvh}
 .lake .ring{fill:none;stroke:#fff;stroke-width:1.6;transform-box:fill-box;transform-origin:center;animation:ringout 1.9s ease-out both}
 .lake.wait .legs .ring{stroke:var(--talon)}
 .lake .fish{opacity:0;transform-origin:0 -13px}
+.lake .guest{animation:paddle 16s ease-in-out infinite alternate}
+.lake .bobs{animation:bob 3.4s ease-in-out infinite alternate}
+.lake .falls>*{animation:falls var(--t) linear infinite;animation-delay:var(--d)}
+.lake .mist{animation:drift 60s linear infinite alternate}
+@keyframes paddle{from{transform:translateX(14px)}to{transform:translateX(-14px)}}
+@keyframes falls{from{transform:translate(0,-24px)}50%{transform:translate(var(--s),105px)}to{transform:translate(0,234px)}}
+.lake-why{max-width:560px;margin:0 0 14px;font-size:14px;color:var(--ink2)}
+.lake-why summary{cursor:pointer;width:max-content;max-width:100%;margin:0 0 0 -10px;padding:6px 10px;border-radius:8px}
+.lake-why label:has(select){flex-wrap:wrap}
+.lake-why select,#o-manner{min-width:0;font:inherit;padding:7px 10px;border:1px solid var(--line2,var(--line));border-radius:8px;background:var(--surface);color:var(--ink);max-width:100%}
+.lake-why ul{margin:8px 0 12px;padding:0;list-style:none;text-align:left}
+.lake-why li{margin:6px 0}
+.lake-why li b{color:var(--ink)}
+.lake-why label{display:flex;align-items:center;gap:8px;margin:8px 0;text-align:left}
 .lake.catch .fish{animation:caught 1.3s linear both}
 @keyframes sunrise{from{transform:translateY(46px);opacity:0}}
 @keyframes drift{to{transform:translateX(70px)}}
@@ -520,6 +534,13 @@ details.sec{padding-bottom:16px}
 .sheet h3{font:600 16px/1.3 var(--sans);margin:22px 0 8px}
 .sheet .lead{color:var(--muted);margin:0 0 14px;max-width:60ch;overflow-wrap:anywhere}
 .sheet .foot{display:flex;gap:8px;flex-wrap:wrap;margin-top:20px}
+.differ{border:1px solid var(--line);background:var(--surface);border-radius:10px;padding:12px 16px;margin:0 0 10px}
+.differ h4{margin:0 0 6px;font:600 15.5px/1.35 var(--sans)}
+.differ dl{margin:0;display:grid;grid-template-columns:130px 1fr;gap:6px 14px}
+.differ dt{font-weight:600;overflow-wrap:anywhere}
+.differ dd{margin:0;overflow-wrap:anywhere}
+.differ .settle{margin:8px 0 0;color:var(--muted);font-size:14px}
+@media (max-width:520px){.differ dl{grid-template-columns:1fr;gap:2px}.differ dd{margin:0 0 8px}}
 .sheet .switch{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border:1px solid var(--line);background:var(--surface);border-radius:10px;margin:0 0 10px}
 .sheet .switch input{width:18px;height:18px;margin-top:3px;accent-color:var(--slate);flex:none}
 .sheet .switch small{display:block;color:var(--muted);font-size:13.5px}
@@ -564,6 +585,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 /* what you can do with a finished reply */
 .acts{display:flex;gap:6px;margin:-2px 0 14px}
 .acts button{border:1px solid transparent;background:none;color:var(--muted);border-radius:7px;padding:5px 10px;font-size:13px;min-height:32px;transition:background-color .15s ease,color .15s ease,border-color .15s ease}
+#thread.ro .second{display:none}
 .acts button:hover,.acts button:focus-visible{color:var(--ink);background:var(--surface);border-color:var(--line)}
 /* ---------- the office ---------- */
 #v-office{display:flex;overflow:hidden}
@@ -657,6 +679,10 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
       <button class="btn" id="t-go">Start the team</button>
       <div class="fail" id="t-err" role="alert" hidden></div>
     </form>
+    <h3 class="part">Second opinion</h3>
+    <p>Ask several AIs the same question. They answer on their own, read each other’s answers and argue, and Heron shows you where they still disagree.</p>
+    <ul class="list" id="so-list"></ul>
+    <button class="btn quiet" type="button" id="so-new">Ask several AIs</button>
     <h3 class="part">Your agents</h3>
     <div id="a-list"></div>
     <form class="inline" id="a-add"><input id="a-name" aria-label="Name of the new agent" placeholder="Name a new agent"><button class="btn quiet">Add agent</button></form>
@@ -770,6 +796,8 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
       <p class="why" id="o-doing"></p>
       <div class="row"><button class="btn" id="o-open" hidden>Open the chat</button><button class="btn quiet" id="o-talk">Talk to them</button></div>
       <div id="o-ask"></div>
+      <div id="o-level"><h3>What they are known for</h3><p class="note" id="o-rank"></p><p class="note">Levels are for fun. They never change what an agent may do.</p>
+        <div class="row"><label for="o-manner"><b>Small talk</b></label><select id="o-manner"><option value="cheerful">Cheerful</option><option value="dry">Dry</option><option value="calm">Calm</option><option value="curious">Curious</option><option value="careful">Careful</option></select></div></div>
       <div id="o-dress"><h3>Their look</h3><div id="o-turn"></div>
         <form id="o-say"><label for="o-words"><b>Describe it</b></label><textarea id="o-words" rows="2" maxlength="600" placeholder="e.g. A red fox with round glasses and a green cape"></textarea>
           <div class="row"><button class="btn" id="o-make">Show me</button><button class="btn" type="button" id="o-keep" hidden>Keep it</button><button class="btn quiet" type="button" id="o-undo" hidden>Undo</button></div><p class="note" id="o-note2" role="status"></p></form>
@@ -1215,14 +1243,14 @@ function lake(hour) {
       <path d="M-28-131.500C-24-137-13-136-9-129-12-122-24-121-29-125Z" fill="var(--pale)"/><path d="M-27-132C-20-138-8-135 14-123 2-126-8-127-18-129Z" fill="var(--dark)"/><path d="M-28-131-64-122.500-28-124.500Z" fill="#D98A5B"/><g transform="translate(-58 -122)"><path class="fish" d="M0-13Q-8-3 0 9L-6 17H6L0 9Q8-3 0-13Z" fill="var(--pale)" stroke="var(--wing)" stroke-width="1.2"/></g>
       <circle cx="-23" cy="-128.500" r="1.7" fill="var(--dark)"/><circle class="lid" cx="-23" cy="-128.500" r="2.3" fill="var(--pale)"/></g></g>`;
   box.innerHTML = `<svg viewBox="0 0 900 220" preserveAspectRatio="xMaxYMax slice"><defs><linearGradient id="lk-s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--sky1)"/><stop offset="1" stop-color="var(--sky2)"/></linearGradient><linearGradient id="lk-w" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--w1)"/><stop offset="1" stop-color="var(--w2)"/></linearGradient></defs>
-    <rect width="900" height="150" fill="url(#lk-s)"/>${stars}<g class="sun"><circle cx="${up[0]}" cy="${up[1]}" r="34" fill="var(--sun)" opacity=".22"/><circle cx="${up[0]}" cy="${up[1]}" r="19" fill="var(--sun)"/></g>
+    <rect width="900" height="150" fill="url(#lk-s)"/>${stars}<g class="sun"><circle cx="${up[0]}" cy="${up[1]}" r="34" fill="var(--sun)" opacity=".22"/><circle cx="${up[0]}" cy="${up[1]}" r="19" fill="var(--sun)"/></g><g class="bow"></g><g class="float"></g>
     ${sky === 'night' ? '' : '<g class="cloud" fill="#fff" opacity=".55"><path d="M300 62q10-18 30-10 12-16 32-4 22-4 24 14z"/><path d="M96 88q8-12 22-7 10-11 24-2 15-2 16 9z" opacity=".7"/></g>'}
-    <path d="M0 132Q90 92 190 122T400 112 610 124 900 100V152H0Z" fill="var(--far)"/><path d="M0 142Q120 118 260 138T560 136 900 126V152H0Z" fill="var(--near)"/>
+    <path d="M0 132Q90 92 190 122T400 112 610 124 900 100V152H0Z" fill="var(--far)"/><path d="M0 142Q120 118 260 138T560 136 900 126V152H0Z" fill="var(--near)"/><g class="snowy"></g>
     <g class="surface"><rect y="148" width="900" height="72" fill="url(#lk-w)"/><g transform="translate(655 172) scale(1 -.42)" opacity=".2"><path d="M-18-72C-16-88 8-90 25-77 39-66 49-54 60-32L4-42V0H-2V-46C-14-52-19-60-18-72Z" fill="var(--dark)"/></g>
       ${[[158, 0, .5], [170, 60, .35], [186, 20, .28], [204, 110, .2]].map(([y, o, a], i) => `<path class="glint" d="M-${o} ${y}H960" stroke="#fff" stroke-width="1.6" stroke-linecap="round" opacity="${a}" style="animation-duration:${11 + i * 4}s"/>`).join('')}</g>
-    <g class="rings" pointer-events="none"></g><g class="legs" pointer-events="none"></g>
-    <g transform="translate(655 172)" pointer-events="none"><path d="M-1 0 1-24-1-48M9 0 12-23 9-47" fill="none" stroke="var(--dark)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>${bird}</g>
-    <g pointer-events="none">${reeds(812, 9, 0)}${reeds(20, 6, 3)}</g></svg>`;
+    <g class="isle" pointer-events="none"></g><g class="grown" pointer-events="none"></g><g class="guests" pointer-events="none"></g><g class="rings" pointer-events="none"></g><g class="legs" pointer-events="none"></g>
+    <g transform="translate(655 172)" pointer-events="none"><path d="M-1 0 1-24-1-48M9 0 12-23 9-47" fill="none" stroke="var(--dark)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><g class="rod"></g>${bird}</g>
+    <g pointer-events="none">${reeds(812, 9, 0)}${reeds(20, 6, 3)}</g><g class="air" pointer-events="none"></g></svg>`;
   const svg = box.firstChild, ring = (x, y, w, where = '.rings') => { if (still.matches || document.hidden || !box.isConnected) return; const e = document.createElementNS('http://www.w3.org/2000/svg', 'ellipse'); for (const [k, v] of Object.entries({ class: 'ring', cx: x, cy: y, rx: w, ry: w * .24 })) e.setAttribute(k, v); e.onanimationend = () => e.remove(); $(where, box).append(e); };
   const at = ev => { const m = svg.getScreenCTM(), q = new DOMPoint(ev.clientX, ev.clientY).matrixTransform(m.inverse()); return [q.x, q.y]; };
   let last = 0, looking; const look = () => { box.classList.add('look'); clearTimeout(looking); looking = setTimeout(() => box.classList.remove('look'), 1400); };
@@ -1232,7 +1260,64 @@ function lake(hour) {
   const legs = setInterval(() => { if (!box.isConnected) return clearInterval(legs); box.classList.toggle('wait', !$('#wait-n').hidden); ring(659, 172, 44, '.legs'); }, 2600);
   box.fish = () => { if (still.matches) return; box.classList.remove('dip', 'catch'); void box.offsetWidth; box.classList.add('dip');
     setTimeout(() => { box.classList.add('catch'); ring(588, 173, 60); }, 300); setTimeout(() => { box.classList.remove('dip'); ring(588, 173, 90); }, 480); setTimeout(() => box.classList.remove('catch'), 1650); };
+  box.day = (d, art) => liveLake(box, sky, d, art);
   return box;
+}
+// ----- the living lake: the season, the weather and the visitors (GET /api/lake), drawn from shared/HeronLake/Lake -----
+const rgbOf = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)), blend = (a, b, k) => a.map((v, i) => v + (b[i] - v) * k), cssOf = c => `rgb(${c.map(Math.round)})`;
+const lakePath = d => d.replace(/O ?(\S+) (\S+) (\S+) (\S+)/g, (_, x, y, a, b) => `M${x - a} ${y}a${a} ${b} 0 1 0 ${2 * a} 0a${a} ${b} 0 1 0 ${-2 * a} 0Z`);
+// The hour dims a picture, except for a lit window.
+const GLOW = '#FFE9C4', lakeArtAt = (shapes, lit) => shapes.map(([c, d, w]) => [c === GLOW ? c : cssOf(rgbOf(c).map(v => v * lit)), d, w]).map(([c, d, w]) => w ? `<path d="${lakePath(d)}" fill="none" stroke="${c}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>` : `<path d="${lakePath(d)}" fill="${c}"/>`).join('');
+// Numbers that look random and are the same every time.
+const lakeDice = (i, k) => { const v = Math.sin(i * 127.1 + k * 311.7) * 43758.5453; return v - Math.floor(v); };
+function liveLake(box, sky, day, art) {
+  const put = (name, html) => { $('.' + name, box).innerHTML = html; }, air = art.air[day.weather], land = art.land[day.season], light = art.light[sky], dull = rgbOf(art.dull[sky]), fixed = v => v.toFixed(1), lakeArt = shapes => lakeArtAt(shapes, .3 + .7 * light);
+  // The hour gives the colours, the season tints the land, and the weather greys all of it. LakeColors.swift does the same sums.
+  box.removeAttribute('style'); const css = getComputedStyle(box), own = name => rgbOf(css.getPropertyValue(name).trim()), tint = (name, k, much) => blend(own(name), rgbOf(land[k]).map(v => v * light), much);
+  const now = { sky1: [own('--sky1'), .75], sky2: [own('--sky2'), .65], sun: [own('--sun'), .5], far: [tint('--far', 0, .62), .45], near: [tint('--near', 1, .68), .4], w1: [own('--w1'), .5], w2: [own('--w2'), .4], reed: [tint('--reed', 2, .6), .15] };
+  const mixed = Object.fromEntries(Object.entries(now).map(([k, [c, much]]) => [k, blend(c, dull, air.grey * much)])); for (const [k, c] of Object.entries(mixed)) box.style.setProperty('--' + k, cssOf(c));
+  $('.sun', box).style.opacity = 1 - air.grey * .8; for (const e of box.querySelectorAll('.reeds')) e.style.animationDuration = 7 - day.wind * 4 + 's'; const c0 = $('.cloud', box); if (c0) c0.style.display = 'none';
+  const tone = cssOf(blend(blend([255, 255, 255], mixed.sky1, sky === 'night' ? .72 : .1), mixed.sky1.map(v => v * .8), Math.min(1, air.grey)));
+  put('bow', air.rainbow ? art.bow.map((c, i) => `<circle cx="400" cy="196" r="${168 - i * 5}" fill="none" stroke="${c}" stroke-width="5.2" opacity=".5"/>`).join('') : '');
+  put('snowy', land[3] ? `<path d="M40 113Q100 98 160 113 130 109 112 116 86 108 40 113ZM462 109Q510 90 556 106 526 104 508 113 486 104 462 109ZM640 126Q720 116 800 120 740 121 700 128 670 122 640 126Z" fill="${cssOf([244, 249, 253].map(v => v * (.35 + .65 * light)))}" opacity=".85"/>` : '');
+  put('isle', `<g transform="translate(446 157)">${lakeArt(art.island[day.season])}</g>`);
+  const guest = { ducks: v => `<g transform="translate(384 197)"><g class="guest"><g class="bobs">${lakeArt(art.visitors.duck)}</g>${Array.from({ length: v.count }, (_, i) => `<g transform="translate(${32 + i * 17} ${i % 2 ? 1.5 : -1})"><g class="bobs" style="animation-delay:-${(i * .7 % 3.4).toFixed(1)}s">${lakeArt(art.visitors.duckling)}</g></g>`).join('')}</g></g>`,
+    otter: () => `<g transform="translate(752 200)"><g class="bobs">${lakeArt(art.visitors.otter)}</g></g>`, turtle: () => `<g transform="translate(742 172) scale(.9)">${lakeArt(art.visitors.turtle)}</g>`,
+    deer: () => `<g transform="translate(430 152)">${lakeArt(art.visitors.deer)}</g>`, owl: () => ['dry', 'rainy'].includes(day.season) ? `<g transform="translate(490 153)">${lakeArtAt(art.visitors.owl, .3 + .7 * Math.max(light, .6))}</g>` : `<g transform="translate(${day.season === 'winter' ? 482 : 480} ${day.season === 'winter' ? 105 : 109})">${lakeArtAt(art.visitors.owl, .3 + .7 * Math.max(light, .6))}</g>` };
+  const grown = { lilies: [300, 190], lantern: [512, 160], boat: [250, 172], hut: [394, 154], balloon: [560, 76] };
+  const grow = high => (day.focus?.grown || []).filter(g => grown[g.id] && (g.id === 'balloon') === high).map(g => `<g transform="translate(${grown[g.id]})"><g class="bobs">${lakeArt(art.grown[g.id])}</g></g>`).join('');
+  put('float', grow(true)); put('grown', grow(false)); put('rod', day.focus?.until ? lakeArt(art.grown.rod) : '');
+  put('guests', day.visitors.map(v => guest[v.id]?.(v) || '').join(''));
+  const spots = Array.from({ length: air.clouds }, (_, i) => [fixed((i * .381 + .08) % 1.02 * 900), fixed((.2 + (i * .29 % 1) * .5) * 148), [1, .8, 1.25, .9, 1.4, 1.1, 1.5, 1, 1.3][i]]);
+  const clouds = `<g class="cloud" fill="${tone}" style="animation-duration:${90 - day.wind * 50}s">${spots.map(([x, y, s]) => `<path transform="translate(${x} ${y}) scale(${s})" opacity="${.5 + air.grey * .45}" d="${lakePath('O 0 0 46 9 O -14 -8 19 12 O 10 -11 21 15 O 28 -3 14 8')}"/>`).join('')}</g>`;
+  const old = $('.clouds', box); if (old) old.remove(); const sheet = document.createElementNS('http://www.w3.org/2000/svg', 'g'); sheet.setAttribute('class', 'clouds'); sheet.innerHTML = clouds; $('.bow', box).after(sheet);
+  const kind = ['rain', 'snow'].includes(day.weather) ? day.weather : art.falls[day.season] ? day.season : null, f = art.falls[kind];
+  const mist = air.fog > .3 ? [118, 152, 190].map((y, i) => `<ellipse class="mist" cx="${450 + i * 60}" cy="${y}" rx="620" ry="${26 + i * 5}" fill="${cssOf([235, 240, 243].map(v => v * (.3 + .7 * light)))}" opacity="${air.fog * .5}" filter="url(#lk-m)"/>`).join('') : '';
+  put('air', `<defs><filter id="lk-m" x="-20%" y="-150%" width="140%" height="400%"><feGaussianBlur stdDeviation="14"/></filter></defs>${mist}<g class="falls">${f ? Array.from({ length: f.count }, (_, i) => { const t = 234 / f.speed * (.75 + lakeDice(i, 4) * .5), turn = kind === 'rain' ? 4 + day.wind * 10 : lakeDice(i, 5) * 180; return `<g style="--t:${t.toFixed(2)}s;--d:-${(lakeDice(i, 2) * t).toFixed(2)}s;--s:${fixed((lakeDice(i, 3) - .5) * 2 * f.sway)}px"><ellipse transform="translate(${fixed(lakeDice(i, 1) * 900)} ${still.matches ? fixed(lakeDice(i, 2) * 220) : 0}) rotate(${fixed(turn)})" rx="${f.width / 2}" ry="${f.height / 2}" fill="${f.colours[i % f.colours.length]}" opacity="${kind === 'rain' ? .5 : .9}"/></g>`; }).join('') : ''}</g>`);
+}
+// What the lake shows, in words, and the owner's choices about it.
+let lakePictures = null; const lakeSpot = { north: 'Four seasons, north of the equator', south: 'Four seasons, south of the equator', rain_from_may: 'Dry and rainy, with rain from May', rain_from_november: 'Dry and rainy, with rain from November' };
+async function tellLake(box, words) {
+  if (!box.isConnected) return; clearTimeout(box.again); box.again = setTimeout(() => tellLake(box, words), 300000); if (document.hidden) return;
+  let d; try { lakePictures ||= await api('/lake/pictures'); d = await api('/lake'); } catch (e) { return; }
+  if (!box.isConnected) return; const show = d => { box.day(d, lakePictures); words.hidden = false; $('summary', words).textContent = `${d.weather_name}. ${d.season_name}.`; $('ul', words).replaceChildren(...[[d.weather_name, d.why], ...d.visitors.map(v => [v.name, v.why]), ...d.focus.grown.map(g => [g.name, g.why])].map(([a, b]) => { const li = el('li'); li.append(el('b', '', a + '. '), document.createTextNode(b)); return li; })); words.focus(d.focus, box); const [place, cheerful, talk] = words.fields; place.options[0].textContent = `From my time zone${d.choices.place ? '' : ` (${lakeSpot[d.place].toLowerCase()})`}`; place.value = d.choices.place || ''; cheerful.checked = d.choices.cheerful; talk.checked = d.choices.small_talk; };
+  words.show = show; words.tick = () => tellLake(box, words); show(d);
+}
+function lakeWords() {
+  const words = el('details', 'lake-why'); words.hidden = true; const field = (type, text, name, first) => { const l = el('label'), i = el(type === 'select' ? 'select' : 'input'); if (type !== 'select') i.type = type; l.append(...(first ? [i, document.createTextNode(text)] : [document.createTextNode(text), i])); i.onchange = async () => { note.textContent = ''; try { words.show(await api('/lake', { method: 'POST', body: { [name]: type === 'select' ? i.value || null : i.checked } })); } catch (e) { note.textContent = 'That was not saved. ' + e.message; } }; words.append(l); return i; };
+  const note = el('p', 'note'); note.setAttribute('role', 'alert');
+  // Focus together: Heron fishes until the time is over, and catches one then.
+  const focus = el('div', 'inline'), said = el('p', 'note'), long = el('select'), go = el('button', 'btn quiet'); let until = 0, clock = 0; long.setAttribute('aria-label', 'How long'); for (const m of [15, 25, 50, 90]) long.append(new Option(m + ' minutes', m)); long.value = '25'; focus.append(long, go);
+  const send = async (method, body) => { note.textContent = ''; try { words.show(await api('/lake/focus', { method, body })); } catch (e) { note.textContent = 'That did not work. ' + e.message; } };
+  go.onclick = () => until ? send('DELETE') : send('POST', { minutes: +long.value });
+  words.focus = (f, box) => {
+    const ended = until && !f.until && until <= Date.now() / 1000 + 1; until = f.until || 0; clearInterval(clock); long.hidden = !!until; go.textContent = until ? 'Stop' : 'Focus with Heron'; if (ended) box.fish();
+    const left = () => { const s = until - Date.now() / 1000; if (s <= 0) { clearInterval(clock); words.tick(); } said.textContent = `Heron is fishing while you work. ${s > 60 ? Math.ceil(s / 60) + ' minutes' : 'Less than a minute'} left.`; };
+    if (until) { clock = setInterval(() => box.isConnected ? left() : clearInterval(clock), 5000); left(); return; }
+    const run = f.streak === 1 ? 'one day' : `${f.streak} days in a row`;
+    said.textContent = (f.today ? `Done for today: ${run}.` : f.streak ? `So far: ${run}.` : 'Heron fishes quietly while you work.') + (f.next ? ` “${f.next.name}” comes after ${f.next.days} days in a row. Weekends off are fine.` : '');
+  }; words.append(el('summary'), el('ul'), focus, said); const place = field('select', 'Seasons', 'place'); for (const [v, t] of [['', 'From my time zone'], ...Object.entries(lakeSpot)]) place.append(new Option(t, v));
+  words.fields = [place, field('checkbox', 'Always cheerful: no rain, clouds or fog, however busy the day is', 'cheerful', true), field('checkbox', 'Free agents chat with each other in the office. It costs nothing.', 'small_talk', true)]; words.append(note); return words;
 }
 // A ring where a main button was pressed.
 document.addEventListener('pointerdown', e => {
@@ -1246,7 +1331,7 @@ function showEmpty() {
   thread.replaceChildren();
   const box = el('div', 'empty'), hour = new Date().getHours();
   const hello = el('h2', '', hour < 12 ? 'Good morning.' : hour < 18 ? 'Good afternoon.' : 'Good evening.'), sum = el('p', '', new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' }));
-  box.append(lake(hour), hello, sum);
+  const water = lake(hour), words = lakeWords(); box.append(water, hello, sum, words); requestAnimationFrame(() => tellLake(water, words));
   api('/profile').then(p => { const name = (p.text || '').match(/^The user's name is ([^\s.,]+)/m)?.[1]; if (name) hello.textContent = hello.textContent.replace(/\.$/, `, ${name}.`); }).catch(() => {});
   const banner = (text, ...buttons) => { const c = el('div', 'connect'); c.append(el('p', '', text), ...buttons); box.append(c); };
   const connect = cls => { const b = el('button', cls, 'Connect a model'); b.onclick = () => show('settings'); return b; };
@@ -1268,7 +1353,7 @@ function showEmpty() {
   const own = el('div', 'owncopy'); own.hidden = true; renderOwnCopy(own);
   box.append(where, st, own); thread.append(box);
 }
-function addUser(text) { $('.empty', thread)?.remove(); const d = el('div', 'you', text); thread.append(d); return d; }
+function addUser(text) { $('.empty', thread)?.remove(); thread.querySelectorAll('.second').forEach(b => b.remove()); const d = el('div', 'you', text); thread.append(d); return d; }
 function newTurn(into = thread) {
   const turn = el('div', 'turn'); into.append(turn);
   let prose = null, raw = '', steps = {};
@@ -1284,7 +1369,9 @@ function newTurn(into = thread) {
       turn.querySelectorAll('.step.run').forEach(li => { li.classList.remove('run'); li.classList.add('stopped'); });
       if (prose && raw.trim()) { prose.innerHTML = md(raw); const text = raw, acts = el('div', 'acts'), b = el('button', '', 'Copy'); b.setAttribute('aria-label', 'Copy this reply');
         b.onclick = async () => { b.textContent = (await copyText(text)) ? 'Copied' : 'Could not copy'; setTimeout(() => { b.textContent = 'Copy'; }, 1600); };
-        acts.append(b); prose.after(acts); }
+        acts.append(b); prose.after(acts);
+        // Only the newest answer can be judged, and a team's bots already check each other.
+        if (into === thread && !team && !text.startsWith('**Second opinion**')) { thread.querySelectorAll('.second').forEach(o => o.remove()); const o = el('button', 'second', 'Second opinion'); o.title = 'Ask other AIs the same question and see where they disagree'; o.onclick = () => askOpinion(current); acts.append(o); } }
       prose = null;
     },
     step(id, name, what, cls) {
@@ -1364,7 +1451,7 @@ async function openSession(id) {
 }
 // A scheduled run's conversation can be read but not added to, as in the Mac app, so a message never mixes into the job's history.
 let readOnly = false;
-function setReadOnly(on) { readOnly = on; $('#send').hidden = on; $('#hint').hidden = on; $('#ro').hidden = !on; offerWork(); if (on) takeShares(); }
+function setReadOnly(on) { readOnly = on; thread.classList.toggle('ro', on); $('#send').hidden = on; $('#hint').hidden = on; $('#ro').hidden = !on; offerWork(); if (on) takeShares(); }
 $('#ro-new').onclick = () => startNew();
 function startNew() { if (!leave()) return; current = null; workNext = null; setReadOnly(false); setTitle('New conversation'); takeShares(); $('#undo').hidden = true; show('chat'); showEmpty(); refreshSessions(); refreshState().catch(() => {}); document.body.classList.remove('nav-open'); input.focus(); }
 
@@ -1745,6 +1832,7 @@ async function loadAgents() {
   for (const t of teams.teams) { const open = el('button', 'btn quiet', 'Open'); open.onclick = () => openSession(t.session_id);
     const li = row([el('b', '', t.title || 'Team')], `${{ working: 'Working', waiting: 'Waiting for you', done: 'Finished', stopped: 'Stopped' }[t.status]} · ${t.members.map(m => m.name).join(', ')}`); if (t.status === 'waiting') li.querySelector('.meta').classList.add('due'); li.append(open); list.append(li); }
   if (!teams.teams.length) blank(list, 'No team chats yet. Start one below.');
+  loadOpinions();
   renderAgentRows(); renderAccounts(); renderKinds(); renderKeyProviders(); renderPicks(); renderTeamCopy(); loadLooks();
 }
 const candidates = () => [...ag.agents.map(a => ({ key: 'agent:' + a.id, pick: { agent: a.id }, name: a.name, note: `${a.model || ag.accounts.find(x => x.id === a.account)?.model || 'its default model'} · ${ag.accounts.find(x => x.id === a.account)?.name || 'Heron’s provider'}` })),
@@ -1783,6 +1871,97 @@ $('#t-new').onsubmit = async e => { e.preventDefault(); const goal = $('#t-goal'
   $('#t-go').disabled = true;
   try { const r = await api('/teams', { method: 'POST', body: { goal, members: chosen(), ...(ag.roles ? { roles: ag.roles } : {}), ...(teamCopy.on ? { copy: true, folder: teamCopy.folder.trim() || null } : {}) } }); $('#t-goal').value = ''; teamCopy.on = false; renderTeamCopy(); await openSession(r.session_id); }
   catch (er) { say(err, er.message === 'risk_notice_not_accepted' ? 'Accept Heron’s risk notice first.' : er.message); } finally { $('#t-go').disabled = false; } };
+
+// ----- second opinions -----
+const SO_STAGE = { answering: 'Answering', arguing: 'Arguing', comparing: 'Comparing', done: 'Finished', stopped: 'Stopped', failed: 'Not finished' };
+const soOver = o => ['done', 'stopped', 'failed'].includes(o.stage);
+const points = n => n ? `${n} open ${n === 1 ? 'point' : 'points'}` : 'No disagreement that matters';
+async function loadOpinions() {
+  const list = $('#so-list'); let r; try { r = await api('/opinions'); } catch (e) { list.replaceChildren(); blank(list, e.message); return; } list.replaceChildren();
+  for (const o of r.opinions) { const open = el('button', 'btn quiet', 'Open'); open.onclick = () => showOpinion(o.id);
+    const li = row([el('b', '', o.question)], `${o.stage === 'done' ? points(o.differ) : SO_STAGE[o.stage]} · ${o.voices.join(', ')}`); li.append(open); list.append(li); }
+}
+$('#so-new').onclick = () => askOpinion(null);
+// What it will cost, in words. `f` is the core's forecast.
+function priceOf(f) {
+  const often = `${f.calls} calls to AI models, where one answer takes one.`;
+  if (!f.paid_calls) return `${often} None of them is paid by use: they go to your subscriptions or to models on this computer.`;
+  const known = f.most > 0 ? `About ${usd(f.likely)}, at most ${usd(f.most)}.` : '';
+  return [known, often, f.paid_calls < f.calls ? `${f.paid_calls} of them are paid by use.` : '', f.unpriced.length ? `Heron doesn’t know the price of ${f.unpriced.join(' and ')}, so that is not in the amount.` : '', 'It counts towards your spending limits.'].filter(Boolean).join(' ');
+}
+async function askOpinion(session) {
+  const s = sheet('Second opinion', session ? 'Other AIs answer the same question without seeing Heron’s answer. Then they all argue, and you see where they disagree.' : 'Several AIs answer your question on their own. Then they argue, and you see where they disagree.');
+  const wait = el('p', 'note', 'Looking for your AIs…'); s.add(wait);
+  try { await loadAgents(); } catch (e) { if (s.live()) { wait.remove(); s.end(); s.fail(e.message); } return; }
+  if (!s.live()) return;
+  const ask = el('textarea'); ask.rows = 3; ask.maxLength = 8000; ask.placeholder = 'e.g. Should I rent or buy with these numbers?';
+  const least = session ? 1 : 2, most = session ? 3 : 4;
+  // Heron suggests AIs on different models. With too few of them, the price line says what is missing.
+  let first; try { first = await api('/opinions/plan', { method: 'POST', body: { session_id: session, rounds: 1 } }); } catch (e) { first = null; }
+  if (!s.live()) return;
+  const keyOf = v => v.agent ? 'agent:' + v.agent : 'account:' + v.account, voices = first?.voices || [], given = voices.filter(v => v.given).map(keyOf);
+  // In a conversation, the one that answered takes part already.
+  const all = candidates().filter(c => !given.includes(c.key)), picked = new Set(voices.map(keyOf).filter(k => all.some(c => c.key === k)));
+  wait.remove();
+  const who = el('div'); who.setAttribute('role', 'group'); who.setAttribute('aria-label', 'Who to ask');
+  who.append(el('b', '', session ? 'Who else to ask' : 'Who to ask'));
+  for (const c of all) { const l = el('label', 'pick'), i = el('input'); i.type = 'checkbox'; i.checked = picked.has(c.key); i.disabled = !!c.blocked; i.onchange = () => { picked[i.checked ? 'add' : 'delete'](c.key); price(); };
+    const d = el('div', '', c.name); d.append(el('span', '', c.blocked || c.note)); l.append(i, d); who.append(l); }
+  if (all.filter(c => !c.blocked).length < least) who.append(el('p', 'note', 'Add another model account on the Agents page first. An API key or a subscription both work.'));
+  const rounds = el('select'); rounds.append(option('0', 'Don’t argue, only compare', '1'), option('1', 'One round', '1'), option('2', 'Up to two rounds', '1')); rounds.onchange = () => price();
+  const cost = el('p', 'note'); cost.setAttribute('role', 'status');
+  const body = () => ({ question: ask.value.trim(), session_id: session, members: all.filter(c => picked.has(c.key)).map(c => c.pick), rounds: Number(rounds.value) });
+  let asked = 0, allowed = false;
+  async function price() {
+    const n = ++asked; allowed = false; go.disabled = true; s.fail('');
+    if (picked.size < least || picked.size > most) { cost.textContent = `Choose ${session ? 'one to three' : 'two to four'} AIs.`; return; }
+    let p; try { p = await api('/opinions/plan', { method: 'POST', body: body() }); } catch (e) { if (n === asked && s.live()) { cost.textContent = ''; s.fail(e.message); } return; }
+    if (n !== asked || !s.live()) return;
+    if (session && !ask.value && p.question) ask.value = p.question;
+    cost.textContent = [priceOf(p.forecast), p.same_model].filter(Boolean).join(' '); allowed = !p.forecast.blocked; go.disabled = !allowed; if (p.forecast.blocked) s.fail(p.forecast.blocked);
+  }
+  let typing; ask.oninput = () => { clearTimeout(typing); typing = setTimeout(price, 500); };
+  const go = button('Ask them', false, () => { if (!ask.value.trim()) { s.fail('Type the question first.'); ask.focus(); return; }
+    working(s, go, 'Starting…', async () => { let o; try { o = await api('/opinions', { method: 'POST', body: body() }); } catch (e) { throw e.message === 'risk_notice_not_accepted' ? new Error('Accept Heron’s risk notice first.') : e; } if (s.live()) showOpinion(o.id); loadOpinions(); }); });
+  s.add(field('Question', ask), who, field('Arguing', rounds), el('p', 'note', `${session ? 'The question and Heron’s answer go' : 'The question goes'} to every AI you tick. They answer from what they know: they can’t search or open your files.`), cost);
+  s.end(go); price(); ask.focus();
+}
+async function showOpinion(id) {
+  const s = sheet('Second opinion'), box = el('div'), open = new Set(); let last = '';
+  const act = (fn, words) => () => working(s, talk, words, fn);
+  const talk = button('Talk about it with Heron', false, act(async () => { const r = await api(`/opinions/${id}/chat`, { method: 'POST' }); if (busy && !team) throw new Error('It is in the conversation now. Open it when Heron has finished replying in the other one.'); $('#sheet').close(); await openSession(r.session_id); }, 'Opening…'));
+  const halt = button('Stop', true, async () => { halt.disabled = true; try { draw(await api(`/opinions/${id}/stop`, { method: 'POST' })); } catch (e) { s.fail(e.message); } halt.disabled = false; });
+  const drop = button('Delete', true, async () => { try { await api('/opinions/' + id, { method: 'DELETE' }); $('#sheet').close(); loadOpinions(); } catch (e) { s.fail(e.message); } });
+  s.add(box); s.end(talk, halt, drop); talk.hidden = halt.hidden = drop.hidden = true;
+  const part = (title, ...n) => box.append(el('h3', '', title), ...n);
+  function draw(o) {
+    const now = JSON.stringify(o); if (now === last) return; last = now; box.replaceChildren();
+    talk.hidden = !o.comparison; halt.hidden = soOver(o); drop.hidden = !soOver(o);
+    box.append(el('p', 'lead', o.question));
+    if (!soOver(o)) box.append(thinking({ answering: 'Each AI is answering on its own…', arguing: 'They have read each other’s answers and are arguing…', comparing: 'Comparing the answers…' }[o.stage]));
+    if (o.stage === 'stopped') box.append(el('p', 'note', 'Stopped. What was said so far is below.'));
+    if (o.error) box.append(el('p', 'fail', o.error));
+    const c = o.comparison;
+    if (c) {
+      const a = el('div', 'prose'); a.innerHTML = md(c.answer); box.append(a);
+      part('Where they disagree', ...(c.differ.length ? c.differ.map(d => { const b = el('div', 'differ'), dl = el('dl'); b.append(el('h4', '', d.about));
+        for (const x of d.sides) dl.append(el('dt', '', x.who.join(', ')), el('dd', '', x.says)); b.append(dl); if (d.settle) b.append(el('p', 'settle', 'What would settle it: ' + d.settle)); return b; }) : [el('p', '', 'On nothing that matters. AIs can still be wrong together, so check what is important.')]));
+      if (c.agree.length) { const ul = el('ul'); c.agree.forEach(x => ul.append(el('li', '', x))); part('Where they agree', ul); }
+      const moved = o.voices.flatMap(v => v.said.filter(x => x.changed).map(x => el('li', '', `${v.name}: ${x.changed}`)));
+      if (moved.length) { const ul = el('ul'); ul.append(...moved); part('Who changed their mind', ul); }
+    }
+    part('What each one said', ...o.voices.map(v => { const d = el('details'); d.open = open.has(v.name); d.ontoggle = () => open[d.open ? 'add' : 'delete'](v.name);
+      d.append(el('summary', '', `${v.name}${v.model ? ' · ' + v.model : ''}${v.left ? ' · could not go on' : v.said.length ? '' : ' · ' + (soOver(o) ? 'no answer' : 'thinking')}`));
+      v.said.forEach((x, i) => { if (v.said.length > 1) d.append(el('p', 'note', i ? 'After arguing' + (v.said.length > 2 ? `, round ${i}` : '') : 'At first')); const t = el('div', 'prose'); t.innerHTML = md(x.text); d.append(t); });
+      if (v.left) d.append(el('p', 'note', 'Why it stopped: ' + v.left)); return d; }));
+    const end = [...o.notes, c ? `${c.by} wrote the comparison.` : '', o.cost > 0 ? `${soOver(o) ? 'It cost' : 'So far'} about ${usd(o.cost)}.` : ''].filter(Boolean).join(' '); if (end) box.append(el('p', 'note', end));
+  }
+  while (s.live()) {
+    let o; try { o = await api('/opinions/' + id); } catch (e) { if (s.live()) s.fail(e.message); return; }
+    if (!s.live()) return; draw(o); if (soOver(o)) { loadOpinions(); return; }
+    await new Promise(r => setTimeout(r, 1200));
+  }
+}
 const senses = a => a.senses && [{ yes: 'Sees pictures', no: 'Can’t see pictures', maybe: 'May see pictures' }[a.senses.see], a.senses.hear === 'yes' ? 'hears recordings' : 'reads what recordings say'].join(', ');
 // Who leads a bot's work and its check. They are read when its card opens, and again after a save: which harness fits depends on the provider.
 function agentWork(id, card) {
@@ -2729,10 +2908,10 @@ async function loadOffice() {
   finally { if (oLoading === mine) oLoading = null; }
   await refreshOffice(); listenOffice();
 }
-function closeOffice() { oLoading = null; if (!office) return; pickAgent(null); decorate(false); $('#o-edit').hidden = true; oStream?.abort(); oStream = null; clearTimeout(oTimer); oTimer = null; office.destroy(); office = null; oVoice = {}; }
+function closeOffice() { oLoading = null; if (!office) return; pickAgent(null); decorate(false); $('#o-edit').hidden = true; oStream?.abort(); oStream = null; clearTimeout(oTimer); oTimer = null; office.destroy(); office = null; oVoice = {}; endTalk(); }
 async function refreshOffice() {
   oLast = Date.now(); clearTimeout(oTimer); oTimer = null;
-  try { const d = await api('/office'); if (!office) return; oData = d; $('#o-note').textContent = ''; if (oTry && oAgent()) oAgent().look = oTry.look; drawOffice(); if (oWant) { pickAgent(oWant); oWant = null; } } catch (e) { if (office) $('#o-note').textContent = 'Heron is not answering. The office will catch up when it does.'; }
+  try { const d = await api('/office'); if (!office) return; oData = d; $('#o-note').textContent = ''; if (oTry && oAgent()) oAgent().look = oTry.look; drawOffice(); officeLevels(); startTalk(); if (oWant) { pickAgent(oWant); oWant = null; } } catch (e) { if (office) $('#o-note').textContent = 'Heron is not answering. The office will catch up when it does.'; }
   // Some states only pass with time (a finished run stops being news), so look again now and then.
   if (office && !document.hidden) { clearTimeout(oTimer); oTimer = setTimeout(refreshOffice, 20000); }
 }
@@ -2755,16 +2934,37 @@ async function listenOffice() {
   }
 }
 document.addEventListener('visibilitychange', () => { if (!office) return; if (document.hidden) { clearTimeout(oTimer); oTimer = null; oStream?.abort(); oStream = null; } else { refreshOffice(); if (!oStream) listenOffice(); } });
+// Two free agents walk over to each other and say one line each (`talk` in GET /api/office). Each talk is shown once.
+let oTalk = null, oSaid = 0, oLevels = {};
+function officeTalk() {
+  const free = id => oData.agents.some(a => a.id === id && a.state === 'idle' && !heardAs[oVoice[a.id]]) && id !== oPicked;
+  if (oTalk && !oTalk.lines.every(l => free(l.agent))) endTalk();
+  if (!oTalk) return {};
+  const [a, b] = oTalk.lines; return Object.fromEntries([[a, b], [b, a]].map(([me, other], side) => [me.agent, { with: other.agent, place: oTalk.place, side, says: oTalk.turn === side ? me.says : '' }]));
+}
+function endTalk() { clearTimeout(oTalk?.timer); oTalk = null; }
+function startTalk() {
+  const next = oData.talk; if (!next || oTalk || oDecor || next.id === oSaid || document.hidden || still.matches) return;
+  oSaid = next.id; const talk = oTalk = { ...next, turn: -1, tries: 0 };
+  const step = (ms, then) => { talk.timer = setTimeout(() => { if (oTalk === talk && office) then(); }, ms); };
+  // They speak once both have arrived, or not at all when the way is too long.
+  const wait = () => { if (office.ready(...talk.lines.map(l => l.agent))) say(0); else if (++talk.tries < 60) step(250, wait); else { endTalk(); drawOffice(); } };
+  const say = turn => { talk.turn = turn; drawOffice(); step(turn < 2 ? 2600 + (talk.lines[turn]?.says.length || 0) * 45 : 900, () => { if (turn < 2) say(turn + 1); else { endTalk(); drawOffice(); } }); };
+  drawOffice(); step(250, wait);
+}
+/** A new level is a small party. The first look only learns where everyone stands. */
+function officeLevels() { for (const a of oData.agents) { const l = a.rank ? a.rank.kind + a.rank.level : '', was = oLevels[a.id]; if (was !== undefined && a.rank && was !== l && was !== a.rank.kind + (a.rank.level + 1)) office.cheer(a.id); oLevels[a.id] = l; } }
 const oAgent = () => oData.agents.find(a => a.id === oPicked);
 function drawOffice() {
   if (!office) return;
-  office.update({ agents: oData.agents.map(a => { const v = oVoice[a.id], heard = v === 'speaking' ? 'talking' : v === 'listening' ? 'listening' : null; return { ...a, voice: a.state === 'waiting' ? null : heard && v, doing: a.state === 'waiting' || !heard ? officeDoing(a) : heardAs[v], state: a.state === 'waiting' ? 'waiting' : heard || a.state, team: a.team ? a.session_id : null }; }), board: oData.board });
+  const talk = officeTalk(); office.update({ agents: oData.agents.map(a => { const v = oVoice[a.id], heard = v === 'speaking' ? 'talking' : v === 'listening' ? 'listening' : null; return { ...a, chat: talk[a.id], title: a.rank?.title || '', voice: a.state === 'waiting' ? null : heard && v, doing: a.state === 'waiting' || !heard ? officeDoing(a) : heardAs[v], state: a.state === 'waiting' ? 'waiting' : heard || a.state, team: a.team ? a.session_id : null }; }), board: oData.board });
   if (oDecor && office.layout.rows !== oRows) oDecor.refresh(); oRows = office.layout.rows; if (oPicked && !oAgent()) pickAgent(null); else if (oPicked) drawPicked();
 }
 function drawPicked() {
   const a = oAgent(), v = a.state !== 'waiting' && heardAs[oVoice[a.id]], said = { idle: 'Free right now.', listening: 'With the team, waiting for their turn.', thinking: 'Thinking.', talking: 'Writing a reply.', done: 'Just finished.', error: 'Stopped by a problem. The chat says what happened.' };
   $('#o-doing').textContent = (v ? v + '.' : said[a.state] || officeDoing(a) + '.') + (a.outside ? ' Has read content from outside, so check what it asks for.' : '');
   $('#o-open').hidden = !a.session_id; drawAsk(a);
+  const r = a.rank; $('#o-level').hidden = !a.saved; $('#o-rank').textContent = r ? `${r.title}. Level ${r.level} at ${r.kind_name.toLowerCase()}, with ${r.jobs} finished. ${r.next - r.jobs} more to level ${r.level + 1}.` : 'New here. The first finished job brings a first level.'; if (a.manner && document.activeElement !== $('#o-manner')) $('#o-manner').value = a.manner;
 }
 // The request itself, with the same card as in the chat: everything it would do is shown before the buttons.
 async function drawAsk(a) {
@@ -2799,11 +2999,12 @@ function wearLook(look) {
   // One save at a time, in order, so the last choice is the one that stays.
   oSave = (oSave || Promise.resolve()).then(() => api('/looks/' + encodeURIComponent(a.id), { method: 'POST', body: { look } })).then(r => { if (!look || (JSON.stringify(a.look) === JSON.stringify(look) && JSON.stringify(r.look) !== JSON.stringify(look))) { a.look = r.look; if (oPicked === a.id) { oEdit.set(r.look); oTurn.set(r.look); } drawOffice(); } loadLooks(); }, e => { if (oPicked === a.id) $('#o-err').textContent = 'The look was not saved. ' + e.message; });
 }
+$('#o-manner').onchange = async e => { const a = oAgent(); if (!a) return; $('#o-err').textContent = ''; try { a.manner = (await api('/office/manner/' + encodeURIComponent(a.id), { method: 'POST', body: { manner: e.target.value } })).manner; } catch (er) { e.target.value = a.manner; $('#o-err').textContent = 'That was not saved. ' + er.message; } };
 // ----- changing the room -----
 let oDecor = null, oPlan = null, oKeep = null, oRows = 0;
 function decorate(on) {
   if (on === !!oDecor) return; $('#o-decor').hidden = !on; $('#o-edit').hidden = on; $('#o-edit').setAttribute('aria-expanded', on); $('#o-saved').textContent = '';
-  if (!on) { oDecor.destroy(); oDecor = null; keepRoom(); return; } pickAgent(null);
+  if (!on) { oDecor.destroy(); oDecor = null; keepRoom(); return; } pickAgent(null); if (oTalk) { endTalk(); drawOffice(); }
   oDecor = HeronOffice.decorator($('#o-panel'), $('#o-bar'), office, { onChange: plan => { oPlan = plan; clearTimeout(oKeep); oKeep = setTimeout(keepRoom, 600); }, describe: async (words, plan) => { try { return await api('/office/room/describe', { method: 'POST', body: { words, plan } }); } catch (e) { throw new Error('That did not work. ' + e.message); } },
     examples: 'e.g. Blue walls and a red sofa', tip: 'Or click it in the room and drag it. Arrow keys move it, R turns it, Delete takes it out.' });
 }

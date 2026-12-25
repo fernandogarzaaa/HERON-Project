@@ -1477,7 +1477,14 @@ impl App {
         if outcome.is_ok() && self.events.did_work(run_id) {
             let agent = crate::agents::session_agent(&self.store, session_id);
             match self.store.finish_job(run_id, session_id, &agent) {
-                Ok(true) => crate::recap::count_time(&self.store, &agent, self.events.time_worked(run_id).map_or(0, |(_, worked)| worked)),
+                Ok(true) => {
+                    crate::recap::count_time(&self.store, &agent, self.events.time_worked(run_id).map_or(0, |(_, worked)| worked));
+                    if let Some(kind) = self.events.work_kind(run_id) {
+                        if let Err(e) = crate::levels::add(&self.store, &agent, kind, crate::util::now_ts()) {
+                            eprintln!("heron: could not count the work of a finished job: {e:#}");
+                        }
+                    }
+                }
                 Ok(false) => {}
                 Err(e) => eprintln!("heron: could not count a finished job: {e:#}"),
             }
@@ -3299,6 +3306,7 @@ pub fn expire_conversations(store: &Store, cfg: &crate::config::ConversationsCon
     keep.extend(store.sessions_with_open_approvals()?);
     keep.extend(store.sessions_older_than(cutoff)?.into_iter().filter(|id| running.contains(id)));
     let deleted = store.expire_sessions(cutoff, &keep)?;
+    crate::opinion::expire(store, cutoff)?;
     if deleted > 0 {
         store.audit("", "expire_conversations", &cfg.expire_after_days.to_string(), "allow", &format!("deleted {deleted}"));
     }

@@ -329,7 +329,7 @@ private struct RecapStage: View {
     private var backdrop: some View {
         let hour = snapshotMode ? 13 : Calendar.current.component(.hour, from: .now)
         return TimelineView(.animation(minimumInterval: 1.0 / 30, paused: still)) { context in
-            let painter = LakePainter(palette: LakeSky.at(hour: hour).palette, hour: hour, now: context.date, still: still, rings: [],
+            let painter = TodayLakePainter(palette: LakeSky.at(hour: hour).palette, hour: hour, now: context.date, still: still, rings: [],
                                       lookedAt: nil, caughtAt: nil, legRing: .white, showsHeron: false)
             Canvas { ctx, size in painter.draw(ctx, size) }
         }
