@@ -81,6 +81,11 @@ pub struct ServerState {
     pub token: String,
     /// True unless the user deliberately bound the server to a non-loopback address.
     pub loopback_only: bool,
+    /// The one address the server listens on, when it isn't every address and not this computer's own. A
+    /// browser on this computer reaches the server from that same address.
+    listens_on: std::sync::OnceLock<std::net::IpAddr>,
+    /// Webhooks whose last delivery is still being worked on, by name.
+    hooks_running: Mutex<HashSet<String>>,
     approvals: Mutex<HashMap<String, PendingApproval>>,
     /// Sign-in records by their `attempt` handle: waiting, then the result. At most 16, each kept
     /// ten minutes. Never persisted or exposed to the model. Polling takes only this mutex.
@@ -117,7 +122,7 @@ impl ServerState {
         if let Err(e) = app.store.hold_all_waiting() {
             eprintln!("could not hold the waiting messages: {e:#}");
         }
-        Arc::new(ServerState { app, token, loopback_only, approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default(), spoken: Default::default(), pieces: Default::default(), forgotten: Default::default(), installs: crate::install::Installs::real(), voice_packs: Default::default(), logins: Default::default(), skill_checks: Default::default(), shared: Default::default(), phones: Default::default() })
+        Arc::new(ServerState { app, token, loopback_only, listens_on: Default::default(), hooks_running: Default::default(), approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default(), spoken: Default::default(), pieces: Default::default(), forgotten: Default::default(), installs: crate::install::Installs::real(), voice_packs: Default::default(), logins: Default::default(), skill_checks: Default::default(), shared: Default::default(), phones: Default::default() })
     }
 
     /// The run is over: clear its entry. False when a cancel got there first, in which case the
@@ -214,6 +219,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(looks::routes())
         .merge(office::routes())
         .merge(schedules::routes())
+        .merge(if crate::webhook::offered() { schedules::hook_routes() } else { Router::new() })
         .merge(watchers::routes())
         .merge(observe::routes())
         .merge(connectors::routes())
@@ -238,17 +244,10 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         // authenticated by an unguessable, single-use state and a loopback Host check.
         .route("/oauth/callback/connector", get(apps_api::callback))
         .route("/oauth/callback/{provider}", get(oauth::oauth_callback))
-        .route("/hooks/{name}", post(schedules::trigger_hook))
+        .merge(if crate::webhook::offered() { Router::new().route("/hooks/{name}", post(schedules::trigger_hook)) } else { Router::new() })
         .nest("/api", api)
         .with_state(state.clone());
     (router, state)
-}
-pub async fn serve(app: Arc<App>, listener: tokio::net::TcpListener, token: String) -> Result<()> {
-    // Before anything can be started from the app: if this Heron is to own background work, it takes
-    // ownership (and reports what the previous one left unfinished) now, never in the middle of its own work.
-    app.own_background_work();
-    crate::organism::Organism::recover(&app.store)?;
-    run_server(app.clone(), listener, router(app, token)).await
 }
 async fn run_server<L>(app: Arc<App>, listener: L, router: Router) -> Result<()>
 where
@@ -362,10 +361,18 @@ async fn start_on(app: Arc<App>, listener: tokio::net::TcpListener, token: Strin
     // Before anything can be started from the app: if this Heron is to own background work, it takes
     // ownership (and reports what the previous one left unfinished) now, never in the middle of its own work.
     let background_owner = app.own_background_work();
+    if background_owner {
+        if let Err(err) = crate::organism::Organism::recover(&app.store) {
+            eprintln!("heron: long runs could not be taken up again: {err:#}");
+        }
+    }
     if let Err(err) = crate::evolution::health::reconcile_on_boot(&app.store, app.cfg().as_ref()) {
         eprintln!("heron: upgrade health check could not finish: {err:#}");
     }
     let (router, state) = build(app.clone(), token.clone(), addr.ip().is_loopback(), crate::oauth::ProviderHttp::Live, crate::install::Installs::real());
+    if !addr.ip().is_unspecified() {
+        let _ = state.listens_on.set(addr.ip().to_canonical());
+    }
     // Only the Heron that owns background work: another one here may be running that team now.
     if background_owner {
         tokio::spawn(team::resume_cut_off(state.clone()));

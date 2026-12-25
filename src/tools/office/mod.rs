@@ -116,6 +116,11 @@ async fn make(args: &Value, ctx: &ToolCtx, allowed: &[Format]) -> Result<String>
         bail!("the output would replace its own source");
     }
     let title = opt_str(args, "title").map(str::to_string).unwrap_or_else(|| path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+    let (md, title) = if format == Format::Pdf { (pdf::plain(&md).into_owned(), pdf::plain(&title).into_owned()) } else { (md, title) };
+    let missing = if format == Format::Pdf { pdf::missing(&format!("{md}{title}")) } else { String::new() };
+    if !missing.is_empty() {
+        bail!("Heron's PDFs only have the letters of Western European languages, so these can't be shown: {}. Nothing was written. Make a Word document (.docx) instead, or leave them out", missing.chars().take(20).map(String::from).collect::<Vec<_>>().join(" "));
+    }
     let bytes = render(&md, format, &title)?;
     let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::FsWrite, &crate::capability_gate::target_of("create_document", args), ctx)?;
     if let Some(parent) = path.parent() {
@@ -145,7 +150,7 @@ pub fn tools() -> Vec<FnTool> {
     vec![
         FnTool {
             name: "create_document",
-            description: "Make a Word document (.docx) or a PDF (.pdf) from Markdown: headings, paragraphs, bold, italic, code, lists, quotes and rules. To edit one, change its Markdown (keep it in a .md file) and make it again. The previous file is checkpointed and can be undone.",
+            description: "Make a Word document (.docx) or a PDF (.pdf, Western European letters only; use .docx for other alphabets and emoji) from Markdown: headings, paragraphs, bold, italic, code, lists, quotes and rules. To edit one, change its Markdown (keep it in a .md file) and make it again. The previous file is checkpointed and can be undone.",
             parameters: params("Output file, ending in .docx or .pdf"),
             summary,
             risk,

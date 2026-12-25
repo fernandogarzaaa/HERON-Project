@@ -101,7 +101,8 @@ fn load_pem(cert: &Path, key: &Path) -> Result<(Chain, Key)> {
 fn load_or_create(dir: &Path, ip: IpAddr) -> Result<(Chain, Key)> {
     let (cert, key) = (dir.join("cert.pem"), dir.join("key.pem"));
     if cert.exists() && key.exists() {
-        return load_pem(&cert, &key);
+        // Never replaced on its own: the phones that are paired know this certificate.
+        return load_pem(&cert, &key).with_context(|| format!("Heron's certificate is damaged. Delete the folder {} for a new one, then pair your phones again", dir.display()));
     }
     // One without the other is a first start that was cut short: no phone has seen it, so begin again.
     for left in [&cert, &key] {
@@ -118,8 +119,13 @@ fn load_or_create(dir: &Path, ip: IpAddr) -> Result<(Chain, Key)> {
     let mut params = rcgen::CertificateParams::new(names).context("couldn't describe the certificate")?;
     params.distinguished_name.push(rcgen::DnType::CommonName, "Heron on this computer");
     let made = params.self_signed(&pair).context("couldn't sign the certificate")?;
-    write_private(&key, pair.serialize_pem().as_bytes())?;
-    std::fs::write(&cert, made.pem()).with_context(|| format!("couldn't write {}", cert.display()))?;
+    // Each file appears whole or not at all, so a start cut short never leaves half of one.
+    for (path, text) in [(&key, pair.serialize_pem()), (&cert, made.pem())] {
+        let part = path.with_extension("part");
+        let _ = std::fs::remove_file(&part);
+        write_private(&part, text.as_bytes())?;
+        std::fs::rename(&part, path).with_context(|| format!("couldn't write {}", path.display()))?;
+    }
     load_pem(&cert, &key)
 }
 
@@ -134,6 +140,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     let mut file = options.open(path).with_context(|| format!("couldn't create {}", path.display()))?;
     file.write_all(bytes)?;
+    file.sync_all()?;
     Ok(())
 }
 

@@ -84,7 +84,7 @@ impl Store {
         let db = self.db();
         let n = db.execute(
             "UPDATE tasks SET title=COALESCE(?2,title), notes=COALESCE(?3,notes), status=COALESCE(?4,status),
-             priority=COALESCE(?5,priority), due=COALESCE(?6,due),
+             priority=COALESCE(?5,priority), due=CASE WHEN ?6 IS NULL THEN due ELSE NULLIF(?6,'') END,
              done_at=CASE WHEN ?4='done' THEN ?7 ELSE done_at END WHERE id=?1",
             params![id, title.map(one_line), notes, status, priority, due, now_ts()],
         )?;

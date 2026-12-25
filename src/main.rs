@@ -1194,6 +1194,9 @@ fn restore(cfg: &Config, file: &std::path::Path) -> Result<()> {
     if let Some(previous) = previous {
         println!("What was there before is kept at {}", previous.display());
     }
+    if !heron::store::Store::open(&cfg.db_path())?.conversations_open() {
+        println!("The conversations in this copy cannot be read here: their text was encrypted with the key of another computer or another Heron folder. Everything else in it works. To bring conversations along, make the copy there with: heron backup --move");
+    }
     println!("If Heron was running during this, close and reopen it.");
     Ok(())
 }
@@ -1500,10 +1503,7 @@ fn bot_cmd(app: &App, action: BotCmd) -> Result<()> {
             }
             let mut secrets = vec![];
             for name in surface.secrets() {
-                eprint!("{name}: ");
-                let mut line = String::new();
-                std::io::stdin().read_line(&mut line)?;
-                secrets.push((*name, line.trim().to_string()));
+                secrets.push((*name, secret_line(name)?));
             }
             bot::connect(store, &cfg, surface, &secrets, &settings)?;
             println!("{} is connected and still off. Next: heron bot pair {0} (or allow), then heron bot on {0}", surface.name());
@@ -1632,6 +1632,7 @@ fn backup(cfg: &Config, to: Option<&std::path::Path>) -> Result<()> {
     let saved = store.backup(to)?;
     println!("Saved a copy of Heron's data to {}", saved.display());
     println!("It holds everything in the database. Settings and saved keys are separate files and are not in it.");
+    println!("The text of conversations in it can only be read on this computer, in this Heron folder. To take Heron to another computer, use: heron backup --move");
     println!("To go back to it later: heron restore \"{}\"", saved.display());
     Ok(())
 }
@@ -1706,12 +1707,23 @@ impl Drop for HiddenTyping {
     }
 }
 
+/// A bot's token or password: typed unseen in a terminal, or read from what is piped in.
+fn secret_line(name: &str) -> Result<String> {
+    use std::io::IsTerminal;
+    if std::io::stdin().is_terminal() {
+        return Ok(read_hidden(name)?.trim().to_string());
+    }
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(line.trim().to_string())
+}
+
 /// One line from the terminal, not shown while it is typed.
 fn read_hidden(ask: &str) -> Result<Zeroizing<String>> {
     eprint!("{ask}: ");
     let mut line = Zeroizing::new(String::new());
     let read = {
-        let _hidden = HiddenTyping::start().context("the terminal cannot hide what you type; set HERON_BACKUP_PASSWORD")?;
+        let _hidden = HiddenTyping::start().context("the terminal cannot hide what you type")?;
         std::io::stdin().read_line(&mut line)
     };
     eprintln!();
@@ -1899,6 +1911,7 @@ async fn real_main() -> Result<()> {
             }
         }
         Cmd::Daemon => {
+            heron::service::trim_log(&app.cfg().home.join("daemon.log"));
             app.own_background_work(); // before anything runs; the loop says so if another Heron already does
             println!("Heron scheduler running (jobs use '{}' mode). Ctrl-C to stop.", app.cfg().permissions.daemon_mode);
             tokio::spawn(app.clone().observer_loop());

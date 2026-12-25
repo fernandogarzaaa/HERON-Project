@@ -48,10 +48,34 @@ public struct PairedPhone: Decodable, Equatable, Identifiable, Sendable {
 }
 
 public struct PhoneListing: Decodable, Equatable, Sendable {
+    /// The relay phones come in through when they are away from home.
+    public struct Relay: Decodable, Equatable, Sendable {
+        /// Nil when none is used.
+        public var host: String?
+        public var on: Bool
+        /// Why it is not connected, in the core's words. It tries again by itself.
+        public var problem: String?
+        /// Nothing more is carried before this moment, in seconds since 1970.
+        public var fullUntil: Double?
+    }
+
     public var phones: [PairedPhone]
     /// Why phones can't reach Heron, in the core's words.
     public var problem: String?
     public var hosts: [String]
+    /// Nil from a core that knows no relay.
+    public var relay: Relay?
+
+    /// What the owner should know about reaching this Mac from away, if anything.
+    public var awayNote: String? {
+        if let until = relay?.fullUntil {
+            let time = Date(timeIntervalSince1970: until).formatted(date: .omitted, time: .shortened)
+            return "Heron's free connection for phones away from home is full for today. It works again at \(time). On this Mac's own network your phone still reaches it."
+        }
+        if relay?.problem != nil { return "Heron can't reach its connection for phones away from home right now. It keeps trying. On this Mac's own network your phone still reaches it." }
+        guard relay?.host == nil, !reachableFromAway else { return nil }
+        return "Your phone can reach this Mac on your own network now. To reach it from anywhere, install Tailscale on both and sign in with the same account. Then open Heron on the phone once at home, so it learns the new address."
+    }
 
     /// Whether one of this Mac's addresses is Tailscale's (100.64.0.0/10), which reaches it from anywhere.
     public var reachableFromAway: Bool {
