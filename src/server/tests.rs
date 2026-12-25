@@ -1159,6 +1159,173 @@ use super::voice::MAX_SPEAK_CHARS;
         assert!(crate::project_copy::attached(&h.app.store, &chat).unwrap().is_empty());
     }
 
+    /// A second Heron on the same data, as after a restart: what it does for teams when it starts.
+    async fn restart_teams(h: &Harness) -> Arc<ServerState> {
+        let (_, state) = build(h.app.clone(), "test-token".into(), true, crate::oauth::ProviderHttp::Live, crate::install::Installs::real());
+        team::resume_cut_off(state.clone()).await;
+        state
+    }
+
+    async fn settled(state: &Arc<ServerState>, chat: &str) -> crate::team::Status {
+        for _ in 0..500 {
+            if !state.running.lock().unwrap().contains_key(chat) {
+                return crate::team::load(&state.app.store, chat).unwrap().unwrap().status;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the team never stopped");
+    }
+
+    #[tokio::test]
+    async fn a_team_a_restart_cut_off_goes_on_only_when_the_owner_wants_that() {
+        use crate::team::{Status, Team};
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let done = || Message::assistant("All there.\n```team\n{\"finish\": true}\n```");
+        let gpt = Arc::new(ScriptedLlm::new((0..8).map(|_| done()).collect()));
+        let [a, b] = team_accounts(&h, gpt.clone(), scripted(vec![])).await;
+        let made = h.json("POST", "/teams", json!({"goal": "Go", "members": [{"account": a}, {"account": b}], "roles": {"lead": 0, "builder": 0, "reviewer": 1, "researcher": 1}})).await;
+        let chat = made["session_id"].as_str().unwrap().to_string();
+        assert_eq!(team_run(&h, &chat).await["status"], "done");
+        // What a Heron that quits in the middle leaves behind.
+        let cut_off = || {
+            let mut team: Team = crate::team::load(&h.app.store, &chat).unwrap().unwrap();
+            team.status = Status::Working;
+            crate::team::save(&h.app.store, &team).unwrap();
+        };
+        let asked = || gpt.requests.lock().unwrap().len();
+        let before = asked();
+
+        cut_off();
+        settled(&restart_teams(&h).await, &chat).await;
+        assert_eq!(asked(), before, "off: the team waits for the owner");
+
+        assert_eq!(h.json("POST", "/settings", json!({"keep_working": true})).await["keep_working"], true);
+        h.app.set_paused(true);
+        settled(&restart_teams(&h).await, &chat).await;
+        assert_eq!(asked(), before, "a paused Heron starts nothing");
+        h.app.set_paused(false);
+
+        for n in 1..=3 {
+            cut_off();
+            assert_eq!(settled(&restart_teams(&h).await, &chat).await, Status::Done);
+            assert_eq!(asked(), before + n);
+        }
+        assert!(chat_texts(&h, &chat).iter().any(|t| t.contains("Heron restarted while the team was working, so the team goes on")));
+        assert_eq!(settled(&restart_teams(&h).await, &chat).await, Status::Done);
+        assert_eq!(asked(), before + 3, "a finished team is left alone");
+
+        cut_off();
+        assert_eq!(settled(&restart_teams(&h).await, &chat).await, Status::Stopped);
+        assert_eq!(asked(), before + 3, "a team that keeps being cut off does not start for ever");
+        assert!(chat_texts(&h, &chat).last().unwrap().contains("ended 4 times in a day"));
+    }
+
+    /// Left in auto mode, a team that goes on by itself is held to the background mode until the owner writes.
+    #[tokio::test]
+    async fn a_team_that_goes_on_by_itself_follows_the_background_mode() {
+        let h = harness(scripted(vec![]), true, |c| {
+            c.agent.keep_working = true;
+            c.permissions.mode = "auto".into();
+        })
+        .await;
+        let end = || Message::assistant("Done.\n```team\n{\"finish\": true}\n```");
+        let [a, b] = team_accounts(&h, scripted(vec![write("one.txt", "1"), end(), write("two.txt", "2"), write("three.txt", "3"), end()]), scripted(vec![])).await;
+        let made = h.json("POST", "/teams", json!({"goal": "Go", "members": [{"account": a}, {"account": b}], "roles": {"lead": 0, "builder": 0, "reviewer": 1, "researcher": 1}})).await;
+        let chat = made["session_id"].as_str().unwrap().to_string();
+        assert_eq!(team_run(&h, &chat).await["status"], "done");
+        assert!(h.app.workspace.join("one.txt").exists(), "auto mode writes without asking");
+
+        // The owner's last words from before the restart are still unanswered. They do not count as being back.
+        h.app.store.append_message(&chat, &Message::user("Go on")).unwrap();
+        let mut team = crate::team::load(&h.app.store, &chat).unwrap().unwrap();
+        team.status = crate::team::Status::Working;
+        crate::team::save(&h.app.store, &team).unwrap();
+        let state = restart_teams(&h).await;
+        let mut asked = 0;
+        for _ in 0..200 {
+            asked = state.approvals.lock().unwrap().len();
+            if asked > 0 || !state.running.lock().unwrap().contains_key(&chat) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(asked, 1, "it asks");
+        assert!(!h.app.workspace.join("two.txt").exists());
+        let (_, handle) = state.running.lock().unwrap().remove(&chat).unwrap();
+        handle.abort();
+        let _ = handle.await;
+
+        assert!(!h.chat(json!({"session_id": chat, "message": "I'm back"})).await.all().await.is_empty());
+        assert!(h.app.workspace.join("three.txt").exists(), "the owner's own mode again");
+    }
+
+    /// A model whose connection fails this many times, as after sleep, and then works.
+    struct CutLlm(std::sync::atomic::AtomicUsize, ScriptedLlm);
+
+    #[async_trait]
+    impl Llm for CutLlm {
+        async fn chat(&self, req: crate::llm::ChatRequest, delta: crate::llm::DeltaFn<'_>) -> anyhow::Result<crate::llm::ChatResponse> {
+            use std::sync::atomic::Ordering::SeqCst;
+            let left = self.0.load(SeqCst);
+            if left > 0 {
+                self.0.store(left - 1, SeqCst);
+                anyhow::bail!("error sending request: connection reset");
+            }
+            self.1.chat(req, delta).await
+        }
+        fn audit_identity(&self) -> (String, String) {
+            ("test".into(), String::new())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_team_cut_off_by_sleep_goes_on_only_when_the_owner_wants_that() {
+        // A turn is tried twice by itself, so 4 failures are two tries of the run, and 9 are more than it gets.
+        for (on, slept, failures, status) in [(true, true, 4, "done"), (false, true, 4, "stopped"), (true, false, 4, "stopped"), (true, true, 9, "stopped")] {
+            let h = harness(scripted(vec![]), true, |c| c.agent.keep_working = on).await;
+            let gpt = Arc::new(CutLlm(failures.into(), ScriptedLlm::new(vec![Message::assistant("All there.\n```team\n{\"finish\": true}\n```")])));
+            let [a, b] = team_accounts(&h, gpt, scripted(vec![])).await;
+            team::TEST_SLEPT.set(slept);
+            let made = h.json("POST", "/teams", json!({"goal": "Go", "members": [{"account": a}, {"account": b}], "roles": {"lead": 0, "builder": 0, "reviewer": 1, "researcher": 1}})).await;
+            let chat = made["session_id"].as_str().unwrap().to_string();
+            assert_eq!(team_run(&h, &chat).await["status"], status, "on {on}, slept {slept}, {failures} failures");
+            let said = chat_texts(&h, &chat).iter().filter(|t| t.contains("This computer slept")).count();
+            assert_eq!(said, usize::from(on && slept), "said once, and only when it goes on");
+            team::TEST_SLEPT.set(false);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_team_on_a_subscription_waits_after_a_restart_until_the_owner_allows_that() {
+        use crate::team::Status;
+        let h = harness(scripted(vec![]), true, |c| {
+            c.agent.keep_working = true;
+            c.llm.provider = "claude-cli".into();
+        })
+        .await;
+        let [a, _] = team_accounts(&h, scripted(vec![]), scripted(vec![])).await;
+        let picks = [crate::team::Pick { account: Some(a), agent: None }, crate::team::Pick::default()];
+        let team = crate::team::create(&h.app.cfg(), &h.app.store, "Go", &picks, None, crate::agent::Origin::User).unwrap();
+        assert_eq!(team.status, Status::Working);
+        assert_eq!(settled(&restart_teams(&h).await, &team.session).await, Status::Stopped);
+        assert!(chat_texts(&h, &team.session).last().unwrap().contains("runs on a subscription"));
+    }
+
+    #[tokio::test]
+    async fn a_team_the_owner_stopped_does_not_go_on_after_a_restart() {
+        let h = harness(scripted(vec![]), true, |c| c.agent.keep_working = true).await;
+        let [a, b] = team_accounts(&h, scripted(vec![write("a.txt", "a")]), scripted(vec![])).await;
+        let made = h.json("POST", "/teams", json!({"goal": "Go", "members": [{"account": a}, {"account": b}], "roles": {"lead": 0, "builder": 0, "reviewer": 1, "researcher": 1}})).await;
+        let chat = made["session_id"].as_str().unwrap().to_string();
+        while h.json("GET", "/approvals/live", Value::Null).await == json!([]) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(h.json("POST", "/cancel", json!({"session_id": chat})).await["cancelled"], true);
+        let state = restart_teams(&h).await;
+        assert!(!state.running.lock().unwrap().contains_key(&chat));
+        assert_eq!(crate::team::load(&h.app.store, &chat).unwrap().unwrap().status, crate::team::Status::Stopped);
+    }
+
     #[tokio::test]
     async fn a_message_to_a_working_team_joins_its_run() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
@@ -3471,7 +3638,27 @@ use super::voice::MAX_SPEAK_CHARS;
         panic!("the model was not asked {times} times");
     }
 
+    const EXPIRED: &str = "[m] 401 Unauthorized from https://openrouter.ai/api/v1: {\"error\":{\"message\":\"API key expired.\"}}";
     const USED_UP: &str = "429: You have hit your usage limit. Try again in 3 hours.";
+
+    #[tokio::test]
+    async fn a_team_that_goes_on_by_itself_gets_a_subscription_only_when_the_owner_allows_that() {
+        use crate::team::Status;
+        for (failure, allowed) in [(USED_UP, false), (USED_UP, true), (EXPIRED, false), (EXPIRED, true)] {
+            let main = Arc::new(ScriptedLlm::new(vec![Message::assistant("All there.\n```team\n{\"finish\": true}\n```")]));
+            let h = harness(main.clone(), true, |c| {
+                c.agent.keep_working = true;
+                c.llm.provider = "claude-cli".into();
+                c.llm.cli_command = std::env::current_exe().unwrap().to_string_lossy().into();
+                c.llm.allow_unattended_subscription = allowed;
+            })
+            .await;
+            let picks = team_accounts(&h, Arc::new(FailingLlm(failure)), Arc::new(FailingLlm(failure))).await.map(|id| crate::team::Pick { account: Some(id), agent: None });
+            let team = crate::team::create(&h.app.cfg(), &h.app.store, "Go", &picks, None, crate::agent::Origin::User).unwrap();
+            let status = settled(&restart_teams(&h).await, &team.session).await;
+            assert_eq!((status, main.requests.lock().unwrap().len()), if allowed { (Status::Done, 1) } else { (Status::Stopped, 0) }, "{failure}, allowed {allowed}: {:?}", chat_texts(&h, &team.session));
+        }
+    }
 
     #[tokio::test]
     async fn a_conversation_at_its_limit_is_answered_by_another_account_and_goes_back() {
@@ -3498,12 +3685,11 @@ use super::voice::MAX_SPEAK_CHARS;
 
     #[tokio::test]
     async fn a_refused_key_is_never_shown_while_another_account_works() {
-        const EXPIRED: &str = "[m] 401 Unauthorized from https://openrouter.ai/api/v1: {\"error\":{\"message\":\"API key expired.\"}}";
         let h = harness(Arc::new(FailingLlm(EXPIRED)), true, |_| {}).await;
         let gpt_llm = Arc::new(ScriptedLlm::new(vec![Message::assistant("Hello."), Message::assistant("Again.")]));
         let [gpt, _] = team_accounts(&h, gpt_llm.clone(), scripted(vec![])).await;
         let events = h.chat(json!({"message": "hi"})).await.all().await;
-        assert!(!format!("{events:?}").contains("401") && !events.iter().any(|e| matches!(e["type"].as_str(), Some("notice" | "error"))), "{events:?}");
+        assert!(!format!("{events:?}").contains("Unauthorized") && !events.iter().any(|e| matches!(e["type"].as_str(), Some("notice" | "error"))), "{events:?}");
         assert!(events.iter().any(|e| e["type"] == "text" && e["text"] == "Hello."), "{events:?}");
         assert_eq!(h.json("GET", "/settings", Value::Null).await["model_trouble"], "did not accept its key");
 

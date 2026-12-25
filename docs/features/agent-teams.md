@@ -98,7 +98,8 @@ million tokens).
 Start with `@Name` or `Name,` to ask one bot. Pictures, recordings and documents you attach
 reach every bot, each in the form its model takes
 ([Talk and share](talk-and-share.md)). Stop halts all of them. Leaving the chat does
-not stop the team.
+not stop the team. If Heron restarts, the team waits for your next message, or goes on by itself with
+[Keep working while I'm away](keep-working.md) on.
 
 **The same rules apply.** Every bot is held to the permission mode, the sandbox
 and its agent's ceiling. An action that needs your OK shows in the team chat with

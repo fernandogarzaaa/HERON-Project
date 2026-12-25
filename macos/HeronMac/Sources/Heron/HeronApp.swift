@@ -72,12 +72,19 @@ struct HeronApp: App {
         let runtime = Runtime()
         let poster = UserNotificationPoster()
         let model = AppModel(client: runtime.client, preferences: DisplayPreferences(defaults: HeronHome.defaults()), notifier: poster, watchProbe: SystemWatchProbe(),
-                             urlOpener: URLOpener { NSWorkspace.shared.open($0) })
+                             urlOpener: URLOpener { NSWorkspace.shared.open($0) }, keepWorkingSystem: MacKeepWorking())
         poster?.onOffer = { id, answer in Task { await model.answerNotification(suggestion: id, answer) } }
         runtime.start(model: model)
         TalkHotKeyInstaller.install { Task { await model.voice.toggle() } }
         _model = State(initialValue: model)
         updates = AppUpdates.startIfConfigured()
+    }
+
+    /// Without the menu bar item, closing the window quits the app. So it stays while Heron keeps working, whatever the
+    /// preference says, and the preference is left as it was.
+    private var menuBarShown: Binding<Bool> {
+        Binding(get: { model.preferences.showMenuBarExtra || model.keepWorking.isOn },
+                set: { if !model.keepWorking.isOn { model.preferences.showMenuBarExtra = $0 } })
     }
 
     var body: some Scene {
@@ -94,7 +101,7 @@ struct HeronApp: App {
             SettingsView(model: model)
         }
 
-        MenuBarExtra(isInserted: Bindable(model.preferences).showMenuBarExtra) {
+        MenuBarExtra(isInserted: menuBarShown) {
             MenuBarContent(model: model)
         } label: {
             Image(nsImage: MenuBarIcon.image(waiting: model.waitingCount > 0, link: model.link.status, watching: model.watch.isWatching))

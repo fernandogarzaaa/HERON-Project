@@ -729,6 +729,8 @@ pub(super) async fn stop_run(st: &Arc<super::ServerState>, sid: &str, for_a_call
     let (st, sid) = (st.clone(), sid.to_string());
     let ended = tokio::spawn(async move {
         let _ = handle.await;
+        // A team the owner stopped must not count as one a restart cut off.
+        super::team::note_stopped(&st, &sid);
         // An approval that step registered after the ones above were cleared goes too.
         let late: Vec<(String, super::PendingApproval)> = {
             let mut approvals = st.approvals.lock().unwrap();
