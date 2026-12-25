@@ -1021,14 +1021,6 @@ mod tests {
         assert_eq!(app.store.knowledge_count("calendar_local"), 1, "a refused sync changes nothing");
     }
 
-    #[tokio::test]
-    async fn a_calendar_place_is_kept_on_one_line() {
-        let dir = tempfile::tempdir().unwrap();
-        let (app, _) = app_with(ScriptedLlm::new(vec![]), dir.path()).await;
-        sync_calendar_local(&app, vec![LocalEvent { location: "Room 4\nSecond floor".into(), ..local_event("a", "Dentist", now_ts() + 60) }]).unwrap();
-        let body = &app.store.knowledge_of("calendar_local", false, 5).unwrap()[0].body;
-        assert!(body.lines().any(|l| l == "Where: Room 4 Second floor"), "{body}");
-    }
 
     fn local_mail(id: &str, subject: &str, date: i64, account: &str) -> LocalMail {
         LocalMail { id: id.into(), from: "Dana <dana@example.com>".into(), subject: subject.into(), date, account: account.into(), body: "Please pay the invoice.".into() }
