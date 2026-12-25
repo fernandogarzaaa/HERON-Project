@@ -28,6 +28,8 @@ const MAX_ENTRIES: usize = 50_000;
 /// The size of a brief's history, in characters: about 12,000 tokens. It stays well under the
 /// 120,000-byte prompt limit of the CLIs that take the prompt as an argument.
 const HISTORY_CHARS: usize = 48_000;
+/// The most of a tool's own summary a brief quotes. It counts towards the history.
+const SUMMARY_CHARS: usize = 24_000;
 /// The most of one message a brief quotes.
 const MESSAGE_CHARS: usize = 8_000;
 
@@ -52,6 +54,11 @@ impl Stop {
     /// Whether there is work left that Heron may offer to continue.
     pub fn unfinished(&self) -> bool {
         matches!(self, Stop::Limited { .. } | Stop::Interrupted | Stop::Failed { .. })
+    }
+
+    /// Whether the owner may go on with it here: also after its last answer, when they want more.
+    pub fn may_continue(&self) -> bool {
+        self.unfinished() || *self == Stop::Finished
     }
 }
 
@@ -242,21 +249,31 @@ pub fn brief(d: &Detail) -> String {
     facts.push(match &f.stop {
         Stop::Limited { detail, .. } => format!("It stopped at a usage limit: {detail}"),
         Stop::Failed { detail } => format!("It stopped on an error: {detail}"),
+        Stop::Finished => "Its last request was answered.".to_string(),
         _ => "It was interrupted in the middle of a turn.".to_string(),
     });
     if !d.parsed.files.is_empty() {
         facts.push(format!("Files it changed, latest last:\n{}", d.parsed.files.iter().map(|p| format!("- {p}")).collect::<Vec<_>>().join("\n")));
     }
-    let (history, omitted) = history(&d.parsed);
+    let summary = crate::util::truncate_middle(&d.parsed.summary, SUMMARY_CHARS);
+    let (history, omitted) = history(&d.parsed, HISTORY_CHARS - summary.chars().count().min(HISTORY_CHARS / 2));
     if omitted > 0 {
         facts.push(format!("{omitted} earlier messages are left out."));
     }
+    if !summary.is_empty() {
+        facts.push(format!("The tool's own summary of the earlier part:\n{summary}"));
+    }
     let record = crate::util::redact_secrets(&format!("{}\n\n{history}", facts.join("\n")));
+    let (why, then) = if f.stop == Stop::Finished {
+        ("I had a session in another AI tool and want to go on with it here.", "Ask me what comes next. Don't start on anything yet.")
+    } else {
+        ("I started a session in another AI tool and it stopped before the work was done. Continue it from where it ended.", "Go on with what is left of my last request. Don't repeat finished steps.")
+    };
     format!(
-        "I started a session in another AI tool and it stopped before the work was done. Continue it from where it ended.\n\
+        "{why}\n\
          1. Look at the project folder as it is now. Files may have changed since.\n\
          2. Tell me in a few lines what was done and what is left.\n\
-         3. Go on with what is left of my last request. Don't repeat finished steps.\n\
+         3. {then}\n\
          The record of that session is below. My requests in it are marked \"Me\".\n\n{}",
         crate::util::wrap_untrusted("another AI session", &record)
     )
@@ -264,7 +281,7 @@ pub fn brief(d: &Detail) -> String {
 
 /// The messages that fit, in order, and how many were left out. The last request, the last answer and
 /// the first request go in before anything else; the rest is filled from the newest back.
-fn history(p: &read::Parsed) -> (String, usize) {
+fn history(p: &read::Parsed, room: usize) -> (String, usize) {
     let mut all: Vec<&TurnText> = p.turns.iter().collect();
     if let Some(first) = p.first_request.as_ref().filter(|f| !p.turns.contains(f)) {
         all.insert(0, first);
@@ -273,7 +290,7 @@ fn history(p: &read::Parsed) -> (String, usize) {
     let mut order: Vec<usize> = [all.iter().rposition(|t| t.user), all.iter().rposition(|t| !t.user), all.iter().position(|t| t.user)].into_iter().flatten().collect();
     order.extend((0..all.len()).rev());
     let mut keep = vec![false; all.len()];
-    let mut left = HISTORY_CHARS;
+    let mut left = room;
     for i in order {
         let cost = lines[i].chars().count() + 2;
         if !keep[i] && cost <= left {

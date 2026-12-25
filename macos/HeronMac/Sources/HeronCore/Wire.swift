@@ -72,6 +72,8 @@ public enum CoreWire {
         if let sessionID { body["session_id"] = sessionID }
         if let agent = agent?.trimmingCharacters(in: .whitespacesAndNewlines), !agent.isEmpty { body["agent_id"] = agent }
         if let last = u.lastPlaybackEndMs { body["last_playback_end_ms"] = last }
+        if u.overlapsPlayback { body["overlaps_playback"] = true }
+        if u.othersPlaying { body["others_playing"] = true }
         if let evidence = u.evidence { body["evidence"] = evidence.wire }
         if !u.attachments.isEmpty { body["attachments"] = u.attachments.map(\.wire) }
         if u.isCall { body["call"] = true }
@@ -289,9 +291,9 @@ public enum CoreWire {
     }
 
     public static func memories(_ data: Data) throws -> [Memory] {
-        struct DTO: Decodable { var id: Int; var kind: String; var content: String; var source: String; var confirmed: Bool; var uses: Int; var createdAt: Int; var outside: Bool? }
+        struct DTO: Decodable { var id: Int; var kind: String; var content: String; var source: String; var confirmed: Bool; var uses: Int; var createdAt: Int; var outside: Bool?; var corrects: String? }
         return try decode([DTO].self, data).map {
-            Memory(id: $0.id, kind: $0.kind, content: $0.content, source: $0.source, confirmed: $0.confirmed, uses: $0.uses, createdAt: date($0.createdAt), outside: $0.outside ?? false)
+            Memory(id: $0.id, kind: $0.kind, content: $0.content, source: $0.source, confirmed: $0.confirmed, uses: $0.uses, createdAt: date($0.createdAt), outside: $0.outside ?? false, corrects: $0.corrects)
         }
     }
 

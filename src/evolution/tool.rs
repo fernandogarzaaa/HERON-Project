@@ -41,7 +41,7 @@ pub fn tool() -> FnTool {
                 Effect::LocalStateWrite
             }
         },
-        detail: Some(|args, _| format!("Look for a way to \"{}\". Heron will not change its code until you approve and review it.", args.get("capability").and_then(|v| v.as_str()).unwrap_or(""))),
+        detail: Some(detail),
         // Only a draft's research is outside content: `shows_research` tells.
         untrusted: false,
         target: None,
@@ -97,6 +97,17 @@ fn offer_change(ctx: &ToolCtx, args: &Value, capability: &str, why: &str, change
     let title = format!("Teach Heron to {}", crate::util::preview(capability, 60));
     let id = crate::proactive::offer::save_own_code(&ctx.store, &ctx.session_id, &title, &crate::util::preview(why, 180), &brief, crate::util::now_ts())?;
     Ok(format!("Offered as suggestion #{id}. Nothing starts until the user approves it on the card. The work is then done in a separate copy of Heron's code, and they review it before it goes anywhere. The Heron that is running does not change."))
+}
+
+fn detail(args: &Value, ctx: &ToolCtx) -> String {
+    let now = if !drafts(args) {
+        "This looks for a way to do it and starts nothing."
+    } else if executes_model_patch(ctx) {
+        "This builds and runs the change now, on this computer, in a copy of Heron's code. Read the patch first."
+    } else {
+        "This drafts a change and runs nothing."
+    };
+    format!("{now} Heron's own code stays as it is until you accept the change on this Mac.\n\n{}", crate::tools::card::fields(args))
 }
 
 fn run<'a>(args: &'a Value, ctx: &'a ToolCtx) -> BoxFuture<'a, Result<String>> {
@@ -253,6 +264,13 @@ mod tests {
         assert!(matches!(policy.decide(&call, &executing), Verdict::Ask));
         let recording = ctx(crate::agent::Origin::User, false, "record", "");
         assert_eq!((evolution.risk)(&args, &recording), Effect::LocalStateWrite);
+
+        // Unrestricted mode and a standing rule don't answer for the owner, who sees the whole call.
+        let open = Policy::new(Mode::Yolo, &["request_evolution:*".into()], &[]);
+        assert!(matches!(open.decide(&call, &executing), Verdict::Ask));
+        let card = (evolution.detail.unwrap())(&args, &executing);
+        assert!(card.contains("builds and runs") && card.contains("diff --git a/src/x.rs"), "{card}");
+        assert!((evolution.detail.unwrap())(&args, &recording).contains("runs nothing"));
     }
 
     #[test]

@@ -73,7 +73,7 @@ files, and so could switch this on.
 - Heron asks before it presses a button it recognizes as buying or paying, and before
   each use of a login you saved. This holds for its browser and for working in your
   apps, not for what a command does.
-- Heron asks before it looks through the camera, changes its own character, or
+- Heron asks before it looks through the camera, changes its own character or code, or
   changes its own settings in a way that gives it more room.
 - Heron's file tools don't open its own data folder. A command could, because
   nothing holds commands back.

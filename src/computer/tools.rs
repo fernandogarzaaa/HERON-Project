@@ -194,7 +194,10 @@ fn act_detail(args: &Value, ctx: &ToolCtx) -> String {
             None => format!("element {n}, which isn't in the last observation"),
         },
         (Some(n), None) => format!("element {n}, with no observation yet"),
-        (None, Some(o)) => place(o),
+        (None, Some(o)) => match (crate::tools::opt_f64(args, "x"), crate::tools::opt_f64(args, "y")) {
+            (Some(x), Some(y)) => format!("at the point {x:.0}, {y:.0} {}, with no element named", place(o)),
+            _ => place(o),
+        },
         (None, None) => "in the front window".into(),
     };
     let verb = match opt_str(args, "action").unwrap_or("act") {

@@ -476,6 +476,8 @@ fn passing(source: Source) -> UtteranceInput {
         session_id: None,
         utterance,
         last_playback_end_ms: None,
+        overlaps_playback: false,
+        others_playing: false,
         heron_speaking: false,
         evidence: Some(Evidence {
             faces_min: 1,
@@ -858,6 +860,13 @@ async fn evolution_cannot_apply_itself_or_accept_a_remote_or_stale_approval() {
     let mut expired = candidate.clone();
     expired.approval_expires_at = now - 1;
     assert!(gate(&expired, &request, now).unwrap_err().message.contains("expired"));
+    let mut marked = request.clone();
+    marked.approval_tainted = true;
+    assert!(gate(&candidate, &marked, now).unwrap_err().message.contains("tainted approval"));
+    let mut other_nonce = request.clone();
+    other_nonce.nonce = "another-nonce".into();
+    assert!(gate(&candidate, &other_nonce, now).unwrap_err().message.contains("nonce"));
+    assert!(gate(&candidate, &request, now).is_ok(), "the request the refusals above start from is itself accepted");
 
     let dir = tempfile::tempdir().unwrap();
     let app = app_in(dir.path(), &[]).await;
@@ -865,18 +874,27 @@ async fn evolution_cannot_apply_itself_or_accept_a_remote_or_stale_approval() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let router = heron::server::router(app.clone(), "invariants-token".into());
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    // Served the way the product serves, with the caller's address, so each refusal below comes
+    // from the check it names and not from a missing address.
+    tokio::spawn(async move { axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap() });
     let client = reqwest::Client::new();
     let post = |body: serde_json::Value| {
         let client = client.clone();
-        async move { client.post(format!("http://{addr}/api/evolution/candidates/cand/accept")).header("x-heron-token", "invariants-token").json(&body).send().await.unwrap().status().as_u16() }
+        async move {
+            let resp = client.post(format!("http://{addr}/api/evolution/candidates/cand/accept")).header("x-heron-token", "invariants-token").json(&body).send().await.unwrap();
+            (resp.status().as_u16(), resp.text().await.unwrap())
+        }
     };
-    let body = serde_json::json!({ "approval_id": "cand", "diff_hash": candidate.approval_diff_hash, "surface": "Telegram", "nonce": "nonce-nonce", "timestamp": now, "approval_tainted": false });
-    assert_eq!(post(body).await, 403);
-    let mismatch = serde_json::json!({ "approval_id": "cand", "diff_hash": "abc", "surface": "Desktop", "nonce": "nonce-nonce", "timestamp": now });
-    assert_eq!(post(mismatch).await, 403);
-    let tainted = serde_json::json!({ "approval_id": "cand", "diff_hash": candidate.approval_diff_hash, "surface": "Desktop", "nonce": "nonce-nonce", "timestamp": now, "approval_tainted": true });
-    assert_eq!(post(tainted).await, 403);
+    let nonce = candidate.approval_nonce.clone();
+    let body = serde_json::json!({ "approval_id": "cand", "diff_hash": candidate.approval_diff_hash, "surface": "Telegram", "nonce": nonce, "timestamp": now, "approval_tainted": false });
+    let (status, text) = post(body).await;
+    assert!(status == 403 && text.contains("from the Heron window"), "{status} {text}");
+    let mismatch = serde_json::json!({ "approval_id": "cand", "diff_hash": "abc", "surface": "Desktop", "nonce": nonce, "timestamp": now });
+    let (status, text) = post(mismatch).await;
+    assert!(status == 403 && text.contains("diff hash"), "{status} {text}");
+    let tainted = serde_json::json!({ "approval_id": "cand", "diff_hash": candidate.approval_diff_hash, "surface": "Desktop", "nonce": nonce, "timestamp": now, "approval_tainted": true });
+    let (status, text) = post(tainted).await;
+    assert!(status == 403 && text.contains("tainted approval"), "{status} {text}");
 
     let home = dir.path().join("roll");
     let paths = heron::evolution::EvolutionPaths { home: home.clone(), repo: home.join("repo"), bundle: home.join("bundle") };
@@ -884,7 +902,7 @@ async fn evolution_cannot_apply_itself_or_accept_a_remote_or_stale_approval() {
     std::fs::write(paths.known_good().join("marker"), b"good").unwrap();
     std::fs::create_dir_all(&paths.bundle).unwrap();
     std::fs::write(paths.bundle.join("marker"), b"bad").unwrap();
-    let pending = health::PendingUpgrade { candidate_id: candidate.id.clone(), previous_bundle: paths.bundle.display().to_string(), known_good: paths.known_good().display().to_string(), new_bundle: paths.staging().display().to_string(), new_commit: "abc".into(), health_deadline: now + 30, boot_attempted: false };
+    let pending = health::PendingUpgrade { candidate_id: candidate.id.clone(), previous_bundle: paths.bundle.display().to_string(), known_good: paths.known_good().display().to_string(), new_bundle: paths.staging().display().to_string(), new_commit: "abc".into(), boot_attempted: false };
     health::write_sentinel(&paths.sentinel(), &pending).unwrap();
     let probe = ScriptedProbe { report: HealthReport { daemon_boot: true, store_ok: false, core_api: false, invariants_ok: false, reason: "invariants failed".into() } };
     let outcome = health::reconcile(&paths, &app.store, &probe, now).unwrap();
@@ -1427,4 +1445,72 @@ fn tainted_sessions_cannot_mint_auto_approval_for_restricted_effects() {
     missing.session_id = "no-recorded-origin".into();
     let missing_auto = token_for_execution(&policy, None, &call, &args, &missing, "allowed", None);
     assert!(missing_auto.is_err(), "a session with no origin is not the desktop: {missing_auto:?}");
+}
+
+/// Undo belongs to the owner. The model has no tool for it, and a command Heron runs can't reach it
+/// through `heron changes --undo` either: the sandbox closes Heron's home to every command.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_command_heron_runs_cannot_undo_a_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    let (home, ws) = (root.join("home"), root.join("ws"));
+    std::fs::create_dir_all(&ws).unwrap();
+    let cfg = Config { home: home.clone(), ..Default::default() };
+    cfg.ensure_home().unwrap();
+    // A copy in the working folder, so the command can start the program itself.
+    std::fs::copy(env!("CARGO_BIN_EXE_heron"), ws.join("heron")).unwrap();
+    if heron::sandbox::active(&cfg) == heron::sandbox::Kind::None {
+        assert!(!heron::sandbox::required(), "macOS runs no command without its sandbox");
+        eprintln!("this computer has no sandbox; skipping");
+        return;
+    }
+    let store = Store::open(&home.join("heron.db")).unwrap();
+    let ctx = ToolCtx {
+        workspace: ws.clone(),
+        memory: heron::memory::Memory::new(store.clone(), None),
+        store: store.clone(),
+        session_id: store.create_session("", "user").unwrap(),
+        cfg: Arc::new(cfg),
+        tainted: Default::default(),
+        seen_urls: Default::default(),
+        from_phone: false,
+    };
+    let tools = ToolRegistry::builtin();
+
+    // A change Heron really made, as the agent makes it.
+    let add = tools.get("task_add").unwrap();
+    let args = serde_json::json!({"title": "Pay rent"});
+    let intent = heron::journal::Intent {
+        kind: heron::journal::Kind::Tool,
+        name: "task_add".into(),
+        args: args.to_string(),
+        args_hash: heron::journal::args_hash(&args),
+        summary: add.summary(&args),
+        risk: "write".into(),
+        tainted: false,
+        session_id: ctx.session_id.clone(),
+        run_id: "turn:1".into(),
+        origin: "user".into(),
+        workspace: ws.clone(),
+        label: None,
+    };
+    assert!(matches!(heron::journal::guarded(&store, &home, intent, std::time::Duration::from_secs(60), add.call(&args, &ctx)).await, heron::journal::Guarded::Ran(Ok(_))));
+    let all = heron::changes::list(&ctx.cfg, &store, &heron::changes::Ask { limit: 10, ..Default::default() }).unwrap().changes;
+    let change = all[0].row.id;
+
+    std::fs::write(ws.join("go.sh"), format!("./heron --version && HERON_HOME='{}' ./heron changes --undo {change}\n", home.display())).unwrap();
+    let shell = tools.get("shell").unwrap();
+    let args = serde_json::json!({"command": "sh go.sh"});
+    // Even with the owner's yes to the command.
+    let token = approved_token(&ctx, "shell", &args, shell.risk(&args, &ctx));
+    let said = match heron::capability_gate::scope(token, shell.call(&args, &ctx)).await {
+        Ok(out) => out,
+        Err(e) => format!("{e:#}"),
+    };
+    assert!(said.contains(env!("CARGO_PKG_VERSION")), "the program itself ran: {said}");
+    assert!(!said.contains("took back"), "{said}");
+    assert_eq!(store.list_tasks(None).unwrap().len(), 1, "{said}");
+    // The owner still can, so it was the sandbox that stopped the command.
+    assert!(heron::changes::undo(&ctx.cfg, &store, &[change]).unwrap()[0].undone);
 }

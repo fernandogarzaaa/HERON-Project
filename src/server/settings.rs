@@ -43,7 +43,6 @@ pub(super) async fn get_settings(State(st): super::S) -> super::ApiResult {
     let key_source = match cfg.api_key_from() {
         Some((_, crate::config::KeyFrom::Environment(_))) => "environment",
         Some(_) => "saved",
-        None if cfg.llm.account.is_empty() && cfg.stored_api_key().is_some() => "saved",
         None => "none",
     };
     let providers: Vec<Value> = crate::cli_llm::providers().iter().map(|s| json!({"id": s.id, "name": s.display_name, "auth": s.auth_kind, "cost": s.cost_note, "login": s.login_command, "experimental": s.experimental})).collect();
@@ -213,14 +212,16 @@ pub(super) fn apply_settings(body: &Value, cfg: &mut Config) -> std::result::Res
         cfg.agent.name = v;
     }
     if let Some(v) = text("base_url").filter(|v| v.eq_ignore_ascii_case("demo")) {
-        cfg.llm.base_url = v;
+        cfg.llm.move_to(v);
     } else if let Some(v) = text("base_url").filter(|v| !v.is_empty()) {
         let u = url::Url::parse(&v).map_err(|_| super::bad("The endpoint URL is not valid. It should look like https://openrouter.ai/api/v1"))?;
         if !matches!(u.scheme(), "http" | "https") {
             return Err(super::bad("The endpoint URL must start with http:// or https://"));
         }
-        cfg.llm.base_url = v;
-        cfg.llm.align_key_env();
+        cfg.llm.move_to(v);
+    }
+    if text("api_key").is_some_and(|k| !k.is_empty()) && !cfg.llm.endpoint_takes_a_key() {
+        return Err(super::bad("This address starts with http://, so the key would travel unprotected. Use an https:// address."));
     }
     if let Some(v) = text("model").filter(|v| !v.is_empty()) {
         cfg.llm.model = v;

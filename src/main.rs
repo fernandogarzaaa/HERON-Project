@@ -51,6 +51,9 @@ enum Cmd {
         /// Work in a new copy of this git project, so the project itself does not change
         #[arg(long, conflicts_with = "session")]
         copy: bool,
+        /// Start the copy from this branch, here or on the project's remote
+        #[arg(long, requires = "copy", value_name = "BRANCH")]
+        from: Option<String>,
     },
     /// Copies of a project that conversations work in: see, save, bring in, publish, throw away
     Copy {
@@ -156,6 +159,15 @@ enum Cmd {
     },
     /// Show recent outbound network destinations
     Egress,
+    /// Show what Heron changed in the last 30 days, and take changes back
+    Changes {
+        /// Take back the change with this number (repeat for more)
+        #[arg(long, value_name = "NUMBER")]
+        undo: Vec<i64>,
+        /// Show only what can be taken back now
+        #[arg(long)]
+        undoable: bool,
+    },
     /// Put back the files one run wrote or edited
     UndoRun {
         /// The run's id
@@ -1192,6 +1204,9 @@ fn restore(cfg: &Config, file: &std::path::Path) -> Result<()> {
     if let Some(previous) = previous {
         println!("What was there before is kept at {}", previous.display());
     }
+    if !heron::store::Store::open(&cfg.db_path())?.conversations_open() {
+        println!("The conversations in this copy cannot be read here: their text was encrypted with the key of another computer or another Heron folder. Everything else in it works. To bring conversations along, make the copy there with: heron backup --move");
+    }
     println!("If Heron was running during this, close and reopen it.");
     Ok(())
 }
@@ -1498,10 +1513,7 @@ fn bot_cmd(app: &App, action: BotCmd) -> Result<()> {
             }
             let mut secrets = vec![];
             for name in surface.secrets() {
-                eprint!("{name}: ");
-                let mut line = String::new();
-                std::io::stdin().read_line(&mut line)?;
-                secrets.push((*name, line.trim().to_string()));
+                secrets.push((*name, secret_line(name)?));
             }
             bot::connect(store, &cfg, surface, &secrets, &settings)?;
             println!("{} is connected and still off. Next: heron bot pair {0} (or allow), then heron bot on {0}", surface.name());
@@ -1630,6 +1642,7 @@ fn backup(cfg: &Config, to: Option<&std::path::Path>) -> Result<()> {
     let saved = store.backup(to)?;
     println!("Saved a copy of Heron's data to {}", saved.display());
     println!("It holds everything in the database. Settings and saved keys are separate files and are not in it.");
+    println!("The text of conversations in it can only be read on this computer, in this Heron folder. To take Heron to another computer, use: heron backup --move");
     println!("To go back to it later: heron restore \"{}\"", saved.display());
     Ok(())
 }
@@ -1704,12 +1717,23 @@ impl Drop for HiddenTyping {
     }
 }
 
+/// A bot's token or password: typed unseen in a terminal, or read from what is piped in.
+fn secret_line(name: &str) -> Result<String> {
+    use std::io::IsTerminal;
+    if std::io::stdin().is_terminal() {
+        return Ok(read_hidden(name)?.trim().to_string());
+    }
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(line.trim().to_string())
+}
+
 /// One line from the terminal, not shown while it is typed.
 fn read_hidden(ask: &str) -> Result<Zeroizing<String>> {
     eprint!("{ask}: ");
     let mut line = Zeroizing::new(String::new());
     let read = {
-        let _hidden = HiddenTyping::start().context("the terminal cannot hide what you type; set HERON_BACKUP_PASSWORD")?;
+        let _hidden = HiddenTyping::start().context("the terminal cannot hide what you type")?;
         std::io::stdin().read_line(&mut line)
     };
     eprintln!();
@@ -1832,7 +1856,7 @@ async fn real_main() -> Result<()> {
             };
             repl(app, session).await
         }
-        Cmd::Run { prompt, session, copy } => {
+        Cmd::Run { prompt, session, copy, from } => {
             let mut text = prompt.join(" ");
             if !std::io::stdin().is_terminal() {
                 let mut piped = String::new();
@@ -1849,7 +1873,7 @@ async fn real_main() -> Result<()> {
                 None => Session::create(&app.store, "")?,
             };
             if copy {
-                let (made, uncommitted) = heron::project_copy::create(&app.store, &app.cfg(), &session.id, &app.workspace, &heron::util::preview(&text, 40))?;
+                let (made, uncommitted) = heron::project_copy::create_from(&app.store, &app.cfg(), &session.id, &app.workspace, &heron::util::preview(&text, 40), from.as_deref())?;
                 app.store.set_session_title(&session.id, &heron::util::preview(&text, 60))?;
                 eprintln!("Working in a copy: {}\nConversation {}. See its changes with `heron copy show {}`.", made.path.display(), session.id, &session.id[..8]);
                 if uncommitted > 0 {
@@ -1897,6 +1921,7 @@ async fn real_main() -> Result<()> {
             }
         }
         Cmd::Daemon => {
+            heron::service::trim_log(&app.cfg().home.join("daemon.log"));
             app.own_background_work(); // before anything runs; the loop says so if another Heron already does
             println!("Heron scheduler running (jobs use '{}' mode). Ctrl-C to stop.", app.cfg().permissions.daemon_mode);
             tokio::spawn(app.clone().observer_loop());
@@ -1953,6 +1978,35 @@ async fn real_main() -> Result<()> {
                 }
             }
             println!("\nSet limits in the app (Usage), or daily_token_limit / monthly_token_limit under [agent] in the config file.");
+            Ok(())
+        }
+        Cmd::Changes { undo, undoable } => {
+            use heron::changes::{self, State};
+            if !undo.is_empty() {
+                let taken = changes::undo(&app.cfg(), &app.store, &undo)?;
+                for t in &taken {
+                    match &t.why {
+                        None => println!("took back change {}", t.id),
+                        Some(why) => println!("left change {} alone: {why}", t.id),
+                    }
+                }
+                if taken.iter().any(|t| !t.undone) {
+                    std::process::exit(1);
+                }
+                return Ok(());
+            }
+            let page = changes::list(&app.cfg(), &app.store, &changes::Ask { limit: 50, undoable, ..Default::default() })?;
+            if page.changes.is_empty() {
+                println!("{}", if undoable { "nothing to take back" } else { "Heron has changed nothing in the last 30 days" });
+            }
+            for c in page.changes {
+                let state = match c.state {
+                    State::Available => format!("heron changes --undo {}", c.row.id),
+                    State::Undone(_) => "taken back".into(),
+                    State::Blocked(why) | State::Never(why) => why,
+                };
+                println!("{}  {}\n  {state}", fmt_ts(c.row.ts), c.title);
+            }
             Ok(())
         }
         Cmd::UndoRun { run_id, restore_anyway } => {

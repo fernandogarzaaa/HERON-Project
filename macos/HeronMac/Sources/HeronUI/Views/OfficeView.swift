@@ -31,14 +31,14 @@ struct OfficeView: View {
                     .padding(Spacing.s4)
             }
         }
-        .animation(Motion.animation(Motion.std, reduceMotion: reduceMotion), value: store.pickedID)
+        .animation(Motion.animation(Motion.spring, reduceMotion: reduceMotion), value: store.pickedID)
         .onExitCommand { store.pickedID = nil }
         .task { await store.watch() }
         // A description belongs to the agent it was written for.
         .onChange(of: store.pickedID) { store.looks.undo() }
         .sheet(item: $answering) { request in
             ApprovalSheetView(request: request, avatarStyle: model.preferences.avatarStyle, agentName: store.picked?.name ?? model.agentName,
-                              problem: model.approvals.error) { decision in
+                              passwords: model.passwords, problem: model.approvals.error) { decision in
                 Task {
                     await model.approvals.answer(request, decision)
                     await store.load()

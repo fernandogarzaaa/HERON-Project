@@ -10,6 +10,7 @@ mod approvals;
 mod schedules;
 mod inbox;
 mod audit;
+mod changes;
 mod checkpoints;
 mod knowledge;
 mod suggestions;
@@ -18,6 +19,7 @@ pub mod waiting;
 mod organism;
 mod evolution;
 pub mod finished;
+pub mod artifacts;
 mod intelligence;
 #[cfg(test)]
 mod invariants;
@@ -34,6 +36,8 @@ pub use inbox::InboxItem;
 pub use knowledge::KnowledgeItem;
 pub use suggestions::{Card, NewCard, Suggestion, SuggestionRule};
 pub use audit::{AuditChain, AuditEntry, AuditRow, EgressEntry};
+pub use changes::{ChangeRow, PutBack, RowJson, RowTable};
+pub(crate) use changes::{ROW_CHANGED, ROW_GONE};
 pub use checkpoints::SavedFile;
 use migrations::*;
 use pool::*;
@@ -77,6 +81,10 @@ pub struct Store {
     embed_cache: Arc<Mutex<HashMap<EmbedKey, EmbedSlot>>>,
     /// Feature-hash vectors keyed by the exact text. A rewritten fact misses. Capped at 4096.
     hash_cache: Arc<Mutex<HashMap<String, Vec<f32>>>>,
+    /// The database key, made ready for sealing once it has been read. The key for a folder is
+    /// already kept for the life of the process (`Config::database_key`); this saves finding the
+    /// folder's real path and setting the cipher up again for every stored value.
+    sealer: Arc<std::sync::OnceLock<crate::fieldcrypt::Sealer>>,
 }
 
 /// How many read-only connections a store keeps. Enough for handlers, watchers and vector scans
@@ -519,7 +527,9 @@ impl Store {
     /// Housekeeping for a long-running process: fold the write-ahead log back into the main file so it
     /// cannot grow without limit, and let SQLite refresh its query statistics.
     pub fn maintain(&self) -> Result<()> {
-        self.with_conn(|c| crate::journal::sql::prune(c, now_ts() - crate::journal::RETAIN_SECS))?;
+        let old = now_ts() - crate::journal::RETAIN_SECS;
+        self.with_conn(|c| crate::journal::sql::prune(c, old))?;
+        self.with_conn(|c| organism::prune(c, old))?;
         let db = self.db();
         // Statistics first (that is itself a write), then the fold, so the log ends up empty.
         db.execute_batch("PRAGMA optimize;")?;
@@ -584,7 +594,6 @@ impl Store {
     /// Run `f` on the writing connection while holding its lock, recovering a poisoned lock as
     /// [`Store::db`] does. `f` must never call a `Store` method: the lock is a `std::sync::Mutex`,
     /// which is not re-entrant, so such a call would deadlock.
-    #[allow(dead_code)]
     pub(crate) fn with_conn<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
         f(&mut self.db())
     }
@@ -603,13 +612,14 @@ impl Store {
         tx.execute("DELETE FROM kv WHERE k=?", [format!("tainted:{id}")])?;
         // Its folder grants and marks, and what it parked or saved, go with it. The egress ledger
         // stays beside the activity log: the database refuses changes to it.
-        for key in ["grants", "egress-gate:secret-read", "session_from", "script_only", "session_account", "session_covering", "team", "team_phone", "team_member", "waiting", "copy_of", "words_outside"] {
+        for key in ["grants", "egress-gate:secret-read", "session_from", "script_only", "session_account", "session_covering", "team", "team_phone", "team_member", "waiting", "copy_of", "piece", "words_outside"] {
             tx.execute("DELETE FROM kv WHERE k=?", [format!("{key}:{id}")])?;
         }
+        crate::changes::session_deleted(tx, id)?;
         for table in ["approvals", "checkpoints", "suggestions"] {
             tx.execute(&format!("DELETE FROM {table} WHERE session_id=?"), [id])?;
         }
-        Ok(())
+        organism::forget_session(tx, id)
     }
 
     /// Little-endian `f32`s, the same layout `memory::to_blob` writes.
@@ -728,6 +738,8 @@ impl Store {
     fn insert_job_run(tx: &rusqlite::Transaction, schedule_id: i64, name: &str, due_at: i64) -> Result<i64> {
         tx.execute("INSERT INTO job_runs(schedule_id, name, due_at, started_at, status) VALUES (?,?,?,?,'running')", params![schedule_id, name, due_at, now_ts()])?;
         let id = tx.last_insert_rowid();
+        // Which Heron process carries it out, so another one that starts does not call it stopped.
+        tx.execute("INSERT OR REPLACE INTO kv(k,v) VALUES ('job_proc:' || ?, ?)", params![id, crate::journal::proc_id()])?;
         // Keep the last 500 finished runs. A run still in progress is never removed, however old.
         tx.execute("DELETE FROM job_runs WHERE status != 'running' AND id NOT IN (SELECT id FROM job_runs WHERE status != 'running' ORDER BY id DESC LIMIT 500)", [])?;
         Ok(id)
@@ -740,10 +752,21 @@ impl Store {
         crate::config::Config::database_key(home).map(Some)
     }
 
+    /// The prepared cipher for [`Store::text_key`], kept after the first time the key was read and
+    /// found usable. `Ok(None)` for a store that has no file; `Ok(Some(Err(())))` for a key that is
+    /// not a usable key. A key that cannot be read is an error, and is asked for again next time.
+    fn sealer(&self) -> Result<Option<std::result::Result<&crate::fieldcrypt::Sealer, ()>>> {
+        if let Some(ready) = self.sealer.get() {
+            return Ok(Some(Ok(ready)));
+        }
+        let Some(key) = self.text_key()? else { return Ok(None) };
+        Ok(Some(crate::fieldcrypt::Sealer::new(&key).map(|made| self.sealer.get_or_init(|| made))))
+    }
+
     /// Seal text for storing. Fails rather than store plain text when the key cannot be read.
     fn seal_text(&self, text: &str) -> Result<String> {
-        match self.text_key()? {
-            Some(key) => crate::fieldcrypt::seal(&key, text).map_err(|()| anyhow::anyhow!("could not encrypt text for the database: the database key is not usable")),
+        match self.sealer()? {
+            Some(sealer) => sealer.and_then(|s| s.seal(text)).map_err(|()| anyhow::anyhow!("could not encrypt text for the database: the database key is not usable")),
             None => Ok(text.to_string()),
         }
     }
@@ -759,8 +782,15 @@ impl Store {
         if !crate::fieldcrypt::is_sealed(text) {
             return Ok(text.to_string());
         }
-        let key = self.text_key()?.ok_or_else(|| anyhow::anyhow!("this text is encrypted and the database has no key"))?;
-        crate::fieldcrypt::try_open(&key, text).map_err(|()| anyhow::anyhow!("this text was encrypted with a different database key"))
+        let sealer = self.sealer()?.ok_or_else(|| anyhow::anyhow!("this text is encrypted and the database has no key"))?;
+        sealer.and_then(|s| s.try_open(text)).map_err(|()| anyhow::anyhow!("this text was encrypted with a different database key"))
+    }
+
+    /// Whether this computer holds the key that conversation text in the database was encrypted with.
+    /// True when there is none to read.
+    pub fn conversations_open(&self) -> bool {
+        let sealed = self.read().query_row("SELECT json FROM messages WHERE json LIKE 'enc1:%' LIMIT 1", [], |r| r.get::<_, String>(0));
+        sealed.map_or(true, |text| self.try_open_text(&text).is_ok())
     }
 
     /// Every stored mail row from `sender`, for telling copies of one mail apart.
@@ -1161,13 +1191,15 @@ mod tests {
         assert_eq!(runs.iter().filter(|r| r.0 == "slow job" && r.4 == "running").count(), 1, "the run in progress is still on record");
 
         // Heron stops. On the next start the run is marked and its notice written together.
-        let found = s.recover_interrupted_jobs("it is not known whether it finished").unwrap();
+        let found = s.recover_interrupted_jobs("it is not known whether it finished", |proc| proc == crate::journal::proc_id()).unwrap();
+        assert!(found.is_empty(), "the process that runs it is alive");
+        let found = s.recover_interrupted_jobs("it is not known whether it finished", |_| false).unwrap();
         assert_eq!(found, vec![(slow, "slow job".to_string())]);
         let notices: Vec<_> = s.inbox(true, 10).unwrap().into_iter().filter(|m| m.title == "slow job").collect();
         assert_eq!(notices.len(), 1);
         assert!(notices[0].body.contains("not known whether it finished"));
         // Starting again finds nothing new and says nothing twice.
-        assert!(s.recover_interrupted_jobs("x").unwrap().is_empty());
+        assert!(s.recover_interrupted_jobs("x", |_| false).unwrap().is_empty());
         assert_eq!(s.inbox(true, 10).unwrap().iter().filter(|m| m.title == "slow job").count(), 1);
     }
 
@@ -1895,7 +1927,7 @@ pub(crate) mod upgrade_tests {
         let s = Store::in_memory().unwrap();
         let text = shape(&s.db()).join("\n");
         let fingerprint: String = Sha256::digest(text.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
-        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (17, "ec3d17bbec45dcb7"), "the schema is now:\n{text}");
+        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (18, "bf68bea11475ac76"), "the schema is now:\n{text}");
     }
 
     fn parked(s: &Store, n: usize) -> i64 {
@@ -2167,6 +2199,35 @@ pub(crate) mod upgrade_tests {
         let fresh = dir.path().join("new-computer").join("heron.db");
         assert_eq!(Store::restore(&fresh, &elsewhere).unwrap(), None);
         assert_eq!(Store::open(&fresh).unwrap().list_tasks(None).unwrap()[0].title, "Keep me");
+    }
+
+    #[test]
+    fn a_copy_from_another_computer_says_its_conversations_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(&dir.path().join("here/heron.db")).unwrap();
+        assert!(s.conversations_open(), "nothing to read");
+        let id = s.create_session("notes", "user").unwrap();
+        s.append_message(&id, &Message::user("book the ferry")).unwrap();
+        assert!(s.conversations_open());
+        let copy = s.backup(None).unwrap();
+        let there = dir.path().join("there/heron.db");
+        Store::restore(&there, &copy).unwrap();
+        assert!(!Store::open(&there).unwrap().conversations_open());
+    }
+
+    #[test]
+    fn long_runs_that_ended_a_month_ago_are_removed() {
+        let s = Store::in_memory().unwrap();
+        let old = now_ts() - crate::journal::RETAIN_SECS - 60;
+        for (id, status, at) in [("done", "completed", old), ("recent", "completed", now_ts()), ("open", "active", old)] {
+            s.db().execute("INSERT INTO persistent_runs(id,status,session_id,updated_at,body) VALUES (?,?,'s',?,'{}')", params![id, status, at]).unwrap();
+            s.db().execute("INSERT INTO feedback_iterations(run_id,session_id,n,action,observation,verdict,created_at) VALUES (?,'s',1,'','','ok',?)", params![id, old]).unwrap();
+        }
+        s.maintain().unwrap();
+        for (table, column) in [("persistent_runs", "id"), ("feedback_iterations", "run_id")] {
+            let left: Vec<String> = s.db().prepare(&format!("SELECT {column} FROM {table} ORDER BY 1")).unwrap().query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+            assert_eq!(left, ["open", "recent"], "{table}");
+        }
     }
 
     #[test]

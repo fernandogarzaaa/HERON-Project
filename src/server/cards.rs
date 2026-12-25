@@ -75,7 +75,7 @@ pub(super) async fn answer(st: &Arc<ServerState>, card: Card, b: Value) -> ApiRe
             // conversation when the session is already being continued.
             if card.kind == Kind::ContinueSession.as_str() {
                 let key = crate::proactive::session::key_of(&card).ok_or_else(|| bad("This suggestion names no session."))?;
-                let c = super::inherit::continue_session(st, key, None).await?;
+                let c = super::inherit::continue_unfinished(st, key).await?;
                 store.answer_card(card.id, "approved", None, Some(&c.session_id))?;
                 return Ok(Json(json!({"status": "approved", "session_id": c.session_id, "run_id": c.run_id})));
             }
@@ -108,7 +108,14 @@ pub(super) async fn answer(st: &Arc<ServerState>, card: Card, b: Value) -> ApiRe
                     store.kv_set(&format!("session_agent:{sid}"), agent)?;
                 }
             }
-            store.answer_card(card.id, "approved", None, Some(&sid))?;
+            // Two requests can both have read the card as open. The one that marks it starts the work.
+            if !store.claim_card(card.id, &sid)? {
+                store.delete_session(&sid)?;
+                return match store.get_card(card.id) {
+                    Some(c) if c.status == "approved" => Ok(Json(json!({"status": "approved", "session_id": c.session_id, "run_id": Value::Null}))),
+                    _ => Err(answered()),
+                };
+            }
             let run_id = start_run(st, session, brief);
             Ok(Json(json!({"status": "approved", "session_id": sid, "run_id": run_id})))
         }

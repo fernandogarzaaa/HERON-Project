@@ -68,7 +68,7 @@ impl ActionKind {
             "write_file" | "edit_file" | "create_document" | "create_slides" => Some(ActionKind::FsWrite),
             "web_fetch" | "web_search" => Some(ActionKind::WebFetch),
             "browser_open" | "browser_click" | "browser_type" | "browser_handoff" | "page_check" => Some(ActionKind::Browser),
-            "browser_fill_login" => Some(ActionKind::Login),
+            name if crate::login_broker::TOOLS.contains(&name) => Some(ActionKind::Login),
             "draft_email" => Some(ActionKind::Mail),
             "computer_start" | "computer_act" | "computer_open_app" | "computer_stop" => Some(ActionKind::ComputerUse),
             "vm_exec" | "vm_gui" | "vm_task" => Some(ActionKind::VmExec),
@@ -257,7 +257,7 @@ pub fn target_of(name: &str, args: &Value) -> String {
         "web_fetch" | "browser_open" => text(args, "url"),
         "web_search" => text(args, "query"),
         "request_evolution" => text(args, "capability"),
-        "browser_fill_login" => crate::login_broker::login_target(args),
+        name if crate::login_broker::TOOLS.contains(&name) => crate::login_broker::login_target(args),
         _ => format!("{name}\n{}", crate::journal::args_hash(args)),
     }
 }

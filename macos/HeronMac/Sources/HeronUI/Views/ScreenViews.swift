@@ -202,7 +202,7 @@ struct TodayView: View {
     private func finish(_ task: DueTask) async {
         guard await model.finishDueTask(task.id) else { await model.today.load(); return }
         if !reduceMotion {
-            withAnimation(Motion.std) { _ = finished.insert(task.id) }
+            withAnimation(Motion.spring) { _ = finished.insert(task.id) }
             lake.catchFish()
             try? await Task.sleep(for: .seconds(1))
         }
@@ -307,7 +307,7 @@ struct InboxView: View {
             if let p = inbox.approvals.parked.first(where: { $0.id == id }) { HScroll { parkedDetail(p) } } else { placeholder }
         case .live(let id):
             if let r = inbox.approvals.live.first(where: { $0.id == id }) {
-                ApprovalSheetView(request: r, avatarStyle: model.preferences.avatarStyle, agentName: model.agentName) { decision in
+                ApprovalSheetView(request: r, avatarStyle: model.preferences.avatarStyle, agentName: model.agentName, passwords: model.passwords) { decision in
                     Task { await inbox.approvals.answer(r, decision) }
                 }.padding(Spacing.s6)
             } else { placeholder }
@@ -501,6 +501,9 @@ struct MemoryView: View {
                 }
             } else {
                 Text(m.content).foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
+                if checking, let old = m.corrects {
+                    Text("Confirming replaces “\(old)”").font(HeronFont.sub).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                }
                 HStack(spacing: Spacing.s2) {
                     if checking { HTag("Not used until you confirm", tone: .waiting) }
                     Text(sourceLine(m, checking: checking)).font(HeronFont.sub).foregroundStyle(theme.ink3)
@@ -557,6 +560,7 @@ struct TasksView: View {
                         ForEach(Array(tasks.yours.enumerated()), id: \.element.id) { i, t in
                             if i > 0 { RowDivider() }
                             taskRow(t, now: now)
+                            TaskArtifacts(taskID: t.id, model: model)
                         }
                         if !tasks.yours.isEmpty { RowDivider() }
                         HStack {
@@ -580,6 +584,7 @@ struct TasksView: View {
                                     Spacer()
                                     HTag("Working", tone: .accent)
                                 }.padding(.horizontal, Spacing.s4).padding(.vertical, 10)
+                                TaskArtifacts(taskID: t.id, model: model)
                             }
                         }
                     }
@@ -846,6 +851,20 @@ struct ActivityView: View {
             }
             .padding(.horizontal, Spacing.s4).padding(.vertical, Spacing.s2)
             Rectangle().fill(theme.hairline).frame(height: 1)
+            if activity.filter == .changes {
+                ChangesTimeline(store: model.changes)
+                    .task(id: activity.generation) { await model.changes.load() }
+            } else {
+                actions
+            }
+        }
+        .task(id: activity.generation) { await activity.load() }
+        .sheet(isPresented: $showsAskRules) {
+            AskRulesSheet(store: model.askRules, onDone: { showsAskRules = false })
+        }
+    }
+
+    private var actions: some View {
             ScreenScaffold(loading: activity.loadState.isLoading, failure: activity.failure, isEmpty: activity.isEmpty,
                            empty: emptyState) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -865,11 +884,6 @@ struct ActivityView: View {
                     }
                 }
             }
-            .task(id: activity.generation) { await activity.load() }
-        }
-        .sheet(isPresented: $showsAskRules) {
-            AskRulesSheet(store: model.askRules, onDone: { showsAskRules = false })
-        }
     }
 
     private var emptyState: EmptyStateView {

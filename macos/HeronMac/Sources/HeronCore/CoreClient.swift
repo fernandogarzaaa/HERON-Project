@@ -45,16 +45,40 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         return try await send(wire.method, wire.path, body: body)
     }
 
+    /// The Keychain may ask the owner first, so an answer can take a while.
+    public func passwords(_ request: PasswordRequest) async throws -> Data {
+        let wire = request.wire
+        var message = try urlRequest(wire.method, wire.path, timeout: 600)
+        if let body = wire.body {
+            message.setValue(wire.type, forHTTPHeaderField: "Content-Type")
+            message.httpBody = body
+        }
+        let (data, response) = try await transport(message)
+        guard (200..<300).contains(response.statusCode) else { throw Self.error(status: response.statusCode, body: data) }
+        return data
+    }
+
     public func calls(_ request: CallRequest) async throws -> Data {
         let wire = request.wire
         let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
         return try await send(wire.method, wire.path, body: body)
     }
 
+    public func artifacts(_ request: ArtifactRequest) async throws -> Data {
+        let wire = request.wire
+        let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
+        return try await send(wire.method, wire.path, query: wire.query, body: body, conflict: .artifactChanged)
+    }
+
     public func inherit(_ request: InheritRequest) async throws -> Data {
         let wire = request.wire
         let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
-        return try await send(wire.method, wire.path, body: body)
+        return try await send(wire.method, wire.path, query: wire.query, body: body)
+    }
+
+    public func changes(_ request: ChangeRequest) async throws -> Data {
+        let wire = request.wire
+        return try await send(wire.method, wire.path, query: wire.query, body: wire.body)
     }
 
     /// git can take minutes on a large project or a slow network.
@@ -149,11 +173,15 @@ public final class CoreClient: CoreClientProtocol, Sendable {
             return (data, http)
         } catch let error as CoreError {
             throw error
-        } catch is CancellationError {
-            throw CancellationError()
         } catch {
-            throw CoreError.failed("Can't reach Heron's core: \(error.localizedDescription)")
+            throw Self.unreachable(error)
         }
+    }
+
+    /// A request the app itself called off is a cancellation, not a core that can't be reached.
+    static func unreachable(_ error: Error) -> Error {
+        if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled { return CancellationError() }
+        return CoreError.failed("Can't reach Heron's core: \(error.localizedDescription)")
     }
 
     /// Starts a streaming request and returns once the response headers are in.
@@ -164,10 +192,8 @@ public final class CoreClient: CoreClientProtocol, Sendable {
             return (bytes, http)
         } catch let error as CoreError {
             throw error
-        } catch is CancellationError {
-            throw CancellationError()
         } catch {
-            throw CoreError.failed("Can't reach Heron's core: \(error.localizedDescription)")
+            throw Self.unreachable(error)
         }
     }
 
@@ -462,11 +488,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func dryRunSchedule(id: Int) async throws -> ScheduleDryRun { try CoreWire.scheduleDryRun(try await send("GET", "/schedules/\(id)/dry-run")) }
     public func runSchedule(id: Int) async throws { try await send("POST", "/schedules/\(id)/run", body: [:]) }
 
-    /// The core has no route to pause or resume one schedule: `POST /api/schedules/{id}` accepts only `may`
-    /// (what the job may do unattended). Rather than send a request that answers 400, this says so (DESIGN-CHOICES.md).
-    public func setScheduleEnabled(id: Int, enabled: Bool) async throws {
-        throw CoreError.failed("Heron's core can't pause or resume a single schedule yet. You can delete it instead.")
-    }
+    public func setScheduleEnabled(id: Int, enabled: Bool) async throws { try await send("POST", "/schedules/\(id)", body: ["enabled": enabled]) }
 
     public func audit() async throws -> AuditLog { try CoreWire.audit(try await send("GET", "/audit")) }
     public func egress() async throws -> [EgressEntry] { try CoreWire.egress(try await send("GET", "/egress")) }

@@ -72,16 +72,51 @@ public enum AttachmentReader {
     /// The picture on the clipboard, or the files copied in Finder.
     @MainActor
     public static func clipboard(_ pasteboard: NSPasteboard = .general) async throws -> [SharedItem] {
-        let files = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        let files = Self.files(on: pasteboard)
+        let picture = pictureType(on: pasteboard)
         if !files.isEmpty {
-            var items: [SharedItem] = []
-            for file in files { items.append(try await read(file)) }
-            return items
+            do {
+                var items: [SharedItem] = []
+                for file in files { items.append(try await read(file)) }
+                return items
+            } catch {
+                // Another app's file can be closed to Heron while the picture itself is on the clipboard too. A TIFF
+                // beside a file is only its icon.
+                guard files.count == 1, let picture, picture != .tiff, let data = pasteboard.data(forType: picture),
+                      let item = try? image(data, name: files[0].lastPathComponent) else { throw error }
+                return [item]
+            }
         }
-        for type in [NSPasteboard.PasteboardType.png, .tiff] {
-            if let data = pasteboard.data(forType: type) { return [try image(data, name: "Pasted picture")] }
-        }
+        if let picture, let data = pasteboard.data(forType: picture) { return [try image(data, name: "Pasted picture")] }
         throw AttachmentError("There is no picture or file on the clipboard.")
+    }
+
+    /// Whether a plain ⌘V means sharing what is on the clipboard, and not pasting words. Office apps put a picture
+    /// beside the words they copy: the words win. A folder can't be shared, so it is pasted as before.
+    @MainActor
+    static func isToShare(_ pasteboard: NSPasteboard) -> Bool {
+        let files = Self.files(on: pasteboard)
+        if !files.isEmpty { return !files.contains { (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true } }
+        guard pictureType(on: pasteboard) != nil else { return false }
+        let words = (pasteboard.string(forType: .string) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        // Safari puts a picture's address beside it.
+        return words.isEmpty || words == NSURL(from: pasteboard)?.absoluteString
+    }
+
+    @MainActor
+    private static func files(on pasteboard: NSPasteboard) -> [URL] {
+        pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+    }
+
+    /// The best picture on the clipboard. Screenshots are PNG; Photos and an iPhone's clipboard can hold JPEG or HEIC.
+    @MainActor
+    private static func pictureType(on pasteboard: NSPasteboard) -> NSPasteboard.PasteboardType? {
+        let types = pasteboard.types ?? []
+        let usual: [NSPasteboard.PasteboardType] = [.png, .init(UTType.jpeg.identifier), .init(UTType.heic.identifier), .tiff]
+        return usual.first(where: types.contains) ?? types.first { type in
+            guard let kind = UTType(type.rawValue) else { return false }
+            return kind.conforms(to: .image) && !kind.conforms(to: .svg) && !kind.conforms(to: .icns)
+        }
     }
 
     // MARK: Kinds

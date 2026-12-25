@@ -210,7 +210,7 @@ impl Mode {
         }
     }
 
-    fn rank(self) -> u8 {
+    pub(crate) fn rank(self) -> u8 {
         match self {
             Mode::ReadOnly => 0,
             Mode::Ask => 1,
@@ -277,9 +277,6 @@ pub struct Policy {
 
 /// The four tools that read files. Their "always" answer is a folder grant, never the whole tool.
 pub const READ_TOOLS: [&str; 4] = ["read_file", "list_dir", "search_files", "find_files"];
-
-/// The tools that use a saved login.
-const SIGN_IN_TOOLS: [&str; 2] = ["browser_fill_login", "browser_sign_in"];
 
 /// The tools that classify a path for writing.
 pub const WRITE_TOOLS: [&str; 2] = ["write_file", "edit_file"];
@@ -444,7 +441,7 @@ impl Policy {
 
     /// The decision in unrestricted mode, also after outside content was read. What still holds:
     /// wiping a disk or the home folder, the owner's own never and ask rules, Heron's own folder,
-    /// a camera look, what changes Heron itself (its persona, and settings that give it more room), and
+    /// a camera look, what changes Heron itself (its persona, its code, and settings that give it more room), and
     /// what the owner chose to keep (2026-12-25): paying, and signing in with a saved login.
     fn decide_unbound(&self, call: &Call, ctx: &ToolCtx) -> Verdict {
         let Call { tool, summary, effect, read_target } = *call;
@@ -465,8 +462,8 @@ impl Policy {
         let asks = self.ask.read().unwrap().iter().any(|(_, g)| g.is_match(&key))
             || tool == crate::link::look::TOOL
             || tool == "update_persona"
-            || (tool == crate::own_settings::TOOL && effect == Effect::Privileged)
-            || SIGN_IN_TOOLS.contains(&tool)
+            || ((tool == crate::own_settings::TOOL || tool == "request_evolution") && effect == Effect::Privileged)
+            || crate::login_broker::TOOLS.contains(&tool)
             || (effect == Effect::SensitiveWrite && (tool == "computer_act" || tool.starts_with("browser_")));
         if asks {
             Verdict::Ask
@@ -726,6 +723,10 @@ impl Policy {
         // 6a. The owner approves every change to Heron's own persona, in every mode (D4).
         //     So does a change of settings that gives Heron more room (`own_settings::loosens`).
         if tool == "update_persona" || (tool == crate::own_settings::TOOL && effect == Effect::Privileged) {
+            return Verdict::Ask;
+        }
+        // The same goes for building and running a change to Heron's own code.
+        if tool == "request_evolution" && effect == Effect::Privileged {
             return Verdict::Ask;
         }
         // 6b. Operating another app. A permit names the apps and the goal; it is not an allow
@@ -1183,6 +1184,9 @@ fn sensitive_path() -> &'static Regex {
             r"|(^|/)\.(bash|zsh|sh|python|node_repl|psql|mysql|sqlite)_history$|(^|/)\.lesshst$",
             r"|(^|/)\.zsh_sessions(/|$)|(^|/)\.local/share/fish/fish_history$",
             r"|(^|/)(Login Data|Login Data For Account|Cookies|Web Data)(-journal)?$",
+            // Password exports, as browsers and password managers name them.
+            r"|(^|/)[^/]*passwords?[^/]*\.csv$|(^|/)logins\.csv$|\.1pux$",
+            r"|(^|/)[^/]*(bitwarden|lastpass|dashlane|nordpass|proton ?pass|keepass|1password)[^/]*\.(csv|json|zip)$",
             // Signing certificates and their keys (packaging/macos/developer-id.sh, make-signing-cert.sh).
             r"|\.(p8|p12|pfx)$|(^|/)\.?heron-signing(/|$)",
         ))
@@ -1764,8 +1768,9 @@ mod tests {
             assert_eq!(asked(&p, &ctx, "shell", "git push origin main", Effect::ProcessExec), Verdict::Ask);
             assert_eq!(asked(&p, &ctx, crate::link::look::TOOL, "", Effect::NetworkEgress), Verdict::Ask);
             assert_eq!(asked(&p, &ctx, "update_persona", "", Effect::LocalStateWrite), Verdict::Ask);
+            assert_eq!(asked(&p, &ctx, "request_evolution", "", Effect::Privileged), Verdict::Ask);
             // So do a buy button and a saved login.
-            for tool in SIGN_IN_TOOLS {
+            for tool in crate::login_broker::TOOLS {
                 assert_eq!(asked(&p, &ctx, tool, "", Effect::ExternalWrite), Verdict::Ask, "{tool}");
             }
             for tool in ["browser_click", "computer_act"] {

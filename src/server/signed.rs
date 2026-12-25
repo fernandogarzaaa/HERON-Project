@@ -321,7 +321,12 @@ fn draw(st: &super::ServerState, about: &About) -> std::result::Result<Drawn, su
     if !as_written(&call.tool) || !as_written(&who) {
         return Err(at_the_mac("The phone can't show all of this."));
     }
-    let warnings = warnings(&call, &now, again);
+    let mut warnings = warnings(&call, &now, again);
+    if crate::login_broker::TOOLS.contains(&call.tool.as_str()) {
+        let id = call.args["login"].as_str().and_then(|id| crate::login_broker::LoginRef::parse(id).ok());
+        let account = id.and_then(|id| crate::login_vault::account(&st.app.cfg(), &id)).filter(|a| as_written(a));
+        warnings.push(account.map_or_else(|| "Heron can't tell which account this login is for.".into(), |a| format!("The account is {a}.")));
+    }
     Ok(Drawn { call, now, row, folder, target: target.flatten(), who, says, text, warnings })
 }
 

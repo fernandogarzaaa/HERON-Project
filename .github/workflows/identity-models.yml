@@ -16,8 +16,7 @@ on:
   pull_request:
     paths:
       - packaging/macos/convert-identity-models.sh
-      - packaging/macos/identity/convert.py
-      - packaging/macos/identity/requirements.txt
+      - packaging/macos/identity/**
 permissions:
   contents: read
 concurrency:
@@ -41,6 +40,9 @@ jobs:
           git add packaging/macos/identity macos/HeronMac/Tests/HeronCoreTests/Fixtures/identity-reference.json
           git diff --cached --stat
           git diff --cached --binary > "$RUNNER_TEMP/identity-models.patch"
+          if [ -s "$RUNNER_TEMP/identity-models.patch" ]; then
+            echo "::warning::The committed models differ from what the pinned sources convert to. See the attached patch before merging."
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: identity-models-patch
