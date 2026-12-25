@@ -7,7 +7,9 @@ On the phone you can:
 - call Heron or an agent and talk,
 - see who is working on what, and open it,
 - give the computer a new job, which goes on after you close the app,
-- answer what is waiting for you.
+- bring a few bots together in one chat and watch them work it out,
+- answer what is waiting for you,
+- let Heron use your calendar, reminders, contacts and location, each only if you switch it on.
 
 ## The lake
 
@@ -16,24 +18,161 @@ what it is really doing: at work, waiting for you, or at rest. Tap one to see it
 
 - **Catches.** When a job finishes, the one who did it brings it out of the water and it goes into the catch book.
   Only jobs that ran to their end count, and jobs from before are in the book without a show.
-- **Outfits.** Hats are earned at counts of finished jobs. You can also describe a new look, see it, and then
-  choose it. A look is the same at the Mac.
+- **Looks.** Open anyone and choose Change look: pick a body, colours, clothes and glasses, roll the dice, or
+  describe a look in your own words. You see it before you keep it. Hats are earned at counts of finished jobs.
+  A look is the same at the Mac.
 - Allowing or refusing something earns nothing, and a day without jobs loses nothing.
 - Vibration can be switched off in Settings, and with Reduce Motion the lake is calm.
+
+## Several bots in one chat
+
+Tap "Bring bots together" on the lake, pick two to four of Heron and your agents, and say what they should do.
+They come to lily pads around Heron, turn to whoever has the word, and what each one says to the others stands
+above it. Tap one, or its name, to call it: your next message is for that bot, and it answers first. You can write
+while they work. "Read along" shows the whole chat with every bot's face. Teams you started at the Mac are there too.
+
+Heron gives out the roles, as described in [agent teams](agent-teams.md). Each one works
+with its own model. The folder and a separate copy of a project are chosen at the Mac.
+
+A team you start or write to from the phone is held to what a phone may do: every bot asks first, whatever the
+Mac's own mode and the phone ceiling are. When you write from the phone to a team that works on something from the
+Mac, this holds from the next bot's turn until that round of work ends.
+
+## Another place
+
+The mountain button moves everyone somewhere else: a beach, snow, a forest or a few more. Choose the time of day,
+the weather, the colours and up to three things to put there, or describe a place in your own words. A described
+place is put together from drawn parts, so once made it works without a connection. The place is kept at your
+computer. A model is asked only when you describe something.
+
+## Someone new on the team
+
+Choose Add someone, then say who you need or start from a ready-made helper. You can change everything about them
+before you add them. A bot added from the phone always asks before it changes anything, has no rules of its own, and
+can't be given more freedom from the phone. Only the Mac can do that, and only the Mac can remove a bot.
+
+## Which model answers
+
+Each bot's panel says which model it answers with. You can move a bot, or a new one, to any model that is already set
+up at your computer. Heron itself keeps the model in Settings there. The phone is sent a short name for each account, which company it belongs to,
+the names of its models and whether it is ready. It is never sent a key, an address or anything about a login, and
+it can't add an account, change one or sign in. Do that in Heron on your computer, and the phone shows it after that.
+Moving a bot changes nothing about what it may do.
 
 ## Calls
 
 Open someone on the lake and choose Call. Speech is turned into words on the iPhone, the words go to your
 computer as any message does, and the answer is spoken in the voice that agent has at the Mac. When the computer
-has no voice to send, the iPhone's own is used. You can interrupt by talking, and read along. The call ends when
-the app goes to the background or after five quiet minutes. A question that needs your yes is shown on the call
+has no voice to send, the iPhone's own is used. You can interrupt by talking, and read along. The call goes
+on when you lock the phone or open another app, as long as its card shows on the Lock Screen (see below). When Live
+Activities are off for the app, or you swipe the card away, it ends. It also ends after five quiet minutes, and when
+the phone rings. A question that needs your yes is shown on the call
 and answered with a tap and Face ID, never by voice.
+
+### Start one without opening the app
+
+- **Action button** (iPhone 15 Pro and later): in the iPhone's Settings, open Action Button, choose Shortcut, then
+  **Call Heron**. For a bot, choose **Call an Agent** and pick it.
+- **Siri**: "Hey Siri, talk to Heron", or "talk to Willow in Heron" for a bot. Nothing has to be set up.
+- **Shortcuts**: both are there for your own shortcuts, a Home Screen icon or a Back Tap.
+
+A locked iPhone asks for you first, and then the app opens and calls. Siri is told the names of your agents, and
+nothing else.
+
+### Cards
+
+While you talk, an agent can show a card: a hotel, a page, a file on your computer. It slides in over the call, and
+it is still in the conversation after you hang up. A card is plain text and approves nothing. Its link opens only
+after you saw the whole address, and only addresses that were already in the conversation can be on one.
+
+### In the car
+
+See [carplay.md](carplay.md).
+
+## On the Lock Screen
+
+While your agents work, a small card with Heron stays on the Lock Screen and in the Dynamic Island: how many work, for
+how long, and in gold when something needs you. It goes away by itself ten minutes after the last one is done (up to
+four hours with a relay that doesn't know that yet). A call has a card of its own with a "Hang up" button. Nothing can
+be allowed from a card; tapping one that needs you opens the question.
+
+- iOS lets the app start a card only while it is open. So it shows work that is going on when you have the app open, and
+  not what starts at the Mac later. iOS ends a card after eight hours.
+- With the app closed, the computer keeps it up to date through the same relay as notifications, sealed with a key made
+  for that one card. This needs notifications to be on. Without news for an hour, or ten minutes when the computer can't
+  send any, the card says "Open Heron Pro for the latest".
+- It names nobody unless you turn on "Show names and titles" in Settings. Then it shows the agent's name and the
+  conversation's title. What Heron asks, commands and file names are never on it.
+- Swipe it away and it stays away until new work starts. "Show work that is going on" turns it off.
+- On iOS 18 or later it also shows on the Apple Watch.
+
+## Widgets and Apple Watch
+
+- **The lake** (small): who needs you, how many work, or Heron asleep when all is quiet.
+- **Your team** (medium): up to three agents, and whether each needs you, works or rests.
+- **What needs you**: numbers only, for the Lock Screen and the watch face.
+- **The Watch app**: the lake, your team, what kind of question waits, and a talk with any agent.
+
+They never hold job titles, commands or file names. "Your team" has your agents' names; whether iOS covers those
+while the phone is locked is up to Settings, Face ID & Passcode. Nothing can be allowed from a widget or the Watch: a
+widget opens the question in the app, and "Answer on iPhone" has the app show that question first when you open it.
+
+**Talk to Heron on the Watch.** Tap the microphone, or an agent under "Your team", and speak when it says "Listening".
+You and the agent take turns: when you pause, your words are sent, and the answer is spoken in that agent's voice. The
+button in the middle sends at once or stops an answer, the red one hangs up. "Goodbye" hangs up too. The Watch records each phrase and
+gives it to the iPhone, which turns it into words by itself and sends your computer only the words, as on a call. Both
+delete the sound right after. With the wrist down it doesn't listen; leaving the Watch app, or a minute without a word,
+ends the talk. When something needs your yes, the Watch says so, and you answer it on the iPhone. It needs the iPhone
+nearby, one earlier call there (so iOS has asked about speech recognition), and your computer in reach. It doesn't work
+with the demo.
+
+They show what the app last heard, from its own talks with the computer, from the numbers in a notification, and from
+the short moments iOS gives the app out of sight. After an hour without news they say "Open to update" and show no
+old numbers. The Watch talks to the iPhone only. Forgetting a computer or choosing another removes what they had.
 
 ## Which AI gets your words
 
 What you write or say goes to your computer and from there to the AI service you set up. Before the first
 message the app names that service and asks. Nothing is sent before you agree, and it asks again when a new
 service is added. "Stop sending" in the app's Settings takes your yes back.
+
+## What Heron can reach on the phone
+
+Five things, all off at first. Each is offered once, on a card, the first time Heron needs it. The card says where
+the answer goes. After a "Not now" Heron doesn't ask again. All five are in Settings, under "What Heron can reach",
+for each paired computer by itself. Switching one off stops it at once.
+
+| | What Heron gets | What it can change |
+|---|---|---|
+| Places | Your own words for a job, when you arrive at a place or leave it | Nothing |
+| Reminders | Your open reminders | Adds one after you say yes to it, also one that rings at a place |
+| Calendar | What events are called, when and where they are, and which calendar they are in | Adds one after you say yes to it |
+| Where I am | The part of town, to about a kilometre | Nothing |
+| People | The name, numbers and email addresses of one person you pick | Nothing |
+
+- Heron can ask only while the app is open or a call goes on, and only in a conversation with you. Schedules, channels, teams and
+  work Heron starts by itself can't. The computer is never told what is switched on: it asks, and the phone decides.
+- What the phone answers goes to your computer and to the AI you agreed to, and stays in that conversation as any
+  other message does. Heron treats it as something from outside, so an invitation can't give it orders. The activity
+  log says that the phone was asked, not what it said.
+- People opens iOS's own contacts. You pick somebody each time, and the app never sees the rest.
+
+### Jobs at places
+
+Say "when I leave the office, tell me what is open", or add one in Settings. The phone shows the place and the words,
+and nothing starts before you save them. iOS then asks to allow location Always, which it needs to notice a place
+while the app is closed. It is asked for nothing else.
+
+- The place's coordinates stay on the phone, and in no backup. If you ask for a job or reminder in a chat, the place
+  you name is part of that chat. The app keeps only when each job last started. Your computer keeps the conversation
+  each job starts, until you delete it.
+- When Heron had read something from outside before it proposed the job, the phone says so, and keeps that with the job.
+  Each time it starts, the computer treats the words as coming from outside: it asks before it changes or sends anything.
+- iOS can't watch places while Precise Location is off for the app, so a job waits until it is on.
+- iOS watches at most 20 places, 150 metres around each, and may take a few minutes to notice. If you close the app by
+  swiping it away, iOS may stop telling it until you open it again.
+- A job starts at most once in ten minutes, and is under the same rules as anything you write on the phone. If the
+  computer doesn't take it, the phone tells you, and you can start it with a tap when the app is open.
 
 ## Pair a phone
 
@@ -63,7 +202,7 @@ Mac must be awake with Heron open.
 
 ## Notifications
 
-The phone is told when Heron waits for your answer, when a job you gave from the phone is done, and what Heron would also notify you about at the Mac. A question answered at the Mac within 15 seconds is not sent. During quiet hours (`quiet_hours`) ordinary news arrives without a sound; questions and urgent news still sound.
+Each notification also carries how many agents work and how many questions wait, sealed with the rest, for the widgets. The phone is told when Heron waits for your answer, when a job you gave from the phone is done, and what Heron would also notify you about at the Mac. A question answered at the Mac within 15 seconds is not sent. During quiet hours (`quiet_hours`) ordinary news arrives without a sound; questions and urgent news still sound.
 
 Apple takes notifications only from the holder of the app's push key, so they go through a relay. Heron seals each one with a key that only your phone has: the relay and Apple see that something was sent, when, and how long it was, and not what it says. Heron's own relay is `heron-relay.heronpro.workers.dev`. Name another with `push_relay` under `[server]`, or set it to `""` to send nothing. Nothing goes there until you allow notifications on a paired phone.
 
@@ -103,8 +242,8 @@ written to at the Mac. A phone can't change settings, rules, agents or schedules
 
 ## How it connects
 
-Phones come in by a door of their own: a second listener (port 7879 unless it is taken, then always the same
-one) that serves only what is listed in `router` in `src/server/phones.rs`. It is open only while a phone is
+Phones come in by a door of their own: a second listener (port 7879 unless it is taken, then the same
+one for as long as a phone is paired) that serves only what is listed in `router` in `src/server/phones.rs`. It is open only while a phone is
 paired or a code is waiting. It speaks only HTTPS, with the certificate in `~/.heron/tls/` or your own
 (`tls_cert`, `tls_key`), and the phone accepts only the certificate whose fingerprint was in the code. If that
 certificate changes, pair again. `[server] bind` is not needed and stays as it is.
@@ -120,6 +259,7 @@ certificate changes, pair again. `[server] bind` is not needed and stays as it i
 | Route, at the phone's door | What it does |
 |---|---|
 | `POST /api/phone/approve-key` | The phone's public key (`public`) and a signature made with it (`proof`). It then waits for its six numbers. |
+| `POST /api/phone/answer` | `{"id", "state"}` answers a `phone_ask` event: `asking` while the owner decides, `done` with `text`, or `no` with `why` (`off`, `blocked`, `unknown`, `failed`). |
 | `POST /api/approvals/ask-yes` | `{"kind": "live" or "parked", "id"}` gives the card to sign, as base64 of its JSON bytes. |
 | `POST /api/approvals/yes` | `{"nonce", "signature"}`, over `heron-approve-v1`, a zero byte and the card's bytes. |
 
@@ -133,6 +273,11 @@ simulator. For a real phone, put your team in `ios/Heron/Signing.local.xcconfig`
 ```
 DEVELOPMENT_TEAM = ABCDE12345
 ```
+
+The widgets (`HeronWidgets`), the Watch app (`HeronWatch`) and its watch face widget (`HeronWatchWidgets`) are built
+with it, so Xcode needs the watchOS platform (Settings, Components). What they show is in the `HeronGlance` part of
+`ios/HeronPhone`. On a real device each needs an app ID with the app group: `.widgets`, `.watch` and `.watch.widgets`
+after the app's own.
 
 Before an upload to Apple, go through [app-review.md](../app-review.md).
 

@@ -1,5 +1,6 @@
     #[cfg(unix)]
     mod look_after;
+    mod move_backup;
     use super::*;
 use super::channels::TELEGRAM_CREDENTIAL_TRANSITION;
 use super::voice::MAX_SPEAK_CHARS;
@@ -913,6 +914,76 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.send("GET", &format!("/accounts/{id}/login"), Value::Null).await.status, 404);
     }
 
+    #[tokio::test]
+    async fn a_key_entered_in_settings_is_the_one_used_and_stays_with_its_service() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        std::env::set_var("HERON_TEST_STRAY_KEY", "sk-stray");
+        h.app.update_config(ConfigChange::edit(|c| c.llm.api_key_env = "HERON_TEST_STRAY_KEY".into())).unwrap();
+        assert_eq!(h.json("GET", "/settings", Value::Null).await["key_source"], "environment");
+        // The first key entered takes the place of one that was only found.
+        assert!(crate::server::accounts::has_no_model(&h.app.cfg()));
+
+        h.json("POST", "/settings", json!({"provider": "http", "base_url": "https://api.anthropic.com/v1", "model": "claude-sonnet-5-6", "api_key": "sk-entered"})).await;
+        h.app.update_config(ConfigChange::edit(|c| c.llm.api_key_env = "HERON_TEST_STRAY_KEY".into())).unwrap();
+        let cfg = h.app.cfg();
+        assert_eq!((cfg.llm.key_saved_for.as_str(), cfg.api_key().as_deref()), ("https://api.anthropic.com", Some("sk-entered")));
+        assert_eq!(Config::read_saved(&cfg.home).unwrap().llm.key_saved_for, "https://api.anthropic.com", "and it is saved");
+        assert_eq!(h.json("GET", "/settings", Value::Null).await["key_source"], "saved");
+        assert!(!crate::server::accounts::has_no_model(&cfg));
+
+        // Moving to another service does not take the key along.
+        h.json("POST", "/settings", json!({"base_url": "https://api.openai.com/v1"})).await;
+        h.app.update_config(ConfigChange::edit(|c| c.llm.api_key_env = "HERON_TEST_STRAY_KEY".into())).unwrap();
+        assert_ne!(h.app.cfg().api_key().as_deref(), Some("sk-entered"));
+        h.json("POST", "/settings", json!({"base_url": "https://api.anthropic.com/v1"})).await;
+        assert_eq!(h.app.cfg().api_key().as_deref(), Some("sk-entered"));
+
+        h.json("POST", "/settings", json!({"remove_api_key": true})).await;
+        assert_eq!(h.app.cfg().llm.key_saved_for, "");
+
+        // A key saved by an older Heron is the owner's choice too, also beside a key in the
+        // environment: a new account does not take the place of their model.
+        h.app.cfg().store_api_key("sk-saved-long-ago").unwrap();
+        assert!(matches!(h.app.cfg().api_key_from(), Some((_, crate::config::KeyFrom::Environment(_)))));
+        assert!(!crate::server::accounts::has_no_model(&h.app.cfg()));
+
+        // Settings that are refused leave the key as it was.
+        assert_eq!(h.send("POST", "/settings", json!({"api_key": "sk-not-kept", "base_url": "not an address"})).await.status, 400);
+        assert_eq!(h.app.cfg().stored_api_key().as_deref(), Some("sk-saved-long-ago"));
+        assert_eq!(h.send("POST", "/settings", json!({"api_key": "sk-not-kept", "mode": "no such mode"})).await.status, 400);
+        assert_eq!(h.app.cfg().stored_api_key().as_deref(), Some("sk-saved-long-ago"));
+        std::env::remove_var("HERON_TEST_STRAY_KEY");
+    }
+
+    #[tokio::test]
+    async fn a_key_for_another_provider_is_refused_before_it_is_sent() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let r = h.send("POST", "/accounts/key", json!({"provider": "openai", "key": "sk-ant-api03-never-shown"})).await;
+        assert_eq!(r.status, 400);
+        assert_eq!(h.send("POST", "/accounts/key", json!({"key": "unmarked"})).await.status, 400);
+        assert_eq!(h.json("GET", "/accounts", Value::Null).await["accounts"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn spending_limits_are_set_and_shown_and_stop_the_next_call() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let made = h.json("POST", "/accounts", json!({"name": "ChatGPT", "provider": "http", "model": "my-own-model", "base_url": "https://api.openai.com/v1", "key": "k"})).await;
+        let bot = format!("account:{}", made["id"].as_str().unwrap());
+        let s = h.json("GET", "/usage", Value::Null).await["spending"].clone();
+        assert_eq!((s["month"].as_f64(), s["month_limit"].clone()), (Some(0.0), Value::Null));
+        assert!(s["unpriced"].as_array().unwrap().contains(&json!("my-own-model")), "{s}");
+        let s = h.json("POST", "/usage/spending", json!({"month": 20, "bots": {bot.clone(): 5}, "prices": {"my-own-model": {"input": 1, "output": 2}}})).await["spending"].clone();
+        assert_eq!((s["month_limit"].as_f64(), s["day_limit"].clone()), (Some(20.0), Value::Null));
+        assert_eq!(s["bots"].as_array().unwrap().iter().find(|b| b["id"] == bot.as_str()).unwrap()["limit"], 5.0);
+        assert!(!s["unpriced"].as_array().unwrap().contains(&json!("my-own-model")));
+        assert_eq!(h.send("POST", "/usage/spending", json!({"month": -1})).await.status, 400);
+        h.app.store.record_spending(&crate::usage::day_key(chrono::Local::now().date_naive()), &bot, Some(6_000_000)).unwrap();
+        let stop = crate::spending::as_bot(bot, async { crate::spending::before(&h.app.store, "my-own-model") }).await.unwrap_err();
+        assert!(stop.to_string().contains("ChatGPT's spending limit of $5.00"), "{stop}");
+        let s = h.json("POST", "/usage/spending", json!({"month": null})).await["spending"].clone();
+        assert_eq!((s["month_limit"].clone(), s["month"].as_f64()), (Value::Null, Some(6.0)));
+    }
+
     /// A model that always fails with `0`.
     struct FailingLlm(&'static str);
 
@@ -1152,9 +1223,11 @@ use super::voice::MAX_SPEAK_CHARS;
         // One bot read something from outside: from the next turn that holds for all, and for the chat.
         let team = crate::team::load(&h.app.store, chat).unwrap().unwrap();
         h.app.store.kv_set(&format!("tainted:{}", team.members[0].session), "1").unwrap();
+        h.app.store.kv_set(&format!("egress-gate:secret-read:{}", team.members[0].session), "1").unwrap();
         h.chat(json!({"session_id": chat, "message": "Blue"})).await.all().await;
         assert_eq!(team_run(&h, chat).await["status"], "done");
         assert!([chat, &team.members[1].session].iter().all(|s| h.app.store.kv_get(&format!("tainted:{s}")).is_some()));
+        assert!([chat, &team.members[1].session].iter().all(|s| h.app.store.kv_get(&format!("egress-gate:secret-read:{s}")).is_some()), "and a credential one bot read");
         assert_eq!(h.send("DELETE", &format!("/sessions/{}", team.members[0].session), Value::Null).await.status, 400);
     }
 
@@ -3922,6 +3995,23 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn undoing_a_forget_brings_back_the_same_memory() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let id = h.json("POST", "/memories", json!({"content": "I drink tea", "kind": "fact"})).await["id"].as_i64().unwrap();
+        let id = h.json("POST", &format!("/memories/{id}"), json!({"content": "I drink green tea"})).await["id"].as_i64().unwrap();
+        let before = h.json("GET", "/memories", Value::Null).await;
+        let history = h.json("GET", &format!("/memories/{id}/history"), Value::Null).await;
+        assert_eq!(h.json("DELETE", &format!("/memories/{id}"), Value::Null).await["deleted"], true);
+        assert_eq!(h.json("GET", "/memories", Value::Null).await, json!([]));
+        assert_eq!(h.json("POST", &format!("/memories/{id}/restore"), json!({})).await["id"], id);
+        assert_eq!(h.json("GET", "/memories", Value::Null).await, before);
+        assert_eq!(h.json("GET", &format!("/memories/{id}/history"), Value::Null).await, history);
+        // Search finds it again, and a second Undo has nothing to do.
+        assert_eq!(h.json("GET", "/memories?q=green%20tea", Value::Null).await[0]["id"], id);
+        assert_eq!(h.send("POST", &format!("/memories/{id}/restore"), json!({})).await.status, 404);
+    }
+
+    #[tokio::test]
     async fn editing_a_memory_keeps_the_previous_wording() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let id = h.json("POST", "/memories", json!({"content": "I drink tea", "kind": "fact"})).await["id"]
@@ -6610,6 +6700,41 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(open[0]["type"], "computer_request");
         assert_eq!(h.send("POST", "/computer/result", json!({"id": id, "ok": false, "error": "declined"})).await.status, 204);
         assert_eq!(waiter.await.unwrap(), crate::computer::bridge::Answer::Refused(crate::computer::bridge::ErrorCode::Declined));
+    }
+
+    #[tokio::test]
+    async fn crash_reports_are_switched_shown_and_deleted_over_the_api() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        assert_eq!(h.json("GET", "/crash-reports", Value::Null).await, json!({"enabled": false, "can_send": false, "reports": []}));
+        let signal = json!({"kind": "signal", "number": 11});
+        assert_eq!(h.json("POST", "/crash-reports/exit", signal.clone()).await, json!({"recorded": false}), "off records nothing");
+        assert_eq!(h.json("POST", "/crash-reports", json!({"enabled": true})).await["enabled"], true);
+        // Saving another setting, from settings this server read before the switch, leaves it on.
+        h.json("POST", "/settings", json!({"wake_word": true})).await;
+        assert_eq!(h.json("POST", "/crash-reports/exit", signal).await, json!({"recorded": true}));
+
+        // Only a known kind and a number get in, never words.
+        for body in [json!({"kind": "my key is sk-1", "number": 11}), json!({"kind": "signal", "number": "sk-1"}), json!({"kind": "signal", "number": 11, "note": "sk-1"}), json!({"kind": "panic", "number": 1}), json!({"kind": "signal", "number": 900})] {
+            let status = h.send("POST", "/crash-reports/exit", body.clone()).await.status;
+            assert!(status == 400 || status == 422, "{body}: {status}");
+        }
+        let reports = h.json("GET", "/crash-reports", Value::Null).await["reports"].clone();
+        assert_eq!(reports.as_array().unwrap().len(), 1);
+        let id = reports[0]["id"].as_str().unwrap();
+        let file = std::fs::read_to_string(h.dir.path().join(format!("home/crashes/{id}.json"))).unwrap();
+        assert_eq!(reports[0]["text"], file, "the text is the whole file");
+        assert!(reports[0]["title"].as_str().unwrap().starts_with("Heron was stopped by signal 11, "));
+
+        let shown = json!({"text": file});
+        assert_eq!(h.send("POST", &format!("/crash-reports/{id}/send"), json!({"text": format!("{file} ")})).await.status, 409, "only what was shown is sent");
+        assert_eq!(h.send("POST", &format!("/crash-reports/{id}/send"), shown.clone()).await.status, 400, "there is no inbox");
+        assert_eq!(h.send("DELETE", &format!("/crash-reports/{id}"), Value::Null).await.status, 204);
+        assert_eq!(h.send("POST", &format!("/crash-reports/{id}/send"), shown).await.status, 404);
+        assert_eq!(h.send("DELETE", &format!("/crash-reports/{id}"), Value::Null).await.status, 404);
+        h.json("POST", "/crash-reports/exit", json!({"kind": "exit_code", "number": 1})).await;
+        assert_eq!(h.send("DELETE", "/crash-reports", Value::Null).await.status, 204);
+        assert_eq!(h.json("POST", "/crash-reports", json!({"enabled": false})).await, json!({"enabled": false, "can_send": false, "reports": []}));
+        assert_eq!(h.send_with_token("GET", "/crash-reports", Value::Null, None).await.status, 401);
     }
 
     #[tokio::test]

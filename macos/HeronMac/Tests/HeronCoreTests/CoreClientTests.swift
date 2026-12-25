@@ -215,6 +215,19 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(seen.path, "/api/memories/12/history")
     }
 
+    func testAForgottenMemoryIsPutBackThroughItsRoute() async throws {
+        let client = makeClient { _ in .init(200, json: #"{"id":7}"#) }
+        try await client.restoreMemory(id: 7)
+        let seen = try XCTUnwrap(StubProtocol.seen.first)
+        XCTAssertEqual(seen.method, "POST")
+        XCTAssertEqual(seen.path, "/api/memories/7/restore")
+        let late = makeClient { _ in .init(404, json: #"{"error":"That memory can no longer be brought back."}"#) }
+        do {
+            try await late.restoreMemory(id: 7)
+            XCTFail("a memory the core no longer has was restored")
+        } catch CoreError.notFound {}
+    }
+
     func testRecipeImportSendsTheValuesAndTheDryRunCheck() async throws {
         let client = makeClient { _ in .init(200, json: #"{"id":9,"name":"Watch","enabled":false,"allow":""}"#) }
         let id = try await client.importRecipe(.bundled("ticket-watch"), values: ["url": "https://example.com"], check: "abc123")
@@ -698,6 +711,29 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(try body(seen[1])["allow_unattended_subscription"] as? Bool, true)
         XCTAssertEqual(try body(seen[2])["enabled"] as? Bool, true)
         XCTAssertEqual(try body(seen[4])["version"] as? String, "2.3.0")
+    }
+
+    func testSpendingLimitsAreSentWithNullForNoLimitAndReadBack() async throws {
+        let report = #"{"budget":{"month":{"used":5}},"models":[],"spending":{"today":0.5,"month":2.25,"day_limit":null,"month_limit":20.0,"bots":[{"id":"heron","name":"Heron","month":2.25,"limit":5.0},{"id":"a","name":"Ada","month":0.0,"limit":null}],"unpriced":["mine"],"unpriced_calls":3,"own_prices":[{"model":"other","input":1.0,"output":2.0}],"prices_read":"2026-12-24"}}"#
+        let client = makeClient { _ in .init(200, json: report) }
+        let usage = try await client.setSpending(SpendingChange(day: nil, month: 20, bots: ["heron": 5, "a": nil], prices: ["other": SpendingChange.Price(input: 1, output: 2), "gone": nil]))
+        let spending = try XCTUnwrap(usage.spending)
+        XCTAssertEqual(spending.monthLimit, 20)
+        XCTAssertNil(spending.dayLimit)
+        XCTAssertEqual(spending.bots.map(\.limit), [5, nil])
+        XCTAssertEqual(spending.unpricedCalls, 3)
+        XCTAssertEqual(spending.ownPrices, [Spending.OwnPrice(model: "other", input: 1, output: 2)])
+        let seen = try XCTUnwrap(StubProtocol.seen.last)
+        XCTAssertEqual(seen.path, "/api/usage/spending")
+        let sent = try body(seen)
+        XCTAssertTrue(sent["day"] is NSNull, "null takes a limit away")
+        XCTAssertEqual(sent["month"] as? Double, 20)
+        let bots = try XCTUnwrap(sent["bots"] as? [String: Any])
+        XCTAssertEqual(bots["heron"] as? Double, 5)
+        XCTAssertTrue(bots["a"] is NSNull)
+        let prices = try XCTUnwrap(sent["prices"] as? [String: Any])
+        XCTAssertEqual((prices["other"] as? [String: Double])?["output"], 2)
+        XCTAssertTrue(prices["gone"] is NSNull)
     }
 
     func testTheTokenSaverPostsOnlyItsOwnKeyAndReadsTheReportBack() async throws {

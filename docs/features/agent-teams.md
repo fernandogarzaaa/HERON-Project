@@ -15,6 +15,14 @@ A model account is a provider, a model, and a way to pay for it:
   side by side.
 - **An API key**, for the listed providers or any OpenAI-compatible address. The
   key goes to the system's password store and is never shown or sent back.
+  "Connect with an API key" takes the key alone: Heron asks the provider for its
+  models, picks a good one for a middling price, has it answer once, and saves the
+  account. A key that does not work is not saved, and a key that plainly belongs to
+  another provider is not sent. If Heron had no model yet, it uses this one from
+  then on (`POST /api/accounts/key`).
+
+API keys are paid for by use. You can [limit what they may cost](spending-limits.md),
+for each bot and in total.
 
 ## Agents
 
@@ -55,7 +63,7 @@ team works until it is done, needs you, or reaches a limit (30 turns or 1.5
 million tokens).
 
 **You are in the chat.** Write at any time and the team reads it at its next turn.
-Start with `@Name` to ask one bot. Pictures, recordings and documents you attach
+Start with `@Name` or `Name,` to ask one bot. Pictures, recordings and documents you attach
 reach every bot, each in the form its model takes
 ([Talk and share](talk-and-share.md)). Stop halts all of them. Leaving the chat does
 not stop the team.

@@ -239,7 +239,7 @@ impl McpClient {
             .env_clear()
             .envs(plan.env.iter().cloned());
         #[cfg(unix)]
-        cmd.process_group(0);
+        crate::util::own_session(cmd.as_std_mut());
         let mut child = cmd
             .spawn()
             .with_context(|| format!("could not start MCP server '{name}' ({})", cfg.command))?;
@@ -439,6 +439,7 @@ impl Tool for McpTool {
 /// A call as the owner is asked about it: whose tool, which one, and everything it would be sent.
 /// Short values come first, so that who gets a message is not below the message. Text too long for any
 /// screen says how much is missing, and a value cannot pass for a line of the card: its own lines are indented.
+/// The Mac app's question reads the first two lines.
 pub(crate) fn call_card(whose: &str, tool: &str, args: &Value) -> String {
     format!("{}\nTool: {}\n\n{}", plain_line(whose), plain_line(tool), crate::tools::card::fields(args))
 }

@@ -40,6 +40,8 @@ public final class SystemTalkCapture: TalkCapture, @unchecked Sendable {
         guard let recognizer = SFSpeechRecognizer(), recognizer.supportsOnDeviceRecognition else {
             throw VoiceSessionError.unavailable
         }
+        // One listener at a time: whatever was open closes first.
+        if lock.withLock({ self.ears }) != nil { stop() }
         let ears = CallEars(recognizer: recognizer, onWords: onWords, onUtterance: onUtterance, onProblem: onProblem)
         let engine = try openMicrophone { ears.hear($0) }
         ears.open()
@@ -62,7 +64,7 @@ public final class SystemTalkCapture: TalkCapture, @unchecked Sendable {
         try SystemSideEffects.refuse("the microphone")
         let own = AVAudioEngine()
         let input = own.inputNode
-        input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in deliver(buffer) }
+        input.installTap(onBus: 0, bufferSize: 1024, format: try MicrophoneFormat.of(input)) { buffer, _ in deliver(buffer) }
         own.prepare()
         try own.start()
         return own

@@ -88,7 +88,7 @@ fn activity(session: &str, last: Option<&BusEvent>, going: bool, asks: Option<&V
 }
 
 /// Which character a team member is: its agent, Heron for Heron's own model, or a guest for a bare account.
-fn character(member: &crate::team::Member) -> String {
+pub(super) fn character(member: &crate::team::Member) -> String {
     match &member.agent {
         Some(agent) => agent.clone(),
         None if member.account == SETTINGS => "heron".into(),
@@ -117,6 +117,28 @@ fn team_states(team: &Team, now: Option<Activity>, busy: bool) -> Vec<Activity> 
 }
 
 pub(super) async fn get_office(State(st): super::S) -> super::ApiResult {
+    Ok(Json(office(&st)?))
+}
+
+/// The states that count as work.
+pub(super) const WORKS: &[&str] = &["working", "talking", "thinking", "listening"];
+
+/// The office, with how many agents work right now and how many questions wait. A run ends a moment after it says so,
+/// so `over` names a conversation that no longer counts.
+pub(super) fn counted(st: &super::ServerState, over: Option<&str>) -> Result<(Value, (usize, usize))> {
+    let office = office(st)?;
+    let works = |a: &&Value| a["state"].as_str().is_some_and(|s| WORKS.contains(&s)) && !(over.is_some() && a["session_id"].as_str() == over);
+    let working = office["agents"].as_array().map_or(0, |agents| agents.iter().filter(works).count());
+    let waiting = st.approvals.lock().unwrap().len() + st.app.store.pending_approvals()?.len();
+    Ok((office, (working, waiting)))
+}
+
+/// Only the numbers, for a phone's widgets.
+pub(super) fn counts(st: &super::ServerState, over: Option<&str>) -> Result<(usize, usize)> {
+    counted(st, over).map(|(_, counts)| counts)
+}
+
+fn office(st: &super::ServerState) -> Result<Value> {
     let store = &st.app.store;
     let last = st.app.events.latest();
     let running: HashSet<String> = st.running.lock().unwrap().keys().cloned().collect();
@@ -195,7 +217,7 @@ pub(super) async fn get_office(State(st): super::S) -> super::ApiResult {
                 "team": a.as_ref().is_some_and(|a| a.team), "outside": a.as_ref().is_some_and(|a| a.outside)})
         })
         .collect();
-    Ok(Json(json!({"agents": rows, "board": board})))
+    Ok(json!({"agents": rows, "board": board}))
 }
 
 /// What the agents have finished: how much each did, and the latest conversations with finished work.

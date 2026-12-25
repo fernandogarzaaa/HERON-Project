@@ -4,6 +4,8 @@
 //! speaks the native Anthropic Messages API, with prompt-cache breakpoints and adaptive thinking.
 //! Streaming, tool calls, retries with backoff, and model fallback are shared.
 
+pub mod cut;
+pub mod explain;
 mod anthropic;
 mod openai;
 mod retry;
@@ -201,6 +203,12 @@ pub trait Llm: Send + Sync {
     fn audit_identity(&self) -> (String, String) {
         ("unknown".into(), String::new())
     }
+
+    /// The model a call goes to when it names none, for a provider that bills each call. None: a
+    /// subscription, or a model on this computer.
+    fn billed_model(&self) -> Option<&str> {
+        None
+    }
 }
 
 /// Lets the app replace the model client at runtime (e.g. after the user changes settings).
@@ -235,7 +243,12 @@ impl Llm for SwappableLlm {
         let rough_prompt: usize = req.messages.iter().map(|m| crate::util::estimate_tokens(m.text()) + m.tool_calls.iter().map(|c| crate::util::estimate_tokens(&c.function.arguments)).sum::<usize>() + m.thinking.iter().map(|t| crate::util::estimate_tokens(&t.thinking)).sum::<usize>() + 4).sum::<usize>()
             // The tool descriptions and their parameter schemas are part of what is sent.
             + req.tools.iter().map(|t| crate::util::estimate_tokens(&t.to_string())).sum::<usize>();
-        let mut resp = self.current().chat(req, on_delta).await?;
+        let current = self.current();
+        let billed = current.billed_model().map(|own| req.model.clone().unwrap_or_else(|| own.to_string()));
+        if let (Some(store), Some(model)) = (self.1.get(), &billed) {
+            crate::spending::before(store, model)?;
+        }
+        let mut resp = current.chat(req, on_delta).await?;
         // Callers enforce their own limits from the figures on the reply, so an estimate has to be
         // put there as well as in the record; otherwise a provider that reports nothing is never
         // counted against the background allowance.
@@ -246,6 +259,9 @@ impl Llm for SwappableLlm {
         if let Some(store) = self.1.get().filter(|_| resp.model != "demo") {
             let (prompt, completion) = (resp.usage.prompt_tokens, resp.usage.completion_tokens);
             let _ = store.record_usage(&crate::usage::day_key(chrono::Local::now().date_naive()), &resp.model, prompt, completion);
+            if let Some(asked) = &billed {
+                let _ = crate::spending::after(store, asked, &resp.model, &resp.usage);
+            }
             let (provider, _) = self.current().audit_identity();
             if let Some(host) = provider.strip_prefix("http:").or_else(|| provider.strip_prefix("anthropic:")) {
                 let bytes = (rough_prompt.saturating_mul(4) + resp.message.text().len()) as i64;
@@ -393,6 +409,10 @@ impl Llm for Cassette {
                 Ok(ChatResponse { message, usage, model: "replay".into() })
             }
         }
+    }
+
+    fn billed_model(&self) -> Option<&str> {
+        self.inner.as_ref()?.billed_model()
     }
 
     fn audit_identity(&self) -> (String, String) {

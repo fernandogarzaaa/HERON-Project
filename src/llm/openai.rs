@@ -120,6 +120,7 @@ impl HttpLlm {
     }
 
     async fn chat_once(&self, model: &str, req: &ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse, CallError> {
+        super::cut::clear();
         let body = self.chat_body(model, req);
         let resp = self.post("/chat/completions").json(&body).send().await.map_err(|e| CallError::retryable(format!("network error: {e}")))?;
         let status = resp.status();
@@ -237,11 +238,16 @@ impl StreamAccumulator {
         if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
             self.usage.prompt_tokens = u["prompt_tokens"].as_u64().unwrap_or(0);
             self.usage.completion_tokens = u["completion_tokens"].as_u64().unwrap_or(0);
+            // Part of the prompt that was charged at the lower cache price.
+            self.usage.cache_read_tokens = u["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0).min(self.usage.prompt_tokens);
         }
         let Some(choice) = v.get("choices").and_then(|c| c.get(0)) else { return Ok(()) };
         // Non-streaming shape (some servers ignore `stream`): choices[0].message
         if choice.get("finish_reason").map(|f| !f.is_null()).unwrap_or(false) || choice.get("message").is_some() {
             self.done = true;
+        }
+        if choice.get("finish_reason").and_then(|f| f.as_str()) == Some("length") {
+            super::cut::mark();
         }
         let delta = choice.get("delta").or_else(|| choice.get("message"));
         let Some(delta) = delta else { return Ok(()) };
@@ -322,6 +328,12 @@ impl StreamAccumulator {
 #[async_trait]
 impl Llm for HttpLlm {
     async fn chat(&self, req: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
+        // With no key this provider can only refuse: say so now, not after the retries.
+        if self.key().is_none() {
+            if let Some(said) = super::explain::no_key(&self.base_url) {
+                return Err(anyhow!(said));
+            }
+        }
         let models: Vec<String> = match &req.model {
             Some(m) => std::iter::once(m.clone()).chain(self.models.iter().filter(|x| *x != m).cloned()).collect(),
             None => self.models.clone(),
@@ -342,7 +354,7 @@ impl Llm for HttpLlm {
                         last_err = format!("[{model}] {}", e.msg);
                         // Auth errors will fail identically on every model: stop immediately.
                         if e.status == 401 || e.status == 403 {
-                            return Err(anyhow!("{last_err}\nCheck your API key (see `heron doctor`)."));
+                            return Err(anyhow!("{last_err}\nCheck your API key (see `heron doctor`).{}", super::explain::found_key_line(&self.cfg)));
                         }
                         if shown.load(std::sync::atomic::Ordering::Relaxed) {
                             return Err(anyhow!("{last_err}"));
@@ -374,6 +386,10 @@ impl Llm for HttpLlm {
             .iter()
             .map(|d| d["embedding"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect()).unwrap_or_default())
             .collect())
+    }
+
+    fn billed_model(&self) -> Option<&str> {
+        self.models.first().map(String::as_str).filter(|_| !crate::llm::endpoint_is_local(&self.base_url))
     }
 
     fn audit_identity(&self) -> (String, String) {
