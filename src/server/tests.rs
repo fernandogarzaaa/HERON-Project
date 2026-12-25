@@ -1609,7 +1609,7 @@ use super::voice::MAX_SPEAK_CHARS;
         let edited = h.json("POST", "/agents/mango", json!({"instructions": "Keep the garden notes.", "mode_ceiling": "readonly"})).await;
         assert_eq!((edited["instructions"].as_str(), edited["mode_ceiling"].as_str()), (Some("Keep the garden notes."), Some("readonly")));
         if cfg!(feature = "kokoro") {
-            assert_eq!(edited["voice"]["voice_id"], "af_heart");
+            assert_eq!(edited["voice"]["voice_id"], crate::voices::cast_ids()[0], "a new agent gets a voice of its own, not Heron's");
             let voiced = h.json("POST", "/agents/mango", json!({"instructions": "Keep the garden notes.", "voice_engine": "kokoro", "voice_id": "bm_george"})).await;
             assert_eq!(voiced["voice"]["voice_id"], "bm_george");
         } else {
@@ -2487,10 +2487,10 @@ use super::voice::MAX_SPEAK_CHARS;
         let own = json!({"voice_engine": "pocket", "voice_id": "owner"});
         let refused = h.send("POST", "/settings", own.clone()).await;
         assert_eq!(refused.status, 400);
-        assert_eq!(refused.json().await["error"], crate::voices::OWNER_LINK_MESSAGE);
+        assert_eq!(refused.json().await["error"], crate::voices::CLONE_LINK_MESSAGE);
         let refused = h.send("POST", "/agents/mango", own).await;
         assert_eq!(refused.status, 400);
-        assert_eq!(refused.json().await["error"], crate::voices::OWNER_LINK_MESSAGE);
+        assert_eq!(refused.json().await["error"], crate::voices::CLONE_LINK_MESSAGE);
         assert_eq!(h.json("GET", "/settings", Value::Null).await["voice_id"], json!(crate::voices::AgentVoice::default().voice_id));
         h.json("POST", "/settings", json!({"agent_link": false})).await;
     }
@@ -2536,7 +2536,7 @@ use super::voice::MAX_SPEAK_CHARS;
         let refused = link.join().unwrap().expect_err("Agent Link saved over the owner's cloned voice");
         assert!(refused.contains("can't turn on") && refused.contains("cloned voice"), "{refused}");
         let cfg = h.app.cfg();
-        assert!(!(cfg.agent.agent_link && crate::voices::is_owner_clone(&crate::voices::AgentVoice { engine: cfg.agent.voice_engine.clone(), voice_id: cfg.agent.voice_id.clone() })));
+        assert!(!(cfg.agent.agent_link && crate::voices::is_clone(&crate::voices::AgentVoice { engine: cfg.agent.voice_engine.clone(), voice_id: cfg.agent.voice_id.clone() })));
         assert!(!cfg.agent.agent_link);
     }
 
@@ -2599,7 +2599,7 @@ use super::voice::MAX_SPEAK_CHARS;
         })).unwrap();
         let spoken = h.send("GET", "/voice/speak?text=hello", Value::Null).await;
         assert_eq!(spoken.status, 503);
-        assert_eq!(spoken.json().await["reason"], crate::voices::OWNER_LINK_MESSAGE);
+        assert_eq!(spoken.json().await["reason"], crate::voices::CLONE_LINK_MESSAGE);
     }
 
     #[tokio::test]
@@ -2647,7 +2647,7 @@ use super::voice::MAX_SPEAK_CHARS;
         let reply = h.send("GET", "/voice/speak?text=hello", Value::Null).await;
         assert_eq!(reply.status, 503);
         let reason = reply.json().await["reason"].as_str().unwrap_or_default().to_string();
-        assert_ne!(reason, crate::voices::OWNER_LINK_MESSAGE);
+        assert_ne!(reason, crate::voices::CLONE_LINK_MESSAGE);
         assert!(reason.contains("Mac"), "{reason}");
         // Link off, the clone: the link rule does not apply, so that message is not the answer.
         let h = harness(scripted(vec![]), true, |cfg| {
@@ -2658,7 +2658,7 @@ use super::voice::MAX_SPEAK_CHARS;
         crate::agents::record_owner_voice(&h.app.store, 8_000).unwrap();
         let reply = h.send("GET", "/voice/speak?text=hello", Value::Null).await;
         assert_eq!(reply.status, 503);
-        assert_ne!(reply.json().await["reason"], crate::voices::OWNER_LINK_MESSAGE);
+        assert_ne!(reply.json().await["reason"], crate::voices::CLONE_LINK_MESSAGE);
     }
 
     #[test]

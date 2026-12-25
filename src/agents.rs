@@ -363,16 +363,17 @@ pub fn set_voice(store: &Store, id: &str, voice: crate::voices::AgentVoice, agen
         bail!("default_agent");
     }
     crate::voices::validate_voice_for(&voice, owner_voice_recorded(store), agent_link)?;
+    crate::voice_clones::check(store, &voice)?;
     let mut agents = load(store)?;
     let Some(agent) = agents.iter_mut().find(|agent| agent.id == id) else { bail!("unknown_agent") };
     agent.voice = voice;
     store_all(store, &agents)
 }
 
-/// The names of the saved agents that speak with the owner's cloned voice. Agent Link cannot turn
+/// The names of the saved agents that speak with a cloned voice. Agent Link cannot turn
 /// on while there are any.
-pub fn owner_voice_users(store: &Store) -> Vec<String> {
-    load(store).unwrap_or_default().into_iter().filter(|agent| crate::voices::is_owner_clone(&agent.voice)).map(|agent| agent.name).collect()
+pub fn clone_users(store: &Store) -> Vec<String> {
+    load(store).unwrap_or_default().into_iter().filter(|agent| crate::voices::is_clone(&agent.voice)).map(|agent| agent.name).collect()
 }
 
 /// Insert or replace one agent. A second agent with the same name is refused.
@@ -901,18 +902,18 @@ mod tests {
         // Recorded, so the only thing in the way is Agent Link.
         record_owner_voice(&store, 8_000).unwrap();
         let err = set_voice(&store, "mango", own.clone(), true).unwrap_err();
-        assert_eq!(err.to_string(), crate::voices::OWNER_LINK_MESSAGE);
+        assert_eq!(err.to_string(), crate::voices::CLONE_LINK_MESSAGE);
         assert_eq!(list(&store).unwrap()[0].voice, crate::voices::AgentVoice::default(), "nothing was saved");
-        assert!(owner_voice_users(&store).is_empty());
+        assert!(clone_users(&store).is_empty());
         // An agent that already holds the clone (saved while the link was off) is named, so the
         // switch can refuse to turn on while it does.
         let mut agents = load(&store).unwrap();
         agents[0].voice = own;
         store_all(&store, &agents).unwrap();
-        assert_eq!(owner_voice_users(&store), ["Mango"]);
+        assert_eq!(clone_users(&store), ["Mango"]);
         // Picking another voice gets it out of the way.
         let system = crate::voices::AgentVoice { engine: "system".into(), voice_id: "system".into() };
         set_voice(&store, "mango", system, true).unwrap();
-        assert!(owner_voice_users(&store).is_empty());
+        assert!(clone_users(&store).is_empty());
     }
 }

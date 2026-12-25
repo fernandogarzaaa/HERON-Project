@@ -274,6 +274,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func voices() async throws -> VoiceListing { try await current().voices() }
     public func voicePacks() async throws -> VoicePackListing { try await current().voicePacks() }
     public func downloadVoices(_ want: VoiceWant) async throws -> VoicePackListing { try await current().downloadVoices(want) }
+    public func removeVoices(_ want: VoiceWant) async throws -> VoicePackListing { try await current().removeVoices(want) }
     public func cancelVoiceDownload() async throws { try await current().cancelVoiceDownload() }
     public func speak(text: String, agent: String?, voice: AgentVoice?) async throws -> AsyncThrowingStream<Data, Error> {
         try await current().speak(text: text, agent: agent, voice: voice)

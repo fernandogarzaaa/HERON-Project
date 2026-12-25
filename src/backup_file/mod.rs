@@ -68,7 +68,7 @@ pub const LEFT_OUT: [&str; 6] = [
     "Sign-ins, passwords and API keys that your computer keeps for Heron, and so the apps on the Plugins page and the logins on the Passwords page. Sign in, connect and import them again on the other computer.",
     "Your \"always allow\" answers, allowed folders and safety settings. Heron asks again there, and schedules and MCP servers wait until you turn them on.",
     "Whether Heron may see your apps, screen and typing. It is off there until you turn it on.",
-    "Your paired phone and chat apps, webhooks, the other computers you added, and your face and voice.",
+    "Your paired phone and chat apps, webhooks, the other computers you added, your face and voice, and voices copied from people.",
     "What Heron noticed on your screen, the full text of very long tool results, and downloaded voices, models and virtual machines.",
     "Your own files and project folders, and the undo history of files. Copy those yourself.",
 ];
