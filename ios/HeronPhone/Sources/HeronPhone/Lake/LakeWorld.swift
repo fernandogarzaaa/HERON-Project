@@ -1,5 +1,6 @@
 #if os(iOS)
 import HeronAvatar
+import HeronPlaces
 import Observation
 import SceneKit
 import UIKit
@@ -63,6 +64,11 @@ final class LakeWorld {
     /// How bright the room that shines in the characters is by itself.
     private let shine: CGFloat
     private var sky: LakeSky
+    private var place = HeronPlace()
+    /// The pool of a place without a lake, and its edge.
+    private let pool = SCNNode(), edge = SCNNode()
+    private struct Prop { let node: SCNNode; let size: Float; let height: Float; let floats: Bool; let since: Float }
+    private var props: [Prop] = []
     let heron: LakeCharacter
     private var mates: [Mate] = []
     private var heronMood = LakeMood.idle
@@ -164,6 +170,20 @@ final class LakeWorld {
         surface.transparent.contents = fade
         surface.writesToDepthBuffer = false
         flat(surface, 3.4, 3, SIMD3(0, Self.water, 0), order: 1, opacity: 1)
+        for (node, wide, deep, down, order) in [(edge, Self.shore.x + 0.17, Self.shore.y + 0.16, Float(0.004), -2), (pool, Self.shore.x, Self.shore.y, Float(0.002), -1)] {
+            let disc = SCNCylinder(radius: 1, height: 0.001)
+            disc.radialSegmentCount = 72
+            let paint = OfficeLight.flat(.white)
+            paint.writesToDepthBuffer = false
+            disc.materials = [paint]
+            node.geometry = disc
+            node.simdPosition = SIMD3(0, Self.water - down, 0.05)
+            node.simdScale = SIMD3(wide, 1, deep)
+            node.renderingOrder = order
+            node.castsShadow = false
+            node.isHidden = true
+            scene.rootNode.addChildNode(node)
+        }
         let shade = SCNMaterial()
         shade.lightingModel = .shadowOnly
         shade.writesToDepthBuffer = false
@@ -237,18 +257,26 @@ final class LakeWorld {
         back.intensity = CGFloat(2 / Float.pi * 1000)
         scene.lightingEnvironment.intensity = shine * room / 0.62
         // As the painted water is about where Heron stands.
-        let a = OfficeColor(sky.colors[5]).rgb, b = OfficeColor(sky.colors[6]).rgb
-        surface.diffuse.contents = OfficeColor(rgb: (a + b) / 2).platformColor
+        if place.isPlainLake {
+            let a = OfficeColor(sky.colors[5]).rgb, b = OfficeColor(sky.colors[6]).rgb
+            surface.diffuse.contents = OfficeColor(rgb: (a + b) / 2).platformColor
+        } else { surface.diffuse.contents = OfficeColor(PlaceBook.shared.water(place, sky.rawValue).hex).platformColor }
+        (pool.isHidden, edge.isHidden) = (isLake, isLake)
+        guard !isLake else { return }
+        pool.geometry?.firstMaterial?.diffuse.contents = surface.diffuse.contents
+        edge.geometry?.firstMaterial?.diffuse.contents = PlaceBook.shared.rim(place, sky.rawValue).map { OfficeColor($0.hex).platformColor }
     }
 
     // MARK: What it shows
 
-    func show(sky: LakeSky, heron look: AgentLook, mood: LakeMood, bots: [LakeBot]) {
-        let night = sky == .night, turned = night != (self.sky == .night)
-        if sky != self.sky {
-            self.sky = sky
+    func show(sky: LakeSky, place: HeronPlace, heron look: AgentLook, mood: LakeMood, bots: [LakeBot]) {
+        let night = sky == .night, moved = place.scene != self.place.scene, turned = moved || night != (self.sky == .night)
+        let rearranged = turned || place.things != self.place.things
+        if sky != self.sky || place != self.place {
+            (self.sky, self.place) = (sky, place)
             light()
         }
+        if rearranged { furnish(night: night, anew: moved) }
         heronMood = mood
         if look != heron.look {
             heron.look = look
@@ -281,10 +309,50 @@ final class LakeWorld {
     }
 
     private func home(_ slot: Int, night: Bool) -> SCNNode {
-        let place = Self.slots[slot], home = LakeProps.home(place.home, night: night)
-        home.simdPosition = SIMD3(place.at.x, Self.water, place.at.y)
+        let spot = Self.slots[slot], home = LakeProps.home(spot.home, in: place.scene, night: night)
+        home.simdPosition = SIMD3(spot.at.x, Self.water, spot.at.y)
         scene.rootNode.addChildNode(home)
         return home
+    }
+
+    /// Heron's pool, half as wide and half as deep as it is.
+    private static let shore = SIMD2<Float>(1.55, 1.26)
+    /// Where things stand and float: x, height, z and size.
+    private static let ground: [SIMD4<Float>] = [SIMD4(-2.25, water, -6.4, 1.05), SIMD4(2.35, water, -6.2, 1.05), SIMD4(-0.95, water, -13.2, 1.5)]
+    private static let air: [SIMD4<Float>] = [SIMD4(-1.55, 4.5, -8.5, 0.8), SIMD4(1.5, 4.9, -9.5, 0.8), SIMD4(0.1, 5.1, -11, 0.8)]
+
+    /// Water from shore to shore, and not only Heron's pool.
+    private var isLake: Bool { PlaceBook.shared.scenes[place.scene]?.isWater != false }
+
+    /// Puts the owner's things around everyone.
+    private func furnish(night: Bool, anew: Bool) {
+        let before = Set(props.compactMap(\.node.name))
+        for prop in props { prop.node.removeFromParentNode() }
+        var free = (ground: Self.ground[...], air: Self.air[...])
+        props = place.things.compactMap { id in
+            guard let thing = PlaceBook.shared.things[id] else { return nil }
+            let floats = thing.spot == "sky"
+            guard let at = floats ? free.air.popFirst() : free.ground.popFirst() else { return nil }
+            let node = LakeProps.node(thing.shapes, night: night)
+            node.name = id
+            node.simdPosition = SIMD3(at.x, at.y, at.z)
+            scene.rootNode.addChildNode(node)
+            warm?(node)
+            return Prop(node: node, size: at.w, height: at.y, floats: floats, since: before.contains(id) && !anew ? -9 : time)
+        }
+        moveProps()
+    }
+
+    /// New things grow in their place, and what hangs in the air drifts a little.
+    private func moveProps() {
+        for prop in props {
+            let f = still ? 1 : min(1, (time - prop.since) / 0.55), back = f - 1
+            let grown: Float = 1 + 2.2 * back * back * back + 1.2 * back * back
+            prop.node.simdScale = SIMD3(repeating: max(0.01, prop.size * grown))
+            guard prop.floats, !still else { continue }
+            prop.node.simdPosition.y = prop.height + 0.12 * sin(time * 0.7 + prop.node.simdPosition.x)
+            prop.node.simdEulerAngles = SIMD3(0, 0.3 * sin(time * 0.3), 0.04 * sin(time * 0.8))
+        }
     }
 
     private func stand(_ mate: Mate) {
@@ -312,6 +380,9 @@ final class LakeWorld {
     // MARK: Looking
 
     func lookAtAll() { aim = Aim() }
+
+    /// At everyone, in the top `free` points of the screen.
+    func lookAtAll(free: CGFloat) { aim = Aim(y: 1.75, free: Float(free)) }
 
     /// At one character, in the top `free` points of the screen.
     func look(at id: String, free: CGFloat) {
@@ -364,7 +435,7 @@ final class LakeWorld {
     }
 
     /// How high a home floats now.
-    private func bob(_ place: Slot) -> Float { Self.water + (still ? 0 : 0.014 * sin((time + place.at.x * 3) * 1.25)) }
+    private func bob(_ place: Slot) -> Float { Self.water + (still || !isLake ? 0 : 0.014 * sin((time + place.at.x * 3) * 1.25)) }
 
     /// Where someone is on the screen, `up` above their feet.
     func spot(_ id: String, up: Float) -> CGPoint {
@@ -391,6 +462,8 @@ final class LakeWorld {
         guard ray.y < -0.001 else { return false }
         let hit = eye + ray * ((Self.water - eye.y) / ray.y)
         guard hit.z > -16 else { return false }
+        let away = SIMD2(hit.x, hit.z - 0.05) / Self.shore
+        guard isLake || simd_length_squared(away) < 0.8 else { return false }
         jump(SIMD2(hit.x, hit.z))
         return true
     }
@@ -416,6 +489,7 @@ final class LakeWorld {
     }
 
     private func sprinkle(_ at: SIMD2<Float>) {
+        guard isLake || at == .zero else { return }
         ring(at.x, at.y, 1.9, life: 1.6)
         for side: Float in [-0.8, 0.8] { splash(at.x + side, at.y + 0.7, 9, 0.7) }
     }
@@ -423,8 +497,8 @@ final class LakeWorld {
     private func jump(_ at: SIMD2<Float>? = nil) {
         guard !still, leap == nil else { return }
         let way: Float = Bool.random() ? 1 : -1
-        let x = at.map { $0.x - way * 0.35 } ?? -way * 0.1 + Float.random(in: -0.6...0.6)
-        let z = at?.y ?? Float.random(in: -4.6 ... -1.6)
+        let x = at.map { $0.x - way * 0.35 } ?? -way * (isLake ? 0.1 : 0.35) + Float.random(in: isLake ? -0.6...0.6 : -0.15...0.15)
+        let z = at?.y ?? (isLake ? Float.random(in: -4.6 ... -1.6) : 0.8)
         leap = (time, x, z, way)
         splash(x, z, 6, 0.45)
     }
@@ -441,6 +515,7 @@ final class LakeWorld {
         for one in due { one.what() }
         moveCamera(dt)
         moveCharacters(dt, clock)
+        moveProps()
         if !still {
             moveWater(dt)
             moveFish(dt)
@@ -478,7 +553,8 @@ final class LakeWorld {
             let place = Self.slots[mates[i].slot], b = still ? 0 : time + place.at.x * 3
             let home = mates[i].home, body = mates[i].body
             home.simdPosition = SIMD3(place.at.x, bob(place), place.at.y)
-            home.simdEulerAngles = SIMD3(0.010 * sin(b * 0.9), 0, 0.012 * sin(b * 1.25))
+            let rock: Float = isLake ? 1 : 0
+            home.simdEulerAngles = SIMD3(0.010 * sin(b * 0.9), 0, 0.012 * sin(b * 1.25)) * rock
             let from = SIMD2(eye.x - place.at.x, eye.z - place.at.y)
             body.show(mates[i].bot.mood)
             body.step(dt, still: still, voice: speaker == mates[i].bot.id ? voice : nil, eye: atan2(from.x, from.y) - place.face, at: clock)
@@ -489,7 +565,7 @@ final class LakeWorld {
         let beat = Int(time / 2.3)
         if beat != Int((time - dt) / 2.3) {
             if waiting == nil { ring(0, 0, 0.85, life: 3) }
-            if !mates.isEmpty {
+            if !mates.isEmpty, isLake {
                 let at = Self.slots[mates[beat % mates.count].slot].at
                 ring(at.x, at.y, 1.5, life: 3.4)
             }

@@ -11,6 +11,38 @@ fn row(id: &str, name: &str, look: Look) -> Value {
     json!({"id": id, "name": name, "look": look})
 }
 
+/// The owner's words in a request to describe something.
+pub(super) fn words(b: &Value) -> std::result::Result<&str, ApiError> {
+    let words = b["words"].as_str().unwrap_or("").trim();
+    if words.is_empty() {
+        return Err(bad("Describe what you want."));
+    }
+    if words.chars().count() > MAX_WORDS {
+        return Err(bad(&format!("Keep the description under {MAX_WORDS} characters.")));
+    }
+    Ok(words)
+}
+
+/// Whether a description may go to the model, and which model answers it.
+pub(super) fn describer(st: &ServerState) -> std::result::Result<String, ApiError> {
+    if crate::risk_notice::blocks(&st.app.store) {
+        return Err(ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
+    }
+    Ok(st.app.cfg().fast_model().to_string())
+}
+
+/// Wait for the model to turn words into choices, but not for ever.
+pub(super) async fn answered<T>(made: impl std::future::Future<Output = Result<T>>) -> std::result::Result<T, ApiError> {
+    let made = tokio::time::timeout(PATIENCE, made).await.map_err(|_| ApiError(StatusCode::GATEWAY_TIMEOUT, "The model took too long. Try again.".into()))?;
+    made.map_err(|e| ApiError(StatusCode::BAD_GATEWAY, format!("{e:#}")))
+}
+
+pub(super) fn count(st: &ServerState, used: &crate::llm::Usage) {
+    let mut total = st.app.usage.lock().unwrap();
+    total.prompt_tokens += used.prompt_tokens;
+    total.completion_tokens += used.completion_tokens;
+}
+
 /// The one that is meant: its id, name and look now.
 fn whose(st: &ServerState, id: &str) -> std::result::Result<(String, Look), ApiError> {
     if id == "heron" {
@@ -42,27 +74,12 @@ pub(super) async fn wear(State(st): S, Path(id): Path<String>, Json(b): Json<Val
 /// Turn the owner's words into a look to try on. It starts from `look` when one is sent, or from the saved
 /// one, and saves nothing.
 pub(super) async fn describe(State(st): S, Path(id): Path<String>, Json(b): Json<Value>) -> ApiResult {
-    let words = b["words"].as_str().unwrap_or("").trim();
-    if words.is_empty() {
-        return Err(bad("Describe the look you want."));
-    }
-    if words.chars().count() > MAX_WORDS {
-        return Err(bad(&format!("Keep the description under {MAX_WORDS} characters.")));
-    }
+    let words = words(&b)?;
     let (name, saved) = whose(&st, &id)?;
     let now = agents::agent_look_field(&b)?.flatten().unwrap_or(saved);
-    if crate::risk_notice::blocks(&st.app.store) {
-        return Err(ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
-    }
-    let model = st.app.cfg().fast_model().to_string();
-    let made = tokio::time::timeout(PATIENCE, looks::describe(&*st.app.llm, &model, &name, &now, words)).await;
-    let made = made.map_err(|_| ApiError(StatusCode::GATEWAY_TIMEOUT, "The model took too long. Try again.".into()))?;
-    let made = made.map_err(|e| ApiError(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
-    {
-        let mut total = st.app.usage.lock().unwrap();
-        total.prompt_tokens += made.usage.prompt_tokens;
-        total.completion_tokens += made.usage.completion_tokens;
-    }
+    let model = describer(&st)?;
+    let made = answered(looks::describe(&*st.app.llm, &model, &name, &now, words)).await?;
+    count(&st, &made.usage);
     Ok(Json(json!({"look": made.look, "note": made.note})))
 }
 

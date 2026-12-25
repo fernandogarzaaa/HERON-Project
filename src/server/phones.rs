@@ -262,6 +262,11 @@ fn router(st: Arc<super::ServerState>) -> Router {
         .route("/looks", get(super::looks::list))
         .route("/looks/{id}", post(super::looks::wear))
         .route("/looks/{id}/describe", post(super::looks::describe))
+        .route("/place", get(super::places::get_place).post(super::places::set_place))
+        .route("/place/describe", post(super::places::describe))
+        .route("/team/starters", get(super::agents::list_starters))
+        .route("/team/bots", post(super::phone_team::add))
+        .route("/team/bots/describe", post(super::phone_team::describe))
         .route("/voices", get(super::voice::list_voices))
         .route("/voice/speak", get(super::voice::voice_speak))
         .route("/voice/utterance", post(utterance))
@@ -553,13 +558,13 @@ pub(super) mod tests {
     async fn the_door_serves_a_paired_phone_and_only_what_is_meant_for_one() {
         let mac = mac(vec![], |_| {}).await;
         let phone = mac.pair().await;
-        for path in ["/phone", "/teams", "/today", "/office", "/jobs/finished", "/looks", "/voices", "/sessions", "/approvals", "/approvals/live"] {
+        for path in ["/phone", "/teams", "/today", "/office", "/jobs/finished", "/looks", "/place", "/team/starters", "/voices", "/sessions", "/approvals", "/approvals/live"] {
             assert_eq!(phone.send("GET", path, Value::Null).await.status(), 200, "{path}");
             for key in ["", "mac-token", "x"] {
                 assert_eq!(mac.call("GET", path, key, Value::Null).await.status(), 401, "{path} with {key:?}");
             }
         }
-        for (method, path) in [("GET", "/settings"), ("POST", "/settings"), ("POST", "/mode"), ("GET", "/grants"), ("GET", "/phones"), ("POST", "/phones/pair"), ("DELETE", "/phones/x"), ("POST", "/agents"), ("POST", "/tasks"), ("POST", "/schedules"), ("GET", "/logins"), ("POST", "/sessions/x"), ("DELETE", "/sessions/x"), ("POST", "/undo"), ("GET", "/audit")] {
+        for (method, path) in [("GET", "/settings"), ("POST", "/settings"), ("POST", "/mode"), ("GET", "/grants"), ("GET", "/phones"), ("POST", "/phones/pair"), ("DELETE", "/phones/x"), ("GET", "/agents"), ("POST", "/agents"), ("POST", "/agents/x"), ("DELETE", "/agents/x"), ("DELETE", "/team/bots/x"), ("POST", "/team/bots/x"), ("POST", "/tasks"), ("POST", "/schedules"), ("GET", "/logins"), ("POST", "/sessions/x"), ("DELETE", "/sessions/x"), ("POST", "/undo"), ("GET", "/audit")] {
             let status = phone.send(method, path, if method == "GET" { Value::Null } else { json!({}) }).await.status().as_u16();
             assert!(status == 404 || status == 405, "{method} {path} answered {status}");
         }
