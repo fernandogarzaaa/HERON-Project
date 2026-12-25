@@ -58,7 +58,8 @@ public enum APIKeyProvider: String, CaseIterable, Identifiable, Sendable {
 public enum APIKeyStatus: Equatable, Sendable {
     /// A key is saved, and the saved endpoint is this provider's.
     case saved
-    /// A key comes from the environment (`HERON_API_KEY` or `[llm] api_key_env`). It wins over a saved one.
+    /// A key comes from the environment (`HERON_API_KEY` or `[llm] api_key_env`): nobody entered one here for
+    /// this endpoint. A key saved here is used instead.
     case environment
     /// A key is saved, but for another endpoint. Saving one here replaces it.
     case savedForOtherEndpoint
