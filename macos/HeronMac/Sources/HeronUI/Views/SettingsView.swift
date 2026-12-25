@@ -70,6 +70,17 @@ private struct GeneralTab: View {
                 }
                 Text("Heron reads and writes here. Folders that hold secrets are refused in every mode.").font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
+            group("While you are away") {
+                Toggle("Keep working while I'm away", isOn: Binding(get: { model.keepWorking.isOn }, set: { on in Task { await model.keepWorking.set(on) } }))
+                Text("Your agents, bot teams and schedules go on after you close the window. The Mac stays awake while it is plugged in, and the screen can turn off.")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2)
+                Text("It can't work while the Mac sleeps: with a MacBook's lid closed (unless it is plugged in and uses an external display), or on battery. Teams pause then and go on when the Mac wakes. After a restart they go on once you sign in. Quitting Heron stops them.")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2)
+                if model.keepWorking.isOn { awayNotes }
+                if let error = model.keepWorking.error {
+                    Text(error).font(HeronFont.callout).foregroundStyle(theme.danger)
+                }
+            }
             group("Startup") {
                 Toggle("Launch Heron at login", isOn: Binding(get: { model.settings.launchAtLogin }, set: { on in Task { await model.settings.setLaunchAtLogin(on) } }))
                 Text("Keeps the scheduler running after you quit. A job that needs a subscription login still waits until you allow that.")
@@ -78,6 +89,8 @@ private struct GeneralTab: View {
                     Text(error).font(HeronFont.callout).foregroundStyle(theme.danger)
                 }
                 Toggle("Show Heron in the menu bar", isOn: Bindable(model.preferences).showMenuBarExtra)
+                    .disabled(model.keepWorking.isOn)
+                    .help(model.keepWorking.isOn ? "Shown while “Keep working while I'm away” is on." : "")
                 Text("The menu bar item keeps Heron, and its schedules, running when you close the window.").font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
             group("Conversations") {
@@ -109,7 +122,29 @@ private struct GeneralTab: View {
             MoveBackupView(store: model.moveBackup, restart: { model.restartCore?() })
             CrashReportsView(store: model.crashReports)
         }
-        .task { await model.settings.refreshLaunchAtLogin() }
+        .task { await model.settings.refreshLaunchAtLogin(); await model.keepWorking.load() }
+    }
+
+    /// What still stands in the way while the switch is on.
+    @ViewBuilder private var awayNotes: some View {
+        if !model.keepWorking.isPluggedIn {
+            Label("On battery, so this Mac may sleep. Plug it in to keep it awake.", systemImage: "battery.50percent")
+                .font(HeronFont.callout).foregroundStyle(theme.ink)
+        }
+        if !model.keepWorking.opensAtLogin {
+            HStack(alignment: .firstTextBaseline) {
+                Label("Heron won't open after a restart until you allow it in Login Items.", systemImage: "arrow.clockwise")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink)
+                Button("Open Login Items…") { model.keepWorking.openLoginItems() }.buttonStyle(HButtonStyle(.link))
+            }
+        }
+        if model.settings.settings?.allowSubscriptionUnattended == false {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Schedules, and teams after a restart, wait for you when they use a subscription login.")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2)
+                Button("Permissions…") { model.openSettings(.permissions) }.buttonStyle(HButtonStyle(.link))
+            }
+        }
     }
 
     private func chooseFolder() {

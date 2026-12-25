@@ -17,6 +17,8 @@ const MAX_ID_LEN: usize = 160;
 const MAX_TEXT_BYTES: usize = 32 * 1024;
 const MAX_PENDING: i64 = 1000;
 const MAX_ATTEMPTS: i64 = 10;
+/// Messages kept for `/catchup`, per account.
+const MAX_HELD: i64 = 50;
 /// Keep terminal deduplication keys long enough to cover ordinary provider replay windows.
 /// Adapters with a longer replay horizon must increase this before they become active.
 const TERMINAL_HISTORY_RETENTION_SECS: i64 = 30 * 24 * 60 * 60;
@@ -26,8 +28,6 @@ pub enum ChannelKind {
     Telegram,
     Discord,
     Slack,
-    WhatsAppCloud,
-    Imessage,
     Teams,
     Email,
 }
@@ -38,33 +38,10 @@ impl ChannelKind {
             Self::Telegram => "telegram",
             Self::Discord => "discord",
             Self::Slack => "slack",
-            Self::WhatsAppCloud => "whatsapp_cloud",
-            Self::Imessage => "imessage",
             Self::Teams => "teams",
             Self::Email => "email",
         }
     }
-}
-
-/// Adapter-reported features must be negotiated, never assumed from a
-/// provider name. Future message channels may support different media.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ChannelCapabilities {
-    pub threads: bool,
-    pub attachments: bool,
-    pub typing_indicator: bool,
-    pub progressive_edits: bool,
-    pub remote_approvals: bool,
-}
-
-/// A platform adapter must authenticate its incoming messages using the
-/// platform's supported SDK/webhook signature and map them to InboundMessage.
-/// This trait handles delivery only; it confers no agent tool privileges.
-#[async_trait::async_trait]
-pub trait ChannelAdapter: Send + Sync {
-    fn kind(&self) -> ChannelKind;
-    fn capabilities(&self) -> ChannelCapabilities;
-    async fn deliver(&self, message: &OutboundMessage) -> Result<Option<String>>;
 }
 
 /// Provider-authenticated identity. Account, chat and user are independent:
@@ -627,6 +604,76 @@ impl ChannelStore {
         Ok(added == 1)
     }
 
+    /// Keep the owner's message for `/catchup` instead of running it, through a restart too. The oldest
+    /// one goes when there are too many. Returns how many went, so the owner can be told.
+    pub fn hold_inbound(&self, owner: &ChannelIdentity, event: &InboundMessage, forwarded: bool, now: i64) -> Result<usize> {
+        owner.validate()?;
+        check_id(&event.provider_message_id)?;
+        check_text(&event.text)?;
+        if owner != &event.identity {
+            bail!("Unpaired or mismatched channel sender");
+        }
+        let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = Self::write_tx(&mut db)?;
+        Self::prune_terminal_history(&tx, now)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO channel_inbox
+             (kind,account_id,chat_id,sender_id,provider_message_id,text,received_at,status)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![
+                owner.kind.name(), owner.account_id, owner.chat_id, owner.sender_id, event.provider_message_id,
+                Self::seal_text(self.text_key.as_deref(), &event.text), now,
+                if forwarded { "held_forwarded" } else { "held" }
+            ],
+        )?;
+        let dropped = tx.execute(
+            "UPDATE channel_inbox SET status='done',text='',terminal_at=?1 WHERE rowid IN (
+               SELECT rowid FROM channel_inbox
+               WHERE kind=?2 AND account_id=?3 AND chat_id=?4 AND status IN ('held','held_forwarded')
+               ORDER BY rowid DESC LIMIT -1 OFFSET ?5)",
+            params![now, owner.kind.name(), owner.account_id, owner.chat_id, MAX_HELD],
+        )?;
+        tx.commit()?;
+        Ok(dropped)
+    }
+
+    /// How many messages wait for `/catchup` from this chat.
+    pub fn held_count(&self, owner: &ChannelIdentity) -> usize {
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        db.query_row(
+            "SELECT COUNT(*) FROM channel_inbox WHERE kind=?1 AND account_id=?2 AND chat_id=?3 AND status IN ('held','held_forwarded')",
+            params![owner.kind.name(), owner.account_id, owner.chat_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0) as usize
+    }
+
+    /// The oldest message that waits, with whether it was forwarded. It is accepted by this, as one that
+    /// just came is: a restart in the middle of it reports it and never runs it twice.
+    pub fn take_held(&self, owner: &ChannelIdentity) -> Result<Option<(InboundMessage, bool)>> {
+        let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = Self::write_tx(&mut db)?;
+        loop {
+            let row: Option<(i64, String, String, String)> = tx.query_row(
+                "SELECT rowid,provider_message_id,text,status FROM channel_inbox
+                 WHERE kind=?1 AND account_id=?2 AND chat_id=?3 AND status IN ('held','held_forwarded') ORDER BY rowid LIMIT 1",
+                params![owner.kind.name(), owner.account_id, owner.chat_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            ).optional()?;
+            let Some((row, provider_message_id, stored, status)) = row else {
+                tx.commit()?;
+                return Ok(None);
+            };
+            // One this key can't read is reported as interrupted, so it doesn't stand before the others.
+            let text = Self::open_text(self.text_key.as_deref(), &stored).ok();
+            tx.execute("UPDATE channel_inbox SET status='accepted' WHERE rowid=?1", [row])?;
+            if let Some(text) = text {
+                tx.commit()?;
+                return Ok(Some((InboundMessage { identity: owner.clone(), provider_message_id, thread_id: None, text }, status == "held_forwarded")));
+            }
+        }
+    }
+
     pub fn complete_inbound(
         &self,
         identity: &ChannelIdentity,
@@ -1030,6 +1077,35 @@ mod tests {
             chat_id: "42".into(),
             sender_id: "42".into(),
         }
+    }
+
+    #[test]
+    fn held_messages_outlive_a_restart_come_back_in_order_and_run_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("channels.db");
+        let event = |n: i64| InboundMessage { identity: owner(), provider_message_id: n.to_string(), thread_id: None, text: format!("message {n}") };
+        let store = ChannelStore::open(&path).unwrap();
+        for n in 1..=MAX_HELD + 2 {
+            assert_eq!(store.hold_inbound(&owner(), &event(n), n == 4, n).unwrap(), usize::from(n > MAX_HELD));
+        }
+        let mut stranger = owner();
+        stranger.chat_id = "9".into();
+        assert!(store.hold_inbound(&stranger, &event(99), false, 99).is_err());
+        drop(store);
+
+        let store = ChannelStore::open(&path).unwrap();
+        assert_eq!(store.mark_interrupted(ChannelKind::Telegram, &owner().account_id, 200).unwrap(), 0, "a held message has not begun");
+        assert_eq!((store.held_count(&owner()), store.held_count(&stranger)), (MAX_HELD as usize, 0));
+        let (first, forwarded) = store.take_held(&owner()).unwrap().unwrap();
+        assert_eq!((first.text.as_str(), forwarded), ("message 3", false));
+        let (second, forwarded) = store.take_held(&owner()).unwrap().unwrap();
+        assert_eq!((second.text.as_str(), forwarded), ("message 4", true));
+        store.complete_inbound(&owner(), &second.provider_message_id, 201).unwrap();
+        assert!(!store.accept_inbound(&owner(), &event(5), 202).unwrap(), "Telegram may send it again");
+        drop(store);
+        let store = ChannelStore::open(&path).unwrap();
+        assert_eq!(store.mark_interrupted(ChannelKind::Telegram, &owner().account_id, 203).unwrap(), 1, "only the one that had begun");
+        assert_eq!(store.held_count(&owner()), MAX_HELD as usize - 2);
     }
 
     #[test]

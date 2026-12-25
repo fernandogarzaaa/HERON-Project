@@ -78,7 +78,13 @@ enum Cmd {
         /// token, and exit when stdin closes
         #[arg(long)]
         print_endpoint: bool,
+        /// For a Heron that stays on, on a Linux server: this computer only, a link that survives a
+        /// restart, and no start without a sandbox and an encrypted vault. See `heron link`
+        #[arg(long, conflicts_with = "print_endpoint")]
+        server: bool,
     },
+    /// Print the private link to a Heron started with `heron serve --server`
+    Link,
     /// Run only the scheduler (reminders and recurring jobs)
     Daemon,
     /// Create a starter config file
@@ -133,7 +139,7 @@ enum Cmd {
         #[command(subcommand)]
         action: MeetingCmd,
     },
-    /// Pair Slack, Discord, iMessage or WhatsApp with this Mac
+    /// Pair Slack, Discord or Teams with this computer
     Channel {
         #[command(subcommand)]
         action: ChannelCmd,
@@ -346,12 +352,10 @@ enum MeetingCmd {
 
 #[derive(Subcommand)]
 enum ChannelCmd {
-    /// Show a pairing code, or name the only iMessage handle
+    /// Show a pairing code
     Pair {
-        /// slack, discord, imessage or whatsapp
+        /// slack, discord or teams
         surface: String,
-        /// For iMessage, the handle (an email or phone number)
-        handle: Option<String>,
     },
     /// Which of those chats is paired
     Status,
@@ -792,7 +796,7 @@ async fn show_code(app: &App, cfg: &Config, hosts: &[String], code: &str, until:
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
     let port = port.context("Heron isn't running here, or can't open its door for phones. Start it with `heron serve`, then pair again")?;
-    let link = ph::link(hosts, port, &heron::server_tls::phone_fingerprint(&cfg.server, &cfg.home)?, code);
+    let link = ph::link(hosts, port, &heron::server_tls::phone_fingerprint(&cfg.server, &cfg.home)?, code, ph::room(&app.store, ph::relay(&cfg.server))?.as_ref());
     let picture = qrcode::QrCode::with_error_correction_level(&link, qrcode::EcLevel::L)
         .map_err(|e| anyhow::anyhow!("the code can't be drawn: {e}"))?
         .render::<qrcode::render::unicode::Dense1x2>()
@@ -1387,6 +1391,7 @@ async fn run_standalone(cfg: &Config, command: &Cmd) -> Option<Result<()>> {
         Cmd::Restore { file } if heron::backup_file::is_backup_file(file) => restore_moved(cfg, file),
         Cmd::Restore { file } => restore(cfg, file),
         Cmd::Providers => providers(cfg).await,
+        Cmd::Link => link(cfg),
         Cmd::CrashReports { action } => crash_reports_cmd(cfg, action.as_ref().unwrap_or(&CrashReportsCmd::List)).await,
         Cmd::Service { action } => service_cmd(cfg, action),
         Cmd::Eval { neural } => {
@@ -1439,7 +1444,7 @@ fn meeting_cmd(app: &App, action: MeetingCmd) -> Result<()> {
 fn channel_cmd(app: &App, action: ChannelCmd) -> Result<()> {
     match action {
         ChannelCmd::Status => {
-            for surface in [Surface::Slack, Surface::Discord, Surface::Imessage, Surface::Whatsapp] {
+            for surface in [Surface::Slack, Surface::Discord, Surface::Teams] {
                 match channel_pair::paired(&app.store, surface) {
                     Some(who) => println!("{:<10} paired  {}", surface.name(), who.chat_id),
                     None => println!("{:<10} not paired", surface.name()),
@@ -1447,17 +1452,8 @@ fn channel_cmd(app: &App, action: ChannelCmd) -> Result<()> {
             }
             Ok(())
         }
-        ChannelCmd::Pair { surface, handle } => {
-            let Some(surface) = Surface::parse(&surface) else { bail!("say slack, discord, imessage or whatsapp") };
-            if surface == Surface::Imessage {
-                let Some(handle) = handle else { bail!("name the iMessage handle: heron channel pair imessage you@icloud.com") };
-                channel_pair::pair_imessage(&app.store, &handle)?;
-                println!("iMessage is paired with {handle}. Heron reads and sends only that handle.");
-                return Ok(());
-            }
-            if handle.is_some() {
-                bail!("{} pairs with a code, not a handle", surface.name());
-            }
+        ChannelCmd::Pair { surface } => {
+            let Some(surface) = Surface::parse(&surface) else { bail!("say slack, discord or teams") };
             let code = channel_pair::issue_code(&app.store, surface)?;
             println!("Send this code from the {} chat you want paired. It lasts five minutes.", surface.name());
             println!("{code}");
@@ -1594,6 +1590,36 @@ fn service_cmd(cfg: &Config, action: &ServiceCmd) -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// A server is on the internet and works while nobody watches, so what is optional on a desk is not here.
+fn ready_for_server(cfg: &Config) -> Result<()> {
+    use heron::{file_vault, sandbox};
+    cfg.ensure_home()?;
+    if sandbox::active(cfg) == sandbox::Kind::None {
+        bail!("Heron does not run as a server without a sandbox for its commands. On Debian or Ubuntu, install bubblewrap (packaging/server/setup.sh does this), and do not set the sandbox to off.");
+    }
+    #[cfg(target_os = "linux")]
+    sandbox::fit_for_server()?;
+    if cfg!(target_os = "linux") {
+        let Some(key) = file_vault::key_file() else {
+            bail!("Heron does not run as a server without an encrypted vault for its keys. Set {} (packaging/server/setup.sh does this).", file_vault::KEY_FILE_ENV);
+        };
+        file_vault::FileVault::open(&cfg.home, &key)?.check()?;
+    }
+    Ok(())
+}
+
+/// `heron link`: the address and token of the Heron on this server.
+fn link(cfg: &Config) -> Result<()> {
+    if !cfg.home.join("server.token").exists() {
+        bail!("No Heron has run here with `heron serve --server` yet.");
+    }
+    let port = cfg.server.port;
+    println!("http://127.0.0.1:{port}/?token={}", heron::server::kept_token(&cfg.home)?);
+    println!("\nKeep this link private. It opens on this server only. To use it from your own computer, leave this running there:");
+    println!("  ssh -N -L {port}:127.0.0.1:{port} you@this-server");
+    Ok(())
 }
 
 /// `heron backup [--to <file>]`.
@@ -1769,6 +1795,9 @@ async fn real_main() -> Result<()> {
     }
     let mut cfg = finish_restore(cfg, load)?;
 
+    if matches!(command, Cmd::Serve { server: true, .. }) {
+        ready_for_server(&cfg)?;
+    }
     let uses_app_folder = matches!(command, Cmd::Serve { .. } | Cmd::Daemon | Cmd::McpServe);
     let workspace = match cli.workspace {
         Some(w) => w,
@@ -1831,8 +1860,14 @@ async fn real_main() -> Result<()> {
         Cmd::Computer { action } => computers(&app, action.unwrap_or(ComputerCmd::List)).await,
         Cmd::Phone { action } => phones(&app, action.unwrap_or(PhoneCmd::List)).await,
         Cmd::Copy { action } => project_copies(&app, action.unwrap_or(CopyCmd::List)),
-        Cmd::Serve { port, no_open, print_endpoint } => {
+        Cmd::Serve { port, no_open, print_endpoint, server } => {
             let cfg = app.cfg();
+            if server {
+                let started = heron::server::start_server(app.clone(), port.unwrap_or(cfg.server.port)).await?;
+                // The link holds the token, and a server keeps this output in its log.
+                println!("Heron is running on port {}. For its private link, run: heron link", started.port);
+                return started.task.await?;
+            }
             if print_endpoint {
                 // The Mac app's core: loopback whatever the config says, a free port, the app
                 // attached to show notifications, and one line on stdout for the app to read
@@ -1997,7 +2032,7 @@ async fn real_main() -> Result<()> {
             // The rules are reloaded before each call, so a revoke or a "never" on another core holds.
             heron::mcp::serve_app(tokio::io::BufReader::new(tokio::io::stdin()), tokio::io::stdout(), &app, &ctx).await
         }
-        Cmd::Init | Cmd::Doctor { .. } | Cmd::Providers | Cmd::Eval { .. } | Cmd::Backup { .. } | Cmd::Restore { .. } | Cmd::Service { .. } | Cmd::CrashReports { .. } => unreachable!(),
+        Cmd::Init | Cmd::Doctor { .. } | Cmd::Providers | Cmd::Eval { .. } | Cmd::Backup { .. } | Cmd::Restore { .. } | Cmd::Service { .. } | Cmd::CrashReports { .. } | Cmd::Link => unreachable!(),
     }
 }
 

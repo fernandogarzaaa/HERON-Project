@@ -182,6 +182,7 @@ struct PreviewData {
     /// `GET /api/schedules/{id}/runs`, by schedule id.
     var scheduleRuns: [Int: [ScheduleRun]] = [:]
     var conversationsExpireAfterDays = 0
+    var keepWorking = false
     var audit: [AuditEntry] = []
     var egressLog: [EgressEntry] = []
     /// Named agents other than Heron, who is always listed and is not stored here.

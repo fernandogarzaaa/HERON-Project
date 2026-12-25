@@ -1122,7 +1122,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
                          agentLink: d.agentLink, urgentSenders: d.urgentSenders,
                          provider: d.providers.first(where: \.isActive)?.id ?? "http", baseURL: d.baseURL, model: d.httpModel,
                          keySource: d.apiKeySaved ? "saved" : "none",
-                         conversationsExpireAfterDays: d.conversationsExpireAfterDays)
+                         conversationsExpireAfterDays: d.conversationsExpireAfterDays, keepWorking: d.keepWorking)
         }
     }
 
@@ -1566,6 +1566,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     /// Publishes a `presence` or `speak` event, as the core does (a test hook).
     public func publishSpeak(kind: String, key: String, text: String) { publish("", "", .speak(kind: kind, key: key, text: text)) }
     public func publishPresence(faces: Int, owner: Bool) { publish("", "", .presence(faces: faces, owner: owner)) }
+
+    public func setKeepWorking(_ on: Bool) async throws { with { $0.keepWorking = on } }
 
     /// As the core does: 0, 7, 30 or 90, and anything else is refused with nothing changed.
     public func setConversationsExpireAfterDays(_ days: Int) async throws {

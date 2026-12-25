@@ -167,7 +167,7 @@ mod tests {
 
     /// What stays, so that a new setting has to be put on one side or the other.
     const STAYS: &[&str] = &[
-        "agent.crash_reports",
+        "agent.crash_reports", "agent.keep_working",
         "llm.api_key_env", "llm.cli_command", "llm.cli_config_dir", "llm.cli_allow_agent_tools", "llm.cli_allow_api_key", "llm.allow_unattended_subscription", "llm.cli_args", "llm.cli_subscription",
         "agent.notify_command", "agent.shell", "agent.shell_backend", "agent.shell_env", "agent.sandbox", "agent.browser", "agent.copies_dir", "agent.ambient_context", "agent.reflect",
         "agent.proactive", "agent.proactive_allow", "agent.proactive_sources", "agent.egress", "agent.egress_allow", "agent.deny_local_ports", "agent.local_reviewer", "agent.wake_word",
