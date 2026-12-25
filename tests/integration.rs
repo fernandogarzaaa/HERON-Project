@@ -703,6 +703,37 @@ async fn browser_reads_pages_follows_links_and_fills_in_forms() {
     // Addresses that are not web pages are refused.
     assert!(run("browser_open", json!({"url": "file:///etc/passwd"})).await.is_err());
 
+    // Two conversations each have a page of their own. What one is allowed to do lands on its own
+    // page, whatever the other opened in the meantime, and neither can use the other's numbers.
+    {
+        run("browser_open", json!({"url": format!("{base}/")})).await.unwrap();
+        let other = heron::agent::Session::create(&app.store, "").unwrap();
+        let other_ctx = agent.tool_ctx(&other.id);
+        let by_other = |name: &'static str, args: Value| {
+            let (tools, ctx) = (app.tools.clone(), other_ctx.clone());
+            async move { run_approved(tools.get(name).unwrap().as_ref(), &args, &ctx).await }
+        };
+        assert!(by_other("browser_read", json!({})).await.unwrap_err().to_string().contains("no page is open yet"));
+        let theirs = by_other("browser_open", json!({"url": format!("{base}/")})).await.unwrap();
+        let number = |page: &str, item: &str| -> i64 { page.lines().find(|l| l.contains(item)).and_then(|l| l.trim_start_matches('[').split(']').next()?.parse().ok()).unwrap_or_else(|| panic!("no {item}: {page}")) };
+        let (name, greet) = (number(&theirs, "field \"Your name\""), number(&theirs, "button \"Greet\""));
+        assert!(name > 100 && greet > 100, "{theirs}");
+        by_other("browser_type", json!({"id": name, "text": "Grace"})).await.unwrap();
+        run("browser_type", json!({"id": 2, "text": "Ada"})).await.unwrap();
+        assert!(run("browser_click", json!({"id": greet})).await.unwrap_err().to_string().contains("no longer on the page"));
+        assert!(by_other("browser_click", json!({"id": 5})).await.unwrap_err().to_string().contains("no longer on the page"));
+        assert!(by_other("browser_click", json!({"id": greet})).await.unwrap().contains("Good morning, Grace"));
+        let mine = run("browser_click", json!({"id": 5})).await.unwrap();
+        assert!(mine.contains("Good morning, Ada") && !mine.contains("Grace"), "{mine}");
+        // Many conversations do not keep many pages: the one used longest ago is closed.
+        for _ in 0..8 {
+            let one_more = heron::agent::Session::create(&app.store, "").unwrap();
+            let ctx = agent.tool_ctx(&one_more.id);
+            run_approved(app.tools.get("browser_open").unwrap().as_ref(), &json!({"url": format!("{base}/second")}), &ctx).await.unwrap();
+        }
+        assert!(by_other("browser_read", json!({})).await.unwrap_err().to_string().contains("no page is open yet"));
+    }
+
     // A session-only cookie (a half-finished sign-in) survives the browser being started again for
     // the owner, and the owner's "forget this site" clears it.
     run("browser_open", json!({"url": format!("{base}/sign-in")})).await.unwrap();

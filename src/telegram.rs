@@ -855,16 +855,19 @@ pub fn confirm_rebind(app: &App) -> Result<bool> {
     Ok(true)
 }
 
-pub(crate) fn purge_token_spool(app: &App, token: &str) {
-    let account = format!("{:x}", Sha256::digest(token.as_bytes()));
-    if let Ok(spool) = ChannelStore::open(&app.cfg().home.join("channels.db")) {
-        let _ = spool.purge_account(ChannelKind::Telegram, &account);
-        let _ = spool.purge_outbox_account_prefix(ChannelKind::Telegram, &format!("{account}:"));
+/// Unpairing clears every Telegram message in the queue. Heron has one Telegram bot, so this
+/// needs neither the token nor the key.
+pub(crate) fn clear_queue(app: &App) {
+    if let Err(err) = ChannelStore::remove_kind(&app.cfg().home.join("channels.db"), ChannelKind::Telegram) {
+        eprintln!("HERON Telegram: the queued messages of the removed pairing could not be deleted: {err:#}");
+        let _ = app.store.add_inbox(
+            "Telegram messages could not be cleared",
+            "Heron unpaired Telegram, but could not delete the messages it still had queued for it. They stay on this Mac, encrypted, and are not sent. Heron clears them the next time you unpair.",
+        );
     }
 }
 
 pub fn unpair(app: &App) -> Result<()> {
-    let token = app.cfg().secret("telegram_token");
     // Revoke the pairing before purging. Detached turns check this state
     // after their durable enqueue, so no old-epoch write can race in behind
     // a purge that happened while the previous pairing was still valid.
@@ -893,9 +896,7 @@ pub fn unpair(app: &App) -> Result<()> {
         ("telegram_catchup", ""),
         ("telegram_mute_until", ""),
     ])?;
-    if let Some(token) = token {
-        purge_token_spool(app, &token);
-    }
+    clear_queue(app);
     Ok(())
 }
 
@@ -1464,16 +1465,45 @@ pub fn run(
     }
 }
 
+const QUEUE_FIRST_WAIT: Duration = Duration::from_secs(5);
+const QUEUE_LONGEST_WAIT: Duration = Duration::from_secs(300);
+
+/// Open the message queue, trying again with growing waits for as long as this gateway is the
+/// current one. The owner is told once, in the inbox, and again when it works.
+async fn open_queue(app: &App, fence: &Fence, first_wait: Duration) -> Option<ChannelStore> {
+    let mut wait = first_wait;
+    let mut told = false;
+    loop {
+        match ChannelStore::open(&app.cfg().home.join("channels.db")) {
+            Ok(spool) => {
+                if told {
+                    let _ = app.store.add_inbox("Telegram is working again", "Heron could open its message queue again, so it answers on Telegram.");
+                }
+                return Some(spool);
+            }
+            Err(err) => {
+                if !told {
+                    told = true;
+                    eprintln!("HERON Telegram: waiting, because the secure local queue cannot open: {err:#}");
+                    let _ = app.store.add_inbox(
+                        "Telegram is paused",
+                        &format!("Heron cannot open its message queue, so it is not answering on Telegram. It keeps trying and starts again by itself. The reason: {err:#}"),
+                    );
+                }
+            }
+        }
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(QUEUE_LONGEST_WAIT);
+        if fence.superseded(app) {
+            return None;
+        }
+    }
+}
+
 async fn run_with_generation(app: Arc<App>, api_base: String, token: String, started: String) {
     let fence = Fence { started, token: token.clone(), unreadable: Default::default() };
     let Some(_gateway_lock) = take_gateway_lock(&app, &fence).await else { return };
-    let spool = match ChannelStore::open(&app.cfg().home.join("channels.db")) {
-        Ok(spool) => spool,
-        Err(err) => {
-            eprintln!("HERON Telegram: gateway disabled because its secure local queue cannot open: {err}");
-            return;
-        }
-    };
+    let Some(spool) = open_queue(&app, &fence, QUEUE_FIRST_WAIT).await else { return };
     let mut bot = Bot {
         client: reqwest::Client::builder().timeout(Duration::from_secs(40)).build().expect("http client"),
         base: format!("{}/bot{token}", api_base.trim_end_matches('/')),
@@ -2279,6 +2309,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_gateway_waits_for_its_queue_says_so_once_and_starts_when_it_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = heron_process(dir.path()).await;
+        app.cfg().store_secret("telegram_token", "T").unwrap();
+        // Something that is not a file stands where the queue belongs, so it cannot open.
+        let queue = app.cfg().home.join("channels.db");
+        std::fs::create_dir_all(&queue).unwrap();
+        let titles = |app: &App| app.store.inbox(false, 20).unwrap().into_iter().map(|i| i.title).collect::<Vec<_>>();
+
+        let waiting = {
+            let app = app.clone();
+            tokio::spawn(async move {
+                let fence = Fence { started: generation(&app), token: "T".into(), unreadable: Default::default() };
+                open_queue(&app, &fence, Duration::from_millis(10)).await.is_some()
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!waiting.is_finished(), "it keeps trying instead of giving up");
+        assert_eq!(titles(&app), ["Telegram is paused"], "said once, however often it tried");
+
+        std::fs::remove_dir(&queue).unwrap();
+        assert!(waiting.await.unwrap(), "it starts once the queue opens");
+        assert_eq!(titles(&app), ["Telegram is working again", "Telegram is paused"]);
+    }
+
+    #[tokio::test]
+    async fn a_replaced_gateway_stops_waiting_for_its_queue() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = heron_process(dir.path()).await;
+        app.cfg().store_secret("telegram_token", "T").unwrap();
+        std::fs::create_dir_all(app.cfg().home.join("channels.db")).unwrap();
+        let fence = Fence { started: generation(&app), token: "T".into(), unreadable: Default::default() };
+        bump_generation(&app).unwrap();
+        assert!(open_queue(&app, &fence, Duration::from_millis(10)).await.is_none());
+    }
+
+    #[tokio::test]
     async fn gateway_spawned_before_replacement_cannot_adopt_the_new_generation() {
         let (base, paths) = mock_telegram(|_| (200, json!({"ok": true, "result": []}))).await;
         let dir = tempfile::tempdir().unwrap();
@@ -2345,7 +2412,7 @@ mod tests {
 
         let spool = ChannelStore::open(&app.cfg().home.join("channels.db")).unwrap();
         assert_eq!(spool.count_pending().unwrap(), 1, "the old row is not visible to the new epoch");
-        purge_token_spool(&app, token);
+        clear_queue(&app);
         assert_eq!(spool.count_pending().unwrap(), 0, "token revocation purges every pairing-scoped outbox row");
         assert_ne!(old_epoch, new_epoch);
     }

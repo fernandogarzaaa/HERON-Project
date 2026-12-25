@@ -22,7 +22,7 @@ const QUIET: Duration = Duration::from_millis(500);
 const WHOLE_CHECK: Duration = Duration::from_secs(90);
 const MAX_STEPS: usize = 12;
 const MAX_PROBLEMS: usize = 25;
-/// The number a step's item gets, above every number [`LOOK`] gives.
+/// The number a step's item gets, above every number [`LOOK`] gives here.
 const STEP_ITEM: i64 = 1_000_000;
 
 /// What the page did while it was open.
@@ -385,7 +385,7 @@ async fn look_at(args: &Value, ctx: &ToolCtx, url: &url::Url, own: Vec<u16>, fil
             }
         }
     }
-    let raw = page.conn.eval(&LOOK.replace("LIMIT", &MAX_ELEMENTS.to_string())).await?;
+    let raw = page.conn.eval(&look_script(0)).await?;
     let shown: Value = serde_json::from_str(raw.as_str().unwrap_or("{}")).unwrap_or_default();
     let picture = if crate::cli_llm::is_cli_provider(&ctx.cfg.llm.provider) {
         None // these models take no pictures

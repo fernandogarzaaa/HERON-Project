@@ -726,6 +726,10 @@ impl super::Llm for AnthropicLlm {
         Err(anyhow!("all models failed; last error: {last_err}"))
     }
 
+    fn billed_model(&self) -> Option<&str> {
+        self.models.first().map(String::as_str).filter(|_| !crate::llm::endpoint_is_local(&self.base_url))
+    }
+
     fn audit_identity(&self) -> (String, String) {
         (format!("anthropic:{}", host_of(&self.base_url)), String::new())
     }
