@@ -49,6 +49,8 @@ mod kani_proofs;
 #[cfg(test)]
 mod invariants;
 pub mod kokoro;
+#[cfg(feature = "pronounce")]
+mod pronounce;
 pub mod link;
 pub mod llm;
 pub mod login_broker;
@@ -103,6 +105,7 @@ pub mod tools;
 pub mod usage;
 pub mod util;
 pub mod vm;
+pub mod voice_packs;
 pub mod voices;
 pub mod wake;
 pub mod wire_schema;
