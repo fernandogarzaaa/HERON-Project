@@ -640,7 +640,7 @@ pub(super) async fn ask(State(st): super::S, peer: Option<axum::Extension<Connec
     let sink = st.app.sink_for(&sid, &run_id);
     let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.workspace.clone(), st.app.store.clone(), sink.clone());
     st.app.snapshot_run(&run_id);
-    let outcome = crate::agent::in_run(frame, agent.run_turn(&mut session, &message, &sink)).await;
+    let outcome = crate::agent::in_run(frame, crate::llm::standby::run(crate::llm::standby::Rule { attended: true, ..Default::default() }, agent.run_turn(&mut session, &message, &sink))).await;
     st.app.publish_outcome(&sid, &run_id, outcome.as_deref());
     st.app.publish_run_end(&sid, &run_id);
     let reply = outcome.map_err(|e| super::ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
