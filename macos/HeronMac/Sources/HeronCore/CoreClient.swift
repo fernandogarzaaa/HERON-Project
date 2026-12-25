@@ -51,10 +51,16 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         return try await send(wire.method, wire.path, body: body)
     }
 
+    public func artifacts(_ request: ArtifactRequest) async throws -> Data {
+        let wire = request.wire
+        let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
+        return try await send(wire.method, wire.path, query: wire.query, body: body, conflict: .artifactChanged)
+    }
+
     public func inherit(_ request: InheritRequest) async throws -> Data {
         let wire = request.wire
         let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
-        return try await send(wire.method, wire.path, body: body)
+        return try await send(wire.method, wire.path, query: wire.query, body: body)
     }
 
     /// git can take minutes on a large project or a slow network.

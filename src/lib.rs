@@ -2,6 +2,7 @@
 pub mod accounts;
 pub mod agent;
 pub mod alerts;
+pub mod artifacts;
 pub mod ask_rules;
 pub mod audit_head;
 pub mod axiom;
@@ -71,6 +72,7 @@ pub mod own_settings;
 pub mod permissions;
 pub mod phone_relay;
 pub mod phones;
+pub mod pieces;
 pub mod places;
 pub mod plugins;
 pub mod pocket;

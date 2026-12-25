@@ -45,7 +45,7 @@ const SUMMARY_CHARS: usize = 64;
 const SERVER_SUMMARY_BYTES: usize = 3_000;
 
 /// Tools that are only useful together.
-const FAMILIES: &[&str] = &["browser_", "computer_", "vm_", "schedule_"];
+const FAMILIES: &[&str] = &["browser_", "computer_", "vm_", "schedule_", "work_"];
 
 /// Words in a request that call for a tool, beyond the words of its own name.
 const HINTS: &[(&str, &[&str])] = &[
@@ -54,6 +54,10 @@ const HINTS: &[(&str, &[&str])] = &[
     ("vm_", &["linux", "sandbox", "virtual", "machine"]),
     ("schedule_", &["remind", "reminder", "cancel", "alarm", "recurring", "every", "daily", "weekly"]),
     ("create_slides", &["slide", "deck", "presentation", "powerpoint", "pptx", "pitch"]),
+    ("create_artifact", &["artifact", "document", "page", "plan", "report", "summary", "notes", "guide", "tracker", "track", "table", "checklist", "dashboard", "overview"]),
+    ("update_artifact", &["artifact", "document", "page", "plan", "report", "tracker", "table", "checklist", "dashboard"]),
+    ("read_artifact", &["artifact", "document", "page", "plan", "report", "tracker", "table", "checklist", "dashboard"]),
+    ("list_artifacts", &["artifact", "document", "page", "plan", "report", "tracker", "table", "checklist", "dashboard"]),
     ("save_automation", &["automate", "automation", "automatic", "every", "whenever", "daily", "weekly", "recurring", "monitor", "routine"]),
     ("save_skill", &["skill", "procedure", "workflow"]),
     ("upcoming_events", &["calendar", "event", "meeting", "agenda", "appointment", "today", "tomorrow", "week", "schedule", "busy", "free"]),
@@ -61,6 +65,7 @@ const HINTS: &[(&str, &[&str])] = &[
     ("phone_look", &["calendar", "agenda", "appointment", "free", "reminders", "near", "nearby", "here", "around", "where", "location", "contact", "phone", "iphone"]),
     ("phone_add", &["remind", "reminder", "reminders", "calendar", "event", "appointment", "phone", "iphone"]),
     ("phone_place_job", &["arrive", "arriving", "leave", "leaving", "get", "home", "office", "work", "place"]),
+    ("work_", &["split", "parallel", "pieces", "piece", "parts", "several", "simultaneously", "divide", "coordinate", "swarm", "swarms", "agents", "threads"]),
     ("page_watch", &["watch", "monitor", "track", "change", "price", "notify", "alert"]),
     ("recent_activity", &["recently", "lately", "working", "activity", "yesterday", "continue", "resume"]),
     ("session_search", &["earlier", "previous", "before", "last", "conversation", "chat", "discussed", "talked", "said"]),

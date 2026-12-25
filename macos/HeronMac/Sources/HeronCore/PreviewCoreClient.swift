@@ -94,6 +94,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var intelligenceHook: (@Sendable (IntelligenceRequest) async throws -> Data?)?
     private var officeHook: (@Sendable (OfficeRequest) async throws -> Data?)?
     private var teamsHook: (@Sendable (TeamRequest) async throws -> Data?)?
+    private var artifactsHook: (@Sendable (ArtifactRequest) async throws -> Data?)?
     private var callsHook: (@Sendable (CallRequest) async throws -> Data?)?
     private var inheritHook: (@Sendable (InheritRequest) async throws -> Data?)?
     private var phonesHook: (@Sendable (PhoneRequest) async throws -> Data?)?
@@ -341,6 +342,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { teamsHook = hook }
     }
 
+    /// Tests: answers artifact requests before the preview does. Returning nil falls through to it.
+    public func interceptArtifacts(_ hook: (@Sendable (ArtifactRequest) async throws -> Data?)?) {
+        lock.withLock { artifactsHook = hook }
+    }
+
     /// Tests: answers call requests before the preview does. Returning nil falls through to it.
     public func interceptCalls(_ hook: (@Sendable (CallRequest) async throws -> Data?)?) {
         lock.withLock { callsHook = hook }
@@ -442,6 +448,12 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
+    public func artifacts(_ request: ArtifactRequest) async throws -> Data {
+        if let hook = lock.withLock({ artifactsHook }), let data = try await hook(request) { return data }
+        guard request == .all else { throw CoreError.notFound }
+        return Data(#"{"artifacts":[]}"#.utf8)
+    }
+
     public func calls(_ request: CallRequest) async throws -> Data {
         if let hook = lock.withLock({ callsHook }), let data = try await hook(request) { return data }
         guard request == .calls else { throw CoreError.failed("The preview joins no calls.") }
@@ -450,7 +462,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func inherit(_ request: InheritRequest) async throws -> Data {
         if let hook = lock.withLock({ inheritHook }), let data = try await hook(request) { return data }
-        guard request == .sessions else { throw CoreError.failed("The preview has no sessions from other tools.") }
+        guard case .sessions = request else { throw CoreError.failed("The preview has no sessions from other tools.") }
         return Data(#"{"enabled":false,"days":14,"on_limit":"auto","tools":[],"sessions":[]}"#.utf8)
     }
 
