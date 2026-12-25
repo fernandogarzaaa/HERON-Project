@@ -9,7 +9,7 @@ use crate::hidden_text::reveal;
 use crate::permissions::{always_rule, read_rule_covers, Approval, ApprovalRequest, Approver, Call, Effect, Policy, Verdict, READ_TOOLS};
 use crate::store::Store;
 use crate::tools::{ToolCtx, ToolRegistry};
-use crate::util::{estimate_tokens, preview, redact_secrets, truncate_middle, unwrap_untrusted, wrap_untrusted};
+use crate::util::{estimate_tokens, preview, truncate_middle, unwrap_untrusted, wrap_untrusted};
 use anyhow::Result;
 use futures_util::future::{join_all, BoxFuture};
 use serde_json::{json, Value};
@@ -765,7 +765,7 @@ impl Agent {
             String::new()
         } else {
             let from = crate::surroundings::speaking_from(&self.store, &session.id, self.policy.is_for_phone());
-            format!("- You answer with: {}.\n{}", crate::surroundings::model(&self.cfg, &self.store, Some(&session.id)), from.map(|f| format!("- The user is writing from: {f}.\n")).unwrap_or_default())
+            format!("- You answer with: {}.\n{}", crate::surroundings::model(&self.cfg, &self.store, Some(&session.id), false), from.map(|f| format!("- The user is writing from: {f}.\n")).unwrap_or_default())
         };
         // Said aloud, by voice in and voice out: a written answer would be painful to listen to.
         let speaking = crate::link::speaking(&self.store, session, input);
@@ -813,7 +813,7 @@ impl Agent {
             if !shared_room {
                 blocks.push(PromptBlock {
                     source: PromptSource::BaseInstructions,
-                    text: "# Yourself\nYou know what you are and can change how you are set up. `describe_self` says which model answers, what you run on, what is connected and what is off. `my_settings` reads every setting and changes it when the user asks. Look before you say you don't know or can't, and when something is switched off, say so and offer to switch it on.\n".into(),
+                    text: "# Yourself\nYou know what you are and can change how you are set up. `describe_self` says which model answers, what you run on, what is connected and what is off. `my_settings` reads every setting and changes it when the user asks. Look before you say you don't know or can't, and when something is switched off, say so and offer to switch it on. When you can't do what the user wants because something is missing, call `request_evolution` before you say no: it remembers the gap and tells you what would close it. Then say what is missing and offer that one step. Speak in everyday words: say what you need permission for, never shell, sandbox, tool or command names.\n".into(),
                 });
             }
             if let Ok(Some(agent)) = crate::agents::bound_agent(&self.store, &session.id) {
@@ -910,6 +910,9 @@ impl Agent {
             let connected = if shared_room { String::new() } else { crate::sources::connected_summary(&self.store) };
             if !connected.is_empty() {
                 let mut text = format!("\n# Connected sources\nThe user connected: {connected}. Look things up with `search_knowledge` instead of asking the user for what is already there.\n");
+                if let Some(stale) = crate::sources_health::stale_line(&self.store) {
+                    text.push_str(&format!("{stale}\n"));
+                }
                 // Event titles are not copied into every prompt. `upcoming_events` trusts an event
                 // the owner organized, and taints the turn when an invite is in the list.
                 if connected.contains("calendar") {
@@ -1168,10 +1171,14 @@ impl Agent {
         let route = crate::usage::route(&self.cfg, budget.level, input);
         let max_steps = budget.max_steps(self.cfg.agent.max_steps);
         let (pin, pin_why) = self.turn_pin(&session.id);
-        let system = match budget.guidance() {
+        let with_guidance = |system: String| match budget.guidance() {
             Some(g) => format!("{system}\n\n# Token allowance\n{g}"),
             None => system,
         };
+        let (mut system, mut cache_prefix) = (with_guidance(system), cache_prefix);
+        // The summary of older messages is part of the prompt. When a step shortens the
+        // conversation, the prompt is written again so the model is shown the new summary.
+        let mut summary_shown = session.summary.clone();
         if self.depth == 0 {
             if let Some(n) = budget.notice() {
                 sink(Event::Notice(n));
@@ -1197,6 +1204,11 @@ impl Agent {
                 }
             }
             self.compact_if_needed(session, sink).await;
+            if session.summary != summary_shown {
+                let (again, prefix) = self.system_prompt(session, input).await;
+                (system, cache_prefix) = (with_guidance(again), prefix);
+                summary_shown = session.summary.clone();
+            }
             if opened_app {
                 app_tools = self.app_schemas(session);
                 opened_app = false;
@@ -1502,10 +1514,9 @@ impl Agent {
             }
             // Code mode: every call the program makes comes back through this function.
             if name == crate::code_mode::RUN_PROGRAM && self.cfg.agent.code_mode {
-                let (text, settled) = self.run_program(&args, ctx, &call.id, sink).await;
-                let tainted = crate::context_arch::text_is_outside(&text);
-                let text = self.present_tool_output(ctx, name, &text, tainted).await;
-                return Done::clean(text, settled);
+                let (text, settled, outside) = self.run_program(&args, ctx, &call.id, sink).await;
+                let text = self.present_tool_output(ctx, name, &text, outside).await;
+                return Done { text, settled, outside };
             }
             let Some(tool) = self.tools.get(name) else {
                 let text = crate::slips::unknown_tool(name, &self.tools.names());
@@ -1525,7 +1536,7 @@ impl Agent {
             // So is a change of Heron's own settings the owner did not ask for here.
             if name == crate::own_settings::TOOL {
                 if let Some(refusal) = crate::own_settings::refusal(&args, ctx).await {
-                    self.audit(&ctx.session_id, name, &redact_secrets(&preview(&call.function.arguments, 600)), "refused", &refusal, ctx.tainted.load(std::sync::atomic::Ordering::SeqCst));
+                    self.audit(&ctx.session_id, name, &crate::util::clean_preview(&call.function.arguments, 600), "refused", &refusal, ctx.tainted.load(std::sync::atomic::Ordering::SeqCst));
                     return Done::clean(refusal, Settled::Refused);
                 }
             }
@@ -1535,7 +1546,7 @@ impl Agent {
             // Read per call, so a delegate (which shares the session id) and a ceiling the owner
             // lowers mid-run both hold.
             let narrowing = crate::agents::narrowing_for_session(&self.store, &ctx.session_id);
-            let audit_args = redact_secrets(&preview(&call.function.arguments, 600));
+            let audit_args = crate::util::clean_preview(&call.function.arguments, 600);
             let tainted = ctx.tainted.load(std::sync::atomic::Ordering::SeqCst);
             let args_hash = crate::journal::args_hash(&args);
             let gate = if risk.mutates() { crate::journal::pending_ask_again(&ctx.store, &ctx.cfg.home, &ctx.session_id, name, &args_hash) } else { None };
@@ -1640,6 +1651,21 @@ impl Agent {
                     }
                 }
             };
+            // The Mac may ask about the folder itself. That question is on its screen, so whoever is on
+            // the phone is told where to answer it.
+            let places = crate::mac_folders::places(tool.as_ref(), &args, ctx);
+            let asking = format!("{}-mac", call.id);
+            let opened = crate::mac_folders::open(&places, |words| {
+                sink(match words {
+                    Some(words) => Event::ToolStart { id: asking.clone(), name: name.into(), summary: words.into(), risk },
+                    None => Event::ToolEnd { id: asking.clone(), name: name.into(), ok: true, preview: String::new() },
+                })
+            });
+            if let Err(text) = opened.await {
+                self.audit(&ctx.session_id, name, &audit_args, "not-run", &text, tainted);
+                return Done::clean(format!("Error: {text}"), Settled::Failed);
+            }
+
             if decision != "allowed" {
                 if let Some(surface) = self.approver.approval_surface() {
                     crate::capability_gate::note_approval_surface(&ctx.session_id, surface);
@@ -1726,6 +1752,7 @@ impl Agent {
                     || fetched
                     || (name == crate::browser::page_check::TOOL && crate::browser::page_check::shows_outside_content(&args))
                     || crate::vm::shell_output_is_untrusted(name, ctx.cfg.agent.shell_target())
+                    || (name == "request_evolution" && crate::evolution::tool::shows_research(&raw))
                     || (name == "upcoming_events" && crate::sources::upcoming_listing_is_untrusted(&raw))
                     || (name == "task_list" && crate::tools::personal::lists_outside_tasks(&raw))
                     || (name == "work_status" && crate::pieces::shows_outside_content(&raw))
@@ -1748,7 +1775,9 @@ impl Agent {
                 (false, true) => format!("Error: {}", wrap_untrusted(name, &shown)),
                 (false, false) => format!("Error: {shown}"),
             };
-            self.audit(&ctx.session_id, name, &audit_args, credential_decision(risk, decision), &redact_secrets(&preview(&text, 300)), tainted);
+            // What a stored-credential call returned is not copied into the log, only that it ran.
+            let recorded = if ok && matches!(risk, Effect::SensitiveRead | Effect::SensitiveWrite) { format!("[not recorded: {} characters]", text.chars().count()) } else { crate::util::clean_preview(&text, 300) };
+            self.audit(&ctx.session_id, name, &audit_args, credential_decision(risk, decision), &recorded, tainted);
             if ok {
                 if let Some(run) = current_run() {
                     let _ = crate::runs::note(&ctx.store, &run.run_id, &ctx.session_id, name, &summary);
@@ -3558,6 +3587,34 @@ pub(crate) mod tests {
         assert!(audit.iter().all(|a| !a.result.contains("BEGIN") && !a.result.contains("oauth_token")));
     }
 
+    /// What an approved credential read returned stays out of the audit log.
+    #[tokio::test]
+    async fn the_audit_log_keeps_no_text_of_a_credential_that_was_read() {
+        struct Yes;
+        #[async_trait::async_trait]
+        impl Approver for Yes {
+            fn live(&self) -> bool {
+                true
+            }
+
+            async fn approve(&self, _: &ApprovalRequest) -> Approval {
+                Approval::Once
+            }
+        }
+        let ws = tempfile::tempdir().unwrap();
+        // Made-up text in the shape of a key file; nothing real is read.
+        let body = "bm90IGEgcmVhbCBrZXk".repeat(30);
+        std::fs::write(ws.path().join("id_ed25519"), format!("-----BEGIN OPENSSH PRIVATE KEY-----\n{body}\n-----END OPENSSH PRIVATE KEY-----\n")).unwrap();
+        let path = ws.path().join("id_ed25519").to_string_lossy().to_string();
+        let llm = ScriptedLlm::new(vec![ScriptedLlm::tool_call("read_file", json!({"path": path})), Message::assistant("Read.")]);
+        let (agent, _) = agent_with(llm, Mode::Ask, Arc::new(Yes), ws.path());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        agent.run_turn(&mut s, "read the key", &null_sink()).await.unwrap();
+        let audit = agent.store.audit_log(10).unwrap();
+        assert!(audit.iter().any(|a| a.decision == "approved-credential"), "{:?}", audit.iter().map(|a| &a.decision).collect::<Vec<_>>());
+        assert!(audit.iter().all(|a| !a.result.contains("bm90IGEg") && !a.args.contains("bm90IGEg")), "{:?}", audit.iter().map(|a| &a.result).collect::<Vec<_>>());
+    }
+
     /// "Always" on a read outside the working folder stores one folder grant, which then covers the
     /// folder's other files and nothing else.
     #[tokio::test]
@@ -3714,6 +3771,29 @@ pub(crate) mod tests {
         repair_transcript(&mut copy);
         assert_eq!(copy, s.messages, "compaction must not orphan tool messages");
         assert_eq!(agent.store.session_summary(&s.id).as_deref(), Some(summary));
+    }
+
+    /// The turn that shortens the conversation still shows the model what was put aside.
+    #[tokio::test]
+    async fn the_model_is_shown_the_summary_in_the_turn_that_makes_it() {
+        let ws = tempfile::tempdir().unwrap();
+        let (mut agent, llm) = agent_with(ScriptedLlm::new(vec![Message::assistant("here you go")]), Mode::Auto, Arc::new(DenyAll), ws.path());
+        let mut cfg = (*agent.cfg).clone();
+        cfg.agent.context_tokens = 400;
+        agent.cfg = Arc::new(cfg);
+        let mut s = Session::create(&agent.store, "").unwrap();
+        for i in 0..6 {
+            s.messages.push(Message::user(format!("question {i} about the harbour {}", "x".repeat(300))));
+            s.messages.push(Message::assistant(format!("answer {i}")));
+        }
+        assert!(s.summary.is_none());
+        agent.run_turn(&mut s, "and what did I ask first?", &null_sink()).await.unwrap();
+        let summary = s.summary.clone().expect("this turn shortened the conversation");
+        let sent = &llm.requests.lock().unwrap()[0];
+        assert_eq!(sent.messages[0].role, "system");
+        assert!(sent.messages[0].text().contains("question 0 about the harbour"), "the summary is in the prompt of the same turn");
+        assert!(sent.messages.len() < 13, "older messages were put aside: {}", sent.messages.len());
+        assert!(summary.contains("question 0"));
     }
 
     #[tokio::test]

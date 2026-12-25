@@ -154,6 +154,9 @@ fn parse_link(link: &str) -> Result<Share, String> {
     Ok(Share::Link { name: host, url })
 }
 
+/// A password export dropped into the chat would be sent to the model with every password in it.
+const EXPORT: &str = "That file holds passwords, so Heron did not send it. Drop it on the Passwords page instead, where it stays on this computer.";
+
 fn check_text(name: &str, text: &str) -> Result<(), String> {
     if text.chars().count() > MAX_TEXT_CHARS {
         return Err(format!("{name} is too long to share. The limit is {MAX_TEXT_CHARS} characters. Put the file in the working folder and ask an agent to read it there."));
@@ -176,12 +179,18 @@ pub fn parse(list: &[serde_json::Value]) -> Result<Vec<Share>, String> {
             let name = clean_name(&wire.name);
             let text = wire.text.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
             if let Some(text) = &text {
+                if crate::login_import::looks_like_export(&name, text.as_bytes()) {
+                    return Err(EXPORT.into());
+                }
                 check_text(&name, text)?;
             }
             if wire.data.is_empty() {
                 return text.map(|text| Share::Text { name: name.clone(), text }).ok_or(format!("{name} is empty."));
             }
             let data = base64::engine::general_purpose::STANDARD.decode(wire.data.as_bytes()).map_err(|_| format!("{name} could not be read."))?;
+            if crate::login_import::looks_like_export(&name, &data) {
+                return Err(EXPORT.into());
+            }
             match sniff(&data) {
                 Some(mime) if mime.starts_with("image/") => {
                     if data.len() > MAX_IMAGE_BYTES {

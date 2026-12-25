@@ -860,6 +860,13 @@ async fn evolution_cannot_apply_itself_or_accept_a_remote_or_stale_approval() {
     let mut expired = candidate.clone();
     expired.approval_expires_at = now - 1;
     assert!(gate(&expired, &request, now).unwrap_err().message.contains("expired"));
+    let mut marked = request.clone();
+    marked.approval_tainted = true;
+    assert!(gate(&candidate, &marked, now).unwrap_err().message.contains("tainted approval"));
+    let mut other_nonce = request.clone();
+    other_nonce.nonce = "another-nonce".into();
+    assert!(gate(&candidate, &other_nonce, now).unwrap_err().message.contains("nonce"));
+    assert!(gate(&candidate, &request, now).is_ok(), "the request the refusals above start from is itself accepted");
 
     let dir = tempfile::tempdir().unwrap();
     let app = app_in(dir.path(), &[]).await;
@@ -867,18 +874,27 @@ async fn evolution_cannot_apply_itself_or_accept_a_remote_or_stale_approval() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let router = heron::server::router(app.clone(), "invariants-token".into());
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    // Served the way the product serves, with the caller's address, so each refusal below comes
+    // from the check it names and not from a missing address.
+    tokio::spawn(async move { axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap() });
     let client = reqwest::Client::new();
     let post = |body: serde_json::Value| {
         let client = client.clone();
-        async move { client.post(format!("http://{addr}/api/evolution/candidates/cand/accept")).header("x-heron-token", "invariants-token").json(&body).send().await.unwrap().status().as_u16() }
+        async move {
+            let resp = client.post(format!("http://{addr}/api/evolution/candidates/cand/accept")).header("x-heron-token", "invariants-token").json(&body).send().await.unwrap();
+            (resp.status().as_u16(), resp.text().await.unwrap())
+        }
     };
-    let body = serde_json::json!({ "approval_id": "cand", "diff_hash": candidate.approval_diff_hash, "surface": "Telegram", "nonce": "nonce-nonce", "timestamp": now, "approval_tainted": false });
-    assert_eq!(post(body).await, 403);
-    let mismatch = serde_json::json!({ "approval_id": "cand", "diff_hash": "abc", "surface": "Desktop", "nonce": "nonce-nonce", "timestamp": now });
-    assert_eq!(post(mismatch).await, 403);
-    let tainted = serde_json::json!({ "approval_id": "cand", "diff_hash": candidate.approval_diff_hash, "surface": "Desktop", "nonce": "nonce-nonce", "timestamp": now, "approval_tainted": true });
-    assert_eq!(post(tainted).await, 403);
+    let nonce = candidate.approval_nonce.clone();
+    let body = serde_json::json!({ "approval_id": "cand", "diff_hash": candidate.approval_diff_hash, "surface": "Telegram", "nonce": nonce, "timestamp": now, "approval_tainted": false });
+    let (status, text) = post(body).await;
+    assert!(status == 403 && text.contains("from the Heron window"), "{status} {text}");
+    let mismatch = serde_json::json!({ "approval_id": "cand", "diff_hash": "abc", "surface": "Desktop", "nonce": nonce, "timestamp": now });
+    let (status, text) = post(mismatch).await;
+    assert!(status == 403 && text.contains("diff hash"), "{status} {text}");
+    let tainted = serde_json::json!({ "approval_id": "cand", "diff_hash": candidate.approval_diff_hash, "surface": "Desktop", "nonce": nonce, "timestamp": now, "approval_tainted": true });
+    let (status, text) = post(tainted).await;
+    assert!(status == 403 && text.contains("tainted approval"), "{status} {text}");
 
     let home = dir.path().join("roll");
     let paths = heron::evolution::EvolutionPaths { home: home.clone(), repo: home.join("repo"), bundle: home.join("bundle") };
