@@ -349,7 +349,7 @@ struct LakeHome: View {
     private var marks: some View {
         LakePaced(world: world, still: still) {
             // The places are part of what is listed. SwiftUI doesn't work a row out again when only the world behind it moved.
-            let here = Set(world?.here ?? []), placed = bots.filter { here.contains($0.id) }.map { Placed(bot: $0, at: world?.spot($0.id, up: 1.72) ?? .zero) }
+            let here = Set(world?.here ?? []), placed = bots.filter { here.contains($0.id) }.map { Placed(bot: $0, at: world?.spot($0.id, up: 1.55) ?? .zero) }
             ZStack {
                 ForEach(placed) { one in
                     mark(one.bot).position(x: min(max(one.at.x, 84), max(84, size.width - 84)), y: one.at.y - 16)
@@ -389,7 +389,8 @@ struct LakeHome: View {
                 .foregroundStyle(Color(hex: 0x2B1F00)).background(Color(hex: 0xEDB92B), in: .capsule)
                 .frame(minHeight: 44).contentShape(.rect)
         }
-        .phaseAnimator([0.0, -7.0]) { $0.offset(y: still ? 0 : $1) } animation: { _ in .easeInOut(duration: 0.8) }
+        // Worked out from the time, like the place. An animation of its own would also slow down the way to a new place.
+        .offset(y: still ? 0 : 3.5 * (cos(Date.now.timeIntervalSinceReferenceDate * .pi / 0.8) - 1))
         .accessibilityLabel("\(name) needs your answer")
     }
 
