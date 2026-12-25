@@ -257,6 +257,8 @@ fn router(st: Arc<super::ServerState>) -> Router {
         .route("/today", get(super::watchers::get_today))
         .route("/office", get(super::office::get_office))
         .route("/jobs/finished", get(super::office::finished))
+        .route("/teams", get(super::team::list_teams).post(super::team::start_from_phone))
+        .route("/teams/{id}", get(super::team::get_team))
         .route("/looks", get(super::looks::list))
         .route("/looks/{id}", post(super::looks::wear))
         .route("/looks/{id}/describe", post(super::looks::describe))
@@ -551,7 +553,7 @@ pub(super) mod tests {
     async fn the_door_serves_a_paired_phone_and_only_what_is_meant_for_one() {
         let mac = mac(vec![], |_| {}).await;
         let phone = mac.pair().await;
-        for path in ["/phone", "/today", "/office", "/jobs/finished", "/looks", "/voices", "/sessions", "/approvals", "/approvals/live"] {
+        for path in ["/phone", "/teams", "/today", "/office", "/jobs/finished", "/looks", "/voices", "/sessions", "/approvals", "/approvals/live"] {
             assert_eq!(phone.send("GET", path, Value::Null).await.status(), 200, "{path}");
             for key in ["", "mac-token", "x"] {
                 assert_eq!(mac.call("GET", path, key, Value::Null).await.status(), 401, "{path} with {key:?}");
@@ -791,6 +793,99 @@ pub(super) mod tests {
         assert_eq!(jobs["latest"][0]["agent"], "heron");
     }
 
+    const FINISH: &str = "Ready.\n```team\n{\"finish\": true}\n```";
+
+    /// Two saved agents, and a Mac where nothing asks.
+    async fn team_mac(replies: Vec<Message>) -> Mac {
+        let mac = mac(replies, |c| c.permissions.mode = "yolo".into()).await;
+        mac.st.app.store.set_channel_ceiling(crate::permissions::PHONE_CALL, "yolo").unwrap();
+        for name in ["Willow", "Pip"] {
+            crate::agents::create(&mac.st.app.store, name, "", "yolo", vec![name.into()]).unwrap();
+        }
+        mac
+    }
+
+    async fn stopped(phone: &Paired<'_>, chat: &str) -> Value {
+        for _ in 0..500 {
+            let team = phone.json("GET", &format!("/teams/{chat}"), Value::Null).await;
+            if team["busy"] == false {
+                return team;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the team never stopped");
+    }
+
+    /// What waits for an answer now, once something does.
+    async fn asked(mac: &Mac, phone: &Paired<'_>) -> Value {
+        wait_for("a bot asks", || !mac.st.approvals.lock().unwrap().is_empty()).await;
+        phone.json("GET", "/approvals/live", Value::Null).await[0].clone()
+    }
+
+    #[tokio::test]
+    async fn a_team_from_the_phone_asks_first_even_where_the_mac_never_does() {
+        let mac = team_mac(vec![write("a.txt"), Message::assistant(FINISH), write("b.txt"), Message::assistant(FINISH), write("c.txt"), Message::assistant(FINISH)]).await;
+        let phone = mac.pair().await;
+        // Only the goal and the bots are read.
+        let made = phone.json("POST", "/teams", json!({"goal": " Write a ", "agents": ["willow", "heron", "willow"], "copy": true, "folder": "/", "roles": {"lead": 1, "builder": 1, "reviewer": 0, "researcher": 1}, "mode": "yolo"})).await;
+        let chat = made["session_id"].as_str().unwrap();
+        assert_eq!(mac.st.app.store.session_origin(chat).as_deref(), Some("phone"));
+        let ask = asked(&mac, &phone).await;
+        assert!(!mac.st.app.workspace.join("a.txt").exists());
+        assert_eq!(phone.send("POST", "/approve", json!({"id": ask["id"], "decision": "always"})).await.status(), 403);
+        assert_eq!(phone.send("POST", "/approve", json!({"id": ask["id"], "decision": "once"})).await.status(), 200);
+        let team = stopped(&phone, chat).await;
+        assert!(mac.st.app.workspace.join("a.txt").exists());
+        assert!(team["copy"].is_null(), "{team}");
+        let seen: Vec<_> = team["members"].as_array().unwrap().iter().map(|m| (m["name"].as_str().unwrap(), m["character"].as_str().unwrap(), m["look"]["body"].is_string())).collect();
+        assert_eq!(seen, [("Willow", "willow", true), ("Heron's model", "heron", true)]);
+        assert_eq!(phone.json("GET", "/teams", Value::Null).await["teams"][0]["session_id"], chat);
+
+        // A message is held the same way, whoever it calls.
+        let (events, answers) = phone.chat(json!({"message": "Heron's model, write b", "session_id": chat}), "deny").await;
+        assert_eq!(answers, [200], "{events:?}");
+        let turn = events.iter().find(|e| e["type"] == "team_turn").unwrap();
+        assert_eq!(turn["bot"], "Heron's model");
+        assert!(!mac.st.app.workspace.join("b.txt").exists());
+
+        // Work asked for at the Mac afterwards goes by the Mac's own settings again.
+        drop(super::super::team::message(&mac.st, chat, "write c", vec![], false));
+        stopped(&phone, chat).await;
+        assert!(mac.st.app.workspace.join("c.txt").exists());
+    }
+
+    /// A team at work on something from the Mac drops to the phone's ceiling once a phone has a say.
+    #[tokio::test]
+    async fn a_phone_message_holds_the_rest_of_a_macs_team_run() {
+        let slow = ScriptedLlm::tool_call("shell", json!({"command": "sleep 1"}));
+        let mac = team_mac(vec![slow, Message::assistant("Started."), write("a.txt"), Message::assistant(FINISH), Message::assistant(FINISH)]).await;
+        let phone = mac.pair().await;
+        let picks = ["willow", "pip"].map(|id| crate::team::Pick { agent: Some(id.into()), account: None }).to_vec();
+        let (chat, _) = super::super::team::start(&mac.st, "Go", Some(picks), None, true, None).await.unwrap();
+        let said = phone.send("POST", "/chat", json!({"message": "write a", "session_id": chat})).await;
+        assert_eq!(said.status(), 200);
+        let ask = asked(&mac, &phone).await;
+        assert_eq!(ask["session_id"], chat.as_str());
+        assert!(!mac.st.app.workspace.join("a.txt").exists());
+        assert_eq!(phone.send("POST", "/approve", json!({"id": ask["id"], "decision": "deny"})).await.status(), 200);
+        stopped(&phone, &chat).await;
+        assert!(!mac.st.app.workspace.join("a.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn a_phone_picks_two_to_four_bots_that_exist() {
+        let mac = team_mac(vec![]).await;
+        let phone = mac.pair().await;
+        for (goal, agents) in [("", json!(["willow", "pip"])), ("Go", json!([])), ("Go", json!(["willow", "willow"])), ("Go", json!(["willow", "nobody"])), ("Go", json!(["willow", "account:x"])), ("Go", json!(["heron", "willow", "pip", "a", "b"]))] {
+            let refused = phone.send("POST", "/teams", json!({"goal": goal, "agents": agents})).await;
+            let expected = if agents[1] == "nobody" || agents[1] == "account:x" { 404 } else { 400 };
+            assert_eq!(refused.status(), expected, "{goal} {agents}");
+        }
+        assert!(mac.st.app.store.list_sessions(10, true).unwrap().is_empty(), "nothing is left behind");
+        assert_eq!(phone.send("GET", "/teams/none", Value::Null).await.status(), 404);
+        assert_eq!(phone.send("POST", "/teams/plan", json!({})).await.status(), 405);
+    }
+
     /// Words said on a call are never the owner's typing, wherever the ceiling for phones stands.
     #[tokio::test]
     async fn a_call_from_the_phone_asks_before_it_changes_anything() {
@@ -807,7 +902,7 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn a_phone_message_never_waits_in_a_busy_conversation_and_never_reaches_a_team() {
+    async fn a_phone_message_never_waits_in_a_busy_conversation() {
         let mac = mac(vec![], |_| {}).await;
         let phone = mac.pair().await;
         let sid = mac.st.app.store.create_session("At the Mac", "user").unwrap();

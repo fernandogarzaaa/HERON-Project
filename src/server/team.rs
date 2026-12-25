@@ -5,7 +5,7 @@
 //! turns inside it.
 
 use super::*;
-use crate::agent::{Event, EventSink, Session};
+use crate::agent::{Event, EventSink, Origin, Session};
 use crate::accounts::SETTINGS;
 use crate::llm::Message;
 use crate::team::{Pick, Status, Step, Team};
@@ -26,12 +26,16 @@ fn failed(e: anyhow::Error) -> super::ApiError {
 /// words are then not taken as the owner's typing. With `copy` the team works in its own copy of the
 /// git project at that folder, which its chat owns; when one can't be made, no team is started.
 pub(crate) async fn start(st: &Arc<super::ServerState>, goal: &str, picks: Option<Vec<Pick>>, roles: Option<[usize; 4]>, owner_asked: bool, copy: Option<std::path::PathBuf>) -> Result<(String, String)> {
+    start_as(st, goal, picks, roles, if owner_asked { Origin::User } else { Origin::Proactive }, copy).await
+}
+
+async fn start_as(st: &Arc<super::ServerState>, goal: &str, picks: Option<Vec<Pick>>, roles: Option<[usize; 4]>, origin: Origin, copy: Option<std::path::PathBuf>) -> Result<(String, String)> {
     let cfg = st.app.cfg();
     let picks = match picks.filter(|p| !p.is_empty()) {
         Some(p) => p,
         None => crate::team::suggest(&cfg, &st.app.store)?,
     };
-    let team = crate::team::create(&cfg, &st.app.store, goal, &picks, roles, owner_asked)?;
+    let team = crate::team::create(&cfg, &st.app.store, goal, &picks, roles, origin)?;
     let note = match copy {
         Some(folder) => {
             let (state, team, goal) = (st.clone(), team.clone(), goal.to_string());
@@ -40,12 +44,15 @@ pub(crate) async fn start(st: &Arc<super::ServerState>, goal: &str, picks: Optio
         }
         None => None,
     };
-    st.app.store.audit(&team.session, "team.start", &team.members.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", "), if owner_asked { "user-local" } else { "accepted" }, "");
+    st.app.store.audit(&team.session, "team.start", &team.members.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", "), match origin { Origin::Proactive => "accepted", Origin::Phone => "phone", _ => "user-local" }, "");
+    if origin == Origin::Phone {
+        crate::team::note_phone(&st.app.store, &team.session)?;
+    }
     st.app.store.append_message(&team.session, &Message::user(goal))?;
     if let Some(note) = note {
         save_post(st, &team.session, &format!("**Heron**\n\n{note}"))?;
     }
-    let run_id = launch(st, &team.session).ok_or_else(|| anyhow::anyhow!("The team is already working."))?;
+    let run_id = launch(st, &team.session, origin == Origin::Phone).ok_or_else(|| anyhow::anyhow!("The team is already working."))?;
     Ok((team.session, run_id))
 }
 
@@ -72,12 +79,15 @@ fn own_copy(st: &super::ServerState, team: &Team, folder: &std::path::Path, goal
     }
 }
 
-/// Start a run on the team's chat. None when one is going.
-fn launch(st: &Arc<super::ServerState>, chat: &str) -> Option<String> {
+/// Start a run on the team's chat. None when one is going. `phone`: a phone asked, and is told when it ends.
+fn launch(st: &Arc<super::ServerState>, chat: &str, phone: bool) -> Option<String> {
     let run_id = crate::events::new_run_id();
     let mut running = st.running.lock().unwrap();
     if running.contains_key(chat) {
         return None;
+    }
+    if phone {
+        st.phones.note_run(&run_id);
     }
     st.app.publish_run_start(chat, &run_id);
     let handle = tokio::spawn(run(st.clone(), chat.to_string(), run_id.clone()));
@@ -86,13 +96,17 @@ fn launch(st: &Arc<super::ServerState>, chat: &str) -> Option<String> {
 }
 
 /// The owner wrote in a team chat. A working team gets it at its next turn; otherwise it sets the
-/// team to work again. Either way the answer is the run's event stream.
-pub(super) fn message(st: &Arc<super::ServerState>, chat: &str, text: &str, shared: Vec<crate::senses::Share>) -> std::result::Result<Response, super::ApiError> {
+/// team to work again. Either way the answer is the run's event stream. What a `phone` wrote
+/// holds every bot to the phone's ceiling from its next turn to the end of the run.
+pub(super) fn message(st: &Arc<super::ServerState>, chat: &str, text: &str, shared: Vec<crate::senses::Share>, phone: bool) -> std::result::Result<Response, super::ApiError> {
     let events = st.app.events.subscribe(None);
     let said = if shared.is_empty() { text.to_string() } else { format!("{text}\n\n{}", crate::senses::listing(&shared)) };
     let joined = {
         // Under the lock, so the run cannot end between looking for messages and this one.
         let running = st.running.lock().unwrap();
+        if phone {
+            crate::team::note_phone(&st.app.store, chat)?;
+        }
         if !shared.is_empty() {
             // Each bot gets it at its next turn, in the form its own model takes.
             for member in crate::team::load(&st.app.store, chat)?.iter().flat_map(|t| &t.members) {
@@ -109,12 +123,15 @@ pub(super) fn message(st: &Arc<super::ServerState>, chat: &str, text: &str, shar
     let mut opening = None;
     let run_id = match joined {
         Some(run_id) => {
+            if phone {
+                st.phones.note_run(&run_id);
+            }
             // This answer starts in the middle of a run, so it names the run itself.
             opening = Some(Ok(axum::response::sse::Event::default().data(json!({"type": "session", "id": chat, "session_id": chat, "run_id": run_id}).to_string())));
             st.app.events.publish(chat, &run_id, json!({"type": "team_message", "text": said}));
             run_id
         }
-        None => match launch(st, chat) {
+        None => match launch(st, chat, phone) {
             Some(run_id) => run_id,
             None => return Ok(super::chat::session_busy()),
         },
@@ -206,6 +223,8 @@ async fn turns(st: &Arc<super::ServerState>, chat: &str, run_id: &str, sink: &Ev
     let cfg = st.app.cfg();
     let mut team = crate::team::load(store, chat)?.ok_or_else(|| anyhow::anyhow!("This team is gone."))?;
     team.status = Status::Working;
+    // The owner's messages from here on are this run's to answer.
+    let first = team.answered;
     let usage: Arc<Mutex<crate::llm::Usage>> = Default::default();
     let mut limits = crate::team::Limits::default();
     let mut refused: Vec<Vec<String>> = vec![vec![]; team.members.len()];
@@ -238,7 +257,7 @@ async fn turns(st: &Arc<super::ServerState>, chat: &str, run_id: &str, sink: &Ev
         let brief = team.brief(who, &step, &talk.messages, &std::mem::take(&mut refused[who]));
         team.members[who].seen = talk.messages.len();
         crate::team::save(store, &team)?;
-        let reply = take_turn(st, &mut team, who, &step, brief, run_id, sink, &usage, &tainted, &talk.seen_urls).await;
+        let reply = take_turn(st, &mut team, who, &step, brief, run_id, sink, &usage, &tainted, &talk.seen_urls, first).await;
         mark(&tainted)?;
         let reply = reply?;
 
@@ -320,6 +339,7 @@ async fn take_turn(
     usage: &Arc<Mutex<crate::llm::Usage>>,
     tainted: &Arc<AtomicBool>,
     seen_urls: &crate::tools::SeenUrls,
+    first: usize,
 ) -> Result<String> {
     let store = &st.app.store;
     let chat = team.session.clone();
@@ -346,8 +366,16 @@ async fn take_turn(
         session.seen_urls = seen_urls.clone();
         shared.extend(st.shared.lock().unwrap_or_else(|e| e.into_inner()).remove(&me.session).unwrap_or_default());
         session.shared = shared.clone();
+        // Looked up after everything this turn is given was taken, so nothing a phone sent is missed.
+        let phone = crate::team::phone_wrote_since(store, &chat, first)?;
+        if phone {
+            // A team's bots have the Mac's own standing in the egress checks, so they ask, whatever
+            // ceiling is saved for the phone.
+            agent.policy = st.app.channel_policy(crate::permissions::PHONE_CALL);
+            agent.policy.set_mode(crate::permissions::cap_mode(agent.policy.mode(), Mode::Ask));
+        }
         // The owner's own team does what they asked. One HERON proposed does not count as that.
-        let _asked = (store.session_origin(&chat).as_deref() == Some("user")).then(|| crate::mcp::AskedTurn::begin(&me.session));
+        let _asked = (!phone && store.session_origin(&chat).as_deref() == Some("user")).then(|| crate::mcp::AskedTurn::begin(&me.session));
         let (events, flush) = bot_sink(sink, crate::team::heading(&me, &model));
         let result = agent.run_turn(&mut session, &input, &events).await;
         flush();
@@ -432,6 +460,38 @@ async fn start_team(State(st): super::S, Json(b): Json<TeamBody>) -> std::result
     Ok((StatusCode::CREATED, Json(json!({"session_id": session_id, "run_id": run_id}))))
 }
 
+/// What a phone asks a team for. The folder and the roles are chosen at the Mac.
+#[derive(Deserialize)]
+pub(super) struct PhoneTeam {
+    goal: String,
+    /// Who works on it: ids of saved agents, or `heron`.
+    agents: Vec<String>,
+}
+
+/// Start a team from a paired phone. Its bots are held to the phone's ceiling.
+pub(super) async fn start_from_phone(State(st): super::S, Json(b): Json<PhoneTeam>) -> std::result::Result<(StatusCode, Json<Value>), super::ApiError> {
+    let goal = b.goal.trim();
+    if goal.is_empty() {
+        return Err(super::bad("Say what the team should do."));
+    }
+    if crate::risk_notice::blocks(&st.app.store) {
+        return Err(super::ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
+    }
+    let mut picks: Vec<Pick> = vec![];
+    for id in b.agents {
+        let pick = if id == "heron" { Pick { agent: None, account: Some(SETTINGS.into()) } } else { Pick { agent: Some(id), account: None } };
+        if !picks.contains(&pick) {
+            picks.push(pick);
+        }
+    }
+    let size = crate::team::MIN_MEMBERS..=crate::team::MAX_MEMBERS;
+    if !size.contains(&picks.len()) {
+        return Err(super::bad(&format!("Pick {} to {} bots.", size.start(), size.end())));
+    }
+    let (session_id, run_id) = start_as(&st, goal, Some(picks), None, Origin::Phone, None).await.map_err(failed)?;
+    Ok((StatusCode::CREATED, Json(json!({"session_id": session_id, "run_id": run_id}))))
+}
+
 fn team_json(st: &super::ServerState, mut team: Team) -> Value {
     let busy = st.running.lock().unwrap().contains_key(&team.session);
     // A run that was stopped, or a Heron that quit, leaves "working" behind.
@@ -439,12 +499,19 @@ fn team_json(st: &super::ServerState, mut team: Team) -> Value {
         team.status = Status::Stopped;
     }
     let (cfg, store) = (st.app.cfg(), &st.app.store);
+    let agents = crate::agents::list(store).unwrap_or_default();
     let so_far = busy.then(|| st.app.events.text_since(&team.session, team.turn_after));
     let members: Vec<Value> = team
         .members
         .iter()
         .map(|m| {
-            json!({"name": m.name, "agent": m.agent, "roles": m.roles, "model": crate::team::model_of(&cfg, store, m), "account": m.current_account(),
+            let character = super::office::character(m);
+            let look = match agents.iter().find(|a| a.id == character) {
+                Some(agent) => agent.look(),
+                None if character == "heron" => crate::looks::heron(store),
+                None => crate::looks::Look::from_seed(&m.name),
+            };
+            json!({"name": m.name, "agent": m.agent, "character": character, "look": look, "roles": m.roles, "model": crate::team::model_of(&cfg, store, m), "account": m.current_account(),
                 "account_name": crate::team::account_name(store, m.current_account()), "standing_in": m.covering.is_some()})
         })
         .collect();
@@ -453,13 +520,13 @@ fn team_json(st: &super::ServerState, mut team: Team) -> Value {
         "turn_text": so_far.as_ref().map(|s| &s.0), "seq": so_far.as_ref().map(|s| s.1), "members": members, "tasks": team.tasks})
 }
 
-async fn get_team(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
+pub(super) async fn get_team(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
     let team = crate::team::load(&st.app.store, &id)?.ok_or_else(|| super::ApiError(StatusCode::NOT_FOUND, "That is not a team's chat.".into()))?;
     Ok(Json(team_json(&st, team)))
 }
 
 /// Every team, the one that changed last first.
-async fn list_teams(State(st): super::S) -> super::ApiResult {
+pub(super) async fn list_teams(State(st): super::S) -> super::ApiResult {
     let mut teams = vec![];
     for s in st.app.store.list_sessions(500, false)? {
         if let Ok(Some(team)) = crate::team::load(&st.app.store, &s.id) {

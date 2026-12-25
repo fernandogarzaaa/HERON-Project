@@ -13,6 +13,7 @@ pub mod check;
 pub mod roles;
 
 use crate::accounts::SETTINGS;
+use crate::agent::Origin;
 use crate::config::Config;
 use crate::llm::Message;
 use crate::store::Store;
@@ -138,6 +139,21 @@ fn key(session: &str) -> String {
     format!("team:{session}")
 }
 
+fn phone_key(session: &str) -> String {
+    format!("team_phone:{session}")
+}
+
+/// Note that the next message of a team chat comes from a paired phone. Called before it is saved, so
+/// nobody reads the message without the note.
+pub fn note_phone(store: &Store, session: &str) -> Result<()> {
+    store.kv_set(&phone_key(session), &store.load_messages(session)?.len().to_string())
+}
+
+/// Whether a phone wrote any message from number `from` on. A note that can't be read counts as yes.
+pub fn phone_wrote_since(store: &Store, session: &str, from: usize) -> Result<bool> {
+    Ok(store.kv_read(&phone_key(session))?.is_some_and(|at| at.parse::<usize>().map_or(true, |at| at >= from)))
+}
+
 /// What names a bot's voice when it is a model account and no named agent: this, then the account's id.
 pub const ACCOUNT_SPEAKER: &str = "account:";
 
@@ -232,9 +248,9 @@ pub fn assign(bots: &[Candidate]) -> Result<[usize; 4]> {
 }
 
 /// Make the team, its chat and its bots' own conversations. `roles` is the owner's choice, in
-/// [`ROLES`] order; without it Heron assigns them. `owner_asked` is false for work Heron proposed.
-pub fn create(cfg: &Config, store: &Store, goal: &str, picks: &[Pick], roles: Option<[usize; 4]>, owner_asked: bool) -> Result<Team> {
-    use crate::agent::{Origin, Session};
+/// [`ROLES`] order; without it Heron assigns them. `origin` says who asked for the work.
+pub fn create(cfg: &Config, store: &Store, goal: &str, picks: &[Pick], roles: Option<[usize; 4]>, origin: Origin) -> Result<Team> {
+    use crate::agent::Session;
     let bots = picks.iter().map(|p| candidate(cfg, store, p)).collect::<Result<Vec<_>>>()?;
     let best = assign(&bots)?;
     let pick = roles.unwrap_or(best);
@@ -245,7 +261,7 @@ pub fn create(cfg: &Config, store: &Store, goal: &str, picks: &[Pick], roles: Op
         bail!("The builder cannot review their own work. Choose another reviewer.");
     }
     let title = crate::util::preview(goal, 60);
-    let chat = Session::create_with_origin(store, &title, if owner_asked { Origin::User } else { Origin::Proactive })?;
+    let chat = Session::create_with_origin(store, &title, origin)?;
     let mut members: Vec<Member> = vec![];
     for (i, bot) in bots.into_iter().enumerate() {
         let mut name = bot.name.clone();
@@ -402,10 +418,11 @@ impl Team {
         })
     }
 
-    /// The bot a message starts by naming (`@Gemini look at this`).
+    /// The bot a message starts by naming (`@Gemini look at this`, or `Gemini, look at this`).
     fn addressed(&self, text: &str) -> Option<usize> {
-        let text = text.trim_start().strip_prefix('@')?.to_lowercase();
-        let named = |name: &str| text.strip_prefix(&name.to_lowercase()).is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric()));
+        let text = text.trim_start().to_lowercase();
+        let (text, at) = text.strip_prefix('@').map_or((text.as_str(), false), |rest| (rest, true));
+        let named = |name: &str| text.strip_prefix(&name.to_lowercase()).is_some_and(|rest| if at { !rest.starts_with(|c: char| c.is_alphanumeric()) } else { rest.starts_with([',', ':']) });
         let mut order: Vec<usize> = (0..self.members.len()).collect();
         order.sort_by_key(|i| std::cmp::Reverse(self.members[*i].name.len()));
         order.into_iter().find(|i| named(&self.members[*i].name)).or_else(|| ROLES.iter().find(|r| named(r.name())).map(|r| self.role(*r)))
@@ -761,7 +778,7 @@ mod tests {
     fn the_owner_can_speak_to_one_bot() {
         let mut t = team();
         t.apply(0, report(r#"{"tasks": [{"title": "a", "owner": "GPT"}]}"#));
-        for (said, who) in [("@Gemini what did you find?", 2), ("@builder stop", 1), ("@GPTs are fun", 0), ("go on", 0)] {
+        for (said, who) in [("@Gemini what did you find?", 2), ("@builder stop", 1), ("@GPTs are fun", 0), ("go on", 0), ("Gemini, look at this", 2), ("Gemini is fun", 0)] {
             assert_eq!(t.next(Some(said)), (who, Step::Answer), "{said}");
         }
     }
@@ -808,16 +825,21 @@ mod tests {
         let store = Store::in_memory().unwrap();
         let cfg = Config::default();
         let two = [Pick::default(), Pick::default()];
-        assert!(create(&cfg, &store, "g", &two[..1], None, true).is_err());
-        assert!(create(&cfg, &store, "g", &two, Some([0, 1, 1, 0]), true).is_err(), "the builder cannot review");
-        let t = create(&cfg, &store, "Build it", &two, None, true).unwrap();
+        assert!(create(&cfg, &store, "g", &two[..1], None, Origin::User).is_err());
+        assert!(create(&cfg, &store, "g", &two, Some([0, 1, 1, 0]), Origin::User).is_err(), "the builder cannot review");
+        let t = create(&cfg, &store, "Build it", &two, None, Origin::User).unwrap();
         assert_eq!(t.members[1].name, "Heron's model 2");
         assert!(t.members.iter().all(|m| !m.roles.is_empty()));
         store.append_message(&t.session, &Message::user("hi")).unwrap();
         assert_eq!(store.list_sessions(10, true).unwrap().len(), 1, "only the team chat is listed");
         assert!(prompt_block(&store, &t.members[0].session).unwrap().contains(&t.members[1].name));
         assert!(prompt_block(&store, &t.session).is_none());
+        note_phone(&store, &t.session).unwrap();
+        assert!(phone_wrote_since(&store, &t.session, 1).unwrap() && !phone_wrote_since(&store, &t.session, 2).unwrap());
+        store.kv_set(&phone_key(&t.session), "?").unwrap();
+        assert!(phone_wrote_since(&store, &t.session, 9).unwrap(), "a note that can't be read holds the team back");
         store.delete_session(&t.session).unwrap();
+        assert!(!phone_wrote_since(&store, &t.session, 0).unwrap());
         assert!(!is_team(&store, &t.session) && t.members.iter().all(|m| store.resolve_session(&m.session).is_err() && prompt_block(&store, &m.session).is_none()));
     }
 }
