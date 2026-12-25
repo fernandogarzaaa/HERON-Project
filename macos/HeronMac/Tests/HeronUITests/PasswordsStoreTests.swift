@@ -1,5 +1,5 @@
 import XCTest
-import HeronCore
+@testable import HeronCore
 @testable import HeronUI
 
 /// The Passwords page. The logins here are made up.
