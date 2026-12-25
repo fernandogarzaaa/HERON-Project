@@ -15,7 +15,7 @@
 - Every conversation now has a browser tab of its own, so several can browse at the same time without getting in each other's way.
 - Backups made by Heron 0.3.1 and older restore with their conversations readable.
 - On Linux with bubblewrap, commands are held in more tightly. They no longer see saved logins of the AI tools and of `gh`, npm and PyPI, shell history, secret files in the working folder (such as `.env`, unless git already has them), or the sockets of your login session and of Docker. They cannot change a repository's git hooks or configuration. A server's folder declared for both reading and writing is now writable there.
-- The Mac app's approval card names the file and says where it is, promises undo only where there is one, and says so when an action was too long to show whole. Return no longer allows a command, or anything after outside content, and the card ignores Return and Esc for its first second, so a message you are typing never answers it.
+- The Mac app's approval card names the file and says where it is, promises undo only where there is one, and says so when an action was too long to show whole.
 - Links in the Mac app ask first and name the site they really lead to. Only web pages open.
 - Copies of a project are made and merged git's own way, with the files as they are.
 - Reading a web page or an HTML mail stays quick and safe however deeply its tags are nested. Very deep parts keep their words and lose their layout. Heron says so when it could not read a page to the end.
@@ -28,6 +28,7 @@
 - Set how much Heron may spend. On the Usage page, and in Settings › Usage in the Mac app, limit the cost of the models you pay for by use: per day and per month in total, and per month for each bot. Heron tells you when 80% is spent, and stops with a clear message when all of it is. The amounts are estimates from the providers' published prices. Subscriptions and models on your own computer are not counted ([docs/features/spending-limits.md](docs/features/spending-limits.md)).
 - Connect a model with just an API key. Paste it on the Agents screen (web and Mac): Heron checks it, picks a good model and says when it works.
 - Approvals show the whole action: every argument of a connected tool, all of an edit, and the files a command uses. If a file changes or the action becomes riskier while a request waits, Heron does nothing and asks again with what it would do now. Each conversation has its own requests, and the runs of one job share theirs.
+- Return no longer allows an approval, on the Mac or in the browser: you choose the button yourself. On the Mac, Escape means "Don't allow", and the card ignores keys for its first second, so a message you are typing never answers it. It also says when a long action continues below.
 - Reminders, jobs and automations asked for from a phone or a chat account are allowed at your computer, or in the iPhone app with Face ID. A phone can still allow notes, tasks and files in the working folder.
 - Tasks worded by outside content are marked "from outside content". Heron counts them but does not follow them as its own notes. Editing the title or notes yourself removes the mark.
 - What a command brings from the internet, or another computer prints, counts as outside content, as a web page does. So changes and sends after it ask first.

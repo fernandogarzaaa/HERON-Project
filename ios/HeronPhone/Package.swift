@@ -13,11 +13,12 @@ let package = Package(
     ],
     dependencies: [
         .package(path: "../../shared/HeronAvatar"),
+        .package(path: "../../shared/HeronPlaces"),
     ],
     targets: [
         .target(name: "HeronPush"),
         .target(name: "HeronGlance"),
-        .target(name: "HeronPhone", dependencies: ["HeronPush", "HeronGlance", .product(name: "HeronAvatar", package: "HeronAvatar")], resources: [.copy("Voices")]),
+        .target(name: "HeronPhone", dependencies: ["HeronPush", "HeronGlance", .product(name: "HeronAvatar", package: "HeronAvatar"), .product(name: "HeronPlaces", package: "HeronPlaces")], resources: [.copy("Voices")]),
         .testTarget(name: "HeronPhoneTests", dependencies: ["HeronPhone", "HeronPush", "HeronGlance"]),
     ]
 )

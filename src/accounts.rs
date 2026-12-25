@@ -96,7 +96,7 @@ pub fn companies(store: &Store, cfg: &Config) -> Result<Vec<String>> {
     Ok(names)
 }
 
-fn company(provider: &str, base_url: &str) -> Option<String> {
+pub(crate) fn company(provider: &str, base_url: &str) -> Option<String> {
     if let Some(spec) = spec_for(provider) {
         return Some(match spec.id {
             "claude-cli" => "Anthropic".into(),
