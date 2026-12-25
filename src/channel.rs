@@ -289,6 +289,19 @@ fn open_private_spool_file(path: &Path) -> Result<std::fs::File> {
 
 impl ChannelStore {
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_as(path, true)
+    }
+
+    /// Delete everything the queue holds for one account, and for the accounts whose id starts
+    /// with it and a colon. Deleting reads no text, so this works even when the key can't be read.
+    pub fn remove_account(path: &Path, kind: ChannelKind, account: &str) -> Result<()> {
+        let queue = Self::open_as(path, false)?;
+        queue.purge_account(kind, account)?;
+        queue.purge_outbox_account_prefix(kind, &format!("{account}:"))?;
+        Ok(())
+    }
+
+    fn open_as(path: &Path, needs_key: bool) -> Result<Self> {
         crate::test_isolation::refuse_real_data_dir(path);
         let parent = path
             .parent()
@@ -307,7 +320,11 @@ impl ChannelStore {
         let path = parent.join(filename);
         // Without the key nothing here can be sealed or read, and a queue opened that way would
         // store new text plain and give up the messages it holds. So it does not open.
-        let text_key = Some(crate::config::Config::database_key(&parent).context("the message queue was not opened, because the database key could not be read")?);
+        let text_key = match crate::config::Config::database_key(&parent) {
+            Ok(key) => Some(key),
+            Err(err) if needs_key => return Err(err.context("the message queue was not opened, because the database key could not be read")),
+            Err(_) => None,
+        };
         // Never follow a pre-existing symlink to an arbitrary database or
         // chmod another file through a symlinked channels.db path.
         match std::fs::symlink_metadata(&path) {
@@ -1916,6 +1933,29 @@ mod tests {
         let due = store.due(ChannelKind::Telegram, "bot-1", 100, 5).unwrap();
         assert_eq!(due.len(), 1, "the message is still there");
         assert_eq!(due[0].text, "for your eyes only");
+        drop(store);
+
+        // Removing an account reads no text, so it works without the key and leaves the rest.
+        let third = folder("third");
+        std::fs::copy(&path, third.join("channels.db")).unwrap();
+        let path = third.join("channels.db");
+        {
+            let store = ChannelStore::open(&path).unwrap();
+            let mut other = owner();
+            other.account_id = "bot-1:epoch".into();
+            store.enqueue(&other, None, "under a pairing", "p", 100).unwrap();
+            other.account_id = "bot-2".into();
+            store.enqueue(&other, None, "someone else's", "q", 100).unwrap();
+        }
+        let fourth = folder("fourth");
+        std::fs::copy(&path, fourth.join("channels.db")).unwrap();
+        let path = fourth.join("channels.db");
+        test_vault::set_unreadable(&fourth, "heron_db_key", true);
+        ChannelStore::remove_account(&path, ChannelKind::Telegram, "bot-1").unwrap();
+        test_vault::set_unreadable(&fourth, "heron_db_key", false);
+        let store = ChannelStore::open(&path).unwrap();
+        assert_eq!(store.count_pending().unwrap(), 1, "only the other account's message is left");
+        assert_eq!(store.due(ChannelKind::Telegram, "bot-2", 100, 5).unwrap().len(), 1);
     }
 
     #[test]
