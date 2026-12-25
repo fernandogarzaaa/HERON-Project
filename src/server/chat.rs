@@ -482,6 +482,12 @@ pub(super) enum Turn {
     PullRequest,
     /// Heron started it by itself: `App::self_started_policy` and a token allowance apply.
     SelfStarted,
+    /// A piece of split work the owner approved (`pieces.rs`): the conversation's own policy and a
+    /// token allowance.
+    Piece,
+    /// Heron tells the conversation that split the work how it ended: as `SelfStarted`, and nothing
+    /// is learned from it.
+    Report,
 }
 
 pub(super) async fn run_chat(st: Arc<super::ServerState>, session: Session, message: String, run_id: String, turn: Turn) {
@@ -548,8 +554,10 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
             agent.policy.set_mode(crate::permissions::cap_mode(agent.policy.mode(), Mode::Ask));
         }
     }
-    if turn == Turn::SelfStarted {
+    if matches!(turn, Turn::SelfStarted | Turn::Report) {
         agent.policy = st.app.self_started_policy();
+    }
+    if matches!(turn, Turn::SelfStarted | Turn::Report | Turn::Piece) {
         agent.token_limit = Some(crate::team::MAX_TOKENS);
     }
     // Connected apps' look-ups run without asking only in a turn the owner typed (`AppRules::may_look`).
@@ -559,12 +567,15 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     let sink = st.app.sink_for(&sid, &run_id);
     let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.folder_for(&sid).unwrap_or_else(|_| st.app.workspace.clone()), st.app.store.clone(), sink.clone());
     st.app.snapshot_run(&run_id).await;
-    let turned = super::inherit::run_turn(&st, &agent, &mut session, &message, &sink, &run_id, matches!(turn, Turn::Typed | Turn::Phone | Turn::Spoken | Turn::PhoneCall));
+    let turned = super::inherit::run_turn(&st, &agent, &mut session, &message, &sink, &run_id, matches!(turn, Turn::Typed | Turn::Phone | Turn::Spoken | Turn::PhoneCall | Turn::Piece));
     let outcome = crate::agent::in_run(frame, turned).await;
     drop(asked);
     if turn == Turn::PullRequest {
         // Before the conversation is free, so nothing written after this can go out with the fix.
         super::look_after::after_fix(&st, &sid, outcome.is_ok()).await;
+    }
+    if turn == Turn::Piece {
+        super::pieces::ended(&st, &sid, outcome.as_ref().map(|_| ()).map_err(|e| format!("{e:#}")));
     }
     // Free the conversation before the (slower) background learning step.
     if !st.finish(&sid, &run_id) {

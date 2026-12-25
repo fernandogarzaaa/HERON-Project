@@ -30,6 +30,9 @@ pub struct Parsed {
     pub branch: String,
     pub model: String,
     pub first_request: Option<TurnText>,
+    /// The tool's own summary of the work before `turns`, when the session grew too long. A session
+    /// brought over from the cloud holds its older part only here.
+    pub summary: String,
     pub turns: VecDeque<TurnText>,
     pub files: Vec<String>,
     pub end: End,
@@ -54,6 +57,17 @@ impl Parsed {
         self.turns.push_back(turn);
         if self.turns.len() > KEEP_TURNS {
             self.turns.pop_front();
+        }
+    }
+
+    fn summarized(&mut self, text: String) {
+        if text.is_empty() {
+            return;
+        }
+        self.summary = text;
+        // Nothing may follow it: the session was brought over right after.
+        if self.end == End::Empty {
+            self.end = End::Ended(Stop::Finished);
         }
     }
 
@@ -82,12 +96,12 @@ pub fn read(path: &Path, format: Format) -> Result<Option<Parsed>> {
         },
         Format::Claude => claude(&mut lines)?,
     };
-    if out.id.is_empty() || out.first_request.is_none() {
+    if out.id.is_empty() || (out.first_request.is_none() && out.summary.is_empty()) {
         return Ok(None);
     }
     if out.title.is_empty() {
         let first = out.first_request.as_ref().map(|t| t.text.as_str()).unwrap_or("");
-        out.title = first.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string();
+        out.title = first.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("Summarized session").to_string();
     }
     out.title = crate::util::preview(&crate::util::redact_secrets(&out.title), 100);
     Ok(Some(out))
@@ -190,6 +204,7 @@ fn codex(lines: &mut Lines<impl BufRead>) -> Result<Option<Parsed>> {
                     out.cwd = s(p, "cwd").to_string();
                 }
             }
+            ("compacted", _) => out.summarized(s(p, "message").trim().to_string()),
             ("event_msg", "task_started" | "turn_started") => {
                 limits = Value::Null;
                 out.end = End::Open;
@@ -282,7 +297,7 @@ fn claude(lines: &mut Lines<impl BufRead>) -> Result<Parsed> {
         } else if let Some(t) = r["aiTitle"].as_str().map(str::trim).filter(|t| !t.is_empty() && !named) {
             out.title = t.to_string();
         }
-        if r["isSidechain"] == true || r["isMeta"] == true || r["isCompactSummary"] == true {
+        if r["isSidechain"] == true || r["isMeta"] == true {
             continue;
         }
         let user = match s(&r, "type") {
@@ -297,6 +312,10 @@ fn claude(lines: &mut Lines<impl BufRead>) -> Result<Parsed> {
         }
         let message = &r["message"];
         let text = text_of(&message["content"]);
+        if r["isCompactSummary"] == true {
+            out.summarized(text);
+            continue;
+        }
         let at = s(&r, "timestamp").to_string();
         if user {
             if text.starts_with("[Request interrupted by user") {
