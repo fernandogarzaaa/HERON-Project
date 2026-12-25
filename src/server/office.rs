@@ -88,7 +88,7 @@ fn activity(session: &str, last: Option<&BusEvent>, going: bool, asks: Option<&V
 }
 
 /// Which character a team member is: its agent, Heron for Heron's own model, or a guest for a bare account.
-fn character(member: &crate::team::Member) -> String {
+pub(super) fn character(member: &crate::team::Member) -> String {
     match &member.agent {
         Some(agent) => agent.clone(),
         None if member.account == SETTINGS => "heron".into(),

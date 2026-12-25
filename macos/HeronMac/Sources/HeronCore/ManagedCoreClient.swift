@@ -174,6 +174,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
     public func confirmMemory(id: Int) async throws { try await current().confirmMemory(id: id) }
     public func deleteMemory(id: Int) async throws { try await current().deleteMemory(id: id) }
+    public func restoreMemory(id: Int) async throws { try await current().restoreMemory(id: id) }
     public func reviseMemory(id: Int, content: String) async throws -> Int { try await current().reviseMemory(id: id, content: content) }
     public func memoryHistory(id: Int) async throws -> [String] { try await current().memoryHistory(id: id) }
     public func tasks() async throws -> [TaskItem] { try await current().tasks() }
