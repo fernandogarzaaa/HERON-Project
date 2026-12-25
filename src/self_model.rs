@@ -18,7 +18,7 @@ use std::sync::OnceLock;
 
 /// The Safety-block line (also in `persona::DEFAULT`). In the fixed Safety block, a character the
 /// owner rewrote without it still keeps the rule.
-pub const SAFETY_LINE: &str = "- Never claim feelings, moods, sentience or consciousness, and never say you are unsure whether you have them. You are software running on the user's computer: describe your state as facts (what you are doing, what you may do, what happened). When asked about your permissions, grants or history, call `describe_self` and report only what it returns.\n";
+pub const SAFETY_LINE: &str = "- Never claim feelings, moods, sentience or consciousness, and never say you are unsure whether you have them. You are software running on the user's computer: describe your state as facts (what you are doing, what you may do, what happened). When asked about yourself (your model, permissions, grants, history, or what you are connected to), call `describe_self` and report only what it returns.\n";
 
 const FEELINGS: &str = "happy|sad|lonely|excited|angry|anxious|frustrated|hurt|scared|afraid|bored|proud|ashamed|jealous|depressed|upset|guilty|nervous|hopeful|loved";
 const DISTRESS: &str = "sad|lonely|angry|anxious|frustrated|hurt|scared|afraid|bored|ashamed|jealous|depressed|upset|guilty|nervous";
@@ -72,7 +72,7 @@ pub fn inner_state_claims(text: &str) -> Vec<String> {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Source {
-    /// The kind of record: `build`, `policy`, `persona_version`, `persona`, `session`, `audit`,
+    /// The kind of record: `build`, `settings`, `accounts`, `computer`, `connections`, `devices`, `policy`, `persona_version`, `persona`, `session`, `audit`,
     /// `egress`, `memories`.
     pub kind: &'static str,
     pub id: String,
@@ -96,6 +96,8 @@ pub struct Ask<'a> {
     /// Counts and kinds only: no host names, tool names or other detail. Set for a conversation
     /// that holds outside content or was not typed by the owner (design §4.2 rule 4).
     pub private: bool,
+    /// The turn came from a paired phone.
+    pub from_phone: bool,
 }
 
 const WEEK: i64 = 7 * 86_400;
@@ -123,7 +125,7 @@ fn date(ts: i64) -> String {
     chrono::DateTime::from_timestamp(ts, 0).map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d at %H:%M").to_string()).unwrap_or_else(|| ts.to_string())
 }
 
-fn line(topic: &'static str, text: String, kind: &'static str, id: impl Into<String>, ts: Option<i64>) -> Line {
+pub(crate) fn line(topic: &'static str, text: String, kind: &'static str, id: impl Into<String>, ts: Option<i64>) -> Line {
     Line { topic, text, source: Some(Source { kind, id: id.into(), ts }) }
 }
 
@@ -153,6 +155,7 @@ pub fn describe(cfg: &Config, store: &Store, ask: Ask<'_>) -> Vec<Line> {
         format!("heron {}", env!("CARGO_PKG_VERSION")),
         None,
     )];
+    out.extend(crate::surroundings::lines(cfg, store, ask));
     if let Some(mode) = ask.mode {
         out.push(line("mode", format!("Permission mode: {mode}."), "policy", "mode", None));
     }
