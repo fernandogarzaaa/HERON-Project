@@ -711,6 +711,7 @@ mod tests {
     #[tokio::test]
     async fn a_key_alone_makes_an_account_that_has_answered() {
         let (_d, cfg, store) = home();
+        crate::risk_notice::accept_current(&store).unwrap();
         let p = provider(&["other", "second"]).await;
         let e = connect(&cfg, &store, &p, "bad", "").await.err().unwrap().to_string();
         assert!(e.contains("not saved") && e.contains("no credit left"), "{e}");
