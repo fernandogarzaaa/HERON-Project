@@ -332,9 +332,12 @@ fn loosens(step: &Step) -> bool {
     let Some(s) = step.setting() else { return true };
     let on = new.as_bool() == Some(true);
     match s.key {
-        "name" | "auto_memory" | "browser_visible" | "browser_minimized" | "routing" | "axiom" | "quiet_hours" | "morning_brief" | "morning_brief_at" | "watch_next_meeting" | "watch_calendar_conflicts" | "watch_urgent_mail" | "voice"
-        | "read_replies_aloud" | "wake_phrase" => false,
+        "name" | "auto_memory" | "browser_visible" | "browser_minimized" | "routing" | "axiom" | "quiet_hours" | "morning_brief_at" | "voice" | "read_replies_aloud" => false,
         "notice_activity" | "reflect" | "wake_word" | "neural_memory" => on,
+        // Heron then reads the calendar or mail by itself.
+        "morning_brief" | "watch_next_meeting" | "watch_calendar_conflicts" | "watch_urgent_mail" => on,
+        // A common word opens the microphone more often.
+        "wake_phrase" => true,
         "local_reviewer" | "run_snapshots" => !on,
         _ => match s.kind {
             Kind::Steps(steps) => {
@@ -364,6 +367,10 @@ fn caution(step: &Step) -> &'static str {
         "conversations_expire_after_days" => "Older conversations are deleted for good.",
         "model" | "fast_model" | "answers_here" => "Your messages go to this model, which may cost more or less.",
         "wake_word" => "The microphone listens for the wake phrase.",
+        "wake_phrase" => "The microphone opens when it hears this, so a common word opens it more often.",
+        "morning_brief" => "Heron reads your calendar, tasks and mail each morning to write it.",
+        "watch_next_meeting" | "watch_calendar_conflicts" => "Heron looks at your calendar by itself.",
+        "watch_urgent_mail" => "Heron looks at new mail by itself, and your AI model judges what is urgent.",
         "notice_activity" => "Heron keeps a note of which files change in the working folder.",
         "reflect" => "File names go to the model without you asking.",
         "proactive" => "Heron begins more work by itself.",

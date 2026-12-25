@@ -30,6 +30,8 @@ pub enum Event {
     Usage(Usage),
     /// Which model is handling this request and why (only when there is more than one to choose from).
     Model { name: String, why: String },
+    /// Something to look at on a call held on a phone ([`crate::tools::show_card`]).
+    Card(Value),
 }
 
 pub type EventSink = Arc<dyn Fn(Event) + Send + Sync>;
@@ -112,6 +114,11 @@ fn report_changes(store: &Store, session: &str, changes: &[crate::protect::Prote
 impl RunFrame {
     pub fn new(run_id: String, workspace: PathBuf, store: Store, sink: EventSink) -> RunFrame {
         RunFrame { run_id, workspace, store, sink, state: Default::default() }
+    }
+
+    /// Something for whoever follows the run.
+    pub fn tell(&self, event: Event) {
+        (self.sink)(event);
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, FrameState> {
@@ -1112,7 +1119,11 @@ impl Agent {
         }
         let (system, cache_prefix) = self.system_prompt(session, input).await;
         self.reopen_apps(session).await;
-        let tools = self.tool_schemas();
+        let mut tools = self.tool_schemas();
+        // Only the phone's call screen draws cards.
+        if session.manner.screen == crate::link::Screen::Mac {
+            tools.retain(|t| t["function"]["name"] != crate::tools::show_card::TOOL);
+        }
         let mut app_tools = self.app_schemas(session);
         // Remote MCP tool and skill descriptions are outside content, and they are in `tools` above.
         // Taint the turn before the model sees them. A stdio server does not set this flag.
@@ -2358,6 +2369,8 @@ pub(crate) mod tests {
             ("forget", json!({"id": 1}), LocalStateWrite),
             ("task_add", json!({"title": "x"}), LocalStateWrite),
             ("offer_work", json!({"title": "Tidy the notes", "why": "w", "brief": "b"}), LocalRead),
+            ("show_card", json!({"title": "Hotel Avenida"}), LocalRead),
+            ("show_card", json!({"title": "Keys", "path": "~/.ssh/id_rsa"}), SensitiveRead),
             ("task_list", json!({}), LocalRead),
             ("page_watch", json!({"key": "k", "phrase": "p", "page": "x"}), LocalRead),
             ("task_update", json!({"id": 1, "status": "done"}), LocalStateWrite),

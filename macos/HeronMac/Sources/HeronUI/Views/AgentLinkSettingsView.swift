@@ -31,6 +31,9 @@ struct AgentLinkTab: View {
             if let error = link.error {
                 Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
             }
+            if let problem = link.listener.sendError {
+                Text("What you said last did not reach Heron. \(problem)").font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+            }
             urgentSenders
             Button("Voice settings…") { model.openSettings(.voice) }.buttonStyle(HButtonStyle(.link))
         }

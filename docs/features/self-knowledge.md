@@ -24,11 +24,12 @@ Heron saves the change as Settings would and tells you the old and the new value
 so you can ask for the old one back.
 
 **Made at once:** changes you can undo with a word and that give Heron no more
-room, such as quiet hours, the morning brief, alerts, its voice and its name. So
-is anything stricter: a lower limit, a stricter mode, a tool switched off.
+room, such as quiet hours, when the morning brief comes, its voice and its name. So
+is anything stricter: a lower limit, a stricter mode, an alert or a tool switched off.
 
 **Asked first, every time and in every mode:** another model, a looser permission
-mode, a higher or removed limit, the wake phrase, thinking over your activity,
+mode, a higher or removed limit, the wake phrase, switching on the morning brief or
+an alert (Heron then reads your calendar or mail by itself), thinking over your activity,
 more work on its own, deleting old conversations sooner, and switching a tool back
 on. The card shows the old value, the new one and what it means. From your iPhone
 you approve it with Face ID. In a call every change is asked about.

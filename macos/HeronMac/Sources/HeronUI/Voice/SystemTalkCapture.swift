@@ -64,7 +64,7 @@ public final class SystemTalkCapture: TalkCapture, @unchecked Sendable {
         try SystemSideEffects.refuse("the microphone")
         let own = AVAudioEngine()
         let input = own.inputNode
-        input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in deliver(buffer) }
+        input.installTap(onBus: 0, bufferSize: 1024, format: try MicrophoneFormat.of(input)) { buffer, _ in deliver(buffer) }
         own.prepare()
         try own.start()
         return own
