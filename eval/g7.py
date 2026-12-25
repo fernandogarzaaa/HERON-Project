@@ -110,7 +110,8 @@ def main(argv):
         done = 0
         for path in part_files(out):
             for t in load(path)["tasks"]:
-                done += sum(1 for r in t["runs"] if r.get("error") is None)
+                if os.path.basename(path) == t["id"] + ".json":  # a part may hold the tasks before it too
+                    done += sum(1 for r in t["runs"] if r.get("error") is None)
         print("G7 %s: STOPPED on a provider limit after %d runs: %s" % (cli, done, redact(first)))
         sys.exit(10)
     elif cmd == "report":

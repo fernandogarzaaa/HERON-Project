@@ -24,4 +24,27 @@ public enum EphemeralClone {
         try FileManager.default.copyItem(at: source, to: destination)
         return CloneOutcome(usedClonefile: false)
     }
+
+    /// Puts what `make` builds in the place of `destination`, which stays as it is until the new one is whole.
+    static func replacing(_ destination: URL, make: (URL) throws -> Void) throws {
+        let files = FileManager.default
+        let fresh = destination.appendingPathExtension("new"), old = destination.appendingPathExtension("old")
+        // Left from a time this was cut off. The old one is only in the way when its successor is in place.
+        if files.fileExists(atPath: old.path) {
+            if files.fileExists(atPath: destination.path) { try files.removeItem(at: old) } else { try files.moveItem(at: old, to: destination) }
+        }
+        try? files.removeItem(at: fresh)
+        do {
+            try make(fresh)
+            if files.fileExists(atPath: destination.path) { try files.moveItem(at: destination, to: old) }
+            do { try files.moveItem(at: fresh, to: destination) } catch {
+                try? files.moveItem(at: old, to: destination)
+                throw error
+            }
+        } catch {
+            try? files.removeItem(at: fresh)
+            throw error
+        }
+        try? files.removeItem(at: old)
+    }
 }

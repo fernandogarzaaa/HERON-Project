@@ -299,6 +299,20 @@ final class CallTests: XCTestCase {
         XCTAssertNil(VoiceOptions(listing: store.voiceListing).missing(lily), "the picker has it without opening Settings again")
     }
 
+    func test_anEngineIsDownloadedAndRemoved() async throws {
+        let read = try CoreWire.voicePacks(Data(#"{"available":true,"packs":[],"engines":[{"id":"pocket","title":"Pocket TTS","about":"Copies.","languages":"English","bytes":10,"memory":20,"credit":"Kyutai","available":true,"installed":false}],"missing":0,"bytes":0,"job":{"pack":null,"voice_id":null,"engine":"pocket","received":5,"bytes":10,"state":"done","error":null}}"#.utf8))
+        XCTAssertEqual(read.engines.map(\.id), ["pocket"])
+        XCTAssertEqual(read.download?.want, .engine("pocket"))
+        let preview = PreviewCoreClient()
+        let store = SettingsStore(client: preview, sleep: { _ in await Task.yield() })
+        preview.setVoicePacks([read])
+        await store.voicePacks.start(.engine("pocket"))
+        await store.voicePacks.settled()
+        await store.voicePacks.remove(.engine("pocket"))
+        XCTAssertEqual(preview.voiceWants, [.engine("pocket")])
+        XCTAssertEqual(preview.voiceRemovals, [.engine("pocket")])
+    }
+
     func test_aFailedDownloadSaysWhyAndCanBeTriedAgain() async throws {
         let preview = PreviewCoreClient()
         let store = SettingsStore(client: preview, sleep: { _ in await Task.yield() })

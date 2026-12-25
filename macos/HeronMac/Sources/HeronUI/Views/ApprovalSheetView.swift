@@ -164,6 +164,8 @@ public struct ApprovalSheetView: View {
     let request: ApprovalRequest
     let avatarStyle: AvatarStyle
     let agentName: String
+    /// False where the card is part of a page: Esc then answers nothing.
+    let answersKeys: Bool
     /// Names the account of a sign-in.
     let passwords: PasswordsStore?
     let problem: String?
@@ -182,11 +184,12 @@ public struct ApprovalSheetView: View {
     /// - Parameter showDetails: whether "Show details" starts open.
     /// - Parameter problem: why the last answer did not arrive.
     public init(request: ApprovalRequest, avatarStyle: AvatarStyle = .ripple, agentName: String = "Heron",
-                showDetails: Bool = false, passwords: PasswordsStore? = nil, problem: String? = nil,
+                showDetails: Bool = false, answersKeys: Bool = true, passwords: PasswordsStore? = nil, problem: String? = nil,
                 onAnswer: @escaping (ApprovalDecision) -> Void) {
         self.request = request
         self.avatarStyle = avatarStyle
         self.agentName = agentName
+        self.answersKeys = answersKeys
         self.passwords = passwords
         self.problem = problem
         self._showDetails = State(initialValue: showDetails)
@@ -337,7 +340,7 @@ public struct ApprovalSheetView: View {
             // No button is the default one: Return answers nothing, Esc is "Don't allow".
             Button("Don't allow") { onAnswer(.deny) }
                 .buttonStyle(HButtonStyle(.secondary))
-                .keyboardShortcut(settled ? .cancelAction : nil)
+                .keyboardShortcut(settled && answersKeys ? .cancelAction : nil)
             Button(ApprovalCopy.primaryTitle(request)) {
                 // One request can follow another in the same place, so a second click must not answer the next one.
                 if settled { onAnswer(decision) }

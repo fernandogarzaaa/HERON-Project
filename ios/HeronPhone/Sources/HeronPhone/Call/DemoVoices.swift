@@ -13,7 +13,12 @@ enum DemoVoices {
         "That needs your yes on the screen.": "screen",
         sample: "sample",
     ]
-    static let voices = ["af_heart", "af_bella", "am_puck", "bm_george", "bf_emma", "am_michael"]
+    /// Named as the computer names them (`display_name` in src/voices.rs).
+    static let all = [
+        ("af_heart", "Heart (American, female)"), ("af_bella", "Bella (American, female)"), ("am_puck", "Puck (American, male)"),
+        ("bm_george", "George (British, male)"), ("bf_emma", "Emma (British, female)"), ("am_michael", "Michael (American, male)"),
+    ].map { Voice(engine: "kokoro", id: $0.0, name: $0.1, cloned: false, installed: true) }
+    static let voices = all.map(\.id)
     /// Who speaks with which voice before anything is chosen.
     static let first = ["heron": "af_heart", "willow": "af_bella", "mango": "am_puck", "reed": "bm_george"]
 

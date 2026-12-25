@@ -1663,7 +1663,7 @@ use super::voice::MAX_SPEAK_CHARS;
         let edited = h.json("POST", "/agents/mango", json!({"instructions": "Keep the garden notes.", "mode_ceiling": "readonly"})).await;
         assert_eq!((edited["instructions"].as_str(), edited["mode_ceiling"].as_str()), (Some("Keep the garden notes."), Some("readonly")));
         if cfg!(feature = "kokoro") {
-            assert_eq!(edited["voice"]["voice_id"], "af_heart");
+            assert_eq!(edited["voice"]["voice_id"], crate::voices::cast_ids()[0], "a new agent gets a voice of its own, not Heron's");
             let voiced = h.json("POST", "/agents/mango", json!({"instructions": "Keep the garden notes.", "voice_engine": "kokoro", "voice_id": "bm_george"})).await;
             assert_eq!(voiced["voice"]["voice_id"], "bm_george");
         } else {
@@ -2541,10 +2541,10 @@ use super::voice::MAX_SPEAK_CHARS;
         let own = json!({"voice_engine": "pocket", "voice_id": "owner"});
         let refused = h.send("POST", "/settings", own.clone()).await;
         assert_eq!(refused.status, 400);
-        assert_eq!(refused.json().await["error"], crate::voices::OWNER_LINK_MESSAGE);
+        assert_eq!(refused.json().await["error"], crate::voices::CLONE_LINK_MESSAGE);
         let refused = h.send("POST", "/agents/mango", own).await;
         assert_eq!(refused.status, 400);
-        assert_eq!(refused.json().await["error"], crate::voices::OWNER_LINK_MESSAGE);
+        assert_eq!(refused.json().await["error"], crate::voices::CLONE_LINK_MESSAGE);
         assert_eq!(h.json("GET", "/settings", Value::Null).await["voice_id"], json!(crate::voices::AgentVoice::default().voice_id));
         h.json("POST", "/settings", json!({"agent_link": false})).await;
     }
@@ -2590,7 +2590,7 @@ use super::voice::MAX_SPEAK_CHARS;
         let refused = link.join().unwrap().expect_err("Agent Link saved over the owner's cloned voice");
         assert!(refused.contains("can't turn on") && refused.contains("cloned voice"), "{refused}");
         let cfg = h.app.cfg();
-        assert!(!(cfg.agent.agent_link && crate::voices::is_owner_clone(&crate::voices::AgentVoice { engine: cfg.agent.voice_engine.clone(), voice_id: cfg.agent.voice_id.clone() })));
+        assert!(!(cfg.agent.agent_link && crate::voices::is_clone(&crate::voices::AgentVoice { engine: cfg.agent.voice_engine.clone(), voice_id: cfg.agent.voice_id.clone() })));
         assert!(!cfg.agent.agent_link);
     }
 
@@ -2653,7 +2653,7 @@ use super::voice::MAX_SPEAK_CHARS;
         })).unwrap();
         let spoken = h.send("GET", "/voice/speak?text=hello", Value::Null).await;
         assert_eq!(spoken.status, 503);
-        assert_eq!(spoken.json().await["reason"], crate::voices::OWNER_LINK_MESSAGE);
+        assert_eq!(spoken.json().await["reason"], crate::voices::CLONE_LINK_MESSAGE);
     }
 
     #[tokio::test]
@@ -2701,7 +2701,7 @@ use super::voice::MAX_SPEAK_CHARS;
         let reply = h.send("GET", "/voice/speak?text=hello", Value::Null).await;
         assert_eq!(reply.status, 503);
         let reason = reply.json().await["reason"].as_str().unwrap_or_default().to_string();
-        assert_ne!(reason, crate::voices::OWNER_LINK_MESSAGE);
+        assert_ne!(reason, crate::voices::CLONE_LINK_MESSAGE);
         assert!(reason.contains("Mac"), "{reason}");
         // Link off, the clone: the link rule does not apply, so that message is not the answer.
         let h = harness(scripted(vec![]), true, |cfg| {
@@ -2712,7 +2712,7 @@ use super::voice::MAX_SPEAK_CHARS;
         crate::agents::record_owner_voice(&h.app.store, 8_000).unwrap();
         let reply = h.send("GET", "/voice/speak?text=hello", Value::Null).await;
         assert_eq!(reply.status, 503);
-        assert_ne!(reply.json().await["reason"], crate::voices::OWNER_LINK_MESSAGE);
+        assert_ne!(reply.json().await["reason"], crate::voices::CLONE_LINK_MESSAGE);
     }
 
     #[test]
@@ -3737,6 +3737,40 @@ use super::voice::MAX_SPEAK_CHARS;
             let status = settled(&restart_teams(&h).await, &team.session).await;
             assert_eq!((status, main.requests.lock().unwrap().len()), if allowed { (Status::Done, 1) } else { (Status::Stopped, 0) }, "{failure}, allowed {allowed}: {:?}", chat_texts(&h, &team.session));
         }
+    }
+
+    #[tokio::test]
+    async fn how_a_bot_and_a_conversation_work_is_chosen_and_checked() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let refused = h.send("POST", "/agents/heron/work", json!({"harness": "claude-code"})).await;
+        assert_eq!(refused.status, 409, "the model in Settings is not a Claude sign-in");
+        assert_eq!(h.json("GET", "/agents/heron/work", Value::Null).await["harness"], "heron");
+
+        let account = crate::accounts::create(&h.app.cfg(), &h.app.store, &crate::accounts::Draft { name: "Claude".into(), provider: "claude-cli".into(), ..Default::default() }).unwrap();
+        let bot = h.json("POST", "/agents", json!({"name": "Ada", "account": account.id})).await["id"].as_str().unwrap().to_string();
+        let set = h.json("POST", &format!("/agents/{bot}/work"), json!({"harness": "claude-code", "check": {"command": "npm test"}})).await;
+        assert_eq!((set["harness"].as_str(), set["check"]["command"].as_str(), set["check"]["tries"].as_u64()), (Some("claude-code"), Some("npm test"), Some(3)), "{set}");
+
+        let s = Session::create(&h.app.store, "").unwrap();
+        h.app.store.kv_set(&format!("session_agent:{}", s.id), &bot).unwrap();
+        let path = format!("/sessions/{}/work", s.id);
+        let work = h.json("GET", &path, Value::Null).await;
+        assert_eq!((&work["harness"], work["agent_harness"].as_str(), work["agent_check"]["command"].as_str()), (&Value::Null, Some("claude-code"), Some("npm test")), "{work}");
+        let blocked: Vec<bool> = work["harnesses"].as_array().unwrap().iter().map(|x| !x["blocked"].is_null()).collect();
+        assert_eq!(blocked, [false, false, true]);
+        let work = h.json("POST", &path, json!({"harness": "heron"})).await;
+        assert_eq!((work["harness"].as_str(), &work["check"]), (Some("heron"), &Value::Null), "only what was sent changes: {work}");
+        assert_eq!(h.json("POST", &path, json!({"harness": null})).await["harness"], Value::Null);
+        assert_eq!(h.send("POST", &path, json!({"check": {"command": "a\nb"}})).await.status, 400);
+
+        // Before the first message the conversation has no bot yet, so the request names the one it is for.
+        let new = h.json("POST", "/sessions", Value::Null).await["id"].as_str().unwrap().to_string();
+        let path = format!("/sessions/{new}/work");
+        assert_eq!(h.send("POST", &path, json!({"harness": "claude-code"})).await.status, 409);
+        assert_eq!(h.json("POST", &path, json!({"harness": "claude-code", "agent": bot})).await["harness"], "claude-code");
+
+        h.json("DELETE", &format!("/agents/{bot}"), Value::Null).await;
+        assert_eq!(crate::done_check::of_agent(&h.app.store, &bot), None);
     }
 
     #[tokio::test]
@@ -7085,6 +7119,40 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(run["shell"][0]["summary"], "ls");
         assert_eq!(run["memories"][0]["summary"], "Prefers the ferry");
         assert!(run["files"].as_array().unwrap().is_empty(), "{body}");
+    }
+
+    #[tokio::test]
+    async fn the_recap_tells_what_ended_and_what_failed_until_it_was_read() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        assert_eq!(h.json("GET", "/recap", Value::Null).await["show"], false, "the first look only starts the clock");
+        let left = crate::util::now_ts() - 3 * 3600;
+        h.app.store.kv_set("recap:seen", &left.to_string()).unwrap();
+        let sid = h.app.store.create_session("Fix the menu", "user").unwrap();
+        let only_talk = h.app.store.create_session("A question", "user").unwrap();
+        let broken = h.app.store.create_session("⏰ Price list", "schedule").unwrap();
+        for (sid, run, used, outcome) in [(&sid, "r1", true, Ok("Done")), (&only_talk, "r2", false, Ok("At 9.")), (&broken, "r3", false, Err(anyhow::anyhow!("no answer")))] {
+            h.app.publish_run_start(sid, run);
+            if used {
+                h.app.events.publish(sid, run, json!({"type": "tool_end", "id": "c", "name": "shell", "ok": true, "preview": ""}));
+            }
+            h.app.publish_outcome(sid, run, outcome.as_ref().map(|t| *t));
+            h.app.publish_run_end(sid, run);
+        }
+        let recap = h.json("GET", "/recap", Value::Null).await;
+        assert_eq!(recap["show"], true);
+        let mut told: Vec<(&str, bool)> = recap["items"].as_array().unwrap().iter().map(|i| (i["title"].as_str().unwrap(), i["ok"].as_bool().unwrap())).collect();
+        told.sort();
+        assert_eq!(told, [("Fix the menu", true), ("Price list", false)], "an answer alone is not news");
+        assert_eq!(h.json("GET", "/recap/year", Value::Null).await["jobs"], 1, "only the finished one counts");
+
+        h.json("POST", "/recap/seen", json!({"until": recap["until"]})).await;
+        assert!(h.json("GET", "/recap", Value::Null).await["items"].as_array().unwrap().is_empty());
+        assert_eq!(h.json("POST", "/recap/estimates", json!({"agent": "heron", "minutes": 15})).await["minutes"], 15);
+        assert_eq!(h.json("GET", "/recap/year", Value::Null).await["saved_minutes"], 15);
+        assert_eq!(h.send("POST", "/recap/estimates", json!({"agent": "heron", "minutes": -5})).await.status, 400);
+        for path in ["/api/recap", "/api/recap/year"] {
+            assert!(!super::auth::another_device_may_call(&axum::http::Method::GET, path), "{path} stays on this computer");
+        }
     }
 
     // ---- computer use: the Mac app's driver routes ----

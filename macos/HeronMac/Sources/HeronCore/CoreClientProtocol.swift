@@ -20,10 +20,13 @@ public protocol CoreClientProtocol: Sendable {
     func bills(_ request: BillRequest) async throws -> Data
     /// The agents' office and their looks.
     func office(_ request: OfficeRequest) async throws -> Data
+    /// What happened while the owner was away, and the year in numbers.
+    func recap(_ request: RecapRequest) async throws -> Data
     /// Sessions other AI tools keep on this Mac (`InheritRequest` names the routes).
     func inherit(_ request: InheritRequest) async throws -> Data
     /// Conversations with their own copy of a project (`CopyRequest` names the routes). Throws `CopyRefusal` when the core refuses.
     func copies(_ request: CopyRequest) async throws -> Data
+    func work(_ request: WorkRequest) async throws -> Data
     /// What Heron changed, and taking it back (`ChangeRequest` names the routes).
     func changes(_ request: ChangeRequest) async throws -> Data
     func phones(_ request: PhoneRequest) async throws -> Data
@@ -224,6 +227,8 @@ public protocol CoreClientProtocol: Sendable {
     func voicePacks() async throws -> VoicePackListing
     /// `POST /api/voices/packs`: starts one. The core checks every file before it keeps it, and refuses a second download.
     func downloadVoices(_ want: VoiceWant) async throws -> VoicePackListing
+    /// `POST /api/voices/packs/remove`: a voice that an agent speaks with stays.
+    func removeVoices(_ want: VoiceWant) async throws -> VoicePackListing
     /// `DELETE /api/voices/packs`: voices that already arrived stay.
     func cancelVoiceDownload() async throws
     /// `GET /api/voice/speak?text=&agent_id=`: `text` (at most 2,000 characters) as 16-bit signed little-endian mono PCM at
@@ -347,6 +352,10 @@ public extension CoreClientProtocol {
         throw CoreError.failed("This client does not have an office.")
     }
 
+    func recap(_ request: RecapRequest) async throws -> Data {
+        throw CoreError.failed("This client keeps no recap.")
+    }
+
     func setSpending(_ change: SpendingChange) async throws -> UsageReport {
         throw CoreError.failed("This client does not keep spending limits.")
     }
@@ -385,6 +394,10 @@ public extension CoreClientProtocol {
 
     func copies(_ request: CopyRequest) async throws -> Data {
         throw CoreError.failed("This client does not support project copies.")
+    }
+
+    func work(_ request: WorkRequest) async throws -> Data {
+        throw CoreError.failed("This client can't choose who leads the work.")
     }
 
     func changes(_ request: ChangeRequest) async throws -> Data {
