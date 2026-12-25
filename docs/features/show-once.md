@@ -9,7 +9,7 @@ Do a task yourself while Heron follows along. Heron writes down the steps, you c
 3. **Here's what I saw** lists what was recorded. Take out any line you don't want used. So far everything has stayed on your Mac.
 4. Press **Write the steps**. The lines you took out are deleted, and the rest goes to your AI model, which answers with a short list of steps.
 5. Change the steps in your own words, say who does each one, and mark each value as **Changes each time** or **Stays the same**.
-6. Press **Try it while I watch**. Heron does the task for real, in its own conversation, and asks before every change.
+6. Press **Try it while I watch**. Heron does the task for real, in its own conversation, and asks before every change (unless unrestricted mode is on).
 7. Press **It worked, save it**. If you change a step after the practice run, you practise again before you can save.
 
 From then on, press **Do it again** on the page or ask for the task by name in any conversation. **Forget…** deletes it.
@@ -31,7 +31,7 @@ The recording is encrypted on your Mac. It is deleted when you save the task, wh
 
 ## What a learned task may do
 
-Saving a task gives Heron no permission. A repeat asks each time before it runs a command, sends or submits something, sets up work for later, or does anything hard to undo, whatever your permission mode and standing rules say. Changes to files in the working folder follow your usual settings and can be undone. A practice run asks before every change. You sign in yourself. If something looks different from what the steps expect, Heron is told to stop and ask.
+Saving a task gives Heron no permission. A repeat asks each time before it runs a command, sends or submits something, sets up work for later, or does anything hard to undo, whatever your permission mode and standing rules say. The one exception is [unrestricted mode](unrestricted.md): while it is on, repeats and practice runs ask only before paying and before using a saved login, and where your own “ask me first” rules say so. Changes to files in the working folder follow your usual settings and can be undone. A practice run asks before every change. You sign in yourself. If something looks different from what the steps expect, Heron is told to stop and ask.
 
 A learned task is a skill in `~/.heron/skills`. Values that change each time are not kept in it.
 

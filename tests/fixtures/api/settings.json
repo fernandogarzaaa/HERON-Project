@@ -4,11 +4,17 @@
     "shell:git *"
   ],
   "allow_unattended_subscription": false,
+  "ask_outside_sandbox": false,
   "auto_memory": false,
   "base_url": "demo",
   "browser": "Google Chrome",
   "browser_minimized": false,
   "browser_visible": false,
+  "call_mail": false,
+  "call_morning": false,
+  "call_morning_at": "08:00",
+  "call_waiting": false,
+  "call_weekends": false,
   "channel_ceilings": {
     "phone-call": "ask",
     "room": "ask",
@@ -195,6 +201,7 @@
   "run_snapshots": false,
   "secret_storage": "macOS Keychain",
   "switch_accounts": true,
+  "unrestricted": false,
   "urgent_senders": [],
   "voice_engine": "system",
   "voice_id": "system",
@@ -203,5 +210,6 @@
   "watch_calendar_conflicts": false,
   "watch_next_meeting": false,
   "watch_urgent_mail": false,
+  "work_folders": [],
   "workspace": "/tmp/heron-fixture/ws"
 }

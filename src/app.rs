@@ -61,6 +61,8 @@ pub struct App {
     pub played: crate::link::addressing::PlayedStore,
     /// Who is at the desk, what Heron spoke first, and Agent Link's pause. In memory only.
     pub link: crate::link::LinkState,
+    /// Heron calling the owner.
+    pub rings: crate::owner_call::Desk,
     /// The saved "always allow" list as this program last read or wrote it (see
     /// [`App::persist_rules`]).
     rules_seen: Mutex<Vec<String>>,
@@ -164,6 +166,8 @@ pub struct ConfigChange<'a> {
     edit: Box<dyn Edit + 'a>,
     /// The permission mode to make live once the change is saved, under the same lock.
     mode: Option<Mode>,
+    /// Whether unrestricted mode is live once the change is saved, when this change decides that.
+    unrestricted: Option<bool>,
 }
 
 /// What a [`ConfigChange`] does to the settings.
@@ -181,13 +185,19 @@ impl<'a> ConfigChange<'a> {
 
     /// A change that may refuse: its error is returned and nothing is saved.
     pub fn try_edit(f: impl FnOnce(&mut Config) -> Result<()> + 'a) -> Self {
-        ConfigChange { edit: Box::new(f), mode: None }
+        ConfigChange { edit: Box::new(f), mode: None, unrestricted: None }
     }
 
     /// Also make `mode` the live permission mode, once the change is saved and before the config
     /// lock is let go, so two changes of mode end with the policy saying what the file says.
     pub fn setting_mode(mut self, mode: Option<Mode>) -> Self {
         self.mode = mode;
+        self
+    }
+
+    /// Also turn unrestricted mode on or off with this change, live and in the file.
+    fn setting_unrestricted(mut self, on: bool) -> Self {
+        self.unrestricted = Some(on);
         self
     }
 }
@@ -307,7 +317,8 @@ fn rules_json(rules: &[String]) -> String {
 enum ConfigFile {
     Missing,
     Unreadable(String),
-    Rules(SavedRules),
+    /// The rules, and whether it says unrestricted mode is on.
+    Rules(SavedRules, bool),
 }
 
 /// How a reload stands with `config.lock`.
@@ -329,7 +340,7 @@ fn read_config_rules(home: &std::path::Path) -> ConfigFile {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => ConfigFile::Missing,
         Err(e) => ConfigFile::Unreadable(format!("could not read {}: {e}", path.display())),
         Ok(text) => match toml::from_str::<Config>(&text) {
-            Ok(c) => ConfigFile::Rules(SavedRules { allow: c.permissions.allow, deny: c.permissions.deny }),
+            Ok(c) => ConfigFile::Rules(SavedRules { allow: c.permissions.allow, deny: c.permissions.deny }, c.permissions.unrestricted),
             Err(e) => ConfigFile::Unreadable(format!("could not parse {}: {e}", path.display())),
         },
     }
@@ -459,7 +470,7 @@ pub fn repair_saved_nevers(cfg: &Config, store: &Store) -> Result<NeversCheck> {
         return Ok(NeversCheck::Sound(rules.len()));
     }
     let file = match read_config_rules(&cfg.home) {
-        ConfigFile::Rules(rules) => Some(rules.deny),
+        ConfigFile::Rules(rules, _) => Some(rules.deny),
         ConfigFile::Missing => None,
         ConfigFile::Unreadable(why) => anyhow::bail!("the \"never\" rules saved in heron.db (`{DENY_KEY}`) are damaged, and were not rebuilt because {why}; fix config.toml, then run `heron doctor` again"),
     };
@@ -882,6 +893,7 @@ impl App {
 
         let mode = Mode::parse(&cfg.permissions.mode)?;
         let policy = Policy::new(mode, &cfg.permissions.allow, &cfg.permissions.deny).with_ask(&cfg.permissions.ask).with_review(cfg.agent.local_reviewer);
+        policy.set_unrestricted(cfg.permissions.unrestricted);
         let saved = parse_rules(store.kv_get(RULES_KEY).as_deref());
         for r in &saved {
             // A rule that may not be a standing rule (a too-broad folder) is skipped here and
@@ -895,7 +907,7 @@ impl App {
         let home = cfg.home.clone();
         let live = Arc::new(RwLock::new(Arc::new(cfg)));
         llm.stand_by(live.clone());
-        let app = App { cfg: live, store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::for_process(), native_app: AtomicBool::new(false), played: Default::default(), link: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), unattended: Default::default(), #[cfg(test)] test_hooks: Default::default() };
+        let app = App { cfg: live, store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::for_process(), native_app: AtomicBool::new(false), played: Default::default(), link: Default::default(), rings: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), unattended: Default::default(), #[cfg(test)] test_hooks: Default::default() };
         // "Look at this": the look broker asks the Mac app for a frame through this core's event bus.
         let bus = app.events.clone();
         crate::link::look::broker(&home).set_publisher(move |event| {
@@ -970,6 +982,17 @@ impl App {
             let before = self.cfg();
             let mut new = (*before).clone();
             (change.edit)(&mut new)?;
+            // Choosing another mode ends unrestricted mode: the owner asked for that mode's limits.
+            let other_mode = change.mode.is_some_and(|m| m != self.policy.mode());
+            let unrestricted = change.unrestricted.or(other_mode.then_some(false));
+            let mut chosen = chosen.to_vec();
+            if let Some(on) = unrestricted {
+                new.permissions.unrestricted = on;
+                chosen.push("permissions.unrestricted");
+            } else {
+                // No other change of settings decides it.
+                new.permissions.unrestricted = before.permissions.unrestricted;
+            }
             // Build the replacement client first. A provider the new settings
             // cannot run (Cline/Goose without cli_allow_agent_tools, Custom
             // CLI without a command) must be rejected before anything is
@@ -985,7 +1008,7 @@ impl App {
             // When they cannot be read, none is written, and none is lifted either: a change of
             // settings never lifts one, as the file's list is only ever added to here.
             let nevers = self.saved_nevers().unwrap_or_default();
-            new.save_changes_held(&before, chosen, &members(&nevers))?;
+            new.save_changes_held(&before, &chosen, &members(&nevers))?;
             // This one's own changes to the standing rules are in the file now; what else changed
             // there is taken in below.
             note_own_changes(&mut seen.allow, &before.permissions.allow, &new.permissions.allow);
@@ -1008,6 +1031,9 @@ impl App {
                 #[cfg(test)]
                 self.test_hooks.before_unlock();
             }
+            if let Some(on) = unrestricted {
+                self.policy.set_unrestricted(on);
+            }
         }
         self.reload_rules();
         Ok(())
@@ -1016,7 +1042,16 @@ impl App {
     /// Choose the permission mode: saved in `config.toml` (written even when `--mode` already set
     /// the same one, as it is the user's choice) and made live under the same lock.
     pub fn set_mode(&self, mode: Mode) -> Result<()> {
-        self.update_config_choosing(ConfigChange::edit(|c| c.permissions.mode = mode.name().to_string()).setting_mode(Some(mode)), &["permissions.mode"])
+        self.update_config_choosing(ConfigChange::edit(|c| c.permissions.mode = mode.name().to_string()).setting_mode(Some(mode)).setting_unrestricted(false), &["permissions.mode"])
+    }
+
+    /// Turn unrestricted mode on or off ([`crate::permissions::Policy::unbound`]). Only the owner's own
+    /// switch in Settings calls this with `true`: no tool, chat, phone or other setting does. The mode
+    /// chosen before stays, for everything unrestricted mode does not cover and for when it ends.
+    pub fn set_unrestricted(&self, on: bool) -> Result<()> {
+        self.update_config(ConfigChange::edit(|_| {}).setting_unrestricted(on))?;
+        self.store.audit("", "unrestricted_mode", "", if on { "on" } else { "off" }, "the owner changed it in Settings");
+        Ok(())
     }
 
     /// Why `config.toml` could not be read at the last reload, while it still cannot. Until it can,
@@ -1254,7 +1289,7 @@ impl App {
 
     fn nevers_now(&self) -> Result<Vec<Never>> {
         let file_deny = match read_config_rules(&self.cfg().home) {
-            ConfigFile::Rules(rules) => rules.deny,
+            ConfigFile::Rules(rules, _) => rules.deny,
             ConfigFile::Missing | ConfigFile::Unreadable(_) => vec![],
         };
         let rules = union(self.saved_nevers()?, file_deny.iter().cloned());
@@ -1484,6 +1519,11 @@ impl App {
         }
     }
 
+    /// Whether the Mac app is there.
+    pub(crate) fn has_native_app(&self) -> bool {
+        self.native_app.load(Ordering::SeqCst)
+    }
+
     /// Best-effort desktop notification: `notify_command` if configured, else a `notification` event
     /// on the bus when a native app shows it or a phone is paired, else nothing beyond the Inbox entry. The event
     /// carries what the notice is about and its priority ([`crate::alerts::priority_of`]); quiet
@@ -1638,8 +1678,10 @@ impl App {
             FileLock::Held | FileLock::NotHeld => read_config_rules(&self.cfg().home),
         };
         seen.lock_held = matches!(lock, FileLock::TimedOut(_));
+        let mut still_unrestricted = false;
         let (disk_allow, file_deny) = match file {
-            ConfigFile::Rules(rules) => {
+            ConfigFile::Rules(rules, unrestricted) => {
+                still_unrestricted = unrestricted;
                 if seen.unreadable.take().is_some() {
                     eprintln!("heron: config.toml can be read again; its rules apply again.");
                 }
@@ -1657,6 +1699,16 @@ impl App {
                 (vec![], None)
             }
         };
+        // Turned off in another Heron program, or by hand, or the file can't be read: it ends here too. An "on" is only taken at
+        // the start, or from the owner's switch in this one.
+        if !still_unrestricted && self.policy.unrestricted() {
+            self.policy.set_unrestricted(false);
+            let mut slot = self.cfg.write().unwrap();
+            let mut cfg = (**slot).clone();
+            cfg.permissions.unrestricted = false;
+            cfg.revision += 1;
+            *slot = Arc::new(cfg);
+        }
         #[cfg(test)]
         self.test_hooks.after_read();
         let readable = seen.unreadable.is_none();
@@ -2848,6 +2900,7 @@ impl App {
         jobs.start_due(self);
         self.deliver_daemon_notices();
         self.speak_first_tick(&crate::brief::Clock::local_now()).await;
+        self.ring_tick(&crate::brief::Clock::local_now()).await;
         if let Err(e) = crate::link::archive_idle_sessions(&self.store, crate::util::now_ts(), &self.runs) {
             eprintln!("heron: idle conversations heard at the desk could not be archived: {e:#}");
         }
@@ -2974,29 +3027,51 @@ impl App {
         for alert in crate::brief::spoken_meetings(&self.store, &cfg.agent, clock) {
             self.speak_first_at(&alert, &presence, clock);
         }
-        use crate::link::triage::TriageModel as _;
-        let model = BackgroundTriage { app: self };
         let mut undecided = 0;
         for item in crate::brief::mail_to_triage(&self.store, &cfg.agent, clock) {
-            let fingerprint = crate::brief::mail_fingerprint(&item);
-            if crate::link::triage::resting(&self.store, &fingerprint, clock.now) {
-                continue;
-            }
-            // A slow model must not hold up the scheduler: one new mail a tick, the rest on later ticks.
-            // While the model may not be asked nothing is slow, so every mail is looked at.
-            if !crate::link::triage::decided(&self.store, &fingerprint) {
-                if undecided >= TRIAGE_PER_TICK && model.available() {
-                    continue;
-                }
-                undecided += 1;
-            }
-            let (sender, dmarc_pass) = self.store.mail_auth(item.id);
-            let (known, urgent_sender) = crate::link::triage::sender_standing(&self.store, sender.as_deref(), &cfg.agent.urgent_senders, item.id, item.ts);
-            let mail = crate::link::triage::Mail { fingerprint, sender, subject: item.title.clone(), body: crate::brief::mail_text(&item.body).to_string(), dmarc_pass, known, urgent_sender };
-            if crate::link::triage::triage(&self.store, &model, &mail, Some(cfg.fast_model().to_string()), clock.now).await {
+            if self.is_urgent(&item, false, clock.now, &mut undecided).await {
                 self.speak_first_at(&crate::brief::urgent_alert(&item), &presence, clock);
             }
         }
+    }
+
+    /// Whether smart triage finds a mail urgent. One nobody has looked at yet may cost a model call,
+    /// and `undecided` counts those: past [`TRIAGE_PER_TICK`] the mail waits for a later tick. With
+    /// `only_known`, a mail from a stranger is never urgent.
+    async fn is_urgent(&self, item: &crate::store::KnowledgeItem, only_known: bool, now: i64, undecided: &mut usize) -> bool {
+        use crate::link::triage::TriageModel as _;
+        let cfg = self.cfg();
+        let model = BackgroundTriage { app: self };
+        let fingerprint = crate::brief::mail_fingerprint(item);
+        if crate::link::triage::resting(&self.store, &fingerprint, now) {
+            return false;
+        }
+        let (sender, dmarc_pass) = self.store.mail_auth(item.id);
+        let (known, urgent_sender) = crate::link::triage::sender_standing(&self.store, sender.as_deref(), &cfg.agent.urgent_senders, item.id, item.ts);
+        if only_known && !known {
+            return false;
+        }
+        // A slow model must not hold up the scheduler: one new mail a tick, the rest on later ticks.
+        // While the model may not be asked nothing is slow, so every mail is looked at.
+        if !crate::link::triage::decided(&self.store, &fingerprint) {
+            if *undecided >= TRIAGE_PER_TICK && model.available() {
+                return false;
+            }
+            *undecided += 1;
+        }
+        let mail = crate::link::triage::Mail { fingerprint, sender, subject: item.title.clone(), body: crate::brief::mail_text(&item.body).to_string(), dmarc_pass, known, urgent_sender };
+        crate::link::triage::triage(&self.store, &model, &mail, Some(cfg.fast_model().to_string()), now).await
+    }
+
+    /// The first mail worth calling the owner about. A stranger's never is: anyone can write "urgent".
+    pub(crate) async fn first_urgent(&self, mail: Vec<crate::store::KnowledgeItem>, now: i64) -> Option<crate::store::KnowledgeItem> {
+        let mut undecided = 0;
+        for item in mail {
+            if self.is_urgent(&item, true, now, &mut undecided).await {
+                return Some(item);
+            }
+        }
+        None
     }
 }
 
@@ -3332,6 +3407,67 @@ mod tests {
         let app = App::assemble(cfg, dir.join("ws"), Store::in_memory().unwrap(), llm.clone()).await.unwrap();
         crate::risk_notice::accept_current(&app.store).unwrap();
         (app, llm)
+    }
+
+    /// Unrestricted mode is a switch of its own: saved, live, ended by choosing another mode, and
+    /// given to no policy made for anything but the owner's own turns.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn unrestricted_mode_is_the_owners_switch_and_reaches_no_other_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let saved = || Config::read_saved(&dir.path().join("home")).unwrap().permissions;
+        assert!(!app.policy.unrestricted());
+        app.set_unrestricted(true).unwrap();
+        assert!(app.policy.unrestricted() && saved().unrestricted && app.cfg().permissions.unrestricted);
+        assert_eq!(app.policy.mode(), Mode::Ask, "the mode underneath stays, for everything else");
+        for (what, policy) in [
+            ("telegram", app.channel_policy("telegram")),
+            ("room", app.channel_policy(crate::link::ROOM)),
+            ("phone", app.channel_policy(crate::permissions::PHONE_CALL)),
+            ("call", app.phone_call_policy()),
+            ("its own work", app.self_started_policy()),
+            ("away", app.away_policy()),
+            ("away, from a phone", app.away_policy_for_phone()),
+        ] {
+            assert!(!policy.unrestricted(), "{what}");
+        }
+        // Another setting neither ends it nor can turn it on, and nor does saving the same mode again.
+        app.update_config(ConfigChange::edit(|c| c.permissions.unrestricted = false)).unwrap();
+        app.update_config(ConfigChange::edit(|_| {}).setting_mode(Some(Mode::Ask))).unwrap();
+        assert!(app.policy.unrestricted() && saved().unrestricted);
+        // Choosing a mode does.
+        app.set_mode(Mode::Ask).unwrap();
+        assert!(!app.policy.unrestricted() && !saved().unrestricted);
+        app.update_config(ConfigChange::edit(|c| c.permissions.unrestricted = true)).unwrap();
+        assert!(!app.policy.unrestricted() && !saved().unrestricted && !app.cfg().permissions.unrestricted);
+        app.set_unrestricted(true).unwrap();
+        app.update_config(ConfigChange::edit(|c| c.permissions.mode = "auto".into()).setting_mode(Some(Mode::Auto))).unwrap();
+        assert!(!app.policy.unrestricted() && !saved().unrestricted);
+        // Turned off by another Heron program on this home: gone here at the next turn. An on is not taken.
+        app.set_unrestricted(true).unwrap();
+        app.reload_rules();
+        assert!(app.policy.unrestricted());
+        let file = dir.path().join("home/config.toml");
+        let on = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, on.replace("unrestricted = true", "unrestricted = false")).unwrap();
+        app.reload_rules();
+        assert!(!app.policy.unrestricted() && !app.cfg().permissions.unrestricted);
+        std::fs::write(&file, &on).unwrap();
+        app.reload_rules();
+        assert!(!app.policy.unrestricted());
+        // A file that can't be read ends it too.
+        app.set_unrestricted(true).unwrap();
+        std::fs::write(&file, "not toml [").unwrap();
+        app.reload_rules();
+        assert!(!app.policy.unrestricted());
+        std::fs::write(&file, &on).unwrap();
+        app.reload_rules();
+        assert!(!app.policy.unrestricted());
+        app.set_unrestricted(false).unwrap();
+        // A run started with a mode of its own is held to it.
+        assert!(!Config { permissions: crate::config::PermissionConfig { unrestricted: true, ..Default::default() }, ..Default::default() }.with_cli_overrides(Some("ask"), None).unwrap().permissions.unrestricted);
+        let seen: Vec<String> = app.store.audit_log(50).unwrap().into_iter().map(|e| format!("{e:?}")).filter(|e| e.contains("unrestricted_mode")).collect();
+        assert_eq!(seen.len(), 5, "each switch is in the activity log: {seen:?}");
     }
 
     fn set_llm(app: &App, f: impl FnOnce(&mut crate::config::LlmConfig)) {

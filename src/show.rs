@@ -11,6 +11,7 @@
 //!   out, and is deleted when the task is saved or discarded, or after a day;
 //! - saving gives no permission. A practice run counts as outside content, so every change in it asks. A conversation that
 //!   repeats a task asks before commands, sends, later work and anything hard to undo, in every mode ([`asks_first`]).
+//! - unrestricted mode is the exception to both: the owner chose not to be asked (`Policy::unbound`).
 
 use crate::observe::{clean, Settings};
 use crate::permissions::Effect;
