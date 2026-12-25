@@ -366,17 +366,23 @@ pub(super) fn seal_column(conn: &Connection, key: &str, table: &str, id_col: &st
     Ok(())
 }
 
-pub(super) fn key_on(conn: &Connection) -> Option<String> {
-    let path: String = conn.query_row("SELECT file FROM pragma_database_list WHERE name='main'", [], |r| r.get(0)).ok()?;
+/// The key for text stored through `conn`. `Ok(None)` only for a database that has no file.
+pub(super) fn key_on(conn: &Connection) -> Result<Option<String>> {
+    let path: String = conn.query_row("SELECT file FROM pragma_database_list WHERE name='main'", [], |r| r.get(0))?;
     if path.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let home = std::path::Path::new(&path).parent()?;
-    crate::config::Config::database_key(home).ok()
+    let Some(home) = std::path::Path::new(&path).parent() else { return Ok(None) };
+    crate::config::Config::database_key(home).map(Some)
 }
 
-pub(super) fn seal_on(conn: &Connection, text: &str) -> String {
-    key_on(conn).and_then(|key| crate::fieldcrypt::seal(&key, text).ok()).unwrap_or_else(|| text.to_string())
+/// Seal text for storing through `conn`. An error when the key cannot be read or used: the caller
+/// decides what to store instead, and it is never the plain text.
+pub(super) fn seal_on(conn: &Connection, text: &str) -> Result<String> {
+    match key_on(conn)? {
+        Some(key) => crate::fieldcrypt::seal(&key, text).map_err(|()| anyhow!("the database key is not usable")),
+        None => Ok(text.to_string()),
+    }
 }
 
 pub(super) fn is_loopback_host(host: &str) -> bool {

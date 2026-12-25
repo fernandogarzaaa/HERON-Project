@@ -19,7 +19,7 @@ struct NeedCard: View {
             Label { Text(card?.title ?? need.title(who: model.who(need))).font(.headline) } icon: { Image(systemName: symbol).foregroundStyle(Look.waiting) }
             if changed { Text("This changed. Look at it again.").font(.subheadline.weight(.semibold)).foregroundStyle(Look.waiting) }
             if let card { signed(card) } else { plain }
-            HStack(alignment: .top, spacing: 10) {
+            SideBySide {
                 Button("Don't allow") { Task { await model.answer(need, allow: false) } }.buttonStyle(WideButton(quiet: true))
                 if let card {
                     Button("Allow once with \(Owner.face)") { allow(card) }.buttonStyle(WideButton())
