@@ -222,7 +222,7 @@ async fn task_update(args: &Value, ctx: &ToolCtx) -> Result<String> {
             bail!("status must be open, in_progress, done or deleted");
         }
     }
-    let ok = ctx.store.update_task(id, opt_str(args, "title"), opt_str(args, "notes"), opt_str(args, "status"), opt_i64(args, "priority"), opt_str(args, "due"))?;
+    let ok = ctx.store.update_task(id, opt_str(args, "title"), opt_str(args, "notes"), opt_str(args, "status"), opt_i64(args, "priority").map(|p| p.clamp(1, 3)), args.get("due").and_then(|d| d.as_str()).map(str::trim))?;
     let reworded = opt_str(args, "title").is_some() || opt_str(args, "notes").is_some();
     if ok && reworded && ctx.tainted.load(std::sync::atomic::Ordering::SeqCst) {
         ctx.store.set_task_outside(id, true)?;
@@ -241,12 +241,12 @@ async fn schedule_add(args: &Value, ctx: &ToolCtx) -> Result<String> {
             anyhow::bail!("this job would never start. {why}");
         }
         let id = ctx.store.add_trigger(&name, &trigger, prompt, "")?;
-        ctx.store.set_schedule_quiet(id, quiet)?;
+        ctx.store.finish_or_remove_schedule(id, ctx.store.set_schedule_quiet(id, quiet))?;
         return Ok(format!("set up #{id} '{name}': {}. It is checked while Heron is running (files within a minute, email about every half hour).", crate::schedule::describe_trigger(&trigger)));
     }
     let when = parse_when(when_text, chrono::Local::now())?;
     let id = ctx.store.add_schedule(&name, &when.cron, prompt, when.next_run, "")?;
-    ctx.store.set_schedule_quiet(id, quiet)?;
+    ctx.store.finish_or_remove_schedule(id, ctx.store.set_schedule_quiet(id, quiet))?;
     Ok(format!(
         "scheduled #{id} '{name}' — {} at {}. It runs when `heron serve` or `heron daemon` is running.",
         if when.cron.is_empty() { "one time".to_string() } else { format!("recurring ({})", when.cron) },
@@ -319,6 +319,7 @@ async fn save_automation(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::Config, &crate::capability_gate::target_of("save_automation", args), ctx)?;
     permit.ensure(crate::capability_gate::ActionKind::Config)?;
     let (name, when_text, workflow, opts) = automation_from(args)?;
+    let steps = opts.store_with(&workflow)?;
     // Like any job the agent creates, it starts with no extra permissions; the user grants those in the app.
     let (id, runs) = match crate::schedule::parse_trigger(&when_text) {
         Some(trigger) => (ctx.store.add_trigger(&name, &trigger, "automation", "")?, crate::schedule::describe_trigger(&trigger)),
@@ -327,7 +328,7 @@ async fn save_automation(args: &Value, ctx: &ToolCtx) -> Result<String> {
             (ctx.store.add_schedule(&name, &when.cron, "automation", when.next_run, "")?, format!("next at {}", fmt_ts(when.next_run)))
         }
     };
-    ctx.store.set_schedule_workflow(id, &opts.store_with(&workflow)?)?;
+    ctx.store.finish_or_remove_schedule(id, ctx.store.set_schedule_workflow(id, &steps))?;
     Ok(format!(
         "saved automation #{id} '{name}' ({runs}). {} Steps that change files or run commands will wait for the user's approval unless they allow them for this automation under Reminders.",
         if workflow.uses_model() { "It calls the AI model in some steps." } else { "It runs without the AI model." }

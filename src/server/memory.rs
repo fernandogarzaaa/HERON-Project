@@ -14,7 +14,17 @@ pub(super) async fn list_memories(State(st): super::S, Query(q): Query<SearchQue
         Some(query) => st.app.memory.search(query, 50).await?,
         None => st.app.store.list_memories(None, 500)?,
     };
-    Ok(Json(json!(items)))
+    let mut rows = Vec::with_capacity(items.len());
+    for item in items {
+        // The user sees what confirming a waiting memory would replace.
+        let corrects = if item.confirmed { None } else { st.app.store.correction_of(item.id)? };
+        let mut row = serde_json::to_value(&item).map_err(anyhow::Error::from)?;
+        if let Some(old) = corrects {
+            row["corrects"] = json!(old.content);
+        }
+        rows.push(row);
+    }
+    Ok(Json(json!(rows)))
 }
 
 pub(super) async fn add_memory(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {

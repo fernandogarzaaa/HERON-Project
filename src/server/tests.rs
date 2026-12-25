@@ -1,5 +1,5 @@
-    #[cfg(unix)]
     mod hooks;
+    #[cfg(unix)]
     mod look_after;
     mod move_backup;
     use super::*;
@@ -2800,6 +2800,22 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(said(&h, &sid), ["write a"]);
         let left = h.json("GET", &format!("/sessions/{sid}/waiting"), Value::Null).await;
         assert_eq!((texts(&left), &left["waiting"][0]["held"]), (vec!["later"], &json!(true)));
+    }
+
+    /// A conversation a job is working in is not deleted, and takes no second reply beside it.
+    #[tokio::test]
+    async fn a_conversation_waits_for_the_job_that_works_in_it() {
+        let h = harness(Arc::new(ScriptedLlm::new(vec![Message::assistant("Hello."), Message::assistant("Again.")])), true, |_| {}).await;
+        let events = h.chat(json!({"message": "Hi"})).await.all().await;
+        let sid = h.app.store.list_sessions(10, false).unwrap()[0].id.clone();
+        assert!(events.iter().any(|e| e["type"] == "done"));
+        let job = h.app.unattended.hold(&sid);
+        assert_eq!(h.send("DELETE", &format!("/sessions/{sid}"), Value::Null).await.status, 409);
+        assert_eq!(h.send("POST", "/chat", json!({"session_id": sid, "message": "More"})).await.status, 409);
+        drop(job);
+        let events = h.chat(json!({"session_id": sid, "message": "More"})).await.all().await;
+        assert!(events.iter().any(|e| e["type"] == "done"));
+        h.json("DELETE", &format!("/sessions/{sid}"), Value::Null).await;
     }
 
     #[tokio::test]

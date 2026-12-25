@@ -136,20 +136,19 @@ fn point(x: i64, y: i64) -> Result<()> {
     }
 }
 
+/// Keys that send, close or quit. The guest takes chords as `ctrl+w`; a dash is read the same way.
 fn high_key(key: &str) -> bool {
-    matches!(
-        key.to_ascii_lowercase().as_str(),
-        "return"
-            | "enter"
-            | "kp_enter"
-            | "super"
-            | "meta"
-            | "alt-f4"
-            | "command-q"
-            | "ctrl-q"
-            | "ctrl-w"
-            | "alt-enter"
-    )
+    let key = key.trim().to_ascii_lowercase();
+    let parts: Vec<&str> = key.split(['+', '-']).map(str::trim).filter(|p| !p.is_empty()).collect();
+    let Some((last, held)) = parts.split_last() else { return true };
+    let holds = |names: &[&str]| held.iter().any(|h| names.contains(&h.trim_end_matches("_l").trim_end_matches("_r")));
+    let command = ["super", "meta", "command", "cmd"];
+    matches!(*last, "return" | "enter" | "kp_enter" | "linefeed")
+        || command.contains(&last.trim_end_matches("_l").trim_end_matches("_r"))
+        || holds(&command)
+        // In a terminal Ctrl-M and Ctrl-J are Return, and Ctrl-D ends the program.
+        || (holds(&["ctrl", "control"]) && matches!(*last, "w" | "q" | "m" | "j" | "d"))
+        || (holds(&["alt"]) && *last == "f4")
 }
 
 fn names_secret(text: &str) -> bool {
@@ -211,6 +210,14 @@ mod tests {
         key.key = "Return".into();
         assert_eq!(key.effect(), Effect::Privileged);
         assert!(key.effect().high());
+        for high in ["ctrl+w", "ctrl-q", "Control_L+w", "alt+F4", "shift+Return", "ctrl+KP_Enter", "super", "Super_L", "command-q", "ctrl+m", ""] {
+            key.key = high.into();
+            assert_eq!(key.effect(), Effect::Privileged, "{high}");
+        }
+        for plain in ["a", "Tab", "ctrl+c", "shift+Left", "minus", "F4"] {
+            key.key = plain.into();
+            assert_eq!(key.effect(), Effect::ProcessExec, "{plain}");
+        }
     }
 
     #[test]

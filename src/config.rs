@@ -1412,8 +1412,14 @@ impl Config {
     }
 
     /// Where secrets are kept on this computer, for display.
-    pub fn secret_storage(&self) -> &'static str {
-        vault::NAME
+    /// A key that the system's vault did not take is in Heron's own file, and this says so.
+    pub fn secret_storage(&self) -> String {
+        let in_file = cfg!(any(target_os = "macos", windows)) && self.read_file_secrets().is_ok_and(|kept| kept.values().any(|v| v.as_str().is_some_and(|v| !v.is_empty())));
+        if in_file {
+            format!("{}, or an owner-only file in the Heron folder where that refused it", vault::NAME)
+        } else {
+            vault::NAME.to_string()
+        }
     }
 
     /// Store a connector credential only in a verified OS credential vault.
@@ -2131,8 +2137,7 @@ watch_calendar_conflicts = false
 watch_urgent_mail = false            # a note when the subject says urgent; the message is not opened
 quiet_hours = ""                     # phone hold, HH:MM-HH:MM, may cross midnight; empty = off. High alerts still send
 local_reviewer = false               # when true, an allowed change or send becomes an ask. It cannot allow more
-wake_word = false                    # opt-in. The phrase is matched on this computer and never approves
-wake_phrase = "heron"
+wake_phrase = "heron"                # with Agent Link on, every agent answers to it; it never approves
 run_snapshots = false                # Mac only: an APFS snapshot at the start of a run. Off until turned on
 crash_reports = false                # a small report on this computer when Heron crashes, for you to look at. Nothing is sent
 agent_link = false                   # Mac only: camera, microphone and speakers at the desk. Nothing spoken approves anything
@@ -2182,7 +2187,10 @@ port = 7878
 # read = ["/home/me/Documents"]      # extra folders the server may read
 # write = ["/home/me/Documents"]     # extra folders the server may change
 # trust = false
-# trusted = []                       # pinned callers, e.g. ["mcp-serve"]. Empty taints every caller.
+#
+# Who may call Heron's own tools through `heron mcp-serve` without marking the turn as outside content.
+# [mcp]
+# trusted = []                       # e.g. ["mcp-serve"]. Empty marks every caller.
 "#;
 
 #[cfg(test)]

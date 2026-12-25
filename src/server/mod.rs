@@ -240,13 +240,6 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .with_state(state.clone());
     (router, state)
 }
-pub async fn serve(app: Arc<App>, listener: tokio::net::TcpListener, token: String) -> Result<()> {
-    // Before anything can be started from the app: if this Heron is to own background work, it takes
-    // ownership (and reports what the previous one left unfinished) now, never in the middle of its own work.
-    app.own_background_work();
-    crate::organism::Organism::recover(&app.store)?;
-    run_server(app.clone(), listener, router(app, token)).await
-}
 async fn run_server<L>(app: Arc<App>, listener: L, router: Router) -> Result<()>
 where
     // A plain `TcpListener`, or the HTTPS one from `server_tls`.
@@ -317,6 +310,11 @@ pub async fn start_endpoint(app: Arc<App>, bind: &str, port: u16) -> Result<Star
     // Before anything can be started from the app: if this Heron is to own background work, it takes
     // ownership (and reports what the previous one left unfinished) now, never in the middle of its own work.
     let background_owner = app.own_background_work();
+    if background_owner {
+        if let Err(err) = crate::organism::Organism::recover(&app.store) {
+            eprintln!("heron: long runs could not be taken up again: {err:#}");
+        }
+    }
     if let Err(err) = crate::evolution::health::reconcile_on_boot(&app.store, app.cfg().as_ref()) {
         eprintln!("heron: upgrade health check could not finish: {err:#}");
     }

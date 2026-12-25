@@ -81,6 +81,16 @@ impl Store {
     }
 
 
+    /// For the last step of adding a job: when it failed, the half-made job goes again, so none is left
+    /// that would run without its steps or settings.
+    pub fn finish_or_remove_schedule(&self, id: i64, last_step: Result<()>) -> Result<()> {
+        if last_step.is_err() {
+            self.remove_schedule(id)?;
+        }
+        last_step
+    }
+
+
     pub fn set_schedule_workflow(&self, id: i64, workflow_json: &str) -> Result<()> {
         self.db().execute("UPDATE schedules SET workflow=? WHERE id=?", params![workflow_json, id])?;
         Ok(())
@@ -253,24 +263,34 @@ impl Store {
 
     pub fn finish_job_run(&self, run_id: i64, status: &str, note: &str) -> Result<()> {
         self.db().execute("UPDATE job_runs SET status=?, note=?, finished_at=? WHERE id=? AND status='running'", params![status, note, now_ts(), run_id])?;
+        self.db().execute("DELETE FROM kv WHERE k='job_proc:' || ?", [run_id])?;
         Ok(())
     }
 
 
     /// Runs that were under way when Heron last stopped. Whether they finished is not known, so they are
     /// marked that way and returned (schedule id, job name) for the user to be told. They are not repeated.
-    pub fn recover_interrupted_jobs(&self, notice: &str) -> Result<Vec<(i64, String)>> {
+    /// A run whose process is still `alive` is left alone.
+    pub fn recover_interrupted_jobs(&self, notice: &str, alive: impl Fn(&str) -> bool) -> Result<Vec<(i64, String)>> {
         let mut db = self.db();
         // One transaction: a run is never marked without its notice being written, so stopping
         // half-way cannot leave an interrupted run that nobody is told about.
         let tx = db.transaction()?;
-        let found: Vec<(i64, String)> = {
-            let mut st = tx.prepare("SELECT schedule_id, name FROM job_runs WHERE status='running' ORDER BY id")?;
-            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        let running: Vec<(i64, i64, String, Option<String>)> = {
+            let mut st = tx.prepare("SELECT j.id, j.schedule_id, j.name, kv.v FROM job_runs j LEFT JOIN kv ON kv.k='job_proc:' || j.id WHERE j.status='running' ORDER BY j.id")?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
             rows
         };
         let now = now_ts();
-        tx.execute("UPDATE job_runs SET status='unknown', finished_at=?, note='Heron stopped while this was running' WHERE status='running'", [now])?;
+        let mut found = vec![];
+        for (id, schedule, name, proc) in running {
+            if proc.is_some_and(|p| alive(&p)) {
+                continue;
+            }
+            tx.execute("UPDATE job_runs SET status='unknown', finished_at=?, note='Heron stopped while this was running' WHERE id=?", params![now, id])?;
+            tx.execute("DELETE FROM kv WHERE k='job_proc:' || ?", [id])?;
+            found.push((schedule, name));
+        }
         for (_, name) in &found {
             tx.execute("INSERT INTO inbox(ts, title, body) VALUES (?,?,?)", params![now, name, notice])?;
         }

@@ -1310,7 +1310,10 @@ async fn fill_login(args: &Value, ctx: &ToolCtx) -> Result<String> {
         Box::pin(async move {
             // 4. Type, after a last check that page and field are still the ones of step 2.
             admitted_field(b, id, entry.as_ref().as_ref(), &site, field).await?;
-            typed_secrets().lock().unwrap_or_else(|e| e.into_inner()).remember(&secret);
+            // A username is no secret, and hiding it would blank every later page that greets its owner.
+            if field == crate::login_fill::LoginField::Password {
+                typed_secrets().lock().unwrap_or_else(|e| e.into_inner()).remember(&secret);
+            }
             let typed = type_secret(b, id, &site, &secret, limit).await;
             typed.map_err(|e| anyhow!("{}", scrub(&broker::redact(&format!("{e:#}"), &secret))))
                 .map(|page| crate::login_fill::filled_note(&label, site.as_str(), field, &scrub(&page), secret.expose()))

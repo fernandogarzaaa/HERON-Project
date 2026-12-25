@@ -359,3 +359,65 @@ fn inv53_a_forgotten_memorys_history_never_resurfaces() {
     let history = store.memory_history(unrelated).unwrap();
     assert!(history.is_empty(), "#{unrelated} (reused id {new}: {}) shows {history:?}", unrelated == new);
 }
+
+/// A waiting correction retires the fact it corrects once the user confirms it, also after a rewording, and
+/// a later memory that takes a forgotten one's id is never retired in its place.
+#[test]
+fn a_confirmed_correction_replaces_the_old_fact() {
+    let store = Store::in_memory().unwrap();
+    let add = |text: &str, confirmed: bool| store.insert_memory("fact", text, "", 0.5, if confirmed { "user" } else { "email" }, None, confirmed, "hash-v1").unwrap();
+    let texts = || store.list_memories_filtered(None, Some(true), None).unwrap().into_iter().map(|m| m.content).collect::<Vec<_>>();
+    let lisbon = add("Lives in Lisbon", true);
+    let porto = add("Lives in Porto", false);
+    store.set_correction(porto, lisbon).unwrap();
+    assert_eq!(store.correction_of(porto).unwrap().unwrap().content, "Lives in Lisbon");
+    assert_eq!(texts(), ["Lives in Lisbon"], "nothing is retired while it waits");
+    let reworded = store.replace_memory(porto, "fact", "Lives in Porto now", "", 0.5, "email", None, false, "hash-v1").unwrap();
+    assert!(store.correction_of(reworded).unwrap().is_some(), "the link goes with the new wording");
+    assert!(store.confirm_memory(reworded).unwrap());
+    assert_eq!(texts(), ["Lives in Porto now"]);
+    assert_eq!(store.with_conn(|c| Ok(c.query_row("SELECT COUNT(*) FROM kv WHERE k GLOB 'corrects:*'", [], |r| r.get::<_, i64>(0))?)).unwrap(), 0);
+
+    let tea = add("Likes tea", true);
+    let coffee = add("Likes coffee", false);
+    store.set_correction(coffee, tea).unwrap();
+    store.with_conn(|c| Ok(c.execute("UPDATE memories SET created_at=created_at-5 WHERE id=?", [tea])?)).unwrap();
+    assert!(store.correction_of(coffee).unwrap().is_none(), "another memory under that id is not the one meant");
+    store.confirm_memory(coffee).unwrap();
+    assert!(texts().contains(&"Likes tea".to_string()));
+}
+
+/// A row put into the activity log without a hash is a break, unless it comes before the first hashed one.
+#[test]
+fn an_unhashed_row_after_hashed_ones_breaks_the_log() {
+    let store = Store::in_memory().unwrap();
+    let plain = || store.with_conn(|c| Ok(c.execute("INSERT INTO audit(ts, session_id, tool, args, decision, result) VALUES (1,'s','t','a','allow','r')", [])?)).unwrap();
+    plain();
+    store.audit("s", "read_file", "{}", "allow", "ok");
+    assert_eq!(store.audit_chain().unwrap().broken_at, None);
+    plain();
+    assert_eq!(store.audit_chain().unwrap().broken_at, Some(3));
+}
+
+/// Of two requests that both read a card as open, one starts it.
+#[test]
+fn a_card_is_claimed_once() {
+    let store = Store::in_memory().unwrap();
+    let card = crate::store::NewCard { title: "t".into(), why: "w".into(), prompt: "p".into(), kind: "bot_offer".into(), class: "run".into(), evidence: serde_json::json!([]), params: serde_json::json!({}), expires_at: None };
+    let id = store.add_card(&card).unwrap();
+    assert!(store.claim_card(id, "first").unwrap());
+    assert!(!store.claim_card(id, "second").unwrap());
+    assert_eq!(store.get_card(id).unwrap().session_id.as_deref(), Some("first"));
+}
+
+/// Changing a task keeps its priority in range, and an empty due date takes the date away.
+#[test]
+fn a_due_date_can_be_taken_away() {
+    let store = Store::in_memory().unwrap();
+    let id = store.add_task("t", "", 2, Some("2027-01-02")).unwrap();
+    let due = || store.list_tasks(None).unwrap()[0].due.clone();
+    store.update_task(id, None, None, None, None, None).unwrap();
+    assert_eq!(due().as_deref(), Some("2027-01-02"));
+    store.update_task(id, None, None, None, None, Some("")).unwrap();
+    assert_eq!(due(), None);
+}

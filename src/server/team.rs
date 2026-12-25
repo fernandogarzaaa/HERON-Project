@@ -132,7 +132,7 @@ async fn run(st: Arc<super::ServerState>, chat: String, run_id: String) {
     // to the project.
     let folder = st.app.folder_for(&chat).unwrap_or_else(|_| st.app.workspace.clone());
     let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), folder, st.app.store.clone(), sink.clone());
-    st.app.snapshot_run(&run_id);
+    st.app.snapshot_run(&run_id).await;
     // The whole team's work is one run, filed under the chat the owner sees.
     let _ = crate::runs::identify(&st.app.store, &crate::agent::turn_run_id(&run_id), &chat);
     let turns = crate::agent::in_run(frame, turns(&st, &chat, &run_id, &sink));

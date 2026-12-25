@@ -70,6 +70,9 @@ pub struct App {
     config_seen: Mutex<ConfigSeen>,
     /// Conversations with a run in progress, which the idle archiver leaves open.
     pub runs: crate::link::RunsInProgress,
+    /// The same for work that is no chat run, so the chat's own list does not have it: jobs, and what was
+    /// asked through Shortcuts or a phone. A message or a delete there waits for it.
+    pub unattended: crate::link::RunsInProgress,
     #[cfg(test)]
     pub(crate) test_hooks: TestHooks,
 }
@@ -888,7 +891,7 @@ impl App {
         store.set_live_policy(&policy);
         let config_seen = Mutex::new(ConfigSeen { allow: config_rules.allow, nevers, ..Default::default() });
         let home = cfg.home.clone();
-        let app = App { cfg: RwLock::new(Arc::new(cfg)), store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::for_process(), native_app: AtomicBool::new(false), played: Default::default(), link: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), #[cfg(test)] test_hooks: Default::default() };
+        let app = App { cfg: RwLock::new(Arc::new(cfg)), store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::for_process(), native_app: AtomicBool::new(false), played: Default::default(), link: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), unattended: Default::default(), #[cfg(test)] test_hooks: Default::default() };
         // "Look at this": the look broker asks the Mac app for a frame through this core's event bus.
         let bus = app.events.clone();
         crate::link::look::broker(&home).set_publisher(move |event| {
@@ -903,13 +906,19 @@ impl App {
 
     /// When the owner has asked for it, snapshot this Mac at the start of a run.
     /// A computer that is not a Mac records that no snapshot was taken and the run continues.
-    pub fn snapshot_run(&self, run_id: &str) {
-        if !self.cfg().agent.run_snapshots {
+    /// One taken in the last few minutes covers this run too, and one that takes long is not waited for.
+    pub async fn snapshot_run(&self, run_id: &str) {
+        if !self.cfg().agent.run_snapshots || !crate::snapshot::due(std::time::Instant::now()) {
             return;
         }
-        match crate::snapshot::take(run_id, &crate::snapshot::run_tmutil) {
-            Ok(note) => {
-                let _ = self.store.kv_set(&format!("snapshot:{run_id}"), &note);
+        let run = run_id.to_string();
+        let taking = tokio::task::spawn_blocking(move || crate::snapshot::take(&run, &crate::snapshot::run_tmutil));
+        let taken = match tokio::time::timeout(crate::snapshot::PATIENCE, taking).await {
+            Ok(done) => done.unwrap_or_else(|_| Err(anyhow::anyhow!("the snapshot stopped"))),
+            Err(_) => Err(anyhow::anyhow!("tmutil did not answer in time")),
+        };
+        match taken {
+            Ok(_) => {
                 self.store.audit("", "run_snapshot", "", "allowed", "took an APFS snapshot");
             }
             Err(err) => {
@@ -1306,12 +1315,6 @@ impl App {
         self.test_hooks.after_save();
         self.policy.remove_deny(rule);
         Ok(lift)
-    }
-
-    /// Re-read the API key (after it was changed) without touching other settings.
-    pub fn reload_llm(&self) -> Result<()> {
-        self.llm.swap(crate::llm::build_with_store(&self.cfg(), Some(&self.store))?);
-        Ok(())
     }
 
     /// The folder a conversation's work happens in: its own copy of a project, or Heron's folder.
@@ -1830,8 +1833,10 @@ impl App {
         // A run nobody claimed gets its own row, so its conversation has something to link to. Before
         // the risk notice is accepted nothing is written.
         let own_row = if run.is_none() && !crate::risk_notice::blocks(&self.store) { self.store.start_job_run(job.id).ok() } else { None };
+        // Held until this process ends, so another Heron can tell that the job is still being done.
+        let _ = crate::journal::Lease::acquire(&self.cfg().home);
         let frame = crate::agent::RunFrame::new(run_id.clone(), self.workspace.clone(), self.store.clone(), crate::agent::null_sink());
-        self.snapshot_run(&run_id);
+        self.snapshot_run(&run_id).await;
         let status = crate::agent::in_run(frame, self.job_work(job, run.or(own_row), event, attended)).await;
         if let Some(id) = own_row {
             let _ = self.store.finish_job_run(id, status.as_str(), "");
@@ -1896,7 +1901,7 @@ impl App {
         let outcome = async {
             let mut session = Session::create_with_origin(&self.store, &format!("⏰ {}", job.name), crate::agent::Origin::Schedule)?;
             sid = session.id.clone();
-            let _held = self.runs.hold(&sid);
+            let _held = (self.runs.hold(&sid), self.unattended.hold(&sid));
             if let Some(run) = run {
                 let _ = self.store.link_job_run(run, &sid);
             }
@@ -1965,7 +1970,7 @@ impl App {
             opts.ensure_script_only(&workflow)?;
             let session = Session::create_with_origin(&self.store, &format!("⚙ {}", job.name), crate::agent::Origin::Automation)?;
             *session_id.lock().unwrap() = session.id.clone();
-            let _held = self.runs.hold(&session.id);
+            let _held = (self.runs.hold(&session.id), self.unattended.hold(&session.id));
             if let Some(run) = run {
                 let _ = self.store.link_job_run(run, &session.id);
             }
@@ -2511,8 +2516,9 @@ impl App {
     }
 
     fn spend_background(&self, usage: &Usage) {
-        let (used, _) = self.background_budget();
-        let _ = self.store.kv_set(&Self::budget_key(), &(used + usage.prompt_tokens + usage.completion_tokens).to_string());
+        // One step, because the scheduler and the observer both spend from it.
+        let spent = usage.prompt_tokens + usage.completion_tokens;
+        let _ = self.store.kv_update(&Self::budget_key(), |used| (used.and_then(|v| v.parse::<u64>().ok()).unwrap_or(0) + spent).to_string());
         let mut total = self.usage.lock().unwrap();
         total.prompt_tokens += usage.prompt_tokens;
         total.completion_tokens += usage.completion_tokens;
@@ -2736,7 +2742,7 @@ impl App {
             eprintln!("heron: the journal could not recover interrupted calls: {e:#}");
         }
         let _ = self.store.recover_interrupted_approvals(&crate::journal::live_parked_approvals(&self.store, &cfg.home));
-        let _ = self.store.recover_interrupted_jobs(INTERRUPTED_JOB_NOTICE);
+        let _ = self.store.recover_interrupted_jobs(INTERRUPTED_JOB_NOTICE, |proc| !crate::journal::Lease::is_dead(&cfg.home, proc));
         // Account migration reads the Keychain. It runs in `run_server`, after the endpoint
         // line is printed, so a Keychain prompt cannot hold up the Mac app's launch.
         *held = Some(BackgroundLock(file));

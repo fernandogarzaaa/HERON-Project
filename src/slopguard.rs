@@ -135,7 +135,8 @@ impl CheckResult {
 // ---------------------------------------------------------------- parsing
 
 /// Words and separators of a command line. Quotes and backslashes are honoured; `#` comments,
-/// redirections and their targets are dropped, so none of them is taken for a package name.
+/// redirections and their targets are dropped, so none of them is taken for a package name. The text of a
+/// here-document is dropped too, unless its line runs a shell, which then runs that text.
 /// Each inner list is one simple command.
 fn simple_commands(command: &str) -> Vec<Vec<String>> {
     split_commands(command, cfg!(windows))
@@ -146,6 +147,9 @@ fn split_commands(command: &str, powershell: bool) -> Vec<Vec<String>> {
     let mut word = String::new();
     let mut in_word = false;
     let mut skip_next = false;
+    // The end words of the here-documents that start after this line, and the first command of the line.
+    let mut documents: Vec<(String, bool)> = Vec::new();
+    let mut line_from = 0;
     let mut chars = command.chars().peekable();
     // Windows paths use backslashes, and PowerShell's escape is the backtick.
     let backslash_escapes = !powershell;
@@ -192,13 +196,35 @@ fn split_commands(command: &str, powershell: bool) -> Vec<Vec<String>> {
                     in_word = false;
                 }
                 end_word(&mut word, &mut in_word, &mut skip_next, &mut commands);
-                while chars.next_if(|n| matches!(n, '>' | '<' | '&' | '|')).is_some() {}
+                let mut operator = String::from(c);
+                while let Some(n) = chars.next_if(|n| matches!(n, '>' | '<' | '&' | '|')) {
+                    operator.push(n);
+                }
                 skip_next = true;
+                if operator == "<<" && !powershell {
+                    let indented = chars.next_if_eq(&'-').is_some();
+                    if let Some(end) = document_end(&mut chars) {
+                        documents.push((end, indented));
+                        skip_next = false;
+                    }
+                }
             }
             '&' if chars.peek() == Some(&'>') => end_word(&mut word, &mut in_word, &mut skip_next, &mut commands),
             ';' | '\n' | '|' | '&' | '(' | ')' | '`' => {
                 end_word(&mut word, &mut in_word, &mut skip_next, &mut commands);
                 skip_next = false;
+                if c == '\n' {
+                    let run_by_a_shell = commands[line_from..].iter().any(|words| {
+                        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+                        words.get(program_at(&words).0).is_some_and(|program| is_shell(program))
+                    });
+                    for (end, indented) in documents.drain(..) {
+                        if !run_by_a_shell {
+                            skip_document(&mut chars, &end, indented);
+                        }
+                    }
+                    line_from = commands.len();
+                }
                 commands.push(Vec::new());
             }
             c if c.is_whitespace() => end_word(&mut word, &mut in_word, &mut skip_next, &mut commands),
@@ -211,6 +237,33 @@ fn split_commands(command: &str, powershell: bool) -> Vec<Vec<String>> {
     end_word(&mut word, &mut in_word, &mut skip_next, &mut commands);
     commands.retain(|c| !c.is_empty());
     commands
+}
+
+/// The word that ends a here-document, without its quotes.
+fn document_end(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<String> {
+    while chars.next_if(|c| matches!(c, ' ' | '\t')).is_some() {}
+    let mut end = String::new();
+    while let Some(c) = chars.next_if(|c| !c.is_whitespace() && !matches!(c, ';' | '|' | '&' | '(' | ')' | '<' | '>')) {
+        if !matches!(c, '\'' | '"' | '\\') {
+            end.push(c);
+        }
+    }
+    (!end.is_empty()).then_some(end)
+}
+
+/// Goes past the lines of a here-document and the line that ends it.
+fn skip_document(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, end: &str, indented: bool) {
+    while chars.peek().is_some() {
+        let line: String = chars.by_ref().take_while(|c| *c != '\n').collect();
+        let line = line.trim_end_matches('\r');
+        if (if indented { line.trim_start_matches('\t') } else { line }) == end {
+            return;
+        }
+    }
+}
+
+fn is_shell(program: &str) -> bool {
+    matches!(program.rsplit('/').next(), Some("sh" | "bash" | "zsh" | "dash" | "ksh" | "fish"))
 }
 
 /// How a command names what it installs.
@@ -394,7 +447,7 @@ fn command_in_text(words: &[&str]) -> Option<String> {
     let args = words.get(at + 1..)?;
     match words[at].rsplit('/').next()? {
         "eval" => Some(args.join(" ")),
-        "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" => {
+        program if is_shell(program) => {
             // `-c` may stand with other options, as in `-lc`. The command is the first word after them all.
             let runs_text = args.iter().take_while(|a| a.starts_with(['-', '+'])).any(|a| !a.starts_with("--") && a.contains('c'));
             args.iter().find(|a| !a.starts_with(['-', '+'])).filter(|_| runs_text).map(|a| a.to_string())
@@ -604,7 +657,8 @@ pub fn find_typosquat(name: &str, candidates: &[String]) -> Option<TyposquatMatc
         } else {
             match levenshtein(&lower, &target) {
                 1 => Some((1, "edit-distance-1")),
-                2 => Some((2, "edit-distance-2")),
+                // Two letters are half of a short name: `tox` is no misspelling of `six`.
+                2 if lower.chars().count() >= 5 => Some((2, "edit-distance-2")),
                 _ => None,
             }
         };
@@ -621,6 +675,10 @@ const SUSPICIOUS_SCORE: u32 = 50;
 
 /// Weekly downloads at which a package is established, whatever its name resembles.
 const ESTABLISHED_DOWNLOADS: u64 = 100_000;
+
+/// The age and number of releases that say the same where the registry has no download count.
+const ESTABLISHED_DAYS: i64 = 3 * 365;
+const ESTABLISHED_VERSIONS: usize = 10;
 
 /// Score live registry metadata, with the signals and weights of the standalone slopguard engine
 /// (github.com/fernandogarzaaa/slopguard).
@@ -709,7 +767,9 @@ pub fn score_package(
             reasons.push(format!("version {version} is not published"));
         }
     }
-    if let Some(m) = find_typosquat(name, top_names(registry)) {
+    // PyPI gives no download count. A package that has been there for years with many releases is known too.
+    let long_known = metadata.downloads_last_week.is_none() && metadata.first_published_days_ago.is_some_and(|age| age >= ESTABLISHED_DAYS) && metadata.version_count >= ESTABLISHED_VERSIONS;
+    if let Some(m) = find_typosquat(name, top_names(registry)).filter(|_| !long_known) {
         if m.distance <= 1 {
             score += 50;
             reasons.push(format!(
@@ -1119,6 +1179,19 @@ mod tests {
     }
 
     #[test]
+    fn the_text_of_a_here_document_is_no_command() {
+        let split = |text: &str| split_commands(text, false).into_iter().map(|c| c.join(" ")).collect::<Vec<_>>();
+        assert_eq!(split("cat > README.md <<EOF\nnpm install our-lib\nEOF\nnpm test"), ["cat", "npm test"]);
+        assert_eq!(split("cat <<-'END' | tee a\n\tpip install x\n\tEND\nls"), ["cat", "tee a", "ls"]);
+        assert_eq!(split("cat <<A <<\"B\"\none\nA\ntwo\nB\nls"), ["cat", "ls"]);
+        assert_eq!(split("cat <<EOF\nnpm install x"), ["cat"], "a document with no end takes the rest");
+        assert_eq!(split("grep x <<< word\nnpm install y"), ["grep x", "npm install y"], "a here-string is one word");
+        for run in ["bash <<EOF\nnpm install y\nEOF", "cat <<EOF | sudo sh\nnpm install y\nEOF"] {
+            assert!(split(run).contains(&"npm install y".to_string()), "a shell runs it: {run}");
+        }
+    }
+
+    #[test]
     fn scoring() {
         let score = |name: &str, m: &PackageMetadata, version: Option<&str>| score_package(name, Registry::Npm, m, version);
         assert_eq!(score("quiet-lib", &healthy(), None).0, Verdict::Safe);
@@ -1126,6 +1199,12 @@ mod tests {
         assert_eq!((verdict, points), (Verdict::Hallucinated, 100), "a missing name is refused even when it resembles a real one");
         assert!(reasons.iter().any(|r| r.contains("express")), "and the real one is named: {reasons:?}");
         assert_eq!(score("expres", &healthy(), None).0, Verdict::Suspicious);
+        // PyPI has no download count, so years of releases speak for a package there.
+        let on_pypi = PackageMetadata { downloads_last_week: None, ..healthy() };
+        assert_eq!(score_package("pipx", Registry::PyPi, &on_pypi, None).0, Verdict::Safe);
+        assert_eq!(score_package("pipx", Registry::PyPi, &PackageMetadata { first_published_days_ago: Some(200), ..on_pypi.clone() }, None).0, Verdict::Suspicious);
+        assert_eq!(score_package("pipx", Registry::PyPi, &PackageMetadata { version_count: 2, ..on_pypi }, None).0, Verdict::Suspicious);
+        assert!(find_typosquat("tox", top_names(Registry::PyPi)).is_none_or(|m| m.distance == 1), "two letters of three are another name");
         assert_eq!(score("expres", &PackageMetadata { downloads_last_week: Some(ESTABLISHED_DOWNLOADS), ..healthy() }, None).0, Verdict::Safe);
         let young = PackageMetadata { first_published_days_ago: Some(2), downloads_last_week: Some(12), has_repository: false, version_count: 1, ..healthy() };
         assert_eq!(score("brand-new-thing", &young, None).1, 35 + 20 + 15 + 10);

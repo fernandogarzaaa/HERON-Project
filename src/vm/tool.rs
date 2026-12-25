@@ -125,6 +125,9 @@ pub fn tools() -> Vec<FnTool> {
                     let timeout = opt_i64(args, "timeout_secs").unwrap_or(ctx.cfg.agent.tool_timeout_secs as i64).clamp(1, 1800) as u64;
                     let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::VmExec, &crate::capability_gate::target_of("vm_exec", args), ctx)?;
                     permit.ensure(crate::capability_gate::ActionKind::VmExec)?;
+                    if opt_str(args, "kind").is_some_and(|k| k != "linux") && opt_str(args, "task_id").is_none() {
+                        anyhow::bail!("vm_exec runs commands in the Linux VM only; the desktop VM has no shell");
+                    }
                     if let Some(task) = opt_str(args, "task_id") {
                         let mut request = with_target(args, ctx, VmRequest::named("exec", "linux"))?;
                         request.command = command.to_string();

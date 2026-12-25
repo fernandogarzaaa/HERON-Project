@@ -574,7 +574,6 @@ impl Store {
     /// Run `f` on the writing connection while holding its lock, recovering a poisoned lock as
     /// [`Store::db`] does. `f` must never call a `Store` method: the lock is a `std::sync::Mutex`,
     /// which is not re-entrant, so such a call would deadlock.
-    #[allow(dead_code)]
     pub(crate) fn with_conn<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
         f(&mut self.db())
     }
@@ -718,6 +717,8 @@ impl Store {
     fn insert_job_run(tx: &rusqlite::Transaction, schedule_id: i64, name: &str, due_at: i64) -> Result<i64> {
         tx.execute("INSERT INTO job_runs(schedule_id, name, due_at, started_at, status) VALUES (?,?,?,?,'running')", params![schedule_id, name, due_at, now_ts()])?;
         let id = tx.last_insert_rowid();
+        // Which Heron process carries it out, so another one that starts does not call it stopped.
+        tx.execute("INSERT OR REPLACE INTO kv(k,v) VALUES ('job_proc:' || ?, ?)", params![id, crate::journal::proc_id()])?;
         // Keep the last 500 finished runs. A run still in progress is never removed, however old.
         tx.execute("DELETE FROM job_runs WHERE status != 'running' AND id NOT IN (SELECT id FROM job_runs WHERE status != 'running' ORDER BY id DESC LIMIT 500)", [])?;
         Ok(id)
@@ -1158,13 +1159,15 @@ mod tests {
         assert_eq!(runs.iter().filter(|r| r.0 == "slow job" && r.4 == "running").count(), 1, "the run in progress is still on record");
 
         // Heron stops. On the next start the run is marked and its notice written together.
-        let found = s.recover_interrupted_jobs("it is not known whether it finished").unwrap();
+        let found = s.recover_interrupted_jobs("it is not known whether it finished", |proc| proc == crate::journal::proc_id()).unwrap();
+        assert!(found.is_empty(), "the process that runs it is alive");
+        let found = s.recover_interrupted_jobs("it is not known whether it finished", |_| false).unwrap();
         assert_eq!(found, vec![(slow, "slow job".to_string())]);
         let notices: Vec<_> = s.inbox(true, 10).unwrap().into_iter().filter(|m| m.title == "slow job").collect();
         assert_eq!(notices.len(), 1);
         assert!(notices[0].body.contains("not known whether it finished"));
         // Starting again finds nothing new and says nothing twice.
-        assert!(s.recover_interrupted_jobs("x").unwrap().is_empty());
+        assert!(s.recover_interrupted_jobs("x", |_| false).unwrap().is_empty());
         assert_eq!(s.inbox(true, 10).unwrap().iter().filter(|m| m.title == "slow job").count(), 1);
     }
 
