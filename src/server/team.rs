@@ -371,6 +371,8 @@ async fn turns(st: &Arc<super::ServerState>, chat: &str, run_id: &str, sink: &Ev
                 store.kv_set(&taint(sid), "1")?;
             }
         }
+        // A learned task that one bot repeats asks for every bot, too.
+        crate::show::share(store, &sessions)?;
         crate::egress::gate::share_secret_mark(store, &sessions)
     };
     mark(&tainted)?;

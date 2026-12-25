@@ -14,6 +14,10 @@ public protocol CoreClientProtocol: Sendable {
     func passwords(_ request: PasswordRequest) async throws -> Data
     /// What the bots made and keep (`ArtifactRequest` names the routes).
     func artifacts(_ request: ArtifactRequest) async throws -> Data
+    /// Who owes what (`FollowUpRequest` names the routes).
+    func followUps(_ request: FollowUpRequest) async throws -> Data
+    /// Bills and subscriptions (`BillRequest` names the routes).
+    func bills(_ request: BillRequest) async throws -> Data
     /// The agents' office and their looks.
     func office(_ request: OfficeRequest) async throws -> Data
     /// The lake on Today: its season, weather and visitors, and Focus together.
@@ -22,6 +26,8 @@ public protocol CoreClientProtocol: Sendable {
     func recap(_ request: RecapRequest) async throws -> Data
     /// Sessions other AI tools keep on this Mac (`InheritRequest` names the routes).
     func inherit(_ request: InheritRequest) async throws -> Data
+    /// Showing Heron a task once (`ShowRequest` names the routes).
+    func show(_ request: ShowRequest) async throws -> Data
     /// Conversations with their own copy of a project (`CopyRequest` names the routes). Throws `CopyRefusal` when the core refuses.
     func copies(_ request: CopyRequest) async throws -> Data
     func work(_ request: WorkRequest) async throws -> Data
@@ -392,8 +398,20 @@ public extension CoreClientProtocol {
         throw CoreError.failed("This client keeps no artifacts.")
     }
 
+    func followUps(_ request: FollowUpRequest) async throws -> Data {
+        throw CoreError.failed("This client does not keep follow-ups.")
+    }
+
+    func bills(_ request: BillRequest) async throws -> Data {
+        throw CoreError.failed("This client does not keep bills.")
+    }
+
     func inherit(_ request: InheritRequest) async throws -> Data {
         throw CoreError.failed("This client can't read sessions from other AI tools.")
+    }
+
+    func show(_ request: ShowRequest) async throws -> Data {
+        throw CoreError.failed("This client can't be shown a task.")
     }
 
     func copies(_ request: CopyRequest) async throws -> Data {

@@ -29,6 +29,7 @@ mod signed;
 mod owner_call;
 mod voice;
 mod settings;
+mod show;
 mod schedules;
 mod agents;
 mod oauth;
@@ -37,7 +38,9 @@ mod connectors;
 mod channels;
 mod organism;
 mod evolution;
+mod followups;
 mod inherit;
+mod money;
 mod providers;
 mod watchers;
 mod passwords;
@@ -226,6 +229,8 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(work::routes())
         .merge(team::routes())
         .merge(calls::routes())
+        .merge(followups::routes())
+        .merge(money::routes())
         .merge(looks::routes())
         .merge(office::routes())
         .merge(schedules::routes())
@@ -234,6 +239,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(watchers::routes())
         .merge(passwords::routes())
         .merge(observe::routes())
+        .merge(show::routes())
         .merge(connectors::routes())
         .merge(apps_api::routes())
         .merge(plugins_api::routes())

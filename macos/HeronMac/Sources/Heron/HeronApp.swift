@@ -69,6 +69,7 @@ struct HeronApp: App {
     @State private var model: AppModel
     /// Sparkle, when this build carries a public update key (AppUpdates.swift).
     private let updates: AppUpdates?
+    private let showPill: ShowPillPanel
     private let quickPanel: QuickPanel
     private let callPanel: IncomingCallPanel
 
@@ -76,13 +77,14 @@ struct HeronApp: App {
         let runtime = Runtime()
         let poster = UserNotificationPoster()
         let model = AppModel(client: runtime.client, preferences: DisplayPreferences(defaults: HeronHome.defaults()), notifier: poster, watchProbe: SystemWatchProbe(),
-                             quickSource: SystemQuickSource(), callDesk: SystemCallDesk(), urlOpener: URLOpener { NSWorkspace.shared.open($0) }, keepWorkingSystem: MacKeepWorking())
+                             showProbe: SystemShowProbe(), quickSource: SystemQuickSource(), callDesk: SystemCallDesk(), urlOpener: URLOpener { NSWorkspace.shared.open($0) }, keepWorkingSystem: MacKeepWorking())
         poster?.onOffer = { id, answer in Task { await model.answerNotification(suggestion: id, answer) } }
         runtime.start(model: model)
         TalkHotKeyInstaller.install { Task { await model.voice.toggle() } }
         callPanel = IncomingCallPanel(model: model)
         _model = State(initialValue: model)
         updates = AppUpdates.startIfConfigured()
+        showPill = ShowPillPanel(store: model.show)
         quickPanel = QuickPanel(model: model)
     }
 
@@ -110,7 +112,7 @@ struct HeronApp: App {
         MenuBarExtra(isInserted: menuBarShown) {
             MenuBarContent(model: model)
         } label: {
-            Image(nsImage: MenuBarIcon.image(waiting: model.waitingCount > 0, link: model.link.status, watching: model.watch.isWatching))
+            Image(nsImage: MenuBarIcon.image(waiting: model.waitingCount > 0, link: model.link.status, watching: model.watch.isWatching, showing: model.show.isShowing))
         }
         .menuBarExtraStyle(.window)
     }

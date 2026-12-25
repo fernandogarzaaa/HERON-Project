@@ -99,6 +99,14 @@ impl SeenUrls {
         }
     }
 
+    /// Record one address, exactly as it is.
+    pub fn add(&self, raw: &str) {
+        let mut seen = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(k) = Self::key(raw).filter(|_| seen.len() < Self::MAX) {
+            seen.insert(k);
+        }
+    }
+
     /// Whether every address in a piece of text has been seen, of whatever kind it is.
     pub fn covers(&self, text: &str) -> bool {
         text.split(|c: char| c.is_whitespace() || "\"'<>`()[]{}|,".contains(c))
@@ -210,7 +218,7 @@ impl ToolRegistry {
     /// All built-in tools.
     pub fn builtin() -> Self {
         let mut r = Self::new();
-        for t in fs::tools().into_iter().chain(shell::tools()).chain(dev_server::tools()).chain(web::tools()).chain(personal::tools()).chain(office::tools()).chain(crate::artifacts::tools()).chain(crate::meeting::tools()).chain(crate::calls::tool::tools()).chain(crate::vm::tools()).chain(crate::reach::tools()).chain(crate::pieces::tools()) {
+        for t in fs::tools().into_iter().chain(shell::tools()).chain(dev_server::tools()).chain(web::tools()).chain(personal::tools()).chain(office::tools()).chain(crate::artifacts::tools()).chain(crate::meeting::tools()).chain(crate::calls::tool::tools()).chain(crate::followups::tool::tools()).chain(crate::money::tool::tools()).chain(crate::vm::tools()).chain(crate::reach::tools()).chain(crate::pieces::tools()) {
             r.register(Arc::new(t));
         }
         r.register(Arc::new(crate::evolution::tool::tool()));
