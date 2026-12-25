@@ -72,6 +72,9 @@ pub struct Scan {
     pub repos: Vec<Repo>,
     /// Entries with a protected name.
     pub named: Vec<PathBuf>,
+    /// Files with the name of a secret (`.env`, keys, saved logins). Collected on Linux only: macOS
+    /// closes them by pattern.
+    pub secrets: Vec<PathBuf>,
     pub truncated: bool,
 }
 
@@ -102,12 +105,15 @@ pub(super) fn scan_limited(workspace: &Path, limit: usize) -> Scan {
                 out.named.push(path);
             } else if is_dir && !SKIP_DIRS.contains(&name.as_str()) {
                 stack.push(path);
+            } else if cfg!(target_os = "linux") && !is_dir && crate::permissions::is_secret_path(&Path::new("/").join(&name)) {
+                out.secrets.push(path);
             }
         }
     }
     entries.sort();
     out.repos = entries.into_iter().map(Repo::from_entry).collect();
     out.named.sort();
+    out.secrets.sort();
     out
 }
 
