@@ -17,6 +17,7 @@ mod kv;
 pub mod waiting;
 mod organism;
 mod evolution;
+pub mod finished;
 mod intelligence;
 #[cfg(test)]
 mod invariants;
@@ -568,6 +569,7 @@ impl Store {
 
     fn delete_session_in(tx: &rusqlite::Transaction, id: &str) -> Result<()> {
         tx.execute("UPDATE job_runs SET session_id=NULL WHERE session_id=?", [id])?;
+        tx.execute("UPDATE finished_jobs SET session_id=NULL WHERE session_id=?", [id])?;
         tx.execute("DELETE FROM session_projects WHERE session_id=?", [id])?;
         tx.execute("DELETE FROM sessions WHERE id=?", [id])?;
         for flag in [SessionFlag::Pinned, SessionFlag::Archived] {
@@ -685,7 +687,7 @@ impl Store {
             .query_map(args, |r| {
                 Ok(ParkedApproval {
                     id: r.get(0)?, ts: r.get(1)?, session_id: r.get(2)?, tool: r.get(3)?, args: r.get(4)?, summary: r.get(5)?, detail: r.get(6)?,
-                    risk: r.get(7)?, tainted: r.get::<_, i64>(8)? != 0, origin: r.get(9)?, status: r.get(10)?, result: r.get(11)?,
+                    risk: r.get(7)?, tainted: r.get::<_, i64>(8)? != 0, origin: r.get(9)?, status: r.get(10)?, result: r.get(11)?, card: String::new(),
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -696,6 +698,7 @@ impl Store {
             if let Some(result) = row.result.as_mut() {
                 *result = self.open_text(result);
             }
+            row.name_card();
             row
         }).collect())
     }
@@ -1749,7 +1752,7 @@ mod upgrade_tests {
         let s = Store::in_memory().unwrap();
         let text = shape(&s.db()).join("\n");
         let fingerprint: String = Sha256::digest(text.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
-        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (15, "a69e518e73316e26"), "the schema is now:\n{text}");
+        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (16, "65091a9ec459eab1"), "the schema is now:\n{text}");
     }
 
     fn parked(s: &Store, n: usize) -> i64 {
@@ -2344,5 +2347,30 @@ mod wal_pool_tests {
         let Err(err) = Store::open(&path) else { panic!("a replaced database file was still readable") };
         let said = format!("{err:#}");
         assert!(said.contains("database"), "{said}");
+    }
+
+    #[test]
+    fn a_waiting_request_belongs_to_one_piece_of_work() {
+        let s = Store::in_memory().unwrap();
+        let park = |sid: &str, detail: &str, tainted| s.park_approval(sid, "shell", "{\"command\":\"./deploy.sh\"}", "./deploy.sh", detail, "exec", tainted, "user").unwrap();
+        let (a, b) = (s.create_session("a", "user").unwrap(), s.create_session("b", "user").unwrap());
+        let first = park(&a, "", false);
+        assert_eq!(first, park(&a, "", false), "asked twice in one conversation");
+        let marked = park(&a, "", true);
+        assert_ne!(first, marked, "outside content arrived in between");
+        assert!(s.get_approval(marked).unwrap().tainted);
+        assert_ne!(first, park(&a, "another card", false));
+        assert_ne!(first, park(&b, "", false), "another conversation");
+    }
+
+    #[test]
+    fn a_changed_request_waits_again_with_its_new_card() {
+        let s = Store::in_memory().unwrap();
+        let id = s.park_approval("a", "write_file", "{}", "old", "old card", "write", false, "user").unwrap();
+        assert!(!s.ask_again(id, "exec", "new", "new card").unwrap(), "only the one who claimed it");
+        assert!(s.claim_approval(id).unwrap());
+        assert!(s.ask_again(id, "exec", "new", "new card").unwrap());
+        let row = s.get_approval(id).unwrap();
+        assert_eq!((row.status.as_str(), row.risk.as_str(), row.summary.as_str(), row.detail.as_str()), ("new", "exec", "new", "new card"));
     }
 }

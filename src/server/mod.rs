@@ -13,6 +13,9 @@ mod copies;
 mod look_after;
 mod memory;
 mod approvals;
+mod phone_push;
+mod phones;
+mod signed;
 mod voice;
 mod settings;
 mod schedules;
@@ -51,7 +54,7 @@ use axum::{Json, Router};
 use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::oneshot;
@@ -62,7 +65,9 @@ struct PendingApproval {
     run_id: String,
     /// The `approval` event as published, so a client that missed it can get it back (`GET /api/approvals/live`).
     event: Value,
-    tx: oneshot::Sender<Approval>,
+    call: approvals::AskedCall,
+    /// The answer, and where it was given.
+    tx: oneshot::Sender<(Approval, &'static str)>,
 }
 pub struct ServerState {
     pub app: Arc<App>,
@@ -80,13 +85,19 @@ pub struct ServerState {
     /// Runs in progress, by conversation, with their run id: a run that is finishing can never
     /// clear the entry of the one that followed it. Only `POST /api/cancel` aborts a run.
     running: Mutex<HashMap<String, (String, tokio::task::JoinHandle<()>)>>,
+    /// Which of them answer something said out loud, by run id. A call takes the place of these only.
+    spoken: Mutex<HashSet<String>>,
     /// The one CLI install job (owner routes only).
     installs: crate::install::Installs,
+    /// The one voice download.
+    voice_packs: crate::voice_packs::VoicePacks,
     /// The one CLI sign-in (owner routes only).
     logins: crate::cli_login::Logins,
     skill_checks: team::SkillChecks,
     /// Shared things a team's bots have not had a turn to take yet, by the bot's own conversation.
     shared: Mutex<HashMap<String, Vec<crate::senses::Share>>>,
+    /// The door paired phones come in by.
+    phones: phones::Door,
 }
 impl ServerState {
     fn new(app: Arc<App>, token: String, loopback_only: bool, oauth_http: crate::oauth::ProviderHttp) -> Arc<ServerState> {
@@ -94,12 +105,13 @@ impl ServerState {
         if let Err(e) = app.store.hold_all_waiting() {
             eprintln!("could not hold the waiting messages: {e:#}");
         }
-        Arc::new(ServerState { app, token, loopback_only, approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default(), installs: crate::install::Installs::real(), logins: Default::default(), skill_checks: Default::default(), shared: Default::default() })
+        Arc::new(ServerState { app, token, loopback_only, approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default(), spoken: Default::default(), installs: crate::install::Installs::real(), voice_packs: Default::default(), logins: Default::default(), skill_checks: Default::default(), shared: Default::default(), phones: Default::default() })
     }
 
     /// The run is over: clear its entry. False when a cancel got there first, in which case the
     /// cancel has published the run's last events.
     fn finish(&self, sid: &str, run_id: &str) -> bool {
+        self.spoken.lock().unwrap().remove(run_id);
         let mut running = self.running.lock().unwrap();
         if running.get(sid).is_some_and(|(id, _)| id == run_id) {
             running.remove(sid);
@@ -196,6 +208,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(plugins_api::routes())
         .merge(voice::routes())
         .merge(approvals::routes())
+        .merge(phones::routes())
         .merge(channels::routes())
         .merge(oauth::routes())
         .merge(providers::routes())
@@ -298,6 +311,8 @@ pub async fn start_endpoint(app: Arc<App>, bind: &str, port: u16) -> Result<Star
         eprintln!("heron: upgrade health check could not finish: {err:#}");
     }
     let (router, state) = build(app.clone(), token.clone(), addr.ip().is_loopback(), crate::oauth::ProviderHttp::Live, crate::install::Installs::real());
+    phones::resume(&state).await;
+    phone_push::start(&state)?;
     tokio::spawn(inherit::watch(state));
     let task = match tls {
         Some(tls) => {

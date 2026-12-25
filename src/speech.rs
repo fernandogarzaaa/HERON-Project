@@ -124,7 +124,17 @@ pub fn file_matches_pin(path: &Path, expected: &str) -> bool {
     file_matches(path, expected)
 }
 
-/// `af_heart` must match the published pin. Any other Kokoro voice needs a sibling `.sha256` file.
+/// The published SHA-256 of a Kokoro v1.0 voice bank. The list is the one the app is built from.
+pub fn kokoro_voice_pin(voice_id: &str) -> Option<&'static str> {
+    static PINS: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
+    let pins = PINS.get_or_init(|| {
+        let list = include_str!("../packaging/macos/kokoro.sha256");
+        list.lines().filter_map(|line| line.split_once("  ")).filter_map(|(sha, file)| Some((file.trim().strip_suffix(".bin")?, sha))).collect()
+    });
+    pins.get(voice_id).copied()
+}
+
+/// A published Kokoro voice must match its pin. Any other needs a sibling `.sha256` file.
 pub fn kokoro_voice_ok(path: &Path, voice_id: &str) -> bool {
     kokoro_voice_ok_with(path, voice_id, KOKORO_HEART_SHA256)
 }
@@ -133,6 +143,9 @@ pub fn kokoro_voice_ok(path: &Path, voice_id: &str) -> bool {
 pub fn kokoro_voice_ok_with(path: &Path, voice_id: &str, heart_sha256: &str) -> bool {
     if voice_id == "af_heart" {
         return file_matches(path, heart_sha256);
+    }
+    if let Some(pin) = kokoro_voice_pin(voice_id) {
+        return file_matches(path, pin);
     }
     let expected = fs::read_to_string(path.with_extension("sha256")).unwrap_or_default();
     let expected = expected.trim();
@@ -406,6 +419,7 @@ pub fn prepare_in(
         return fall_back(format!("{name} {NOT_BUILT_IN}."));
     }
     if engine == KOKORO {
+        let id = crate::voices::current_kokoro_id(id);
         let (model, source) = match kokoro_model(home, bundled, pins) {
             Ok(found) => found,
             Err(reason) => return fall_back(reason),
@@ -526,6 +540,31 @@ pub struct EngineStatus {
 /// The status of every engine, for `GET /api/voices`.
 pub fn engine_statuses(home: &Path) -> Vec<EngineStatus> {
     engine_statuses_in(home, bundled_dir().as_deref(), PINNED, crate::voices::engine_linked)
+}
+
+/// Whether each of `voices` can speak right now with files that passed their check. Files that
+/// passed before are not read again.
+pub fn installed(home: &Path, voices: &[AgentVoice], owner_ready: bool) -> Vec<bool> {
+    installed_in(home, bundled_dir().as_deref(), PINNED, crate::voices::engine_linked, voices, owner_ready)
+}
+
+pub fn installed_in(
+    home: &Path,
+    bundled: Option<&Path>,
+    pins: Pins,
+    linked: fn(&str) -> bool,
+    voices: &[AgentVoice],
+    owner_ready: bool,
+) -> Vec<bool> {
+    // The engines first: a model that fails its check is read every time, so it is asked once and
+    // not once for each of its voices.
+    let engines = engine_statuses_in(home, bundled, pins, linked);
+    let speaks = |voice: &AgentVoice| {
+        engines.iter().any(|e| e.id == voice.engine && e.available)
+            && (voice.engine == SYSTEM
+                || matches!(prepare_in(home, bundled, pins, linked, voice, owner_ready), Ok((SpeechPlan::Local { .. }, _))))
+    };
+    voices.iter().map(speaks).collect()
 }
 
 pub fn engine_statuses_in(
@@ -829,7 +868,7 @@ mod tests {
 
     #[test]
     fn a_voice_bank_may_be_downloaded_beside_a_bundled_model() {
-        // The app bundles the model and `af_heart`; another voice the owner downloaded sits in the
+        // The app bundles the model and `af_heart`; a voice of the owner's own sits in the
         // Heron home, with its own `.sha256` beside it.
         let home = tempfile::tempdir().unwrap();
         let bundle = tempfile::tempdir().unwrap();
@@ -837,21 +876,63 @@ mod tests {
         stand.put(bundle.path());
         let downloaded = home.path().join("voices").join(KOKORO);
         fs::create_dir_all(&downloaded).unwrap();
-        fs::write(downloaded.join("bm_george.bin"), b"george bank").unwrap();
-        fs::write(downloaded.join("bm_george.sha256"), sha256_hex(b"george bank")).unwrap();
-        let george = AgentVoice { engine: KOKORO.into(), voice_id: "bm_george".into() };
-        let (plan, reason) = prepare_in(home.path(), Some(bundle.path()), stand.pins(), linked, &george, false).unwrap();
+        fs::write(downloaded.join("my_voice.bin"), b"mine bank").unwrap();
+        fs::write(downloaded.join("my_voice.sha256"), sha256_hex(b"mine bank")).unwrap();
+        let mine = AgentVoice { engine: KOKORO.into(), voice_id: "my_voice".into() };
+        let (plan, reason) = prepare_in(home.path(), Some(bundle.path()), stand.pins(), linked, &mine, false).unwrap();
         assert_eq!(reason, None);
         assert_eq!(
             plan,
-            SpeechPlan::Local { engine: KOKORO.into(), voice_id: "bm_george".into(), model: bundle.path().join(KOKORO_FILE), source: ModelSource::Bundled }
+            SpeechPlan::Local { engine: KOKORO.into(), voice_id: "my_voice".into(), model: bundle.path().join(KOKORO_FILE), source: ModelSource::Bundled }
         );
         // A downloaded bank that misses its check is removed and named.
-        fs::write(downloaded.join("bm_george.bin"), b"tampered").unwrap();
-        let (plan, reason) = prepare_in(home.path(), Some(bundle.path()), stand.pins(), linked, &george, false).unwrap();
+        fs::write(downloaded.join("my_voice.bin"), b"tampered").unwrap();
+        let (plan, reason) = prepare_in(home.path(), Some(bundle.path()), stand.pins(), linked, &mine, false).unwrap();
         assert_eq!(plan, SpeechPlan::System);
         assert!(reason.unwrap().contains("failed its checksum and was removed"));
-        assert!(!downloaded.join("bm_george.bin").exists());
+        assert!(!downloaded.join("my_voice.bin").exists());
+    }
+
+    #[test]
+    fn every_catalogued_kokoro_voice_is_pinned_and_only_its_own_file_passes() {
+        assert_eq!(kokoro_voice_pin("af_heart"), Some(KOKORO_HEART_SHA256));
+        let list = include_str!("../packaging/macos/kokoro.sha256");
+        assert!(list.contains(&format!("{KOKORO_SHA256}  {KOKORO_FILE}\n")));
+        let mut seen = std::collections::HashSet::new();
+        for id in crate::voices::kokoro_voices() {
+            let pin = kokoro_voice_pin(id).unwrap_or_else(|| panic!("{id} has no pin"));
+            assert!(pin.len() == 64 && pin.bytes().all(|b| b.is_ascii_hexdigit()), "{id}: {pin}");
+            assert!(seen.insert(pin), "{id} has another voice's pin");
+        }
+        // Nothing is shipped that no one can choose.
+        assert_eq!(list.lines().count(), crate::voices::kokoro_voices().len() + 1);
+        // A checksum written beside a published voice does not vouch for it.
+        let dir = tempfile::tempdir().unwrap();
+        let bank = dir.path().join("bm_george.bin");
+        fs::write(&bank, b"not george").unwrap();
+        fs::write(dir.path().join("bm_george.sha256"), sha256_hex(b"not george")).unwrap();
+        assert!(!kokoro_voice_ok(&bank, "bm_george"));
+    }
+
+    #[test]
+    fn a_voice_is_installed_when_its_model_and_its_file_both_pass() {
+        let home = tempfile::tempdir().unwrap();
+        let bundle = tempfile::tempdir().unwrap();
+        let stand = Stand::new();
+        stand.put(bundle.path());
+        fs::write(bundle.path().join("bm_george.bin"), b"damaged").unwrap();
+        let voice = |engine: &str, id: &str| AgentVoice { engine: engine.into(), voice_id: id.into() };
+        let voices = [voice(SYSTEM, SYSTEM), heart(), voice(KOKORO, "bm_george"), voice(KOKORO, "bf_emma"), voice(POCKET, "bria")];
+        let look = |linked: fn(&str) -> bool| installed_in(home.path(), Some(bundle.path()), stand.pins(), linked, &voices, false);
+        assert_eq!(look(linked), [true, true, false, false, false]);
+        assert_eq!(look(|engine| engine == SYSTEM), [true, false, false, false, false], "an engine that is not built in");
+        // Without a sound model no Kokoro voice speaks, whatever its own file.
+        fs::write(bundle.path().join(KOKORO_FILE), b"damaged").unwrap();
+        assert_eq!(look(linked), [true, false, false, false, false]);
+        // The old default's name answers with the voice that took its place.
+        stand.put(bundle.path());
+        let (plan, _) = prepare_in(home.path(), Some(bundle.path()), stand.pins(), linked, &voice(KOKORO, "af"), false).unwrap();
+        assert!(matches!(plan, SpeechPlan::Local { voice_id, .. } if voice_id == "af_heart"));
     }
 
     #[test]

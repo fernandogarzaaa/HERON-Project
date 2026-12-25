@@ -122,6 +122,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func followUps(_ request: FollowUpRequest) async throws -> Data { try await current().followUps(request) }
     public func bills(_ request: BillRequest) async throws -> Data { try await current().bills(request) }
     public func inherit(_ request: InheritRequest) async throws -> Data { try await current().inherit(request) }
+    public func phones(_ request: PhoneRequest) async throws -> Data { try await current().phones(request) }
     public func copies(_ request: CopyRequest) async throws -> Data { try await current().copies(request) }
 
     public func sendWhileBusy(sessionID: String, message: String, when: WaitingMessage.When) async throws -> BusySend {
@@ -152,7 +153,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func approve(id: String, decision: ApprovalDecision) async throws { try await current().approve(id: id, decision: decision) }
     public func approvals() async throws -> [ParkedApproval] { try await current().approvals() }
     public func liveApprovals() async throws -> [ApprovalRequest] { try await current().liveApprovals() }
-    public func answerParked(id: Int, action: ParkedAction) async throws { try await current().answerParked(id: id, action: action) }
+    public func answerParked(id: Int, card: String, action: ParkedAction) async throws { try await current().answerParked(id: id, card: card, action: action) }
     public func setMode(_ mode: PermissionMode) async throws { try await current().setMode(mode) }
     public func setPaused(_ paused: Bool) async throws { try await current().setPaused(paused) }
     public func setOrganismPaused(_ id: String, _ paused: Bool) async throws { try await current().setOrganismPaused(id, paused) }
@@ -259,8 +260,11 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
         try await current().setSandbox(egress: egress, hosts: hosts, denyPorts: denyPorts, maxRepeats: maxRepeats)
     }
     public func voices() async throws -> VoiceListing { try await current().voices() }
-    public func speak(text: String, agent: String?) async throws -> AsyncThrowingStream<Data, Error> {
-        try await current().speak(text: text, agent: agent)
+    public func voicePacks() async throws -> VoicePackListing { try await current().voicePacks() }
+    public func downloadVoices(_ want: VoiceWant) async throws -> VoicePackListing { try await current().downloadVoices(want) }
+    public func cancelVoiceDownload() async throws { try await current().cancelVoiceDownload() }
+    public func speak(text: String, agent: String?, voice: AgentVoice?) async throws -> AsyncThrowingStream<Data, Error> {
+        try await current().speak(text: text, agent: agent, voice: voice)
     }
     public func reportPlayed(text: String, startMs: Int64, endMs: Int64) async throws {
         try await current().reportPlayed(text: text, startMs: startMs, endMs: endMs)

@@ -86,6 +86,7 @@ struct MainView: View {
                 .navigationSplitViewColumnWidth(min: WindowMinimum.sidebarWidth, ideal: 240, max: 300)
         } detail: {
             VStack(spacing: 0) {
+                if model.call.isOn && model.call.isMinimized { CallBar(model: model) }
                 banners
                 DestinationView(model: model)
                     .modifier(Arriving())
@@ -97,6 +98,10 @@ struct MainView: View {
             .toolbar { toolbar }
         }
         .frame(minWidth: WindowMinimum.main.width, minHeight: WindowMinimum.main.height)
+        .overlay {
+            if showsCall { CallView(model: model).transition(.opacity) }
+        }
+        .animation(reduceMotion ? Motion.crossfade : Motion.std, value: showsCall)
         .sheet(item: Binding(get: { model.chat.liveApproval }, set: { _ in })) { request in
             ApprovalSheetView(request: request, avatarStyle: model.preferences.avatarStyle, agentName: model.agentName) { decision in
                 Task { await model.chat.answer(decision) }
@@ -108,6 +113,8 @@ struct MainView: View {
             if needs { model.showsRiskNoticeSheet = true; model.chat.clearRiskNoticeRequest() }
         }
     }
+
+    private var showsCall: Bool { model.call.isConnecting || (model.call.isOn && !model.call.isMinimized) }
 
     private var title: String {
         model.selection == .chat ? model.chat.title : model.selection.title
@@ -131,6 +138,9 @@ struct MainView: View {
                 BannerView(kind: .warning, text: block.message, actionTitle: block.actionTitle, action: {
                     if let url = block.settingsURL { opener.open(url) }
                 }, onDismiss: { model.voice.dismissBlock() })
+            }
+            if let note = model.call.endedNote {
+                BannerView(kind: .info, text: note, onDismiss: { model.call.dismissEndedNote() })
             }
             if let waiting = model.browserHandoff.waiting {
                 BannerView(kind: .warning,
@@ -513,6 +523,11 @@ public struct HeronCommands: Commands {
         CommandGroup(after: .toolbar) {
             Button(model.voice.microphoneIsOn ? "End Talk" : "Talk") { Task { await model.voice.toggle() } }
                 .keyboardShortcut(KeyEquivalent(Character(TalkHotKey.key)), modifiers: [.control, .option])
+            Button(model.call.isOn ? "Hang Up" : "Call \(model.chat.selectedAgentName)") {
+                if model.call.isOn { model.call.hangUp() } else { Task { await model.startCall() } }
+            }
+            .keyboardShortcut("c", modifiers: [.command, .shift])
+            .disabled(model.call.isConnecting)
             Button("Larger Text") { model.preferences.textSize = model.preferences.textSize.larger() }
                 .keyboardShortcut("+", modifiers: .command)
             Button("Smaller Text") { model.preferences.textSize = model.preferences.textSize.smaller() }
