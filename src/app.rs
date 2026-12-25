@@ -530,7 +530,7 @@ fn peek_permissions(path: &std::path::Path) -> Result<SavedPermissions> {
 /// the copy was made does not go back: present now, it is copied over; absent now, it is removed from
 /// the copy. Those in [`STRICTER_KV`] are the exception: the copy's own value counts as well, so a
 /// restore never loosens them (see [`write_current_into`]).
-const KEPT_KV: &str = "k GLOB 'grants:*' OR k GLOB 'mcp_pin:*' OR k GLOB 'phones:*' OR k IN ('phones', 'observe_settings', 'spending_limits', 'deny_rules_damaged', 'paused', 'telegram_chat', 'telegram_code', 'telegram_code_expires', 'telegram_wrong', 'telegram_session', 'telegram_locked', 'telegram_ever_paired', 'telegram_rebind_chat', 'telegram_rebind_expires', 'telegram_rebind_announce', 'telegram_mute_until', 'telegram_catchup')";
+const KEPT_KV: &str = "k GLOB 'grants:*' OR k GLOB 'mcp_pin:*' OR k GLOB 'phones:*' OR k GLOB 'check:*' OR k GLOB 'check_agent:*' OR k IN ('phones', 'observe_settings', 'spending_limits', 'deny_rules_damaged', 'paused', 'telegram_chat', 'telegram_code', 'telegram_code_expires', 'telegram_wrong', 'telegram_session', 'telegram_locked', 'telegram_ever_paired', 'telegram_rebind_chat', 'telegram_rebind_expires', 'telegram_rebind_announce', 'telegram_mute_until', 'telegram_catchup')";
 
 /// The entries of [`KEPT_KV`] that take the stricter of the current database's value and the copy's:
 /// the pause, the pairing lock, the spending limits and the record of damaged "never" rules.
@@ -1355,6 +1355,7 @@ impl App {
             token_limit: None,
             model_pin: None,
             takes_messages: false,
+            seat: None,
         }
     }
 
@@ -1435,9 +1436,15 @@ impl App {
         // A job is work, not only an answer. Counted first, so whoever hears `done` finds it counted.
         if outcome.is_ok() && self.events.did_work(run_id) {
             let agent = crate::agents::session_agent(&self.store, session_id);
-            if let Err(e) = self.store.finish_job(run_id, session_id, &agent) {
-                eprintln!("heron: could not count a finished job: {e:#}");
+            match self.store.finish_job(run_id, session_id, &agent) {
+                Ok(true) => crate::recap::count_time(&self.store, &agent, self.events.time_worked(run_id).map_or(0, |(_, worked)| worked)),
+                Ok(false) => {}
+                Err(e) => eprintln!("heron: could not count a finished job: {e:#}"),
             }
+        }
+        // A question that only got an answer is not news. A run that waits for the risk notice did not start.
+        if outcome.map_or_else(|e| !is_risk_notice_refusal(e), |_| self.events.did_work(run_id)) {
+            crate::recap::note(&self.store, session_id, run_id, self.events.time_worked(run_id), outcome.is_ok());
         }
         let json = match outcome {
             Ok(text) => serde_json::json!({"type": "done", "text": text, "title": self.store.session_title(session_id)}),
@@ -4596,6 +4603,20 @@ mod tests {
         assert!(!crate::observe::Settings::load(&store).on());
     }
 
+    /// A check is a command Heron runs, so an older copy does not bring one back.
+    #[test]
+    fn restore_keeps_the_checks_set_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        let copy = copy_with(dir.path(), "old", &[("check:s", "{\"command\":\"old\"}"), ("check_agent:heron", "{\"command\":\"old\"}"), ("check_agent:gone", "{\"command\":\"old\"}")]);
+        current_with(&cfg, &[("check_agent:heron", "{\"command\":\"new\"}")]);
+        restore_keeping_nevers(&cfg, &copy).unwrap();
+        let store = Store::open(&cfg.db_path()).unwrap();
+        assert_eq!((store.kv_get("check:s"), store.kv_get("check_agent:gone")), (None, None));
+        assert_eq!(store.kv_get("check_agent:heron").as_deref(), Some("{\"command\":\"new\"}"));
+    }
+
     #[test]
     fn restored_schedules_come_back_paused_and_grants_stay_current() {
         let dir = tempfile::tempdir().unwrap();
@@ -5783,6 +5804,7 @@ mod tests {
             account: None,
             identity: Default::default(),
             look: None,
+            harness: None,
         };
         crate::agents::save(&app.store, &agent).unwrap();
         app.store.kv_set(&format!("session_agent:{}", session.id), "mango").unwrap();

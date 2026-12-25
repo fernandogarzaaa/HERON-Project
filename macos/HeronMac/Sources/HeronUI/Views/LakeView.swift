@@ -188,6 +188,10 @@ struct LakePainter {
     let lookedAt: Date?
     let caughtAt: Date?
     let legRing: Color
+    /// False where a 3D character stands in the water instead.
+    var showsHeron = true
+    /// False where words stand in front of the lake.
+    var showsReeds = true
 
     private var t: Double { still ? 0 : now.timeIntervalSinceReferenceDate }
     private var sky: LakeSky { LakeSky.at(hour: hour) }
@@ -200,11 +204,13 @@ struct LakePainter {
         let s = LakeGeometry.scale(for: size), o = LakeGeometry.origin(for: size)
         ctx.translateBy(x: o.x, y: o.y)
         ctx.scaleBy(x: s, y: s)
-        drawSky(ctx)
+        // Drawn large, the lake grows but its stars stay small.
+        drawSky(ctx, starScale: min(1, 1.4 / s))
         drawHills(ctx)
         drawWater(ctx)
         drawRings(ctx)
-        drawHeron(ctx)
+        if showsHeron { drawHeron(ctx) }
+        guard showsReeds else { return }
         drawReeds(ctx, x: 812, count: 9, offset: 0)
         drawReeds(ctx, x: 20, count: 6, offset: 3)
     }
@@ -215,13 +221,13 @@ struct LakePainter {
 
     private func disc(_ c: CGPoint, _ r: Double) -> Path { Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)) }
 
-    private func drawSky(_ ctx: GraphicsContext) {
+    private func drawSky(_ ctx: GraphicsContext, starScale: Double) {
         ctx.fill(Path(CGRect(x: 0, y: 0, width: 900, height: 150)), with: gradient(palette.skyTop, palette.skyLow, from: 0, to: 150))
         if sky == .night {
             let stars: [(Double, Double)] = [(60, 30), (130, 62), (190, 34), (340, 40), (402, 74), (470, 30), (548, 52), (720, 34), (792, 60), (860, 38)]
             for (i, star) in stars.enumerated() {
                 let glow = still ? 0.9 : 0.62 + 0.38 * wave(4, Double(i) * 0.7)
-                ctx.fill(disc(CGPoint(x: star.0, y: star.1), i % 3 == 0 ? 1.7 : 1.1), with: .color(.white.opacity(glow)))
+                ctx.fill(disc(CGPoint(x: star.0, y: star.1), (i % 3 == 0 ? 1.7 : 1.1) * starScale), with: .color(.white.opacity(glow)))
             }
         }
         let sun = LakeSky.sunPosition(hour: hour)
@@ -272,10 +278,7 @@ struct LakePainter {
     private func drawWater(_ ctx: GraphicsContext) {
         ctx.fill(Path(CGRect(x: 0, y: LakeGeometry.waterline, width: 900, height: 72)),
                  with: gradient(palette.waterTop, palette.waterLow, from: LakeGeometry.waterline, to: 220))
-        var mirror = ctx
-        mirror.translateBy(x: LakeGeometry.feet.x, y: LakeGeometry.feet.y)
-        mirror.scaleBy(x: 1, y: -0.42)
-        mirror.fill(bodyPath, with: .color(palette.dark.opacity(0.2)))
+        if showsHeron { drawReflection(ctx) }
         // Glints drift along the surface, the near ones more slowly.
         let lines: [(y: Double, offset: Double, opacity: Double)] = [(158, 0, 0.5), (170, 60, 0.35), (186, 20, 0.28), (204, 110, 0.2)]
         for (i, line) in lines.enumerated() {
@@ -292,11 +295,18 @@ struct LakePainter {
         }
     }
 
+    private func drawReflection(_ ctx: GraphicsContext) {
+        var mirror = ctx
+        mirror.translateBy(x: LakeGeometry.feet.x, y: LakeGeometry.feet.y)
+        mirror.scaleBy(x: 1, y: -0.42)
+        mirror.fill(bodyPath, with: .color(palette.dark.opacity(0.2)))
+    }
+
     private func drawRings(_ ctx: GraphicsContext) {
         guard !still else { return }
         for r in rings { ring(ctx, r.center, r.width, age: now.timeIntervalSince(r.start), color: .white) }
         // Rings also spread from the heron's legs now and then.
-        ring(ctx, CGPoint(x: 659, y: 172), 44, age: t.truncatingRemainder(dividingBy: 2.6), color: legRing)
+        if showsHeron { ring(ctx, CGPoint(x: 659, y: 172), 44, age: t.truncatingRemainder(dividingBy: 2.6), color: legRing) }
     }
 
     private func ring(_ ctx: GraphicsContext, _ c: CGPoint, _ width: Double, age: Double, color: Color) {
