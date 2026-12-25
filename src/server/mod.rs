@@ -2,6 +2,7 @@
 //! Loopback-only by default; every API call requires the per-launch token.
 
 mod accounts;
+mod work;
 mod calls;
 mod team;
 mod looks;
@@ -150,6 +151,7 @@ mod persona_api;
 mod apps_api;
 mod plugins_api;
 mod recipes_api;
+mod recap;
 type S = State<Arc<ServerState>>;
 type ApiResult = std::result::Result<Json<Value>, ApiError>;
 pub struct ApiError(StatusCode, String);
@@ -220,11 +222,13 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(memory::routes())
         .merge(agents::routes())
         .merge(accounts::routes())
+        .merge(work::routes())
         .merge(team::routes())
         .merge(calls::routes())
         .merge(looks::routes())
         .merge(office::routes())
         .merge(schedules::routes())
+        .merge(recap::routes())
         .merge(if crate::webhook::offered() { schedules::hook_routes() } else { Router::new() })
         .merge(watchers::routes())
         .merge(passwords::routes())

@@ -3686,6 +3686,40 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn how_a_bot_and_a_conversation_work_is_chosen_and_checked() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let refused = h.send("POST", "/agents/heron/work", json!({"harness": "claude-code"})).await;
+        assert_eq!(refused.status, 409, "the model in Settings is not a Claude sign-in");
+        assert_eq!(h.json("GET", "/agents/heron/work", Value::Null).await["harness"], "heron");
+
+        let account = crate::accounts::create(&h.app.cfg(), &h.app.store, &crate::accounts::Draft { name: "Claude".into(), provider: "claude-cli".into(), ..Default::default() }).unwrap();
+        let bot = h.json("POST", "/agents", json!({"name": "Ada", "account": account.id})).await["id"].as_str().unwrap().to_string();
+        let set = h.json("POST", &format!("/agents/{bot}/work"), json!({"harness": "claude-code", "check": {"command": "npm test"}})).await;
+        assert_eq!((set["harness"].as_str(), set["check"]["command"].as_str(), set["check"]["tries"].as_u64()), (Some("claude-code"), Some("npm test"), Some(3)), "{set}");
+
+        let s = Session::create(&h.app.store, "").unwrap();
+        h.app.store.kv_set(&format!("session_agent:{}", s.id), &bot).unwrap();
+        let path = format!("/sessions/{}/work", s.id);
+        let work = h.json("GET", &path, Value::Null).await;
+        assert_eq!((&work["harness"], work["agent_harness"].as_str(), work["agent_check"]["command"].as_str()), (&Value::Null, Some("claude-code"), Some("npm test")), "{work}");
+        let blocked: Vec<bool> = work["harnesses"].as_array().unwrap().iter().map(|x| !x["blocked"].is_null()).collect();
+        assert_eq!(blocked, [false, false, true]);
+        let work = h.json("POST", &path, json!({"harness": "heron"})).await;
+        assert_eq!((work["harness"].as_str(), &work["check"]), (Some("heron"), &Value::Null), "only what was sent changes: {work}");
+        assert_eq!(h.json("POST", &path, json!({"harness": null})).await["harness"], Value::Null);
+        assert_eq!(h.send("POST", &path, json!({"check": {"command": "a\nb"}})).await.status, 400);
+
+        // Before the first message the conversation has no bot yet, so the request names the one it is for.
+        let new = h.json("POST", "/sessions", Value::Null).await["id"].as_str().unwrap().to_string();
+        let path = format!("/sessions/{new}/work");
+        assert_eq!(h.send("POST", &path, json!({"harness": "claude-code"})).await.status, 409);
+        assert_eq!(h.json("POST", &path, json!({"harness": "claude-code", "agent": bot})).await["harness"], "claude-code");
+
+        h.json("DELETE", &format!("/agents/{bot}"), Value::Null).await;
+        assert_eq!(crate::done_check::of_agent(&h.app.store, &bot), None);
+    }
+
+    #[tokio::test]
     async fn a_conversation_at_its_limit_is_answered_by_another_account_and_goes_back() {
         let main = Arc::new(ScriptedLlm::new(vec![]));
         let h = harness(main.clone(), true, |c| c.inherit.enabled = true).await;
@@ -7031,6 +7065,40 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(run["shell"][0]["summary"], "ls");
         assert_eq!(run["memories"][0]["summary"], "Prefers the ferry");
         assert!(run["files"].as_array().unwrap().is_empty(), "{body}");
+    }
+
+    #[tokio::test]
+    async fn the_recap_tells_what_ended_and_what_failed_until_it_was_read() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        assert_eq!(h.json("GET", "/recap", Value::Null).await["show"], false, "the first look only starts the clock");
+        let left = crate::util::now_ts() - 3 * 3600;
+        h.app.store.kv_set("recap:seen", &left.to_string()).unwrap();
+        let sid = h.app.store.create_session("Fix the menu", "user").unwrap();
+        let only_talk = h.app.store.create_session("A question", "user").unwrap();
+        let broken = h.app.store.create_session("⏰ Price list", "schedule").unwrap();
+        for (sid, run, used, outcome) in [(&sid, "r1", true, Ok("Done")), (&only_talk, "r2", false, Ok("At 9.")), (&broken, "r3", false, Err(anyhow::anyhow!("no answer")))] {
+            h.app.publish_run_start(sid, run);
+            if used {
+                h.app.events.publish(sid, run, json!({"type": "tool_end", "id": "c", "name": "shell", "ok": true, "preview": ""}));
+            }
+            h.app.publish_outcome(sid, run, outcome.as_ref().map(|t| *t));
+            h.app.publish_run_end(sid, run);
+        }
+        let recap = h.json("GET", "/recap", Value::Null).await;
+        assert_eq!(recap["show"], true);
+        let mut told: Vec<(&str, bool)> = recap["items"].as_array().unwrap().iter().map(|i| (i["title"].as_str().unwrap(), i["ok"].as_bool().unwrap())).collect();
+        told.sort();
+        assert_eq!(told, [("Fix the menu", true), ("Price list", false)], "an answer alone is not news");
+        assert_eq!(h.json("GET", "/recap/year", Value::Null).await["jobs"], 1, "only the finished one counts");
+
+        h.json("POST", "/recap/seen", json!({"until": recap["until"]})).await;
+        assert!(h.json("GET", "/recap", Value::Null).await["items"].as_array().unwrap().is_empty());
+        assert_eq!(h.json("POST", "/recap/estimates", json!({"agent": "heron", "minutes": 15})).await["minutes"], 15);
+        assert_eq!(h.json("GET", "/recap/year", Value::Null).await["saved_minutes"], 15);
+        assert_eq!(h.send("POST", "/recap/estimates", json!({"agent": "heron", "minutes": -5})).await.status, 400);
+        for path in ["/api/recap", "/api/recap/year"] {
+            assert!(!super::auth::another_device_may_call(&axum::http::Method::GET, path), "{path} stays on this computer");
+        }
     }
 
     // ---- computer use: the Mac app's driver routes ----

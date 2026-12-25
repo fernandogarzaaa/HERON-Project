@@ -352,6 +352,7 @@ fn harness(ws: &Path, home: &Path, mode: Mode, tools: ToolRegistry, steps: Vec<S
         token_limit: None,
         model_pin: None,
         takes_messages: false,
+        seat: None,
     };
     Harness {
         agent,

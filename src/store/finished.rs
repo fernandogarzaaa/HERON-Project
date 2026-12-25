@@ -29,13 +29,13 @@ pub(super) fn to_v16(conn: &Connection) -> Result<()> {
 }
 
 impl Store {
-    /// Count a run as a finished job of `agent`. A run counts once.
-    pub fn finish_job(&self, run_id: &str, session_id: &str, agent: &str) -> Result<()> {
+    /// Count a run as a finished job of `agent`. A run counts once. True when it was counted now.
+    pub fn finish_job(&self, run_id: &str, session_id: &str, agent: &str) -> Result<bool> {
         if self.session_origin(session_id).is_none_or(|o| NOT_JOBS.contains(&o.as_str())) {
-            return Ok(());
+            return Ok(false);
         }
-        self.db().execute("INSERT OR IGNORE INTO finished_jobs(run_id, session_id, agent, ts) VALUES (?,?,?,?)", params![run_id, session_id, agent, now_ts()])?;
-        Ok(())
+        let new = self.db().execute("INSERT OR IGNORE INTO finished_jobs(run_id, session_id, agent, ts) VALUES (?,?,?,?)", params![run_id, session_id, agent, now_ts()])?;
+        Ok(new == 1)
     }
 
     /// How many jobs each agent finished.
@@ -44,6 +44,14 @@ impl Store {
         let mut st = db.prepare("SELECT agent, COUNT(*) FROM finished_jobs GROUP BY agent")?;
         let counts = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
         Ok(counts)
+    }
+
+    /// Who finished a job when, from `from` up to but not including `to`, oldest first.
+    pub fn finished_between(&self, from: i64, to: i64) -> Result<Vec<(String, i64)>> {
+        let db = self.read();
+        let mut st = db.prepare("SELECT agent, ts FROM finished_jobs WHERE ts>=? AND ts<? ORDER BY ts, rowid")?;
+        let rows = st.query_map(params![from, to], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
     }
 
     /// The conversations that finished work last, each once, with who finished it.

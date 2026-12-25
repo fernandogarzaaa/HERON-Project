@@ -9,6 +9,9 @@ then starts the CLI's own login command, shows you its sign-in page, and passes
 on the code you paste. The CLI keeps the login. See
 [Agents, model accounts and teams](features/agent-teams.md).
 
+Heron asks these CLIs for one step at a time. Claude Code and Codex can also lead a whole turn with
+Heron's tools: see [Claude Code or Codex in the lead](features/harnesses.md).
+
 Check what is installed and logged in:
 
 ```sh
