@@ -25,9 +25,14 @@ async fn ask<T>(st: &ServerState, patience: Duration, work: impl std::future::Fu
     if crate::risk_notice::blocks(&st.app.store) {
         return Err(ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
     }
-    let made = tokio::time::timeout(patience, work).await;
+    // Someone is waiting, so another of the owner's accounts may answer when the chosen one can't.
+    let rule = crate::llm::standby::Rule { attended: true, ..Default::default() };
+    let made = tokio::time::timeout(patience, crate::llm::standby::run(rule, work)).await;
     let made = made.map_err(|_| ApiError(StatusCode::GATEWAY_TIMEOUT, "The model took too long. Try again.".into()))?;
-    let (made, usage) = made.map_err(|e| ApiError(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    let (made, usage) = made.map_err(|e| {
+        let raw = format!("{e:#}");
+        ApiError(StatusCode::BAD_GATEWAY, crate::llm::explain::plain(&raw).unwrap_or(raw))
+    })?;
     let mut total = st.app.usage.lock().unwrap();
     total.prompt_tokens += usage.prompt_tokens;
     total.completion_tokens += usage.completion_tokens;

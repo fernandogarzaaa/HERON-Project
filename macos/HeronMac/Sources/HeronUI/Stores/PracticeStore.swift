@@ -124,7 +124,11 @@ public final class PracticeStore: AvatarVoice {
             if mine == turn { isConnecting = false }
             return
         }
-        guard mine == turn else { return }
+        guard mine == turn else {
+            // The owner cancelled while macOS was still opening the microphone.
+            if !isActive { voice.endCall() }
+            return
+        }
         do {
             let begun = try await client.startPractice(setup)
             guard mine == turn else {

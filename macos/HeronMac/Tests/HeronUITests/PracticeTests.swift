@@ -202,6 +202,20 @@ final class PracticeTests: XCTestCase {
         XCTAssertEqual(room.log.all, [.room], "the model was not asked")
     }
 
+    func test_cancellingWhileTheMicrophoneOpensClosesItAgain() async {
+        let room = await open()
+        room.capture.holdsPrepare = true
+        let starting = Task { await room.store.start() }
+        await waitUntil("macOS asking") { room.capture.waiting == 1 }
+        await room.store.end()
+        XCTAssertFalse(room.store.isActive)
+        room.capture.answer()
+        await starting.value
+        XCTAssertFalse(room.capture.started)
+        XCTAssertFalse(room.model.voice.microphoneIsOn)
+        XCTAssertEqual(room.log.all, [.room], "the model was not asked")
+    }
+
     private final class Failing: @unchecked Sendable {
         private let lock = NSLock()
         private var first = true

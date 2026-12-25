@@ -23,7 +23,7 @@ impl Store {
 
     /// Keep a new practice, and let go of the oldest ones.
     pub fn add_practice(&self, practice: &Practice) -> Result<()> {
-        self.kv_set(&format!("{PREFIX}{}", practice.id), &self.seal_text(&serde_json::to_string(practice)?))?;
+        self.kv_set(&format!("{PREFIX}{}", practice.id), &self.seal_text(&serde_json::to_string(practice)?)?)?;
         for old in self.practices()?.iter().skip(KEEP) {
             self.delete_practice(&old.id)?;
         }
@@ -39,7 +39,7 @@ impl Store {
         let Some(saved) = tx.query_row("SELECT v FROM kv WHERE k=?", [&key], |r| r.get::<_, String>(0)).optional()? else { return Ok(None) };
         let mut practice = self.read_practice(&saved)?;
         change(&mut practice)?;
-        tx.execute("UPDATE kv SET v=? WHERE k=?", params![self.seal_text(&serde_json::to_string(&practice)?), key])?;
+        tx.execute("UPDATE kv SET v=? WHERE k=?", params![self.seal_text(&serde_json::to_string(&practice)?)?, key])?;
         tx.commit()?;
         Ok(Some(practice))
     }
