@@ -277,6 +277,13 @@ pub struct JobPower {
     child: Option<Child>,
 }
 
+/// What `caffeinate` is started with: no idle sleep, and only for as long as the process `pid`
+/// (Heron itself) is alive, so the helper cannot stay behind when Heron is stopped the hard way.
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+fn keep_awake_args(pid: u32) -> [String; 3] {
+    ["-i".into(), "-w".into(), pid.to_string()]
+}
+
 pub fn hold_for_job() -> JobPower {
     #[cfg(test)]
     {
@@ -286,7 +293,7 @@ pub fn hold_for_job() -> JobPower {
     #[cfg(all(not(test), target_os = "macos"))]
     {
         let child = std::process::Command::new("/usr/bin/caffeinate")
-            .arg("-i")
+            .args(keep_awake_args(std::process::id()))
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -485,6 +492,11 @@ mod tests {
         assert!(health_notices(&store, now, TickGap { quiet_secs: 0 }, false).is_empty());
         assert!(store.list_tasks(None).unwrap().is_empty());
         assert!(store.pending_approvals().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_keep_awake_helper_ends_with_heron() {
+        assert_eq!(keep_awake_args(4321), ["-i", "-w", "4321"]);
     }
 
     #[test]

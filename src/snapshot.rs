@@ -7,6 +7,26 @@ use anyhow::{bail, Result};
 
 pub const PROGRAM: &str = "/usr/bin/tmutil";
 
+/// How long a run waits for its snapshot.
+pub const PATIENCE: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// How long one snapshot counts for the runs after it.
+const COVERS: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Whether a run starting at `now` takes a snapshot. A yes counts as taking it.
+pub fn due(now: std::time::Instant) -> bool {
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    due_after(&mut LAST.lock().unwrap_or_else(|e| e.into_inner()), now)
+}
+
+fn due_after(last: &mut Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    let due = last.is_none_or(|at| now.saturating_duration_since(at) >= COVERS);
+    if due {
+        *last = Some(now);
+    }
+    due
+}
+
 pub fn arguments() -> Vec<String> {
     vec!["localsnapshot".to_string()]
 }
@@ -55,6 +75,15 @@ pub fn run_tmutil(program: &str, args: &[String]) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_snapshot_covers_the_runs_right_after_it() {
+        let start = std::time::Instant::now();
+        let mut last = None;
+        assert!(due_after(&mut last, start));
+        assert!(!due_after(&mut last, start + COVERS / 2));
+        assert!(due_after(&mut last, start + COVERS));
+    }
 
     #[test]
     fn the_snapshot_command_is_fixed_and_is_not_started_off_a_mac() {

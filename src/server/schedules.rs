@@ -73,8 +73,8 @@ pub(super) async fn add_schedule(State(st): super::S, Json(b): Json<Value>) -> s
     let allow = grants_for(s("may").unwrap_or("read")).ok_or_else(|| super::bad("Unknown permission level for this reminder."))?;
     let id = match crate::schedule::parse_trigger(when_text) {
         Some(trigger) => {
-            if trigger.starts_with("@email") && st.app.cfg().sources.email.is_none() {
-                return Err(super::bad("Connect your email first (under Getting to know you), then Heron can react to new messages."));
+            if let Some(why) = crate::sources::trigger_problem(&st.app.cfg(), &st.app.store, &trigger) {
+                return Err(super::bad(why));
             }
             st.app.store.add_trigger(&name, &trigger, prompt, allow)?
         }
@@ -122,6 +122,7 @@ pub(super) async fn create_hook(State(st): super::S, Json(b): Json<Value>) -> su
     }
     let token = uuid::Uuid::new_v4().simple().to_string();
     let secret = uuid::Uuid::new_v4().simple().to_string();
+    st.app.store.remove_hook(name)?;
     st.app.store.kv_set(&format!("hook:{name}:token"), &token)?;
     st.app.store.kv_set(&format!("hook:{name}:secret"), &secret)?;
     st.app.store.kv_set(&format!("hook:{name}:job"), &job.to_string())?;
@@ -129,24 +130,68 @@ pub(super) async fn create_hook(State(st): super::S, Json(b): Json<Value>) -> su
     Ok(Json(json!({"name": name, "job": job, "token": token, "secret": secret})))
 }
 
+/// The hooks there are and the job each one starts. Their token and secret are shown only once, when made.
+pub(super) async fn list_hooks(State(st): super::S) -> super::ApiResult {
+    let hooks: Vec<Value> = st.app.store.hooks()?.into_iter().map(|(name, job)| json!({"name": name, "job": job, "job_name": st.app.store.get_schedule(job).map(|j| j.name)})).collect();
+    Ok(Json(json!(hooks)))
+}
+
+pub(super) async fn delete_hook(State(st): super::S, Path(name): Path<String>) -> std::result::Result<StatusCode, super::ApiError> {
+    if !crate::webhook::check_name(&name) || !st.app.store.remove_hook(&name)? {
+        return Err(super::ApiError(StatusCode::NOT_FOUND, "There is no such hook.".into()));
+    }
+    st.app.store.audit("", "hook_delete", &name, "allowed", "");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Marks a hook's run as finished, however it ends.
+struct HookRun(Arc<super::ServerState>, String);
+
+impl Drop for HookRun {
+    fn drop(&mut self) {
+        self.0.hooks_running.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.1);
+    }
+}
+
 /// A loopback caller with the hook token and HMAC. The body is outside content and is not repeated.
 pub(super) async fn trigger_hook(State(st): super::S, Path(name): Path<String>, headers: HeaderMap, body: axum::body::Bytes) -> super::ApiResult {
     if st.loopback_only && !super::auth::request_is_local(&headers) {
         return Err(super::ApiError(StatusCode::FORBIDDEN, "Hooks answer only on this computer.".into()));
     }
-    if !crate::webhook::check_name(&name) {
-        return Err(super::ApiError(StatusCode::NOT_FOUND, "No such hook.".into()));
+    let store = &st.app.store;
+    let saved = |part: &str| if crate::webhook::check_name(&name) { store.kv_get(&format!("hook:{name}:{part}")).unwrap_or_default() } else { String::new() };
+    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let shown = crate::webhook::Presented { token: header("x-heron-hook-token"), timestamp: header("x-heron-timestamp"), signature: header("x-heron-signature") };
+    let now = crate::util::now_ts();
+    // One answer for every reason, so it says nothing about which hooks there are.
+    let refused = || super::ApiError(StatusCode::UNAUTHORIZED, "This delivery was not accepted. Check the hook's name, its token, the time and the signature.".into());
+    let untrusted = crate::webhook::accept(&saved("token"), &saved("secret"), &shown, now, &body).ok_or_else(refused)?;
+    let job = saved("job").parse().ok().and_then(|id| store.get_schedule(id)).ok_or_else(refused)?;
+    let not_now = |why: &str| super::ApiError(StatusCode::CONFLICT, why.into());
+    if st.app.paused() {
+        return Err(not_now("Heron is paused, so nothing was started."));
     }
-    let token = st.app.store.kv_get(&format!("hook:{name}:token")).unwrap_or_default();
-    let secret = st.app.store.kv_get(&format!("hook:{name}:secret")).unwrap_or_default();
-    let job = st.app.store.kv_get(&format!("hook:{name}:job")).and_then(|v| v.parse().ok()).unwrap_or(0);
-    let presented = headers.get("x-heron-hook-token").and_then(|v| v.to_str().ok()).unwrap_or("");
-    let signature = headers.get("x-heron-signature").and_then(|v| v.to_str().ok()).unwrap_or("");
-    let untrusted = crate::webhook::accept(&token, presented, &secret, signature, &body).map_err(|e| super::ApiError(StatusCode::UNAUTHORIZED, e.into()))?;
+    if !job.enabled {
+        return Err(not_now("This job is turned off, so nothing was started."));
+    }
+    if !st.hooks_running.lock().unwrap_or_else(|e| e.into_inner()).insert(name.clone()) {
+        return Err(not_now("The last delivery is still being worked on."));
+    }
+    let run = HookRun(st.clone(), name.clone());
+    let mut first = false;
+    store.kv_update(&format!("hook:{name}:seen"), |old| {
+        let mut seen = old.and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
+        first = crate::webhook::first_time(&mut seen, shown.timestamp, &body, now);
+        json!(seen).to_string()
+    })?;
+    if !first {
+        return Err(not_now("This delivery was already accepted."));
+    }
     let text = String::from_utf8_lossy(&untrusted.0).chars().take(8_000).collect::<String>();
     let app = st.app.clone();
     tokio::spawn(async move {
-        let _ = app.run_hook(job, text).await;
+        let _ = app.run_hook(job.id, text).await;
+        drop(run);
     });
     Ok(Json(json!({"started": true})))
 }
@@ -223,7 +268,11 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
         .route("/recipes/dry-run", post(super::recipes_api::dry_run_recipe))
         .route("/recipes/import", post(super::recipes_api::import_recipe))
         .route("/recipes/export/{id}", get(super::recipes_api::export_recipe))
-        .route("/hooks", post(create_hook))
         .route("/inbox", get(get_inbox))
         .route("/inbox/read", post(read_inbox))
+}
+
+/// Making, listing and deleting webhooks. Only while [`crate::webhook::offered`].
+pub(super) fn hook_routes() -> Router<Arc<super::ServerState>> {
+    Router::new().route("/hooks", get(list_hooks).post(create_hook)).route("/hooks/{name}", axum::routing::delete(delete_hook))
 }

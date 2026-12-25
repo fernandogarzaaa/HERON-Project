@@ -16,7 +16,7 @@ struct WatchSettingsView: View {
             SectionLabel("What Heron watches on this Mac")
             toggle(.apps, detail: "Which app and window is in front, and for how long.")
             toggle(.screen, detail: "The words in the window in front, read on this Mac every 30 seconds.")
-            toggle(.keys, detail: "The text you type, except in password fields.")
+            toggle(.keys, detail: "The text you type, except in password fields, terminals and remote desktops.")
             if watch.isOn {
                 if !offersOn {
                     Text("Turn on “Bring me tasks to approve” above to get offers from this.").font(HeronFont.callout).foregroundStyle(theme.ink)

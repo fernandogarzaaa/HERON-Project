@@ -149,6 +149,16 @@ impl Store {
     }
 
 
+    /// Marks an open card as started in this conversation. False when another request answered it first.
+    pub fn claim_card(&self, id: i64, session_id: &str) -> Result<bool> {
+        let n = self.db().execute(
+            "UPDATE suggestions SET status='approved', session_id=?2, answered_at=?3 WHERE id=?1 AND kind!='legacy' AND status='new'",
+            params![id, session_id, now_ts()],
+        )?;
+        Ok(n > 0)
+    }
+
+
     /// Record the owner's answer. The session is kept once set.
     pub fn answer_card(&self, id: i64, status: &str, reason: Option<&str>, session_id: Option<&str>) -> Result<bool> {
         let n = self.db().execute(

@@ -1229,7 +1229,7 @@ impl Agent {
                 // The provider cannot take the camera frame: drop it, say so, and ask again once
                 // without it. Settings › Model shows the note.
                 Err(e) if has_images && crate::link::look::is_vision_rejection(&format!("{e:#}")) => {
-                    let camera = session.messages.iter().any(|m| !m.images.is_empty() && !m.text().contains(crate::browser::page_check::PICTURE));
+                    let camera = session.messages.iter().any(|m| !m.images.is_empty() && !crate::browser::page_check::is_tool_picture(m));
                     crate::link::look::drop_frames(&mut session.messages);
                     let _ = self.store.kv_set(crate::link::look::VISION_NOTE_KEY, &crate::link::look::provider_label(&self.cfg));
                     sink(Event::Notice(if camera { crate::link::look::VISION_REJECTED } else { crate::link::look::NO_PAGE_PICTURE }.into()));
@@ -1325,6 +1325,13 @@ impl Agent {
                 if let Some(picture) = crate::browser::page_check::take_picture(&session.id) {
                     let args: Value = serde_json::from_str(&call.function.arguments).unwrap_or(Value::Null);
                     let message = crate::browser::page_check::picture_message(&mut session.messages, picture, crate::browser::page_check::shows_outside_content(&args));
+                    self.push(session, message, sink);
+                }
+            }
+            // And the screen of a virtual machine.
+            if calls.iter().any(|c| c.function.name == "vm_gui") {
+                if let Some(picture) = crate::browser::page_check::take_vm_picture(&session.id) {
+                    let message = crate::browser::page_check::vm_picture_message(&mut session.messages, picture);
                     self.push(session, message, sink);
                 }
             }
@@ -1705,6 +1712,10 @@ impl Agent {
             // A stored result is tainted when the tool that produced it was. Reading it back
             // does not clear the session mark.
             let fetched = crate::tools::shell::take_outside_output(&ctx.session_id, &args);
+            let (outside_artifact, secret_artifact) = crate::artifacts::marks_of_call(&ctx.store, name, &args);
+            if ok && secret_artifact {
+                crate::egress::gate::note_secret(ctx);
+            }
             let outside = if ok {
                 tool.untrusted_output()
                     || fetched
@@ -1713,6 +1724,7 @@ impl Agent {
                     || (name == "upcoming_events" && crate::sources::upcoming_listing_is_untrusted(&raw))
                     || (name == "task_list" && crate::tools::personal::lists_outside_tasks(&raw))
                     || (name == "use_skill" && crate::plugins::is_outside_method(&raw))
+                    || outside_artifact
                     || (name == "session_search" && crate::session_search::result_is_tainted(&raw))
                     || (name == crate::context_arch::READ_TOOL && crate::context_arch::output_is_tainted(&ctx.cfg.home, &ctx.session_id, args.get("handle").and_then(|v| v.as_str()).unwrap_or("")))
             } else {
@@ -2218,6 +2230,45 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn the_model_sees_a_screenshot_of_the_vm() {
+        /// A VM whose screen is always the same tiny picture.
+        struct Screen(Vec<u8>);
+        #[async_trait::async_trait]
+        impl crate::vm::runtime::VmRuntime for Screen {
+            async fn handle(&self, request: crate::vm::VmRequest) -> Result<crate::vm::VmResponse, crate::vm::runtime::VmFail> {
+                use base64::Engine;
+                let png_base64 = if request.gui.is_some_and(|g| g.action == "screenshot") { base64::engine::general_purpose::STANDARD.encode(&self.0) } else { String::new() };
+                Ok(crate::vm::VmResponse { id: request.id, ok: true, png_base64, ..Default::default() })
+            }
+        }
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend([0, 0, 4, 0, 0, 0, 3, 0, 8, 2, 0, 0, 0]);
+        let ws = tempfile::tempdir().unwrap();
+        let shot = |tool: &str| ScriptedLlm::tool_call(tool, json!({"action": "screenshot"}));
+        let script = || ScriptedLlm::new(vec![shot("vm_gui"), shot("vm_gui"), Message::assistant("A login page.")]);
+        let (agent, llm, _) = looking_agent(script(), Mode::Auto, Approval::Once, ws.path(), |_| {});
+        let bridge = crate::vm::attach(&agent.cfg.home, ws.path(), crate::events::EventBus::new());
+        bridge.install_mock(Arc::new(Screen(png.clone())));
+        let mut s = Session::create(&agent.store, "").unwrap();
+        agent.run_turn(&mut s, "what is on the screen?", &null_sink()).await.unwrap();
+        assert!(s.messages.iter().any(|m| m.role == "tool" && m.text().contains("1024 x 768")), "{:?}", s.messages);
+        let requests = std::mem::take(&mut *llm.requests.lock().unwrap());
+        for (request, pictures) in requests.iter().zip([0, 1, 1]) {
+            let shown: Vec<_> = request.messages.iter().filter(|m| !m.images.is_empty()).collect();
+            assert_eq!(shown.len(), pictures, "only the newest picture is sent");
+            assert!(shown.iter().all(|m| m.images[0].data == png && crate::context_arch::text_is_outside(m.text())));
+        }
+        assert_eq!(requests.len(), 3);
+        // A picture that is not one is an error, not something for the model to guess at.
+        let (agent, llm, _) = looking_agent(script(), Mode::Auto, Approval::Once, ws.path(), |_| {});
+        crate::vm::attach(&agent.cfg.home, ws.path(), crate::events::EventBus::new()).install_mock(Arc::new(Screen(b"<html>".to_vec())));
+        let mut s = Session::create(&agent.store, "").unwrap();
+        agent.run_turn(&mut s, "what is on the screen?", &null_sink()).await.unwrap();
+        assert!(s.messages.iter().any(|m| m.text().contains("sent no picture")));
+        assert!(llm.requests.lock().unwrap().iter().all(|r| r.messages.iter().all(|m| m.images.is_empty())));
+    }
+
+    #[tokio::test]
     async fn a_blind_cli_provider_refuses_images() {
         let ws = tempfile::tempdir().unwrap();
         let (agent, _, approver) = looking_agent(look_script("ok"), Mode::Auto, Approval::Once, ws.path(), |c| c.llm.provider = "antigravity-cli".into());
@@ -2419,6 +2470,10 @@ pub(crate) mod tests {
             ("edit_file", json!({"path": "a.txt", "old": "x", "new": "y"}), WorkspaceWrite),
             ("create_document", json!({"path": "report.docx", "markdown": "# Report"}), WorkspaceWrite),
             ("create_slides", json!({"path": "deck.pptx", "markdown": "# Deck"}), WorkspaceWrite),
+            ("create_artifact", json!({"kind": "document", "title": "Plan", "content": "x"}), LocalStateWrite),
+            ("update_artifact", json!({"id": 1, "version": 1, "content": "x"}), LocalStateWrite),
+            ("read_artifact", json!({"id": 1}), LocalRead),
+            ("list_artifacts", json!({}), LocalRead),
             ("shell", json!({"command": "ls -la"}), LocalRead),
             ("dev_server", json!({"port": 4000, "stop": true}), LocalRead),
             ("shell", json!({"command": "cargo build"}), ProcessExec),

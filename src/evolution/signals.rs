@@ -40,7 +40,9 @@ pub fn sense(store: &Store, cfg: &Config, kind: SignalKind, location: &str, summ
     if kind != SignalKind::MissingCapability || origin_tainted || !cfg.evolution.auto_draft || cfg.evolution.repo_path.trim().is_empty() {
         return;
     }
-    let _ = super::engine::draft_gap(store, cfg, &signal);
+    if !super::engine::drafted(store, cfg, &signal).unwrap_or(false) {
+        let _ = super::engine::draft_gap(store, cfg, &signal);
+    }
 }
 
 pub fn commit_of(cfg: &Config) -> String {
@@ -99,7 +101,6 @@ mod tests {
         crate::evolution::worktree::run_git(&repo, &["commit".into(), "-m".into(), "init".into()]).unwrap();
         let mut cfg = Config { home: dir.path().join("home"), ..Config::default() };
         cfg.evolution.repo_path = repo.display().to_string();
-        cfg.evolution.verify = "scripted".into();
         let store = Store::in_memory().unwrap();
         sense(&store, &cfg, SignalKind::MissingCapability, "tools", "cannot export ics", true);
         let candidates = crate::evolution::engine::list(&store).unwrap();
