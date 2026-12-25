@@ -1,0 +1,860 @@
+//! Paired phones: the routes the Mac pairs and removes them with, and the separate HTTPS door the
+//! phones themselves come in by.
+//!
+//! The door is a listener and a router of its own. It serves only the routes named in [`router`],
+//! each with the phone's own rules, so a route added for the Mac is never open to a phone by accident.
+//! It is open only while a phone is paired or a code is waiting to be scanned.
+
+use super::*;
+use crate::phones::{self, Phone};
+
+/// The port tried first. Any free one is taken when it is in use, and the port is then kept.
+const FIRST_PORT: u16 = 7879;
+/// What the events of another conversation or of Heron itself may be on a phone's stream. The Mac
+/// app's own work orders (computer use, virtual machines, speech) are not among them.
+const PHONE_EVENTS: &[&str] = &[
+    "text", "tool_start", "tool_end", "notice", "message_taken", "model", "usage", "session", "run_end", "done", "error", "cancelled", "waiting", "approval", "approval_resolved", "approval_parked", "learned", "notification", "team_message",
+    "team_said", "team_tasks", "team_turn", "agent_voice", "phone_paired", "phone_removed", "phone_approving",
+];
+
+struct Open {
+    port: u16,
+    fingerprint: String,
+    task: tokio::task::JoinHandle<()>,
+}
+
+/// The door phones come in by.
+pub(super) struct Door {
+    open: tokio::sync::Mutex<Option<Open>>,
+    /// Why the door could not be opened, for the Mac to show.
+    problem: Mutex<Option<String>>,
+    /// The ids of phones as they are removed, so their open replies end at once.
+    gone: tokio::sync::broadcast::Sender<String>,
+    /// The latest runs a phone asked for, and the latest approvals phones were told about.
+    asked: Mutex<Latest>,
+    told: Mutex<Latest>,
+    /// What phones may sign now.
+    pub(super) cards: Mutex<super::signed::Cards>,
+}
+
+/// The last few ids noted.
+#[derive(Default)]
+struct Latest(std::collections::VecDeque<String>);
+
+impl Latest {
+    fn add(&mut self, id: &str) {
+        if self.0.len() >= 200 {
+            self.0.pop_front();
+        }
+        self.0.push_back(id.to_string());
+    }
+}
+
+impl Door {
+    pub(super) fn note_run(&self, run_id: &str) {
+        self.asked.lock().unwrap_or_else(|e| e.into_inner()).add(run_id);
+    }
+
+    pub(super) fn asked_from_phone(&self, run_id: &str) -> bool {
+        self.asked.lock().unwrap_or_else(|e| e.into_inner()).0.iter().any(|id| id == run_id)
+    }
+
+    pub(super) fn told(&self, approval: &str) {
+        self.told.lock().unwrap_or_else(|e| e.into_inner()).add(approval);
+    }
+
+    pub(super) fn was_told(&self, approval: &str) -> bool {
+        self.told.lock().unwrap_or_else(|e| e.into_inner()).0.iter().any(|id| id == approval)
+    }
+}
+
+impl Default for Door {
+    fn default() -> Self {
+        Door { open: Default::default(), problem: Default::default(), gone: tokio::sync::broadcast::channel(16).0, asked: Default::default(), told: Default::default(), cards: Default::default() }
+    }
+}
+
+fn code_waits(st: &super::ServerState) -> bool {
+    phones::code_waits(&st.app.store, crate::util::now_ts())
+}
+
+/// How often the door is checked, for a code made by `heron phone pair` or one that ran out.
+const LOOK_EVERY: Duration = Duration::from_secs(3);
+
+fn hosts(st: &super::ServerState) -> Vec<String> {
+    phones::hosts(st.app.cfg().server.phone_host.as_deref())
+}
+
+fn set_problem(st: &super::ServerState, problem: Option<String>) {
+    *st.phones.problem.lock().unwrap_or_else(|e| e.into_inner()) = problem;
+}
+
+/// Open the door unless it is open. Returns its port and the certificate's fingerprint.
+async fn open(st: &Arc<super::ServerState>) -> Result<(u16, String)> {
+    let mut door = st.phones.open.lock().await;
+    if let Some(open) = door.as_ref().filter(|o| !o.task.is_finished()) {
+        return Ok((open.port, open.fingerprint.clone()));
+    }
+    let any = std::net::Ipv4Addr::UNSPECIFIED;
+    let tls = crate::server_tls::prepare_for_phones(&st.app.cfg().server, &st.app.cfg().home)?;
+    // Tests are reached from this computer only.
+    let bind = if cfg!(test) { std::net::Ipv4Addr::LOCALHOST } else { any };
+    let listener = match phones::port(&st.app.store) {
+        // Phones know this port, so another one would only hide the trouble.
+        Some(port) => tokio::net::TcpListener::bind((bind, port)).await.map_err(|e| anyhow::anyhow!("port {port}, where your phone looks for Heron, can't be used: {e}"))?,
+        None => match tokio::net::TcpListener::bind((bind, FIRST_PORT)).await {
+            Ok(l) => l,
+            Err(_) => tokio::net::TcpListener::bind((bind, 0)).await?,
+        },
+    };
+    let port = listener.local_addr()?.port();
+    phones::set_port(&st.app.store, port)?;
+    super::note_bound_port(port);
+    let served = crate::server_tls::served(crate::server_tls::TlsListener::new(listener, tls.acceptor)?);
+    let router = router(st.clone());
+    let task = tokio::spawn(async move {
+        if let Err(e) = axum::serve(served, router.into_make_service()).await {
+            eprintln!("heron: the door for phones closed: {e:#}");
+        }
+    });
+    *door = Some(Open { port, fingerprint: tls.fingerprint.clone(), task });
+    Ok((port, tls.fingerprint))
+}
+
+/// The SHA-256 of the certificate at the door, as in the pairing code. None while it is closed.
+pub(super) async fn fingerprint(st: &super::ServerState) -> Option<String> {
+    st.phones.open.lock().await.as_ref().map(|o| o.fingerprint.replace(':', ""))
+}
+
+/// Everything still open for a phone that is not paired any more.
+fn put_out(st: &super::ServerState, id: &str) {
+    st.phones.cards.lock().unwrap_or_else(|e| e.into_inner()).forget(id);
+    let _ = st.phones.gone.send(id.to_string());
+}
+
+/// Close the door when no phone is paired and no code is waiting.
+async fn close_if_unused(st: &Arc<super::ServerState>) {
+    let mut door = st.phones.open.lock().await;
+    let used = phones::list(&st.app.store).is_ok_and(|p| !p.is_empty()) || code_waits(st);
+    if !used {
+        if let Some(open) = door.take() {
+            open.task.abort();
+        }
+    }
+}
+
+/// At startup: open the door again when phones are paired, and from then on whenever a code waits. Heron
+/// starts either way.
+pub(super) async fn resume(st: &Arc<super::ServerState>) {
+    let paired = match phones::list(&st.app.store) {
+        Ok(phones) => !phones.is_empty(),
+        Err(e) => {
+            set_problem(st, Some(format!("The list of phones could not be read: {e:#}")));
+            false
+        }
+    };
+    if paired {
+        if let Err(e) = open(st).await {
+            eprintln!("heron: phones can't reach Heron: {e:#}");
+            set_problem(st, Some(format!("{e:#}")));
+        }
+    }
+    let watched = Arc::downgrade(st);
+    let mut known = ids(st);
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(LOOK_EVERY).await;
+            let Some(st) = watched.upgrade() else { return };
+            // `heron phone remove` runs in a program of its own.
+            let now = ids(&st);
+            for gone in known.iter().filter(|id| !now.contains(id)) {
+                put_out(&st, gone);
+            }
+            known = now;
+            if !code_waits(&st) {
+                close_if_unused(&st).await;
+            } else if let Err(e) = open(&st).await {
+                set_problem(&st, Some(format!("{e:#}")));
+            }
+        }
+    });
+}
+
+fn ids(st: &super::ServerState) -> Vec<String> {
+    phones::list(&st.app.store).unwrap_or_default().into_iter().map(|p| p.id).collect()
+}
+
+fn phone_json(p: &Phone) -> Value {
+    json!({"id": p.id, "name": p.name, "added": p.added, "last_seen": p.last_seen, "notified": p.push.is_some(), "approving": p.approving(crate::util::now_ts())})
+}
+
+// ---------- at the Mac ----------
+
+async fn list_phones(State(st): super::S) -> super::ApiResult {
+    let open = st.phones.open.lock().await.as_ref().filter(|o| !o.task.is_finished()).map(|o| (o.port, o.fingerprint.clone()));
+    let problem = st.phones.problem.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let list: Vec<Value> = phones::list(&st.app.store)?.iter().map(phone_json).collect();
+    Ok(Json(json!({"on": open.is_some(), "port": open.as_ref().map(|o| o.0), "fingerprint": open.map(|o| o.1), "hosts": hosts(&st), "pairing": code_waits(&st), "problem": problem, "phones": list})))
+}
+
+/// A new code for the phone to scan. It replaces one still waiting.
+async fn start_pairing(State(st): super::S) -> super::ApiResult {
+    if phones::list(&st.app.store)?.len() >= phones::MAX_PHONES {
+        return Err(super::bad(&format!("{} phones are already paired. Remove one first.", phones::MAX_PHONES)));
+    }
+    let hosts = hosts(&st);
+    if hosts.is_empty() {
+        return Err(super::bad("This computer is not on a network, so a phone can't reach it."));
+    }
+    // The code comes first, so a door that is about to close for want of use stays open.
+    let (code, until) = phones::start_code(&st.app.store, crate::util::now_ts())?;
+    let (port, fingerprint) = match open(&st).await {
+        Ok(open) => open,
+        Err(e) => {
+            phones::stop_code(&st.app.store)?;
+            set_problem(&st, Some(format!("{e:#}")));
+            return Err(e.into());
+        }
+    };
+    set_problem(&st, None);
+    Ok(Json(json!({"link": phones::link(&hosts, port, &fingerprint, &code), "until": until})))
+}
+
+async fn stop_pairing(State(st): super::S) -> super::ApiResult {
+    phones::stop_code(&st.app.store)?;
+    close_if_unused(&st).await;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn remove_phone(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
+    let name = phones::list(&st.app.store)?.into_iter().find(|p| p.id == id).map(|p| p.name);
+    if !phones::remove(&st.app.store, &id)? {
+        return Err(super::ApiError(StatusCode::NOT_FOUND, "That phone is no longer paired.".into()));
+    }
+    put_out(&st, &id);
+    st.app.store.audit("", "phone.remove", &name.unwrap_or_default(), "user-local", &id);
+    st.app.events.publish("", "", json!({"type": "phone_removed", "id": id}));
+    close_if_unused(&st).await;
+    Ok(Json(json!({"ok": true})))
+}
+
+pub(super) fn routes() -> Router<Arc<super::ServerState>> {
+    Router::new()
+        .route("/phones", get(list_phones))
+        .route("/phones/pair", post(start_pairing).delete(stop_pairing))
+        .route("/phones/{id}", delete(remove_phone))
+        .route("/phones/{id}/approving", post(super::signed::switch))
+}
+
+// ---------- the phone's door ----------
+
+/// Everything a paired phone may call, and nothing else.
+fn router(st: Arc<super::ServerState>) -> Router {
+    let paired = Router::new()
+        .route("/phone", get(hello))
+        .route("/phone/approve-key", post(super::signed::new_key))
+        .route("/phone/push", post(take_push).delete(no_push))
+        .route("/today", get(super::watchers::get_today))
+        .route("/office", get(super::office::get_office))
+        .route("/jobs/finished", get(super::office::finished))
+        .route("/looks", get(super::looks::list))
+        .route("/looks/{id}", post(super::looks::wear))
+        .route("/looks/{id}/describe", post(super::looks::describe))
+        .route("/place", get(super::places::get_place).post(super::places::set_place))
+        .route("/place/describe", post(super::places::describe))
+        .route("/team/starters", get(super::agents::list_starters))
+        .route("/team/bots", post(super::phone_team::add))
+        .route("/team/bots/describe", post(super::phone_team::describe))
+        .route("/team/bots/{id}/model", post(super::phone_models::switch))
+        .route("/team/models", get(super::phone_models::list))
+        .route("/team/models/{id}", get(super::phone_models::models))
+        .route("/voices", get(super::voice::list_voices))
+        .route("/voice/speak", get(super::voice::voice_speak))
+        .route("/voice/utterance", post(utterance))
+        .route("/sessions", get(super::chat::list_sessions))
+        .route("/sessions/{id}", get(super::chat::get_session))
+        .route("/events", get(events))
+        .route("/chat", post(chat).layer(axum::extract::DefaultBodyLimit::max(crate::senses::MAX_BODY_BYTES)))
+        .route("/cancel", post(super::chat::cancel))
+        .route("/approvals", get(parked))
+        .route("/approvals/{id}", post(answer_parked))
+        .route("/approvals/live", get(live))
+        .route("/approvals/ask-yes", post(super::signed::ask_yes))
+        .route("/approvals/yes", post(super::signed::yes))
+        .route("/approve", post(approve))
+        .layer(middleware::from_fn_with_state(st.clone(), only_paired));
+    let pairing = Router::new().route("/pair", post(pair)).layer(axum::extract::DefaultBodyLimit::max(4096));
+    Router::new().nest("/api", paired.merge(pairing)).layer(middleware::from_fn(no_web_pages)).with_state(st)
+}
+
+/// The phone app is not a web page, so a request a page made is refused.
+async fn no_web_pages(req: Request, next: Next) -> Response {
+    if req.headers().contains_key(header::ORIGIN) {
+        return super::ApiError(StatusCode::FORBIDDEN, "Only the Heron phone app comes in here.".into()).into_response();
+    }
+    next.run(req).await
+}
+
+/// Let in a phone with a key that is still good, and end its replies the moment it is removed.
+async fn only_paired(State(st): super::S, mut req: Request, next: Next) -> Response {
+    // Listening before the key is checked, so a removal in between is not missed.
+    let mut gone = st.phones.gone.subscribe();
+    let phone = req.headers().get("x-heron-token").and_then(|v| v.to_str().ok()).and_then(|key| phones::by_key(&st.app.store, key));
+    let Some(phone) = phone else {
+        return super::ApiError(StatusCode::UNAUTHORIZED, "This phone is not paired with this computer. Pair it again from Heron on the Mac.".into()).into_response();
+    };
+    phones::seen(&st.app.store, &phone);
+    let id = phone.id.clone();
+    req.extensions_mut().insert(phone);
+    let (parts, body) = next.run(req).await.into_parts();
+    let removed = Box::pin(async move {
+        // Anything but another phone's id ends it: this one's, or a channel that skipped some.
+        while gone.recv().await.is_ok_and(|other| other != id) {}
+    });
+    Response::from_parts(parts, axum::body::Body::from_stream(body.into_data_stream().take_until(removed)))
+}
+
+#[derive(Deserialize)]
+struct PairBody {
+    code: String,
+    #[serde(default)]
+    name: String,
+}
+
+/// Trade the scanned code for a key of the phone's own.
+async fn pair(State(st): super::S, Json(b): Json<PairBody>) -> super::ApiResult {
+    if !phones::take_code(&st.app.store, &b.code, crate::util::now_ts())? {
+        return Err(super::ApiError(StatusCode::UNAUTHORIZED, "This code is no longer good. Show a new one on the Mac and scan it.".into()));
+    }
+    let (phone, key) = phones::add(&st.app.store, &b.name)?;
+    st.app.store.audit("", "phone.pair", &phone.name, "user-local", &phone.id);
+    st.app.events.publish("", "", json!({"type": "phone_paired", "id": phone.id, "name": phone.name}));
+    Ok(Json(json!({"id": phone.id, "key": key, "computer": phones::computer_name()})))
+}
+
+/// Who the phone reached, and every address it may use next time.
+async fn hello(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>) -> super::ApiResult {
+    Ok(Json(json!({"computer": phones::computer_name(), "version": env!("CARGO_PKG_VERSION"), "hosts": hosts(&st), "phone": phone_json(&phone), "approving": phone.approving(crate::util::now_ts()), "ready": !crate::risk_notice::blocks(&st.app.store), "push_relay": super::phone_push::relay(&st.app.cfg()).map(String::from),
+        "ai": crate::accounts::companies(&st.app.store, &st.app.cfg())?})))
+}
+
+/// Where this phone takes notifications: its address at the relay, and the key to seal them with.
+async fn take_push(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>, Json(to): Json<phones::PushTo>) -> super::ApiResult {
+    use base64::Engine;
+    let key = base64::engine::general_purpose::STANDARD.decode(&to.key).map(|k| k.len());
+    if key != Ok(32) || to.address.is_empty() || to.address.len() > 4096 {
+        return Err(super::bad("That is not an address and a 32-byte key."));
+    }
+    phones::set_push(&st.app.store, &phone.id, Some(to))?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn no_push(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>) -> super::ApiResult {
+    phones::set_push(&st.app.store, &phone.id, None)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn chat(State(st): super::S, Json(body): Json<super::chat::ChatBody>) -> std::result::Result<Response, super::ApiError> {
+    super::chat::send_message(&st, body, super::chat::Turn::Phone)
+}
+
+/// One phrase of a call held on the phone. The microphone is the phone's, so it is never the desk's.
+async fn utterance(State(st): super::S, Json(mut body): Json<Value>) -> std::result::Result<Response, super::ApiError> {
+    body["source"] = json!("talk");
+    super::voice::take_utterance(st, body, super::chat::Turn::PhoneCall).await
+}
+
+async fn approve(State(st): super::S, Json(b): Json<super::chat::ApproveBody>) -> super::ApiResult {
+    super::chat::approve_from_phone(&st, b)
+}
+
+/// What is waiting for the owner, each with whether the phone may allow it as it is, and whether it may
+/// with its owner's signature.
+async fn parked(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>) -> super::ApiResult {
+    let list: Vec<Value> = st
+        .app
+        .store
+        .pending_approvals()?
+        .iter()
+        .map(|p| {
+            let mut v = json!(p);
+            v["phone_may_allow"] = json!(super::approvals::AskedCall::parked(p).is_some_and(|call| super::approvals::phone_may_allow(&st, &p.session_id, &call)));
+            v["phone_may_sign"] = json!(super::signed::phone_may_sign(&st, &phone, &super::signed::About::Parked(p.id)));
+            v
+        })
+        .collect();
+    Ok(Json(json!(list)))
+}
+
+async fn answer_parked(State(st): super::S, Path(id): Path<i64>, Json(b): Json<Value>) -> super::ApiResult {
+    super::approvals::answer(&st, super::approvals::From::Device, id, &b).await
+}
+
+async fn live(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>) -> super::ApiResult {
+    let waiting = super::approvals::live_approvals(&st);
+    let list: Vec<Value> = waiting
+        .into_iter()
+        .map(|(mut event, call)| {
+            let sid = event["session_id"].as_str().unwrap_or_default().to_string();
+            event["phone_may_allow"] = json!(super::approvals::phone_may_allow(&st, &sid, &call));
+            let id = event["id"].as_str().unwrap_or_default().to_string();
+            event["phone_may_sign"] = json!(super::signed::phone_may_sign(&st, &phone, &super::signed::About::Live(id)));
+            event
+        })
+        .collect();
+    Ok(Json(json!(list)))
+}
+
+#[derive(Deserialize)]
+struct Since {
+    since: Option<u64>,
+}
+
+async fn events(State(st): super::S, Query(q): Query<Since>) -> Response {
+    let stream = st.app.events.subscribe(q.since).into_stream().filter_map(|item| {
+        let wanted = match &item {
+            Item::Event(e) => PHONE_EVENTS.contains(&e.kind()),
+            Item::Resync { .. } => true,
+        };
+        std::future::ready(wanted.then(|| Ok::<_, std::convert::Infallible>(super::chat::sse(&item))))
+    });
+    Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))).into_response()
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::llm::{Llm, Message, ScriptedLlm};
+    use crate::permissions::Effect;
+    use crate::store::Store;
+
+    /// A Heron with its door for phones, and a client that accepts only its certificate.
+    pub(in crate::server) struct Mac {
+        pub(in crate::server) _dir: tempfile::TempDir,
+        pub(in crate::server) st: Arc<super::super::ServerState>,
+        pub(in crate::server) web: reqwest::Client,
+        pub(in crate::server) base: String,
+    }
+
+    pub(in crate::server) struct Paired<'a> {
+        pub(in crate::server) mac: &'a Mac,
+        pub(in crate::server) id: String,
+        pub(in crate::server) key: String,
+    }
+
+    pub(in crate::server) async fn mac(replies: Vec<Message>, tweak: impl FnOnce(&mut Config)) -> Mac {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.agent.auto_memory = false;
+        tweak(&mut cfg);
+        cfg.ensure_home().unwrap();
+        cfg.enroll_test_vault();
+        let llm: Arc<dyn Llm> = Arc::new(ScriptedLlm::new(replies));
+        let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), llm).await.unwrap());
+        crate::risk_notice::accept_current(&app.store).unwrap();
+        let (_, st) = super::super::build(app, "mac-token".into(), true, crate::oauth::ProviderHttp::Live, crate::install::Installs::real());
+        // Held open for the test, as a waiting code would.
+        phones::start_code(&st.app.store, crate::util::now_ts()).unwrap();
+        let (port, _) = open(&st).await.unwrap();
+        let pem = std::fs::read(dir.path().join("home/tls/cert.pem")).unwrap();
+        let web = reqwest::Client::builder()
+            .no_proxy()
+            .tls_built_in_root_certs(false)
+            .add_root_certificate(reqwest::Certificate::from_pem(&pem).unwrap())
+            .resolve("heron.local", std::net::SocketAddr::from(([127, 0, 0, 1], port)))
+            .timeout(Duration::from_secs(20))
+            .build()
+            .unwrap();
+        Mac { _dir: dir, st, web, base: format!("https://heron.local:{port}/api") }
+    }
+
+    impl Mac {
+        pub(in crate::server) async fn call(&self, method: &str, path: &str, key: &str, body: Value) -> reqwest::Response {
+            let r = self.web.request(method.parse().unwrap(), format!("{}{path}", self.base)).header("x-heron-token", key);
+            let r = if body.is_null() { r } else { r.json(&body) };
+            r.send().await.unwrap()
+        }
+
+        pub(in crate::server) async fn pair(&self) -> Paired<'_> {
+            let (code, _) = phones::start_code(&self.st.app.store, crate::util::now_ts()).unwrap();
+            let made = self.call("POST", "/pair", "", json!({"code": code, "name": "My phone"})).await;
+            assert_eq!(made.status(), 200);
+            let made: Value = made.json().await.unwrap();
+            Paired { mac: self, id: made["id"].as_str().unwrap().into(), key: made["key"].as_str().unwrap().into() }
+        }
+    }
+
+    impl Paired<'_> {
+        pub(in crate::server) async fn send(&self, method: &str, path: &str, body: Value) -> reqwest::Response {
+            self.mac.call(method, path, &self.key, body).await
+        }
+
+        pub(in crate::server) async fn json(&self, method: &str, path: &str, body: Value) -> Value {
+            let r = self.send(method, path, body).await;
+            let status = r.status();
+            let v: Value = r.json().await.unwrap();
+            assert!(status.is_success(), "{method} {path}: {status} {v}");
+            v
+        }
+
+        /// Send a message and read its events to the end, answering each approval with `answer`.
+        pub(in crate::server) async fn chat(&self, body: Value, answer: &str) -> (Vec<Value>, Vec<u16>) {
+            let mut r = self.send("POST", "/chat", body).await;
+            assert_eq!(r.status(), 200);
+            let (mut events, mut answers, mut text) = (vec![], vec![], String::new());
+            while let Some(chunk) = r.chunk().await.unwrap() {
+                text.push_str(&String::from_utf8_lossy(&chunk));
+                while let Some(end) = text.find("\n\n") {
+                    let part: String = text.drain(..end + 2).collect();
+                    let Some(data) = part.lines().find_map(|l| l.strip_prefix("data:")) else { continue };
+                    let event: Value = serde_json::from_str(data.trim()).unwrap();
+                    if event["type"] == "approval" {
+                        let said = self.send("POST", "/approve", json!({"id": event["id"], "decision": answer})).await.status().as_u16();
+                        answers.push(said);
+                        if said != 200 {
+                            assert_eq!(self.send("POST", "/approve", json!({"id": event["id"], "decision": "deny"})).await.status(), 200, "a phone may always say no");
+                        }
+                    }
+                    events.push(event);
+                }
+            }
+            (events, answers)
+        }
+    }
+
+    pub(in crate::server) fn kinds(events: &[Value]) -> Vec<&str> {
+        events.iter().filter_map(|e| e["type"].as_str()).collect()
+    }
+
+    pub(in crate::server) fn write(path: &str) -> Message {
+        ScriptedLlm::tool_call("write_file", json!({"path": path, "content": "x"}))
+    }
+
+    #[tokio::test]
+    async fn a_scanned_code_pairs_one_phone_with_a_key_of_its_own() {
+        let mac = mac(vec![], |_| {}).await;
+        let made = start_pairing(State(mac.st.clone())).await;
+        // A machine with no network has no address to offer.
+        let Ok(Json(made)) = made else { return };
+        let link = url::Url::parse(made["link"].as_str().unwrap()).unwrap();
+        let part = |k: &str| link.query_pairs().find(|(n, _)| n == k).map(|(_, v)| v.into_owned()).unwrap();
+        assert_eq!((link.scheme(), link.host_str(), part("f").len()), ("heron", Some("pair"), 64));
+        assert!(mac.base.contains(&format!(":{}/", part("p"))));
+
+        assert_eq!(mac.call("POST", "/pair", "", json!({"code": "wrong"})).await.status(), 401);
+        let body = json!({"code": part("c"), "name": "Kitchen phone"});
+        let paired: Value = mac.call("POST", "/pair", "", body.clone()).await.json().await.unwrap();
+        assert_eq!(mac.call("POST", "/pair", "", body).await.status(), 401, "a code works once");
+        let key = paired["key"].as_str().unwrap();
+        let hello: Value = mac.call("GET", "/phone", key, Value::Null).await.json().await.unwrap();
+        assert_eq!((hello["phone"]["name"].as_str(), hello["ready"].as_bool()), (Some("Kitchen phone"), Some(true)));
+
+        let Json(listed) = list_phones(State(mac.st.clone())).await.unwrap_or_else(|_| panic!("listed"));
+        assert_eq!((listed["on"].as_bool(), listed["phones"].as_array().unwrap().len()), (Some(true), 1));
+        assert!(!listed.to_string().contains("key"), "neither the key nor its hash is shown: {listed}");
+    }
+
+    /// Only the routes named in `router` exist here, and each needs a paired phone's key.
+    #[tokio::test]
+    async fn the_door_serves_a_paired_phone_and_only_what_is_meant_for_one() {
+        let mac = mac(vec![], |_| {}).await;
+        let phone = mac.pair().await;
+        for path in ["/phone", "/today", "/office", "/jobs/finished", "/looks", "/place", "/team/starters", "/team/models", "/voices", "/sessions", "/approvals", "/approvals/live"] {
+            assert_eq!(phone.send("GET", path, Value::Null).await.status(), 200, "{path}");
+            for key in ["", "mac-token", "x"] {
+                assert_eq!(mac.call("GET", path, key, Value::Null).await.status(), 401, "{path} with {key:?}");
+            }
+        }
+        for (method, path) in [("GET", "/settings"), ("POST", "/settings"), ("POST", "/mode"), ("GET", "/grants"), ("GET", "/phones"), ("POST", "/phones/pair"), ("DELETE", "/phones/x"), ("GET", "/agents"), ("POST", "/agents"), ("POST", "/agents/x"), ("DELETE", "/agents/x"), ("DELETE", "/team/bots/x"), ("POST", "/team/bots/x"), ("POST", "/team/models"), ("POST", "/team/models/x"), ("DELETE", "/team/models/x"), ("GET", "/accounts"), ("POST", "/accounts"), ("POST", "/accounts/x"), ("POST", "/accounts/x/login"), ("POST", "/tasks"), ("POST", "/schedules"), ("GET", "/logins"), ("POST", "/sessions/x"), ("DELETE", "/sessions/x"), ("POST", "/undo"), ("GET", "/audit")] {
+            let status = phone.send(method, path, if method == "GET" { Value::Null } else { json!({}) }).await.status().as_u16();
+            assert!(status == 404 || status == 405, "{method} {path} answered {status}");
+        }
+        let page = mac.web.get(format!("{}/phone", mac.base)).header("x-heron-token", &phone.key).header("origin", "https://example.com").send().await.unwrap();
+        assert_eq!(page.status(), 403, "a web page may not come in, even with the key");
+    }
+
+    #[tokio::test]
+    async fn a_removed_phone_is_out_at_once_and_the_door_closes_behind_the_last_one() {
+        let mac = mac(vec![], |_| {}).await;
+        let (one, two) = (mac.pair().await, mac.pair().await);
+        let mut stream = one.send("GET", "/events", Value::Null).await;
+        assert!(remove_phone(State(mac.st.clone()), Path(one.id.clone())).await.is_ok());
+        let ended = tokio::time::timeout(Duration::from_secs(5), async { while let Ok(Some(_)) = stream.chunk().await {} }).await;
+        assert!(ended.is_ok(), "its open stream ends");
+        assert_eq!(one.send("GET", "/phone", Value::Null).await.status(), 401);
+        assert_eq!(two.send("GET", "/phone", Value::Null).await.status(), 200, "the other phone is untouched");
+        assert!(remove_phone(State(mac.st.clone()), Path(two.id.clone())).await.is_ok());
+        assert!(mac.st.phones.open.lock().await.is_none());
+        assert!(remove_phone(State(mac.st.clone()), Path(two.id.clone())).await.is_err());
+    }
+
+    /// The same address and the same key work after Heron restarts.
+    #[tokio::test]
+    async fn the_door_opens_again_on_the_same_port_for_paired_phones() {
+        let mac = mac(vec![], |_| {}).await;
+        let phone = mac.pair().await;
+        let first = mac.st.phones.open.lock().await.take().unwrap();
+        first.task.abort();
+        let _ = first.task.await;
+        resume(&mac.st).await;
+        assert_eq!(mac.st.phones.open.lock().await.as_ref().map(|o| (o.port, o.fingerprint.clone())), Some((first.port, first.fingerprint)));
+        assert_eq!(phone.send("GET", "/phone", Value::Null).await.status(), 200);
+    }
+
+    /// `heron phone` runs beside the Heron that serves, and only the saved code and list join them.
+    #[tokio::test]
+    async fn the_door_follows_what_another_program_saved() {
+        let mac = mac(vec![], |_| {}).await;
+        let store = &mac.st.app.store;
+        let phone = mac.pair().await;
+        resume(&mac.st).await;
+        let mut stream = phone.send("GET", "/events", Value::Null).await;
+        phones::remove(store, &phone.id).unwrap();
+        let ended = tokio::time::timeout(LOOK_EVERY * 3, async { while let Ok(Some(_)) = stream.chunk().await {} }).await;
+        assert!(ended.is_ok(), "a phone removed elsewhere is put out");
+        let is_open = |want: bool| {
+            let st = mac.st.clone();
+            async move {
+                for _ in 0..100 {
+                    if st.phones.open.lock().await.is_some() == want {
+                        return true;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                false
+            }
+        };
+        assert!(is_open(false).await, "no phone and no code: the door closes");
+        phones::start_code(store, crate::util::now_ts()).unwrap();
+        assert!(is_open(true).await, "a code made elsewhere opens it");
+    }
+
+    /// A relay that notes what it is sent and answers `status`.
+    async fn relay(status: u16) -> (String, Arc<Mutex<Vec<Value>>>) {
+        let got = Arc::new(Mutex::new(vec![]));
+        let kept = got.clone();
+        let app = Router::new().route("/v1/push", post(move |Json(b): Json<Value>| async move {
+            kept.lock().unwrap().push(b);
+            StatusCode::from_u16(status).unwrap()
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        (url, got)
+    }
+
+    pub(in crate::server) async fn wait_for(what: &str, done: impl Fn() -> bool) {
+        for _ in 0..100 {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("{what}");
+    }
+
+    fn push_to() -> Value {
+        use base64::Engine;
+        json!({"address": "phone-at-relay", "key": base64::engine::general_purpose::STANDARD.encode([7u8; 32])})
+    }
+
+    #[tokio::test]
+    async fn the_phone_is_told_when_heron_waits_and_when_its_job_is_done() {
+        let (url, got) = relay(200).await;
+        let mac = mac(vec![write("a.txt"), Message::assistant("Secret words.")], |c| c.server.push_relay = Some(url)).await;
+        let phone = mac.pair().await;
+        super::super::phone_push::start(&mac.st).unwrap();
+        assert!(phone.json("GET", "/phone", Value::Null).await["push_relay"].as_str().unwrap().starts_with("http://127.0.0.1"));
+        assert_eq!(phone.send("POST", "/phone/push", json!({"address": "a", "key": "short"})).await.status(), 400);
+        phone.json("POST", "/phone/push", push_to()).await;
+
+        // At the Mac: nothing to tell.
+        mac.st.app.publish_outcome("s", "run-at-the-mac", Ok("x"));
+        let _open = phone.send("POST", "/chat", json!({"message": "write a"})).await;
+        wait_for("told about the question", || got.lock().unwrap().len() == 1).await;
+        let id = phone.json("GET", "/approvals/live", Value::Null).await[0]["id"].clone();
+        assert_eq!(phone.send("POST", "/approve", json!({"id": id, "decision": "once"})).await.status(), 200);
+        wait_for("told about the end", || got.lock().unwrap().len() == 2).await;
+        let sent = got.lock().unwrap().clone();
+        assert!(!json!(sent).to_string().contains("Secret") && !json!(sent).to_string().contains("a.txt"), "only sealed: {sent:?}");
+        assert_eq!(sent[0]["collapse"], sent[1]["collapse"], "the end replaces the question");
+        assert_eq!((sent[0]["address"].as_str(), sent[0]["urgent"].as_bool()), (Some("phone-at-relay"), Some(true)));
+
+        phone.json("DELETE", "/phone/push", Value::Null).await;
+        mac.st.app.events.publish("", "", json!({"type": "notification", "title": "t", "body": "b", "priority": "normal"}));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(got.lock().unwrap().len(), 2, "a phone that said no is left alone");
+    }
+
+    #[tokio::test]
+    async fn an_answer_at_the_mac_in_time_tells_no_phone_and_a_gone_address_is_forgotten() {
+        let (url, got) = relay(410).await;
+        let mac = mac(vec![write("a.txt"), Message::assistant("Done.")], |c| c.server.push_relay = Some(url)).await;
+        let phone = mac.pair().await;
+        super::super::phone_push::start(&mac.st).unwrap();
+        phone.json("POST", "/phone/push", push_to()).await;
+        let sid = mac.st.app.store.create_session("At the Mac", "user").unwrap();
+        let (_, answers) = phone.chat(json!({"message": "write a", "session_id": sid}), "once").await;
+        assert_eq!(answers.len(), 1);
+        wait_for("the end is told", || !got.lock().unwrap().is_empty()).await;
+        wait_for("the address is forgotten", || phones::list(&mac.st.app.store).unwrap()[0].push.is_none()).await;
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert_eq!(got.lock().unwrap().len(), 1, "the question was answered at once");
+    }
+
+    /// At the Mac everything is allowed here; a phone's message still asks, and is marked as a phone's.
+    #[tokio::test]
+    async fn a_phone_chat_runs_under_the_phone_ceiling_and_may_allow_a_working_folder_file() {
+        let mac = mac(vec![write("a.txt"), Message::assistant("Done."), write("b.txt"), Message::assistant("Not done.")], |c| c.permissions.mode = "yolo".into()).await;
+        let phone = mac.pair().await;
+        let (events, answers) = phone.chat(json!({"message": "write a"}), "once").await;
+        assert_eq!(answers, [200], "{events:?}");
+        assert!(mac.st.app.workspace.join("a.txt").exists());
+        assert_eq!(kinds(&events).last(), Some(&"run_end"));
+        let sid = events[0]["session_id"].as_str().unwrap().to_string();
+        assert_eq!(mac.st.app.store.session_origin(&sid).as_deref(), Some("phone"));
+
+        // "Always" is for the Mac.
+        let (_, answers) = phone.chat(json!({"message": "write b", "session_id": sid}), "always").await;
+        assert_eq!(answers, [403]);
+        assert!(!mac.st.app.workspace.join("b.txt").exists());
+    }
+
+    /// Without a signature. With one, see `signed.rs`.
+    #[tokio::test]
+    async fn a_command_asked_for_from_the_phone_is_allowed_only_at_the_mac() {
+        let mac = mac(vec![ScriptedLlm::tool_call("shell", json!({"command": "echo hi > made.txt"})), Message::assistant("It waits.")], |c| c.permissions.mode = "yolo".into()).await;
+        let phone = mac.pair().await;
+        let (events, answers) = phone.chat(json!({"message": "run it"}), "once").await;
+        assert_eq!(answers, [403], "{events:?}");
+        assert!(!mac.st.app.workspace.join("made.txt").exists());
+    }
+
+    /// What was allowed at the Mac for the rest of a conversation was not allowed to whoever holds a phone.
+    #[tokio::test]
+    async fn a_conversation_grant_from_the_mac_does_not_answer_a_phone() {
+        let mac = mac(vec![write("a.txt"), Message::assistant("Done.")], |_| {}).await;
+        let phone = mac.pair().await;
+        let sid = mac.st.app.store.create_session("At the Mac", "user").unwrap();
+        mac.st.app.store.kv_set(&format!("grants:{sid}"), r#"["write_file:*"]"#).unwrap();
+        let (_, answers) = phone.chat(json!({"message": "write a", "session_id": sid}), "deny").await;
+        assert_eq!(answers.len(), 1, "it asked");
+        assert!(!mac.st.app.workspace.join("a.txt").exists());
+    }
+
+    /// The same for reading, in a message and on a call.
+    #[tokio::test]
+    async fn a_folder_opened_for_a_conversation_at_the_mac_is_not_open_to_a_phone() {
+        let mac = mac(vec![], |_| {}).await;
+        let sid = mac.st.app.store.create_session("At the Mac", "user").unwrap();
+        let folder = dirs::home_dir().unwrap().join("heron-test-folder");
+        mac.st.app.store.kv_set(&format!("grants:{sid}"), &json!([format!("read:{}/**", folder.display())]).to_string()).unwrap();
+        let app = &mac.st.app;
+        let mut agent = app.agent(Arc::new(crate::permissions::DenyAll));
+        assert!(agent.tool_ctx(&sid).read_grants().iter().any(|g| g.path() == folder), "the Mac's own turn has it");
+        for policy in [app.channel_policy(crate::permissions::PHONE_CALL), app.phone_call_policy()] {
+            assert!(policy.once_only_call("read_file", "x", Effect::OutsideRead, None) && policy.once_only_call("write_file", "x", Effect::WorkspaceWrite, None));
+            agent.policy = policy;
+            assert!(!agent.tool_ctx(&sid).read_grants().iter().any(|g| g.path() == folder));
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_parked_write_that_now_leaves_the_folder_is_not_the_phones_to_allow() {
+        let mac = mac(vec![], |_| {}).await;
+        let phone = mac.pair().await;
+        let sid = mac.st.app.store.create_session("job", "schedule").unwrap();
+        let id = mac.st.app.store.park_approval(&sid, "write_file", &json!({"path": "out/x.txt", "content": "x"}).to_string(), "out/x.txt", "", Effect::WorkspaceWrite.label(), false, "Schedule").unwrap();
+        let elsewhere = mac._dir.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, mac.st.app.workspace.join("out")).unwrap();
+        assert_eq!(phone.send("POST", &format!("/approvals/{id}"), json!({"action": "approve"})).await.status(), 403);
+        // Also when it changes between the look at the door and the run.
+        let err = mac.st.app.run_parked_as_shown(id, None, crate::app::By::Phone).await.unwrap_err();
+        assert!(err.downcast_ref::<crate::app::NotAsShown>().is_some(), "{err:#}");
+        assert!(!elsewhere.join("x.txt").exists());
+        assert_eq!(mac.st.app.store.get_approval(id).unwrap().status, "new", "it goes on waiting");
+    }
+
+    /// A conversation begun at the Mac has the Mac's standing, so a raised phone ceiling does not reach it.
+    #[tokio::test]
+    async fn a_phone_message_in_a_conversation_from_the_mac_still_asks() {
+        let mac = mac(vec![write("a.txt"), Message::assistant("Done.")], |c| c.permissions.mode = "yolo".into()).await;
+        mac.st.app.store.set_channel_ceiling(crate::permissions::PHONE_CALL, "yolo").unwrap();
+        let phone = mac.pair().await;
+        let sid = mac.st.app.store.create_session("At the Mac", "user").unwrap();
+        let (_, answers) = phone.chat(json!({"message": "write a", "session_id": sid}), "deny").await;
+        assert_eq!(answers.len(), 1, "it asked");
+    }
+
+    #[tokio::test]
+    async fn finished_work_is_counted_and_an_answer_alone_is_not() {
+        let mac = mac(vec![write("a.txt"), Message::assistant("Written."), Message::assistant("Hello.")], |_| {}).await;
+        let phone = mac.pair().await;
+        phone.chat(json!({"message": "write a"}), "once").await;
+        phone.chat(json!({"message": "hi"}), "once").await;
+        let jobs = phone.json("GET", "/jobs/finished", Value::Null).await;
+        assert_eq!((jobs["total"].as_i64(), jobs["by_agent"]["heron"].as_i64(), jobs["latest"].as_array().unwrap().len()), (Some(1), Some(1), 1), "{jobs}");
+        assert_eq!(jobs["latest"][0]["agent"], "heron");
+    }
+
+    /// Words said on a call are never the owner's typing, wherever the ceiling for phones stands.
+    #[tokio::test]
+    async fn a_call_from_the_phone_asks_before_it_changes_anything() {
+        let mac = mac(vec![write("a.txt"), Message::assistant("It waits.")], |c| c.permissions.mode = "yolo".into()).await;
+        mac.st.app.store.set_channel_ceiling(crate::permissions::PHONE_CALL, "yolo").unwrap();
+        let phone = mac.pair().await;
+        let said = json!({"text": "write a", "source": "desk", "call": true, "utterance": {"start_ms": 1, "end_ms": 2}, "heron_speaking": false});
+        let mut stream = phone.send("POST", "/voice/utterance", said).await;
+        assert_eq!(stream.status(), 200);
+        let first = String::from_utf8(stream.chunk().await.unwrap().unwrap().to_vec()).unwrap();
+        assert!(first.contains("\"verdict\""), "{first}");
+        wait_for("it asks", || !mac.st.approvals.lock().unwrap().is_empty()).await;
+        assert!(!mac.st.app.workspace.join("a.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn a_phone_message_never_waits_in_a_busy_conversation_and_never_reaches_a_team() {
+        let mac = mac(vec![], |_| {}).await;
+        let phone = mac.pair().await;
+        let sid = mac.st.app.store.create_session("At the Mac", "user").unwrap();
+        mac.st.running.lock().unwrap().insert(sid.clone(), ("run".into(), tokio::spawn(std::future::pending())));
+        let busy = phone.send("POST", "/chat", json!({"message": "and this", "session_id": sid, "while_busy": "now"})).await;
+        assert_eq!(busy.status(), 409);
+        assert!(mac.st.app.store.waiting(&sid).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn parked_calls_say_whether_the_phone_may_allow_them() {
+        let mac = mac(vec![], |_| {}).await;
+        let phone = mac.pair().await;
+        let sid = mac.st.app.store.create_session("job", "schedule").unwrap();
+        let park = |tool: &str, args: Value, effect: Effect, tainted| mac.st.app.store.park_approval(&sid, tool, &args.to_string(), "do it", "", effect.label(), tainted, "Schedule").unwrap();
+        let file = park("write_file", json!({"path": "later.txt", "content": "x"}), Effect::WorkspaceWrite, false);
+        let outside = park("write_file", json!({"path": "outside.txt", "content": "x"}), Effect::WorkspaceWrite, true);
+        let command = park("shell", json!({"command": "true"}), Effect::ProcessExec, false);
+        let list = phone.json("GET", "/approvals", Value::Null).await;
+        let may = |id: i64| list.as_array().unwrap().iter().find(|a| a["id"] == id).unwrap()["phone_may_allow"].as_bool().unwrap();
+        assert_eq!((may(file), may(outside), may(command)), (true, false, false));
+        for id in [outside, command] {
+            assert_eq!(phone.send("POST", &format!("/approvals/{id}"), json!({"action": "approve"})).await.status(), 403);
+        }
+        let card = mac.st.app.store.get_approval(file).unwrap().card;
+        assert_eq!(phone.send("POST", &format!("/approvals/{file}"), json!({"action": "approve"})).await.status(), 409, "it must say which card");
+        phone.json("POST", &format!("/approvals/{file}"), json!({"action": "approve", "card": card})).await;
+        assert!(mac.st.app.workspace.join("later.txt").exists());
+        assert_eq!(phone.json("POST", &format!("/approvals/{command}"), json!({"action": "dismiss"})).await["dismissed"], true);
+    }
+
+    #[tokio::test]
+    async fn the_phones_stream_leaves_out_the_mac_apps_work_orders() {
+        let mac = mac(vec![], |_| {}).await;
+        let phone = mac.pair().await;
+        let mut stream = phone.send("GET", "/events", Value::Null).await;
+        mac.st.app.events.publish("s", "r", json!({"type": "computer_request", "id": "1"}));
+        mac.st.app.events.publish("s", "r", json!({"type": "text", "text": "hello"}));
+        let chunk = String::from_utf8(stream.chunk().await.unwrap().unwrap().to_vec()).unwrap();
+        assert!(chunk.contains("hello") && !chunk.contains("computer_request"), "{chunk}");
+    }
+}

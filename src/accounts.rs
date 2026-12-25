@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-const KEY: &str = "model_accounts";
+pub(crate) const KEY: &str = "model_accounts";
 const MAX_ACCOUNTS: usize = 24;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -57,19 +57,25 @@ pub struct Preset {
     pub base_url: &'static str,
     /// Where the owner makes a key. Empty: none is needed.
     pub key_page: &'static str,
+    /// What an account made from a key alone is called.
+    pub short: &'static str,
+    /// How this provider's keys begin, where that names it for certain.
+    pub key_starts: &'static [&'static str],
+    /// The models to start with, best first. Good at the work for a middling price: the owner pays by use.
+    pub first_choice: &'static [&'static str],
 }
 
 pub const PRESETS: &[Preset] = &[
-    Preset { id: "anthropic", name: "Claude (Anthropic API key)", provider: "anthropic", base_url: "https://api.anthropic.com", key_page: "https://console.anthropic.com/settings/keys" },
-    Preset { id: "openai", name: "ChatGPT models (OpenAI API key)", provider: "http", base_url: "https://api.openai.com/v1", key_page: "https://platform.openai.com/api-keys" },
-    Preset { id: "gemini", name: "Gemini (Google AI Studio key)", provider: "http", base_url: "https://generativelanguage.googleapis.com/v1beta/openai", key_page: "https://aistudio.google.com/apikey" },
-    Preset { id: "openrouter", name: "OpenRouter", provider: "http", base_url: "https://openrouter.ai/api/v1", key_page: "https://openrouter.ai/keys" },
-    Preset { id: "groq", name: "Groq", provider: "http", base_url: "https://api.groq.com/openai/v1", key_page: "https://console.groq.com/keys" },
-    Preset { id: "mistral", name: "Mistral", provider: "http", base_url: "https://api.mistral.ai/v1", key_page: "https://console.mistral.ai/api-keys" },
-    Preset { id: "xai", name: "Grok (xAI API key)", provider: "http", base_url: "https://api.x.ai/v1", key_page: "https://console.x.ai" },
-    Preset { id: "deepseek", name: "DeepSeek", provider: "http", base_url: "https://api.deepseek.com/v1", key_page: "https://platform.deepseek.com/api_keys" },
-    Preset { id: "ollama", name: "Ollama (this computer)", provider: "http", base_url: "http://localhost:11434/v1", key_page: "" },
-    Preset { id: "lmstudio", name: "LM Studio (this computer)", provider: "http", base_url: "http://localhost:1234/v1", key_page: "" },
+    Preset { id: "anthropic", name: "Claude (Anthropic API key)", provider: "anthropic", base_url: "https://api.anthropic.com", key_page: "https://console.anthropic.com/settings/keys", short: "Claude", key_starts: &["sk-ant-api"], first_choice: &["claude-sonnet-5-6", "claude-sonnet-5-5", "claude-opus-5-6", "claude-haiku-5-5"] },
+    Preset { id: "openai", name: "ChatGPT models (OpenAI API key)", provider: "http", base_url: "https://api.openai.com/v1", key_page: "https://platform.openai.com/api-keys", short: "ChatGPT", key_starts: &["sk-proj-", "sk-svcacct-"], first_choice: &["gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-sol", "gpt-5.6-terra"] },
+    Preset { id: "gemini", name: "Gemini (Google AI Studio key)", provider: "http", base_url: "https://generativelanguage.googleapis.com/v1beta/openai", key_page: "https://aistudio.google.com/apikey", short: "Gemini", key_starts: &["AIza"], first_choice: &["gemini-4-hydrogen", "gemini-helium", "gemini-3.8-flash", "gemini-4-neon"] },
+    Preset { id: "openrouter", name: "OpenRouter", provider: "http", base_url: "https://openrouter.ai/api/v1", key_page: "https://openrouter.ai/keys", short: "OpenRouter", key_starts: &["sk-or-"], first_choice: &["anthropic/claude-sonnet-5.6", "anthropic/claude-sonnet-5.5", "openai/gpt-6.2-sol"] },
+    Preset { id: "groq", name: "Groq", provider: "http", base_url: "https://api.groq.com/openai/v1", key_page: "https://console.groq.com/keys", short: "Groq", key_starts: &["gsk_"], first_choice: &["openai/gpt-oss-120b"] },
+    Preset { id: "mistral", name: "Mistral", provider: "http", base_url: "https://api.mistral.ai/v1", key_page: "https://console.mistral.ai/api-keys", short: "Mistral", key_starts: &[], first_choice: &["mistral-large-latest", "mistral-medium-latest"] },
+    Preset { id: "xai", name: "Grok (xAI API key)", provider: "http", base_url: "https://api.x.ai/v1", key_page: "https://console.x.ai", short: "Grok", key_starts: &["xai-"], first_choice: &[] },
+    Preset { id: "deepseek", name: "DeepSeek", provider: "http", base_url: "https://api.deepseek.com/v1", key_page: "https://platform.deepseek.com/api_keys", short: "DeepSeek", key_starts: &[], first_choice: &["deepseek-chat"] },
+    Preset { id: "ollama", name: "Ollama (this computer)", provider: "http", base_url: "http://localhost:11434/v1", key_page: "", short: "", key_starts: &[], first_choice: &[] },
+    Preset { id: "lmstudio", name: "LM Studio (this computer)", provider: "http", base_url: "http://localhost:1234/v1", key_page: "", short: "", key_starts: &[], first_choice: &[] },
 ];
 
 /// Model names to offer for a CLI, which cannot list its own. Any other name can be typed.
@@ -79,6 +85,46 @@ pub fn suggested_models(provider: &str) -> &'static [&'static str] {
         "codex-cli" => &["gpt-6.3-astra", "gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra"],
         _ => &[],
     }
+}
+
+/// The companies whose AI may read what the owner writes: the model in Settings and every account's, each
+/// once. A model on this computer is no company. For the phone, which asks its owner before it sends anything.
+pub fn companies(store: &Store, cfg: &Config) -> Result<Vec<String>> {
+    let mut names: Vec<String> = company(&cfg.llm.provider, &cfg.llm.base_url).into_iter().chain(list(store)?.iter().filter_map(|a| company(&a.provider, &a.base_url))).collect();
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+
+pub(crate) fn company(provider: &str, base_url: &str) -> Option<String> {
+    if let Some(spec) = spec_for(provider) {
+        return Some(match spec.id {
+            "claude-cli" => "Anthropic".into(),
+            "codex-cli" => "OpenAI".into(),
+            "gemini-cli" | "antigravity-cli" => "Google".into(),
+            "grok-cli" => "xAI".into(),
+            "copilot-cli" => "GitHub".into(),
+            "cursor-cli" => "Cursor".into(),
+            // These send it on to whatever they are set up with, which Heron can't see.
+            _ => format!("the AI set up in {}", spec.display_name.split(" (").next().unwrap_or(spec.id)),
+        });
+    }
+    let url = url::Url::parse(base_url.trim()).ok();
+    if url.as_ref().is_some_and(is_loopback) {
+        return None;
+    }
+    Some(match url.as_ref().and_then(|u| u.host_str()).unwrap_or_default() {
+        "api.openai.com" => "OpenAI".into(),
+        "generativelanguage.googleapis.com" => "Google".into(),
+        "openrouter.ai" => "OpenRouter".into(),
+        "api.groq.com" => "Groq".into(),
+        "api.mistral.ai" => "Mistral".into(),
+        "api.x.ai" => "xAI".into(),
+        "api.deepseek.com" => "DeepSeek".into(),
+        "api.anthropic.com" => "Anthropic".into(),
+        "" => "an AI provider".into(),
+        other => other.into(),
+    })
 }
 
 pub fn list(store: &Store) -> Result<Vec<Account>> {
@@ -207,6 +253,16 @@ fn delete_key(cfg: &Config, id: &str) -> Result<()> {
 pub fn key_for(cfg: &Config) -> Option<String> {
     let saved: SavedKey = serde_json::from_str(&cfg.secret(&secret_name(&cfg.llm.account))?).ok()?;
     (Some(saved.origin) == origin(&cfg.llm.base_url) && !saved.key.is_empty()).then_some(saved.key)
+}
+
+/// The saved list `raw`, brought from another computer: an account has a key only when this computer
+/// holds one for it. None when the list cannot be read.
+pub(crate) fn with_keys_of_this_computer(cfg: &Config, raw: &str) -> Option<String> {
+    let mut accounts: Vec<Account> = serde_json::from_str(raw).ok()?;
+    for account in accounts.iter_mut().filter(|a| a.has_key) {
+        account.has_key = cfg.secret(&secret_name(&account.id)).is_some();
+    }
+    serde_json::to_string(&accounts).ok()
 }
 
 fn name_free(accounts: &[Account], name: &str, id: &str) -> Result<()> {
@@ -377,10 +433,12 @@ pub async fn models(cfg: &Config, account: &Account) -> Result<Vec<String>> {
     if account.is_cli() {
         return Ok(vec![]);
     }
-    let cfg = config_for(cfg, account, None);
-    let key = cfg.api_key();
-    let anthropic = account.provider == "anthropic";
-    let base = cfg.llm.base_url.trim_end_matches('/');
+    models_at(&account.name, &account.provider, &account.base_url, config_for(cfg, account, None).api_key()).await
+}
+
+async fn models_at(name: &str, provider: &str, base: &str, key: Option<String>) -> Result<Vec<String>> {
+    let anthropic = provider == "anthropic";
+    let base = base.trim_end_matches('/');
     let url = if anthropic && !base.ends_with("/v1") { format!("{base}/v1/models?limit=500") } else { format!("{base}/models") };
     // A redirect could carry the key to another server.
     let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(std::time::Duration::from_secs(20)).build()?;
@@ -388,18 +446,79 @@ pub async fn models(cfg: &Config, account: &Account) -> Result<Vec<String>> {
     if let Some(key) = key {
         req = if anthropic { req.header("x-api-key", key).header("anthropic-version", "2023-06-01") } else { req.bearer_auth(key) };
     }
-    let resp = req.send().await.map_err(|e| anyhow::anyhow!("{} could not be reached: {}", account.name, e.without_url()))?;
+    let resp = req.send().await.map_err(|e| anyhow::anyhow!("{} could not be reached: {}", name, e.without_url()))?;
     match resp.status().as_u16() {
         200 => {}
-        401 | 403 => bail!("{} refused the API key.", account.name),
-        code => bail!("{} answered {code} when asked for its models.", account.name),
+        401 | 403 => bail!("{} refused the API key.", name),
+        code => bail!("{} answered {code} when asked for its models.", name),
     }
-    let body: serde_json::Value = resp.json().await.map_err(|_| anyhow::anyhow!("{} did not send a list of models.", account.name))?;
+    let body: serde_json::Value = resp.json().await.map_err(|_| anyhow::anyhow!("{} did not send a list of models.", name))?;
     let mut ids: Vec<String> = body["data"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str()).map(|id| id.strip_prefix("models/").unwrap_or(id).to_string()).filter(|id| crate::job_opts::check_model_pin(id).is_ok()).collect();
     ids.sort();
     ids.dedup();
     ids.truncate(500);
     Ok(ids)
+}
+
+/// What came of a key: an account that answered, or the models to choose from when none is a clear first choice.
+pub struct Connected {
+    pub account: Option<Account>,
+    pub models: Vec<String>,
+}
+
+/// The provider a key belongs to. A key is only ever sent to the provider it is for, so one that
+/// plainly belongs to another than the owner chose is refused here.
+pub fn preset_for(key: &str, chosen: &str) -> Result<&'static Preset> {
+    let key = key.trim();
+    if key.starts_with("sk-ant-oat") {
+        bail!("That is a sign-in token from a Claude subscription, not an API key. Make an API key on Anthropic's page.");
+    }
+    let named = PRESETS.iter().find(|p| p.key_starts.iter().any(|start| key.starts_with(start)));
+    if chosen.is_empty() {
+        return named.context("Choose which provider this key is from.");
+    }
+    let preset = PRESETS.iter().find(|p| p.id == chosen && !p.key_page.is_empty()).context("Pick a provider from the list.")?;
+    match named {
+        Some(other) if other.id != preset.id => bail!("That looks like a key for {}, not {}. It was not sent anywhere.", other.short, preset.short),
+        _ => Ok(preset),
+    }
+}
+
+/// Make an account from a key alone: ask the provider for its models, pick one, and have it answer
+/// once. A key that does not work leaves nothing behind.
+pub async fn connect(cfg: &Config, store: &Store, preset: &Preset, key: &str, model: &str) -> Result<Connected> {
+    let key = key.trim();
+    if key.is_empty() || key.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        bail!("That does not look like an API key.");
+    }
+    let models = models_at(preset.short, preset.provider, preset.base_url, Some(key.into())).await?;
+    let model = match model.trim() {
+        "" => preset.first_choice.iter().find(|m| models.iter().any(|have| have == *m)).map(|m| m.to_string()),
+        typed => Some(typed.to_string()),
+    };
+    let Some(model) = model else { return Ok(Connected { account: None, models }) };
+    let taken = list(store)?;
+    let name = (1..).map(|n| if n == 1 { preset.short.to_string() } else { format!("{} {n}", preset.short) }).find(|n| name_free(&taken, n, "").is_ok()).unwrap_or_default();
+    let draft = Draft { name, provider: preset.provider.into(), model, base_url: preset.base_url.into(), key: Some(key.into()), ..Default::default() };
+    let account = create(cfg, store, &draft)?;
+    // Some providers list their models for anyone, and a key without credit still lists them.
+    if let Err(e) = answers(cfg, store, &account).await {
+        remove(cfg, store, &account.id)?;
+        bail!("{} did not answer with this key, so it was not saved. {e:#}", preset.short);
+    }
+    Ok(Connected { account: Some(account), models })
+}
+
+async fn answers(cfg: &Config, store: &Store, account: &Account) -> Result<()> {
+    let mut cfg = config_for(cfg, account, None);
+    cfg.llm.max_retries = 0;
+    let request = crate::llm::ChatRequest { messages: vec![crate::llm::Message::user("Reply with the word ready.")], ..Default::default() };
+    match crate::spending::as_bot(format!("account:{}", account.id), client(&cfg, store)?.chat(request, &|_| {})).await {
+        Ok(_) => Ok(()),
+        // The owner's own spending limit says nothing about the key.
+        Err(e) if crate::spending::is_stop(&e) => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 /// The model in Settings, where a limit is recorded for it too.
@@ -529,6 +648,20 @@ mod tests {
     }
 
     #[test]
+    fn the_phone_hears_which_companies_read_along() {
+        let (_d, mut cfg, store) = home();
+        (cfg.llm.provider, cfg.llm.base_url) = ("http".into(), "http://localhost:11434/v1".into());
+        assert!(companies(&store, &cfg).unwrap().is_empty(), "a model on this computer is no company");
+        create(&cfg, &store, &openai("sk-one")).unwrap();
+        create(&cfg, &store, &Draft { name: "Second".into(), ..openai("sk-two") }).unwrap();
+        assert_eq!(companies(&store, &cfg).unwrap(), ["OpenAI"], "each company once");
+        cfg.llm.provider = "claude-cli".into();
+        assert_eq!(companies(&store, &cfg).unwrap(), ["Anthropic", "OpenAI"]);
+        assert_eq!(company("http", "https://ai.example.com/v1").as_deref(), Some("ai.example.com"));
+        assert!(company("http", "").is_some(), "an address nobody can read is still named as someone else's");
+    }
+
+    #[test]
     fn a_key_is_used_only_by_its_account_and_only_at_its_server() {
         let (_d, cfg, store) = home();
         cfg.store_api_key("main-key").unwrap();
@@ -554,6 +687,52 @@ mod tests {
         let moved = update(&cfg, &store, &a.id, &Draft { base_url: "https://openrouter.ai/api/v1".into(), key: None, ..openai("") }).unwrap();
         assert!(!moved.has_key && blocker(&moved).is_some());
         assert_eq!(cfg.secret(&secret_name(&a.id)), None);
+    }
+
+    #[test]
+    fn a_key_is_only_sent_to_the_provider_it_is_for() {
+        let id = |key: &str, chosen: &str| preset_for(key, chosen).map(|p| p.id).map_err(|e| e.to_string());
+        assert_eq!(id("sk-ant-api03-x", ""), Ok("anthropic"));
+        assert_eq!(id(" sk-proj-x", ""), Ok("openai"));
+        assert_eq!(id("sk-x", "deepseek"), Ok("deepseek"), "an unmarked key goes where the owner says");
+        assert!(id("sk-x", "").unwrap_err().contains("Choose"));
+        assert!(id("sk-ant-api03-x", "openai").unwrap_err().contains("Claude, not ChatGPT"));
+        assert!(id("sk-ant-oat01-x", "anthropic").unwrap_err().contains("subscription"));
+        assert!(id("x", "ollama").is_err());
+    }
+
+    /// A provider that lists its models for anyone, and answers only the key `good`.
+    async fn provider(models: &'static [&'static str]) -> Preset {
+        use axum::{http::StatusCode, routing::{get, post}, Json, Router};
+        let list = serde_json::json!({"data": models.iter().map(|m| serde_json::json!({"id": m})).collect::<Vec<_>>()});
+        let answer = |headers: axum::http::HeaderMap| async move {
+            match headers.get("authorization").and_then(|v| v.to_str().ok()) {
+                Some("Bearer good") => Ok(Json(serde_json::json!({"model": "m", "choices": [{"index": 0, "message": {"role": "assistant", "content": "ready"}, "finish_reason": "stop"}]}))),
+                _ => Err((StatusCode::PAYMENT_REQUIRED, "no credit left")),
+            }
+        };
+        let app = Router::new().route("/v1/models", get(move || async move { Json(list) })).route("/v1/chat/completions", post(answer));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = Box::leak(format!("http://{}/v1", listener.local_addr().unwrap()).into_boxed_str());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Preset { id: "p", name: "P (key)", provider: "http", base_url, key_page: "https://p.example", short: "P", key_starts: &[], first_choice: &["best", "second"] }
+    }
+
+    #[tokio::test]
+    async fn a_key_alone_makes_an_account_that_has_answered() {
+        let (_d, cfg, store) = home();
+        crate::risk_notice::accept_current(&store).unwrap();
+        let p = provider(&["other", "second"]).await;
+        let e = connect(&cfg, &store, &p, "bad", "").await.err().unwrap().to_string();
+        assert!(e.contains("not saved") && e.contains("no credit left"), "{e}");
+        assert!(list(&store).unwrap().is_empty(), "nothing is left behind");
+        let first = connect(&cfg, &store, &p, " good ", "").await.unwrap().account.unwrap();
+        assert_eq!((first.name.as_str(), first.model.as_str(), first.has_key), ("P", "second", true));
+        let again = connect(&cfg, &store, &p, "good", "other").await.unwrap().account.unwrap();
+        assert_eq!((again.name.as_str(), again.model.as_str()), ("P 2", "other"));
+        let unknown = connect(&cfg, &store, &provider(&["other"]).await, "good", "").await.unwrap();
+        assert!(unknown.account.is_none() && unknown.models == ["other"], "the owner chooses");
+        assert_eq!(list(&store).unwrap().len(), 2);
     }
 
     #[test]

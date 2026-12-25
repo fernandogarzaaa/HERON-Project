@@ -2,8 +2,9 @@
 //! The model file must already match [`crate::speech::KOKORO_SHA256`].
 //!
 //! The ONNX session is built once and kept ([`with_session`]). Text is spoken one sentence at a
-//! time, each sentence under the model's 510-phoneme cap ([`split_sentences`]). espeak-ng is
-//! optional: it is used only at the absolute path the owner confirmed, takes the text on stdin,
+//! time, each sentence under the model's 510-phoneme cap ([`split_sentences`]). Words become sounds
+//! through the built-in dictionaries (`pronounce`), which the `kokoro` feature brings. espeak-ng is
+//! optional and helps with words they do not have: it is used only at the absolute path the owner confirmed, takes the text on stdin,
 //! and is never looked up on `PATH` ([`espeak_program`]).
 
 use crate::speech::{self, Pins, KOKORO_FILE};
@@ -58,9 +59,24 @@ pub fn espeak_program(configured: &str) -> Option<PathBuf> {
     Some(path.to_path_buf())
 }
 
+/// What a voice says for `text`: from the built-in dictionaries, British for a British voice and
+/// American for every other, else as [`phonemes`] has it.
+pub fn voice_phonemes(text: &str, voice_id: &str, espeak: Option<&Path>) -> String {
+    #[cfg(feature = "pronounce")]
+    if let Some(sounds) = crate::pronounce::phonemes(text, voice_id.starts_with('b'), espeak) {
+        let kept: String = sounds.chars().filter(|c| vocab().contains_key(c)).collect();
+        if kept.chars().any(char::is_alphabetic) {
+            return kept;
+        }
+    }
+    #[cfg(not(feature = "pronounce"))]
+    let _ = voice_id;
+    phonemes(text, espeak)
+}
+
 /// IPA from espeak-ng when the owner confirmed one, otherwise the letters Kokoro already knows.
 pub fn phonemes(text: &str, espeak: Option<&Path>) -> String {
-    if let Some(ipa) = espeak.and_then(|program| espeak_ipa(program, text)) {
+    if let Some(ipa) = espeak.and_then(|program| espeak_ipa(program, "en-us", text)) {
         let kept: String = ipa.chars().filter(|c| vocab().contains_key(c)).collect();
         if !kept.trim().is_empty() {
             return kept;
@@ -69,19 +85,19 @@ pub fn phonemes(text: &str, espeak: Option<&Path>) -> String {
     text.chars().filter(|c| vocab().contains_key(c)).collect()
 }
 
-/// Run espeak-ng with the text on stdin. Nothing outside content reaches the command line, so
-/// a text that starts with `-` is only text.
-fn espeak_ipa(program: &Path, text: &str) -> Option<String> {
-    espeak_ipa_within(program, text, ESPEAK_TIMEOUT, ESPEAK_MAX_OUTPUT)
+/// Run espeak-ng with the text on stdin, in the accent `lang`. No outside content reaches the
+/// command line, so a text that starts with `-` is only text.
+pub(crate) fn espeak_ipa(program: &Path, lang: &'static str, text: &str) -> Option<String> {
+    espeak_ipa_within(program, lang, text, ESPEAK_TIMEOUT, ESPEAK_MAX_OUTPUT)
 }
 
 /// [`espeak_ipa`], killing the program when it runs past `timeout` or says more than `max_output`
 /// bytes. The reader and writer threads are not waited for then: a program that left a child
 /// holding its pipes must not hold up speech.
-fn espeak_ipa_within(program: &Path, text: &str, timeout: Duration, max_output: u64) -> Option<String> {
+fn espeak_ipa_within(program: &Path, lang: &'static str, text: &str, timeout: Duration, max_output: u64) -> Option<String> {
     let deadline = Instant::now() + timeout;
     let mut child = Command::new(program)
-        .args(["-q", "--ipa=3", "-v", "en-us", "--stdin"])
+        .args(["-q", "--ipa=3", "-v", lang, "--stdin"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -356,6 +372,7 @@ pub fn synthesize_phonemes(_model: &Path, _voice_bank: &Path, _phonemes: &str) -
 pub struct Ready {
     model: PathBuf,
     bank: PathBuf,
+    voice_id: String,
     espeak: Option<PathBuf>,
 }
 
@@ -374,6 +391,7 @@ pub fn ready_pinned(
     espeak_path: &str,
     pins: Pins,
 ) -> Result<Ready> {
+    let voice_id = crate::voices::current_kokoro_id(voice_id);
     let model = model_dir.join(KOKORO_FILE);
     if !speech::file_matches_pin(&model, pins.model) {
         bail!("the Kokoro model is missing or failed its checksum");
@@ -391,7 +409,7 @@ pub fn ready_pinned(
             continue;
         }
         if speech::kokoro_voice_ok_with(&bank, voice_id, pins.heart) {
-            return Ok(Ready { model, bank, espeak: espeak_program(espeak_path) });
+            return Ok(Ready { model, bank, voice_id: voice_id.into(), espeak: espeak_program(espeak_path) });
         }
         if dir == downloaded_dir {
             let _ = std::fs::remove_file(&bank);
@@ -403,7 +421,7 @@ pub fn ready_pinned(
 impl Ready {
     /// `text` split into sentences that fit the model.
     pub fn sentences(&self, text: &str) -> Vec<Sentence> {
-        split_sentences(text, MAX_PHONEMES, &|s| phonemes(s, self.espeak.as_deref()))
+        split_sentences(text, MAX_PHONEMES, &|s| voice_phonemes(s, &self.voice_id, self.espeak.as_deref()))
     }
 
     /// Audio for one sentence.
@@ -545,7 +563,7 @@ mod tests {
         for (name, body) in cases {
             let program = script(dir.path(), name, &body);
             let began = Instant::now();
-            let ipa = espeak_ipa_within(&program, "hello", Duration::from_millis(500), 4 * 1024);
+            let ipa = espeak_ipa_within(&program, "en-us", "hello", Duration::from_millis(500), 4 * 1024);
             let took = began.elapsed();
             assert_eq!(ipa, None, "{name}");
             assert!(took < Duration::from_secs(5), "{name} held speech up for {took:?}");
@@ -557,11 +575,11 @@ mod tests {
         assert!(!ran.exists());
         // Within its time and size, an answer is still read.
         let quick = script(dir.path(), "quick", "cat > /dev/null\necho 'həlˈoʊ'");
-        assert_eq!(espeak_ipa_within(&quick, "hello", Duration::from_secs(5), 4 * 1024).as_deref(), Some("həlˈoʊ "));
+        assert_eq!(espeak_ipa_within(&quick, "en-us", "hello", Duration::from_secs(5), 4 * 1024).as_deref(), Some("həlˈoʊ "));
         // Exactly the cap is kept; one byte over is not.
         let exact = script(dir.path(), "exact", "cat > /dev/null\nprintf 'hhhh'");
-        assert_eq!(espeak_ipa_within(&exact, "hello", Duration::from_secs(5), 4).as_deref(), Some("hhhh"));
-        assert_eq!(espeak_ipa_within(&exact, "hello", Duration::from_secs(5), 3), None);
+        assert_eq!(espeak_ipa_within(&exact, "en-us", "hello", Duration::from_secs(5), 4).as_deref(), Some("hhhh"));
+        assert_eq!(espeak_ipa_within(&exact, "en-us", "hello", Duration::from_secs(5), 3), None);
     }
 
     #[cfg(unix)]
@@ -594,6 +612,33 @@ mod tests {
         let plain = bin.path().join("notes.txt");
         std::fs::write(&plain, "hi").unwrap();
         assert_eq!(espeak_program(plain.to_str().unwrap()), None);
+    }
+
+    #[cfg(feature = "pronounce")]
+    #[test]
+    fn a_voice_reads_words_in_its_own_accent_and_stays_under_the_cap() {
+        assert_eq!(voice_phonemes("My schedule.", "af_heart", None), "mˌI skˈɛʤˌul.");
+        assert_eq!(voice_phonemes("My schedule.", "bm_george", None), "mˌI ʃˈɛdjuːl.");
+        // Every other voice reads English as an American does.
+        assert_eq!(voice_phonemes("My schedule.", "jf_alpha", None), voice_phonemes("My schedule.", "am_adam", None));
+        // Measured in sounds, long text is still cut to what the model reads.
+        let ready = Ready { model: PathBuf::new(), bank: PathBuf::new(), voice_id: "bf_emma".into(), espeak: None };
+        let long = format!("{}. {} zorbleflux!", "twenty-five thousand quick brown foxes ".repeat(30), "x".repeat(600));
+        let sentences = ready.sentences(&long);
+        assert!(sentences.len() > 2);
+        for s in &sentences {
+            assert!(phoneme_len(&s.phonemes) <= MAX_PHONEMES && tokenize(&s.phonemes).len() == phoneme_len(&s.phonemes) + 2, "{}", s.text);
+        }
+        // Nothing sayable, nothing spoken, as before.
+        assert!(ready.sentences("\u{1F600} \u{1F600}").is_empty());
+    }
+
+    #[cfg(not(feature = "pronounce"))]
+    #[test]
+    fn without_the_dictionaries_the_letters_stand_in_for_every_voice() {
+        for id in ["af_heart", "bm_george"] {
+            assert_eq!(voice_phonemes("a schedule.", id, None), "a schedule.");
+        }
     }
 
     #[test]
@@ -677,6 +722,9 @@ mod tests {
         for id in ["../elsewhere", "", "a/b", "a.b", "a b"] {
             assert!(ready_pinned(&model_dir, &downloaded, id, "", pins).is_err(), "{id:?}");
         }
+        // A choice saved under the old default's name opens the voice that took its place.
+        std::fs::write(model_dir.join("af_heart.bin"), b"heart").unwrap();
+        assert_eq!(ready_pinned(&model_dir, &downloaded, "af", "", pins).unwrap().bank, model_dir.join("af_heart.bin"));
         // An empty id is refused even with a file that would answer to it.
         std::fs::write(model_dir.join(".bin"), b"bank").unwrap();
         std::fs::write(model_dir.join(".bin.sha256"), sha256_hex(b"bank")).unwrap();
@@ -748,7 +796,7 @@ mod tests {
 
     #[test]
     fn a_ready_voice_cuts_text_and_cannot_render_without_the_runtime_or_model() {
-        let ready = Ready { model: PathBuf::from("/no/such/model.onnx"), bank: PathBuf::from("/no/such/bank.bin"), espeak: None };
+        let ready = Ready { model: PathBuf::from("/no/such/model.onnx"), bank: PathBuf::from("/no/such/bank.bin"), voice_id: "af_heart".into(), espeak: None };
         let sentences = ready.sentences("Good morning. Hello there!");
         assert_eq!(sentences.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["Good morning.", "Hello there!"]);
         assert!(sentences.iter().all(|s| !s.phonemes.is_empty()));

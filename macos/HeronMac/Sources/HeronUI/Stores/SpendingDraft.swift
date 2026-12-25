@@ -1,0 +1,63 @@
+import HeronCore
+
+/// The spending limits as the owner types them, in Settings › Usage.
+struct SpendingDraft: Equatable {
+    struct Price: Equatable {
+        var input = ""
+        var output = ""
+    }
+
+    var day = ""
+    var month = ""
+    /// By bot id.
+    var bots: [String: String] = [:]
+    /// By model: the ones Heron has no price for, and the ones the owner gave a price.
+    var prices: [String: Price] = [:]
+
+    init(_ spending: Spending) {
+        day = Self.text(spending.dayLimit)
+        month = Self.text(spending.monthLimit)
+        for bot in spending.bots { bots[bot.id] = Self.text(bot.limit) }
+        for model in spending.unpriced { prices[model] = Price() }
+        for own in spending.ownPrices { prices[own.model] = Price(input: Self.text(own.input), output: Self.text(own.output)) }
+    }
+
+    enum Problem: Error, Equatable {
+        case notAnAmount
+        case halfAPrice(String)
+
+        var sentence: String {
+            switch self {
+            case .notAnAmount: "Enter an amount in dollars, such as 20 or 4.50, or leave it empty."
+            case .halfAPrice(let model): "Enter both prices for \(model), or neither."
+            }
+        }
+    }
+
+    func change() throws -> SpendingChange {
+        var change = SpendingChange(day: try Self.amount(day), month: try Self.amount(month))
+        for (id, text) in bots { change.bots.updateValue(try Self.amount(text), forKey: id) }
+        for (model, price) in prices {
+            switch (try Self.amount(price.input), try Self.amount(price.output)) {
+            case let (input?, output?): change.prices.updateValue(SpendingChange.Price(input: input, output: output), forKey: model)
+            case (nil, nil): change.prices.updateValue(nil, forKey: model)
+            default: throw Problem.halfAPrice(model)
+            }
+        }
+        return change
+    }
+
+    private static func text(_ amount: Double?) -> String {
+        guard let amount else { return "" }
+        return amount == amount.rounded() && amount < 1e9 ? String(Int(amount)) : String(amount)
+    }
+
+    /// Empty is no limit. A comma counts as the decimal point: many people write amounts that way.
+    private static func amount(_ typed: String) throws -> Double? {
+        var text = typed.filter { !$0.isWhitespace }.replacing(",", with: ".")
+        if text.hasPrefix("$") { text.removeFirst() }
+        if text.isEmpty { return nil }
+        guard text.allSatisfy({ $0.isASCII && $0.isNumber || $0 == "." }), let amount = Double(text) else { throw Problem.notAnAmount }
+        return amount
+    }
+}

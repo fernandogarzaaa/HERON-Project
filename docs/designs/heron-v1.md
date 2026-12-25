@@ -323,7 +323,7 @@ Every block `system_prompt` adds (`agent.rs:182-299`) is one `PromptSource` vari
 | `CoreMemories` | "About the user": confirmed core memories | Trusted | unchanged |
 | `RelevantConfirmed` | "Possibly relevant memories", confirmed ones | Trusted | unchanged |
 | `RelevantUnconfirmed` | the same section, unconfirmed ones | Outside | removed; a new `recall_unconfirmed` tool returns them as untrusted output, and `recall` returns confirmed memories only (Q14) |
-| `OpenTasks` | "Open tasks" | Trusted | unchanged; a task added in a tainted conversation already needed approval, because `task_add` is a state write |
+| `OpenTasks` | "Open tasks" | Trusted | only tasks the owner or a clean conversation worded, one line each. Tasks from a tainted conversation are counted, not quoted; `task_list` shows them and taints |
 | `Ambient` | file names and times from the working-folder journal | Outside | removed; a new `recent_activity` tool (untrusted output) returns `ambient::describe` |
 | `ConnectedSources` | names of sources the user connected | Trusted | unchanged |
 | `Calendar` | events of the next 3 days | Outside | already removed by O26-1; `upcoming_events` serves it |

@@ -221,6 +221,13 @@ struct ChatView: View {
             HStack {
                 Label(model.state?.workspace ?? "~/Work", systemImage: "folder").labelStyle(.titleAndIcon)
                 Spacer()
+                if !model.call.isOn, chat.team == nil {
+                    Button { Task { await model.startCall() } } label: { Label("Call", systemImage: "phone") }
+                        .buttonStyle(HButtonStyle(.secondary))
+                        .disabled(model.call.isConnecting)
+                        .help("Call \(chat.selectedAgentName) (⇧⌘C)")
+                        .accessibilityLabel("Call \(chat.selectedAgentName)")
+                }
                 Button(model.voice.microphoneIsOn ? "End" : "Talk") { Task { await model.voice.toggle() } }
                     .buttonStyle(HButtonStyle(model.voice.microphoneIsOn ? .danger : .secondary))
                     .help(model.voice.microphoneIsOn ? "End Talk (\(TalkHotKey.label))" : "Talk (\(TalkHotKey.label))")

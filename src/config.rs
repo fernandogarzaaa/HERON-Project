@@ -440,6 +440,8 @@ pub struct AgentConfig {
     /// Take an APFS snapshot of this Mac at the start of a run. Off until the owner turns it on.
     /// It does nothing on a computer that is not a Mac.
     pub run_snapshots: bool,
+    /// Write a small report on this computer when Heron crashes. Off until the owner turns it on. Nothing is sent.
+    pub crash_reports: bool,
     /// Agent Link: the camera, microphone and speakers at the desk. Off until the owner turns it on.
     /// While off, hands-free desk turns are refused and Talk turns carry no evidence.
     pub agent_link: bool,
@@ -514,6 +516,14 @@ pub struct ServerConfig {
     /// Serve plain HTTP on a `bind` beyond this computer. Only for a network that encrypts by itself,
     /// such as a Tailscale address: the token and every reply cross it readable.
     pub allow_plain_http: bool,
+    /// The name or address the owner's phone reaches this computer at over the internet, for a Heron on
+    /// a server. The Mac finds its own addresses.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phone_host: Option<String>,
+    /// The relay that hands sealed notifications to Apple . Heron's own when this is not set;
+    /// an empty text sends none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub push_relay: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -691,6 +701,7 @@ impl Default for AgentConfig {
             wake_word: false,
             wake_phrase: "heron".into(),
             run_snapshots: false,
+            crash_reports: false,
             agent_link: false,
             link_owner_verdict: false,
             voice_engine: crate::voices::AgentVoice::default().engine,
@@ -773,7 +784,7 @@ impl Default for PermissionConfig {
 
 impl Default for ServerConfig {
     fn default() -> Self {
-        ServerConfig { bind: "127.0.0.1".into(), port: 7878, approval_timeout_secs: 900, tls_cert: None, tls_key: None, allow_plain_http: false }
+        ServerConfig { bind: "127.0.0.1".into(), port: 7878, approval_timeout_secs: 900, tls_cert: None, tls_key: None, allow_plain_http: false, phone_host: None, push_relay: None }
     }
 }
 
@@ -1158,7 +1169,11 @@ impl Config {
         // macOS reports the same folder as /var and /private/var. The key must not change
         // between the path SQLite records and the path the caller used.
         let canonical = dunce::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
-        let home = canonical.as_path();
+        // A restore upgrades an older copy in a folder of its own, for the home around that folder.
+        let home = match canonical.file_name().zip(canonical.parent()) {
+            Some((name, around)) if name.to_string_lossy().starts_with(crate::app::RESTORING_PREFIX) => around,
+            _ => canonical.as_path(),
+        };
         // Held across the read so two first callers cannot each mint a key.
         let mut cache = DATABASE_KEYS.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(cached) = cache.get(home) {
@@ -2028,6 +2043,7 @@ local_reviewer = false               # when true, an allowed change or send beco
 wake_word = false                    # opt-in. The phrase is matched on this computer and never approves
 wake_phrase = "heron"
 run_snapshots = false                # Mac only: an APFS snapshot at the start of a run. Off until turned on
+crash_reports = false                # a small report on this computer when Heron crashes, for you to look at. Nothing is sent
 agent_link = false                   # Mac only: camera, microphone and speakers at the desk. Nothing spoken approves anything
 link_owner_verdict = false           # trust a verified voice; even then every spoken change or send asks at the desk
 # voice_engine = "kokoro"            # Heron's own voice: kokoro | pocket | system. Unset = Kokoro where this build has it, else the Mac's voice
@@ -2050,6 +2066,8 @@ port = 7878
 # For your phone: bind to this Mac's address on your network. Heron then serves HTTPS and prints a
 # certificate fingerprint to type into the phone with the address, port and token.
 # allow_plain_http = false           # true only on a network that encrypts by itself, such as Tailscale
+# phone_host = "heron.example.com"   # where your phone reaches a Heron on a server; your Mac needs none
+# push_relay = "https://..."          # your own relay for notifications to your phone; "" sends none
 
 # AXIOM, the built-in token saver, for every model provider. On by default. See docs/axiom.md.
 # [axiom]

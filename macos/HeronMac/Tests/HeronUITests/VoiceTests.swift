@@ -129,6 +129,75 @@ final class VoiceTests: XCTestCase {
         XCTAssertFalse(capture.started)
     }
 
+    /// Starts `press` and waits until it is asking macOS for the microphone, where `capture` holds it.
+    private func startOpening(_ capture: FakeTalkCapture, _ press: @escaping @MainActor () async -> Void) async -> Task<Void, Never> {
+        let asked = capture.waiting
+        let task = Task { await press() }
+        for _ in 0..<2_500 where capture.waiting == asked { try? await Task.sleep(nanoseconds: 2_000_000) }
+        XCTAssertEqual(capture.waiting, asked + 1)
+        return task
+    }
+
+    func testPressingTalkAgainWhileItOpensOpensItOnce() async {
+        let capture = FakeTalkCapture()
+        capture.holdsPrepare = true
+        let voice = VoiceStore(capture: capture, watcher: FakeSessionWatcher())
+        var changes: [Bool] = []
+        voice.onOpenChanged = { changes.append($0) }
+        let first = await startOpening(capture) { await voice.toggle() }
+        let second = Task { await voice.toggle() }
+        for _ in 0..<50 { try? await Task.sleep(nanoseconds: 1_000_000) }
+        capture.answer()
+        await first.value
+        await second.value
+        XCTAssertTrue(capture.started)
+        XCTAssertTrue(voice.microphoneIsOn, "an open microphone is always shown")
+        XCTAssertEqual(capture.starts, 1)
+        capture.holdsPrepare = false
+        await voice.toggle()
+        XCTAssertFalse(capture.started)
+        XCTAssertFalse(voice.microphoneIsOn)
+        XCTAssertEqual(changes, [true, false])
+    }
+
+    func testACallTakesOverFromTalkThatIsStillOpening() async {
+        let capture = FakeTalkCapture()
+        capture.holdsPrepare = true
+        let voice = VoiceStore(capture: capture, watcher: FakeSessionWatcher())
+        var opened = false
+        let talk = await startOpening(capture) { await voice.toggle() }
+        let call = await startOpening(capture) { opened = await voice.startCall() }
+        let again = Task { await voice.toggle() }
+        for _ in 0..<50 { try? await Task.sleep(nanoseconds: 1_000_000) }
+        capture.answer()
+        await talk.value
+        await call.value
+        await again.value
+        XCTAssertTrue(opened)
+        XCTAssertTrue(voice.microphoneIsOn)
+        XCTAssertTrue(voice.isOnCall)
+        XCTAssertEqual(capture.starts, 1)
+        voice.endCall()
+        XCTAssertFalse(capture.started)
+        XCTAssertFalse(voice.microphoneIsOn)
+    }
+
+    func testTheScreenLockingWhileTalkOpensKeepsTheMicrophoneClosed() async {
+        let capture = FakeTalkCapture(), watcher = FakeSessionWatcher()
+        capture.holdsPrepare = true
+        let voice = VoiceStore(capture: capture, watcher: watcher)
+        var changes: [Bool] = []
+        voice.onOpenChanged = { changes.append($0) }
+        let talk = await startOpening(capture) { await voice.toggle() }
+        watcher.fire(locked: true)
+        capture.answer()
+        await talk.value
+        XCTAssertFalse(capture.started)
+        XCTAssertFalse(voice.microphoneIsOn)
+        XCTAssertFalse(watcher.isWatching)
+        XCTAssertEqual(changes, [true, false])
+    }
+
     func testTalkHotKeyIsControlOptionT() {
         XCTAssertEqual(TalkHotKey.key, "t")
         XCTAssertTrue(TalkHotKey.control)
@@ -155,18 +224,57 @@ final class FakeTalkCapture: TalkCapture, @unchecked Sendable {
     private let lock = NSLock()
     private var running = false
     private var heard: (@Sendable (HeardPhrase) -> Void)?
+    private var words: (@Sendable (String) -> Void)?
+    private var mutes: [Bool] = []
+    var muteChanges: [Bool] { lock.withLock { mutes } }
     var started: Bool { lock.withLock { running } }
+    private var startCount = 0
+    /// How often the microphone was opened.
+    var starts: Int { lock.withLock { startCount } }
+    /// While true, `prepare` waits for `answer()`, as it does while macOS asks for the microphone.
+    var holdsPrepare = false
+    private var held: [CheckedContinuation<Void, Never>] = []
+    var waiting: Int { lock.withLock { held.count } }
+
+    func answer() {
+        let all = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            defer { held = [] }
+            return held
+        }
+        all.forEach { $0.resume() }
+    }
 
     /// What the recognizer would deliver while Talk is open.
     func hear(_ phrase: HeardPhrase) {
         lock.withLock { heard }?(phrase)
     }
 
-    func prepare() async -> TalkReadiness { readiness }
+    /// What the recognizer has made of a phrase that goes on, during a call.
+    func hearSoFar(_ text: String) {
+        lock.withLock { words }?(text)
+    }
+
+    func startCall(onWords: @escaping @Sendable (String) -> Void, onUtterance: @escaping @Sendable (HeardPhrase) -> Void,
+                   onProblem: @escaping @Sendable (String) -> Void) throws {
+        lock.withLock {
+            running = true
+            startCount += 1
+            heard = onUtterance
+            words = onWords
+        }
+    }
+
+    func setMuted(_ on: Bool) { lock.withLock { mutes.append(on) } }
+
+    func prepare() async -> TalkReadiness {
+        if holdsPrepare { await withCheckedContinuation { waiter in lock.withLock { held.append(waiter) } } }
+        return readiness
+    }
 
     func start(onUtterance: @escaping @Sendable (HeardPhrase) -> Void) throws {
         lock.withLock {
             running = true
+            startCount += 1
             heard = onUtterance
         }
     }

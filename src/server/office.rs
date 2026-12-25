@@ -116,7 +116,7 @@ fn team_states(team: &Team, now: Option<Activity>, busy: bool) -> Vec<Activity> 
         .collect()
 }
 
-async fn get_office(State(st): super::S) -> super::ApiResult {
+pub(super) async fn get_office(State(st): super::S) -> super::ApiResult {
     let store = &st.app.store;
     let last = st.app.events.latest();
     let running: HashSet<String> = st.running.lock().unwrap().keys().cloned().collect();
@@ -198,10 +198,16 @@ async fn get_office(State(st): super::S) -> super::ApiResult {
     Ok(Json(json!({"agents": rows, "board": board})))
 }
 
+/// What the agents have finished: how much each did, and the latest conversations with finished work.
+pub(super) async fn finished(State(st): super::S) -> super::ApiResult {
+    let by_agent = st.app.store.finished_by_agent()?;
+    Ok(Json(json!({"total": by_agent.values().sum::<i64>(), "by_agent": by_agent, "latest": st.app.store.finished_jobs(60)?})))
+}
+
 async fn scene() -> Response {
     ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], SCENE_JS).into_response()
 }
 
 pub(super) fn routes() -> Router<Arc<super::ServerState>> {
-    Router::new().route("/office", get(get_office)).route("/office/scene.js", get(scene))
+    Router::new().route("/office", get(get_office)).route("/jobs/finished", get(finished)).route("/office/scene.js", get(scene))
 }
