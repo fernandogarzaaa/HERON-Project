@@ -37,7 +37,7 @@ runuser -u nobody -- cat /etc/heron/vault.key 2>/dev/null && fail "another accou
 
 # What a command of an agent sees, run the way Heron runs one, beside the running Heron.
 pid=$(systemctl show -p MainPID --value heron)
-seen=$(runuser -u heron -- /usr/bin/bwrap --die-with-parent --ro-bind / / --dev-bind /dev /dev --tmpfs /tmp --bind /var/lib/heron/work /var/lib/heron/work \
+seen=$(runuser -u heron -- /usr/bin/bwrap --die-with-parent --ro-bind / / --dev-bind /dev /dev --tmpfs /tmp --unshare-user --unshare-pid --proc /proc --cap-drop ALL --bind /var/lib/heron/work /var/lib/heron/work \
   --tmpfs /var/lib/heron/.heron --tmpfs /etc/heron --chdir /var/lib/heron/work -- \
   sh -c "cat /etc/heron/vault.key /proc/$pid/root/etc/heron/vault.key /proc/$pid/root/var/lib/heron/.heron/server.token 2>/dev/null; touch ok && echo works")
 [ "$seen" = works ] || fail "an agent's command can reach Heron's keys, or cannot work at all"
