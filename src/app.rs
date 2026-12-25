@@ -523,13 +523,13 @@ fn peek_permissions(path: &std::path::Path) -> Result<SavedPermissions> {
 /// `telegram_rebind_chat`, `telegram_rebind_expires`, `telegram_rebind_announce`), plus the phone
 /// mute and catch-up (`telegram_mute_until`, `telegram_catchup`). Like the "always" answers, these decide what may run, so a value changed since
 /// the copy was made does not go back: present now, it is copied over; absent now, it is removed from
-/// the copy. The three in [`STRICTER_KV`] are the exception: the copy's own value counts as well, so a
+/// the copy. Those in [`STRICTER_KV`] are the exception: the copy's own value counts as well, so a
 /// restore never loosens them (see [`write_current_into`]).
-const KEPT_KV: &str = "k GLOB 'grants:*' OR k GLOB 'mcp_pin:*' OR k GLOB 'phones:*' OR k IN ('phones', 'observe_settings', 'deny_rules_damaged', 'paused', 'telegram_chat', 'telegram_code', 'telegram_code_expires', 'telegram_wrong', 'telegram_session', 'telegram_locked', 'telegram_ever_paired', 'telegram_rebind_chat', 'telegram_rebind_expires', 'telegram_rebind_announce', 'telegram_mute_until', 'telegram_catchup')";
+const KEPT_KV: &str = "k GLOB 'grants:*' OR k GLOB 'mcp_pin:*' OR k GLOB 'phones:*' OR k IN ('phones', 'observe_settings', 'spending_limits', 'deny_rules_damaged', 'paused', 'telegram_chat', 'telegram_code', 'telegram_code_expires', 'telegram_wrong', 'telegram_session', 'telegram_locked', 'telegram_ever_paired', 'telegram_rebind_chat', 'telegram_rebind_expires', 'telegram_rebind_announce', 'telegram_mute_until', 'telegram_catchup')";
 
 /// The entries of [`KEPT_KV`] that take the stricter of the current database's value and the copy's:
-/// the pause, the pairing lock and the record of damaged "never" rules.
-const STRICTER_KV: [&str; 3] = ["paused", "telegram_locked", "deny_rules_damaged"];
+/// the pause, the pairing lock, the spending limits and the record of damaged "never" rules.
+const STRICTER_KV: [&str; 4] = ["paused", "spending_limits", "telegram_locked", "deny_rules_damaged"];
 
 /// What a schedule may do when it runs: its name, when, what it is asked, the tools it was given
 /// and its automation. A restored schedule runs on its own only when one just like it is enabled now.
@@ -713,6 +713,7 @@ fn write_current_into(work: &std::path::Path, current: &CurrentState, allow: &st
         let stricter = match k {
             // Switched on if either is.
             "paused" | "telegram_locked" if on(&now) || on(&theirs) => Some("1".to_string()),
+            "spending_limits" => crate::spending::stricter(now, theirs),
             // The records of both, the current one first, as repeated damage is kept. A record the
             // current database already holds is not added again, so restoring the same copy twice
             // does not double it.

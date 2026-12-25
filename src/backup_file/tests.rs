@@ -75,6 +75,7 @@ fn old_computer() -> (Home, String) {
         store.kv_set(key, "of the old computer").unwrap();
     }
     store.kv_set("onboarded", "1").unwrap();
+    store.kv_set("spending_limits", r#"{"day":3.0,"month":50.0}"#).unwrap();
     store.set_channel_ceiling("telegram", "auto").unwrap();
     store.save_checkpoint(&id, "/home/me/private.txt", Some(b"what the file held"), None).unwrap();
     store.park_approval(&id, "shell", "{}", "ls", "ls", "exec", false, "user").unwrap();
@@ -157,6 +158,7 @@ fn a_restore_gives_nothing_leave_here() {
     here.kv_set("computer:mini", "mine").unwrap();
     here.kv_set("link:enrollment", "my face").unwrap();
     here.set_channel_ceiling("telegram", "readonly").unwrap();
+    here.kv_set("spending_limits", r#"{"month":5.0}"#).unwrap();
     drop(here);
     prepare(&new.cfg, &file, PASSWORD).unwrap();
     // Decided after the restore was prepared, and it counts all the same.
@@ -172,6 +174,8 @@ fn a_restore_gives_nothing_leave_here() {
     }
     assert_eq!((store.kv_get("computer:mini").as_deref(), store.kv_get("link:enrollment").as_deref()), (Some("mine"), Some("my face")));
     assert_eq!(store.channel_ceiling("telegram").unwrap().as_deref(), Some("readonly"));
+    let limits = crate::spending::limits(&store).unwrap();
+    assert_eq!((limits.day, limits.month), (Some(3.0), Some(5.0)), "the lower limit of both counts");
     assert!(store.list_schedules().unwrap().iter().all(|s| !s.enabled), "schedules wait");
     assert!(store.pending_approvals().unwrap().is_empty(), "a request from before is over");
     assert_eq!(store.kv_get("mcp_off:notes").as_deref(), Some("1"), "a program from the backup does not start by itself");
@@ -603,7 +607,7 @@ const MOVES: &[&str] = &[
     "archived:", "pinned:", "tainted:", "script_only:", "egress-gate:", "session_account:", "session_agent:", "session_covering:", "session_from:",
     "team:", "team_member:", "waiting:", "run:", "runs:", "call:", "calls:", "meeting:", "meetings:", "conversations_expired_at",
     // What the owner made or chose.
-    "deny_rules", "deny_rules_last_good", "deny_rules_damaged", "paused", "onboarded", "named_agents", "model_accounts", "heron_look", "watch:",
+    "deny_rules", "deny_rules_last_good", "deny_rules_damaged", "paused", "onboarded", "named_agents", "model_accounts", "heron_look", "watch:", "spending_",
     // How far a job has read, and what was already said or counted.
     "account_limit:", "alert:", "axiom:", "bg_tokens:", "daemon:", "evolution-memory:", "hermes_proposals", "observer_last", "proactive_", "reflect_last",
     "skill_check:", "sources_last", "trigger_cursor:", "trigger_cursor_v2:",
