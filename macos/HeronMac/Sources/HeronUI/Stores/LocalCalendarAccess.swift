@@ -38,6 +38,17 @@ public struct SystemCalendarAccess: LocalCalendarAccess {
         }
     }
 
+    /// The core's word for the owner's answer to an invite.
+    static func reply(_ status: EKParticipantStatus?) -> String {
+        switch status {
+        case .accepted: "accepted"
+        case .tentative: "tentative"
+        case .declined: "declined"
+        case .pending: "pending"
+        default: ""
+        }
+    }
+
     public func authorization() -> CalendarAuthorization { Self.map(EKEventStore.authorizationStatus(for: .event)) }
 
     public func requestAccess() async -> CalendarAuthorization {
@@ -63,7 +74,8 @@ public struct SystemCalendarAccess: LocalCalendarAccess {
                                        start: Int(e.startDate.timeIntervalSince1970),
                                        end: e.endDate.map { Int($0.timeIntervalSince1970) },
                                        allDay: e.isAllDay,
-                                       location: e.location ?? "")
+                                       location: e.location ?? "",
+                                       reply: Self.reply(e.attendees?.first { $0.isCurrentUser }?.participantStatus))
                 }
         }.value
     }

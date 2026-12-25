@@ -367,13 +367,16 @@ private struct PermissionsTab: View {
 
     var body: some View {
         let store = model.settings
+        let sandboxed = store.sandboxOn && !store.unrestricted
         VStack(alignment: .leading, spacing: Spacing.s5) {
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 SectionLabel("Sandbox")
                 HStack(alignment: .top, spacing: Spacing.s3) {
-                    Image(systemName: store.sandboxOn ? "lock.shield" : "exclamationmark.triangle")
-                        .foregroundStyle(store.sandboxOn ? theme.ok : theme.danger)
-                    if store.sandboxOn {
+                    Image(systemName: sandboxed ? "lock.shield" : "exclamationmark.triangle")
+                        .foregroundStyle(sandboxed ? theme.ok : theme.danger)
+                    if store.sandboxOn && store.unrestricted {
+                        Text("Off for commands in conversations you type here, because unrestricted mode is on. Everything else still runs in it.")
+                    } else if store.sandboxOn {
                         Text("On (macOS sandbox). Commands and CLI models can read \(store.settings?.workspace ?? "~/Work") and the folders you allow below. Everything else asks first, and secrets are always refused.")
                     } else {
                         Text("Off. The macOS sandbox didn't start, so Heron won't run shell commands or CLI models. Chat with an API-key model still works.")
@@ -381,16 +384,19 @@ private struct PermissionsTab: View {
                 }
                 .foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
                 .padding(Spacing.s3).frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(store.sandboxOn ? theme.okSoft : theme.dangerSoft))
+                .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(sandboxed ? theme.okSoft : theme.dangerSoft))
                 .accessibilityElement(children: .combine)
             }
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 SectionLabel("Permission mode")
-                Picker("Permission mode", selection: Binding(get: { store.mode }, set: { m in Task { await store.setMode(m); await model.refreshState() } })) {
-                    ForEach(PermissionMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                // None is selected in unrestricted mode, so that choosing any of them ends it.
+                Picker("Permission mode", selection: Binding<PermissionMode?>(get: { store.unrestricted ? nil : store.mode },
+                                                                              set: { m in if let m { Task { await store.setMode(m); await model.refreshState() } } })) {
+                    ForEach(PermissionMode.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
                 }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 420)
-                Text(store.mode.sentence).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                Text(store.unrestricted ? UnrestrictedCopy.underneath(store.mode.title) : store.mode.sentence).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             }
+            UnrestrictedSection(model: model)
             SavedLoginsSection(store: model.savedLogins)
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 SectionLabel("What you've allowed")

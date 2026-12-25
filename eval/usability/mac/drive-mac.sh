@@ -21,7 +21,10 @@
 #   4. Builds a gallery (gallery.py) and runs `eve read` on the accessibility text as the
 #      keyboard/VoiceOver persona, and `eve run`/eve_multimodal_scan on the screenshots when
 #      EVE's Playwright surface is installed.
-#   5. Quits the app; its core exits when the app's pipe closes.
+#   5. Stops the app by its process id; its core exits when the app's pipe closes.
+#
+# It refuses to start while Heron is running on this Mac, because a second Heron stops the
+# first one's core.
 #
 # Needs, outside Claude Code's sandbox: Screen Recording and Accessibility permission for the
 # terminal that runs this (System Settings > Privacy & Security). VoiceOver itself is not driven:
@@ -102,6 +105,14 @@ if [ -z "$APP" ] || [ ! -x "$APP/Contents/MacOS/Heron" ]; then
   say "launch: blocked: no Heron.app bundle (build one with packaging/macos/build-app.sh --unsigned, or pass --app)"
   exit 3
 fi
+# The app keeps the record of its core in one fixed place for every HERON_HOME, and stops the
+# core it finds there when it starts. So a second Heron would stop the owner's running one.
+PID_FILE="$HOME/Library/Application Support/Heron/core.pid"
+if pgrep -x Heron >/dev/null 2>&1 || pgrep -x heron-cli >/dev/null 2>&1 \
+  || { [ -f "$PID_FILE" ] && kill -0 "$(tr -cd '0-9\n' < "$PID_FILE" | head -n 1)" 2>/dev/null; }; then
+  say "launch: blocked: Heron is running on this Mac. Quit it first; this run would stop its core."
+  exit 3
+fi
 HERON_HOME="$OUT/home" "$APP/Contents/MacOS/Heron" > "$OUT/app.log" 2>&1 &
 APP_PID=$!
 trap 'kill "$APP_PID" 2>/dev/null || true' EXIT
@@ -112,6 +123,14 @@ fi
 say "launch: ok (pid $APP_PID)"
 
 ax() { osascript -e "tell application \"System Events\" to tell (first process whose unix id is $APP_PID) to $1"; }
+
+# A keystroke goes to whichever app is in front, so Heron is brought to the front and checked
+# first. Nothing is typed when another app stayed in front.
+key() {
+  ax 'set frontmost to true' >/dev/null 2>&1 || return 1
+  [ "$(ax 'get frontmost' 2>/dev/null)" = "true" ] || return 1
+  ax "$1" >/dev/null 2>&1
+}
 
 capture() {
   local name="$1" bounds
@@ -135,30 +154,43 @@ for entry in "${SCREENS[@]}"; do
   if [ "$name" = "first-run-1" ]; then
     capture "$name" || { status=$?; break; }
     # u01's keyboard path: tick the checkbox, then Accept and continue, then step 2 and 3.
-    ax 'click checkbox 1 of window 1' >/dev/null 2>&1 || say "first-run: FAILED: no checkbox in window 1"
-    ax 'click button "Accept and continue" of window 1' >/dev/null 2>&1 || say "first-run: FAILED: no 'Accept and continue' button"
+    first_run=0
+    ax 'click checkbox 1 of window 1' >/dev/null 2>&1 || { say "first-run: FAILED: no checkbox in window 1"; first_run=1; }
+    ax 'click button "Accept and continue" of window 1' >/dev/null 2>&1 || { say "first-run: FAILED: no 'Accept and continue' button"; first_run=1; }
     sleep 1; capture "first-run-2" || true
-    ax 'keystroke return' >/dev/null 2>&1 || true
+    key 'keystroke return' || { say "first-run: FAILED: Return could not be sent to Heron"; first_run=1; }
     sleep 1; capture "first-run-3" || true
-    ax 'click button "Start using Heron" of window 1' >/dev/null 2>&1 || say "first-run: FAILED: no 'Start using Heron' button"
+    ax 'click button "Start using Heron" of window 1' >/dev/null 2>&1 || { say "first-run: FAILED: no 'Start using Heron' button"; first_run=1; }
     sleep 1
+    # Without a finished first run every later picture would show the first-run window under
+    # another screen's name, so the walk stops here.
+    if [ "$first_run" = 1 ]; then say "walk: FAILED: first run did not finish, the other screens were not visited"; status=1; break; fi
     continue
   fi
   key="${keys#cmd }"
-  ax "keystroke \"$key\" using command down" >/dev/null 2>&1 || say "screen $name: FAILED: keystroke cmd-$key"
+  if ! key "keystroke \"$key\" using command down"; then
+    say "screen $name: FAILED: cmd-$key could not be sent to Heron"; status=1
+    continue
+  fi
   sleep 1
   capture "$name" || { status=$?; break; }
 done
 
 # 4. Gallery and EVE
 if python3 -I "$HERE/gallery.py" "$OUT/shots" "$OUT/gallery" --ax "$OUT/ax"; then
-  eve read "$OUT/gallery/screens.md" --genre interface --persona accessibility-user \
+  if eve read "$OUT/gallery/screens.md" --genre interface --persona accessibility-user \
     --goal "use every screen with the keyboard and VoiceOver alone" --json --quiet --out "$OUT/eve-read" \
-    > "$OUT/eve-read.json" 2>"$OUT/eve-read.err" || true
-  say "eve-read: ok ($OUT/eve-read.json)"
+    > "$OUT/eve-read.json" 2>"$OUT/eve-read.err"; then
+    say "eve-read: ok ($OUT/eve-read.json)"
+  else
+    say "eve-read: FAILED: see $OUT/eve-read.err"; status=1
+  fi
   if eve doctor 2>/dev/null | grep -q '✓ playwright'; then
-    eve run "file://$OUT/gallery/index.html" --persona accessibility-user --steps 30 --quiet --out "$OUT/eve-run" || true
-    say "eve-run: ok ($OUT/eve-run)"
+    if eve run "file://$OUT/gallery/index.html" --persona accessibility-user --steps 30 --quiet --out "$OUT/eve-run"; then
+      say "eve-run: ok ($OUT/eve-run)"
+    else
+      say "eve-run: FAILED: see $OUT/eve-run"; status=1
+    fi
   else
     say "eve-run: skipped: EVE's Playwright surface is not installed (npx playwright install chromium)"
   fi
@@ -166,9 +198,7 @@ else
   say "gallery: FAILED: no screenshots"; status=1
 fi
 
-# 5. Quit
-ax 'keystroke "q" using command down' >/dev/null 2>&1 || true
-sleep 2
+# 5. Quit. The app is stopped by its process id; a typed Cmd-Q could close another app.
 kill "$APP_PID" 2>/dev/null || true
 say "done: $OUT"
 exit "$status"

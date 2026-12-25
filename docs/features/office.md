@@ -25,6 +25,28 @@ Click a character to read what it is doing, open its chat, start a new one, or
 answer its request. The request is the same card as in the chat, with everything
 it would do shown before the buttons.
 
+## Make it your own
+
+Choose **Change the room** on the Office page.
+
+- **Say what you want**, such as "blue walls and a red sofa", and Heron's model
+  changes the room. This uses your AI model, like a chat message does.
+- **Style** changes the whole room at once: its walls, colours, window and
+  furniture. Furniture you arranged yourself stays, unless you choose
+  **Use its furniture too**. You can also choose what is outside the window and
+  make the room bigger.
+- **Colours** paints the walls, floor, wood, fabric, and lamps and pots.
+- **Furniture** adds pieces. Drag a piece to move it, or click it and use the
+  buttons or the arrow keys. R turns it and Delete takes it out.
+
+Every change can be undone while the panel is open, and is saved by itself. The
+same office shows in the browser and in the Mac app.
+
+Desks, the team table and the gold mat can move but not leave, because agents
+use them. A piece is not put where it would block the way. Gold and violet keep
+their meaning (waiting for you, and content from outside), so the room uses a
+yellow or a plum in their place.
+
 ## Looks
 
 A new agent gets a look of its own. Click it to change that; Heron too. See
@@ -44,6 +66,18 @@ stand still and the picture changes only when something happens.
 - `GET /api/office` answers with `agents` (id, name, look, state, session, tool)
   and the team's `board`. States come from running runs, open and parked
   approvals and the latest events. Code: `src/server/office.rs`.
+- `shared/HeronAvatar/Characters/room.js` is the one description of the room:
+  styles, furniture, what fits where, the spots agents use and where they can
+  walk. The browser runs it, and the Mac app runs it through JavaScriptCore
+  (`OfficePlanner`). After changing it, run `scripts/embed-characters.sh`.
+- `GET /api/office/room` answers `{"plan": …}`. `POST /api/office/room` takes
+  `{"plan": …}`, or `{"style": "seaside"}` to change only the style. A plan holds
+  only what differs from its style, so `{"style": "seaside"}` is a whole room.
+- `POST /api/office/room/describe` takes `{"words": …, "plan": …}` and answers
+  `{"change": …, "note": …}`. It saves nothing. The model can only choose from
+  fixed lists, in `src/office_room.rs`, which match `room.js`.
+- The panels are `assets/office/decorate.js` and, on the Mac,
+  `Views/OfficeDecorator.swift`. Change both together.
 - How looks are stored, described and changed is in [Avatars](avatars.md).
 - The scene is `assets/office/office.js`, with the characters from
   `assets/office/figure.js` ([Avatars](avatars.md) says how they are made). All
@@ -52,7 +86,7 @@ stand still and the picture changes only when something happens.
   All of it is part of the program, so the office works offline.
 - The Mac app draws the same room with SceneKit, in
   `macos/HeronMac/Sources/HeronUI/Office/`, with the characters from
-  `shared/HeronAvatar`. It has the same measurements, poses and states as the web
-  scene, so change both together.
+  `shared/HeronAvatar`. Its poses and states are those of the web scene, so change
+  both together.
 - Set `HERON_PROOF_DIR` to a folder and run `swift test --filter OfficeTests` to
   get pictures of the Mac office.

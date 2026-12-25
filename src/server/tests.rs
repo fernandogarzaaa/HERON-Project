@@ -1469,6 +1469,36 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn the_owner_arranges_the_office_and_can_say_what_they_want() {
+        let llm = Arc::new(ScriptedLlm::new(vec![
+            Message::assistant(r#"{"change": {"wallColor": "sky", "add": [{"kind": "piano"}, {"kind": "throne"}]}, "note": ""}"#),
+            Message::assistant("I would rather not."),
+        ]));
+        let h = harness(llm.clone(), true, |_| {}).await;
+        assert_eq!(h.json("GET", "/office/room", Value::Null).await, json!({"plan": {"style": "lakeside"}}));
+        let mine = json!({"plan": {"style": "cabin", "wood": "walnut", "things": [{"id": "t1", "kind": "sofa", "x": 1.0, "z": 2.0, "turn": 0}]}});
+        assert_eq!(h.json("POST", "/office/room", mine.clone()).await, mine);
+        // A phone may change only the style. The sofa stays, the walnut goes with the cabin.
+        let beach = h.json("POST", "/office/room", json!({"style": "seaside"})).await;
+        assert_eq!(beach, json!({"plan": {"style": "seaside", "things": mine["plan"]["things"]}}));
+        for bad in [json!({}), json!({"style": "castle"}), json!({"plan": {"style": "castle"}}), json!({"plan": "cabin"})] {
+            assert_eq!(h.send("POST", "/office/room", bad).await.status, 400);
+        }
+
+        let got = h.json("POST", "/office/room/describe", json!({"words": "blue walls and a piano"})).await;
+        assert_eq!(got, json!({"change": {"wallColor": "sky", "add": [{"kind": "piano", "count": 1}]}, "note": "Heron could not do this part: throne."}));
+        assert_eq!(h.json("GET", "/office/room", Value::Null).await, beach, "words alone save nothing");
+        assert_eq!(h.send("POST", "/office/room/describe", json!({"words": "x", "plan": {"style": "space"}})).await.status, 502);
+        for bad in [json!({"words": " "}), json!({"words": "x".repeat(401)}), json!({"words": "x", "plan": {"style": "castle"}})] {
+            assert_eq!(h.send("POST", "/office/room/describe", bad).await.status, 400);
+        }
+        let requests = llm.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2, "a refused request never reaches the model");
+        assert!(requests[0].tools.is_empty() && requests[0].messages[0].text().contains("blue walls and a piano") && requests[0].messages[0].text().contains("Furniture in it: sofa."));
+        assert!(requests[1].messages[0].text().contains(r#""style":"space""#));
+    }
+
+    #[tokio::test]
     async fn a_look_can_be_described_in_words_and_is_only_saved_when_kept() {
         let answer = |text: &str| Message::assistant(text);
         let llm = Arc::new(ScriptedLlm::new(vec![
@@ -4446,6 +4476,41 @@ use super::voice::MAX_SPEAK_CHARS;
         assert!(history.iter().any(|c| c == "I drink tea"), "{history:?}");
         assert_eq!(h.send("POST", "/memories/99999", json!({"content": "no such row here"})).await.status, 404);
         assert_eq!(h.send("POST", &format!("/memories/{new_id}"), json!({"content": "x"})).await.status, 400);
+    }
+
+    #[tokio::test]
+    async fn unrestricted_mode_needs_its_own_request_and_a_yes() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        assert_eq!(h.json("GET", "/state", Value::Null).await["unrestricted"], false);
+        assert_eq!(h.send("POST", "/unrestricted", json!({"on": true})).await.status, 400, "turned on only after the explanation");
+        for (path, body) in [("/settings", json!({"unrestricted": true, "permissions": {"unrestricted": true}})), ("/mode", json!({"mode": "yolo", "unrestricted": true}))] {
+            h.json("POST", path, body).await;
+            assert_eq!(h.json("GET", "/settings", Value::Null).await["unrestricted"], false, "{path}");
+        }
+        assert_eq!(h.json("POST", "/unrestricted", json!({"on": true, "understood": true})).await["unrestricted"], true);
+        assert_eq!(h.json("GET", "/state", Value::Null).await["unrestricted"], true);
+        assert!(h.app.policy.unrestricted());
+        h.json("POST", "/settings", json!({"mode": "yolo", "morning_brief": true})).await;
+        assert!(h.app.policy.unrestricted(), "a form that sends the mode it has ends nothing");
+        assert_eq!(h.json("POST", "/unrestricted", json!({"on": false})).await["unrestricted"], false);
+        assert!(!super::auth::another_device_may_call(&axum::http::Method::POST, "/unrestricted"));
+    }
+
+    #[tokio::test]
+    async fn work_folders_are_checked_when_they_are_saved() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let folder = h.dir.path().join("side");
+        std::fs::create_dir_all(&folder).unwrap();
+        let folder = folder.to_string_lossy().into_owned();
+        let saved = h.json("POST", "/settings", json!({"work_folders": [folder, folder], "ask_outside_sandbox": true})).await;
+        assert_eq!((saved["work_folders"].clone(), saved["ask_outside_sandbox"].clone()), (json!([folder]), json!(true)));
+        let home = h.dir.path().join("home").to_string_lossy().into_owned();
+        for bad in [json!(["relative"]), json!(["/"]), json!(["~"]), json!([format!("{folder}/missing")]), json!([home]), json!([""]), json!("x")] {
+            assert_eq!(h.send("POST", "/settings", json!({"work_folders": bad})).await.status, 400, "{bad}");
+        }
+        std::fs::remove_dir(&folder).unwrap();
+        assert_eq!(h.json("POST", "/settings", json!({"work_folders": [folder]})).await["work_folders"], json!([folder]), "one already saved stays while its disk is away");
+        assert_eq!(h.json("POST", "/settings", json!({"work_folders": []})).await["work_folders"], json!([]));
     }
 
     #[tokio::test]

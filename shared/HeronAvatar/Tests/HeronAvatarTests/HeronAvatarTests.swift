@@ -203,6 +203,39 @@ final class HeronAvatarTests: XCTestCase {
         return Int(bytes[(Int(y * Double(h)) * w + Int(x * Double(w))) * 4 + 3])
     }
 
+    // MARK: The office
+
+    func test_everyStyleOfTheRoomCanBeBuiltAndDrawn() async throws {
+        let planner = await OfficePlanner.shared, choices = await planner.choices, first = await planner.first
+        XCTAssertEqual(choices.styles.count, 7)
+        XCTAssertGreaterThan(choices.kinds.count, 25)
+        for style in choices.styles {
+            let plan = await planner.style(first, style.key, furniture: true)
+            for rows in [2, 3] {
+                let made = await planner.build(plan, rows: rows, night: true)
+                let built = try XCTUnwrap(made, style.key)
+                XCTAssertEqual(built.desks.count, rows * 4, style.key)
+                XCTAssertFalse(built.waits.isEmpty || built.seats.isEmpty || built.idle.isEmpty, style.key)
+                XCTAssertEqual(built.grid.shut.count, built.grid.w * built.grid.h, style.key)
+                XCTAssertEqual(built.standing.count, built.pieces.count, style.key)
+            }
+            let brief = await planner.brief(plan), again = await planner.read(brief)
+            XCTAssertEqual(again, plan, "\(style.key) is the same after saving")
+        }
+        for kind in choices.kinds {
+            let picture = await OfficeThing.image(kind.key, in: first, pixels: 96)
+            XCTAssertNotNil(picture, kind.name)
+        }
+    }
+
+    func test_aBrokenRoomIsTheFirstOne() async throws {
+        let first = await OfficePlanner.shared.first
+        for broken in ["null", "[]", "3", #"{"style":"castle","things":"many"}"#] {
+            let plan = await OfficePlanner.shared.read(Data(broken.utf8))
+            XCTAssertEqual(plan, first, broken)
+        }
+    }
+
     // MARK: Pictures for a reviewer, when `HERON_PROOF_DIR` names a folder
 
     func test_renderTheCharacters() async throws {
