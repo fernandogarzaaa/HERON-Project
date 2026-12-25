@@ -659,6 +659,37 @@ pub(crate) mod tests {
         assert!(!folder.join("d").exists(), "reading is all it opens: {write}");
     }
 
+    /// The approved folder opens and nothing beside it: not its neighbour, not what a link in it leads
+    /// to, not a secret kept in it, and not Heron's own data.
+    #[tokio::test]
+    async fn read_folders_opens_the_approved_folder_and_nothing_else() {
+        let (_d, ctx) = fresh_ctx();
+        if !seatbelt(&ctx.cfg) {
+            return;
+        }
+        let theirs = tempfile::Builder::new().prefix("heron-read-folders-").tempdir_in(dirs::home_dir().unwrap()).unwrap();
+        let theirs = dunce::canonicalize(theirs.path()).unwrap();
+        let (yes, no) = (theirs.join("yes"), theirs.join("no"));
+        for dir in [&yes, &no, &yes.join(".ssh"), &ctx.cfg.home] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let own = ctx.cfg.home.join("config.toml");
+        for (file, text) in [(yes.join("a.txt"), "OPEN"), (no.join("b.txt"), "SHUT"), (yes.join(".ssh/id_ed25519"), "SHUT"), (yes.join("server.key"), "SHUT"), (own.clone(), "SHUT")] {
+            std::fs::write(file, text).unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(no.join("b.txt"), yes.join("link.txt")).unwrap();
+        let args = |file: &std::path::Path| json!({"command": format!("cat '{}'", file.display()), "read_folders": [yes.display().to_string()]});
+        assert!(run(&args(&yes.join("a.txt")), &ctx).await.unwrap().contains("OPEN"));
+        for shut in [no.join("b.txt"), yes.join("link.txt"), yes.join(".ssh/id_ed25519"), yes.join("server.key"), own] {
+            let said = run(&args(&shut), &ctx).await.unwrap();
+            assert!(!said.contains("SHUT") && said.contains("Operation not permitted"), "{}: {said}", shut.display());
+        }
+        // The yes was for that command: the next one without it is refused again.
+        let next = run(&json!({"command": format!("cat '{}'", yes.join("a.txt").display())}), &ctx).await.unwrap();
+        assert!(!next.contains("OPEN"), "{next}");
+    }
+
     #[test]
     fn no_approval_opens_the_whole_home_or_herons_own_data() {
         let (_d, ctx) = fresh_ctx();
