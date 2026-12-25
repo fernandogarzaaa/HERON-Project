@@ -239,7 +239,7 @@ impl McpClient {
             .env_clear()
             .envs(plan.env.iter().cloned());
         #[cfg(unix)]
-        cmd.process_group(0);
+        crate::util::own_session(cmd.as_std_mut());
         let mut child = cmd
             .spawn()
             .with_context(|| format!("could not start MCP server '{name}' ({})", cfg.command))?;
