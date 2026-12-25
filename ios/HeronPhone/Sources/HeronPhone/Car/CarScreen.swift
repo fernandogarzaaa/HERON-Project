@@ -23,8 +23,10 @@ final class CarScreen: NSObject, CPInterfaceControllerDelegate {
     /// Who is on the voice screen's picture.
     private var whom = "heron"
     private var isHere = false
+    /// Counts how often the app came up, so that following from an earlier time ends.
+    private var visit = 0
     private var listed: [PhoneModel.Callable] = []
-    private var faces: [String: (look: AgentLook, picture: UIImage)] = [:]
+    private var faces: [String: (look: AgentLook, picture: UIImage?)] = [:]
     private var drawing: Task<Void, Never>?
 
     private var call: PhoneCall { stage.call }
@@ -38,8 +40,9 @@ final class CarScreen: NSObject, CPInterfaceControllerDelegate {
 
     /// The driver opened the app. It is for talking, so it calls Heron at once.
     func open() {
-        enter()
+        // Nothing can stand over the list before it is there.
         isMoving = true
+        enter()
         Task {
             _ = try? await controller.setRootTemplate(list, animated: false)
             isMoving = false
@@ -52,8 +55,9 @@ final class CarScreen: NSObject, CPInterfaceControllerDelegate {
         guard !isHere else { return }
         isHere = true
         stage.show(.car)
+        visit += 1
         update()
-        follow()
+        follow(visit)
     }
 
     func leave() {
@@ -111,14 +115,14 @@ final class CarScreen: NSObject, CPInterfaceControllerDelegate {
     // MARK: Following the call
 
     /// Calls `update` after each change of what it reads.
-    private func follow() {
+    private func follow(_ visit: Int) {
         withObservationTracking {
             _ = (model.callable, model.looks, call.isOn, call.isConnecting, call.phase, call.isMuted, call.note)
         } onChange: { [weak self] in
             Task { @MainActor in
-                guard let self, self.isHere else { return }
+                guard let self, self.isHere, self.visit == visit else { return }
                 self.update()
-                self.follow()
+                self.follow(visit)
             }
         }
     }
@@ -156,8 +160,10 @@ final class CarScreen: NSObject, CPInterfaceControllerDelegate {
             for one in missing {
                 guard let self, !Task.isCancelled else { break }
                 let look = model.look(of: one.id)
-                guard let drawn = await AvatarPicture.load(look: look, pixels: 270) else { continue }
-                faces[one.id] = (look, UIImage(cgImage: drawn, scale: 3, orientation: .up))
+                let drawn = await AvatarPicture.load(look: look, pixels: 270)
+                guard !Task.isCancelled else { break }
+                // Also kept when it can't be drawn, so it isn't tried forever.
+                faces[one.id] = (look, drawn.map { UIImage(cgImage: $0, scale: 3, orientation: .up) })
             }
             guard let self else { return }
             drawing = nil

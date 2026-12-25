@@ -241,7 +241,9 @@ async fn switched_off_every_tool_is_described_and_results_are_left_alone() {
     let turns = [("hi", vec![Call("shell", noisy), Say("ok")])];
     let r = run(dir.path(), off(), &turns).await;
     let names: Vec<_> = r.sent[0].tools.iter().map(|t| t["function"]["name"].as_str().unwrap().to_string()).collect();
-    assert!(r.agent.tools.names().iter().all(|n| names.contains(n) || n == heron::computers::TOOL) && !names.contains(&LOAD_TOOLS.to_string()));
+    // Offered only when there is another computer, and on a call held on a phone.
+    let elsewhere = [heron::computers::TOOL, heron::tools::show_card::TOOL];
+    assert!(r.agent.tools.names().iter().all(|n| names.contains(n) || elsewhere.contains(&n.as_str())) && !names.contains(&LOAD_TOOLS.to_string()));
     assert!(r.session.messages.iter().any(|m| m.role == "tool" && m.text().contains("a\na\na\na\na")));
     assert_eq!(ledger::on(&r.agent.store, &heron::usage::day_key(chrono::Local::now().date_naive())), Default::default());
 }
