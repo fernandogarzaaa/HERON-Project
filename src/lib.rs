@@ -97,6 +97,7 @@ pub mod server_tls;
 pub mod session_search;
 pub mod skills;
 mod shell_read;
+pub mod slips;
 pub mod slopguard;
 pub mod slack_bot;
 pub mod snapshot;
