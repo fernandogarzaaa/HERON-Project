@@ -186,9 +186,10 @@ fn look(value: &Value) -> Option<crate::looks::Look> {
     look.validate().ok().map(|()| look)
 }
 
-/// A voice this Heron has. Never the owner's own.
+/// A voice every Heron has. Never one copied from a person: of Pocket's voices, only those it comes with.
 fn voice(voice: Option<&AgentVoice>) -> Option<AgentVoice> {
-    voice.filter(|v| !crate::voices::is_owner_clone(v) && crate::voices::validate_voice(v, false).is_ok()).cloned()
+    use crate::voices::{pocket_voices, POCKET};
+    voice.filter(|v| (v.engine.trim() != POCKET || pocket_voices().contains(&v.voice_id.trim())) && crate::voices::validate_voice(v, false).is_ok()).cloned()
 }
 
 fn tidy_bot(bot: Bot) -> Result<Bot> {
@@ -846,6 +847,20 @@ mod tests {
         let mut names = BTreeSet::new();
         look_at(&json!(out), &mut names);
         assert!(names.contains("Jansen Bakerys"), "{names:?}");
+    }
+
+    #[test]
+    fn a_voice_copied_from_a_person_stays_out_both_ways() {
+        for id in ["owner", "clone-ab12", " clone-ab12"] {
+            let copied = AgentVoice { engine: "pocket".into(), voice_id: id.into() };
+            assert_eq!(voice(Some(&copied)), None);
+            let (out, _) = outgoing(Thing::Bot(Box::new(Bot { voice: Some(copied.clone()), ..bot() })), None).unwrap();
+            assert!(out.json()["bot"]["voice"].is_null(), "{id}");
+            let mut file = out.json();
+            file["bot"]["voice"] = json!(copied);
+            let Thing::Bot(b) = Thing::read(&file.to_string()).unwrap() else { panic!() };
+            assert_eq!(b.voice, None, "{id}");
+        }
     }
 
     #[test]
