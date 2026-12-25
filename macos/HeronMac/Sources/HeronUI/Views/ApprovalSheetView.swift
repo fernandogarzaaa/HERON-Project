@@ -14,6 +14,8 @@ public enum ApprovalCopy {
             default: return "\(verb) \(fileName(r)) outside your working folder?"
             }
         case "shell", "run_command": return r.isHighRisk ? "Run a risky command on this Mac?" : "Run a command on this Mac?"
+        case "create_artifact": return "Keep a new artifact?"
+        case "update_artifact": return "Change an artifact?"
         case "send_email": return "Send an email?"
         case "draft_email": return "Open an email draft in your mail app?"
         case "read_file", "list_dir", "search_files", "find_files":
@@ -66,6 +68,10 @@ public enum ApprovalCopy {
         if r.tool == "draft_email" {
             return [Impact(symbol: "envelope", text: "Opens a draft in your mail app. Heron doesn't send it."),
                     Impact(symbol: "hand.tap", text: "Nothing is sent until you press Send there. Close the draft to throw it away.")]
+        }
+        if r.tool == "create_artifact" || r.tool == "update_artifact" {
+            return [Impact(symbol: "square.on.square", text: "Heron keeps it under Artifacts. No file is changed."),
+                    Impact(symbol: "arrow.uturn.backward", text: r.tool == "create_artifact" ? "You can delete it afterwards." : "The version from before this run is kept, and you can restore it.")]
         }
         switch r.risk {
         case "write":

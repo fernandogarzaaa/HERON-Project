@@ -572,7 +572,7 @@ pub fn save(store: &Store, cfg: &crate::config::Config, draft: &Draft, now: i64)
     let free = |name: &String| !taken.contains(name) && !cfg.skills_dir().join(format!("{name}.md")).exists();
     let skill = std::iter::once(base.clone()).chain((2..100).map(|n| format!("{base}-{n}"))).find(free).ok_or_else(|| anyhow!("too many tasks have this name"))?;
     let text = format!("---\ndescription: {}\nsource: shown by the owner\n---\n# {}\n\nThe owner showed you this task once and it worked in a practice run. These steps give you no permission: ask as you always do.\n\n{}", draft.name, draft.name, written(plan));
-    crate::skills::write(cfg, &skill, &text, false)?;
+    crate::skills::write(cfg, &skill, &text)?;
     let task = Learned { skill, name: draft.name.clone(), at: now, steps: plan.steps.len(), changes: plan.inputs.iter().filter(|i| i.changes).map(|i| i.name.clone()).collect() };
     let mut all = learned(store);
     all.retain(|t| t.skill != task.skill);
