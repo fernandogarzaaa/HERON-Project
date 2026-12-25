@@ -277,14 +277,21 @@ fn desktop_only_tool(tool: &str) -> bool {
     DESKTOP_TOOLS.contains(&tool)
 }
 
-/// Same rule as `telegram::remote_approvable`: a phone may allow a local note or a
-/// workspace file, once, from a clean turn. Anything else waits at the Mac.
-pub fn remote_may_approve(effect: Effect, tainted: bool, args: &Value) -> bool {
-    if tainted || effect.high() {
+/// Heron's own notes and tasks: what another device may add or change with a yes of its own. A list,
+/// so that a new tool waits at the Mac until someone decides otherwise. What runs later
+/// ([`crate::agents::LATER_WORK`]) or takes such work away is the owner's to allow at the Mac: it
+/// runs under the background mode, which no device's ceiling limits.
+const REMOTE_NOTES: &[&str] = &["remember", "forget", "task_add", "task_update", "save_meeting_notes"];
+
+/// What another device may allow once: a local note, or a file inside the working folder, from a run
+/// that read no outside content. Everything else is approved at the Mac.
+pub fn remote_may_approve(tool: &str, effect: Effect, tainted: bool, args: &Value) -> bool {
+    let later_work = crate::agents::LATER_WORK.contains(&tool) || tool == "schedule_remove";
+    if tainted || later_work || effect.high() || desktop_only_tool(tool) {
         return false;
     }
     match effect {
-        Effect::LocalStateWrite => true,
+        Effect::LocalStateWrite => REMOTE_NOTES.contains(&tool),
         Effect::WorkspaceWrite => args.get("path").and_then(Value::as_str).is_none_or(|path| !path.split(['/', '\\']).any(|part| part == "..")),
         Effect::LocalRead | Effect::SensitiveRead | Effect::SensitiveWrite | Effect::ProcessExec | Effect::NetworkRead | Effect::NetworkEgress | Effect::ExternalWrite | Effect::Privileged | Effect::OutsideRead | Effect::Refused | Effect::Forbidden => false,
     }
@@ -750,18 +757,18 @@ mod tests {
     }
 
     #[test]
-    fn remote_approval_rule_matches_the_phone() {
-        let samples = [
-            (Effect::LocalStateWrite, false, serde_json::json!({})),
-            (Effect::WorkspaceWrite, false, serde_json::json!({"path": "notes.md"})),
-            (Effect::WorkspaceWrite, false, serde_json::json!({"path": "../etc/passwd"})),
-            (Effect::WorkspaceWrite, true, serde_json::json!({"path": "notes.md"})),
-            (Effect::Privileged, false, serde_json::json!({})),
-            (Effect::ProcessExec, false, serde_json::json!({})),
-            (Effect::SensitiveRead, false, serde_json::json!({})),
-        ];
-        for (effect, tainted, args) in samples {
-            assert_eq!(remote_may_approve(effect, tainted, &args), crate::telegram::remote_approvable(effect, tainted, &args), "{effect:?} tainted {tainted}");
+    fn another_device_allows_notes_and_files_and_never_later_work() {
+        let none = serde_json::json!({});
+        let file = |path: &str| serde_json::json!({ "path": path });
+        assert!(remote_may_approve("remember", Effect::LocalStateWrite, false, &none));
+        assert!(remote_may_approve("write_file", Effect::WorkspaceWrite, false, &file("notes.md")));
+        assert!(!remote_may_approve("write_file", Effect::WorkspaceWrite, false, &file("../etc/passwd")));
+        assert!(!remote_may_approve("write_file", Effect::WorkspaceWrite, true, &file("notes.md")));
+        for tool in crate::agents::LATER_WORK.into_iter().chain(["schedule_remove", "a_tool_added_later"]) {
+            assert!(!remote_may_approve(tool, Effect::LocalStateWrite, false, &none), "{tool}");
+        }
+        for effect in Effect::ALL.into_iter().filter(|e| !matches!(e, Effect::LocalStateWrite | Effect::WorkspaceWrite)) {
+            assert!(!remote_may_approve("remember", effect, false, &none), "{effect:?}");
         }
     }
 

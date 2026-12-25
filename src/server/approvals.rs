@@ -156,7 +156,7 @@ pub(super) async fn answer_approval(State(st): super::S, peer: Option<axum::Exte
                     let risk = crate::permissions::Effect::ALL.into_iter().find(|e| e.label() == p.risk);
                     let args = serde_json::from_str(&p.args).unwrap_or(Value::Null);
                     risk.is_some_and(|risk| {
-                        crate::telegram::remote_approvable(risk, p.tainted, &args) && {
+                        !crate::tools::card::is_cut(&p.detail) && crate::telegram::remote_approvable(&p.tool, risk, p.tainted, &args) && {
                             // The call is decided again under the phone ceiling: a parked call the ceiling
                             // would refuse (read-only, say) cannot be let through by a tap on the phone.
                             let ctx = st.app.agent(Arc::new(crate::permissions::DenyAll)).tool_ctx(&p.session_id);
@@ -169,6 +169,12 @@ pub(super) async fn answer_approval(State(st): super::S, peer: Option<axum::Exte
                 if !allowed {
                     return Err(super::auth::approve_at_the_mac());
                 }
+            }
+            // The yes names the card it was given to. Another window may still show an older one.
+            let card = b.get("card").and_then(|c| c.as_str()).unwrap_or_default().to_string();
+            if st.app.store.get_approval(id).is_some_and(|p| p.status == "new" && p.card != card) {
+                let why = if card.is_empty() { "Heron can't tell which question this answers. Load the list again, then allow or dismiss it.".into() } else { crate::app::ApprovalChanged.to_string() };
+                return Err(super::ApiError(StatusCode::CONFLICT, why));
             }
             if let Some(tx) = crate::telegram::take_phone_turn(&st.app, id) {
                 // The turn was stopped (`stop`, `off`) and its task is gone: nobody is waiting, so
@@ -189,13 +195,15 @@ pub(super) async fn answer_approval(State(st): super::S, peer: Option<axum::Exte
             }
             match tokio::spawn({
             let app = st.app.clone();
-            async move { app.run_parked(id).await }
+            async move { app.run_parked_as_shown(id, Some(&card)).await }
         })
         .await
         .unwrap_or_else(|e| Err(anyhow::anyhow!("the approved action stopped unexpectedly: {e}")))
         {
             Ok(result) => Ok(Json(json!({"result": result}))),
             // As for `/api/chat` (Q15): the request stays waiting until the notice is accepted.
+            // It waits again, with a card that says what it would do now.
+            Err(e) if e.downcast_ref::<crate::app::ApprovalChanged>().is_some() => Err(super::ApiError(StatusCode::CONFLICT, e.to_string())),
             Err(e) if e.downcast_ref::<crate::risk_notice::RiskNoticeNotAccepted>().is_some() => Err(super::ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into())),
             Err(e) => Err(e.into()),
         }

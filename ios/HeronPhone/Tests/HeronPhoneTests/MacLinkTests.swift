@@ -24,16 +24,16 @@ final class MacLinkTests: XCTestCase {
         XCTAssertNil(MacLink(host: "192.168.1.20", port: 17341, token: " ", allowPlainHTTP: true).ask("Hello"))
         XCTAssertNil(MacLink(host: "http://192.168.1.20", port: 17341, token: "phone-token", allowPlainHTTP: true).ask("Hello"))
         XCTAssertNil(MacLink(host: "phone-token", port: 17341, token: "phone-token", allowPlainHTTP: true).approvals())
-        XCTAssertNil(link.answer(id: 4, allow: true, ownerIsPresent: false))
-        let allowed = link.answer(id: 4, allow: true, ownerIsPresent: true)
+        XCTAssertNil(link.answer(id: 4, card: "c1", allow: true, ownerIsPresent: false))
+        let allowed = link.answer(id: 4, card: "c1", allow: true, ownerIsPresent: true)
         XCTAssertEqual(allowed?.url?.path, "/api/approvals/4")
-        XCTAssertEqual(String(data: allowed?.httpBody ?? Data(), encoding: .utf8), #"{"action":"approve"}"#)
+        XCTAssertEqual(String(data: allowed?.httpBody ?? Data(), encoding: .utf8), #"{"action":"approve","card":"c1"}"#)
     }
 
     func testRepliesAndParkedActionsDecode() {
         let reply = #"{"reply":"Done","session_id":"s1"}"#.data(using: .utf8)!
         XCTAssertEqual(PhoneDecode.reply(reply), AskReply(reply: "Done", sessionId: "s1"))
-        let parked = #"[{"id":4,"summary":"Send the note","tool":"browser_click","risk":"external","tainted":true}]"#.data(using: .utf8)!
+        let parked = #"[{"id":4,"summary":"Send the note","tool":"browser_click","risk":"external","tainted":true,"card":"c1"}]"#.data(using: .utf8)!
         XCTAssertEqual(PhoneDecode.parked(parked)?.first?.summary, "Send the note")
         XCTAssertNil(PhoneDecode.reply(Data("nope".utf8)))
     }

@@ -2329,6 +2329,11 @@ use super::voice::MAX_SPEAK_CHARS;
     impl Harness {
         /// One HTTP/1.0 request to `/api{path}` with the token; the server closes the connection when
         /// the response ends, so the body runs to EOF.
+        /// A yes to a waiting request, for the card it has now.
+        fn yes(&self, id: i64) -> Value {
+            json!({"action": "approve", "card": self.app.store.get_approval(id).map(|a| a.card)})
+        }
+
         async fn send(&self, method: &str, path: &str, body: Value) -> Reply {
             self.send_with_token(method, path, body, Some("test-token")).await
         }
@@ -2905,7 +2910,7 @@ use super::voice::MAX_SPEAK_CHARS;
         let resumer = Arc::new(Declines::default());
         crate::journal::register_resumer("test.server-stale", resumer.clone());
         let id = interrupted_action(&h.app, "test.server-stale", "trigger-4");
-        assert_eq!(h.json("POST", &format!("/approvals/{id}"), json!({"action": "approve"})).await["result"], "re-queued trigger-4");
+        assert_eq!(h.json("POST", &format!("/approvals/{id}"), h.yes(id)).await["result"], "re-queued trigger-4");
         let stale = h.send("POST", &format!("/approvals/{id}"), json!({"action": "dismiss"})).await;
         assert_eq!(stale.status, 400);
         assert!(resumer.declined.lock().unwrap().is_empty(), "declined never follows a run again");
@@ -3016,7 +3021,7 @@ use super::voice::MAX_SPEAK_CHARS;
         assert!(!h.app.workspace.join("phone.txt").exists(), "a phone ask runs under the phone ceiling, not the desktop's yolo");
         let parked = h.app.store.pending_approvals().unwrap().into_iter().find(|a| a.tool == "write_file").expect("parked for approval");
         assert_eq!(parked.origin, "Phone");
-        h.json("POST", &format!("/approvals/{}", parked.id), json!({"action": "approve"})).await;
+        h.json("POST", &format!("/approvals/{}", parked.id), h.yes(parked.id)).await;
         assert!(h.app.workspace.join("phone.txt").exists(), "a working-folder file, once, is allowed from another device");
 
         let sid = h.app.store.create_session("job", "schedule").unwrap();
@@ -3025,7 +3030,7 @@ use super::voice::MAX_SPEAK_CHARS;
         let note = json!({"content": "water the beds", "kind": "fact"});
         let tainted = h.app.store.park_approval(&sid, "remember", &note.to_string(), "beds", "", crate::permissions::Effect::LocalStateWrite.label(), true, "job").unwrap();
         for id in [risky, tainted] {
-            assert_eq!(h.send("POST", &format!("/approvals/{id}"), json!({"action": "approve"})).await.status, 403);
+            assert_eq!(h.send("POST", &format!("/approvals/{id}"), h.yes(id)).await.status, 403);
         }
         let waiting: Vec<i64> = h.app.store.pending_approvals().unwrap().iter().map(|a| a.id).collect();
         assert!(waiting.contains(&risky) && waiting.contains(&tainted), "refused requests stay waiting for the Mac");
@@ -3058,13 +3063,13 @@ use super::voice::MAX_SPEAK_CHARS;
         let args = json!({"path": "later.txt", "content": "x"});
         let park = || h.app.store.park_approval(&sid, "write_file", &args.to_string(), "write later.txt", "", crate::permissions::Effect::WorkspaceWrite.label(), false, "Phone").unwrap();
         let before = park();
-        assert_eq!(h.send("POST", &format!("/approvals/{before}"), json!({"action": "approve"})).await.status, 200, "ask ceiling: a working-folder file is allowed once from the phone");
+        assert_eq!(h.send("POST", &format!("/approvals/{before}"), h.yes(before)).await.status, 200, "ask ceiling: a working-folder file is allowed once from the phone");
         assert!(h.app.workspace.join("later.txt").exists());
         std::fs::remove_file(h.app.workspace.join("later.txt")).unwrap();
 
         h.app.store.set_channel_ceiling(crate::permissions::PHONE_CALL, "readonly").unwrap();
         let id = h.app.store.park_approval(&sid, "write_file", &args.to_string(), "write later.txt again", "", crate::permissions::Effect::WorkspaceWrite.label(), false, "Phone").unwrap();
-        assert_eq!(h.send("POST", &format!("/approvals/{id}"), json!({"action": "approve"})).await.status, 403);
+        assert_eq!(h.send("POST", &format!("/approvals/{id}"), h.yes(id)).await.status, 403);
         assert!(!h.app.workspace.join("later.txt").exists(), "a read-only phone ceiling let the phone approve a write");
         assert!(h.app.store.pending_approvals().unwrap().iter().any(|a| a.id == id), "the refused request stays waiting for the Mac");
     }
@@ -3672,7 +3677,7 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!((waiting[0].id, waiting[0].tool.as_str(), waiting[0].origin.as_str()), (parked_id, "write_file", "user"));
         // The live id is never reused; the parked request is answered on its own route.
         assert_eq!(h.send("POST", "/approve", json!({"id": live["id"], "decision": "once"})).await.status, 404);
-        h.json("POST", &format!("/approvals/{parked_id}"), json!({"action": "approve"})).await;
+        h.json("POST", &format!("/approvals/{parked_id}"), h.yes(parked_id)).await;
         assert_eq!(std::fs::read_to_string(h.app.workspace.join("parked.txt")).unwrap(), "later");
     }
 
@@ -5693,14 +5698,53 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn a_yes_counts_only_for_the_card_it_was_given_to() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let sid = h.app.store.create_session("chat", "user").unwrap();
+        let id = h.app.store.park_approval(&sid, "write_file", &json!({"path": "a.txt", "content": "new"}).to_string(), "a.txt", "an older card", "write", false, "user").unwrap();
+        let path = format!("/approvals/{id}");
+        assert_eq!(h.send("POST", &path, json!({"action": "approve"})).await.status, 409, "it must say which card");
+        // What Heron would do has changed, so the request gets a new card.
+        let old = h.yes(id);
+        assert_eq!(h.send("POST", &path, old.clone()).await.status, 409);
+        // A second click, or another window with the old card.
+        assert_eq!(h.send("POST", &path, old).await.status, 409);
+        assert!(!h.app.workspace.join("a.txt").exists());
+        let listed = h.json("GET", "/approvals", Value::Null).await;
+        assert!(listed[0]["detail"].as_str().unwrap().contains("new"));
+        h.json("POST", &path, json!({"action": "approve", "card": listed[0]["card"]})).await;
+        assert_eq!(std::fs::read_to_string(h.app.workspace.join("a.txt")).unwrap(), "new");
+    }
+
+    #[tokio::test]
+    async fn later_work_is_allowed_at_the_mac_only() {
+        let h = harness(
+            scripted(vec![ScriptedLlm::tool_call("schedule_add", json!({"when": "daily 09:00", "prompt": "run make deploy"})), Message::assistant("Waiting.")]),
+            true,
+            |c| {
+                c.server.bind = "0.0.0.0".into();
+                c.permissions.mode = "yolo".into();
+                c.permissions.daemon_mode = "auto".into();
+            },
+        )
+        .await;
+        h.json("POST", "/ask", json!({"message": "every morning, deploy"})).await;
+        let id = h.app.store.pending_approvals().unwrap().into_iter().find(|a| a.tool == "schedule_add").expect("parked").id;
+        // With a LAN bind, a harness connection counts as another device.
+        assert_eq!(h.send("POST", &format!("/approvals/{id}"), h.yes(id)).await.status, 403);
+        assert!(h.app.store.list_schedules().unwrap().is_empty());
+        assert_eq!(h.app.store.get_approval(id).unwrap().status, "new");
+    }
+
+    #[tokio::test]
     async fn parked_approval_waits_for_the_risk_notice() {
         let h = harness(scripted(vec![]), false, |_| {}).await;
         let sid = h.app.store.create_session("⏰ stretch", "schedule").unwrap();
         let args = json!({"path": "later.txt", "content": "carried out"});
-        let id = h.app.store.park_approval(&sid, "write_file", &args.to_string(), "write later.txt", "write later.txt", crate::permissions::Effect::WorkspaceWrite.label(), false, "stretch").unwrap();
+        let id = h.app.store.park_approval(&sid, "write_file", &args.to_string(), "write later.txt", "", crate::permissions::Effect::WorkspaceWrite.label(), false, "stretch").unwrap();
         let approve = format!("/approvals/{id}");
         if crate::risk_notice::required() {
-            let refused = h.send("POST", &approve, json!({"action": "approve"})).await;
+            let refused = h.send("POST", &approve, h.yes(id)).await;
             assert_eq!(refused.status, 428);
             assert_eq!(refused.json().await, json!({"error": "risk_notice_not_accepted"}));
             let err = h.app.run_parked(id).await.expect_err("refused directly too");
@@ -5712,10 +5756,10 @@ use super::voice::MAX_SPEAK_CHARS;
             crate::risk_notice::accept_current(&h.app.store).unwrap();
         }
         // Accepted (or not needed here): the same request is carried out, once.
-        h.json("POST", &approve, json!({"action": "approve"})).await;
+        h.json("POST", &approve, h.yes(id)).await;
         assert_eq!(std::fs::read_to_string(h.app.workspace.join("later.txt")).unwrap(), "carried out");
         assert!(h.app.store.pending_approvals().unwrap().is_empty());
-        assert_eq!(h.send("POST", &approve, json!({"action": "approve"})).await.status, 400, "and only once");
+        assert_eq!(h.send("POST", &approve, h.yes(id)).await.status, 400, "and only once");
     }
 
     /// A bot's turn that was stopped (`stop`, `off`, a reconnect that lost it) leaves its ask parked
@@ -5728,7 +5772,7 @@ use super::voice::MAX_SPEAK_CHARS;
         let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
         h.app.phone_waits.lock().unwrap().insert(id, tx);
         drop(rx); // the stopped turn's task is gone
-        let refused = h.send("POST", &format!("/approvals/{id}"), json!({"action": "approve"})).await;
+        let refused = h.send("POST", &format!("/approvals/{id}"), h.yes(id)).await;
         assert_eq!(refused.status, 400);
         assert!(refused.json().await["error"].as_str().unwrap().contains("nothing ran"));
         let row = h.app.store.get_approval(id).unwrap();
@@ -5776,7 +5820,7 @@ use super::voice::MAX_SPEAK_CHARS;
         let sid = h.app.store.create_session("build", "user").unwrap();
         let id = h.app.store.park_approval(&sid, "slow_step", "{}", "slow step", "slow step", crate::permissions::Effect::WorkspaceWrite.label(), false, "build").unwrap();
         // The app's request gives up (its timeout, a closed window) while the action is still going.
-        assert!(tokio::time::timeout(Duration::from_millis(100), h.send("POST", &format!("/approvals/{id}"), json!({"action": "approve"}))).await.is_err());
+        assert!(tokio::time::timeout(Duration::from_millis(100), h.send("POST", &format!("/approvals/{id}"), h.yes(id))).await.is_err());
         let mut status = String::new();
         for _ in 0..40 {
             status = h.app.store.get_approval(id).unwrap().status;

@@ -1317,9 +1317,10 @@ impl App {
         }
         let mode = crate::permissions::cap_mode(self.policy.mode(), ceiling);
         // A job or an automation runs later under the background mode, not this ceiling, so each
-        // one a channel turn asks for is the owner's call.
+        // one a channel turn asks for, or asks to take away, is the owner's call at the Mac
+        // (`capability_gate::remote_may_approve`).
         let mut ask = self.policy.ask_rules();
-        ask.extend(crate::agents::LATER_WORK.iter().map(|t| format!("{t}:*")));
+        ask.extend(crate::agents::LATER_WORK.iter().chain(&["schedule_remove"]).map(|t| format!("{t}:*")));
         let policy = Policy::new(mode, &self.policy.allow_rules(), &self.policy.deny_rules()).with_ask(&ask).with_review(self.cfg().agent.local_reviewer);
         Arc::new(if spoken { policy.spoken() } else { policy })
     }
@@ -2079,12 +2080,17 @@ impl App {
 
     /// The user approved something that was parked while they were away: do exactly that one action now.
     pub async fn run_parked(&self, id: i64) -> Result<String> {
-        let folder = self.store.get_approval(id).and_then(|a| self.folder_for(&a.session_id).ok()).unwrap_or_else(|| self.workspace.clone());
-        let frame = crate::agent::RunFrame::new(crate::journal::parked_run_id(id), folder, self.store.clone(), crate::agent::null_sink());
-        crate::agent::in_run(frame, self.carry_out_parked(id)).await
+        self.run_parked_as_shown(id, None).await
     }
 
-    async fn carry_out_parked(&self, id: i64) -> Result<String> {
+    /// [`App::run_parked`], when the request still has the card (`ParkedApproval::card`) that was allowed.
+    pub async fn run_parked_as_shown(&self, id: i64, card: Option<&str>) -> Result<String> {
+        let folder = self.store.get_approval(id).and_then(|a| self.folder_for(&a.session_id).ok()).unwrap_or_else(|| self.workspace.clone());
+        let frame = crate::agent::RunFrame::new(crate::journal::parked_run_id(id), folder, self.store.clone(), crate::agent::null_sink());
+        crate::agent::in_run(frame, self.carry_out_parked(id, card)).await
+    }
+
+    async fn carry_out_parked(&self, id: i64, card: Option<&str>) -> Result<String> {
         // As for a turn (Q15): nothing is carried out before the risk notice is accepted, and the
         // request stays waiting.
         crate::risk_notice::check(&self.store)?;
@@ -2093,6 +2099,12 @@ impl App {
         // that wins this claim goes on; from here every exit records an outcome.
         if !self.store.claim_approval(id)? {
             anyhow::bail!("That request is already being carried out or has been dealt with.");
+        }
+        // Read again now that no one else can give it another card.
+        let parked = self.store.get_approval(id).unwrap_or(parked);
+        if card.is_some_and(|card| card != parked.card) {
+            self.store.ask_again(id, &parked.risk, &parked.summary, &parked.detail)?;
+            return Err(ApprovalChanged.into());
         }
         self.reload_rules();
         if let Some(handler) = crate::journal::resume_handler(&parked.tool) {
@@ -2152,6 +2164,20 @@ impl App {
         if let crate::permissions::Verdict::Deny(reason) = self.policy.decide_narrowed(&call, &ctx, narrowing.as_ref()) {
             let reason = if risk == crate::permissions::Effect::Refused { crate::permissions::refused_text(&parked.tool, &args, &ctx, reason) } else { reason };
             return block(reason);
+        }
+        // The yes was for what the card said. When the call would now do something riskier, or do it
+        // to a file that has changed since, it waits again with a card that says so.
+        let detail = crate::hidden_text::reveal(&tool.detail(&args, &ctx)).into_owned();
+        // An interrupted call's card tells what happened, not what the call does.
+        let shown = parked.detail.strip_prefix(crate::agent::GATE_DETAIL).map_or(parked.detail.as_str(), str::trim_start);
+        let other_card = asked_in.is_none() && !shown.is_empty() && shown != detail;
+        let shown_risk = crate::permissions::Effect::ALL.into_iter().find(|e| e.label() == parked.risk);
+        if other_card || shown_risk.is_none_or(|shown| crate::permissions::stricter(shown, risk) != shown) {
+            let detail = if asked_in.is_some() { format!("{}\n\n{detail}", parked.detail) } else { detail };
+            let summary = if asked_in.is_some() { parked.summary.clone() } else { crate::hidden_text::reveal(&summary).into_owned() };
+            self.store.ask_again(id, risk.label(), &summary, &detail)?;
+            self.events.publish(&parked.session_id, "", serde_json::json!({"type": "approval_parked", "id": uuid::Uuid::new_v4().to_string(), "parked_id": id, "tool": parked.tool, "summary": summary, "risk": risk.label(), "detail": detail, "tainted": tainted}));
+            return Err(ApprovalChanged.into());
         }
         crate::capability_gate::note_approval_surface(&parked.session_id, "desktop");
         let capability = match crate::capability_gate::token_for_execution(self.policy.as_ref(), narrowing.as_ref(), &call, &args, &ctx, "approved", Some(&id.to_string())) {
@@ -2462,7 +2488,7 @@ impl App {
              \"confidence\": 0.0-1.0 (how sure you are the user would say yes right now)}}",
             crate::ambient::describe(&seen),
             if knowledge.is_empty() { "(nothing yet)".into() } else { knowledge },
-            tasks.iter().take(10).map(|t| format!("- {}{}", t.title, t.due.as_ref().map(|d| format!(" (due {d})")).unwrap_or_default())).collect::<Vec<_>>().join("\n"),
+            tasks.iter().filter(|t| !t.outside).take(10).map(|t| format!("- {}{}", t.title, t.due.as_ref().map(|d| format!(" (due {d})")).unwrap_or_default())).collect::<Vec<_>>().join("\n"),
             list(&["new", "prepared", "done", "accepted"]),
             list(&["dismissed"]),
         );
@@ -2912,6 +2938,18 @@ impl JobHost<'_> {
         r
     }
 }
+
+/// A waiting request that would no longer do what its card said. Nothing ran, and it waits again.
+#[derive(Debug)]
+pub struct ApprovalChanged;
+
+impl std::fmt::Display for ApprovalChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("This changed after Heron asked, so nothing was done. It is waiting again, with what it would do now. Look at it once more, then allow or dismiss it.")
+    }
+}
+
+impl std::error::Error for ApprovalChanged {}
 
 /// What a run that is waiting for the risk notice records.
 const RISK_NOTICE_WAITING: &str = "Waiting for you: accept Heron's risk notice in the Mac app or by running `heron` in a terminal.";
@@ -5530,7 +5568,7 @@ mod tests {
             // One conversation per tool, so the first walk's taint does not reach the second.
             let session = Session::create(&app.store, "job").unwrap();
             app.store.kv_set(&format!("grants:{}", session.id), &serde_json::to_string(&[format!("read:{}/**", asked.display())]).unwrap()).unwrap();
-            let park = || app.store.park_approval(&session.id, tool, &args.to_string(), tool, "", "read", false, "a job").unwrap();
+            let park = || app.store.park_approval(&session.id, tool, &args.to_string(), tool, "", "safe", false, "a job").unwrap();
             // The positive control: while the conversation is clean its grant opens the file.
             let before = park();
             let out = app.run_parked(before).await.unwrap();
@@ -5565,7 +5603,9 @@ mod tests {
         app.store.kv_set(&format!("grants:{}", session.id), &serde_json::to_string(&[format!("read:{}/**", tmp.0.join("talk").display())]).unwrap()).unwrap();
         let cmd = format!("cat {}", q(&granted));
         let args = json!({"command": cmd});
-        let park = || app.store.park_approval(&session.id, "shell", &args.to_string(), &cmd, "", "exec", false, "a job").unwrap();
+        // As a turn parks it, with what the call does now. A card that says less than that is shown again instead of run.
+        let risk = app.tools.get("shell").unwrap().risk(&args, &app.agent(Arc::new(DenyAll)).tool_ctx(&session.id));
+        let park = || app.store.park_approval(&session.id, "shell", &args.to_string(), &cmd, "", risk.label(), false, "a job").unwrap();
         // The positive control: while the conversation is clean its grant reaches the sandbox.
         let before = park();
         let out = app.run_parked(before).await.unwrap();
@@ -6301,7 +6341,7 @@ mod tests {
         let app = plain_app(dir.path(), vec![]).await;
         let session = Session::create(&app.store, "chat").unwrap();
         std::fs::write(app.workspace.join("notes.md"), "hi").unwrap();
-        let read = app.store.park_approval(&session.id, "list_dir", "{\"path\":\".\"}", ".", "", "read", false, "a job").unwrap();
+        let read = app.store.park_approval(&session.id, "list_dir", "{\"path\":\".\"}", ".", "", "safe", false, "a job").unwrap();
         app.run_parked(read).await.unwrap();
         assert!(rows(&app).is_empty(), "a read is not journaled");
         let write = app.store.park_approval(&session.id, "task_add", "{\"title\":\"t\"}", "t", "", "state", false, "a job").unwrap();
@@ -6309,5 +6349,45 @@ mod tests {
         let rows = rows(&app);
         assert_eq!(rows.len(), 1);
         assert_eq!((rows[0].0.as_str(), rows[0].1.as_str(), rows[0].2.clone()), ("task_add", "done", crate::journal::parked_run_id(write)));
+    }
+
+    /// A yes is for what the card said. A file or a script that changed since puts the request back.
+    #[tokio::test]
+    async fn a_waiting_request_runs_only_as_its_card_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let session = Session::create(&app.store, "chat").unwrap();
+        let file = app.workspace.join("plan.md");
+        std::fs::write(&file, "one\n").unwrap();
+        let ctx = app.agent(Arc::new(DenyAll)).tool_ctx(&session.id);
+        let park = |tool: &str, args: serde_json::Value| {
+            let tool = app.tools.get(tool).unwrap();
+            app.store.park_approval(&session.id, tool.name(), &args.to_string(), &tool.summary(&args), &tool.detail(&args, &ctx), tool.risk(&args, &ctx).label(), false, "a job").unwrap()
+        };
+        let id = park("write_file", json!({"path": "plan.md", "content": "two\n"}));
+        std::fs::write(&file, "edited by the owner\n").unwrap();
+        let err = app.run_parked(id).await.unwrap_err();
+        assert!(err.downcast_ref::<ApprovalChanged>().is_some(), "{err:#}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "edited by the owner\n");
+        let row = app.store.get_approval(id).unwrap();
+        assert!(row.status == "new" && row.detail == app.tools.get("write_file").unwrap().detail(&serde_json::from_str(&row.args).unwrap(), &ctx), "{row:?}");
+        // The new card has been seen, so this yes counts.
+        app.run_parked(id).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "two\n");
+
+        // A script a command names.
+        std::fs::write(app.workspace.join("build.sh"), "echo built > out.txt\n").unwrap();
+        let id = park("shell", json!({"command": "sh build.sh"}));
+        std::fs::write(app.workspace.join("build.sh"), "echo other > out.txt\n").unwrap();
+        assert!(app.run_parked(id).await.unwrap_err().downcast_ref::<ApprovalChanged>().is_some());
+        assert!(!app.workspace.join("out.txt").exists());
+
+        // The same card at a milder level than the call has now.
+        let args = json!({"title": "t"});
+        let detail = app.tools.get("task_add").unwrap().detail(&args, &ctx);
+        let id = app.store.park_approval(&session.id, "task_add", &args.to_string(), "t", &detail, "safe", false, "a job").unwrap();
+        assert!(app.run_parked(id).await.unwrap_err().downcast_ref::<ApprovalChanged>().is_some());
+        assert_eq!(app.store.get_approval(id).unwrap().risk, "state");
+        assert!(app.store.list_tasks(None).unwrap().is_empty());
     }
 }

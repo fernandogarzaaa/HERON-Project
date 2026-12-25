@@ -1,6 +1,7 @@
 //! Tool abstraction and registry. A tool declares its own risk per call so the
 //! policy layer can decide without knowing tool internals.
 
+pub mod card;
 pub mod dev_server;
 pub mod fs;
 pub mod mail_draft;
