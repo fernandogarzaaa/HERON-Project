@@ -95,6 +95,20 @@ final class WatchTests: XCTestCase {
         XCTAssertEqual(probe.wordReads, 2, "a window without a title may be a private one")
     }
 
+    func testTypingInATerminalIsNeverHeard() async {
+        for bundle in ["com.apple.Terminal", "com.microsoft.VSCode", "com.apple.ScreenSharing", "com.jetbrains.pycharm"] {
+            let probe = FakeProbe(), watcher = Watcher(probe: probe)
+            let on = WatchSettings(apps: true, keys: true)
+            probe.show(FrontWindow(app: "App", bundle: bundle, title: "Window"))
+            await watcher.look(on, now: 100)
+            XCTAssertFalse(probe.isListening, bundle)
+            probe.type("hunter2")
+            await watcher.look(on, now: 105)
+            let seen = await watcher.take()
+            XCTAssertEqual(seen.map(\.typed), [""], "the visit is kept, without what was typed")
+        }
+    }
+
     func testTypingCountsOnlyWhileOneAllowedWindowStaysInFront() async {
         let probe = FakeProbe(), watcher = Watcher(probe: probe)
         let on = WatchSettings(keys: true)

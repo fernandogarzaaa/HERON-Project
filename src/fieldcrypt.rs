@@ -11,10 +11,9 @@ use base64::Engine;
 
 const PREFIX: &str = "enc1:";
 
+/// Always encrypts, also text that itself begins with the cipher prefix. A caller going over stored
+/// values that may already be sealed asks [`is_sealed`] first.
 pub fn seal(key_hex: &str, plain: &str) -> Result<String, ()> {
-    if plain.starts_with(PREFIX) {
-        return Ok(plain.to_string());
-    }
     Sealer::new(key_hex)?.seal(plain)
 }
 
@@ -43,12 +42,10 @@ impl Sealer {
         Ok(Sealer { cipher: Aes256Gcm::new_from_slice(&key).map_err(|_| ())? })
     }
 
+    /// Always encrypts, as [`seal`] does.
     pub fn seal(&self, plain: &str) -> Result<String, ()> {
-        if plain.starts_with(PREFIX) {
-            return Ok(plain.to_string());
-        }
         let mut nonce_bytes = [0u8; 12];
-        nonce_bytes.copy_from_slice(&uuid::Uuid::new_v4().as_bytes()[..12]);
+        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut nonce_bytes).map_err(|_| ())?;
         let ct = self.cipher.encrypt(Nonce::from_slice(&nonce_bytes), plain.as_bytes()).map_err(|_| ())?;
         let mut packed = nonce_bytes.to_vec();
         packed.extend(ct);
@@ -121,7 +118,7 @@ mod tests {
         assert!(by_sealer.starts_with(PREFIX));
         assert_eq!(open(&key, &by_sealer), "book the ferry");
         assert_eq!(sealer.open(&seal(&key, "book the ferry").unwrap()), "book the ferry");
-        assert_eq!(sealer.seal(&by_sealer).unwrap(), by_sealer, "a sealed value is not sealed twice");
+        assert_eq!(sealer.open(&sealer.open(&sealer.seal(&by_sealer).unwrap())), "book the ferry", "it always encrypts, as seal does");
         for odd in ["plain text", "enc1:", "enc1:not base64!", "enc1:AAAA"] {
             assert_eq!(sealer.open(odd), open(&key, odd), "{odd}");
             assert_eq!(sealer.open(odd), odd);
@@ -132,6 +129,17 @@ mod tests {
         assert_eq!(sealer.try_open(&by_sealer).as_deref(), Ok("book the ferry"));
         assert_eq!(sealer.try_open("plain text").as_deref(), Ok("plain text"));
         assert!(Sealer::new("short").is_err());
+    }
+
+    #[test]
+    fn text_that_begins_like_sealed_text_is_sealed_too() {
+        let key = "11".repeat(32);
+        let plain = "enc1: is how the note starts";
+        let sealed = seal(&key, plain).unwrap();
+        assert!(is_sealed(&sealed) && !sealed.contains("note"));
+        assert_eq!(open(&key, &sealed), plain);
+        assert_eq!(try_open(&key, &sealed), Ok(plain.to_string()));
+        assert_ne!(seal(&key, plain).unwrap(), sealed, "a new nonce each time");
     }
 
     #[test]

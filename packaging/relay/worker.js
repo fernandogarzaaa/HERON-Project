@@ -23,7 +23,7 @@ export default {
       if (request.method !== "POST") return reply(405, { error: "Use POST." });
       return await route(request, env);
     } catch (error) {
-      if (error instanceof Refused) return reply(error.status, { error: error.message });
+      if (error instanceof Refused) return reply(error.status, { error: error.message }, error.headers);
       console.error(`relay error: ${error?.name}: ${error?.message}`);
       return reply(500, { error: "The relay failed. Try again later." });
     }

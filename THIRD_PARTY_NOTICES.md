@@ -11,7 +11,7 @@ These parts keep their own licenses. The [license](LICENSE) does not change them
 | Pronunciation dictionaries of [misaki](https://github.com/hexgrad/misaki), through the Rust library [misaki-rs](https://github.com/MicheleYin/misaki-rs) | Built into the Mac app's core | Apache 2.0 for the dictionaries, MIT for the library |
 | [Sparkle](https://github.com/sparkle-project/Sparkle) 2.10.1, which updates the app | Mac app | MIT and the licenses below |
 | [ONNX Runtime](https://github.com/microsoft/onnxruntime), which runs the voice model | Built into the Mac app | MIT, below |
-| Rust libraries | Built into every version; the full list is in `Cargo.lock` | Each has its own license, mostly MIT or Apache 2.0. `option-ext` and `smartstring` are under the [Mozilla Public License 2.0](https://www.mozilla.org/MPL/2.0/) and used unchanged; their source code is on [crates.io](https://crates.io) |
+| Rust libraries | Built into every version; the full list is in `Cargo.lock` | Each has its own license, mostly MIT or Apache 2.0. `cssparser`, `dtoa-short`, `option-ext` and `smartstring` are under the [Mozilla Public License 2.0](https://www.mozilla.org/MPL/2.0/) and used unchanged; their source code is on [crates.io](https://crates.io) |
 
 The text of the Apache License 2.0 is in [LICENSE-APACHE](LICENSE-APACHE).
 

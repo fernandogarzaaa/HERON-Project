@@ -162,7 +162,13 @@ impl Store {
             let (id, ts, session, tool, args, decision, result, provider, cli_version, version, hash, tainted) = row?;
             let args = self.open_text(&args);
             let result = self.open_text(&result);
-            let Some(hash) = hash else { continue };
+            let Some(hash) = hash else {
+                // Entries from before the log had hashes come first. One after a hashed entry was put in later.
+                if checked == 0 {
+                    continue;
+                }
+                return Ok(AuditChain { entries: checked, hash: prev, broken_at: Some(id) });
+            };
             if tainted != 0 && version.unwrap_or(1) < AUDIT_HASH_VERSION {
                 // Entries from before version 3 were never marked, so a mark on one was added later.
                 return Ok(AuditChain { entries: checked, hash: prev, broken_at: Some(id) });
