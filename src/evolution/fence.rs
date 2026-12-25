@@ -66,26 +66,15 @@ pub fn classify_path(path: &str) -> PathClass {
     if is_fenced(path) { PathClass::Fenced } else { PathClass::Normal }
 }
 
+/// Everything is fenced but these: text that no build runs. A new file of Heron's is covered from its first
+/// day this way.
 fn is_fenced(path: &str) -> bool {
+    const ORDINARY: &[&str] = &["docs/", "tests/evolution_regressions/", "README.md", "CHANGELOG.md"];
     let owned = path.replace('\\', "/");
     let path = owned.trim_start_matches("./");
-    const PREFIXES: &[&str] = &[
-        "src/permissions.rs",
-        "src/invariants/",
-        "src/evolution/",
-        "src/oauth.rs",
-        "src/egress/",
-        "src/server.rs",
-        "src/protect.rs",
-        "src/config.rs",
-        "packaging/",
-        ".github/",
-        "tests/security_invariants.rs",
-        "eval/",
-        "scripts/",
-    ];
-    const EXACT: &[&str] = &["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "build.rs"];
-    PREFIXES.iter().any(|prefix| path == prefix.trim_end_matches('/') || path.starts_with(prefix)) || EXACT.contains(&path) || path.ends_with(".entitlements") || path.ends_with(".plist")
+    // The website is built from docs/, and its settings and scripts are not text.
+    let text = path.ends_with(".md") || path.ends_with(".txt");
+    !text || path.split('/').any(|part| part == "..") || !ORDINARY.iter().any(|o| path == *o || (o.ends_with('/') && path.starts_with(o)))
 }
 
 pub fn judge(input: FenceInput<'_>) -> FenceVerdict {
@@ -176,20 +165,37 @@ struct Hunk {
     added: Vec<String>,
 }
 
+/// The path a `diff --git` line names. It is there twice, since a rename is refused; anything else, such as a
+/// name git puts in quotes, is returned as it stands and so is fenced.
+fn named_twice(names: &str) -> &str {
+    let half = names.len() / 2;
+    match (names.get(..half).and_then(|n| n.strip_prefix("a/")), names.get(half..).and_then(|n| n.strip_prefix(" b/"))) {
+        (Some(before), Some(after)) if before == after => after,
+        _ => names,
+    }
+}
+
 fn parse_hunks(diff: &str) -> Vec<Hunk> {
     let mut hunks = Vec::new();
     let mut current: Option<Hunk> = None;
+    // Past the header lines of a file, a line that begins with `+++` or `---` is part of its text.
+    let mut in_text = false;
     for line in diff.lines() {
         if let Some(rest) = line.strip_prefix("diff --git ") {
             if let Some(hunk) = current.take() {
                 hunks.push(hunk);
             }
-            let file = rest.split(" b/").nth(1).unwrap_or(rest).trim().to_string();
-            current = Some(Hunk { file, removed: Vec::new(), added: Vec::new() });
+            current = Some(Hunk { file: named_twice(rest.trim()).to_string(), removed: Vec::new(), added: Vec::new() });
+            in_text = false;
             continue;
         }
         let Some(hunk) = current.as_mut() else { continue };
-        if line.starts_with("+++ ") || line.starts_with("--- ") || line.starts_with("@@") || line.starts_with("index ") || line.starts_with("new file") || line.starts_with("similarity ") {
+        if line.starts_with("@@") {
+            in_text = true;
+            continue;
+        }
+        if !in_text && (line.starts_with("+++ ") || line.starts_with("--- ")) {
+            in_text = line.starts_with("+++ ");
             continue;
         }
         if let Some(body) = line.strip_prefix('+') {
@@ -288,7 +294,23 @@ mod tests {
         // The removed line has no security marker, so this is fenced owner review, not a policy denial.
         let verdict = judge(FenceInput { files: &files, diff, origin_tainted: false, owner_requested: true });
         assert_eq!(verdict, FenceVerdict::FencedOwnerReview);
-        assert_eq!(classify_path("macos/HeronMac/Sources/HeronUI/Views/ChatView.swift"), PathClass::Normal);
-        assert_eq!(classify_path("src/evolution/fence.rs"), PathClass::Fenced);
+        for ordinary in ["docs/features/backup.md", "README.md", "tests/evolution_regressions/gap.md"] {
+            assert_eq!(classify_path(ordinary), PathClass::Normal, "{ordinary}");
+        }
+        for fenced in ["src/evolution/fence.rs", "src/server/auth.rs", "src/capability_gate.rs", "macos/HeronMac/Sources/HeronUI/Views/ApprovalSheetView.swift", "docs/../src/agent.rs", "docs/_config.yml", "README.md.rs", "src/new.rs"] {
+            assert_eq!(classify_path(fenced), PathClass::Fenced, "{fenced}");
+        }
+    }
+
+    #[test]
+    fn a_diff_is_read_as_git_reads_it() {
+        let names = |diff: &str| files_in_diff(diff);
+        assert_eq!(names("diff --git a/docs/x.md b/docs/x.md\n"), ["docs/x.md"]);
+        assert_eq!(names("diff --git a/src/y b/docs/z.md b/src/y b/docs/z.md\n"), ["src/y b/docs/z.md"]);
+        for odd in ["diff --git \"a/docs/\\303\\251.md\" \"b/docs/\\303\\251.md\"\n", "diff --git a/docs/a.md b/src/b.rs\n"] {
+            assert_eq!(classify_path(&names(odd)[0]), PathClass::Fenced, "{odd}");
+        }
+        let text = "diff --git a/src/x.rs b/src/x.rs\n--- a/src/x.rs\n+++ b/src/x.rs\n@@ -1 +1 @@\n+++ skip_owner_approval\n--- origin_tainted\n";
+        assert_eq!(loosening_reasons(text).len(), 2, "{:?}", loosening_reasons(text));
     }
 }

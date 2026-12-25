@@ -449,7 +449,7 @@ fn call_steps<'a>(steps: &'a [Step], out: &mut Vec<(&'a str, Call<'a>)>) {
 /// elsewhere.
 pub fn needs(app: &App, workflow: &Workflow) -> Vec<Need> {
     // Imported content is outside content: the context is tainted, as a run of it would be.
-    let ctx = crate::tools::ToolCtx { workspace: app.workspace.clone(), store: app.store.clone(), memory: app.memory.clone(), session_id: "recipe-preview".into(), cfg: app.cfg(), tainted: std::sync::Arc::new(true.into()), seen_urls: Default::default() };
+    let ctx = crate::tools::ToolCtx { workspace: app.workspace.clone(), store: app.store.clone(), memory: app.memory.clone(), session_id: "recipe-preview".into(), cfg: app.cfg(), tainted: std::sync::Arc::new(true.into()), seen_urls: Default::default(), from_phone: false };
     let mut calls = vec![];
     call_steps(&workflow.steps, &mut calls);
     calls
@@ -543,8 +543,8 @@ pub fn import(app: &App, filled: &Filled, check: &str) -> Result<i64> {
     let workflow = opts.store_with(&filled.workflow)?;
     let id = match when_of(&filled.when)? {
         When::Trigger(trigger) => {
-            if trigger.starts_with("@email") && app.cfg().sources.email.is_none() {
-                bail!("connect your email first, then this recipe can react to new messages");
+            if let Some(why) = crate::sources::trigger_problem(&app.cfg(), &app.store, &trigger) {
+                bail!("{why}");
             }
             app.store.add_automation_off(&filled.name, &trigger, None, &workflow, NO_GRANTS)?
         }
@@ -899,7 +899,7 @@ args = { url = "[[url]]" }
         // The policy an imported recipe's run gets (`App::job_work`, no grants), after `web_search`.
         let cfg = app.cfg();
         let policy = Policy::new(Mode::parse(&cfg.permissions.daemon_mode).unwrap(), &cfg.permissions.allow, &[]);
-        let mut ctx = crate::tools::ToolCtx { workspace: app.workspace.clone(), store: app.store.clone(), memory: app.memory.clone(), session_id: String::new(), cfg: cfg.clone(), tainted: std::sync::Arc::new(true.into()), seen_urls: Default::default() };
+        let mut ctx = crate::tools::ToolCtx { workspace: app.workspace.clone(), store: app.store.clone(), memory: app.memory.clone(), session_id: String::new(), cfg: cfg.clone(), tainted: std::sync::Arc::new(true.into()), seen_urls: Default::default(), from_phone: false };
         ctx.session_id = app.store.create_session("⚙ digest", crate::agent::Origin::Automation.as_str()).unwrap();
         let StepKind::Tool { tool, args } = &filled.workflow.steps.iter().find(|s| s.id == "todo").unwrap().kind else { panic!() };
         let t = app.tools.get(tool).unwrap();

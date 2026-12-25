@@ -92,6 +92,8 @@ public struct ElementInfo: Sendable, Equatable, Codable {
     public var onScreen: Bool
     /// Inside an open or save panel.
     public var inFilePanel: Bool
+    /// Inside a sheet or a dialog.
+    public var inDialog: Bool
     /// An item of the Services submenu.
     public var inServicesMenu: Bool
     /// Indexes of ancestors (for keeping the focused element's parents in a capped list).
@@ -99,7 +101,7 @@ public struct ElementInfo: Sendable, Equatable, Codable {
 
     public init(n: Int, role: String, subrole: String = "", label: String = "", identifier: String = "", description: String = "",
                 value: String = "", frame: CGRect = .zero, actions: [String] = [], focused: Bool = false, onScreen: Bool = true,
-                inFilePanel: Bool = false, inServicesMenu: Bool = false, parent: Int? = nil) {
+                inFilePanel: Bool = false, inDialog: Bool = false, inServicesMenu: Bool = false, parent: Int? = nil) {
         self.n = n
         self.role = role
         self.subrole = subrole
@@ -112,13 +114,14 @@ public struct ElementInfo: Sendable, Equatable, Codable {
         self.focused = focused
         self.onScreen = onScreen
         self.inFilePanel = inFilePanel
+        self.inDialog = inDialog
         self.inServicesMenu = inServicesMenu
         self.parent = parent
     }
 
     enum CodingKeys: String, CodingKey {
         case n, role, subrole, label, identifier, description, value, frame, actions, focused
-        case onScreen = "on_screen", inFilePanel = "in_file_panel", inServicesMenu = "in_services_menu", parent
+        case onScreen = "on_screen", inFilePanel = "in_file_panel", inDialog = "in_dialog", inServicesMenu = "in_services_menu", parent
     }
 
     public init(from decoder: Decoder) throws {
@@ -136,6 +139,7 @@ public struct ElementInfo: Sendable, Equatable, Codable {
         focused = try c.decodeIfPresent(Bool.self, forKey: .focused) ?? false
         onScreen = try c.decodeIfPresent(Bool.self, forKey: .onScreen) ?? true
         inFilePanel = try c.decodeIfPresent(Bool.self, forKey: .inFilePanel) ?? false
+        inDialog = try c.decodeIfPresent(Bool.self, forKey: .inDialog) ?? false
         inServicesMenu = try c.decodeIfPresent(Bool.self, forKey: .inServicesMenu) ?? false
         parent = try c.decodeIfPresent(Int.self, forKey: .parent)
     }
@@ -154,6 +158,7 @@ public struct ElementInfo: Sendable, Equatable, Codable {
         try c.encode(focused, forKey: .focused)
         try c.encode(onScreen, forKey: .onScreen)
         try c.encode(inFilePanel, forKey: .inFilePanel)
+        try c.encode(inDialog, forKey: .inDialog)
         try c.encode(inServicesMenu, forKey: .inServicesMenu)
         try c.encodeIfPresent(parent, forKey: .parent)
     }

@@ -14,7 +14,7 @@ pub mod pdf;
 pub mod pptx;
 
 use super::fs::{read_risk, shown, write_risk, write_with_checkpoint};
-use super::{arg_str, opt_str, schema, FnTool, ToolCtx};
+use super::{arg_str, card, opt_str, schema, FnTool, ToolCtx};
 use crate::permissions::{resolve_path, stricter, Effect};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
@@ -89,12 +89,11 @@ fn summary(args: &Value) -> String {
 
 fn detail(args: &Value, ctx: &ToolCtx) -> String {
     let path = resolve_path(&ctx.workspace, &summary(args));
-    let verb = if path.exists() { "Replace" } else { "Create" };
+    let verb = card::version(&path).map_or("Create".into(), |v| format!("Replace (now at version {v})"));
     let from = match (opt_str(args, "source"), opt_str(args, "markdown")) {
-        (Some(source), _) => format!("from {source}"),
+        (Some(source), _) => format!("from {source}{}", card::version(&resolve_path(&ctx.workspace, source)).map(|v| format!(" (now at version {v})")).unwrap_or_default()),
         (_, Some(md)) => {
-            let head: String = md.lines().take(12).collect::<Vec<_>>().join("\n");
-            format!("from Markdown ({} bytes)\n{head}{}", md.len(), if md.lines().count() > 12 { "\n…" } else { "" })
+            format!("from Markdown ({} bytes)\n{}", md.len(), card::whole(md))
         }
         _ => String::new(),
     };
@@ -117,6 +116,11 @@ async fn make(args: &Value, ctx: &ToolCtx, allowed: &[Format]) -> Result<String>
         bail!("the output would replace its own source");
     }
     let title = opt_str(args, "title").map(str::to_string).unwrap_or_else(|| path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+    let (md, title) = if format == Format::Pdf { (pdf::plain(&md).into_owned(), pdf::plain(&title).into_owned()) } else { (md, title) };
+    let missing = if format == Format::Pdf { pdf::missing(&format!("{md}{title}")) } else { String::new() };
+    if !missing.is_empty() {
+        bail!("Heron's PDFs only have the letters of Western European languages, so these can't be shown: {}. Nothing was written. Make a Word document (.docx) instead, or leave them out", missing.chars().take(20).map(String::from).collect::<Vec<_>>().join(" "));
+    }
     let bytes = render(&md, format, &title)?;
     let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::FsWrite, &crate::capability_gate::target_of("create_document", args), ctx)?;
     if let Some(parent) = path.parent() {
@@ -146,7 +150,7 @@ pub fn tools() -> Vec<FnTool> {
     vec![
         FnTool {
             name: "create_document",
-            description: "Make a Word document (.docx) or a PDF (.pdf) from Markdown: headings, paragraphs, bold, italic, code, lists, quotes and rules. To edit one, change its Markdown (keep it in a .md file) and make it again. The previous file is checkpointed and can be undone.",
+            description: "Make a Word document (.docx) or a PDF (.pdf, Western European letters only; use .docx for other alphabets and emoji) from Markdown: headings, paragraphs, bold, italic, code, lists, quotes and rules. To edit one, change its Markdown (keep it in a .md file) and make it again. The previous file is checkpointed and can be undone.",
             parameters: params("Output file, ending in .docx or .pdf"),
             summary,
             risk,
@@ -184,7 +188,7 @@ mod tests {
         std::fs::create_dir_all(&ws).unwrap();
         std::fs::create_dir_all(&cfg.home).unwrap();
         let store = crate::store::Store::in_memory().unwrap();
-        ToolCtx { workspace: dunce::canonicalize(&ws).unwrap(), memory: crate::memory::Memory::new(store.clone(), None), store, session_id: "s".into(), cfg: std::sync::Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default() }
+        ToolCtx { workspace: dunce::canonicalize(&ws).unwrap(), memory: crate::memory::Memory::new(store.clone(), None), store, session_id: "s".into(), cfg: std::sync::Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default(), from_phone: false }
     }
 
     #[tokio::test]

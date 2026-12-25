@@ -191,11 +191,16 @@ impl EvolutionPaths {
     pub fn from_config(cfg: &crate::config::Config) -> Self {
         let home = cfg.home.clone();
         let bundle = if cfg.evolution.bundle_path.trim().is_empty() {
-            home.join("evolution/current/Heron.app")
+            Self::own_bundle(&home)
         } else {
             std::path::PathBuf::from(&cfg.evolution.bundle_path)
         };
         EvolutionPaths { home, repo: std::path::PathBuf::from(&cfg.evolution.repo_path), bundle }
+    }
+
+    /// The bundle Heron keeps for itself when the settings name none. Nothing starts it.
+    pub fn own_bundle(home: &std::path::Path) -> std::path::PathBuf {
+        home.join("evolution/current/Heron.app")
     }
 
     pub fn evolution_dir(&self) -> std::path::PathBuf {

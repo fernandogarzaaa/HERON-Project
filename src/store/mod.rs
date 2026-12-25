@@ -17,6 +17,7 @@ mod kv;
 pub mod waiting;
 mod organism;
 mod evolution;
+pub mod finished;
 mod intelligence;
 #[cfg(test)]
 mod invariants;
@@ -25,7 +26,7 @@ pub use intelligence::{all_satisfied, Immutable, TaskBusy};
 pub use migrations::SCHEMA_VERSION;
 pub use pool::{backup_dir, damaged_database_guidance};
 pub use messages::{SessionFlag, SessionInfo};
-pub use memory::MemoryItem;
+pub use memory::{ForgottenMemory, MemoryItem};
 pub use tasks::Task;
 pub use approvals::ParkedApproval;
 pub use schedules::Schedule;
@@ -66,6 +67,8 @@ pub struct Store {
     path: Option<PathBuf>,
     /// The live permission policy of the app that owns this store (see [`Store::live_policy`]).
     live_policy: Arc<std::sync::RwLock<std::sync::Weak<crate::permissions::Policy>>>,
+    /// The app that owns this store (see [`Store::live_app`]).
+    live_app: Arc<std::sync::RwLock<std::sync::Weak<crate::app::App>>>,
     /// Bumped when a fact's vector or visibility changes. Shared by every clone of this store.
     embed_generation: Arc<AtomicU64>,
     /// Decoded embedding rows for one embedder, confirmed-filter, and vector length.
@@ -257,8 +260,15 @@ fn message_id(reference: &str) -> Option<String> {
 /// transaction, so another Heron process on the same database cannot chain from the same row in
 /// between.
 fn append_audit(db: &mut Connection, row: &AuditRow) -> Result<()> {
-    let args = seal_on(db, row.args);
-    let result = seal_on(db, row.result);
+    // When the text cannot be sealed, the entry is still written, so the log keeps its record that
+    // the action happened. What it did and returned is replaced by a note, never stored as plain
+    // text, and the hash covers the entry as stored, so the chain still checks.
+    let sealed = seal_on(db, row.args).and_then(|args| Ok((args, seal_on(db, row.result)?)));
+    let unsaved = AuditRow { args: AUDIT_TEXT_NOT_SAVED, result: AUDIT_TEXT_NOT_SAVED, ..*row };
+    let (row, args, result) = match sealed {
+        Ok((args, result)) => (row, args, result),
+        Err(_) => (&unsaved, AUDIT_TEXT_NOT_SAVED.to_string(), AUDIT_TEXT_NOT_SAVED.to_string()),
+    };
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let ts = now_ts();
     let prev: String = tx.query_row("SELECT COALESCE(hash,'') FROM audit ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).unwrap_or_default();
@@ -270,6 +280,9 @@ fn append_audit(db: &mut Connection, row: &AuditRow) -> Result<()> {
     tx.commit()?;
     Ok(())
 }
+
+/// Stands in an activity log entry for text that could not be encrypted when it was written.
+pub const AUDIT_TEXT_NOT_SAVED: &str = "(not saved: the database key could not be read when this was logged)";
 
 fn row_to_memory(r: &rusqlite::Row) -> rusqlite::Result<MemoryItem> {
     let source: String = r.get(8)?;
@@ -506,7 +519,9 @@ impl Store {
     /// Housekeeping for a long-running process: fold the write-ahead log back into the main file so it
     /// cannot grow without limit, and let SQLite refresh its query statistics.
     pub fn maintain(&self) -> Result<()> {
-        self.with_conn(|c| crate::journal::sql::prune(c, now_ts() - crate::journal::RETAIN_SECS))?;
+        let old = now_ts() - crate::journal::RETAIN_SECS;
+        self.with_conn(|c| crate::journal::sql::prune(c, old))?;
+        self.with_conn(|c| organism::prune(c, old))?;
         let db = self.db();
         // Statistics first (that is itself a write), then the fold, so the log ends up empty.
         db.execute_batch("PRAGMA optimize;")?;
@@ -524,6 +539,16 @@ impl Store {
     /// Make `policy` the one [`Store::live_policy`] returns, for this store and its clones.
     pub(crate) fn set_live_policy(&self, policy: &Arc<crate::permissions::Policy>) {
         *self.live_policy.write().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(policy);
+    }
+
+    /// The running app that owns this store, for a tool that changes Heron's own settings. None in a
+    /// program that only opened the database.
+    pub(crate) fn live_app(&self) -> Option<Arc<crate::app::App>> {
+        self.live_app.read().unwrap_or_else(|e| e.into_inner()).upgrade()
+    }
+
+    pub(crate) fn set_live_app(&self, app: &Arc<crate::app::App>) {
+        *self.live_app.write().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(app);
     }
 
     /// The writing connection. Reads that only look go through [`Store::read`] instead, so they do
@@ -561,13 +586,13 @@ impl Store {
     /// Run `f` on the writing connection while holding its lock, recovering a poisoned lock as
     /// [`Store::db`] does. `f` must never call a `Store` method: the lock is a `std::sync::Mutex`,
     /// which is not re-entrant, so such a call would deadlock.
-    #[allow(dead_code)]
     pub(crate) fn with_conn<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
         f(&mut self.db())
     }
 
     fn delete_session_in(tx: &rusqlite::Transaction, id: &str) -> Result<()> {
         tx.execute("UPDATE job_runs SET session_id=NULL WHERE session_id=?", [id])?;
+        tx.execute("UPDATE finished_jobs SET session_id=NULL WHERE session_id=?", [id])?;
         tx.execute("DELETE FROM session_projects WHERE session_id=?", [id])?;
         tx.execute("DELETE FROM sessions WHERE id=?", [id])?;
         for flag in [SessionFlag::Pinned, SessionFlag::Archived] {
@@ -579,13 +604,13 @@ impl Store {
         tx.execute("DELETE FROM kv WHERE k=?", [format!("tainted:{id}")])?;
         // Its folder grants and marks, and what it parked or saved, go with it. The egress ledger
         // stays beside the activity log: the database refuses changes to it.
-        for key in ["grants", "egress-gate:secret-read", "session_from", "script_only", "session_account", "session_covering", "team", "team_member", "waiting", "copy_of"] {
+        for key in ["grants", "egress-gate:secret-read", "session_from", "script_only", "session_account", "session_covering", "team", "team_phone", "team_member", "waiting", "copy_of", "words_outside"] {
             tx.execute("DELETE FROM kv WHERE k=?", [format!("{key}:{id}")])?;
         }
         for table in ["approvals", "checkpoints", "suggestions"] {
             tx.execute(&format!("DELETE FROM {table} WHERE session_id=?"), [id])?;
         }
-        Ok(())
+        organism::forget_session(tx, id)
     }
 
     /// Little-endian `f32`s, the same layout `memory::to_blob` writes.
@@ -685,7 +710,7 @@ impl Store {
             .query_map(args, |r| {
                 Ok(ParkedApproval {
                     id: r.get(0)?, ts: r.get(1)?, session_id: r.get(2)?, tool: r.get(3)?, args: r.get(4)?, summary: r.get(5)?, detail: r.get(6)?,
-                    risk: r.get(7)?, tainted: r.get::<_, i64>(8)? != 0, origin: r.get(9)?, status: r.get(10)?, result: r.get(11)?,
+                    risk: r.get(7)?, tainted: r.get::<_, i64>(8)? != 0, origin: r.get(9)?, status: r.get(10)?, result: r.get(11)?, card: String::new(),
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -696,6 +721,7 @@ impl Store {
             if let Some(result) = row.result.as_mut() {
                 *result = self.open_text(result);
             }
+            row.name_card();
             row
         }).collect())
     }
@@ -703,23 +729,48 @@ impl Store {
     fn insert_job_run(tx: &rusqlite::Transaction, schedule_id: i64, name: &str, due_at: i64) -> Result<i64> {
         tx.execute("INSERT INTO job_runs(schedule_id, name, due_at, started_at, status) VALUES (?,?,?,?,'running')", params![schedule_id, name, due_at, now_ts()])?;
         let id = tx.last_insert_rowid();
+        // Which Heron process carries it out, so another one that starts does not call it stopped.
+        tx.execute("INSERT OR REPLACE INTO kv(k,v) VALUES ('job_proc:' || ?, ?)", params![id, crate::journal::proc_id()])?;
         // Keep the last 500 finished runs. A run still in progress is never removed, however old.
         tx.execute("DELETE FROM job_runs WHERE status != 'running' AND id NOT IN (SELECT id FROM job_runs WHERE status != 'running' ORDER BY id DESC LIMIT 500)", [])?;
         Ok(id)
     }
 
-    fn text_key(&self) -> Option<String> {
-        let path = self.path.as_ref()?;
-        let home = path.parent()?;
-        crate::config::Config::database_key(home).ok()
+    /// The key that stored text is sealed with. `Ok(None)` only for a store that has no file.
+    /// A key that cannot be read is an error: the caller must not go on as if there were none.
+    fn text_key(&self) -> Result<Option<String>> {
+        let Some(home) = self.path.as_ref().and_then(|p| p.parent()) else { return Ok(None) };
+        crate::config::Config::database_key(home).map(Some)
     }
 
-    fn seal_text(&self, text: &str) -> String {
-        self.text_key().and_then(|key| crate::fieldcrypt::seal(&key, text).ok()).unwrap_or_else(|| text.to_string())
+    /// Seal text for storing. Fails rather than store plain text when the key cannot be read.
+    fn seal_text(&self, text: &str) -> Result<String> {
+        match self.text_key()? {
+            Some(key) => crate::fieldcrypt::seal(&key, text).map_err(|()| anyhow::anyhow!("could not encrypt text for the database: the database key is not usable")),
+            None => Ok(text.to_string()),
+        }
     }
 
+    /// Open stored text for showing. Text that cannot be opened comes back as stored.
     fn open_text(&self, text: &str) -> String {
-        self.text_key().map(|key| crate::fieldcrypt::open(&key, text)).unwrap_or_else(|| text.to_string())
+        self.try_open_text(text).unwrap_or_else(|_| text.to_string())
+    }
+
+    /// Open stored text. Sealed text that cannot be opened (the key cannot be read, or is not the
+    /// key it was sealed with) is an error, so nothing is decided on text that was not read.
+    fn try_open_text(&self, text: &str) -> Result<String> {
+        if !crate::fieldcrypt::is_sealed(text) {
+            return Ok(text.to_string());
+        }
+        let key = self.text_key()?.ok_or_else(|| anyhow::anyhow!("this text is encrypted and the database has no key"))?;
+        crate::fieldcrypt::try_open(&key, text).map_err(|()| anyhow::anyhow!("this text was encrypted with a different database key"))
+    }
+
+    /// Whether this computer holds the key that conversation text in the database was encrypted with.
+    /// True when there is none to read.
+    pub fn conversations_open(&self) -> bool {
+        let sealed = self.read().query_row("SELECT json FROM messages WHERE json LIKE 'enc1:%' LIMIT 1", [], |r| r.get::<_, String>(0));
+        sealed.map_or(true, |text| self.try_open_text(&text).is_ok())
     }
 
     /// Every stored mail row from `sender`, for telling copies of one mail apart.
@@ -1120,13 +1171,15 @@ mod tests {
         assert_eq!(runs.iter().filter(|r| r.0 == "slow job" && r.4 == "running").count(), 1, "the run in progress is still on record");
 
         // Heron stops. On the next start the run is marked and its notice written together.
-        let found = s.recover_interrupted_jobs("it is not known whether it finished").unwrap();
+        let found = s.recover_interrupted_jobs("it is not known whether it finished", |proc| proc == crate::journal::proc_id()).unwrap();
+        assert!(found.is_empty(), "the process that runs it is alive");
+        let found = s.recover_interrupted_jobs("it is not known whether it finished", |_| false).unwrap();
         assert_eq!(found, vec![(slow, "slow job".to_string())]);
         let notices: Vec<_> = s.inbox(true, 10).unwrap().into_iter().filter(|m| m.title == "slow job").collect();
         assert_eq!(notices.len(), 1);
         assert!(notices[0].body.contains("not known whether it finished"));
         // Starting again finds nothing new and says nothing twice.
-        assert!(s.recover_interrupted_jobs("x").unwrap().is_empty());
+        assert!(s.recover_interrupted_jobs("x", |_| false).unwrap().is_empty());
         assert_eq!(s.inbox(true, 10).unwrap().iter().filter(|m| m.title == "slow job").count(), 1);
     }
 
@@ -1267,7 +1320,7 @@ mod tests {
 
 /// Upgrades, copies and restores, tried against a database built exactly as Heron 0.1.0 built it.
 #[cfg(test)]
-mod upgrade_tests {
+pub(crate) mod upgrade_tests {
     use super::*;
 
     const RELEASED: &str = include_str!("../../tests/fixtures/schema-v0.1.0.sql");
@@ -1613,6 +1666,111 @@ mod upgrade_tests {
         assert_eq!(first, second, "a path alias must not mint a second key");
     }
 
+    /// A database whose rows were sealed with another key, as after its key was lost or replaced.
+    fn store_with_a_lost_key() -> (tempfile::TempDir, Store, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, second) = (dir.path().join("first"), dir.path().join("second"));
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let id = {
+            let s = Store::open(&first.join("heron.db")).unwrap();
+            let id = s.create_session("notes", "user").unwrap();
+            s.append_message(&id, &Message::user("book the ferry")).unwrap();
+            s.append_message(&id, &Message::user("and the hotel")).unwrap();
+            id
+        };
+        for name in ["heron.db", "heron.db-wal"] {
+            if first.join(name).exists() {
+                std::fs::copy(first.join(name), second.join(name)).unwrap();
+            }
+        }
+        (dir, Store::open(&second.join("heron.db")).unwrap(), id)
+    }
+
+    #[test]
+    fn messages_that_cannot_be_opened_are_an_error_and_are_never_rewritten_away() {
+        let (_dir, s, id) = store_with_a_lost_key();
+        let count = |s: &Store| -> i64 { s.db().query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0)).unwrap() };
+        assert_eq!(count(&s), 2);
+        assert!(s.load_messages(&id).is_err(), "an unreadable conversation must not load as an empty one");
+        assert!(s.replace_messages(&id, &[]).is_err(), "and must not be rewritten from that empty view");
+        assert!(s.replace_messages(&id, &[Message::user("a new start")]).is_err());
+        assert_eq!(count(&s), 2, "the stored messages are still there");
+    }
+
+    #[test]
+    fn a_rewrite_keeps_a_stored_message_this_version_cannot_parse() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(&dir.path().join("heron.db")).unwrap();
+        let id = s.create_session("notes", "user").unwrap();
+        s.append_message(&id, &Message::user("one")).unwrap();
+        s.db().execute("INSERT INTO messages(session_id, json, created_at) VALUES (?, ?, 1)", params![id, r#"{"a_shape":"from another version"}"#]).unwrap();
+        s.append_message(&id, &Message::user("two")).unwrap();
+        assert_eq!(s.load_messages(&id).unwrap().len(), 2);
+        s.replace_messages(&id, &[Message::user("summary")]).unwrap();
+        let texts: Vec<_> = s.load_messages(&id).unwrap().into_iter().map(|m| m.text().to_string()).collect();
+        assert_eq!(texts, vec!["summary".to_string()]);
+        let kept: i64 = s.db().query_row("SELECT COUNT(*) FROM messages WHERE json LIKE '%another version%'", [], |r| r.get(0)).unwrap();
+        assert_eq!(kept, 1, "the unreadable row is kept, not deleted");
+    }
+
+    /// A store on a file whose key is in a credential store that does not answer, as under a locked
+    /// Keychain, with one conversation that holds one message. Also the folder to make it answer again.
+    pub(crate) fn store_with_an_unreadable_key(dir: &std::path::Path) -> (Store, String, PathBuf) {
+        use crate::config::test_vault;
+        let (first, second) = (dir.join("first"), dir.join("second"));
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let id = {
+            let s = Store::open(&first.join("heron.db")).unwrap();
+            crate::risk_notice::accept_current(&s).unwrap();
+            let id = s.create_session("notes", "user").unwrap();
+            s.append_message(&id, &Message::user("before")).unwrap();
+            id
+        };
+        for name in ["heron.db", "heron.db-wal"] {
+            if first.join(name).exists() {
+                std::fs::copy(first.join(name), second.join(name)).unwrap();
+            }
+        }
+        let canonical = dunce::canonicalize(&second).unwrap();
+        test_vault::enroll(&canonical);
+        test_vault::write(&canonical, "heron_db_key", &"ab".repeat(32)).unwrap();
+        test_vault::set_unreadable(&canonical, "heron_db_key", true);
+        (Store::open(&second.join("heron.db")).unwrap(), id, canonical)
+    }
+
+    #[test]
+    fn nothing_is_stored_unencrypted_when_the_key_cannot_be_read() {
+        use crate::config::test_vault;
+        let dir = tempfile::tempdir().unwrap();
+        let (s, id, canonical) = store_with_an_unreadable_key(dir.path());
+        let second = canonical.clone();
+        assert!(s.load_messages(&id).is_err());
+        assert!(s.append_message(&id, &Message::user("a secret plan")).is_err());
+        assert!(s.park_approval(&id, "shell", "echo a secret plan", "s", "d", "exec", false, "desktop").is_err());
+        let plain: i64 = s.db().query_row("SELECT (SELECT COUNT(*) FROM messages WHERE json LIKE '%secret plan%') + (SELECT COUNT(*) FROM approvals WHERE args LIKE '%secret plan%')", [], |r| r.get(0)).unwrap();
+        assert_eq!(plain, 0, "no plain text reached the file");
+        assert!(!second.join("db.key").exists(), "and no second key was made");
+        // An action that already ran is recorded as done, with a note where its result would be.
+        s.db().execute("INSERT INTO approvals(ts, session_id, tool, args, summary, detail, risk, tainted, origin, status) VALUES (1, ?, 'shell', 'a', 's', 'd', 'exec', 0, 'desktop', 'running')", [&id]).unwrap();
+        let parked = s.db().last_insert_rowid();
+        s.resolve_approval(parked, "done", Some("a secret plan, carried out")).unwrap();
+        let (status, result): (String, String) = s.db().query_row("SELECT status, result FROM approvals WHERE id=?", [parked], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((status.as_str(), result.as_str()), ("done", AUDIT_TEXT_NOT_SAVED));
+        // The activity log keeps the entry and says its text was not saved; the chain still checks.
+        s.audit(&id, "shell", "echo a secret plan", "allowed", "a secret plan");
+        let (tool, args, result): (String, String, String) = s.db().query_row("SELECT tool, args, result FROM audit ORDER BY id DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+        assert_eq!((tool.as_str(), args.as_str(), result.as_str()), ("shell", AUDIT_TEXT_NOT_SAVED, AUDIT_TEXT_NOT_SAVED));
+        assert_eq!(s.verify_audit().unwrap().1, None);
+        // Once the key answers again, entries are sealed as before and the chain goes on.
+        test_vault::set_unreadable(&canonical, "heron_db_key", false);
+        s.audit(&id, "shell", "echo done", "allowed", "done");
+        let stored: String = s.db().query_row("SELECT args FROM audit ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).unwrap();
+        assert!(stored.starts_with("enc1:"), "{stored}");
+        assert_eq!(s.verify_audit().unwrap(), (2, None));
+    }
+
     #[test]
     fn the_egress_log_is_append_only() {
         let s = Store::in_memory().unwrap();
@@ -1749,7 +1907,7 @@ mod upgrade_tests {
         let s = Store::in_memory().unwrap();
         let text = shape(&s.db()).join("\n");
         let fingerprint: String = Sha256::digest(text.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
-        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (15, "a69e518e73316e26"), "the schema is now:\n{text}");
+        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (17, "ec3d17bbec45dcb7"), "the schema is now:\n{text}");
     }
 
     fn parked(s: &Store, n: usize) -> i64 {
@@ -2021,6 +2179,35 @@ mod upgrade_tests {
         let fresh = dir.path().join("new-computer").join("heron.db");
         assert_eq!(Store::restore(&fresh, &elsewhere).unwrap(), None);
         assert_eq!(Store::open(&fresh).unwrap().list_tasks(None).unwrap()[0].title, "Keep me");
+    }
+
+    #[test]
+    fn a_copy_from_another_computer_says_its_conversations_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(&dir.path().join("here/heron.db")).unwrap();
+        assert!(s.conversations_open(), "nothing to read");
+        let id = s.create_session("notes", "user").unwrap();
+        s.append_message(&id, &Message::user("book the ferry")).unwrap();
+        assert!(s.conversations_open());
+        let copy = s.backup(None).unwrap();
+        let there = dir.path().join("there/heron.db");
+        Store::restore(&there, &copy).unwrap();
+        assert!(!Store::open(&there).unwrap().conversations_open());
+    }
+
+    #[test]
+    fn long_runs_that_ended_a_month_ago_are_removed() {
+        let s = Store::in_memory().unwrap();
+        let old = now_ts() - crate::journal::RETAIN_SECS - 60;
+        for (id, status, at) in [("done", "completed", old), ("recent", "completed", now_ts()), ("open", "active", old)] {
+            s.db().execute("INSERT INTO persistent_runs(id,status,session_id,updated_at,body) VALUES (?,?,'s',?,'{}')", params![id, status, at]).unwrap();
+            s.db().execute("INSERT INTO feedback_iterations(run_id,session_id,n,action,observation,verdict,created_at) VALUES (?,'s',1,'','','ok',?)", params![id, old]).unwrap();
+        }
+        s.maintain().unwrap();
+        for (table, column) in [("persistent_runs", "id"), ("feedback_iterations", "run_id")] {
+            let left: Vec<String> = s.db().prepare(&format!("SELECT {column} FROM {table} ORDER BY 1")).unwrap().query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+            assert_eq!(left, ["open", "recent"], "{table}");
+        }
     }
 
     #[test]
@@ -2344,5 +2531,30 @@ mod wal_pool_tests {
         let Err(err) = Store::open(&path) else { panic!("a replaced database file was still readable") };
         let said = format!("{err:#}");
         assert!(said.contains("database"), "{said}");
+    }
+
+    #[test]
+    fn a_waiting_request_belongs_to_one_piece_of_work() {
+        let s = Store::in_memory().unwrap();
+        let park = |sid: &str, detail: &str, tainted| s.park_approval(sid, "shell", "{\"command\":\"./deploy.sh\"}", "./deploy.sh", detail, "exec", tainted, "user").unwrap();
+        let (a, b) = (s.create_session("a", "user").unwrap(), s.create_session("b", "user").unwrap());
+        let first = park(&a, "", false);
+        assert_eq!(first, park(&a, "", false), "asked twice in one conversation");
+        let marked = park(&a, "", true);
+        assert_ne!(first, marked, "outside content arrived in between");
+        assert!(s.get_approval(marked).unwrap().tainted);
+        assert_ne!(first, park(&a, "another card", false));
+        assert_ne!(first, park(&b, "", false), "another conversation");
+    }
+
+    #[test]
+    fn a_changed_request_waits_again_with_its_new_card() {
+        let s = Store::in_memory().unwrap();
+        let id = s.park_approval("a", "write_file", "{}", "old", "old card", "write", false, "user").unwrap();
+        assert!(!s.ask_again(id, "exec", "new", "new card").unwrap(), "only the one who claimed it");
+        assert!(s.claim_approval(id).unwrap());
+        assert!(s.ask_again(id, "exec", "new", "new card").unwrap());
+        let row = s.get_approval(id).unwrap();
+        assert_eq!((row.status.as_str(), row.risk.as_str(), row.summary.as_str(), row.detail.as_str()), ("new", "exec", "new", "new card"));
     }
 }

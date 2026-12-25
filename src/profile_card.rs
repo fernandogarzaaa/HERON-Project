@@ -57,8 +57,10 @@ pub fn save(store: &Store, text: &str) -> Result<String> {
         .filter(|l| !l.is_empty() && l != "Heron has no confirmed facts about you yet.")
         .take(MAX_LINES)
         .collect();
-    let current = store.list_confirmed_memories(KINDS, 200)?;
-    for memory in &current {
+    // Only what the card showed can have been removed by the person: the same list `load` reads.
+    // A confirmed memory beyond those lines was never on screen, and stays.
+    let shown = store.list_confirmed_memories(KINDS, MAX_LINES)?;
+    for memory in &shown {
         let line = one_line(&memory.content);
         if !line.is_empty() && !wanted.iter().any(|w| w == &line) {
             let _ = store.retire_memory(memory.id);
@@ -131,5 +133,27 @@ mod tests {
         let dropped = save(&store, "Prefers the morning ferry").unwrap();
         assert!(!dropped.contains("Ada"), "{dropped}");
         assert!(load(&store).unwrap().contains("morning ferry"));
+    }
+
+    #[test]
+    fn saving_the_card_keeps_the_memories_it_had_no_room_to_show() {
+        let store = Store::in_memory().unwrap();
+        for n in 0..(MAX_LINES + 25) {
+            store.insert_memory("preference", &format!("Preference number {n}"), "", 0.5, "user", None, true, "").unwrap();
+        }
+        let before = store.list_confirmed_memories(KINDS, 200).unwrap().len();
+        assert_eq!(before, MAX_LINES + 25);
+        let card = load(&store).unwrap();
+        assert_eq!(card.lines().count(), MAX_LINES);
+        // Saved unchanged: nothing is lost.
+        save(&store, &card).unwrap();
+        assert_eq!(store.list_confirmed_memories(KINDS, 200).unwrap().len(), before);
+        // One shown line removed: exactly that memory goes.
+        let removed = card.lines().next().unwrap().to_string();
+        let edited: String = card.lines().skip(1).collect::<Vec<_>>().join("\n");
+        save(&store, &edited).unwrap();
+        let after = store.list_confirmed_memories(KINDS, 200).unwrap();
+        assert_eq!(after.len(), before - 1);
+        assert!(!after.iter().any(|m| m.content == removed));
     }
 }

@@ -1,5 +1,6 @@
 import SceneKit
 import simd
+import HeronAvatar
 import HeronCore
 
 /// The whole scene: the room, the agents in it and the camera. It is told what each agent is doing and never decides that
@@ -84,8 +85,12 @@ final class OfficeStage {
         }
     }
 
-    init(night: Bool, still: Bool) {
+    /// Bodies are there at once, for a still picture. Otherwise they are built away from the main thread and appear when ready.
+    private let drawsAtOnce: Bool
+
+    init(night: Bool, still: Bool, drawsAtOnce: Bool = false) {
         self.night = night
+        self.drawsAtOnce = drawsAtOnce
         self.still = still
         room = OfficeRoom(rows: 2, night: night)
         let lens = SCNCamera()
@@ -110,6 +115,7 @@ final class OfficeStage {
         light.zFar = 40
         sun.light = light
         scene.rootNode.addChildNode(sun)
+        AvatarCharacter.light(scene)
         settle()
         view = aim
         if !still { view.zoom = 0.72; view.yaw = 0.95 }
@@ -119,7 +125,7 @@ final class OfficeStage {
 
     private func settle() {
         scene.rootNode.addChildNode(room.node)
-        sun.light?.color = OfficeColor(night ? 0xB9CCF2 : 0xFFF3DF).nsColor
+        sun.light?.color = OfficeColor(night ? 0xB9CCF2 : 0xFFF3DF).platformColor
         sun.light?.intensity = CGFloat((night ? 0.9 : 1.75) / Float.pi * 1000)
         let middle = v3(0, 0, (OfficeRoom.back + room.front) / 2)
         sun.simdPosition = v3(5.5, 12, room.front + 3)
@@ -197,7 +203,8 @@ final class OfficeStage {
     }
 
     private func makeBody(_ look: AgentLook, id: String) -> OfficeCharacter {
-        let body = OfficeCharacter(look, night: night)
+        let body = OfficeCharacter(look, now: drawsAtOnce)
+        body.onReady = { [weak self] in self?.stale = true }
         body.root.name = "agent:" + id
         body.root.simdScale = SIMD3(repeating: Self.size)
         scene.rootNode.addChildNode(body.root)
@@ -451,7 +458,7 @@ final class OfficeStage {
             : p.agent.outside && state != .idle ? .violet : p.id == picked ? .chosen : nil
         p.halo.isHidden = ring == nil
         p.halo.simdPosition = v3(p.at.x, 0.055, p.at.y)
-        if let ring { p.halo.geometry?.firstMaterial?.diffuse.contents = ring.nsColor }
+        if let ring { p.halo.geometry?.firstMaterial?.diffuse.contents = ring.platformColor }
     }
 
     // MARK: Confetti

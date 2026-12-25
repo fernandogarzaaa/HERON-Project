@@ -35,6 +35,8 @@ pub struct Server {
     stop: Arc<Notify>,
     stopped: Arc<Notify>,
     group: Option<u32>,
+    /// What its network filter let through, where there is one.
+    reached: Option<crate::egress::ProxyLog>,
 }
 
 type Running = Mutex<HashMap<String, Vec<Server>>>;
@@ -54,6 +56,13 @@ pub fn of(session_id: &str) -> Vec<Server> {
 }
 
 impl Server {
+    /// Its output is outside text when it has fetched something.
+    fn note_outside_output(&self, ctx: &ToolCtx, args: &Value) {
+        if super::shell::may_print_outside_text(&self.command, self.reached.as_ref()) {
+            super::shell::note_outside_output(ctx, args);
+        }
+    }
+
     pub fn is_running(&self) -> bool {
         lock(&self.ended).is_none()
     }
@@ -122,7 +131,8 @@ fn other_port(output: &str, asked: u16) -> Option<u16> {
 }
 
 /// Start `command` as a server of this conversation and wait until it answers.
-pub(super) async fn start(command: &str, timeout_secs: Option<i64>, ctx: &ToolCtx) -> Result<String> {
+pub(super) async fn start(command: &str, args: &Value, ctx: &ToolCtx) -> Result<String> {
+    let timeout_secs = opt_i64(args, "timeout_secs");
     if ctx.cfg.agent.shell_target() != "host" {
         bail!("keep_running works only when commands run on this computer, not in the virtual machine");
     }
@@ -136,7 +146,7 @@ pub(super) async fn start(command: &str, timeout_secs: Option<i64>, ctx: &ToolCt
     let port = std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
     let mut started = super::shell::start(command, ctx, Some(port)).await?;
     let group = started.child.id();
-    let server = Server { port, command: command.to_string(), output: Default::default(), used: Arc::new(Mutex::new(Instant::now())), ended: Default::default(), stop: Default::default(), stopped: Default::default(), group };
+    let server = Server { port, command: command.to_string(), output: Default::default(), used: Arc::new(Mutex::new(Instant::now())), ended: Default::default(), stop: Default::default(), stopped: Default::default(), group, reached: started.proxy.as_ref().map(|p| p.log()) };
     // Its closing is what ends the group (see `END_WITH_HERON`), and waiting for a child closes it.
     let alive = started.child.stdin.take();
     let readers = [tokio::spawn(keep_output(started.child.stdout.take(), server.output.clone())), tokio::spawn(keep_output(started.child.stderr.take(), server.output.clone()))];
@@ -175,6 +185,7 @@ pub(super) async fn start(command: &str, timeout_secs: Option<i64>, ctx: &ToolCt
     while server.is_running() && began.elapsed() < wait {
         if answers(port).await {
             unfinished.0 = None;
+            server.note_outside_output(ctx, args);
             return Ok(format!(
                 "The server is running at http://localhost:{port} and keeps running. Look at it with page_check. Read its output or stop it with dev_server.\n{}",
                 server.output(2000)
@@ -184,6 +195,7 @@ pub(super) async fn start(command: &str, timeout_secs: Option<i64>, ctx: &ToolCt
     }
     let ended = lock(&server.ended).clone();
     server.stop().await;
+    server.note_outside_output(ctx, args);
     lock(all()).entry(ctx.session_id.clone()).or_default().retain(|s| s.port != port);
     let output = server.output(4000);
     let why = match (ended, other_port(&output, port)) {
@@ -253,6 +265,7 @@ async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
     if stop {
         remove(&ctx.session_id, server.port).await;
     }
+    server.note_outside_output(ctx, args);
     let output = server.output(ctx.cfg.agent.max_tool_output_chars.min(12_000));
     Ok(format!("{}\n{}", server.describe(), if output.is_empty() { "(it printed nothing)" } else { &output }))
 }

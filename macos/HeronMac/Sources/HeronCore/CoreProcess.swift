@@ -27,15 +27,17 @@ public final class CoreProcess: @unchecked Sendable {
             self.environment = environment
         }
 
-        /// The core inside the app bundle. `HERON_CLI_PATH` points a development build (`swift run`) at another binary.
+        /// The core inside the app bundle. `HERON_CLI_PATH` points a debug build (`swift run`) at another binary; a release build ignores it.
         /// The bundled Kokoro model and voice sit in `Contents/Resources/kokoro`, and the core finds them through
         /// `HERON_KOKORO_DIR` (agent-link.md §4). A development build has no such folder, so nothing is set and the
         /// core uses the files Heron downloaded.
         public static func bundled(bundle: Bundle = .main, environment: [String: String] = ProcessInfo.processInfo.environment) -> Launch {
             let kokoro = kokoroEnvironment(resources: bundle.resourceURL, environment: environment)
+            #if DEBUG
             if let path = environment["HERON_CLI_PATH"], !path.isEmpty {
                 return Launch(executable: URL(fileURLWithPath: path), environment: kokoro)
             }
+            #endif
             return Launch(executable: bundle.bundleURL.appendingPathComponent("Contents/MacOS/heron-cli"), environment: kokoro)
         }
 
@@ -68,6 +70,17 @@ public final class CoreProcess: @unchecked Sendable {
             case .running(let e), .restarted(let e): e
             case .starting, .upgrading, .stopped: nil
             }
+        }
+    }
+
+    /// How a core that crashed ended: a signal, or an exit code that isn't 0.
+    public struct BadExit: Sendable, Equatable {
+        public enum Kind: String, Sendable { case signal, exitCode = "exit_code" }
+        public var kind: Kind
+        public var number: Int
+        public init(kind: Kind, number: Int) {
+            self.kind = kind
+            self.number = number
         }
     }
 
@@ -150,6 +163,9 @@ public final class CoreProcess: @unchecked Sendable {
     private var generation = 0
     private var exits: [Date] = []
     private var stopping = false
+    private var badExit: BadExit?
+    /// The token of the core that runs now, from its endpoint line until it ends.
+    private var liveToken: String?
     private var tail: [String] = []
     private var state: Status = .starting
     private var observers: [UUID: AsyncStream<Status>.Continuation] = [:]
@@ -178,6 +194,16 @@ public final class CoreProcess: @unchecked Sendable {
             self?.lock.withLock { _ = self?.observers.removeValue(forKey: id) }
         }
         return stream
+    }
+
+    /// The last crash nobody was told about yet, once. The client passes it to the next core that runs. With an
+    /// `endpoint`, only while that core runs: word of a start can arrive after that core has crashed itself.
+    func takeBadExit(for endpoint: CoreEndpoint? = nil) -> BadExit? {
+        lock.withLock {
+            if let endpoint, endpoint.token != liveToken { return nil }
+            defer { badExit = nil }
+            return badExit
+        }
     }
 
     // MARK: Control
@@ -302,6 +328,7 @@ public final class CoreProcess: @unchecked Sendable {
             guard gen == generation, var running = current, !running.gotEndpoint else { return }
             running.gotEndpoint = true
             current = running
+            liveToken = endpoint.token
             publish(running.isRestart ? .restarted(endpoint) : .running(endpoint))
         }
     }
@@ -376,6 +403,10 @@ public final class CoreProcess: @unchecked Sendable {
             current = nil
             generation += 1 // this run is over; a late callback for it is ignored
             running.stdin?.closeFile()
+            liveToken = nil
+            if exit.reason == .uncaughtSignal || exit.status != 0 {
+                badExit = BadExit(kind: exit.reason == .uncaughtSignal ? .signal : .exitCode, number: Int(exit.status))
+            }
             let how = exit.reason == .uncaughtSignal ? "was stopped by signal \(exit.status)" : "exited with status \(exit.status)"
             recordExit(details: "Heron's core \(how).", isRestart: running.isRestart)
         }

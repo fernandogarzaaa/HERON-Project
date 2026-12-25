@@ -32,8 +32,10 @@
 *   **The `approval` event carries `tainted`, but no outside source (U4b update).** The core's `approval` event has a `tainted` flag (`src/server.rs`, recorded in `events-approval.jsonl`), so `CoreClient` decodes it. It sends no name for the outside source, so `outsideSource` stays nil on a live approval and the sheet uses its generic wording. Showing the source needs a core change, which U4b may not make.
 *   **"High risk" is the core's `high()` set plus `external` and `egress`.** The visual doc says high risk means "sends, deletes, spends, can't be undone"; the core's `high()` does not include external writes or network egress, but a sent email can't be undone.
 *   **The primary button on a high-risk sheet is named from the tool ("Send", "Delete", "Pay") and falls back to "Do it".** The doc forbids a bare "Allow" there and names no fallback.
-*   **Impact lines come from the effect label.** The doc shows examples only; the lines in `ApprovalCopy.impact` are plain-word summaries per label, and say "you can undo it" only for writes, where the core offers `/api/undo`.
-*   **Esc on a normal sheet means "Don't allow"; on a high-risk sheet Return does.** Closing a sheet without an answer would leave the run waiting, and Return must never approve a high-risk action.
+*   **Impact lines come from the effect label, and undo is promised only where there is one.** The doc shows examples only; the lines in `ApprovalCopy` are plain-word summaries per label.
+*   **Esc means "Don't allow", and Return does nothing.** Closing a sheet without an answer would leave the run waiting. No button is the default one, so allowing means choosing that button.
+*   **A long action says that there is more below.** macOS hides scroll bars until you scroll, so the sheet says how many lines there are, and repeats outside the box that a command keeps running or installs something.
+*   **Only "Don't allow" with the mouse counts in the first second.** A sheet can open while someone is typing in the message box, and in the Inbox and the office one request can follow another in the same place.
 *   **An approval for the open conversation shows as a sheet only while Chat is the visible destination.** Otherwise it goes to the Inbox feed and the sidebar count, so a sheet never opens over a screen the user isn't looking at.
 
 ### Screens
@@ -87,7 +89,6 @@
 
 ### Gaps in the core, surfaced rather than hidden
 
-*   **A single schedule can't be paused or resumed.** `POST /api/schedules/{id}` accepts only `may`. `setScheduleEnabled` throws a plain-words error instead of sending a request the core answers with 400. Pause and Resume on a schedule row therefore do nothing visible until the core grows the route (the store ignores the error, as U4a wrote it). A follow-up for the core, not this unit.
 *   **`/api/chat` has no title field.** `sendMessage(title:)` is accepted and not sent, so "Prep my day" is titled by the core from the message, not "Prep · Tue 18 Nov".
 
 ### The core process and the runtime client
@@ -97,7 +98,7 @@
 *   **Two exits within 60 seconds stop the core; exits further apart restart it each time.** The spec says "restarts once, stops after a second exit within 60 seconds"; a sliding window is the reading under which a core that runs for a week and crashes isn't treated as a crash loop. "Restart Heron's core" on the card clears the history.
 *   **A core that prints no endpoint within 20 seconds is terminated** and counts as an exit, so a hung start ends at the "core stopped" card.
 *   **Stdout and stderr are read to the end for as long as the core runs.** A pipe nobody reads fills and blocks the core. The last lines are kept and shown on the card.
-*   **`HERON_CLI_PATH` points a development build at another core binary, and `HERON_PREVIEW=1` runs on `PreviewCoreClient`.** `swift run Heron` has no `Contents/MacOS/heron-cli`; without these a development build could only show the "core stopped" card. Neither is read in a release build's normal path.
+*   **`HERON_CLI_PATH` points a development build at another core binary, and `HERON_PREVIEW=1` runs on `PreviewCoreClient`.** `swift run Heron` has no `Contents/MacOS/heron-cli`; without these a development build could only show the "core stopped" card. A release build has neither: they are compiled only into debug builds.
 
 ### Tests
 

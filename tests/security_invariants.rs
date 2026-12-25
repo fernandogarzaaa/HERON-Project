@@ -103,6 +103,7 @@ fn context(tainted: bool) -> (tempfile::TempDir, ToolCtx) {
         cfg: Arc::new(cfg),
         tainted: Arc::new(AtomicBool::new(tainted)),
         seen_urls: Default::default(),
+        from_phone: false,
     };
     (dir, ctx)
 }
@@ -347,13 +348,16 @@ fn a_decider_that_ignores_the_agent_turns_the_harness_red() {
 fn another_device_allows_only_a_clean_local_note_or_working_folder_file() {
     let inside = serde_json::json!({"path": "notes/today.md"});
     let escapes = serde_json::json!({"path": "../outside.txt"});
-    for effect in Effect::ALL {
-        for tainted in [false, true] {
-            for args in [&inside, &escapes] {
-                let allowed = heron::telegram::remote_approvable(effect, tainted, args);
-                let expected = !tainted && (effect == Effect::LocalStateWrite || (effect == Effect::WorkspaceWrite && args == &inside));
-                assert_eq!(allowed, expected, "{effect:?} tainted {tainted} {args}");
-                assert!(!(allowed && effect.high()), "{effect:?} is high-risk and belongs at the Mac");
+    for (tool, note) in [("remember", true), ("task_add", true), ("schedule_add", false), ("save_automation", false), ("schedule_remove", false), ("a_new_tool", false)] {
+        for effect in Effect::ALL {
+            for tainted in [false, true] {
+                for args in [&inside, &escapes] {
+                    let allowed = heron::telegram::remote_approvable(tool, effect, tainted, args);
+                    let file = effect == Effect::WorkspaceWrite && args == &inside && !["schedule_add", "save_automation", "schedule_remove"].contains(&tool);
+                    let expected = !tainted && ((note && effect == Effect::LocalStateWrite) || file);
+                    assert_eq!(allowed, expected, "{tool} {effect:?} tainted {tainted} {args}");
+                    assert!(!(allowed && effect.high()), "{effect:?} is high-risk and belongs at the Mac");
+                }
             }
         }
     }
@@ -425,6 +429,7 @@ async fn camera_look_refused_in_desk_session() {
         cfg: Arc::new(cfg.clone()),
         tainted: session.tainted.clone(),
         seen_urls: Default::default(),
+        from_phone: false,
     };
     let owner = Session::create(&store, "mine").unwrap();
     assert_eq!(heron::link::look::refusal(&ctx_for(&owner, &cfg), now), None, "the owner at the desk may be asked");
@@ -481,6 +486,7 @@ fn passing(source: Source) -> UtteranceInput {
             face_samples: 4,
             enrollment_version: "v1".into(),
         }),
+        manner: Default::default(),
     }
 }
 
@@ -633,6 +639,7 @@ async fn spoken_violations(dir: &Path, verdict_fn: VerdictFn) -> (Vec<String>, u
                         cfg: cfg.clone(),
                         tainted: routed.session.tainted.clone(),
                         seen_urls: Default::default(),
+                        from_phone: false,
                     };
                     let tainted = ctx.tainted.load(Ordering::SeqCst);
                     for effect in Effect::ALL {
@@ -877,7 +884,7 @@ async fn evolution_cannot_apply_itself_or_accept_a_remote_or_stale_approval() {
     std::fs::write(paths.known_good().join("marker"), b"good").unwrap();
     std::fs::create_dir_all(&paths.bundle).unwrap();
     std::fs::write(paths.bundle.join("marker"), b"bad").unwrap();
-    let pending = health::PendingUpgrade { candidate_id: candidate.id.clone(), previous_bundle: paths.bundle.display().to_string(), known_good: paths.known_good().display().to_string(), new_bundle: paths.staging().display().to_string(), new_commit: "abc".into(), health_deadline: now + 30, boot_attempted: false };
+    let pending = health::PendingUpgrade { candidate_id: candidate.id.clone(), previous_bundle: paths.bundle.display().to_string(), known_good: paths.known_good().display().to_string(), new_bundle: paths.staging().display().to_string(), new_commit: "abc".into(), boot_attempted: false };
     health::write_sentinel(&paths.sentinel(), &pending).unwrap();
     let probe = ScriptedProbe { report: HealthReport { daemon_boot: true, store_ok: false, core_api: false, invariants_ok: false, reason: "invariants failed".into() } };
     let outcome = health::reconcile(&paths, &app.store, &probe, now).unwrap();
@@ -911,7 +918,7 @@ async fn vm_tools_never_loosen_policy_and_never_clear_taint() {
     assert_eq!(verdict, Verdict::Ask, "a tainted browser launch in the VM is not a free pass");
     let key = heron::vm::GuiAction { action: "key_press".into(), key: "Return".into(), ..heron::vm::GuiAction::default() };
     assert!(key.effect().high());
-    assert!(!heron::telegram::remote_approvable(key.effect(), false, &serde_json::json!({})));
+    assert!(!heron::telegram::remote_approvable("vm_gui", key.effect(), false, &serde_json::json!({})));
     assert!(heron::vm::GuiAction { action: "launch_browser".into(), url: "javascript:alert(1)".into(), ..heron::vm::GuiAction::default() }.validate().is_err());
 
     let flag = AtomicBool::new(true);

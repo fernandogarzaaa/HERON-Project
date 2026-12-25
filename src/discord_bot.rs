@@ -64,8 +64,9 @@ impl Transport for Discord {
             body["message_reference"] = json!({"message_id": message, "fail_if_not_exists": false});
         }
         let url = format!("{}/channels/{chat_id}/messages", self.base);
-        let Ok(resp) = self.client.post(url).header("Authorization", format!("Bot {}", self.token)).json(&body).send().await else {
-            return Delivery::Retry { after: None };
+        let resp = match self.client.post(url).header("Authorization", format!("Bot {}", self.token)).json(&body).send().await {
+            Ok(resp) => resp,
+            Err(err) => return Delivery::after_failed_request(&err),
         };
         let status = resp.status();
         if status.as_u16() == 429 {
@@ -307,13 +308,19 @@ async fn run(app: Arc<App>, base: String, token: String) -> Result<()> {
     let _outbox = gateway.start_outbox();
     let mut resume = Resume::default();
     let mut fresh_in_a_row = 0u32;
+    let mut short_in_a_row = 0u32;
     loop {
         if gateway.superseded() {
             return Ok(());
         }
         let url = if resume.seq.is_some() && !resume.url.is_empty() { socket_address(&resume.url) } else { socket_address(&gateway_url) };
         let mut socket = bot_channel::open_socket(&url).await?;
-        match read_socket(&gateway, &discord, &mut socket, &token, &mut resume, &mut bot_id).await? {
+        let opened = std::time::Instant::now();
+        let ended = read_socket(&gateway, &discord, &mut socket, &token, &mut resume, &mut bot_id).await?;
+        // A connection that closes again at once is not retried at full speed: each short one
+        // doubles the wait, and one that lasted brings it back.
+        short_in_a_row = if opened.elapsed() >= LASTED { 0 } else { short_in_a_row + 1 };
+        match ended {
             Ended::Stop => return Ok(()),
             Ended::Resume => fresh_in_a_row = 0,
             Ended::Fresh => {
@@ -323,13 +330,29 @@ async fn run(app: Arc<App>, base: String, token: String) -> Result<()> {
                 tokio::time::sleep(Duration::from_secs((1 + fresh_in_a_row as u64 * 2).min(30))).await;
             }
         }
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        tokio::time::sleep(reconnect_wait(short_in_a_row)).await;
     }
+}
+
+/// A connection that stayed open this long counts as working.
+const LASTED: Duration = Duration::from_secs(30);
+
+/// How long to wait before connecting again, after this many connections in a row that closed early.
+fn reconnect_wait(short_in_a_row: u32) -> Duration {
+    Duration::from_millis(250u64.saturating_mul(1 << short_in_a_row.saturating_sub(1).min(8))).min(Duration::from_secs(60))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reconnecting_slows_down_while_connections_keep_closing_early() {
+        let waits: Vec<u64> = (0..12).map(|n| reconnect_wait(n).as_millis() as u64).collect();
+        assert_eq!(&waits[..5], [250, 250, 500, 1000, 2000]);
+        assert_eq!(waits[11], 60_000, "never more than a minute");
+        assert!(waits.windows(2).all(|w| w[0] <= w[1]));
+    }
     use crate::bot_channel::tests::{app_with, until};
     use crate::bot_channel::{allow, turn_on, Who};
     use crate::llm::Message;

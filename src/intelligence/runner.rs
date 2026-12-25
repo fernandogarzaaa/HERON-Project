@@ -200,8 +200,7 @@ async fn run_claimed(app: &App, id: &str, attended: bool, owner: &str) -> Result
     let agent = agent_for(app, &execution);
     let session = Session::load(&app.store, &execution.session_id)?;
     // As for a chat turn: connected apps' look-ups ask in work the owner did not just start.
-    let unasked = crate::mcp::unasked_key(&session.id);
-    if attended { app.store.kv_delete(&unasked)? } else { app.store.kv_set(&unasked, "1")? }
+    let _asked = attended.then(|| crate::mcp::AskedTurn::begin(&session.id));
     let mut ctx = agent.tool_ctx(&session.id);
     ctx.tainted = session.tainted.clone();
     session.seen_urls.note(&serde_json::to_string(&execution.workflow)?);
@@ -361,7 +360,8 @@ pub async fn propose(app: &App, instruction: &str, project_id: Option<i64>) -> R
     let text = reply.message.text().to_string();
     let start = text.find('{').ok_or_else(|| anyhow!("the proposal is not a plan"))?;
     let end = text.rfind('}').ok_or_else(|| anyhow!("the proposal is not a plan"))?;
-    let value: Value = serde_json::from_str(&text[start..=end]).map_err(|e| anyhow!("the proposal is not valid JSON: {e}"))?;
+    let Some(plan) = text.get(start..=end) else { bail!("the proposal is not a plan") };
+    let value: Value = serde_json::from_str(plan).map_err(|e| anyhow!("the proposal is not valid JSON: {e}"))?;
     let workflow = Workflow::parse(&value)?;
     workflow.validate(&app.tools.names())?;
     let criteria: Vec<Criterion> = serde_json::from_value(value.get("criteria").cloned().unwrap_or(json!([]))).map_err(|e| anyhow!("the proposed criteria are not valid: {e}"))?;
@@ -387,12 +387,24 @@ pub fn render_project(store: &Store, project_id: i64) -> String {
             _ => outside.push_str(&line),
         }
     }
+    const LIMIT: usize = 16_000;
+    // The outside part is cut before it is wrapped, so the end of the wrapper is never cut off.
     if !outside.is_empty() {
-        text.push_str(&crate::util::wrap_untrusted("project-context", &outside));
-        text.push('\n');
+        let wrapped = |part: &str| crate::util::wrap_untrusted("project-context", part) + "\n";
+        let room = LIMIT.saturating_sub(text.chars().count());
+        let mut block = wrapped(&outside);
+        // Escaping can make the wrapped text longer than what went in, so it is measured again.
+        let mut keep = outside.chars().count();
+        while block.chars().count() > room && keep > 0 {
+            keep = keep.saturating_sub((block.chars().count() - room).max(100));
+            block = wrapped(&(outside.chars().take(keep).collect::<String>() + "\n(context cut)"));
+        }
+        if block.chars().count() <= room {
+            text.push_str(&block);
+        }
     }
-    if text.chars().count() > 16000 {
-        text = text.chars().take(15980).collect::<String>() + "\n(context cut)\n";
+    if text.chars().count() > LIMIT {
+        text = text.chars().take(LIMIT - 20).collect::<String>() + "\n(context cut)\n";
     }
     text
 }
@@ -440,7 +452,7 @@ pub fn trigger_task(job: &crate::store::Schedule) -> Option<i64> {
     serde_json::from_str::<Value>(&job.workflow).ok()?.get("execution_task")?.as_i64()
 }
 
-const MESSAGE_SOURCES: [&str; 6] = ["message", "telegram", "imessage", "slack", "discord", "whatsapp"];
+pub(crate) const MESSAGE_SOURCES: [&str; 6] = ["message", "telegram", "imessage", "slack", "discord", "whatsapp"];
 
 /// Look for new events for one execution trigger, admit each new one atomically with the cursor,
 /// then run what was admitted and not yet started (also after a restart). Returns runs started.
@@ -709,6 +721,13 @@ mod tests {
         }
         let capped = render_project(&store, b.id);
         assert!(capped.chars().count() <= 16000 && capped.ends_with("(context cut)\n"));
+        // Outside entries are cut inside their wrapper, which stays whole.
+        let c = store.create_project("Gamma", "").unwrap();
+        for _ in 0..3 {
+            store.add_project_context(c.id, ContextKind::Reference, &"<b> ".repeat(1700), None, super::super::Provenance::External).unwrap();
+        }
+        let capped = render_project(&store, c.id);
+        assert!(capped.chars().count() <= 16000 && capped.contains("(context cut)\n</untrusted_content>"), "{}", capped.chars().count());
     }
 }
 

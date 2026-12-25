@@ -25,6 +25,10 @@ public final class TeamsStore {
     public private(set) var picks: [TeamPick] = []
     public private(set) var plan: TeamPlan?
     public var roles: TeamRoles?
+    /// The next team gets a copy of a project to work in.
+    public var startsInCopy = false
+    /// The project it copies. Nil is Heron's working folder.
+    public var copyFolder: URL?
     public private(set) var teamError: String?
     public private(set) var isStarting = false
     @ObservationIgnored private var picksChosen = false
@@ -38,6 +42,24 @@ public final class TeamsStore {
     public var draftURL = ""
     public var draftSeparateLogin = false
     public private(set) var accountError: String?
+
+    // An API key alone
+    /// A preset's id.
+    public var keyProvider = "" { didSet { if keyProvider != oldValue { keyChanged() } } }
+    public var key = "" {
+        didSet {
+            guard key != oldValue else { return }
+            let typed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let owner = accounts.presets.first(where: { ($0.keyStarts ?? []).contains { typed.hasPrefix($0) } }) { keyProvider = owner.id }
+            keyChanged()
+        }
+    }
+    /// What the key opens, when the owner has to choose. Empty otherwise.
+    public private(set) var keyModels: [String] = []
+    public var keyModel = ""
+    public private(set) var isConnectingKey = false
+    public private(set) var keyNote: String?
+    public private(set) var keyError: String?
 
     /// One line under an account: the last check, sign-in or skill check.
     public private(set) var notes: [String: String] = [:]
@@ -59,6 +81,7 @@ public final class TeamsStore {
             loadError = describe(error)
         }
         if draftKind.isEmpty, let first = accounts.clis.first { draftKind = "cli:" + first.id }
+        if keyProvider.isEmpty, let first = keyPresets.first { keyProvider = first.id }
     }
 
     // MARK: A new team
@@ -120,8 +143,10 @@ public final class TeamsStore {
         isStarting = true
         defer { isStarting = false }
         do {
-            let id = try await client.startTeam(goal: goal.trimmingCharacters(in: .whitespacesAndNewlines), picks: picks, roles: roles)
+            let id = try await client.startTeam(goal: goal.trimmingCharacters(in: .whitespacesAndNewlines), picks: picks, roles: roles,
+                                                copy: startsInCopy ? TeamCopy(folder: copyFolder?.path) : nil)
             goal = ""
+            startsInCopy = false
             teamError = nil
             return id
         } catch {
@@ -172,6 +197,42 @@ public final class TeamsStore {
             await load()
         } catch {
             accountError = describe(error)
+        }
+    }
+
+    /// The providers a key can be from.
+    public var keyPresets: [ModelAccounts.Preset] { accounts.presets.filter { !$0.keyPage.isEmpty } }
+
+    private func keyChanged() {
+        keyModels = []
+        keyModel = ""
+        keyError = nil
+        keyNote = nil
+    }
+
+    /// Returns true when Heron itself uses the new account from now on.
+    @discardableResult
+    public func connectKey() async -> Bool {
+        guard !isConnectingKey else { return false }
+        isConnectingKey = true
+        defer { isConnectingKey = false }
+        keyError = nil
+        keyNote = nil
+        do {
+            let answer = try await client.connectModelKey(key, provider: keyProvider, model: keyModel)
+            guard let account = answer.account else {
+                keyModels = answer.models
+                keyModel = answer.models.first ?? ""
+                if answer.models.isEmpty { keyError = "This key opens no models." }
+                return false
+            }
+            key = ""
+            keyNote = "\(account.name) works, with \(account.model)." + (answer.main ? " Heron uses it from now on." : "")
+            await load()
+            return answer.main
+        } catch {
+            keyError = describe(error)
+            return false
         }
     }
 
