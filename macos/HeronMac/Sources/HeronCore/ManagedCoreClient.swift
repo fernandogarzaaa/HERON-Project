@@ -69,7 +69,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
         if let outcome { woken.forEach { $0.resume(with: outcome) } }
         // A core that crashed can't say so itself, so the next one is told. It keeps that only while crash reports are on.
-        if case .success(let c)? = outcome, let exit = process.takeBadExit() {
+        if case .success(let c)? = outcome, let exit = process.takeBadExit(for: c.endpoint) {
             Task { _ = try? await c.crashReports(.coreEnded(exit)) }
         }
     }

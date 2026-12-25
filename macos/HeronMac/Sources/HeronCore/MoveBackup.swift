@@ -33,10 +33,6 @@ public struct BackupContents: Sendable, Equatable, Decodable {
     public var agents: Int
     public var schedules: Int
     public var skills: Int
-
-    enum CodingKeys: String, CodingKey {
-        case heron, createdAt = "created_at", conversations, memories, agents, schedules, skills
-    }
 }
 
 /// How the last restore went.
@@ -54,10 +50,6 @@ public struct MoveBackupStatus: Sendable, Equatable, Decodable {
     /// Whether a restore waits for the next start.
     public var pending: Bool
     public var report: RestoreReport?
-
-    enum CodingKeys: String, CodingKey {
-        case lastMade = "last_made", leftOut = "left_out", minPassword = "min_password", pending, report
-    }
 }
 
 private struct Held: Decodable { var manifest: BackupContents }

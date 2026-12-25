@@ -41,8 +41,6 @@ public struct CrashReportList: Sendable, Equatable, Decodable {
     public var canSend: Bool
     /// Newest first.
     public var reports: [CrashReport]
-
-    enum CodingKeys: String, CodingKey { case enabled, canSend = "can_send", reports }
 }
 
 public extension CoreClientProtocol {
