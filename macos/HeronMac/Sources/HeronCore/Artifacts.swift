@@ -87,7 +87,7 @@ public struct ArtifactReading: Sendable, Equatable, Decodable {
     public var shownTitle: String
     /// Markdown for a document, JSON for a tracker, and for a page the whole document, made safe by the core.
     public var content: String
-    /// Where a page's links go. The page itself only says `#link-0`, `#link-1`.
+    /// Where a page's links go. The page itself only says `heron-page-link:0`, `heron-page-link:1`.
     public var links: [String]
     public var versions: [ArtifactVersion]
 

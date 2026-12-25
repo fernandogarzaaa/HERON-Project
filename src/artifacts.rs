@@ -197,7 +197,8 @@ const ATTRIBUTES: &[&str] = &[
 ];
 
 /// A page ready to be shown: the whole document, and where its links go. The addresses are not in the
-/// document. Its links say `#link-0`, `#link-1`, and the app looks the address up here and asks.
+/// document. Its links say `heron-page-link:0`, `heron-page-link:1`, and the app looks the address up here and asks.
+/// They are not `#0`: a web view moves within a page without waiting for the app, and tells it only once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShownPage {
     pub html: String,
@@ -217,7 +218,7 @@ pub fn page_document(html: &str) -> Result<ShownPage> {
         .generic_attributes(ATTRIBUTES.iter().copied().collect())
         .tag_attributes([("a", ["href"].into()), ("img", ["src"].into())].into())
         .url_schemes(["http", "https", "data"].into())
-        // The filter below has the last word on every address, and the links it writes are relative.
+        // The filter below has the last word on every address, and the links it writes are Heron's own.
         .url_relative(ammonia::UrlRelative::PassThrough)
         .strip_comments(true)
         .link_rel(None)
@@ -226,7 +227,7 @@ pub fn page_document(html: &str) -> Result<ShownPage> {
                 let address = link_address(value)?;
                 let mut links = found.lock().unwrap_or_else(|e| e.into_inner());
                 links.push(address);
-                Some(format!("#link-{}", links.len() - 1).into())
+                Some(format!("{PAGE_LINK}{}", links.len() - 1).into())
             }
             ("img", "src") => value.trim_start().to_ascii_lowercase().starts_with("data:image/").then(|| value.into()),
             (_, "href" | "src") => None,
@@ -245,6 +246,9 @@ pub fn page_document(html: &str) -> Result<ShownPage> {
     })
 }
 
+/// Heron's own scheme for the links of a page. Nothing on the computer opens it.
+const PAGE_LINK: &str = "heron-page-link:";
+
 /// The address of a link the owner may be asked about: a web address, with no user name in it.
 fn link_address(raw: &str) -> Option<String> {
     let url = url::Url::parse(raw.trim()).ok()?;
@@ -253,9 +257,12 @@ fn link_address(raw: &str) -> Option<String> {
 
 /// The page as a file. Another app opens it, so its links are written out as text and none can be clicked.
 fn exported_page(html: &str) -> Result<String> {
-    let page = page_document(html)?;
+    let mut page = page_document(html)?;
     if page.links.is_empty() {
         return Ok(page.html);
+    }
+    for i in 0..page.links.len() {
+        page.html = page.html.replace(&format!(" href=\"{PAGE_LINK}{i}\""), "");
     }
     let list: String = page.links.iter().map(|l| format!("<li>{}</li>", ammonia::clean_text(l))).collect();
     Ok(page.html.replacen("</body></html>", &format!("<hr><p>Links on this page</p><ol>{list}</ol></body></html>"), 1))
@@ -664,7 +671,8 @@ mod tests {
         assert!(shown.html.find("Content-Security-Policy").unwrap() < shown.html.find("teal").unwrap(), "the policy comes before anything the bot wrote");
         assert!(shown.html.contains("default-src 'none'") && shown.html.contains("data:image/png"));
         assert_eq!(shown.links, ["https://example.com/"]);
-        assert!(shown.html.contains("href=\"#link-0\"") && !shown.html.contains("example.com"), "{}", shown.html);
+        assert!(shown.html.contains("href=\"heron-page-link:0\"") && !shown.html.contains("example.com"), "{}", shown.html);
+        assert!(!exported_page("<p><a href=\"https://example.com/a\">a</a></p>").unwrap().contains("heron-page-link"), "a file has no links of Heron's own");
         let file = String::from_utf8(export(Kind::Page, "p", html, "html").unwrap()).unwrap();
         assert!(file.contains("<li>https:") && file.contains(PAGE_POLICY), "{file}");
     }
