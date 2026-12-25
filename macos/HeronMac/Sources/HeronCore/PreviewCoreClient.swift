@@ -254,8 +254,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     /// Makes the next `connectSource` or `disconnectSource` fail with `error`, as a core that can't reach a mail server would.
     public func failNextSourceChange(with error: CoreError) { with { $0.sourceFailure = error } }
-    /// The next `state()` read fails, as when the core stops while it starts.
-    public func failNextStateRead(with error: CoreError) { with { $0.stateFailure = error } }
+    /// Every `state()` read fails until this is called with nil, as while the core is down.
+    public func failStateReads(with error: CoreError?) { with { $0.stateFailure = error } }
     /// The next `settings()` read fails (the rows can't be refreshed after a connect).
     public func failNextSettingsRead(with error: CoreError) { with { $0.settingsFailure = error } }
 
@@ -627,7 +627,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
         if let hook { await hook() }
         return try with { d in
-            if let failure = d.stateFailure { d.stateFailure = nil; throw failure }
+            if let failure = d.stateFailure { throw failure }
             var state = CoreState(name: d.persona.name, version: "1.0.0-preview", model: d.activeModel, modelLabel: d.servesModelLabel ? (d.modelLabel ?? d.activeModel) : nil, mode: d.mode,
                       workspace: d.workspace, paused: d.paused, waiting: d.parked.filter { $0.status == "pending" }.count,
                       unread: d.inbox.filter { !$0.read }.count, memories: d.memories.count, onboarded: d.onboarded,
