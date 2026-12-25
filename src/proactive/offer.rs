@@ -21,11 +21,39 @@ pub fn room(store: &Store, cfg: &Config, now: i64) -> Result<usize> {
     Ok((cfg.agent.proactive_open_cap as usize).saturating_sub(open).min((cfg.agent.proactive_daily_cap as usize).saturating_sub(today)))
 }
 
+const OWN_CODE_RULES: &str = "[The working folder is your own copy of Heron's source code. The Heron that is running does not change: the owner reads what you changed and decides whether to bring it into the project.]\n\n\
+    Read AGENTS.md or CONTRIBUTING.md first if there is one, and follow how the code is written. Make the smallest change that does it, \
+    with a test that fails without it, and run the tests it touches. Never loosen what asks the owner, what is refused, the sandbox, \
+    or how outside content is marked: if the change would need that, stop and say so. Do not push.\n\n";
+
+/// Marks a card whose work is a change to Heron's own code. The conversation it starts gets its own
+/// copy of that code, and nothing leaves the copy until the owner brings it over.
+pub const OWN_CODE: &str = "own_code";
+
+pub fn is_own_code(card: &crate::store::Card) -> bool {
+    card.kind == Kind::BotOffer.as_str() && card.params[OWN_CODE] == true
+}
+
+/// Offer a change to Heron's own code. The owner asked for what it adds in this conversation, so it
+/// does not wait for suggestions to be on, or for room among them.
+pub fn save_own_code(store: &Store, session_id: &str, title: &str, why: &str, brief: &str, now: i64) -> Result<i64> {
+    let title = if parse::text_ok(title, "") { title } else { "Teach Heron something new" };
+    let why = if parse::text_ok(title, why) { why } else { "You asked for something Heron can't do yet." };
+    add(store, session_id, title, why, brief, now, true)
+}
+
 /// Save an offer made in `session_id`. An error is worded for the bot that made it.
 pub fn save(store: &Store, cfg: &Config, session_id: &str, title: &str, why: &str, brief: &str, now: i64) -> Result<i64> {
     if cfg.agent.proactive == "off" {
         bail!("the owner has suggestions turned off; mention the idea in your reply instead");
     }
+    if room(store, cfg, now)? == 0 {
+        bail!("enough suggestions are already waiting for the owner; mention the idea in your reply instead");
+    }
+    add(store, session_id, title, why, brief, now, false)
+}
+
+fn add(store: &Store, session_id: &str, title: &str, why: &str, brief: &str, now: i64, own_code: bool) -> Result<i64> {
     let (title, why, brief) = (title.trim(), why.trim(), brief.trim());
     if !parse::text_ok(title, why) {
         bail!("write a plain title of 4 to 80 characters and a reason of at most 200, with no link, address, phone number or path in either");
@@ -53,17 +81,14 @@ pub fn save(store: &Store, cfg: &Config, session_id: &str, title: &str, why: &st
     if rules::card_blocked(&store.suggestion_rules()?, Kind::BotOffer, &[&item]) {
         bail!("the owner asked not to be offered this");
     }
-    if room(store, cfg, now)? == 0 {
-        bail!("enough suggestions are already waiting for the owner; mention the idea in your reply instead");
-    }
     store.add_card(&NewCard {
         kind: Kind::BotOffer.as_str().into(),
         class: Kind::BotOffer.class().into(),
         title: title.into(),
         why: why.into(),
-        prompt: Kind::BotOffer.run_prompt(&[&item]),
+        prompt: if own_code { format!("{OWN_CODE_RULES}{}", Kind::BotOffer.run_prompt(&[&item])) } else { Kind::BotOffer.run_prompt(&[&item]) },
         evidence: serde_json::json!([item.stored()]),
-        params: serde_json::json!({"brief": brief}),
+        params: if own_code { serde_json::json!({"brief": brief, OWN_CODE: true}) } else { serde_json::json!({"brief": brief}) },
         expires_at: Some(Kind::BotOffer.expires_at(&[&item], now)),
     })
 }

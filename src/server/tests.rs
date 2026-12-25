@@ -1100,6 +1100,28 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.send("GET", &format!("/teams/{chat}"), Value::Null).await.status, 404);
     }
 
+    /// Undo in a team chat takes back the newest change any of its bots made.
+    #[tokio::test]
+    async fn undo_in_a_team_chat_restores_what_a_bot_changed_last() {
+        use crate::team::{Member, Status, Team};
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let member = |name: &str| Member { name: name.into(), agent: None, account: "settings".into(), roles: vec![], session: format!("{name}-own"), covering: None, seen: 0 };
+        crate::team::save(&h.app.store, &Team { session: "chat".into(), members: vec![member("a"), member("b")], tasks: vec![], status: Status::Done, answered: 0, turn: 0, turn_after: 0, began: 0 }).unwrap();
+        let (first, second) = (h.app.workspace.join("first.txt"), h.app.workspace.join("second.txt"));
+        std::fs::write(&first, "changed by a").unwrap();
+        std::fs::write(&second, "changed by b").unwrap();
+        h.app.store.save_checkpoint("a-own", &first.to_string_lossy(), Some(b"before a"), Some(&crate::util::sha256_hex(b"changed by a"))).unwrap();
+        h.app.store.save_checkpoint("b-own", &second.to_string_lossy(), Some(b"before b"), Some(&crate::util::sha256_hex(b"changed by b"))).unwrap();
+        let undone = h.json("POST", "/undo", json!({"session_id": "chat"})).await;
+        assert!(undone["undone"].is_string(), "{undone}");
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "before b");
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "changed by a");
+        let undone = h.json("POST", "/undo", json!({"session_id": "chat"})).await;
+        assert!(undone["undone"].is_string(), "{undone}");
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "before a");
+        assert!(h.json("POST", "/undo", json!({"session_id": "chat"})).await["undone"].is_null());
+    }
+
     #[tokio::test]
     async fn a_team_can_work_in_one_copy_that_its_chat_owns() {
         let copies = tempfile::tempdir().unwrap();
@@ -3934,6 +3956,40 @@ use super::voice::MAX_SPEAK_CHARS;
         let sources = h.json("POST", "/awareness", json!({"proactive": "suggest", "sources": ["mail", "calendar", "tasks", "code"]})).await;
         assert_eq!(sources["sources"], json!(["mail", "calendar", "tasks", "code"]));
         assert_eq!(h.send("POST", "/awareness", json!({"sources": ["bot"]})).await.status, 400, "a bot's offers are not a source to switch on");
+    }
+
+    /// A change to Heron's own code is made in a copy of it, and the code itself stays as it is.
+    #[tokio::test]
+    async fn an_approved_change_to_herons_code_works_in_its_own_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("heron-code");
+        crate::proactive::code::tests::checkout(&repo, crate::util::now_ts());
+        let write = ScriptedLlm::tool_call("write_file", json!({"path": "ics.txt", "content": "new"}));
+        let h = harness(scripted(vec![write, Message::assistant("Done.")]), true, |c| {
+            c.evolution.repo_path = repo.display().to_string();
+            c.agent.copies_dir = dir.path().join("copies").display().to_string();
+        })
+        .await;
+        let mut events = h.app.events.subscribe(None);
+        let id = crate::proactive::offer::save_own_code(&h.app.store, "s1", "Teach Heron to export a calendar", "No ics writer.", "Add an ics writer.", crate::util::now_ts()).unwrap();
+        let approved = h.json("POST", &format!("/suggestions/{id}"), json!({"action": "approve"})).await;
+        let sid = approved["session_id"].as_str().unwrap();
+        let copy = crate::project_copy::of(&h.app.store, sid).unwrap().expect("its own copy");
+        let ask = next_of(&mut events, "approval").await;
+        assert_eq!(ask["tool"], "write_file", "work there still asks");
+        h.json("POST", "/approve", json!({"id": ask["id"], "decision": "once"})).await;
+        next_of(&mut events, "done").await;
+        assert!(copy.path.join("ics.txt").exists() && !repo.join("ics.txt").exists());
+        let first = h.app.store.load_messages(sid).unwrap().into_iter().find(|m| m.role == "user").unwrap();
+        assert!(first.text().starts_with("[The working folder is your own copy of Heron's source code."));
+    }
+
+    #[tokio::test]
+    async fn a_missing_code_folder_leaves_the_offer_open() {
+        let h = harness(scripted(vec![]), true, |c| c.evolution.repo_path = "/nowhere/heron".into()).await;
+        let id = crate::proactive::offer::save_own_code(&h.app.store, "s1", "Teach Heron to export a calendar", "No ics writer.", "Add an ics writer.", crate::util::now_ts()).unwrap();
+        assert_eq!(h.send("POST", &format!("/suggestions/{id}"), json!({"action": "approve"})).await.status, 400);
+        assert_eq!(h.app.store.get_card(id).unwrap().status, "new");
     }
 
     #[tokio::test]
