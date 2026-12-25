@@ -78,6 +78,7 @@ pub mod money;
 pub mod oauth;
 pub mod office_room;
 pub mod observe;
+pub mod opinion;
 pub mod organism;
 pub mod own_settings;
 pub mod page_watch;

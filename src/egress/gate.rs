@@ -53,11 +53,16 @@ pub fn note_secret(ctx: &ToolCtx) {
     }
 }
 
+/// Has a credential entered this conversation?
+pub fn secret_in(store: &crate::store::Store, session: &str) -> anyhow::Result<bool> {
+    Ok(store.kv_read(&key(session))?.is_some())
+}
+
 /// Of conversations that share what they know, a credential in one is in all of them.
 pub fn share_secret_mark(store: &crate::store::Store, sessions: &[String]) -> anyhow::Result<()> {
     let mut held = false;
     for sid in sessions {
-        held |= store.kv_read(&key(sid))?.is_some();
+        held |= secret_in(store, sid)?;
     }
     for sid in sessions.iter().filter(|_| held) {
         store.kv_set(&key(sid), "1")?;

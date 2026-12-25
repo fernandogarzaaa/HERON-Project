@@ -20,6 +20,7 @@ struct AgentsView: View {
                        empty: EmptyStateView(title: "No agents yet", text: "Heron is always here. A named agent appears once you add one.")) {
             VStack(alignment: .leading, spacing: Spacing.s4) {
                 TeamsSection(model: model)
+                OpinionsSection(model: model)
                 SectionLabel("Your agents")
                 Text("A named agent has its own instructions and a permission ceiling. The ceiling can never be higher than the desktop mode (\(desktop.title)). Pick who you are talking to from the chip in the composer.")
                     .foregroundStyle(theme.ink2)

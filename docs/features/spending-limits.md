@@ -39,6 +39,10 @@ Not counted, and never stopped: subscriptions used through a provider's own
 command-line app, and models on your own computer. Search models (embeddings) are
 not counted either.
 
+A [second opinion](second-opinion.md) asks several models, so it costs several times
+a normal answer. Heron says how much before it starts, and does not start one that
+would probably go over a limit.
+
 Token limits, further down the same page, are separate. They make Heron work more
 sparingly and never stop it from answering.
 

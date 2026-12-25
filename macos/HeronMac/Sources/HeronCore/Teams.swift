@@ -10,6 +10,7 @@ public enum TeamRequest: Sendable, Equatable {
     case accounts, addAccount(ModelAccountDraft), removeAccount(String), checkAccount(String)
     case signIn(String, method: String), signInStatus(String), signInCode(String, String), cancelSignIn(String)
     case startSkillCheck(String), skillCheck(String)
+    case opinion(OpinionRequest)
 
     var wire: (method: String, path: String, body: IntelligenceJSON?) {
         func account(_ id: String, _ rest: String = "") -> String {
@@ -41,6 +42,7 @@ public enum TeamRequest: Sendable, Equatable {
         case .cancelSignIn(let id): return ("DELETE", account(id, "/login"), nil)
         case .startSkillCheck(let id): return ("POST", account(id, "/skill-check"), nothing)
         case .skillCheck(let id): return ("GET", account(id, "/skill-check"), nil)
+        case .opinion(let request): return request.wire
         }
     }
 }
