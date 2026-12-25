@@ -543,7 +543,7 @@ fn terminal_sink() -> EventSink {
                 newline_if_needed(&mut out);
                 let _ = writeln!(out, "{}", st.dim(&format!("  {n}")));
             }
-            Event::Usage(_) | Event::MessageTaken { .. } => {}
+            Event::Usage(_) | Event::MessageTaken { .. } | Event::Card(_) => {}
             Event::Model { name, why } => {
                 let _ = writeln!(out, "{}", st.dim(&format!("  model: {name} ({why})")));
             }
@@ -834,7 +834,7 @@ async fn turn(app: &App, agent: &Agent, session: &mut Session, input: &str) -> R
     // What another Heron on this home granted or revoked since the last turn applies to this one.
     app.reload_rules();
     let result = tokio::select! {
-        r = agent.run_turn(session, input, &sink) => r,
+        r = heron::llm::standby::run(heron::llm::standby::Rule { attended: true, ..Default::default() }, agent.run_turn(session, input, &sink)) => r,
         _ = tokio::signal::ctrl_c() => {
             println!("\n{}", style().dim("  stopped"));
             return Ok(String::new());
@@ -957,7 +957,7 @@ async fn repl(app: Arc<App>, mut session: Session) -> Result<()> {
         let done = turn(&app, &agent, &mut session, input).await;
         drop(asked);
         if let Err(e) = done {
-            println!("{}", st.red(&format!("error: {e:#}")));
+            println!("{}", st.red(&format!("error: {}", heron::llm::explain::for_user(&format!("{e:#}")))));
         }
     }
     let _ = rl.save_history(&history);
@@ -1370,7 +1370,7 @@ async fn main() {
     heron::tools::dev_server::kill_all();
     heron::browser::shutdown().await; // never leave a browser running behind us
     if let Err(e) = outcome {
-        eprintln!("{}", style().red(&format!("error: {e:#}")));
+        eprintln!("{}", style().red(&format!("error: {}", heron::llm::explain::for_user(&format!("{e:#}")))));
         std::process::exit(1);
     }
 }

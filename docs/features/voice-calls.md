@@ -54,7 +54,11 @@ their spelling. espeak-ng (Settings › Voice) does better on names. Intel Macs 
   The agent is told to answer in a few spoken sentences. If its last answer in that conversation is
   still going, it is stopped and what it had written is kept. Without `call` that is a 409.
 - `interrupted: true` tells the agent that the owner cut its last answer off.
-- Neither changes the verdict, the taint or the `room` policy. Both are ignored for `desk`.
+- `screen: "phone"` or `"car"` says where the call is held; the phones' door sets it. On a phone the agent is offered
+  `show_card` (`src/tools/show_card.rs`), and in a car it is told to keep to words. The card comes live as a `call_card`
+  event on the reply's stream, and its result `{"card": …}` is the tool's message in the conversation. A file's facts
+  come from the disk, a link must have been in the conversation before, and no picture is ever loaded.
+- None of these changes the verdict, the taint or the `room` policy. They are ignored for `desk`.
 - Speak the reply a sentence at a time with `GET /api/voice/speak`, as its `text` events arrive.
 - "Stop" answers `{"stop": true}` and leaves the run going: the app ends it with `POST /api/cancel`.
 - In the Mac app: `CallStore` is the call, `CallEars` hears it, and `CallWords` decides when a phrase

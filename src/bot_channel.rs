@@ -708,8 +708,19 @@ pub enum Delivery {
     Sent(Option<String>),
     /// Network trouble, a server error or a rate limit; `after` is the platform's wait in seconds.
     Retry { after: Option<i64> },
+    /// The server was never reached: no connection could be made, so nothing was sent. The message
+    /// is kept for a day and these tries are not counted.
+    Unreached,
     /// The platform refused this message; sending it again cannot help.
     Refused,
+}
+
+impl Delivery {
+    /// What a failed request means for the queued message: `Unreached` only when no connection
+    /// was made, since after that the request may have arrived.
+    pub fn after_failed_request(err: &reqwest::Error) -> Delivery {
+        if err.is_connect() { Delivery::Unreached } else { Delivery::Retry { after: None } }
+    }
 }
 
 /// How an adapter posts. Implementations must never put a token in an error or a log line.
@@ -1036,7 +1047,7 @@ impl Gateway {
             agent.token_limit = Some(limits.turn_tokens);
             let sink = app.sink_for(&task_sid, &task_run);
             let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&task_run), app.workspace.clone(), app.store.clone(), sink.clone());
-            let outcome = crate::agent::in_run(frame, agent.run_turn(&mut session, &input, &sink)).await;
+            let outcome = crate::agent::in_run(frame, crate::llm::standby::run(crate::llm::standby::Rule { attended: owner, ..Default::default() }, agent.run_turn(&mut session, &input, &sink))).await;
             if !gateway.finish(n) {
                 return; // stopped: the stop ends the run on the bus
             }
@@ -1122,6 +1133,7 @@ impl Gateway {
                     let now = crate::util::now_ts();
                     self.spool.retry(msg.id, &msg.identity, &msg.lease, now, after.map(|s| now.saturating_add(s)))
                 }
+                Delivery::Unreached => self.spool.retry_unreached(msg.id, &msg.identity, &msg.lease, crate::util::now_ts()),
                 Delivery::Refused => self.spool.fail(msg.id, &msg.identity, &msg.lease, crate::util::now_ts()),
             };
             if matches!(outcome, Ok(RetryOutcome::GaveUp)) {

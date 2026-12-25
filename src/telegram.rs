@@ -31,6 +31,8 @@ enum Delivery {
     Sent(Option<String>),
     /// Network trouble, a server error or a rate limit; `after` is Telegram's retry_after in seconds.
     Retry { after: Option<i64> },
+    /// Telegram was never reached: no connection could be made, so nothing was sent.
+    Unreached,
     /// Telegram rejected the message itself (a 4xx other than 429); sending it again cannot help.
     Refused,
 }
@@ -68,9 +70,12 @@ impl Bot {
     /// One sendMessage attempt, classified by what should happen to the queued row.
     async fn send_message(&self, chat: i64, text: &str) -> Delivery {
         let sent = self.client.post(format!("{}/sendMessage", self.base)).json(&json!({"chat_id": chat, "text": text})).send().await;
-        let Ok(resp) = sent else {
-            self.note_api(0, false);
-            return Delivery::Retry { after: None };
+        let resp = match sent {
+            Ok(resp) => resp,
+            Err(err) => {
+                self.note_api(0, false);
+                return if err.is_connect() { Delivery::Unreached } else { Delivery::Retry { after: None } };
+            }
         };
         let status = resp.status();
         let bytes = resp.content_length().unwrap_or(0) as i64;
@@ -241,6 +246,7 @@ impl Bot {
                     let now = crate::util::now_ts();
                     self.spool.retry(msg.id, &msg.identity, &msg.lease, now, after.map(|s| now.saturating_add(s)))
                 }
+                Delivery::Unreached => self.spool.retry_unreached(msg.id, &msg.identity, &msg.lease, crate::util::now_ts()),
                 Delivery::Refused => {
                     eprintln!("HERON Telegram: Telegram refused a reply; it will not be retried.");
                     self.spool.fail(msg.id, &msg.identity, &msg.lease, crate::util::now_ts())
@@ -1061,6 +1067,11 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
         }
         _ => {}
     }
+    // A mistyped command is answered here. Sent on, the model would take it for a request.
+    if let Some(said) = crate::slips::unknown_command(&lower, &["/new", "/resume", "/start", "/help", "/stop", "/pause", "/status", "/pending", "/mute", "/catchup"]) {
+        bot.answer(chat, &said, &accepted).await;
+        return;
+    }
     let failed = {
         // The entry is written while the lock is held, so even a reply that finishes instantly finds
         // its own entry to clear instead of leaving a stale one behind.
@@ -1078,7 +1089,7 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
         }
     };
     if let Some(e) = failed {
-        bot.answer(chat, &format!("Heron could not finish: {e:#}"), &accepted).await;
+        bot.answer(chat, &format!("Heron could not finish: {}", crate::llm::explain::for_user(&format!("{e:#}"))), &accepted).await;
         return;
     }
     bot.answer(chat, "Still working on your last message. Send /stop to halt it.", &accepted).await;
@@ -1105,7 +1116,7 @@ fn start_reply(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, mut s
         agent.policy = app.channel_policy("telegram");
         let sink = app.sink_for(&sid, &run_id);
         let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), app.workspace.clone(), app.store.clone(), sink.clone());
-        let outcome = crate::agent::in_run(frame, agent.run_turn(&mut session, &input, &sink)).await;
+        let outcome = crate::agent::in_run(frame, crate::llm::standby::run(crate::llm::standby::Rule { attended: true, ..Default::default() }, agent.run_turn(&mut session, &input, &sink))).await;
         // A stop that got here first ends the run on the bus, and settles the update it answers.
         if !shared.finish(n) {
             return;
@@ -1123,7 +1134,7 @@ fn start_reply(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, mut s
             Ok(t) if t.trim().is_empty() => "(done)".to_string(),
             Ok(t) => t,
             Err(e) if e.chain().any(|c| c.downcast_ref::<crate::risk_notice::RiskNoticeNotAccepted>().is_some()) => RISK_NOTICE_REPLY.to_string(),
-            Err(e) => format!("Heron could not finish: {e:#}"),
+            Err(e) => format!("Heron could not finish: {}", crate::llm::explain::for_user(&format!("{e:#}"))),
         };
         bot.answer(chat, &reply, &answers).await;
     });
@@ -2472,7 +2483,7 @@ mod tests {
         assert_eq!(bot("BAD").send_message(42, "hi").await, Delivery::Refused);
         assert_eq!(bot("DOWN").send_message(42, "hi").await, Delivery::Retry { after: None });
         let offline = Bot { base: "http://127.0.0.1:1/botX".into(), ..bot("X") };
-        assert_eq!(offline.send_message(42, "hi").await, Delivery::Retry { after: None });
+        assert_eq!(offline.send_message(42, "hi").await, Delivery::Unreached, "no connection: kept, not counted");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

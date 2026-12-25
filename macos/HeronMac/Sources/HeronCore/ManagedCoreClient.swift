@@ -173,6 +173,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
     public func confirmMemory(id: Int) async throws { try await current().confirmMemory(id: id) }
     public func deleteMemory(id: Int) async throws { try await current().deleteMemory(id: id) }
+    public func restoreMemory(id: Int) async throws { try await current().restoreMemory(id: id) }
     public func reviseMemory(id: Int, content: String) async throws -> Int { try await current().reviseMemory(id: id, content: content) }
     public func memoryHistory(id: Int) async throws -> [String] { try await current().memoryHistory(id: id) }
     public func tasks() async throws -> [TaskItem] { try await current().tasks() }
@@ -211,6 +212,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func setOnboarded() async throws { try await current().setOnboarded() }
     public func settings() async throws -> CoreSettings { try await current().settings() }
     public func setUnattendedSubscription(_ allowed: Bool) async throws { try await current().setUnattendedSubscription(allowed) }
+    public func setSwitchAccounts(_ on: Bool) async throws { try await current().setSwitchAccounts(on) }
     public func setCLIModel(_ model: String) async throws { try await current().setCLIModel(model) }
     public func saveAPIKeyModel(baseURL: String, model: String, apiKey: String?, use: Bool, resetEndpointModels: Bool) async throws {
         try await current().saveAPIKeyModel(baseURL: baseURL, model: model, apiKey: apiKey, use: use, resetEndpointModels: resetEndpointModels)
