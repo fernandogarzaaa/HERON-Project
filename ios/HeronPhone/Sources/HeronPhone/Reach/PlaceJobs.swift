@@ -44,6 +44,14 @@ public final class PlaceJobs {
     static let pause: TimeInterval = 10 * 60
 
     private struct Kept: Codable { var jobs: [PlaceJob] = []; var missed: [PlaceJob] = [] }
+    /// The jobs that can still be read when another one in the file can't.
+    private struct Whole: Decodable {
+        struct One: Decodable {
+            let job: PlaceJob?
+            init(from decoder: Decoder) { job = try? PlaceJob(from: decoder) }
+        }
+        var jobs: [One]?; var missed: [One]?
+    }
     private var kept: Kept
     /// The file is there and can't be read, as before the first unlock. Nothing is written over it, and iOS goes on watching what it watches.
     @ObservationIgnored private var unreadable = false
@@ -64,8 +72,16 @@ public final class PlaceJobs {
             return
         }
         unreadable = false
-        kept = (try? JSONDecoder().decode(Kept.self, from: data)) ?? Kept()
+        if let all = try? JSONDecoder().decode(Kept.self, from: data) { return kept = all }
+        // Damaged, or from a newer Heron. What it held stays beside it, as nothing else has it.
+        let some = try? JSONDecoder().decode(Whole.self, from: data)
+        kept = Kept(jobs: some?.jobs?.compactMap(\.job) ?? [], missed: some?.missed?.compactMap(\.job) ?? [])
+        try? FileManager.default.removeItem(at: Self.aside(file))
+        do { try FileManager.default.moveItem(at: file, to: Self.aside(file)) } catch { return unreadable = true }
+        store()
     }
+
+    static func aside(_ file: URL) -> URL { file.appendingPathExtension("old") }
 
     /// iOS may have started the app before the first unlock, and the app is still running.
     func reread() {
@@ -108,6 +124,7 @@ public final class PlaceJobs {
     func forget(computer: String) {
         kept.jobs.removeAll { $0.computer == computer }
         kept.missed.removeAll { $0.computer == computer }
+        if let file { try? FileManager.default.removeItem(at: Self.aside(file)) }
         store()
     }
 

@@ -99,6 +99,11 @@ final class LinkTests: XCTestCase {
         """.utf8))
         XCTAssertEqual(today.events.map(\.title), ["Design review", "[Draft] Lunch", "Walk"])
         XCTAssertEqual(today.dueTasks.map(\.title), ["Write the invoice"])
+        XCTAssertFalse(try XCTUnwrap(today.dueTasks.first).isOwn, "a computer that doesn't say whose words they are")
+        for (outside, own) in [("true", false), ("false", true)] {
+            let due = try Wire.decode(Today.Due.self, Data(#"{"id":3,"title":"Pay","due":null,"overdue":false,"outside":\#(outside)}"#.utf8))
+            XCTAssertEqual(due.isOwn, own)
+        }
         XCTAssertEqual(today.newMail, 2)
     }
 

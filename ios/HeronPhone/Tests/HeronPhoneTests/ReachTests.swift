@@ -215,6 +215,24 @@ final class ReachTests: XCTestCase {
         XCTAssertTrue(places.missed(for: "one").isEmpty, "a removed job stays removed")
     }
 
+    func testADamagedFileOfPlacesIsNotWrittenOver() async throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "places-\(UUID().uuidString).json"), old = PlaceJobs.aside(file)
+        defer { for one in [file, old] { try? FileManager.default.removeItem(at: one) } }
+        let job = PlaceJob(computer: "one", spot: phone.spots[0], leaving: true, words: "Tell me what is open")
+        let good = String(decoding: try JSONEncoder().encode(job), as: UTF8.self)
+        let half = Data("{\"jobs\":[\(good),{\"id\":\"new\"}]}".utf8)
+        try half.write(to: file)
+        XCTAssertEqual(PlaceJobs(file: file).all.map(\.id), [job.id], "what can be read stays")
+        XCTAssertEqual(try Data(contentsOf: old), half)
+        XCTAssertEqual(PlaceJobs(file: file).all.map(\.id), [job.id], "and outlives the app")
+        try Data("{".utf8).write(to: file)
+        let places = PlaceJobs(file: file)
+        XCTAssertTrue(places.all.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: old), Data("{".utf8))
+        places.forget(computer: "one")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: old.path), "forgotten is forgotten")
+    }
+
     func testAJobAtAPlaceStartsOnlyForAnAITheOwnerAgreedTo() async {
         let one = Computer(id: "one", name: "one", hosts: ["one.local"], port: 7879, fingerprint: "A", key: "k")
         let link = PlaceLink(), vault = MemoryVault([one])

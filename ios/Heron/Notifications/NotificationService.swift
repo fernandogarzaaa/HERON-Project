@@ -3,25 +3,24 @@ import HeronPush
 import UserNotifications
 import WidgetKit
 
-/// Opens a sealed notification before the phone shows it. One that can't be opened keeps the words it
-/// came with, which say only to open Heron.
+/// Opens a sealed notification before the phone shows it. Everything shown comes from the opened box. When there is
+/// none, the phone shows words of our own that only say to open Heron.
 final class NotificationService: UNNotificationServiceExtension {
     private var show: ((UNNotificationContent) -> Void)?
-    private var plain: UNNotificationContent?
 
     override func didReceive(_ request: UNNotificationRequest, withContentHandler show: @escaping (UNNotificationContent) -> Void) {
-        (self.show, plain) = (show, request.content)
+        self.show = show
         guard let box = PushNote.box(in: request.content.userInfo),
-              let note = PushNote.open(box, keys: KeychainPushKeys().all())?.now(), note.isFresh(),
-              let content = request.content.mutableCopy() as? UNMutableNotificationContent else { return show(request.content) }
+              let note = PushNote.open(box, keys: KeychainPushKeys().all())?.now(), note.isFresh() else { return show(Self.plain) }
+        let content = UNMutableNotificationContent()
         content.title = note.title
         content.body = note.body
         content.threadIdentifier = note.session ?? note.kind.rawValue
         content.userInfo = ["heron-note": note.payload]
         switch note.level {
-        case "time-sensitive": content.interruptionLevel = .timeSensitive
+        case "time-sensitive": (content.interruptionLevel, content.sound) = (.timeSensitive, .default)
         case "passive": (content.interruptionLevel, content.sound) = (.passive, nil)
-        default: content.interruptionLevel = .active
+        default: (content.interruptionLevel, content.sound) = (.active, .default)
         }
         if note.kind == .call {
             content.categoryIdentifier = RingingNote.category
@@ -39,7 +38,12 @@ final class NotificationService: UNNotificationServiceExtension {
         WidgetCenter.shared.reloadAllTimelines()
     }
 
-    override func serviceExtensionTimeWillExpire() {
-        if let plain { show?(plain) }
+    override func serviceExtensionTimeWillExpire() { show?(Self.plain) }
+
+    /// Leads nowhere, makes no sound and has no buttons.
+    private static var plain: UNNotificationContent {
+        let content = UNMutableNotificationContent()
+        (content.title, content.body, content.interruptionLevel) = ("Heron", "Open Heron to see what's new.", .passive)
+        return content
     }
 }

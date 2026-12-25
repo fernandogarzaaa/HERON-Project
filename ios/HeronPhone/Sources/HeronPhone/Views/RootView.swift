@@ -203,14 +203,24 @@ struct StatusPill: View {
     }
 }
 
+extension View {
+    /// Asks before a computer is forgotten.
+    func forgetting(_ computer: Binding<Computer?>, _ model: PhoneModel) -> some View {
+        confirmationDialog("Forget this computer?", isPresented: Binding { computer.wrappedValue != nil } set: { if !$0 { computer.wrappedValue = nil } }, titleVisibility: .visible, presenting: computer.wrappedValue) { one in
+            Button("Forget \(model.label(one))", role: .destructive) { model.forget(one.id) }
+        } message: { _ in Text("This phone's jobs at places for it, and anything you shared that wasn't sent yet, are removed too. Your conversations stay on the computer. To use it from here again, pair it again.") }
+    }
+}
+
 /// Why the computer doesn't answer, and what to do about it.
 struct AwayNote: View {
     let model: PhoneModel
+    @State private var forgets: Computer?
 
     var body: some View {
         switch model.status {
         case .away(let why): note(why) { Button("Try again") { model.retry() } }
-        case .notPaired(let why): note(why) { Button("Forget this computer", role: .destructive) { if let id = model.chosen { model.forget(id) } } }
+        case .notPaired(let why): note(why) { Button("Forget this computer", role: .destructive) { forgets = model.computers.first { $0.id == model.chosen } }.forgetting($forgets, model) }
         case .connecting, .awake: EmptyView()
         }
     }

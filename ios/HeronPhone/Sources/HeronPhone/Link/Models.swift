@@ -125,7 +125,16 @@ public struct Today: Decodable, Equatable, Sendable {
             self.init(title: String(line))
         }
     }
-    public struct Due: Decodable, Equatable, Sendable { public var id: Int; public var title: String; public var overdue: Bool }
+    public struct Due: Decodable, Equatable, Sendable {
+        public var id: Int
+        public var title: String
+        public var overdue: Bool
+        /// Its words may come from outside. Nil from a computer too old to say.
+        public var outside: Bool?
+        /// Only what is surely the owner's own is sent with one tap.
+        var isOwn: Bool { outside == false }
+        public var ask: String { "Help me get this done: \(title)" }
+    }
     public var events: [Event]
     public var dueTasks: [Due]
     public var newMail: Int

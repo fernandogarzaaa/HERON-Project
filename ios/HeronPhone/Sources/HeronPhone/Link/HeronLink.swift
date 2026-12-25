@@ -329,18 +329,23 @@ public actor ComputerLink: HeronLink {
     }
 
     public func start(_ job: PlaceJob) async throws {
-        // A computer that doesn't know the mark would take these words for the owner's own.
-        if job.outside, try await hello().marksOutside != true { throw LinkError.refused("Update Heron on your computer to start this job. It was written after Heron read something from outside, and this version can't mark that.") }
+        if job.outside { try await checkMark() }
         _ = try await send(try JSONEncoder().encode(Message(message: job.words, agent: job.agent == "heron" ? nil : job.agent, outside: job.outside ? true : nil)))
+    }
+
+    /// A computer that doesn't know the mark would take words from outside for the owner's own.
+    private func checkMark() async throws {
+        if try await hello().marksOutside != true { throw LinkError.refused("Update Heron on your computer to start this job. It was written after Heron read something from outside, and this version can't mark that.") }
     }
 
     /// `Data` is base64 in JSON, which is what the computer reads.
     static func body(_ message: Outgoing) throws -> Data {
         let things = message.things.map { Message.Thing(name: $0.name, data: $0.isPicture ? $0.data : nil, text: $0.text, link: $0.link) }
-        return try JSONEncoder().encode(Message(message: message.text, session_id: message.session, agent: message.agent, attachments: things.isEmpty ? nil : things))
+        return try JSONEncoder().encode(Message(message: message.text, session_id: message.session, agent: message.agent, attachments: things.isEmpty ? nil : things, outside: message.outside))
     }
 
     public func send(_ message: Outgoing) async throws -> String {
+        if message.outside == true { try await checkMark() }
         // Pictures take a while on a slow line.
         try await send(try Self.body(message), name: message.id, patience: message.things.isEmpty ? nil : 90)
     }

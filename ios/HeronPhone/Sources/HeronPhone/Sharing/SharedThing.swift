@@ -34,9 +34,11 @@ public struct Outgoing: Codable, Equatable, Identifiable, Sendable {
     public var session: String?
     public var agent: String?
     public var things: [SharedThing] = []
+    /// The text itself may come from outside, so the computer must not take it for the owner's own words.
+    public var outside: Bool?
 
-    public init(_ text: String, session: String? = nil, agent: String? = nil, things: [SharedThing] = []) {
-        (self.text, self.session, self.agent, self.things) = (text, session, agent, things)
+    public init(_ text: String, session: String? = nil, agent: String? = nil, things: [SharedThing] = [], outside: Bool = false) {
+        (self.text, self.session, self.agent, self.things, self.outside) = (text, session, agent, things, outside ? true : nil)
     }
 
     /// What came in from another app. All of it goes along as something from outside, the links too, so that
