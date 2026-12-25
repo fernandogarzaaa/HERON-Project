@@ -5,8 +5,8 @@ public enum CrashReportRequest: Sendable, Equatable {
     case list
     case set(enabled: Bool)
     case delete(id: String)
-    /// To the inbox that Heron's makers read.
-    case send(id: String)
+    /// To the inbox that Heron's makers read, with the text the person was shown: the core refuses when it has changed since.
+    case send(id: String, text: String)
     case deleteAll
     /// How the core before this one ended. The core records it only while reports are on.
     case coreEnded(CoreProcess.BadExit)
@@ -16,7 +16,7 @@ public enum CrashReportRequest: Sendable, Equatable {
         case .list: return ("GET", "/crash-reports", nil)
         case .set(let enabled): return ("POST", "/crash-reports", ["enabled": enabled])
         case .delete(let id): return ("DELETE", Self.path(id), nil)
-        case .send(let id): return ("POST", Self.path(id) + "/send", nil)
+        case .send(let id, let text): return ("POST", Self.path(id) + "/send", ["text": text])
         case .deleteAll: return ("DELETE", "/crash-reports", nil)
         case .coreEnded(let exit): return ("POST", "/crash-reports/exit", ["kind": exit.kind.rawValue, "number": exit.number])
         }
@@ -51,6 +51,6 @@ public extension CoreClientProtocol {
         try CoreWire.decode(CrashReportList.self, try await crashReports(.set(enabled: enabled)))
     }
     func deleteCrashReport(id: String) async throws { _ = try await crashReports(.delete(id: id)) }
-    func sendCrashReport(id: String) async throws { _ = try await crashReports(.send(id: id)) }
+    func sendCrashReport(_ shown: CrashReport) async throws { _ = try await crashReports(.send(id: shown.id, text: shown.text)) }
     func deleteAllCrashReports() async throws { _ = try await crashReports(.deleteAll) }
 }

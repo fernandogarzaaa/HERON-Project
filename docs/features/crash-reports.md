@@ -56,5 +56,6 @@ Heron keeps the newest 20 reports, for 30 days.
 ## API
 
 `GET /api/crash-reports`, `POST /api/crash-reports` `{enabled}`, `DELETE /api/crash-reports`,
-`DELETE /api/crash-reports/{id}`, `POST /api/crash-reports/{id}/send`. `POST /api/crash-reports/exit` `{kind, number}` is for the Mac app:
+`DELETE /api/crash-reports/{id}`, `POST /api/crash-reports/{id}/send` `{text}`, which sends only while the report still
+reads as `text`. `POST /api/crash-reports/exit` `{kind, number}` is for the Mac app:
 `kind` is `signal` or `exit_code`, and any other field or word is refused.
