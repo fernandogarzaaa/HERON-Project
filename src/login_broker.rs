@@ -18,6 +18,9 @@ use zeroize::Zeroizing;
 
 use crate::login_fill::{fill_allowed, LoginField};
 
+/// The tools that type a saved login. Each is approved one time, at this computer, for one login on one site.
+pub const TOOLS: [&str; 2] = ["browser_sign_in", "browser_fill_login"];
+
 const REGISTRY_FILE: &str = "logins.json";
 const MAX_LOGINS: usize = 200;
 
@@ -89,6 +92,20 @@ impl Origin {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// `https://www.example.com` and `https://example.com`. Not where the shorter host is one that
+    /// strangers share (`github.io`, `co.uk`), not on a port of its own, and not for a number.
+    fn is_www_twin(&self, other: &Origin) -> bool {
+        let (a, b) = (self.host(), other.host());
+        let bare = if a.strip_prefix("www.") == Some(b) {
+            b
+        } else if b.strip_prefix("www.") == Some(a) {
+            a
+        } else {
+            return false;
+        };
+        !bare.contains([':', '[']) && psl::domain(bare.as_bytes()).is_some_and(|d| d.suffix().is_known())
     }
 
     /// The host, for showing on an approval.
@@ -173,6 +190,12 @@ pub enum VaultItem {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vault: Option<String>,
     },
+    /// Heron's own password vault ([`crate::login_vault`]), found by the login's id. `named` is true when
+    /// the owner typed the label; a label from an import is not shown to the model.
+    Heron {
+        #[serde(default)]
+        named: bool,
+    },
 }
 
 impl VaultItem {
@@ -180,6 +203,7 @@ impl VaultItem {
         match self {
             VaultItem::Keychain { .. } => "Keychain",
             VaultItem::OnePassword { .. } => "1Password",
+            VaultItem::Heron { .. } => "Heron's password vault",
         }
     }
 
@@ -187,6 +211,7 @@ impl VaultItem {
         let names: Vec<&str> = match self {
             VaultItem::Keychain { service, account } => std::iter::once(service.as_str()).chain(account.as_deref()).collect(),
             VaultItem::OnePassword { item, vault } => std::iter::once(item.as_str()).chain(vault.as_deref()).collect(),
+            VaultItem::Heron { .. } => vec![],
         };
         for name in names {
             crate::login_fill::check_account(name)?;
@@ -211,6 +236,21 @@ pub struct LoginEntry {
 }
 
 impl LoginEntry {
+    /// Whether this login may be used on `site`. The saved site exactly; and for a login in Heron's own
+    /// vault, whose site came from an export, the same host with or without a leading `www.`.
+    pub fn opens_on(&self, site: &Origin) -> bool {
+        &self.site.origin == site || (matches!(self.vault, VaultItem::Heron { .. }) && self.site.origin.is_www_twin(site))
+    }
+
+    /// What the model may call this login. A label from an import could have been chosen by a site, so
+    /// there the model gets a number instead.
+    pub fn name_for_model(&self, number: usize) -> String {
+        match self.vault {
+            VaultItem::Heron { named: false } => format!("login {number}"),
+            _ => self.label.clone(),
+        }
+    }
+
     pub fn check(&self) -> Result<(), &'static str> {
         let label = self.label.trim();
         if label.is_empty() || label.chars().count() > 80 || label.chars().any(char::is_control) {
@@ -231,26 +271,31 @@ pub fn registry_path(home: &Path) -> PathBuf {
 }
 
 impl Registry {
-    /// Read the registry. A missing file is an empty registry. A damaged one is refused, not guessed at.
+    /// Read the registry, with the logins in Heron's own vault after it. A missing file is an empty
+    /// registry. A damaged one is refused, not guessed at.
     pub fn load(home: &Path) -> anyhow::Result<Registry> {
         let path = registry_path(home);
         let text = match std::fs::read_to_string(&path) {
             Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Registry::default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => "{}".into(),
             Err(e) => return Err(e.into()),
         };
-        let reg: Registry = serde_json::from_str(&text).map_err(|_| anyhow::anyhow!("the saved login list ({}) could not be read", path.display()))?;
+        let mut reg: Registry = serde_json::from_str(&text).map_err(|_| anyhow::anyhow!("the saved login list ({}) could not be read", path.display()))?;
+        reg.logins.retain(|e| !matches!(e.vault, VaultItem::Heron { .. }));
+        reg.logins.extend(crate::login_vault::entries(home)?);
         for entry in &reg.logins {
             entry.check().map_err(|e| anyhow::anyhow!("{e}"))?;
         }
         Ok(reg)
     }
 
+    /// Save the Keychain and 1Password bindings. The vault saves its own.
     pub fn save(&self, home: &Path) -> anyhow::Result<()> {
+        let bindings = Registry { logins: self.logins.iter().filter(|e| !matches!(e.vault, VaultItem::Heron { .. })).cloned().collect() };
         std::fs::create_dir_all(home)?;
         let path = registry_path(home);
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+        std::fs::write(&tmp, serde_json::to_vec_pretty(&bindings)?)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -266,17 +311,21 @@ impl Registry {
 
     /// Logins bound to this site, for telling the model which ids it may name here.
     pub fn for_origin<'a>(&'a self, origin: &'a Origin) -> impl Iterator<Item = &'a LoginEntry> + 'a {
-        self.logins.iter().filter(move |e| &e.site.origin == origin)
+        self.logins.iter().filter(move |e| e.opens_on(origin))
     }
 
     /// Add or replace an entry by id.
     pub fn put(&mut self, entry: LoginEntry) -> Result<(), &'static str> {
         entry.check()?;
+        let ours = |e: &LoginEntry| matches!(e.vault, VaultItem::Heron { .. });
+        if ours(&entry) || self.get(&entry.id).is_some_and(ours) {
+            return Err("That login is kept in Heron's password vault. Change it there.");
+        }
         if let Some(existing) = self.logins.iter_mut().find(|e| e.id == entry.id) {
             *existing = entry;
             return Ok(());
         }
-        if self.logins.len() >= MAX_LOGINS {
+        if self.logins.iter().filter(|e| !ours(e)).count() >= MAX_LOGINS {
             return Err("The saved login list is full.");
         }
         self.logins.push(entry);
@@ -322,6 +371,12 @@ pub struct LiveField {
     /// Where the field's form sends, when it names an address.
     #[serde(default)]
     pub form_action: String,
+    /// The form, or a button that sends it, asks for its fields in the page's address.
+    #[serde(default)]
+    pub in_address: bool,
+    /// How many password fields the page shows.
+    #[serde(default)]
+    pub passwords: u32,
 }
 
 /// Why a fill was refused before the vault was read.
@@ -355,7 +410,7 @@ impl std::error::Error for Refusal {}
 /// Check the binding, the site the call named, and the live page. Reads no secret.
 pub fn admit(entry: Option<&LoginEntry>, site: &Origin, live: &LiveField, field: LoginField) -> Result<(), Refusal> {
     let entry = entry.ok_or(Refusal::UnknownLogin)?;
-    if &entry.site.origin != site {
+    if !entry.opens_on(site) {
         return Err(Refusal::SiteMismatch);
     }
     let page = url::Url::parse(&live.page).map_err(|_| Refusal::PageMoved)?;
@@ -379,21 +434,35 @@ pub fn admit(entry: Option<&LoginEntry>, site: &Origin, live: &LiveField, field:
             return Err(Refusal::FormElsewhere);
         }
     }
+    if matches!(field, LoginField::Password) {
+        if live.in_address {
+            return Err(Refusal::Field("This form would put the password in the page's address, so Heron doesn't use it. The owner can sign in themselves (browser_handoff)."));
+        }
+        if live.passwords > 1 {
+            return Err(Refusal::Field("This page shows more than one password field, so it isn't a plain sign-in. The owner can fill it in themselves (browser_handoff)."));
+        }
+    }
     fill_allowed(&live.kind, &live.auto, field).map_err(Refusal::Field)
 }
 
 // ---------------- the vault ----------------
 
 pub trait Vault: Send + Sync {
-    fn read(&self, item: &VaultItem) -> Result<VaultLogin, String>;
+    fn read(&self, entry: &LoginEntry) -> Result<VaultLogin, String>;
 }
 
 /// Admit the fill, then read the vault. The vault is not touched when [`admit`] refuses.
 pub fn unlock(entry: Option<&LoginEntry>, site: &Origin, live: &LiveField, field: LoginField, vault: &dyn Vault) -> Result<Secret, String> {
     admit(entry, site, live, field).map_err(|e| e.to_string())?;
     let entry = entry.expect("admit checked the entry");
-    let login = vault.read(&entry.vault)?;
+    let login = vault.read(entry)?;
     login.take(field).map_err(str::to_string)
+}
+
+impl<V: Vault> Vault for &'static V {
+    fn read(&self, entry: &LoginEntry) -> Result<VaultLogin, String> {
+        (**self).read(entry)
+    }
 }
 
 /// How long the vault may take, which includes the owner unlocking it.
@@ -429,12 +498,16 @@ fn output_within(mut command: std::process::Command, limit: std::time::Duration)
     Ok(Some(std::process::Output { status, stdout: stdout.join().unwrap_or_default(), stderr: stderr.join().unwrap_or_default() }))
 }
 
-/// The real vault: the Keychain or 1Password on this computer, in Heron's own process.
-pub struct HostVault;
+/// The real vault: Heron's own, the Keychain or 1Password on this computer, in Heron's own process.
+pub struct HostVault(pub std::sync::Arc<crate::config::Config>);
 
 impl Vault for HostVault {
     #[cfg(not(test))]
-    fn read(&self, item: &VaultItem) -> Result<VaultLogin, String> {
+    fn read(&self, entry: &LoginEntry) -> Result<VaultLogin, String> {
+        let item = &entry.vault;
+        if matches!(item, VaultItem::Heron { .. }) {
+            return crate::login_vault::read(&self.0, entry).map_err(|e| format!("{e}. Nothing was typed."));
+        }
         let command = crate::login_fill::vault_command(item).map_err(str::to_string)?;
         let mut asked = std::process::Command::new(command.program);
         asked.args(&command.args);
@@ -447,13 +520,14 @@ impl Vault for HostVault {
             VaultItem::Keychain { .. } if output.status.success() => crate::login_fill::parse_keychain(&stdout, &stderr),
             VaultItem::Keychain { .. } => None,
             VaultItem::OnePassword { .. } => crate::login_fill::parse_onepassword(&stdout),
+            VaultItem::Heron { .. } => None,
         };
         parsed.ok_or_else(|| format!("{} has no saved login for that item. Nothing was typed.", item.source()))
     }
 
     /// Unit tests never touch the real Keychain or 1Password.
     #[cfg(test)]
-    fn read(&self, _item: &VaultItem) -> Result<VaultLogin, String> {
+    fn read(&self, _entry: &LoginEntry) -> Result<VaultLogin, String> {
         Err("the host vault is not used in tests".into())
     }
 }
@@ -489,12 +563,12 @@ impl Fingerprints {
             return; // too short to search for without redacting ordinary words
         }
         let fp = (len, self.hash(secret.expose()));
-        if !self.seen.contains(&fp) {
-            if self.seen.len() >= 32 {
-                self.seen.remove(0);
-            }
-            self.seen.push(fp);
+        // One that is used again counts as new, so the ones still in use are never the first to go.
+        self.seen.retain(|s| *s != fp);
+        if self.seen.len() >= 64 {
+            self.seen.remove(0);
         }
+        self.seen.push(fp);
     }
 
     /// Replace any remembered secret in `text`.
@@ -588,7 +662,7 @@ pub(crate) mod fake {
     }
 
     impl Vault for FakeVault {
-        fn read(&self, _item: &VaultItem) -> Result<VaultLogin, String> {
+        fn read(&self, _entry: &LoginEntry) -> Result<VaultLogin, String> {
             self.reads.fetch_add(1, Ordering::SeqCst);
             Ok(VaultLogin { username: Secret::new(self.username.into()), password: Secret::new(self.password.into()) })
         }
@@ -608,7 +682,7 @@ mod tests {
     }
 
     fn live(page: &str) -> LiveField {
-        LiveField { page: page.into(), frame: page.into(), top: true, ancestors: 0, kind: "password field".into(), auto: "current-password".into(), form_action: String::new() }
+        LiveField { page: page.into(), frame: page.into(), top: true, ancestors: 0, kind: "password field".into(), auto: "current-password".into(), form_action: String::new(), ..Default::default() }
     }
 
     #[cfg(unix)]
@@ -635,6 +709,17 @@ mod tests {
         assert!(Origin::parse("file:///etc/passwd").is_err());
         assert!(Origin::parse("javascript:alert(1)").is_err());
         assert!(serde_json::from_value::<Origin>(json!("http://example.com")).is_err());
+    }
+
+    #[test]
+    fn only_vault_logins_open_with_and_without_www_and_never_on_a_shared_suffix() {
+        let opens = |saved: &str, on: &str, vault: VaultItem| LoginEntry { vault, ..entry(saved) }.opens_on(&Origin::parse(on).unwrap());
+        let ours = || VaultItem::Heron { named: false };
+        assert!(opens("https://example.com", "https://www.example.com", ours()) && opens("https://www.example.co.uk", "https://example.co.uk", ours()));
+        for (saved, on) in [("https://www.github.io", "https://github.io"), ("https://www.co.uk", "https://co.uk"), ("https://example.com:8443", "https://www.example.com:8443"), ("https://example.com", "https://login.example.com"), ("https://example.com", "https://www.www.example.com"), ("https://1.2.3.4", "https://www.1.2.3.4.example.com")] {
+            assert!(!opens(saved, on, ours()), "{saved} on {on}");
+        }
+        assert!(!opens("https://example.com", "https://www.example.com", VaultItem::Keychain { service: "x".into(), account: None }), "bindings the owner made stay exact");
     }
 
     #[test]
@@ -680,6 +765,14 @@ mod tests {
             assert!(!err.contains(CANARY));
         }
         assert_eq!(vault.reads(), 0, "no refused fill may read the vault");
+        for (page, why) in [
+            (LiveField { in_address: true, ..live("https://github.com/login") }, "address"),
+            (LiveField { passwords: 2, ..live("https://github.com/login") }, "more than one"),
+            (LiveField { auto: "section-a New-Password".into(), ..live("https://github.com/login") }, "new password"),
+        ] {
+            let err = admit(Some(&good), &site, &page, LoginField::Password).unwrap_err().to_string();
+            assert!(err.contains(why), "{err}");
+        }
         let ok = LiveField { form_action: "https://github.com/session".into(), ..live("https://github.com/login") };
         let secret = unlock(Some(&good), &site, &ok, LoginField::Password, &vault).ok().unwrap();
         assert_eq!(secret.expose(), CANARY);
@@ -766,5 +859,18 @@ mod tests {
         assert_eq!(out, "Your password is [redacted]. Again: «[redacted]» end");
         assert_eq!(fp.redact("nothing here"), "nothing here");
         assert!(!format!("{:?}", fp.seen).contains(CANARY));
+    }
+
+    #[test]
+    fn a_secret_used_again_is_not_the_first_to_be_forgotten() {
+        let secret = |n: usize| Secret::new(format!("made-up-{n:03}"));
+        let mut typed = Fingerprints::default();
+        (0..64).for_each(|n| typed.remember(&secret(n)));
+        typed.remember(&secret(0));
+        typed.remember(&secret(64));
+        assert_eq!(typed.redact("made-up-001"), "made-up-001", "the oldest one makes room");
+        for n in [0, 2, 64] {
+            assert!(!typed.redact(secret(n).expose()).contains("made-up"), "{n}");
+        }
     }
 }
