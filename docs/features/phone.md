@@ -21,6 +21,18 @@ what it is really doing: at work, waiting for you, or at rest. Tap one to see it
 - Allowing or refusing something earns nothing, and a day without jobs loses nothing.
 - Vibration can be switched off in Settings, and with Reduce Motion the lake is calm.
 
+## Little pages
+
+Say "a checklist for the trip" under Your pages (in the catch book) and Heron makes it: a list to tick off, a plan,
+or a designed page. The ones you keep float on the lake as paper boats, the newest three of them, and a tap opens one.
+
+- Tick lines, change them, or add your own. What you do is kept on the computer, and shows at the Mac too. If Heron
+  changed the page meanwhile, both changes stay. Without a connection your ticks wait on the open app.
+- "Tell Heron what to change" and "Keep it up to date" are ordinary messages to Heron, in the words you can read in
+  the conversation. A repeating job asks for your yes before it starts.
+- A designed page runs no code and loads nothing. Its links show where they go and ask first.
+- Renaming, earlier versions, exporting and deleting are done at the Mac. See [artifacts.md](artifacts.md).
+
 ## Calls
 
 Open someone on the lake and choose Call. Speech is turned into words on the iPhone, the words go to your
@@ -120,6 +132,9 @@ certificate changes, pair again. `[server] bind` is not needed and stays as it i
 | Route, at the phone's door | What it does |
 |---|---|
 | `POST /api/phone/approve-key` | The phone's public key (`public`) and a signature made with it (`proof`). It then waits for its six numbers. |
+| `GET /api/artifacts`, `GET /api/artifacts/{id}` | The pages, each with how much of it is ticked off, and one of them to read. |
+| `POST /api/artifacts/{id}` | `{"base", "content"}`: a tracker or document as the owner changed it. 409 when `base` is no longer the current version. |
+| `POST /api/artifacts/{id}/pin` | `{"pinned"}`: keep it on the lake or not. |
 | `POST /api/approvals/ask-yes` | `{"kind": "live" or "parked", "id"}` gives the card to sign, as base64 of its JSON bytes. |
 | `POST /api/approvals/yes` | `{"nonce", "signature"}`, over `heron-approve-v1`, a zero byte and the card's bytes. |
 

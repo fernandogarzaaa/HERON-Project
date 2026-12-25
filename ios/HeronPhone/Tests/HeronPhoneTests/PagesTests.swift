@@ -1,0 +1,214 @@
+import XCTest
+@testable import HeronPhone
+
+/// A computer with one page, where Heron or another device may be faster.
+private actor ShelfLink: HeronLink {
+    private(set) var reading: PageReading
+    private(set) var saves = 0
+    private(set) var reads = 0
+    var answers = true
+    /// The next save arrives, and its answer is lost.
+    var losesAnswer = false
+    private var said: AsyncThrowingStream<HeronEvent, Error>.Continuation?
+
+    init(_ reading: PageReading) { self.reading = reading }
+
+    func set(answers: Bool) { self.answers = answers }
+    func loseAnswer() { losesAnswer = true }
+    func write(_ content: String) {
+        reading.content = content
+        reading.artifact.version += 1
+    }
+
+    func pages() throws -> [LittlePage] {
+        guard answers else { throw LinkError.unreachable }
+        return [reading.artifact]
+    }
+    func page(_ id: Int) throws -> PageReading {
+        guard answers else { throw LinkError.unreachable }
+        reads += 1
+        return reading
+    }
+    func change(page id: Int, base: Int, content: String) throws -> Int {
+        guard answers else { throw LinkError.unreachable }
+        guard base == reading.artifact.version else { throw LinkError.changed }
+        saves += 1
+        write(content)
+        if losesAnswer {
+            losesAnswer = false
+            throw LinkError.unreachable
+        }
+        return reading.artifact.version
+    }
+    func keep(page id: Int, _ kept: Bool) { reading.artifact.pinned = kept }
+
+    func hello() -> Hello { Hello(computer: "one", hosts: [], ready: true, ai: []) }
+    func today() -> Today { Today() }
+    func workers() -> [Worker] { [] }
+    func conversations() -> [Conversation] { [] }
+    func transcript(_ id: String) -> Transcript { Transcript(id: id, title: "", messages: [], busy: false, team: false) }
+    func needs() -> [Need] { [] }
+    func answer(_ need: Need, allow: Bool) {}
+    func send(_ text: String, session: String?, agent: String?) -> String { "s" }
+    func stop(_ session: String) {}
+    func notify(at address: PushAddress?) {}
+    nonisolated func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error> { AsyncThrowingStream { _ in } }
+}
+
+@MainActor
+final class PagesTests: XCTestCase {
+    private let packing = PageTable(columns: [.init("Thing"), .init("Packed", "check"), .init("Who", "choice", options: ["Me", "Sam"])], rows: [["Socks", "false", "Me"], ["Socks", "false", "Sam"], ["Map", "false", ""]])
+
+    private func until(_ what: String, _ done: () async -> Bool) async {
+        for _ in 0..<500 {
+            if await done() { return }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail(what)
+    }
+
+    private func shelf(_ kind: LittlePage.Kind, _ content: String, session: String = "") async throws -> (ShelfLink, PagesModel, OpenPage) {
+        let link = ShelfLink(PageReading(artifact: LittlePage(id: 7, kind: kind, title: "Trip", sessionId: session), content: content))
+        let pages = PagesModel(settle: .milliseconds(20))
+        pages.follow(link)
+        let page = try XCTUnwrap(pages.open(7))
+        await page.load()
+        return (link, pages, page)
+    }
+
+    // MARK: Edits
+
+    func testAnEditFindsItsRowAfterHeronChangedTheTable() throws {
+        let sams = PageEdit.set(packing.key(1), column: "Packed", "true")
+        // Heron put a row on top, ticked one, and moved the columns.
+        let later = PageTable(columns: [.init("Packed", "check"), .init("Thing"), .init("Who", "choice", options: ["Me", "Sam"])], rows: [["false", "Hat", ""], ["true", "Socks", "Me"], ["false", "Socks", "Sam"], ["false", "Map", ""]])
+        let made = try XCTUnwrap(PageTable(PageEdit.apply([sams], to: later.json, .tracker)))
+        XCTAssertEqual(made.rows.map { $0[0] }, ["false", "true", "true", "false"])
+        let gone = PageTable(columns: packing.columns, rows: [["Map", "false", ""]])
+        XCTAssertEqual(PageTable(PageEdit.apply([sams], to: gone.json, .tracker)), gone, "an edit whose row is gone changes nothing")
+        let more = PageEdit.apply([.add(["Thing": "Tent"]), .remove(packing.key(2))], to: packing.json, .tracker)
+        XCTAssertEqual(PageTable(more)?.rows.last, ["Tent", "false", ""])
+        XCTAssertEqual(PageTable(more)?.rows.count, 3)
+    }
+
+    func testARowWhoseWordsChangeKeepsItsOtherChanges() {
+        let key = packing.key(2)
+        let edits: [PageEdit] = [.set(key, column: "Thing", "Map of Lisbon"), .set(key.saying("Thing", "Map of Lisbon"), column: "Packed", "true")]
+        XCTAssertEqual(PageTable(PageEdit.apply(edits, to: packing.json, .tracker))?.rows[2], ["Map of Lisbon", "true", ""])
+    }
+
+    func testTickingADocumentChangesOneBoxAndNothingElse() {
+        let text = "# Plan\n\n- [ ] Tram\n```\n- [ ] Tram\n```\n  * [ ] Tram\n- [X] Castle [ ] late"
+        XCTAssertEqual(ArtifactBlock.checks(in: text), ["Tram", "Tram", "Castle [ ] late"])
+        XCTAssertEqual(PageEdit.apply([.tick("Tram", nth: 1, true)], to: text, .document), text.replacingOccurrences(of: "  * [ ] Tram", with: "  * [x] Tram"))
+        XCTAssertEqual(PageEdit.apply([.tick("Castle [ ] late", nth: 0, false)], to: text, .document), text.replacingOccurrences(of: "[X]", with: "[ ]"))
+        XCTAssertEqual(PageEdit.apply([.tick("Boat", nth: 0, true)], to: text, .document), text)
+        XCTAssertEqual(PageEdit.apply([.tick("Tram", nth: 0, true)], to: "<p>x</p>", .page), "<p>x</p>")
+    }
+
+    // MARK: Saving
+
+    func testQuickTicksGoTogether() async throws {
+        let (link, _, page) = try await shelf(.tracker, packing.json)
+        for row in 0..<3 { page.change(.set(packing.key(row), column: "Packed", "true")) }
+        XCTAssertEqual(page.table?.ticks, LittlePage.Ticks(done: 3, of: 3), "seen at once")
+        await until("saved") { page.edits.isEmpty }
+        let saves = await link.saves
+        XCTAssertEqual(saves, 1)
+    }
+
+    func testATickAndAChangeOfHeronsBothStay() async throws {
+        let (link, _, page) = try await shelf(.document, "- [ ] Tram\n- [ ] Castle")
+        await link.write("- [ ] Museum\n- [ ] Tram\n- [ ] Castle")
+        page.change(.tick("Tram", nth: 0, true))
+        await until("saved") { page.edits.isEmpty }
+        let kept = await link.reading.content
+        XCTAssertEqual(kept, "- [ ] Museum\n- [x] Tram\n- [ ] Castle")
+        XCTAssertEqual(page.content, kept)
+    }
+
+    func testWhatCouldNotBeSavedWaitsForTheComputer() async throws {
+        let (link, pages, page) = try await shelf(.document, "- [ ] Tram")
+        await link.set(answers: false)
+        page.change(.tick("Tram", nth: 0, true))
+        await until("waits") { page.waits }
+        XCTAssertEqual(page.content, "- [x] Tram")
+        await link.set(answers: true)
+        await pages.load()
+        await until("saved") { page.edits.isEmpty && !page.waits }
+        let kept = await link.reading.content
+        XCTAssertEqual(kept, "- [x] Tram")
+    }
+
+    func testALineWhoseAnswerWasLostIsNotAddedTwice() async throws {
+        let (link, _, page) = try await shelf(.tracker, packing.json)
+        await link.loseAnswer()
+        page.change(.add(["Thing": "Tent"]))
+        await until("saved") { page.edits.isEmpty }
+        let kept = await link.reading.content
+        XCTAssertEqual(PageTable(kept)?.rows.count, 4)
+    }
+
+    // MARK: Asking for one
+
+    func testAPageThatWasAskedForIsKeptOnTheLake() async throws {
+        let (link, pages, _) = try await shelf(.document, "x", session: "made-here")
+        await pages.load()
+        XCTAssertNil(pages.arrived)
+        XCTAssertTrue(pages.floating.isEmpty)
+        pages.expect("a trip", in: "made-here")
+        await pages.take(HeronEvent("tool_end", session: "made-here", name: "create_artifact"))
+        XCTAssertEqual(pages.arrived?.id, 7)
+        XCTAssertEqual(pages.floating.map(\.id), [7])
+        XCTAssertTrue(pages.making.isEmpty)
+        let pinned = await link.reading.artifact.pinned
+        XCTAssertTrue(pinned)
+    }
+
+    func testAnAnswerWithoutAPageSaysSo() async throws {
+        let (_, pages, _) = try await shelf(.document, "x", session: "elsewhere")
+        pages.expect("a trip", in: "s")
+        await pages.take(HeronEvent("run_end", session: "other"))
+        XCTAssertEqual(pages.making, ["s": "a trip"])
+        await pages.take(HeronEvent("run_end", session: "s"))
+        XCTAssertEqual(pages.empty, ["s": "a trip"])
+        XCTAssertNil(pages.arrived)
+    }
+
+    func testTheDemoMakesAPageToTickOff() async throws {
+        let model = PhoneModel(vault: MemoryVault())
+        model.choose(PhoneModel.demoID)
+        model.resume()
+        await until("loaded") { model.pages.isLoaded }
+        XCTAssertEqual(model.pages.floating.map(\.title), ["Lisbon trip"])
+        XCTAssertEqual(model.pages.all.first { $0.id == 2 }?.ticks, LittlePage.Ticks(done: 1, of: 5))
+        let went = await model.makePage("Garden jobs")
+        XCTAssertTrue(went)
+        await until("made") { model.pages.floating.count == 2 }
+        XCTAssertEqual(model.pages.floating.first?.title, "Garden jobs")
+    }
+
+    // MARK: What goes over the line
+
+    func testAPageReadsWhatTheComputerSends() throws {
+        let json = #"{"artifact":{"id":3,"kind":"tracker","title":"Trip","preview":"p","version":4,"outside":true,"secret":false,"owner_edited":false,"pinned":true,"session_id":"s","session_title":null,"agent":"Heron","task_id":null,"created_at":1795003200,"updated_at":1795003200,"ticks":{"done":1,"of":2}},"shown_version":4,"shown_title":"Trip","content":"{}","links":[],"versions":[]}"#
+        let read = try Wire.decode(PageReading.self, Data(json.utf8))
+        XCTAssertEqual(read.artifact.shape, .tracker)
+        XCTAssertEqual(read.artifact.sessionId, "s")
+        XCTAssertEqual(read.artifact.ticks, LittlePage.Ticks(done: 1, of: 2))
+        XCTAssertEqual(try Wire.decode(LittlePage.self, Data(#"{"id":3,"kind":"song","title":"","preview":"","version":1,"outside":false,"secret":false,"pinned":false,"session_id":"","created_at":0,"updated_at":0}"#.utf8)).shape, .other)
+    }
+
+    func testAPagesTitleNeverGetsIntoTheOwnersWords() {
+        XCTAssertEqual(PageWish.make("a trip").prefix(29), "Make me a little page: a trip")
+        XCTAssertTrue(PageWish.change(4, "add milk").hasPrefix("Change artifact #4: add milk"))
+        XCTAssertTrue(PageWish.keepUp(4, .mondays).contains("artifact #4") && PageWish.keepUp(4, .mondays).contains("Every Monday at 8"))
+    }
+
+    func testOnlyTheSharedFileMakesAWebView() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
+        let files = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)).compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
+        XCTAssertGreaterThan(files.count, 30)
+        XCTAssertEqual(try files.filter { try String(contentsOf: $0, encoding: .utf8).contains("WKWebView") }.map(\.lastPathComponent), ["ArtifactPage.swift"])
+    }
+}

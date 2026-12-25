@@ -66,6 +66,8 @@ public struct CoreEvent: Sendable, Equatable {
         case teamSaid(bot: String, speaker: String, text: String)
         /// The team's task list changed.
         case teamTasks
+        /// The owner changed, pinned or deleted an artifact in some window or on a phone.
+        case artifactChanged
         /// One pass of a persistent run's verify loop.
         case feedbackTick(iteration: Int, verdict: String, status: String)
         /// How full the session's context window is.
@@ -97,6 +99,8 @@ public enum CoreError: Error, Sendable, Equatable {
     case riskNoticeNotAccepted
     /// `409` on `POST /api/risk-notice`: the register changed while the screen was open.
     case riskNoticeOutdated
+    /// `409` on a change to an artifact: a bot or another window changed it since it was opened.
+    case artifactChanged
     case notFound
     /// The core stopped twice within a minute and is not running. The details (exit, last log lines) are for
     /// the "Heron's core stopped" card's Copy button, not for a screen's text.
@@ -108,6 +112,7 @@ extension CoreError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .failed(let message): message
+        case .artifactChanged: "This was changed since you opened it."
         case .notFound: "That item no longer exists."
         case .sessionBusy: "Heron is still working on this conversation."
         case .riskNoticeNotAccepted: "Accept the risk notice first."

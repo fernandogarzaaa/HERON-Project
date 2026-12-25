@@ -5,7 +5,7 @@ import SwiftUI
 /// What comes up from the bottom of the lake: a bot, its question, its outfits, a finished job, or the book of them.
 struct PanelView: View {
     enum Act {
-        case close, show(LakeHome.Panel), call(String), read(String), keep(PhoneModel.Catch), readCatch(PhoneModel.Catch), wear(AgentLook, String)
+        case close, show(LakeHome.Panel), open(LakeHome.Page), call(String), read(String), keep(PhoneModel.Catch), readCatch(PhoneModel.Catch), wear(AgentLook, String)
     }
 
     let model: PhoneModel
@@ -138,6 +138,7 @@ struct PanelView: View {
     @ViewBuilder
     private var book: some View {
         head("Catch book", model.finished.latest.isEmpty ? "Every page will be a job that really finished." : "Every page is a job that really finished.")
+        placeRow("Your pages", model.pages.all.isEmpty ? "Lists and plans Heron makes for you" : model.pages.all.prefix(2).map(\.title).joined(separator: ", "), "checklist") { act(.open(.pages)) }
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3), spacing: 16) {
             ForEach(Array(model.finished.latest.enumerated()), id: \.element) { i, job in
                 Button { if let session = job.sessionId { act(.read(session)) } } label: {
@@ -158,6 +159,23 @@ struct PanelView: View {
             }
         }
         .padding(.vertical, 8)
+    }
+
+    /// The way to a place with a page of its own.
+    private func placeRow(_ title: String, _ detail: String, _ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: symbol).font(.title3).foregroundStyle(Look.accent).frame(width: 44, height: 44).background(Look.raised, in: .rect(cornerRadius: 12))
+                VStack(alignment: .leading) {
+                    Text(title).fontWeight(.semibold)
+                    Text(detail).font(.subheadline).foregroundStyle(Look.ink2).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Look.ink2)
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain).accessibilityElement(children: .combine)
     }
 
     @ViewBuilder

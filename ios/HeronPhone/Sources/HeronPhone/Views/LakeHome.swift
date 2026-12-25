@@ -8,7 +8,7 @@ struct LakeHome: View {
     enum Panel: Equatable { case bot(String), ask(String), outfits(String), caught(PhoneModel.Catch), hat(PhoneModel.Catch), book, everyone }
     /// What opens over the lake.
     enum Page: String, Identifiable {
-        case conversation, settings
+        case conversation, settings, pages
         var id: String { rawValue }
     }
 
@@ -59,6 +59,7 @@ struct LakeHome: View {
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0; aim() }
             if !inCall {
                 if panel == nil { marks }
+                if panel == nil { sails }
                 bubble
                 foot
                 hud.frame(maxHeight: .infinity, alignment: .top)
@@ -100,6 +101,7 @@ struct LakeHome: View {
         .onChange(of: call.agent) { aim() }
         .onChange(of: page) {
             world?.isCovered = page != nil
+            if page != .pages { model.pages.first = nil }
             next()
         }
         .onChange(of: model.needs) { checkPanel() }
@@ -108,6 +110,11 @@ struct LakeHome: View {
             guard let reply, !inCall else { return }
             say(reply.text, by: reply.agent, for: nil)
             world?.greet(reply.agent)
+        }
+        .onChange(of: model.pages.arrived) { _, made in
+            guard made != nil, page == nil, !inCall else { return }
+            Buzz.joy()
+            say(Self.ready, by: "heron", for: 8)
         }
         .onChange(of: showsNeeds, initial: true) { _, now in
             guard now else { return }
@@ -118,6 +125,7 @@ struct LakeHome: View {
             switch page {
             case .conversation: ConversationView(model: model)
             case .settings: SettingsView(model: model, read: read)
+            case .pages: PagesView(model: model, read: read)
             }
         }
     }
@@ -139,12 +147,14 @@ struct LakeHome: View {
     /// Everything the 3D part shows. A change of it is drawn.
     private struct Shown: Equatable {
         var workers: [Worker], looks: [String: AgentLook], sky: LakeSky, status: PhoneModel.Status, phase: PhoneCall.Phase?, agent: String
-        var waiting: [String]
+        var waiting: [String], boats: [LakeBoat]
     }
 
     private var shown: Shown {
-        Shown(workers: model.workers, looks: model.looks, sky: sky, status: model.status, phase: call.isOn ? call.phase : nil, agent: call.agent, waiting: model.needs.map(\.id))
+        Shown(workers: model.workers, looks: model.looks, sky: sky, status: model.status, phase: call.isOn ? call.phase : nil, agent: call.agent, waiting: model.needs.map(\.id), boats: boats)
     }
+
+    private var boats: [LakeBoat] { model.pages.floating.map { LakeBoat(id: $0.id, isDone: $0.ticks.map { $0.done == $0.of } ?? false) } }
 
     private func sync() {
         guard let world else { return }
@@ -153,6 +163,7 @@ struct LakeHome: View {
         let order = bots.filter(\.isBusy) + onLake.filter { !$0.isBusy } + bots.filter { bot in !bot.isBusy && !onLake.contains(bot) }
         world.show(sky: sky, heron: model.look(of: "heron"), mood: mood(model.workers.first { $0.id == "heron" }, id: "heron"),
                    bots: order.prefix(LakeWorld.most).map { LakeBot(id: $0.id, look: model.look(of: $0.id), mood: mood($0, id: $0.id)) })
+        world.float(boats)
         world.speaker = call.isOn ? call.agent : nil
         world.waiting = if case .ask(let id) = panel { id } else { nil }
         world.isStale = true
@@ -197,8 +208,17 @@ struct LakeHome: View {
             return
         }
         Buzz.tap()
+        if let id = LakeBoat.page(who) { return openPages(id) }
         if focus == who { return hello(who) }
         visit(who)
+    }
+
+    private static let ready = "Your page is ready. Tap to open it."
+
+    private func openPages(_ id: Int?) {
+        model.pages.first = id
+        (said, typing) = (nil, false)
+        page = .pages
     }
 
     private func visit(_ id: String) {
@@ -356,6 +376,32 @@ struct LakeHome: View {
         .ignoresSafeArea(.keyboard)
     }
 
+    /// The names of the kept pages, under their boats.
+    private var sails: some View {
+        LakePaced(world: world, still: still) {
+            ZStack {
+                ForEach(model.pages.floating.filter { world?.afloat.contains("page-\($0.id)") == true }) { one in
+                    let at = world?.spot("page-\(one.id)", up: 0) ?? .zero
+                    Button { tapped("page-\(one.id)") } label: {
+                        HStack(spacing: 5) {
+                            Text(one.title).lineLimit(1).frame(maxWidth: 104).fixedSize(horizontal: true, vertical: false)
+                            if let ticks = one.ticks { Text("\(ticks.done)/\(ticks.of)").monospacedDigit().foregroundStyle(ticks.done == ticks.of ? Look.ok : Look.ink2) }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 9).padding(.vertical, 5)
+                        .background(Look.window.opacity(0.92), in: .capsule)
+                        .frame(minHeight: 44).contentShape(.rect)
+                    }
+                    .accessibilityLabel(one.ticks.map { "\(one.title), \($0.done) of \($0.of) done" } ?? one.title).accessibilityHint("Opens this page")
+                    .position(x: min(max(at.x, 78), max(78, size.width - 78)), y: at.y + 18)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .ignoresSafeArea()
+        .ignoresSafeArea(.keyboard)
+    }
+
     @ViewBuilder
     private func mark(_ bot: Worker) -> some View {
         if !model.needs(of: bot.id).isEmpty { waits(bot.name, bot.id) } else { mark(bot.name, bot.id, bot.isBusy ? bot.detail ?? "Working" : nil) }
@@ -391,6 +437,7 @@ struct LakeHome: View {
                 let at = world?.spot(said.by, up: said.by == "heron" ? 2.05 : 1.75) ?? .zero
                 Above(at: CGPoint(x: min(max(at.x, 140), max(140, size.width - 140)), y: max(at.y, 170))) {
                     Button {
+                        if said.text == Self.ready, let made = model.pages.arrived { return openPages(made.id) }
                         guard let reply = model.reply, reply.text == said.text else { return }
                         (self.said, model.reply) = (nil, nil)
                         read(reply.session)
@@ -467,6 +514,7 @@ struct LakeHome: View {
                 if model.today.newMail > 0 {
                     quest("Look at my mail", model.today.newMail == 1 ? "1 new email" : "\(model.today.newMail) new emails") { give("Tell me what matters in the new emails since yesterday.", to: "heron") }
                 }
+                if model.pages.isLoaded, model.pages.all.isEmpty { quest("Make a little page", "A list or plan to keep") { openPages(nil) } }
                 if bots.count > LakeWorld.most { quest("Everyone", "\(bots.count + 1) agents") { panel = .everyone } }
             }
             .padding(.horizontal, 14).padding(.bottom, 8)
@@ -499,6 +547,7 @@ struct LakeHome: View {
         switch what {
         case .close: close()
         case .show(let next): panel = next
+        case .open(let next): page = next
         case .call(let id):
             panel = nil
             Task { await call.start(id) }

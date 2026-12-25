@@ -10,7 +10,7 @@ These parts keep their own licenses. The [license](LICENSE) does not change them
 | [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) voice model and voices, in the [ONNX version](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | Downloaded when the Mac app is built and put inside it; `src/kokoro_vocab.json` | Apache 2.0 |
 | [Sparkle](https://github.com/sparkle-project/Sparkle) 2.10.1, which updates the app | Mac app | MIT and the licenses below |
 | [ONNX Runtime](https://github.com/microsoft/onnxruntime), which runs the voice model | Built into the Mac app | MIT, below |
-| Rust libraries | Built into every version; the full list is in `Cargo.lock` | Each has its own license, mostly MIT or Apache 2.0. `option-ext` and `smartstring` are under the [Mozilla Public License 2.0](https://www.mozilla.org/MPL/2.0/) and used unchanged; their source code is on [crates.io](https://crates.io) |
+| Rust libraries | Built into every version; the full list is in `Cargo.lock` | Each has its own license, mostly MIT or Apache 2.0. `cssparser`, `dtoa-short`, `option-ext` and `smartstring` are under the [Mozilla Public License 2.0](https://www.mozilla.org/MPL/2.0/) and used unchanged; their source code is on [crates.io](https://crates.io) |
 
 The text of the Apache License 2.0 is in [LICENSE-APACHE](LICENSE-APACHE).
 

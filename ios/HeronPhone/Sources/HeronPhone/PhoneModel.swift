@@ -51,6 +51,8 @@ public final class PhoneModel {
     /// Jobs that finished while the owner could see it, for the lake to show, the oldest first.
     public private(set) var catches: [Catch] = []
     public var reply: Reply?
+    /// What Heron made and keeps.
+    public let pages = PagesModel()
     /// The needs being answered right now.
     public private(set) var answering: Set<String> = []
 
@@ -142,6 +144,7 @@ public final class PhoneModel {
         (openID, transcript, sending, live, lastSeq, pushRelay) = (nil, nil, nil, [:], nil, nil)
         (finished, knowsFinished, looks, steps, catches, reply, given) = (Finished(), false, [:], [:], [], nil, [:])
         (approving, digits) = (.off, nil)
+        pages.follow(link)
         (ai, asksAI, allowedAI) = (nil, false, Set(settings.stringArray(forKey: Self.aiKey(id)) ?? []))
     }
 
@@ -166,6 +169,7 @@ public final class PhoneModel {
         if let next = left.first { choose(next.id); resume() } else {
             pause()
             (chosen, link) = (nil, nil)
+            pages.follow(nil)
         }
     }
 
@@ -285,6 +289,7 @@ public final class PhoneModel {
         if let v = got.3 { self.needs = v }
         if let v = got.4 { self.looks = v }
         await loadFinished()
+        await pages.load()
         if let openID { await load(openID) }
     }
 
@@ -381,6 +386,7 @@ public final class PhoneModel {
             await refresh()
         default: break
         }
+        await pages.take(event)
     }
 
     // MARK: Talking

@@ -28,6 +28,13 @@ public protocol HeronLink: Sendable {
     /// Send a message and return the conversation it went to. Without `session` a new one starts.
     func send(_ text: String, session: String?, agent: String?) async throws -> String
     func stop(_ session: String) async throws
+    /// What Heron made and keeps, the last changed first.
+    func pages() async throws -> [LittlePage]
+    func page(_ id: Int) async throws -> PageReading
+    /// Save the owner's change over the version it was made on, and get the new one's number.
+    func change(page id: Int, base: Int, content: String) async throws -> Int
+    /// Keep a page on the lake, or take it off.
+    func keep(page id: Int, _ kept: Bool) async throws
     /// Say how to notify this phone, or with nil that it takes no notifications.
     func notify(at address: PushAddress?) async throws
     /// The app goes out of sight: let go of what costs something to keep.
@@ -46,6 +53,8 @@ public enum LinkError: LocalizedError, Equatable {
     /// The computer removed this phone.
     case notPaired(String)
     case busy
+    /// A page was changed by Heron or on another device since it was read.
+    case changed
     case refused(String)
 
     public var errorDescription: String? {
@@ -53,6 +62,7 @@ public enum LinkError: LocalizedError, Equatable {
         case .unreachable: "Your computer doesn't answer. Check that it is awake and online, and that Heron is open there."
         case .notPaired(let why), .refused(let why): why
         case .busy: "Heron is still replying in this conversation. Stop it first, or wait."
+        case .changed: "This page changed while you wrote on it. Look at it again."
         }
     }
 }
@@ -177,6 +187,7 @@ public actor ComputerLink: HeronLink {
         let why = (try? Wire.decode(Refusal.self, body))?.error
         switch status {
         case 401: throw LinkError.notPaired(why ?? "This phone is not paired with this computer.")
+        case 409 where response.url?.path.hasPrefix("/api/artifacts/") == true: throw LinkError.changed
         case 409: throw response.url?.path == "/api/chat" ? LinkError.busy : LinkError.refused(why ?? "This changed. Look at it again.")
         case 428: throw LinkError.refused("Open Heron on your computer and read its notice first.")
         default: throw LinkError.refused(why ?? "Your computer answered with an error (\(status)).")
@@ -302,6 +313,19 @@ public actor ComputerLink: HeronLink {
     }
 
     public func stop(_ session: String) async throws { _ = try await call("/cancel", body: JSONEncoder().encode(["session_id": session])) }
+
+    private struct Shelf: Decodable { var artifacts: [LittlePage] }
+    private struct Change: Encodable { var base: Int; var content: String }
+    private struct Changed: Decodable { var version: Int }
+
+    public func pages() async throws -> [LittlePage] { try await get(Shelf.self, "/artifacts").artifacts }
+    public func page(_ id: Int) async throws -> PageReading { try await get(PageReading.self, "/artifacts/\(id)") }
+
+    public func change(page id: Int, base: Int, content: String) async throws -> Int {
+        try Wire.decode(Changed.self, try await call("/artifacts/\(id)", body: JSONEncoder().encode(Change(base: base, content: content)))).version
+    }
+
+    public func keep(page id: Int, _ kept: Bool) async throws { _ = try await call("/artifacts/\(id)/pin", body: JSONEncoder().encode(["pinned": kept])) }
 
     public func notify(at address: PushAddress?) async throws {
         if let address {

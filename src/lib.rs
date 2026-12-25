@@ -2,6 +2,7 @@
 pub mod accounts;
 pub mod agent;
 pub mod alerts;
+pub mod artifacts;
 pub mod ask_rules;
 pub mod audit_head;
 pub mod axiom;

@@ -502,7 +502,7 @@ public final class ActivityStore {
         let reloads: Bool = switch event.kind {
         case .toolEnd, .approval, .approvalResolved, .approvalParked, .done, .cancelled, .runEnd, .resync:
             true
-        case .session, .text, .toolStart, .usage, .model, .notice, .notification, .presence, .speak, .lookRequest, .agentVoice, .teamSaid, .learned, .verdict, .error, .feedbackTick, .contextPressure, .sessionHandoff, .teamTurn, .teamMessage, .teamTasks, .browserWaiting, .waiting, .messageTaken:
+        case .session, .text, .toolStart, .usage, .model, .notice, .notification, .presence, .speak, .lookRequest, .agentVoice, .teamSaid, .learned, .verdict, .error, .feedbackTick, .contextPressure, .sessionHandoff, .teamTurn, .teamMessage, .teamTasks, .artifactChanged, .browserWaiting, .waiting, .messageTaken:
             false
         }
         if reloads { generation += 1 }
@@ -591,6 +591,9 @@ public final class ActivityStore {
         case "send_email": "Sent an email:"
         case "draft_email": "Opened an email draft"
         case "web_search": "Searched the web for"
+        case "create_artifact": "Made an artifact:"
+        case "update_artifact": "Changed an artifact:"
+        case "read_artifact": "Read an artifact:"
         case "request_evolution": "Asked to evolve"
         default: "Used \(e.tool):"
         }
