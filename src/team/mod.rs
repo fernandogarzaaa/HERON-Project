@@ -549,13 +549,23 @@ impl Team {
                 out.refused.push(format!("\"{title}\" was not added: nobody here is called \"{}\".", n.owner));
                 continue;
             };
-            if title.is_empty() || self.tasks.len() >= MAX_TASKS {
-                out.refused.push(if title.is_empty() { "A task without a title was not added.".into() } else { format!("\"{title}\" was not added: the list is full ({MAX_TASKS} tasks).") });
+            // Finished and dropped tasks do not count, or a chat that is used for long could never plan again.
+            let open = self.tasks.iter().filter(|t| !self.closed(t.id)).count();
+            if title.is_empty() || open >= MAX_TASKS {
+                out.refused.push(if title.is_empty() { "A task without a title was not added.".into() } else { format!("\"{title}\" was not added: {MAX_TASKS} tasks are open already. Finish or drop some first.") });
                 continue;
             }
             let id = self.next_id();
             let review = n.review.unwrap_or(self.members[owner].has(Role::Builder));
             self.tasks.push(Task { id, title, owner: self.members[owner].name.clone(), state: TaskState::Open, after: n.after.into_iter().filter(|a| *a != id).collect(), review, reopened: 0 });
+            // The oldest closed tasks leave the list, so it and every brief stay short. A task
+            // that waited for one of them reads a missing task as done.
+            let mut closed = self.tasks.iter().filter(|t| self.closed(t.id)).count();
+            while closed > MAX_TASKS {
+                let Some(oldest) = self.tasks.iter().position(|t| matches!(t.state, TaskState::Done | TaskState::Dropped)) else { break };
+                self.tasks.remove(oldest);
+                closed -= 1;
+            }
         }
         let ask = report.ask.trim();
         out.ask = (!ask.is_empty()).then(|| ask.to_string());
@@ -754,6 +764,26 @@ mod tests {
 
     fn report(json: &str) -> Report {
         split_reply(&format!("text\n```team\n{json}\n```")).1.unwrap()
+    }
+
+    #[test]
+    fn a_long_used_team_can_still_plan_because_closed_tasks_do_not_count() {
+        let mut t = team();
+        for n in 0..(MAX_TASKS * 3) {
+            let added = t.apply(0, report(&format!(r#"{{"tasks": [{{"title": "Step {n}", "owner": "researcher"}}]}}"#)));
+            assert!(added.refused.is_empty(), "task {n}: {:?}", added.refused);
+            let id = t.tasks.last().unwrap().id;
+            assert_eq!(id as usize, n + 1, "numbers are never used twice");
+            t.apply(2, report(&format!(r#"{{"done": [{id}]}}"#)));
+        }
+        assert!(t.tasks.len() <= MAX_TASKS + 1, "old closed tasks leave the list: {}", t.tasks.len());
+
+        let mut full = team();
+        for n in 0..MAX_TASKS {
+            assert!(full.apply(0, report(&format!(r#"{{"tasks": [{{"title": "Open {n}", "owner": "researcher"}}]}}"#))).refused.is_empty());
+        }
+        let over = full.apply(0, report(r#"{"tasks": [{"title": "One more", "owner": "researcher"}]}"#));
+        assert_eq!(over.refused, [format!("\"One more\" was not added: {MAX_TASKS} tasks are open already. Finish or drop some first.")]);
     }
 
     #[test]
