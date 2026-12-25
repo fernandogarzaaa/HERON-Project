@@ -871,6 +871,13 @@ impl App {
         self.cfg.read().unwrap().clone()
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_cfg_for_test(&self, change: impl FnOnce(&mut Config)) {
+        let mut cfg = (*self.cfg()).clone();
+        change(&mut cfg);
+        *self.cfg.write().unwrap() = Arc::new(cfg);
+    }
+
     /// When the owner has asked for it, snapshot this Mac at the start of a run.
     /// A computer that is not a Mac records that no snapshot was taken and the run continues.
     pub fn snapshot_run(&self, run_id: &str) {
@@ -1361,6 +1368,23 @@ impl App {
         let cfg = self.cfg();
         let mode = crate::permissions::cap_mode(self.policy.mode(), Mode::Ask);
         Arc::new(Policy::new(mode, &cfg.agent.proactive_allow, &proactive_deny_rules(&self.policy.deny_rules())).with_ask(&self.policy.ask_rules()).with_review(cfg.agent.local_reviewer))
+    }
+
+    /// The policy for the owner's own work that goes on while they are away: the background mode, and
+    /// never looser than the mode they left Heron in. What they allowed for one session has ended.
+    pub(crate) fn away_policy(&self) -> Arc<Policy> {
+        let cfg = self.cfg();
+        let mode = crate::permissions::cap_mode(self.policy.mode(), Mode::parse(&cfg.permissions.daemon_mode).unwrap_or(Mode::Ask));
+        let policy = Policy::new(mode, &cfg.permissions.allow, &self.policy.deny_rules()).with_standing(&cfg.permissions.allow);
+        Arc::new(policy.with_ask(&self.policy.ask_rules()).with_review(cfg.agent.local_reviewer))
+    }
+
+    /// The same for work a paired phone asked for: also never looser than the phone's ceiling.
+    pub(crate) fn away_policy_for_phone(&self) -> Arc<Policy> {
+        let (away, phone) = (self.away_policy(), self.policy_for_channel(crate::permissions::PHONE_CALL));
+        let cfg = self.cfg();
+        let policy = Policy::new(crate::permissions::cap_mode(away.mode(), phone.mode()), &cfg.permissions.allow, &phone.deny_rules()).with_standing(&cfg.permissions.allow);
+        Arc::new(policy.with_ask(&phone.ask_rules()).with_review(cfg.agent.local_reviewer).for_phone())
     }
 
     /// A sink that publishes a run's events on the bus.

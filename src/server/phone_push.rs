@@ -1,7 +1,7 @@
 //! Notifications to paired phones.
 //!
 //! Apple takes them only from the holder of the app's push key, so they go through a relay
-//! (`packaging/push-relay`, `[server] push_relay`). Heron seals each one with a key that only the
+//! (`packaging/relay`, `[server] push_relay`). Heron seals each one with a key that only the
 //! phone has, so neither the relay nor Apple can read what it says.
 
 use super::*;
@@ -114,12 +114,9 @@ pub(super) async fn post(web: &reqwest::Client, relay: &url::Url, body: &Value) 
     }
 }
 
-/// The relay used when the owner names no other. Phones that took no notifications never reach it.
-pub(super) const RELAY: &str = "https://heron-relay.heronpro.workers.dev";
-
 /// Where notifications go. HTTPS only, except to this computer itself. An empty `push_relay` turns them off.
 pub(super) fn relay(cfg: &Config) -> Option<url::Url> {
-    let url = url::Url::parse(cfg.server.push_relay.as_deref().unwrap_or(RELAY).trim()).ok()?;
+    let url = url::Url::parse(cfg.server.push_relay.as_deref().unwrap_or(crate::phone_relay::OWN).trim()).ok()?;
     let here = matches!(url.host_str(), Some("127.0.0.1" | "localhost"));
     (url.scheme() == "https" || (here && url.scheme() == "http")).then_some(url)
 }
