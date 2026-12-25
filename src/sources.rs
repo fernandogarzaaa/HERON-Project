@@ -9,7 +9,7 @@ use crate::permissions::{classify_path, Effect};
 use crate::store::{KnowledgeItem, Store};
 use crate::util::{now_ts, preview, truncate_middle};
 use anyhow::{anyhow, bail, Result};
-use chrono::{Local, NaiveDate, NaiveDateTime, TimeZone};
+use chrono::{Local, TimeZone};
 use serde::Deserialize;
 use std::path::Path;
 
@@ -48,140 +48,13 @@ pub struct Event {
     pub organizer: String,
 }
 
-fn ics_time(value: &str) -> Option<(i64, bool)> {
-    let v = value.trim();
-    if v.len() == 8 {
-        let d = NaiveDate::parse_from_str(v, "%Y%m%d").ok()?;
-        return Local.from_local_datetime(&d.and_hms_opt(0, 0, 0)?).earliest().map(|t| (t.timestamp(), true));
-    }
-    let utc = v.ends_with('Z');
-    let dt = NaiveDateTime::parse_from_str(v.trim_end_matches('Z'), "%Y%m%dT%H%M%S").ok()?;
-    if utc {
-        Some((dt.and_utc().timestamp(), false))
-    } else {
-        // Floating or TZID times are read as local time: right for the user's own events, approximate for others.
-        Local.from_local_datetime(&dt).earliest().map(|t| (t.timestamp(), false))
-    }
-}
+#[path = "sources_ics.rs"]
+mod ics;
 
-fn ics_text(v: &str) -> String {
-    v.replace("\\n", " ").replace("\\N", " ").replace("\\,", ",").replace("\\;", ";").replace("\\\\", "\\").trim().to_string()
-}
-
-/// Parse an iCalendar feed. Repeating events are moved to their next occurrence (daily/weekly/monthly/yearly rules).
+/// Parse an iCalendar feed: times in the zone the feed names, and a repeating event as one event
+/// for each coming occurrence.
 pub fn parse_ics(text: &str, now: i64) -> Vec<Event> {
-    let mut lines: Vec<String> = vec![];
-    for raw in text.lines() {
-        let raw = raw.trim_end_matches('\r');
-        if raw.starts_with([' ', '\t']) && !lines.is_empty() {
-            lines.last_mut().unwrap().push_str(&raw[1..]);
-        } else {
-            lines.push(raw.to_string());
-        }
-    }
-    let mut events = vec![];
-    let mut cur: Option<Event> = None;
-    let mut rule = String::new();
-    // Single occurrences of a repeating event that were cancelled (EXDATE).
-    let mut cancelled: Vec<i64> = vec![];
-    for line in lines {
-        if line == "BEGIN:VEVENT" {
-            cancelled.clear();
-            cur = Some(Event { uid: String::new(), title: String::new(), start: 0, end: None, all_day: false, location: String::new(), repeats: String::new(), organizer: String::new() });
-            rule.clear();
-            continue;
-        }
-        if line == "END:VEVENT" {
-            if let Some(mut e) = cur.take() {
-                if e.start == 0 || e.title.is_empty() {
-                    continue;
-                }
-                let get = |k: &str| rule.split(';').find_map(|p| p.strip_prefix(k).and_then(|v| v.strip_prefix('=')));
-                if let Some(freq) = get("FREQ") {
-                    let interval: i64 = get("INTERVAL").and_then(|v| v.parse().ok()).unwrap_or(1).clamp(1, 1000);
-                    let until = get("UNTIL").and_then(ics_time).map(|(t, _)| t).unwrap_or(i64::MAX);
-                    // A series can also end after a number of occurrences.
-                    let count: Option<i64> = get("COUNT").and_then(|v| v.parse().ok());
-                    e.repeats = freq.to_lowercase();
-                    let duration = e.end.map(|end| end - e.start);
-                    let first = e.start;
-                    // The n-th occurrence, counted in calendar days and months on the local clock, so a
-                    // 14:00 meeting stays at 14:00 when the clocks change. (Adding 86,400 seconds per day
-                    // would move it by an hour for half the year.)
-                    let occurrence = |n: i64| -> Option<i64> {
-                        let local = Local.timestamp_opt(first, 0).single()?;
-                        match freq {
-                            "DAILY" | "WEEKLY" => {
-                                let days = n * interval * if freq == "DAILY" { 1 } else { 7 };
-                                let moved = local.naive_local().checked_add_days(chrono::Days::new(days as u64))?;
-                                // A time skipped that day by the clocks going forward happens an hour later.
-                                Local.from_local_datetime(&moved).earliest().or_else(|| Local.from_local_datetime(&(moved + chrono::Duration::hours(1))).earliest()).map(|t| t.timestamp())
-                            }
-                            "MONTHLY" | "YEARLY" => {
-                                let months = n * interval * if freq == "MONTHLY" { 1 } else { 12 };
-                                local.checked_add_months(chrono::Months::new(u32::try_from(months).ok()?)).map(|t| t.timestamp())
-                            }
-                            _ => None,
-                        }
-                    };
-                    let longest_step = interval * match freq {
-                        "DAILY" => DAY,
-                        "WEEKLY" => 7 * DAY,
-                        "MONTHLY" => 31 * DAY,
-                        "YEARLY" => 366 * DAY,
-                        _ => 0,
-                    };
-                    if longest_step > 0 {
-                        // Start a little before where "now" must fall and walk forward to the first
-                        // occurrence that is still to come, has not been cancelled, and is within the series.
-                        let start = if first < now { ((now - first) / longest_step - 1).max(0) } else { 0 };
-                        let mut next = None;
-                        for n in (start..).take(2000) {
-                            if count.map(|c| n >= c).unwrap_or(false) {
-                                break;
-                            }
-                            let Some(t) = occurrence(n) else { break };
-                            if t > until {
-                                break;
-                            }
-                            if t >= now && !cancelled.contains(&t) {
-                                next = Some(t);
-                                break;
-                            }
-                        }
-                        let Some(t) = next else { continue }; // the series has ended
-                        e.start = t;
-                        e.end = duration.map(|d| t + d);
-                    } else if e.start > until {
-                        continue;
-                    }
-                }
-                events.push(e);
-            }
-            continue;
-        }
-        let Some(e) = cur.as_mut() else { continue };
-        let Some((name, value)) = line.split_once(':') else { continue };
-        match name.split(';').next().unwrap_or("") {
-            "SUMMARY" => e.title = ics_text(value),
-            "LOCATION" => e.location = ics_text(value),
-            "UID" => e.uid = value.trim().to_string(),
-            "RRULE" => rule = value.trim().to_string(),
-            "EXDATE" => cancelled.extend(value.split(',').filter_map(ics_time).map(|(t, _)| t)),
-            "DTSTART" => {
-                if let Some((t, all_day)) = ics_time(value) {
-                    e.start = t;
-                    e.all_day = all_day;
-                }
-            }
-            "DTEND" => e.end = ics_time(value).map(|(t, _)| t),
-            "ORGANIZER" => e.organizer = organizer_email(value),
-            _ => {}
-        }
-    }
-    events.retain(|e| e.start >= now - 7 * DAY && e.start <= now + 120 * DAY);
-    events.sort_by_key(|e| e.start);
-    events
+    ics::parse(text, now)
 }
 
 fn when_text(e: &Event) -> String {
@@ -872,7 +745,7 @@ mod tests {
     use std::sync::Arc;
 
     fn ts(s: &str) -> i64 {
-        Local.from_local_datetime(&NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap()).unwrap().timestamp()
+        Local.from_local_datetime(&chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap()).unwrap().timestamp()
     }
 
     /// Knowledge-source indexing and ambient observation skip Refused locations and secret-looking
@@ -927,12 +800,23 @@ mod tests {
                    BEGIN:VEVENT\r\nUID:4\r\nSUMMARY:Old meeting\r\nDTSTART:20250101T100000Z\r\nEND:VEVENT\r\n\
                    BEGIN:VEVENT\r\nUID:5\r\nSUMMARY:Ended series\r\nDTSTART:20260101T100000Z\r\nRRULE:FREQ=DAILY;UNTIL=20260201T000000Z\r\nEND:VEVENT\r\nEND:VCALENDAR";
         let ev = parse_ics(ics, now);
+        // One event for each coming occurrence: the first of each series is checked here.
+        let all = ev;
+        let mut ev: Vec<Event> = vec![];
+        for e in &all {
+            if !ev.iter().any(|seen| seen.uid == e.uid) {
+                ev.push(e.clone());
+            }
+        }
         assert_eq!(ev.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), vec!["Dentist, Dr. Lee", "Team sync with a very long folded title", "Mum's birthday"]);
+        assert!(all.iter().filter(|e| e.uid == "2").count() >= 5, "the weekly meeting is listed week by week");
+        assert_eq!(all.iter().filter(|e| e.uid == "3").count(), 1);
         assert_eq!(ev[0].start, ts("2026-11-13 09:00"));
         assert_eq!(ev[0].location, "12 Main St");
         // the weekly Monday meeting moves to the next Monday, keeping its length
-        assert_eq!(ev[1].start, ts("2026-11-16 14:00"));
-        assert_eq!(ev[1].end, Some(ts("2026-11-16 15:00")));
+        let lisbon = |s: &str| chrono_tz::Europe::Lisbon.from_local_datetime(&chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap()).unwrap().timestamp();
+        assert_eq!(ev[1].start, lisbon("2026-11-16 14:00"));
+        assert_eq!(ev[1].end, Some(lisbon("2026-11-16 15:00")));
         assert_eq!(ev[2].start, ts("2026-11-20 00:00"));
         assert!(ev[2].all_day);
         assert_eq!(normalize_calendar_url("webcal://example.com/a.ics"), "https://example.com/a.ics");
@@ -954,6 +838,62 @@ mod tests {
         // Month ends do not drift: the 31st stays the 31st in months that have one.
         let monthly = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:2\r\nSUMMARY:Rent\r\nDTSTART:20260131T090000\r\nRRULE:FREQ=MONTHLY\r\nEND:VEVENT\r\nEND:VCALENDAR";
         assert_eq!(parse_ics(monthly, ts("2026-03-05 10:00"))[0].start, ts("2026-03-31 09:00"));
+    }
+
+    fn feed(events: &[&str]) -> String {
+        format!("BEGIN:VCALENDAR\r\n{}END:VCALENDAR", events.iter().map(|e| format!("BEGIN:VEVENT\r\n{}\r\nEND:VEVENT\r\n", e.replace('\n', "\r\n"))).collect::<String>())
+    }
+
+    fn utc(s: &str) -> i64 {
+        chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap().and_utc().timestamp()
+    }
+
+    #[test]
+    fn a_time_is_read_in_the_zone_the_feed_names() {
+        // 14:00 in New York is 19:00 UTC in winter and 18:00 UTC in summer, wherever this machine is.
+        let ics = feed(&["UID:1\nSUMMARY:Call\nDTSTART;TZID=America/New_York:20260105T140000\nDTEND;TZID=America/New_York:20260105T143000\nRRULE:FREQ=WEEKLY"]);
+        let winter = parse_ics(&ics, utc("2026-01-04 00:00"));
+        assert_eq!(winter[0].start, utc("2026-01-05 19:00"));
+        assert_eq!(winter[0].end, Some(utc("2026-01-05 19:30")));
+        let summer = parse_ics(&ics, utc("2026-07-01 00:00"));
+        assert_eq!(summer[0].start, utc("2026-07-06 18:00"));
+        // A quoted zone name reads the same; a name no list knows falls back to the owner's clock.
+        let quoted = feed(&["UID:2\nSUMMARY:Call\nDTSTART;TZID=\"Asia/Tokyo\":20260105T090000"]);
+        assert_eq!(parse_ics(&quoted, utc("2026-01-04 00:00"))[0].start, utc("2026-01-05 00:00"));
+        let unknown = feed(&["UID:3\nSUMMARY:Call\nDTSTART;TZID=Nowhere Standard Time:20260105T090000"]);
+        assert_eq!(parse_ics(&unknown, utc("2026-01-04 00:00"))[0].start, ts("2026-01-05 09:00"));
+    }
+
+    #[test]
+    fn a_repeating_event_is_listed_once_for_each_coming_occurrence() {
+        let starts = |ics: &str, now: &str| parse_ics(ics, utc(now)).into_iter().map(|e| chrono::DateTime::from_timestamp(e.start, 0).unwrap().format("%m-%d %H:%M").to_string()).collect::<Vec<_>>();
+        // Tuesdays and Thursdays, both listed.
+        let two_days = feed(&["UID:1\nSUMMARY:Gym\nDTSTART;TZID=Etc/UTC:20260106T070000\nRRULE:FREQ=WEEKLY;BYDAY=TU,TH;UNTIL=20260115"]);
+        assert_eq!(starts(&two_days, "2026-01-05 00:00"), ["01-06 07:00", "01-08 07:00", "01-13 07:00", "01-15 07:00"], "an end given as a day includes that day");
+        // Today's stand-up is still on the list after it began.
+        let daily = feed(&["UID:2\nSUMMARY:Stand-up\nDTSTART;TZID=Etc/UTC:20260105T090000\nDTEND;TZID=Etc/UTC:20260105T091500\nRRULE:FREQ=DAILY;COUNT=4"]);
+        assert_eq!(starts(&daily, "2026-01-07 09:05"), ["01-07 09:00", "01-08 09:00"]);
+        // The first Monday of the month, and the last working day of the month.
+        let first_monday = feed(&["UID:3\nSUMMARY:Review\nDTSTART;TZID=Etc/UTC:20260105T100000\nRRULE:FREQ=MONTHLY;BYDAY=1MO;COUNT=3"]);
+        assert_eq!(starts(&first_monday, "2026-01-01 00:00"), ["01-05 10:00", "02-02 10:00", "03-02 10:00"]);
+        let last_workday = feed(&["UID:4\nSUMMARY:Payroll\nDTSTART;TZID=Etc/UTC:20260130T100000\nRRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;COUNT=2"]);
+        assert_eq!(starts(&last_workday, "2026-01-01 00:00"), ["01-30 10:00", "02-27 10:00"]);
+        // The 31st happens only in months that have one.
+        let on_31st = feed(&["UID:5\nSUMMARY:Rent\nDTSTART;TZID=Etc/UTC:20260131T090000\nRRULE:FREQ=MONTHLY;COUNT=3"]);
+        assert_eq!(starts(&on_31st, "2026-01-01 00:00"), ["01-31 09:00", "03-31 09:00"], "past the weeks listed in full only the next one is shown");
+    }
+
+    #[test]
+    fn a_moved_or_cancelled_occurrence_is_shown_once_or_not_at_all() {
+        let series = "UID:1\nSUMMARY:Sync\nDTSTART;TZID=Etc/UTC:20260105T140000\nRRULE:FREQ=WEEKLY;COUNT=4";
+        // The second week is moved to Tuesday 16:00, the third is cancelled.
+        let moved = "UID:1\nSUMMARY:Sync (moved)\nRECURRENCE-ID;TZID=Etc/UTC:20260112T140000\nDTSTART;TZID=Etc/UTC:20260113T160000";
+        let dropped = "UID:1\nSUMMARY:Sync\nRECURRENCE-ID;TZID=Etc/UTC:20260119T140000\nDTSTART;TZID=Etc/UTC:20260119T140000\nSTATUS:CANCELLED";
+        let got: Vec<(String, i64)> = parse_ics(&feed(&[moved, series, dropped]), utc("2026-01-01 00:00")).into_iter().map(|e| (e.title, e.start)).collect();
+        assert_eq!(got, [("Sync".to_string(), utc("2026-01-05 14:00")), ("Sync (moved)".to_string(), utc("2026-01-13 16:00")), ("Sync".to_string(), utc("2026-01-26 14:00"))]);
+        // A whole event that was cancelled is not shown.
+        let gone = feed(&["UID:9\nSUMMARY:Offsite\nDTSTART:20260110T100000Z\nSTATUS:CANCELLED"]);
+        assert!(parse_ics(&gone, utc("2026-01-01 00:00")).is_empty());
     }
 
     async fn app_with(llm: ScriptedLlm, dir: &Path) -> (App, Arc<ScriptedLlm>) {
