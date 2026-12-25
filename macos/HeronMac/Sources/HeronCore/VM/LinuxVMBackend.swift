@@ -119,8 +119,7 @@ public final class LinuxVMBackend: HeronVMBackend {
         let disk = try VMPathPolicy.machineDirectory(home: home, id: id).appendingPathComponent("disk.img")
         guard FileManager.default.fileExists(atPath: disk.path) else { throw VMError.rejected("the VM has no disk to save") }
         let golden = VMPathPolicy.goldenDisk(home: home)
-        if FileManager.default.fileExists(atPath: golden.path) { try FileManager.default.removeItem(at: golden) }
-        _ = try EphemeralClone.copyOnWrite(from: disk, to: golden)
+        try EphemeralClone.replacing(golden) { _ = try EphemeralClone.copyOnWrite(from: disk, to: $0) }
         return instance
     }
 

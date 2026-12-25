@@ -91,6 +91,13 @@ pub(super) async fn answer(st: &Arc<ServerState>, card: Card, b: Value) -> ApiRe
                 _ => card.prompt.clone(),
             };
             let session = Session::create_with_origin(store, &format!("✦ {}", card.title), Origin::Proactive)?;
+            if crate::proactive::offer::is_own_code(&card) {
+                let cfg = st.app.cfg();
+                if let Err(e) = crate::project_copy::create(store, &cfg, &session.id, std::path::Path::new(cfg.evolution.repo_path.trim()), &card.title) {
+                    store.delete_session(&session.id)?;
+                    return Err(bad(&format!("Heron could not make a copy of its code: {e:#}")));
+                }
+            }
             store.kv_set(&format!("tainted:{}", session.id), "1")?;
             session.tainted.store(true, std::sync::atomic::Ordering::SeqCst);
             let sid = session.id.clone();

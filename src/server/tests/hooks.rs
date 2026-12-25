@@ -78,12 +78,22 @@ async fn a_signed_delivery_starts_its_job_once() {
     assert!(!h.app.workspace.join("out.txt").exists(), "a delivery is outside content, so the job asks before it writes");
     assert_eq!(deliver(&h, "ci", &good).await.0, 409, "the same delivery again");
 
-    // Made long enough before `good` that a slow run can't give both the same second, which would be a repeat.
+    // Another time than `good`, however long the steps above took.
+    let later = hook.headers(120);
     h.app.store.set_schedule_enabled(job, false).unwrap();
-    assert_eq!(deliver(&h, "ci", &hook.headers(120)).await.0, 409, "the job is off");
+    assert_eq!(deliver(&h, "ci", &later).await.0, 409, "the job is off");
     h.app.store.set_schedule_enabled(job, true).unwrap();
     assert_eq!(runs(&h).await, 1);
-    assert_eq!(deliver(&h, "ci", &hook.headers(120)).await.0, 200);
+    // The run is written down as finished just before its hook takes the next delivery.
+    let mut answer = deliver(&h, "ci", &later).await;
+    for _ in 0..200 {
+        if !answer.1.contains("still being worked on") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        answer = deliver(&h, "ci", &later).await;
+    }
+    assert_eq!(answer.0, 200, "{}", answer.1);
     settled(&h, 2).await;
 }
 

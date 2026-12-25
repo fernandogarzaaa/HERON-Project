@@ -420,4 +420,7 @@ fn a_due_date_can_be_taken_away() {
     assert_eq!(due().as_deref(), Some("2027-01-02"));
     store.update_task(id, None, None, None, None, Some("")).unwrap();
     assert_eq!(due(), None);
+    assert_eq!(store.list_tasks(None).unwrap()[0].done_at, None);
+    store.update_task(id, None, None, Some("done"), None, None).unwrap();
+    assert!(store.list_tasks(None).unwrap()[0].done_at.is_some());
 }
