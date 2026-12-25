@@ -855,19 +855,19 @@ pub fn confirm_rebind(app: &App) -> Result<bool> {
     Ok(true)
 }
 
-pub(crate) fn purge_token_spool(app: &App, token: &str) {
-    let account = format!("{:x}", Sha256::digest(token.as_bytes()));
-    if let Err(err) = ChannelStore::remove_account(&app.cfg().home.join("channels.db"), ChannelKind::Telegram, &account) {
+/// Unpairing clears every Telegram message in the queue. Heron has one Telegram bot, so this
+/// needs neither the token nor the key.
+pub(crate) fn clear_queue(app: &App) {
+    if let Err(err) = ChannelStore::remove_kind(&app.cfg().home.join("channels.db"), ChannelKind::Telegram) {
         eprintln!("HERON Telegram: the queued messages of the removed pairing could not be deleted: {err:#}");
         let _ = app.store.add_inbox(
             "Telegram messages could not be cleared",
-            "Heron unpaired Telegram, but could not delete the messages it still had queued for it. They stay on this Mac, encrypted, and are not sent. Unpair again once Heron works normally to clear them.",
+            "Heron unpaired Telegram, but could not delete the messages it still had queued for it. They stay on this Mac, encrypted, and are not sent. Heron clears them the next time you unpair.",
         );
     }
 }
 
 pub fn unpair(app: &App) -> Result<()> {
-    let token = app.cfg().secret("telegram_token");
     // Revoke the pairing before purging. Detached turns check this state
     // after their durable enqueue, so no old-epoch write can race in behind
     // a purge that happened while the previous pairing was still valid.
@@ -896,9 +896,7 @@ pub fn unpair(app: &App) -> Result<()> {
         ("telegram_catchup", ""),
         ("telegram_mute_until", ""),
     ])?;
-    if let Some(token) = token {
-        purge_token_spool(app, &token);
-    }
+    clear_queue(app);
     Ok(())
 }
 
@@ -2409,7 +2407,7 @@ mod tests {
 
         let spool = ChannelStore::open(&app.cfg().home.join("channels.db")).unwrap();
         assert_eq!(spool.count_pending().unwrap(), 1, "the old row is not visible to the new epoch");
-        purge_token_spool(&app, token);
+        clear_queue(&app);
         assert_eq!(spool.count_pending().unwrap(), 0, "token revocation purges every pairing-scoped outbox row");
         assert_ne!(old_epoch, new_epoch);
     }

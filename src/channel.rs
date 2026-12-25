@@ -301,6 +301,18 @@ impl ChannelStore {
         Ok(())
     }
 
+    /// Delete everything the queue holds for one kind of channel, whichever account it was for.
+    /// Like `remove_account`, it needs no key.
+    pub fn remove_kind(path: &Path, kind: ChannelKind) -> Result<()> {
+        let queue = Self::open_as(path, false)?;
+        let mut db = queue.db.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = Self::write_tx(&mut db)?;
+        tx.execute("DELETE FROM channel_inbox WHERE kind=?1", params![kind.name()])?;
+        tx.execute("DELETE FROM channel_outbox WHERE kind=?1", params![kind.name()])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     fn open_as(path: &Path, needs_key: bool) -> Result<Self> {
         crate::test_isolation::refuse_real_data_dir(path);
         let parent = path
@@ -1956,6 +1968,11 @@ mod tests {
         let store = ChannelStore::open(&path).unwrap();
         assert_eq!(store.count_pending().unwrap(), 1, "only the other account's message is left");
         assert_eq!(store.due(ChannelKind::Telegram, "bot-2", 100, 5).unwrap().len(), 1);
+        drop(store);
+        test_vault::set_unreadable(&fourth, "heron_db_key", true);
+        ChannelStore::remove_kind(&path, ChannelKind::Telegram).unwrap();
+        test_vault::set_unreadable(&fourth, "heron_db_key", false);
+        assert_eq!(ChannelStore::open(&path).unwrap().count_pending().unwrap(), 0, "nothing of that channel is left");
     }
 
     #[test]
