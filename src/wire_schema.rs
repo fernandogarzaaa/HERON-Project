@@ -471,6 +471,7 @@ pub struct LocalCalendarEventWire {
     pub end: Option<i64>,
     pub all_day: bool,
     pub location: String,
+    pub reply: String,
 }
 
 #[derive(Serialize, JsonSchema)]

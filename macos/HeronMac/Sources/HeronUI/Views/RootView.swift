@@ -156,6 +156,15 @@ struct MainView: View {
                     if let url = block.settingsURL { opener.open(url) }
                 }, onDismiss: { model.voice.dismissBlock() })
             }
+            if let ringing = model.incoming.ringing {
+                BannerView(kind: .info, text: "\(ringing.name) is calling. \(ringing.why).",
+                           actionTitle: "Answer", action: { Task { await model.incoming.answer() } },
+                           secondaryTitle: "Decline", secondaryAction: { Task { await model.incoming.decline() } })
+            } else if let missed = model.incoming.missed {
+                BannerView(kind: .info, text: "You missed a call from \(missed.name). \(missed.why).",
+                           actionTitle: "Call back", action: { Task { await model.incoming.answer() } },
+                           onDismiss: { model.incoming.dismissMissed() })
+            }
             if let note = model.call.endedNote {
                 BannerView(kind: .info, text: note, onDismiss: { model.call.dismissEndedNote() })
             }

@@ -1062,7 +1062,7 @@ public final class ChatStore {
             if let sent = sentToTeam.firstIndex(of: words) { sentToTeam.remove(at: sent) } else { beginTurn(after: words) }
         case .teamTasks:
             Task { await loadTeam() }
-        case .usage, .model, .notice, .notification, .presence, .speak, .lookRequest, .agentVoice, .teamSaid, .learned, .verdict, .resync, .feedbackTick, .contextPressure, .sessionHandoff, .browserWaiting:
+        case .usage, .model, .notice, .notification, .presence, .speak, .ringAsk, .ring, .ringEnd, .lookRequest, .agentVoice, .teamSaid, .learned, .verdict, .resync, .feedbackTick, .contextPressure, .sessionHandoff, .browserWaiting:
             break
         }
     }

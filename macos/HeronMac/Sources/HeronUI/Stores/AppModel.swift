@@ -101,6 +101,8 @@ public final class AppModel {
     /// Settings › General › Crash reports.
     public let crashReports: CrashReportsStore
     public let phones: PhonesStore
+    /// Calls from Heron to the owner.
+    public let incoming: IncomingCallStore
     /// "Always ask" rules, opened from the Activity screen.
     public let askRules: AskRulesStore
     /// The Memory screen's review sheet.
@@ -179,10 +181,11 @@ public final class AppModel {
     ///   - capture: what Talk listens with. Without one, Talk listens on the same engine Heron speaks on.
     ///   - link: Agent Link. Without one, the app builds it on the real camera, microphone and lock watcher, none of which
     ///     does anything until the switch is on.
+    ///   - callDesk: what a call from Heron sees of this Mac and rings with. Without one it rings without a sound.
     public init(client: any CoreClientProtocol, preferences: DisplayPreferences? = nil,
                 userFirstName: String? = nil, notifier: (any NotificationPosting)? = nil, watchProbe: (any WatchProbe)? = nil,
                 audio: AudioOut? = nil, capture: (any TalkCapture)? = nil, link: AgentLinkStore? = nil,
-                urlOpener: URLOpener = URLOpener(), keepWorkingSystem: (any KeepWorkingSystem)? = nil,
+                callDesk: (any CallDesk)? = nil, urlOpener: URLOpener = URLOpener(), keepWorkingSystem: (any KeepWorkingSystem)? = nil,
                 now: @escaping () -> Date = Date.init) {
         self.client = client
         self.notifier = notifier
@@ -216,6 +219,7 @@ public final class AppModel {
         moveBackup = MoveBackupStore(client: client)
         crashReports = CrashReportsStore(client: client)
         phones = PhonesStore(client: client)
+        incoming = IncomingCallStore(client: client, desk: callDesk ?? OpenDesk())
         askRules = AskRulesStore(client: client)
         memoryReview = MemoryReviewStore(client: client)
         recipes = RecipesStore(client: client)
@@ -260,6 +264,8 @@ public final class AppModel {
                 }
             }
         }
+        incoming.isTalking = { [weak self] in self.map { $0.voice.microphoneIsOn || $0.call.isOn || $0.call.isConnecting } ?? false }
+        incoming.onAnswer = { [weak self] answered in await self?.pickedUp(answered) }
         voice.playback = voiceOut
         chat.spokenEvidence = { [weak self] phrase in await self?.link.identity.evidence(for: phrase) }
         // A Talk press or a stop command ends Heron's speech at once.
@@ -509,6 +515,7 @@ public final class AppModel {
             }
             return
         }
+        if incoming.handle(event) { return }
         if case .presence(let faces, let owner) = event.kind {
             link.presenceChanged(faces: faces, owner: owner)
             return
@@ -559,6 +566,7 @@ public final class AppModel {
             lastNotifiedSeq = 0
             notificationGeneration += 1
             link.resynchronized()
+            Task { await incoming.catchUp() }
             Task { await resynchronize() }
         case .runEnd, .approvalParked:
             chat.handle(event)
@@ -588,6 +596,16 @@ public final class AppModel {
         if looks.look(of: chat.selectedAgentID) == nil { await looks.load() }
         let id = chat.selectedAgentID
         await call.start(agent: id, name: id == NamedAgent.defaultID ? agentName : chat.selectedAgentName)
+    }
+
+    /// The owner took a call from Heron: the agent that called speaks first.
+    private func pickedUp(_ answered: AnsweredCall) async {
+        if agents.agents.isEmpty { await agents.load() }
+        let agent = agents.agents.first { $0.id == answered.agent }
+        if let agent { chat.select(agent) }
+        if settings.voiceListing == nil { await settings.loadVoice() }
+        if looks.look(of: answered.agent) == nil { await looks.load() }
+        await call.start(agent: agent?.id ?? NamedAgent.defaultID, name: agent?.name ?? agentName, opening: answered.text.isEmpty ? nil : answered.text)
     }
 
     /// How the agent on the call looks. nil for one that has no 3D character.
@@ -923,7 +941,7 @@ public final class AppModel {
 
     /// Nothing else has the owner's attention, so the recap may cover the window.
     public var recapMayOpen: Bool {
-        preferences.opensRecap && hasBootstrapped && !showsSetup && !showsRiskNoticeSheet && !showsWayAround && !call.isOn && !call.isConnecting
+        preferences.opensRecap && hasBootstrapped && !showsSetup && !showsRiskNoticeSheet && !showsWayAround && !call.isOn && !call.isConnecting && incoming.ringing == nil
             && chat.liveApproval == nil && !chat.isRunning && chat.composer.isEmpty
     }
 

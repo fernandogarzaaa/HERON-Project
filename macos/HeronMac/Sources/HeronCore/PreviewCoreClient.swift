@@ -100,6 +100,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var callsHook: (@Sendable (CallRequest) async throws -> Data?)?
     private var inheritHook: (@Sendable (InheritRequest) async throws -> Data?)?
     private var phonesHook: (@Sendable (PhoneRequest) async throws -> Data?)?
+    private var incomingCallsHook: (@Sendable (IncomingCallRequest) async throws -> Data?)?
     private var workHook: (@Sendable (WorkRequest) async throws -> Data?)?
     private var copiesHook: (@Sendable (CopyRequest) async throws -> Data?)?
     private var changesHook: (@Sendable (ChangeRequest) async throws -> Data?)?
@@ -376,6 +377,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { phonesHook = hook }
     }
 
+    /// Tests: answers what is asked about calls from Heron before the preview does. Returning nil falls through to it.
+    public func interceptIncomingCalls(_ hook: (@Sendable (IncomingCallRequest) async throws -> Data?)?) {
+        lock.withLock { incomingCallsHook = hook }
+    }
+
     /// Tests: answers requests about who leads the work before the preview does.
     public func interceptWork(_ hook: (@Sendable (WorkRequest) async throws -> Data?)?) {
         lock.withLock { workHook = hook }
@@ -509,6 +515,16 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         if let hook = lock.withLock({ phonesHook }), let data = try await hook(request) { return data }
         guard request == .list else { throw CoreError.failed("The preview can't pair a phone.") }
         return Data(#"{"on":false,"port":null,"fingerprint":null,"hosts":[],"pairing":false,"problem":null,"phones":[]}"#.utf8)
+    }
+
+    public func incomingCalls(_ request: IncomingCallRequest) async throws -> Data {
+        if let hook = lock.withLock({ incomingCallsHook }), let data = try await hook(request) { return data }
+        switch request {
+        case .settings: return Data(#"{"call_morning":false,"call_morning_at":"08:00","call_weekends":false,"call_waiting":false,"call_mail":false}"#.utf8)
+        case .ringing: return Data("null".utf8)
+        case .change, .busy: return Data("{}".utf8)
+        case .now, .end: throw CoreError.failed("The preview can't call.")
+        }
     }
 
     public func work(_ request: WorkRequest) async throws -> Data {

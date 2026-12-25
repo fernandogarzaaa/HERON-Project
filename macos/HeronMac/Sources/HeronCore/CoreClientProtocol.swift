@@ -26,6 +26,8 @@ public protocol CoreClientProtocol: Sendable {
     /// What Heron changed, and taking it back (`ChangeRequest` names the routes).
     func changes(_ request: ChangeRequest) async throws -> Data
     func phones(_ request: PhoneRequest) async throws -> Data
+    /// Calls from Heron to the owner (`/api/ring`), and when it may make them.
+    func incomingCalls(_ request: IncomingCallRequest) async throws -> Data
     /// Connected apps and plugins (`/api/apps`, `/api/plugins`).
     func plugins(_ request: PluginsRequest) async throws -> Data
     /// One encrypted file that carries Heron to another Mac (`MoveBackupRequest` names the routes).
@@ -407,6 +409,9 @@ public extension CoreClientProtocol {
 
     func phones(_ request: PhoneRequest) async throws -> Data {
         throw CoreError.failed("This client can't pair phones.")
+    }
+    func incomingCalls(_ request: IncomingCallRequest) async throws -> Data {
+        throw CoreError.failed("This client can't be called.")
     }
 }
 

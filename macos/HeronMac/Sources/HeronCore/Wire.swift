@@ -871,6 +871,13 @@ public enum CoreWire {
         case "presence": return make(.presence(faces: try int("faces"), owner: o["owner"] as? Bool ?? false))
         case "look_request": return make(.lookRequest(id: try str("id")))
         case "speak": return make(.speak(kind: o["kind"] as? String ?? "other", key: o["key"] as? String ?? "", text: try str("text")))
+        case "ring_ask": return make(.ringAsk(id: try str("id")))
+        case "ring":
+            return make(.ring(IncomingCall(id: try str("id"), kind: o["kind"] as? String ?? "", agentID: filled(o["agent_id"] as? String) ?? NamedAgent.defaultID,
+                                           name: try str("name"), why: o["why"] as? String ?? "", secs: optionalInt("secs") ?? IncomingCall.usualSecs)))
+        case "ring_end":
+            guard let how = IncomingCall.End(rawValue: try str("how")) else { return Envelope(seq: seq, event: nil) }
+            return make(.ringEnd(id: try str("id"), how: how))
         case "learned": return make(.learned(o["items"] as? [String] ?? []))
         case "verdict": return make(.verdict(isOwner: try str("verdict") == "owner", reason: o["reason"] as? String ?? "", agentID: o["agent_id"] as? String))
         case "agent_voice":
