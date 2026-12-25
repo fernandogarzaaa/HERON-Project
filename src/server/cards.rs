@@ -39,6 +39,14 @@ pub(super) fn start_run_as(st: &Arc<ServerState>, session: Session, message: Str
     Some(super::chat::begin(st, &mut running, session, message, turn, None))
 }
 
+/// A new conversation for work the owner approved from outside content: tainted before its first turn.
+pub(super) fn outside_session(store: &crate::store::Store, title: &str) -> anyhow::Result<Session> {
+    let session = Session::create_with_origin(store, &format!("✦ {title}"), Origin::Proactive)?;
+    store.kv_set(&format!("tainted:{}", session.id), "1")?;
+    session.tainted.store(true, std::sync::atomic::Ordering::SeqCst);
+    Ok(session)
+}
+
 fn gone() -> ApiError {
     ApiError(StatusCode::GONE, "That suggestion has expired.".into())
 }
@@ -90,7 +98,7 @@ pub(super) async fn answer(st: &Arc<ServerState>, card: Card, b: Value) -> ApiRe
                 }
                 _ => card.prompt.clone(),
             };
-            let session = Session::create_with_origin(store, &format!("✦ {}", card.title), Origin::Proactive)?;
+            let session = outside_session(store, &card.title)?;
             if crate::proactive::offer::is_own_code(&card) {
                 let cfg = st.app.cfg();
                 if let Err(e) = crate::project_copy::create(store, &cfg, &session.id, std::path::Path::new(cfg.evolution.repo_path.trim()), &card.title) {
@@ -98,8 +106,6 @@ pub(super) async fn answer(st: &Arc<ServerState>, card: Card, b: Value) -> ApiRe
                     return Err(bad(&format!("Heron could not make a copy of its code: {e:#}")));
                 }
             }
-            store.kv_set(&format!("tainted:{}", session.id), "1")?;
-            session.tainted.store(true, std::sync::atomic::Ordering::SeqCst);
             let sid = session.id.clone();
             // A bot's offer is done by that bot, under its own instructions and limits. Heron does it
             // when the bot is gone.
@@ -115,6 +121,10 @@ pub(super) async fn answer(st: &Arc<ServerState>, card: Card, b: Value) -> ApiRe
                     Some(c) if c.status == "approved" => Ok(Json(json!({"status": "approved", "session_id": c.session_id, "run_id": Value::Null}))),
                     _ => Err(answered()),
                 };
+            }
+            if let Some(id) = crate::followups::card_for(&card) {
+                // Removed meanwhile: the owner's yes still counts for the card they read.
+                let _ = crate::followups::started(store, id, &sid);
             }
             let run_id = start_run(st, session, brief);
             Ok(Json(json!({"status": "approved", "session_id": sid, "run_id": run_id})))

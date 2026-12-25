@@ -35,12 +35,14 @@ pub enum Source {
     Routine,
     /// Sessions other AI tools left unfinished (`super::session`).
     Session,
+    /// Something the owner said they would do (`crate::followups`).
+    Promise,
     /// An agent's own offer (`super::offer`).
     Bot,
 }
 
 impl Source {
-    pub const ALL: [Source; 8] = [Source::Mail, Source::Calendar, Source::Task, Source::Code, Source::Activity, Source::Routine, Source::Session, Source::Bot];
+    pub const ALL: [Source; 9] = [Source::Mail, Source::Calendar, Source::Task, Source::Code, Source::Activity, Source::Routine, Source::Session, Source::Promise, Source::Bot];
     /// The names `agent.proactive_sources` takes.
     pub const SETTINGS: [&'static str; 6] = ["mail", "calendar", "tasks", "code", "sessions", "activity"];
 
@@ -57,6 +59,7 @@ impl Source {
             Source::Activity => "activity",
             Source::Routine => "routine",
             Source::Session => "sessions",
+            Source::Promise => "promises",
             Source::Bot => "bot",
         }
     }
@@ -72,6 +75,7 @@ impl Source {
             Source::Activity => &[Kind::HelpWith],
             Source::Routine => &[Kind::AutomateRoutine],
             Source::Session => &[Kind::ContinueSession],
+            Source::Promise => &[Kind::KeepPromise],
             Source::Bot => &[Kind::BotOffer],
         }
     }
@@ -86,7 +90,7 @@ pub struct Evidence {
     /// The knowledge source it came from (`google_email`, `calendar_local:<id>`, ...).
     pub origin: String,
     /// What the card stores to name this item: `knowledge:<row>`, `task:<id>`, `code:<checkout>#<branch>`,
-    /// `activity:<hash>`, `routine:<hash>`, `inherit:<session>`.
+    /// `activity:<hash>`, `routine:<hash>`, `inherit:<session>`, `follow_up:<id>`.
     pub reference: String,
     /// Fixed text Heron builds from the row's metadata, shown on the card.
     pub label: String,
@@ -112,6 +116,7 @@ impl Evidence {
             Source::Activity => ("activity", format!("Window: {}\nLast in front: {}\n{}", self.title, crate::util::fmt_ts(self.ts), self.excerpt)),
             Source::Routine => ("routine", format!("Steps: {}\n{}", self.title, self.excerpt)),
             Source::Session => ("session", format!("Title: {}\nProject folder: {}\nLast touched: {}", self.title, self.key, crate::util::fmt_ts(self.ts))),
+            Source::Promise => ("promise", format!("Promised: {}\nSaid: {}\n{}", self.title, crate::util::fmt_ts(self.ts), self.excerpt)),
             Source::Bot => ("offer", format!("Title: {}\n\n{}", self.title, self.excerpt)),
         };
         format!("{} {}\n{}", name, self.id, crate::util::wrap_untrusted(name, &body))

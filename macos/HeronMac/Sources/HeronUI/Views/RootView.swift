@@ -300,6 +300,8 @@ struct DestinationView: View {
         case .memory: MemoryView(model: model)
         case .tasks: TasksView(model: model)
         case .schedules: SchedulesView(model: model)
+        case .followUps: FollowUpsView(model: model)
+        case .bills: BillsView(model: model)
         case .activity: ActivityView(model: model)
         case .agents: AgentsView(model: model)
         case .office: OfficeView(model: model)

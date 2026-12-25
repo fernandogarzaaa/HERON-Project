@@ -115,7 +115,7 @@ struct OpenQuestion: ViewModifier {
 
     func body(content: Content) -> some View {
         content.alert("Open this website?", isPresented: Binding { link != nil } set: { if !$0 { link = nil } }, presenting: link) { url in
-            Button("Open \(url.host() ?? "")") { UIApplication.shared.open(url) }
+            Button("Open \(url.host() ?? "")") { UIApplication.running?.open(url) }
             Button("Cancel", role: .cancel) {}
         } message: { url in Text(url.absoluteString.prefix(300)) }
     }

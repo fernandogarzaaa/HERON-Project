@@ -64,8 +64,8 @@ public protocol HeronLink: Sendable {
     func deleteClone(_ id: String) async throws
     /// Say something to an agent on a call. The first event says who took it, the rest is the answer.
     func say(_ said: Said) async throws -> AsyncThrowingStream<HeronEvent, Error>
-    /// Send a message and return the conversation it went to. Without `session` a new one starts.
-    func send(_ text: String, session: String?, agent: String?) async throws -> String
+    /// Send a message and return the conversation it went to.
+    func send(_ message: Outgoing) async throws -> String
     /// Start a job at a place, as a conversation of its own.
     func start(_ job: PlaceJob) async throws
     func stop(_ session: String) async throws
@@ -92,7 +92,7 @@ public extension HeronLink {
     func endRing(_ id: String, _ how: Ringing.End) async throws -> Opening { throw LinkError.refused("This call is already over.") }
     func follow(card: CardAddress?) async throws {}
     func report(_ answer: PhoneAnswer) async throws {}
-    func start(_ job: PlaceJob) async throws { _ = try await send(job.words, session: nil, agent: job.agent == "heron" ? nil : job.agent) }
+    func start(_ job: PlaceJob) async throws { _ = try await send(Outgoing(job.words, agent: job.agent == "heron" ? nil : job.agent)) }
 }
 
 public enum LinkError: LocalizedError, Equatable {
@@ -269,7 +269,10 @@ public actor ComputerLink: HeronLink {
 
     func get<T: Decodable>(_ type: T.Type, _ path: String) async throws -> T { try Wire.decode(type, try await call(path)) }
 
-    private struct Message: Encodable { var message: String; var session_id: String?; var agent: String?; var outside: Bool? }
+    private struct Message: Encodable {
+        struct Thing: Encodable { var name: String; var data: Data?; var text: String?; var link: URL? }
+        var message: String; var session_id: String?; var agent: String?; var attachments: [Thing]?; var outside: Bool?
+    }
 
     // MARK: HeronLink
 
@@ -295,14 +298,24 @@ public actor ComputerLink: HeronLink {
     public func start(_ job: PlaceJob) async throws {
         // A computer that doesn't know the mark would take these words for the owner's own.
         if job.outside, try await hello().marksOutside != true { throw LinkError.refused("Update Heron on your computer to start this job. It was written after Heron read something from outside, and this version can't mark that.") }
-        _ = try await send(Message(message: job.words, agent: job.agent == "heron" ? nil : job.agent, outside: job.outside ? true : nil))
+        _ = try await send(try JSONEncoder().encode(Message(message: job.words, agent: job.agent == "heron" ? nil : job.agent, outside: job.outside ? true : nil)))
     }
 
-    public func send(_ text: String, session sid: String?, agent: String?) async throws -> String { try await send(Message(message: text, session_id: sid, agent: agent)) }
+    /// `Data` is base64 in JSON, which is what the computer reads.
+    static func body(_ message: Outgoing) throws -> Data {
+        let things = message.things.map { Message.Thing(name: $0.name, data: $0.isPicture ? $0.data : nil, text: $0.text, link: $0.link) }
+        return try JSONEncoder().encode(Message(message: message.text, session_id: message.session, agent: message.agent, attachments: things.isEmpty ? nil : things))
+    }
 
-    private func send(_ message: Message) async throws -> String {
-        let body = try JSONEncoder().encode(message)
-        let request = Self.request(try await address(), "/chat", key: computer.key, body: body)
+    public func send(_ message: Outgoing) async throws -> String {
+        // Pictures take a while on a slow line.
+        try await send(try Self.body(message), name: message.id, patience: message.things.isEmpty ? nil : 90)
+    }
+
+    private func send(_ body: Data, name: String? = nil, patience: TimeInterval? = nil) async throws -> String {
+        var request = Self.request(try await address(), "/chat", key: computer.key, body: body)
+        if let name { request.setValue(name, forHTTPHeaderField: "idempotency-key") }
+        if let patience { request.timeoutInterval = patience }
         // The answer is a stream of the reply. Its first event names the conversation; the rest comes
         // through `events`, and the reply goes on when this connection ends.
         for try await event in stream(request) {

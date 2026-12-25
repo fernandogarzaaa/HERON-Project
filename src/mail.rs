@@ -97,7 +97,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
     }
 }
 
-async fn session<S: AsyncRead + AsyncWrite + Unpin>(stream: S, username: &str, password: &str, limit: usize) -> Result<Vec<Email>> {
+async fn sign_in<S: AsyncRead + AsyncWrite + Unpin>(stream: S, username: &str, password: &str) -> Result<Conn<S>> {
     let mut c = Conn { stream: BufReader::new(stream), tag: 0 };
     let greeting = c.line().await?;
     if !greeting.starts_with("* OK") && !greeting.starts_with("* PREAUTH") {
@@ -106,7 +106,19 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(stream: S, username: &str, p
     c.command(&format!("LOGIN {} {}", quote(username), quote(password)))
         .await
         .map_err(|e| anyhow!("The mail server refused the sign-in ({e}). Check the address, and use an app password rather than your normal password."))?;
-    let examined = c.command("EXAMINE INBOX").await.context("could not open the inbox")?;
+    Ok(c)
+}
+
+async fn session<S: AsyncRead + AsyncWrite + Unpin>(stream: S, username: &str, password: &str, limit: usize) -> Result<Vec<Email>> {
+    let mut c = sign_in(stream, username, password).await?;
+    let emails = newest_in(&mut c, "INBOX", limit, false).await.context("could not open the inbox")?;
+    let _ = c.command("LOGOUT").await;
+    Ok(emails)
+}
+
+/// The newest `limit` messages of one folder, newest first. Read-only. With `own`, what a message quotes is left out.
+async fn newest_in<S: AsyncRead + AsyncWrite + Unpin>(c: &mut Conn<S>, folder: &str, limit: usize, own: bool) -> Result<Vec<Email>> {
+    let examined = c.command(&format!("EXAMINE {folder}")).await?;
     let exists: usize = examined.iter().find_map(|u| u.text.strip_suffix(" EXISTS").and_then(|t| t.trim_start_matches("* ").parse().ok())).unwrap_or(0);
     let mut emails = vec![];
     if exists > 0 {
@@ -121,40 +133,185 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(stream: S, username: &str, p
             if header.is_empty() {
                 continue;
             }
-            emails.push(parse_email(&header, &body));
+            emails.push(parse_as(&header, &body, own));
         }
     }
-    let _ = c.command("LOGOUT").await;
     emails.sort_by_key(|e| -e.ts);
     Ok(emails)
 }
 
+/// The names servers give the Sent folder when they do not mark it.
+const SENT_NAMES: [&str; 6] = ["sent", "sent items", "sent messages", "sent mail", "inbox.sent", "inbox/sent"];
+
+/// The Sent folder, as the server wants it named in a command: the one it marks `\Sent` (RFC 6154), or
+/// one with a usual name.
+fn sent_folder(listed: &[Untagged]) -> Option<String> {
+    let folders: Vec<(bool, String)> = listed
+        .iter()
+        .filter_map(|u| {
+            let rest = u.text.strip_prefix("* LIST (")?;
+            let (flags, rest) = rest.split_once(')')?;
+            // A name with unusual characters comes as a literal; any other is what follows the separator.
+            let name = match u.literals.last() {
+                Some((_, raw)) => quote(std::str::from_utf8(raw).ok()?),
+                None => rest.trim_start().split_once(' ')?.1.trim().to_string(),
+            };
+            let usable = !name.is_empty() && !name.contains(char::is_control) && !flags.to_lowercase().contains("\\noselect");
+            usable.then(|| (flags.split_whitespace().any(|f| f.eq_ignore_ascii_case("\\Sent")), name))
+        })
+        .collect();
+    let named = |n: &str| SENT_NAMES.contains(&n.trim_matches('"').to_lowercase().as_str());
+    folders.iter().find(|(marked, _)| *marked).or_else(|| folders.iter().find(|(_, n)| named(n))).map(|(_, n)| n.clone())
+}
+
+/// What the Sent folder holds, and which of the messages in `waiting` somebody has answered.
+#[derive(Debug, Default, PartialEq)]
+pub struct SentMail {
+    pub sent: Vec<Email>,
+    pub answered: Vec<String>,
+}
+
+async fn sent_session<S: AsyncRead + AsyncWrite + Unpin>(stream: S, username: &str, password: &str, limit: usize, waiting: &[String]) -> Result<SentMail> {
+    let mut c = sign_in(stream, username, password).await?;
+    let mut out = SentMail::default();
+    if limit > 0 {
+        let folder = sent_folder(&c.command("LIST \"\" \"*\"").await?).context("this mailbox has no Sent folder Heron can find")?;
+        out.sent = newest_in(&mut c, &folder, limit, true).await.context("could not read the Sent folder")?;
+    }
+    if !waiting.is_empty() {
+        c.command("EXAMINE INBOX").await.context("could not open the inbox")?;
+    }
+    for id in waiting.iter().filter(|id| !id.contains(char::is_control) && id.is_ascii()) {
+        let found = c.command(&format!("SEARCH OR HEADER \"In-Reply-To\" {0} HEADER \"References\" {0}", quote(id))).await?;
+        let numbers: Vec<&str> = found.iter().filter_map(|u| u.text.strip_prefix("* SEARCH")).flat_map(str::split_whitespace).filter(|n| n.bytes().all(|b| b.is_ascii_digit())).take(20).collect();
+        if numbers.is_empty() {
+            continue;
+        }
+        let heads = c.command(&format!("FETCH {} (BODY.PEEK[HEADER.FIELDS (FROM SUBJECT AUTO-SUBMITTED)])", numbers.join(","))).await?;
+        let by_someone = heads.iter().filter_map(|u| u.literals.first()).any(|(_, raw)| {
+            let head = String::from_utf8_lossy(raw);
+            let from = header_value(&head, "From");
+            sender_address(&from).is_some_and(|a| !a.eq_ignore_ascii_case(username)) && !crate::followups::read::automatic(&from, &header_value(&head, "Auto-Submitted"), &decode_header(&header_value(&head, "Subject")))
+        });
+        if by_someone {
+            out.answered.push(id.clone());
+        }
+    }
+    let _ = c.command("LOGOUT").await;
+    Ok(out)
+}
+
+/// Mail found by its subject, and whether there is more of it.
+#[derive(Debug, Default, PartialEq)]
+pub struct About {
+    pub mails: Vec<Email>,
+    pub more: bool,
+}
+
+/// Bytes of one mail read in full. A receipt's amounts often stand below a long header in HTML.
+const WHOLE_BYTES: usize = 120_000;
+
+#[allow(clippy::too_many_arguments)]
+async fn about_session<S: AsyncRead + AsyncWrite + Unpin>(stream: S, username: &str, password: &str, words: &[&str], since: i64, room: usize, known: impl Fn(&str) -> bool, reading: impl Fn(&str)) -> Result<About> {
+    let mut c = sign_in(stream, username, password).await?;
+    c.command("EXAMINE INBOX").await.context("could not open the inbox")?;
+    // OR takes two keys, so more are nested.
+    let any = words.iter().map(|w| format!("SUBJECT {}", quote(w))).reduce(|all, one| format!("OR {one} {all}")).unwrap_or_else(|| "ALL".into());
+    let day = chrono::DateTime::from_timestamp(since, 0).unwrap_or_default().format("%-d-%b-%Y");
+    let found = c.command(&format!("SEARCH SINCE {day} {any}")).await.context("could not search the inbox")?;
+    let mut numbers: Vec<u32> = found.iter().filter_map(|u| u.text.strip_prefix("* SEARCH")).flat_map(str::split_whitespace).filter_map(|n| n.parse().ok()).collect();
+    numbers.sort_unstable();
+    let mut out = About::default();
+    // The newest hundred, by what they are called. Only new ones are read.
+    let newest = &numbers[numbers.len().saturating_sub(100)..];
+    let mut new = vec![];
+    if !newest.is_empty() {
+        let set = newest.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+        for item in c.command(&format!("FETCH {set} (BODY.PEEK[HEADER.FIELDS ({HEADER_FIELDS})])")).await.context("could not read messages")? {
+            let number = item.text.strip_prefix("* ").and_then(|t| t.split(' ').next()?.parse::<u32>().ok());
+            let (Some(number), Some((_, raw))) = (number, item.literals.first()) else { continue };
+            let head = String::from_utf8_lossy(raw).to_string();
+            if !known(&parse_email(&head, b"").id) {
+                new.push((number, head));
+            }
+        }
+    }
+    new.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
+    out.more = new.len() > room;
+    for (number, head) in new.into_iter().take(room) {
+        let fetched = c.command(&format!("FETCH {number} (BODY.PEEK[TEXT]<0.{WHOLE_BYTES}>)")).await.context("could not read a message")?;
+        let body = fetched.into_iter().flat_map(|u| u.literals).map(|(_, d)| d).next().unwrap_or_default();
+        let mut mail = parse_email(&head, b"");
+        reading(&mail.id);
+        mail.text = whole_text(&header_value(&head, "Content-Type"), &header_value(&head, "Content-Transfer-Encoding"), &body, Html::Flat, MAX_NESTED);
+        out.mails.push(mail);
+    }
+    let _ = c.command("LOGOUT").await;
+    Ok(out)
+}
+
+trait Wire: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Wire for T {}
+
+async fn connect(host: &str, port: u16, tls: bool) -> Result<Box<dyn Wire>> {
+    let tcp = tokio::net::TcpStream::connect((host, port)).await.with_context(|| format!("could not reach {host}:{port}"))?;
+    if !tls {
+        // Plain connections would expose the password; allowed only to this computer (used by tests).
+        if !tcp.peer_addr()?.ip().is_loopback() {
+            bail!("refusing to sign in to a remote mail server without encryption");
+        }
+        return Ok(Box::new(tcp));
+    }
+    use tokio_rustls::rustls;
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in rustls_native_certs::load_native_certs().certs {
+        let _ = roots.add(cert);
+    }
+    #[allow(deprecated)] // ring's provider is the one this process already uses; the replacement is post-quantum
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let name = rustls::pki_types::ServerName::try_from(host.to_string()).map_err(|_| anyhow!("'{host}' is not a valid server name"))?;
+    Ok(Box::new(tokio_rustls::TlsConnector::from(Arc::new(config)).connect(name, tcp).await.with_context(|| format!("could not establish a secure connection to {host}"))?))
+}
+
 /// Fetch the most recent `limit` messages from the inbox, newest first. Read-only.
 pub async fn fetch_recent(host: &str, port: u16, tls: bool, username: &str, password: &str, limit: usize) -> Result<Vec<Email>> {
-    let work = async {
-        let tcp = tokio::net::TcpStream::connect((host, port)).await.with_context(|| format!("could not reach {host}:{port}"))?;
-        if !tls {
-            // Plain connections would expose the password; allowed only to this computer (used by tests).
-            if !tcp.peer_addr()?.ip().is_loopback() {
-                bail!("refusing to sign in to a remote mail server without encryption");
-            }
-            return session(tcp, username, password, limit).await;
-        }
-        use tokio_rustls::rustls;
-        let mut roots = rustls::RootCertStore::empty();
-        for cert in rustls_native_certs::load_native_certs().certs {
-            let _ = roots.add(cert);
-        }
-        #[allow(deprecated)] // ring's provider is the one this process already uses; the replacement is post-quantum
-        let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions()?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        let name = rustls::pki_types::ServerName::try_from(host.to_string()).map_err(|_| anyhow!("'{host}' is not a valid server name"))?;
-        let stream = tokio_rustls::TlsConnector::from(Arc::new(config)).connect(name, tcp).await.with_context(|| format!("could not establish a secure connection to {host}"))?;
-        session(stream, username, password, limit).await
-    };
+    let work = async { session(connect(host, port, tls).await?, username, password, limit).await };
     tokio::time::timeout(Duration::from_secs(60), work).await.map_err(|_| anyhow!("the mail server took too long to answer"))?
+}
+
+/// The newest `limit` messages the owner sent (0 reads none), and which of the message ids in
+/// `waiting` have an answer from someone else in the inbox. Read-only.
+pub async fn fetch_sent(host: &str, port: u16, tls: bool, username: &str, password: &str, limit: usize, waiting: &[String]) -> Result<SentMail> {
+    let work = async { sent_session(connect(host, port, tls).await?, username, password, limit, waiting).await };
+    tokio::time::timeout(Duration::from_secs(60), work).await.map_err(|_| anyhow!("the mail server took too long to answer"))?
+}
+
+/// Mail in the inbox since `since` with one of `words` in its subject: up to `room` that `known` has not
+/// seen, the newest first and with their whole text. `reading` is told each one before its text is worked on. Read-only.
+#[allow(clippy::too_many_arguments)]
+pub async fn fetch_about(host: &str, port: u16, tls: bool, username: &str, password: &str, words: &[&str], since: i64, room: usize, known: impl Fn(&str) -> bool, reading: impl Fn(&str)) -> Result<About> {
+    let work = async { about_session(connect(host, port, tls).await?, username, password, words, since, room, known, reading).await };
+    tokio::time::timeout(Duration::from_secs(120), work).await.map_err(|_| anyhow!("the mail server took too long to answer"))?
+}
+
+/// The people in a `To` value, as (name, address).
+pub fn recipients(to: &str) -> Vec<(String, String)> {
+    let (mut parts, mut part, mut quoted) = (vec![], String::new(), false);
+    for c in to.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                part.push(c);
+            }
+            ',' if !quoted => parts.push(std::mem::take(&mut part)),
+            _ => part.push(c),
+        }
+    }
+    parts.push(part);
+    parts.iter().filter_map(|p| Some((sender_display(p), sender_address(p)?))).collect()
 }
 
 // ---------------- message parsing ----------------
@@ -382,18 +539,48 @@ fn param(content_type: &str, name: &str) -> String {
         .unwrap_or_default()
 }
 
-fn decode_part(content_type: &str, encoding: &str, body: &[u8]) -> String {
+/// How the HTML of a mail becomes text.
+#[derive(Clone, Copy, PartialEq)]
+enum Html {
+    /// Laid out as a page.
+    Page,
+    /// The same, up to the first thing it quotes.
+    Own,
+    /// Its words in order. It costs the same however the mail is built, so it is the one for whole mails.
+    Flat,
+}
+
+/// Parts inside parts that are looked into.
+const MAX_NESTED: u8 = 6;
+
+fn decode_part(content_type: &str, encoding: &str, body: &[u8], html: Html) -> String {
     let bytes = match encoding.trim().to_lowercase().as_str() {
         "base64" => decode_b64(body),
         "quoted-printable" => decode_qp(body, false),
         _ => body.to_vec(),
     };
     let text = to_text(&bytes, &param(content_type, "charset"));
-    if content_type.to_lowercase().contains("html") { crate::tools::web::html_to_text(text.as_bytes()) } else { text }
+    if !content_type.to_lowercase().contains("html") {
+        return text;
+    }
+    match html {
+        Html::Page => crate::tools::web::html_to_text(text.as_bytes()),
+        Html::Own => crate::tools::web::html_to_text(crate::followups::read::before_quote(&text).as_bytes()),
+        Html::Flat => crate::money::read::flat_html(&text),
+    }
 }
 
 /// Best-effort readable text from a (possibly truncated) MIME body.
 pub fn body_text(content_type: &str, encoding: &str, body: &[u8]) -> String {
+    body_as(content_type, encoding, body, false)
+}
+
+fn body_as(content_type: &str, encoding: &str, body: &[u8], own: bool) -> String {
+    whole_text(content_type, encoding, body, if own { Html::Own } else { Html::Page }, MAX_NESTED).chars().take(EXCERPT_CHARS).collect()
+}
+
+/// As [`body_as`], with everything that was fetched.
+fn whole_text(content_type: &str, encoding: &str, body: &[u8], html: Html, depth: u8) -> String {
     let boundary = param(content_type, "boundary");
     let text = if content_type.to_lowercase().starts_with("multipart/") && !boundary.is_empty() {
         let raw = String::from_utf8_lossy(body);
@@ -404,7 +591,7 @@ pub fn body_text(content_type: &str, encoding: &str, body: &[u8]) -> String {
             let ct = header_value(head, "Content-Type");
             let lower = ct.to_lowercase();
             if lower.starts_with("multipart/") {
-                let inner = body_text(&ct, "", content.as_bytes());
+                let inner = if depth > 0 { whole_text(&ct, "", content.as_bytes(), html, depth - 1) } else { String::new() };
                 if !inner.trim().is_empty() && best.is_none() {
                     best = Some((false, inner));
                 }
@@ -413,7 +600,7 @@ pub fn body_text(content_type: &str, encoding: &str, body: &[u8]) -> String {
             if !(lower.starts_with("text/") || lower.is_empty()) {
                 continue;
             }
-            let decoded = decode_part(&ct, &header_value(head, "Content-Transfer-Encoding"), content.as_bytes());
+            let decoded = decode_part(&ct, &header_value(head, "Content-Transfer-Encoding"), content.as_bytes(), html);
             let plain = !lower.contains("html");
             // Prefer the plain-text alternative over HTML.
             // (An empty part is no alternative at all: some senders include a blank text/plain next to the real HTML.)
@@ -426,16 +613,19 @@ pub fn body_text(content_type: &str, encoding: &str, body: &[u8]) -> String {
         }
         best.map(|(_, t)| t).unwrap_or_default()
     } else if content_type.is_empty() || content_type.to_lowercase().starts_with("text/") {
-        decode_part(content_type, encoding, body)
+        decode_part(content_type, encoding, body, html)
     } else {
         String::new()
     };
     let cleaned = text.lines().map(str::trim_end).filter(|l| !l.starts_with('>')).collect::<Vec<_>>().join("\n");
-    let collapsed = cleaned.split("\n\n").map(str::trim).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n");
-    collapsed.chars().take(EXCERPT_CHARS).collect()
+    cleaned.split("\n\n").map(str::trim).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n")
 }
 
 pub fn parse_email(headers: &str, body: &[u8]) -> Email {
+    parse_as(headers, body, false)
+}
+
+fn parse_as(headers: &str, body: &[u8], own: bool) -> Email {
     let date = header_value(headers, "Date");
     let ts = chrono::DateTime::parse_from_rfc2822(date.split(" (").next().unwrap_or(&date).trim()).map(|d| d.timestamp()).unwrap_or(0);
     let subject = decode_header(&header_value(headers, "Subject"));
@@ -449,7 +639,7 @@ pub fn parse_email(headers: &str, body: &[u8]) -> Email {
         sender: sender_address(&header_value(headers, "From")).unwrap_or_default(),
         auth_results: header_values(headers, "Authentication-Results"),
         to: decode_header(&header_value(headers, "To")),
-        text: body_text(&header_value(headers, "Content-Type"), &header_value(headers, "Content-Transfer-Encoding"), body),
+        text: body_as(&header_value(headers, "Content-Type"), &header_value(headers, "Content-Transfer-Encoding"), body, own),
         from,
         subject,
         date,
@@ -707,5 +897,123 @@ mod tests {
         let (port, _server) = mock_server(false).await;
         let err = fetch_recent("127.0.0.1", port, false, "me@example.com", "wrong", 10).await.unwrap_err().to_string();
         assert!(err.contains("refused the sign-in") && err.contains("app password"), "{err}");
+    }
+
+    /// A server with a Sent folder, whose inbox holds an answer, an automatic answer and nothing more.
+    async fn sent_server(folders: &'static str) -> (u16, tokio::task::JoinHandle<Vec<String>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let mut s = BufReader::new(sock);
+            let mut seen = vec![];
+            s.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+            loop {
+                let mut line = String::new();
+                if s.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    break;
+                }
+                let (tag, cmd) = line.trim_end().split_once(' ').unwrap();
+                seen.push(cmd.to_string());
+                let mail = "To: \"Lee, Dana\" <dana@example.com>\r\nSubject: Contract\r\nDate: Tue, 10 Nov 2026 18:30:00 +0000\r\nMessage-ID: <s1@me.test>\r\nContent-Type: text/plain\r\n\r\n";
+                let text = "Could you send the contract?\r\n";
+                let head = |from: &str, more: &str| {
+                    let h = format!("From: {from}\r\nSubject: Re: Contract\r\n{more}\r\n");
+                    format!("* 1 FETCH (BODY[HEADER.FIELDS (FROM SUBJECT AUTO-SUBMITTED)] {{{}}}\r\n{h})\r\n", h.len())
+                };
+                let reply = match cmd {
+                    c if c.starts_with("LIST") => folders.to_string(),
+                    c if c.starts_with("EXAMINE") => "* 1 EXISTS\r\n".into(),
+                    c if c.starts_with("SEARCH") && c.contains("<s1@me.test>") => "* SEARCH 4\r\n".into(),
+                    c if c.starts_with("SEARCH") && c.contains("<auto@me.test>") => "* SEARCH 5\r\n".into(),
+                    c if c.starts_with("SEARCH") && c.contains("<own@me.test>") => "* SEARCH 6\r\n".into(),
+                    c if c.starts_with("SEARCH") => "* SEARCH\r\n".into(),
+                    c if c.starts_with("FETCH 4 ") => head("Dana <dana@example.com>", ""),
+                    c if c.starts_with("FETCH 5 ") => head("Dana <dana@example.com>", "Auto-Submitted: auto-replied\r\n"),
+                    c if c.starts_with("FETCH 6 ") => head("me@example.com", ""),
+                    c if c.starts_with("FETCH") => format!("* 1 FETCH (BODY[HEADER.FIELDS (FROM TO SUBJECT)] {{{}}}\r\n{mail} BODY[TEXT]<0> {{{}}}\r\n{text})\r\n", mail.len(), text.len()),
+                    _ => String::new(),
+                };
+                s.get_mut().write_all(format!("{reply}{tag} OK done\r\n").as_bytes()).await.unwrap();
+                if cmd.starts_with("LOGOUT") {
+                    break;
+                }
+            }
+            seen
+        });
+        (port, handle)
+    }
+
+    #[tokio::test]
+    async fn sent_mail_is_read_from_the_folder_the_server_marks_and_only_people_count_as_answers() {
+        let (port, server) = sent_server("* LIST (\\HasNoChildren) \"/\" \"Sent\"\r\n* LIST (\\HasNoChildren \\Sent) \"/\" \"[Gmail]/Gesendet\"\r\n").await;
+        let waiting: Vec<String> = ["<s1@me.test>", "<auto@me.test>", "<own@me.test>", "<none@me.test>", "<x>\r\nA9 DELETE INBOX"].map(String::from).into();
+        let found = fetch_sent("127.0.0.1", port, false, "me@example.com", "pass", 25, &waiting).await.unwrap();
+        assert_eq!(found.answered, ["<s1@me.test>"], "an automatic answer, the owner's own mail and silence are no answers");
+        assert_eq!((found.sent.len(), found.sent[0].id.as_str(), found.sent[0].text.trim()), (1, "<s1@me.test>", "Could you send the contract?"));
+        assert_eq!(recipients(&found.sent[0].to), [("Lee, Dana".to_string(), "dana@example.com".to_string())]);
+        let seen = server.await.unwrap();
+        assert!(seen.contains(&"EXAMINE \"[Gmail]/Gesendet\"".to_string()), "{seen:?}");
+        assert!(!seen.iter().any(|c| c.starts_with("SELECT") || c.contains("DELETE") || c.contains("STORE")), "read-only: {seen:?}");
+    }
+
+    #[test]
+    fn only_a_sent_mail_loses_what_it_quotes_in_html() {
+        let headers = "Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n";
+        let body = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, "<p>Mine</p><blockquote type=\"cite\"><p>Theirs</p></blockquote>");
+        assert_eq!(parse_as(headers, body.as_bytes(), true).text.trim(), "Mine");
+        assert!(body_text("text/html", "", b"<p>Mine</p><div class=\"gmail_quote\">Theirs</div>").contains("Theirs"), "the inbox is read as before");
+    }
+
+    #[test]
+    fn the_sent_folder_is_found_by_its_mark_or_its_name() {
+        let of = |lines: &[&str]| sent_folder(&lines.iter().map(|l| Untagged { text: l.to_string(), literals: vec![] }).collect::<Vec<_>>());
+        assert_eq!(of(&["* LIST () \"/\" INBOX", "* LIST () \"/\" \"Sent Items\""]).as_deref(), Some("\"Sent Items\""));
+        assert_eq!(of(&["* LIST (\\Noselect \\Sent) \"/\" Sent"]), None);
+        assert_eq!(of(&["* LIST () \"/\" INBOX", "* LIST () \"/\" Presents"]), None);
+    }
+
+    /// A mailbox with two receipts; the amounts of the second stand far down its HTML.
+    #[tokio::test]
+    async fn mail_about_money_is_searched_by_subject_and_read_whole() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let mut s = BufReader::new(sock);
+            s.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+            let mut seen = vec![];
+            loop {
+                let mut line = String::new();
+                if s.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    break;
+                }
+                let (tag, cmd) = line.trim_end().split_once(' ').unwrap();
+                seen.push(cmd.to_string());
+                let head = |n: u32| {
+                    let h = format!("From: Streamly <billing@streamly.test>\r\nSubject: Receipt\r\nMessage-ID: <r{n}@streamly.test>\r\nContent-Type: text/html\r\n\r\n");
+                    format!("* {n} FETCH (BODY[HEADER.FIELDS (FROM)] {{{}}}\r\n{h})\r\n", h.len())
+                };
+                let body = format!("<p>{}</p><p>Total $12.99</p>", "Hello there. ".repeat(700));
+                let reply = match cmd {
+                    c if c.starts_with("SEARCH") => "* SEARCH 3 8 9\r\n".to_string(),
+                    c if c.contains("HEADER") => [3, 8, 9].map(head).concat(),
+                    c if c.starts_with("FETCH") => format!("* 9 FETCH (BODY[TEXT]<0> {{{}}}\r\n{body})\r\n", body.len()),
+                    _ => String::new(),
+                };
+                s.get_mut().write_all(format!("{reply}{tag} OK done\r\n").as_bytes()).await.unwrap();
+                if cmd.starts_with("LOGOUT") {
+                    break;
+                }
+            }
+            seen
+        });
+        let found = fetch_about("127.0.0.1", port, false, "me@example.com", "pass", &["receipt", "invoice", "bill"], 1_766_000_000, 1, |id| id == "<r8@streamly.test>", |_| {}).await.unwrap();
+        assert!(found.more, "one more waits");
+        assert_eq!((found.mails.len(), found.mails[0].id.as_str(), found.mails[0].sender.as_str()), (1, "<r9@streamly.test>", "billing@streamly.test"));
+        assert!(found.mails[0].text.contains("Total $12.99"));
+        let seen = server.await.unwrap();
+        assert!(seen.contains(&"SEARCH SINCE 17-Dec-2025 OR SUBJECT \"bill\" OR SUBJECT \"invoice\" SUBJECT \"receipt\"".to_string()), "{seen:?}");
+        assert!(!seen.iter().any(|c| c.starts_with("SELECT") || c.contains("STORE") || c.contains("BODY[")), "read-only: {seen:?}");
     }
 }
