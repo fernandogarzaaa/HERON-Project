@@ -719,7 +719,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 
   <section class="view page" id="v-onboarding" hidden><div class="col">
     <h2>Help Heron get to know you</h2>
-    <p>The more Heron knows about you and your world, the more it can do without being told. Everything you connect is read-only and is indexed on this computer. Nothing is sent to your AI model until you press “Learn from it”.</p>
+    <p>The more Heron knows about you and your world, the more it can do without being told. Everything you connect is read-only and is indexed on this computer. When a request needs it, Heron looks things up there, and what it finds goes to your AI model with the conversation. “Learn from it” also sends excerpts so Heron can remember lasting facts.</p>
     <ol class="steps">
       <li id="ob-model"><h3>Connect an AI model</h3><p id="ob-model-st"></p><div class="row" id="ob-model-row" style="display:flex;gap:8px;flex-wrap:wrap"></div></li>
       <li id="ob-about"><h3>Tell Heron about yourself</h3><p>A few sentences are enough. You can change or remove any of it later under Memory.</p>
@@ -1785,7 +1785,7 @@ function sourceCard(name, st, info) {
   if (on && name !== 'computer') { const learn = el('button', 'btn', 'Learn from it'); learn.type = 'button'; learn.disabled = info.demo || !info.has_model && !info.demo; learn.title = learn.disabled ? 'Connect an AI model first' : ''; learn.onclick = () => busy(learn, 'Reading…', async () => { const r = await api(`/sources/${name}/learn`, { method: 'POST' }); return r.learned.length ? r.learned : ['Nothing new worth remembering.']; }); row.append(learn); }
   if (on) { const off = el('button', 'btn quiet', 'Disconnect and forget'); off.type = 'button'; off.onclick = () => { if (confirm(`Disconnect ${def.title.toLowerCase()} and forget everything Heron indexed and learned from it?`)) busy(off, 'Removing…', async () => { await api('/sources/' + name, { method: 'DELETE' }); return null; }); }; row.append(off); }
   form.append(row); c.append(form);
-  if (on && name !== 'computer') c.append(el('small', '', 'Learning sends excerpts to your AI model, which picks out lasting facts about people, projects and commitments. Until then everything stays on this computer.'));
+  if (on && name !== 'computer') c.append(el('small', '', 'Learning sends excerpts to your AI model, which picks out lasting facts about people, projects and commitments. Without it, Heron still looks things up here when a request needs it, and what it finds goes to your AI model.'));
   const m = obMessages[name];
   if (m?.err) c.append(el('div', 'fail', m.err));
   if (m?.ok) { const ul = el('ul'); for (const item of m.ok) ul.append(el('li', '', item)); c.append(ul); }
