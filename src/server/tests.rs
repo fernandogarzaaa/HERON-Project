@@ -1,3 +1,4 @@
+    mod hooks;
     #[cfg(unix)]
     mod look_after;
     mod move_backup;
@@ -791,6 +792,20 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn another_endpoint_needs_its_own_key() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        h.json("POST", "/settings", json!({"api_key": "sk-one", "base_url": "https://one.example/v1"})).await;
+        let moved = h.json("POST", "/settings", json!({"base_url": "https://two.example/v1"})).await;
+        assert_eq!((&moved["key_source"], h.app.cfg().api_key()), (&json!("none"), None));
+        assert_eq!(h.json("POST", "/settings", json!({"base_url": "https://one.example/v1"})).await["key_source"], "saved");
+        h.json("POST", "/settings", json!({"api_key": "sk-two", "base_url": "https://two.example/v1"})).await;
+        assert_eq!(h.app.cfg().api_key().as_deref(), Some("sk-two"));
+        // In the clear over the internet: refused, and nothing changes.
+        assert_eq!(h.send("POST", "/settings", json!({"api_key": "sk-three", "base_url": "http://three.example/v1"})).await.status, 400);
+        assert_eq!(h.app.cfg().api_key().as_deref(), Some("sk-two"));
+    }
+
+    #[tokio::test]
     async fn saving_an_endpoint_points_the_key_variable_at_the_same_provider() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         // The default key variable is OpenRouter's: an OpenRouter key in the environment would win over the
@@ -944,6 +959,7 @@ use super::voice::MAX_SPEAK_CHARS;
         // A key saved by an older Heron is the owner's choice too, also beside a key in the
         // environment: a new account does not take the place of their model.
         h.app.cfg().store_api_key("sk-saved-long-ago").unwrap();
+        std::env::set_var("HERON_TEST_STRAY_KEY", "sk-new-in-the-environment");
         assert!(matches!(h.app.cfg().api_key_from(), Some((_, crate::config::KeyFrom::Environment(_)))));
         assert!(!crate::server::accounts::has_no_model(&h.app.cfg()));
 
@@ -2074,7 +2090,8 @@ use super::voice::MAX_SPEAK_CHARS;
     async fn desk_chatter_and_echo_are_dropped_by_the_route() {
         let h = harness(scripted(vec![Message::assistant("never")]), true, |cfg| cfg.agent.agent_link = true).await;
         let before = session_count(&h);
-        h.json("POST", "/voice/played", json!({"text": "You have an urgent email from Dana.", "start_ms": 1, "end_ms": 2})).await;
+        let now = crate::link::clock::now_ms();
+        h.json("POST", "/voice/played", json!({"text": "You have an urgent email from Dana.", "start_ms": now - 3_000, "end_ms": now - 500})).await;
         for text in ["what's on my calendar", "...", "Heron", "you have an urgent email from dana", "Heron, you have an urgent email from Dana"] {
             let reply = h.json("POST", "/voice/utterance", utterance("desk", text, None)).await;
             assert_eq!(reply, json!({"dropped": true}), "{text:?}");
@@ -2992,6 +3009,22 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(said(&h, &sid), ["write a"]);
         let left = h.json("GET", &format!("/sessions/{sid}/waiting"), Value::Null).await;
         assert_eq!((texts(&left), &left["waiting"][0]["held"]), (vec!["later"], &json!(true)));
+    }
+
+    /// A conversation a job is working in is not deleted, and takes no second reply beside it.
+    #[tokio::test]
+    async fn a_conversation_waits_for_the_job_that_works_in_it() {
+        let h = harness(Arc::new(ScriptedLlm::new(vec![Message::assistant("Hello."), Message::assistant("Again.")])), true, |_| {}).await;
+        let events = h.chat(json!({"message": "Hi"})).await.all().await;
+        let sid = h.app.store.list_sessions(10, false).unwrap()[0].id.clone();
+        assert!(events.iter().any(|e| e["type"] == "done"));
+        let job = h.app.unattended.hold(&sid);
+        assert_eq!(h.send("DELETE", &format!("/sessions/{sid}"), Value::Null).await.status, 409);
+        assert_eq!(h.send("POST", "/chat", json!({"session_id": sid, "message": "More"})).await.status, 409);
+        drop(job);
+        let events = h.chat(json!({"session_id": sid, "message": "More"})).await.all().await;
+        assert!(events.iter().any(|e| e["type"] == "done"));
+        h.json("DELETE", &format!("/sessions/{sid}"), Value::Null).await;
     }
 
     #[tokio::test]

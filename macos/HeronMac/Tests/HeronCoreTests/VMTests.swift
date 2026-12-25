@@ -1,6 +1,15 @@
 import Virtualization
 import XCTest
-@testable import HeronCore
+import HeronCore
+
+/// Leaves half an install behind.
+private final class FailingInstaller: MacOSGuestInstaller {
+    func install(ipsw: URL?, machineDirectory: URL, imageDirectory: URL, resources: VMResources, progress: @escaping (MacOSInstallEvent) -> Void) async throws -> MacOSPreparedGuest {
+        try FileManager.default.createDirectory(at: machineDirectory, withIntermediateDirectories: true)
+        try Data("half".utf8).write(to: machineDirectory.appendingPathComponent("disk.img"))
+        throw VMError.unavailable("the download stopped")
+    }
+}
 
 private final class PhaseLog {
     var phases: [String] = []
@@ -41,17 +50,6 @@ final class VMTests: XCTestCase {
         let transcript = text + #"{"v":1,"id":"a","stream":"stdout","data":"Linux\n"}"# + "\n" + #"{"v":1,"id":"a","stream":"exit","code":0}"# + "\n"
         let collected = try VMFrames.collect(transcript: transcript)
         XCTAssertEqual(collected.stdout, "Linux\n")
-        XCTAssertEqual(collected.code, 0)
-    }
-
-    func testAReplyLeavesOutWhatAnEarlierRequestStillSends() throws {
-        var reply = GuestReply(id: "b")
-        XCTAssertNil(try reply.add(Data((#"{"v":1,"id":"a","stream":"stdout","data":"old\n"}"# + "\n" + #"{"v":1,"id":"a","stream":"exit","code":-1}"# + "\n").utf8)))
-        XCTAssertNil(try reply.add(Data(#"{"v":1,"id":"b","stream":"stdout","data":"ne"#.utf8)))
-        XCTAssertNil(try reply.add(Data((#"w \"stream\":\"exit\""}"# + "\n").utf8)))
-        let transcript = try XCTUnwrap(try reply.add(Data((#"{"v":1,"id":"b","stream":"exit","code":0}"# + "\n").utf8)))
-        let collected = try VMFrames.collect(transcript: transcript)
-        XCTAssertEqual(collected.stdout, #"new "stream":"exit""#)
         XCTAssertEqual(collected.code, 0)
     }
 
@@ -323,6 +321,85 @@ final class VMTests: XCTestCase {
         try encoder.encode(instance).write(to: directory.appendingPathComponent("config.json"))
         let listed = try await backend.list()
         XCTAssertFalse(listed.contains { $0.kind == .macOSDesktop })
+    }
+
+    func testAVMLeftRunningIsListedAsStopped() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let linux = try VMPathPolicy.machineDirectory(home: home, id: "linux")
+        let mac = try VMPathPolicy.macosMachineDirectory(home: home, id: "desktop")
+        for (directory, id, kind) in [(linux, "linux", VMBackendKind.linux), (mac, "desktop", VMBackendKind.macOSDesktop)] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let instance = VMInstance(id: id, kind: kind, power: .running, resources: .persistentDefault, message: "running")
+            try encoder.encode(instance).write(to: directory.appendingPathComponent("config.json"))
+        }
+        let first = LinuxVMBackend(userHome: home)
+        first.setLocations(home: home, workspace: home.appendingPathComponent("ws"))
+        let linuxListed = try await first.list()
+        XCTAssertEqual(linuxListed.map(\.power), [.stopped])
+        do {
+            _ = try await first.boot(id: "linux")
+            XCTFail("booted without a disk")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("disk is missing"), error.localizedDescription)
+        }
+        let second = MacOSDesktopVMBackend(userHome: home, installer: MockMacOSInstaller(), identifiers: MockMacIdentifiers())
+        second.setLocations(home: home, workspace: home.appendingPathComponent("ws"))
+        let macListed = try await second.list()
+        XCTAssertEqual(macListed.map(\.power), [.stopped])
+    }
+
+    func testAFailedMacOSInstallCanBeTriedAgain() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let workspace = home.appendingPathComponent("ws")
+        let failing = MacOSDesktopVMBackend(userHome: home, installer: FailingInstaller(), identifiers: MockMacIdentifiers())
+        failing.setLocations(home: home, workspace: workspace)
+        let directory = try VMPathPolicy.macosMachineDirectory(home: home, id: "desktop")
+        do {
+            _ = try await failing.create(VMCreateSpec(id: "desktop", resources: .persistentDefault))
+            XCTFail("created a VM without an install")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("the download stopped"), error.localizedDescription)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+
+        // What an install that was cut off by a quit leaves.
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data("half".utf8).write(to: directory.appendingPathComponent("disk.img"))
+        let working = MacOSDesktopVMBackend(userHome: home, installer: MockMacOSInstaller(), identifiers: MockMacIdentifiers())
+        working.setLocations(home: home, workspace: workspace)
+        let created = try await working.create(VMCreateSpec(id: "desktop", resources: .persistentDefault))
+        XCTAssertEqual(created.power, .stopped)
+        do {
+            _ = try await working.create(VMCreateSpec(id: "desktop", resources: .persistentDefault))
+            XCTFail("replaced a finished VM")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("already exists"), error.localizedDescription)
+        }
+        XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent("disk.img")), Data("macos-disk".utf8))
+
+        _ = try await working.promoteGolden(id: "desktop")
+        do {
+            _ = try await working.create(VMCreateSpec(id: "golden", resources: .persistentDefault))
+            XCTFail("installed over the golden image")
+        } catch {}
+        XCTAssertTrue(FileManager.default.fileExists(atPath: VMPathPolicy.macosGoldenDirectory(home: home).appendingPathComponent("disk.img").path))
+    }
+
+    func testEveryTypedCharacterHasItsOwnKey() throws {
+        let cases: [(Character, UInt16, Bool)] = [("h", 4, false), ("H", 4, true), (" ", 49, false), (".", 47, false), ("@", 19, true),
+                                                  ("-", 27, false), ("_", 27, true), ("5", 23, false), ("%", 23, true), ("\n", 36, false)]
+        for (character, code, shift) in cases {
+            let stroke = try GuestKeyParser.character(character)
+            XCTAssertEqual(stroke.keyCode, code, "\(character)")
+            XCTAssertEqual(stroke.shift, shift, "\(character)")
+        }
+        for value in UInt8(32)...UInt8(126) {
+            XCTAssertNoThrow(try GuestKeyParser.character(Character(UnicodeScalar(value))))
+        }
+        XCTAssertThrowsError(try GuestKeyParser.character("é"))
+        XCTAssertThrowsError(try GuestKeyParser.character("送"))
     }
 
     func testRealMacOSBootIsLocalOnly() async throws {

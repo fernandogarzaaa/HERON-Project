@@ -71,12 +71,16 @@ pub(super) async fn status(st: &super::ServerState) -> Value {
     let room = match room(st) {
         Ok(Some(room)) => room,
         Ok(None) => return Value::Null,
-        Err(e) => return json!({"host": null, "on": false, "problem": format!("{e:#}")}),
+        Err(e) => return json!({"host": null, "on": false, "problem": format!("{e:#}"), "full_until": null}),
     };
     let now = st.phones.away.lock().await.as_ref().map(|a| a.status.borrow().clone());
     let problem = match &now {
         Some(Status::Away(why)) => Some(why.clone()),
         _ => None,
     };
-    json!({"host": room.host(), "on": now == Some(Status::Connected), "problem": problem})
+    let full_until = match &now {
+        Some(Status::Full(until)) if *until > crate::util::now_ts() => Some(*until),
+        _ => None,
+    };
+    json!({"host": room.host(), "on": now == Some(Status::Connected), "problem": problem, "full_until": full_until})
 }
