@@ -194,7 +194,22 @@ struct Reader<'a> {
     options: Vec<&'a str>,
     /// Words that are the value of the option before them.
     values: Vec<&'a Word>,
+    /// A pattern that begins with `*`, `?` or `[` stands before any `--`. The shell could put a
+    /// file name that begins with `-` in its place, and the program would read that as an option.
+    open_pattern: bool,
     rules: Rules,
+}
+
+/// Whether the folder commands start in holds a name that begins with `-`. True when that cannot be told.
+fn has_option_like_names(ctx: &ToolCtx) -> bool {
+    let Ok(entries) = std::fs::read_dir(resolve_path(&ctx.workspace, ".")) else { return true };
+    for (n, entry) in entries.enumerate() {
+        match entry {
+            Ok(entry) if n < MAX_ENTRIES && !entry.file_name().to_string_lossy().starts_with('-') => {}
+            _ => return true,
+        }
+    }
+    false
 }
 
 impl<'a> Reader<'a> {
@@ -213,6 +228,7 @@ impl<'a> Reader<'a> {
             of_program(name)?
         };
         let (mut operands, mut options, mut values) = (vec![], vec![], vec![]);
+        let mut open_pattern = false;
         let mut words = args.iter();
         while let Some(word) = words.next() {
             let text = word.text.as_str();
@@ -221,6 +237,7 @@ impl<'a> Reader<'a> {
                 break;
             }
             if text == "-" || !text.starts_with('-') {
+                open_pattern |= word.glob && text.starts_with(['*', '?', '[']);
                 operands.push(word);
                 continue;
             }
@@ -234,7 +251,7 @@ impl<'a> Reader<'a> {
                 values.extend(words.next());
             }
         }
-        let reader = Reader { name, sub, operands, options, values, rules };
+        let reader = Reader { name, sub, operands, options, values, open_pattern, rules };
         reader.writes_nothing().then_some(reader)
     }
 
@@ -327,6 +344,10 @@ pub(crate) fn reach(cmd: &str, ctx: &ToolCtx) -> Effect {
     let mut effect = Effect::LocalRead;
     for words in &commands {
         let Some(reader) = Reader::of(words) else { return Effect::ProcessExec };
+        // Such a name would arrive as an option that nothing here looked at.
+        if reader.open_pattern && has_option_like_names(ctx) {
+            return Effect::ProcessExec;
+        }
         if reader.name == "git" {
             if repository_runs_programs(&ctx.workspace) {
                 return Effect::ProcessExec;
@@ -509,6 +530,29 @@ mod tests {
         ] {
             let expect = if c.contains('%') || c.contains('<') { Effect::ProcessExec } else { Effect::LocalRead };
             assert_eq!(classify_shell(c), expect, "{c}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pattern_is_no_plain_read_where_a_file_name_could_pass_as_an_option() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        std::fs::create_dir(ws.join("src")).unwrap();
+        for name in ["a.txt", "b.txt", "src/c.txt"] {
+            std::fs::write(ws.join(name), "x").unwrap();
+        }
+        let ctx = ctx(ws);
+        for c in ["sort *.txt", "cat *", "rg x *.txt", "git log *.txt", "wc -l ?.txt", "ls [ab].txt"] {
+            assert_eq!(reach(c, &ctx), Effect::LocalRead, "{c}");
+        }
+        std::fs::write(ws.join("-o.txt"), "x").unwrap();
+        for c in ["sort *.txt", "cat *", "rg x *.txt", "git log *.txt", "wc -l ?.txt", "ls [ab].txt", "sort */c.txt"] {
+            assert_eq!(reach(c, &ctx), Effect::ProcessExec, "{c}");
+        }
+        // The name cannot stand first in these, so they stay a read.
+        for c in ["sort src/*.txt", "cat ./*.txt", "sort -- *.txt", "cat a.txt"] {
+            assert_eq!(reach(c, &ctx), Effect::LocalRead, "{c}");
         }
     }
 
