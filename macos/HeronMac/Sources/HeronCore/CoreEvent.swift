@@ -73,6 +73,8 @@ public struct CoreEvent: Sendable, Equatable {
         case teamSaid(bot: String, speaker: String, text: String)
         /// The team's task list changed.
         case teamTasks
+        /// The owner changed, pinned or deleted an artifact in some window or on a phone.
+        case artifactChanged
         /// One pass of a persistent run's verify loop.
         case feedbackTick(iteration: Int, verdict: String, status: String)
         /// How full the session's context window is.

@@ -346,7 +346,55 @@ pub fn check(kind: Kind, title: &str, content: &str) -> Result<Checked> {
 pub fn owner_edit(store: &Store, id: i64, base: i64, title: Option<&str>, content: Option<&str>) -> Result<Option<i64>> {
     let (Some(a), Some((old_title, old_content))) = (store.artifact(id)?, store.artifact_content(id, Some(base))?) else { return Ok(None) };
     let c = check(Kind::parse(&a.kind)?, title.unwrap_or(&old_title), content.unwrap_or(&old_content))?;
-    store.update_artifact(id, base, &Draft { title: &c.title, content: &c.content, preview: &c.preview, outside: false, secret: false, by_owner: true, run_id: "" })
+    let run_id = if c.title == old_title && only_ticks(&old_content, &c.content) { crate::store::artifacts::TICKED } else { "" };
+    store.update_artifact(id, base, &Draft { title: &c.title, content: &c.content, preview: &c.preview, outside: false, secret: false, by_owner: true, run_id })
+}
+
+/// The same change from a paired phone. A phone fills in and ticks off; a page's HTML and the title are
+/// changed at the Mac.
+pub fn phone_edit(store: &Store, id: i64, base: i64, content: &str) -> Result<Option<i64>> {
+    let Some(a) = store.artifact(id)? else { return Ok(None) };
+    if a.kind == Kind::Page.as_str() {
+        bail!("Ask Heron to change this page, or change it at the computer.");
+    }
+    owner_edit(store, id, base, None, Some(content))
+}
+
+/// The two states of a line of a Markdown list that can be ticked: the line without its tick, and whether it is ticked.
+fn tick_line(line: &str) -> Option<(String, bool)> {
+    let text = line.trim_start();
+    let bullet = ["- ", "* ", "+ "].iter().find(|b| text.starts_with(**b))?;
+    let rest = &text[bullet.len()..];
+    let on = match rest.get(..4)? {
+        "[ ] " => false,
+        "[x] " | "[X] " => true,
+        _ => return None,
+    };
+    Some((format!("{}{bullet}{}", &line[..line.len() - text.len()], &rest[4..]), on))
+}
+
+/// Whether two contents differ in nothing but check boxes and choices.
+fn only_ticks(old: &str, new: &str) -> bool {
+    if let (Ok(old), Ok(new)) = (Tracker::parse(old), Tracker::parse(new)) {
+        let same = |(a, b): (&Vec<String>, &Vec<String>)| old.columns.iter().zip(a.iter().zip(b)).all(|(c, (a, b))| a == b || matches!(c.kind.as_str(), "check" | "choice"));
+        return old.columns == new.columns && old.rows.len() == new.rows.len() && old.rows.iter().zip(&new.rows).all(same);
+    }
+    let same = |(a, b): (&str, &str)| a == b || matches!((tick_line(a), tick_line(b)), (Some((a, _)), Some((b, _))) if a == b);
+    old.lines().count() == new.lines().count() && old.lines().zip(new.lines()).all(same)
+}
+
+/// How many things can be ticked off, and how many are. None when there is nothing to tick.
+pub fn ticks(kind: &str, content: &str) -> Option<(usize, usize)> {
+    let boxes: Vec<bool> = match kind {
+        "tracker" => {
+            let t = Tracker::parse(content).ok()?;
+            let at = t.columns.iter().position(|c| c.kind == "check")?;
+            t.rows.iter().map(|r| r[at] == "true").collect()
+        }
+        "document" => content.lines().filter_map(tick_line).map(|(_, on)| on).collect(),
+        _ => vec![],
+    };
+    (!boxes.is_empty()).then(|| (boxes.iter().filter(|on| **on).count(), boxes.len()))
 }
 
 /// Put an earlier version back, as a new one.
@@ -489,7 +537,7 @@ pub fn tools() -> Vec<FnTool> {
     vec![
         FnTool {
             name: "create_artifact",
-            description: "Make something the user keeps in Heron and comes back to: a document (plan, report, notes), a tracker (a table they can edit and tick off) or a page (a designed one-page view). It opens inside the app. Use it for finished things worth keeping, not for short answers. For a Word, PDF or other file in the working folder use create_document or write_file.",
+            description: "Make something the user keeps in Heron and comes back to: a document (plan, report, notes), a tracker (a table they can edit and tick off, on their phone too: best for a checklist, with a check column) or a page (a designed one-page view). It opens inside the app. Use it for finished things worth keeping, not for short answers. For a Word, PDF or other file in the working folder use create_document or write_file.",
             parameters: schema(
                 json!({
                     "kind": {"type": "string", "enum": ["document", "tracker", "page"]},
@@ -508,7 +556,7 @@ pub fn tools() -> Vec<FnTool> {
         },
         FnTool {
             name: "update_artifact",
-            description: "Save a new version of an artifact. Read it first with read_artifact, because the user may have changed it, and give the whole new content. Earlier versions are kept.",
+            description: "Save a new version of an artifact. Read it first with read_artifact, because the user may have changed it, and give the whole new content. Keep what the user ticked, picked and added unless they ask otherwise. Earlier versions are kept.",
             parameters: schema(
                 json!({
                     "id": {"type": "integer"},
@@ -640,6 +688,41 @@ mod tests {
         let card = update_detail(&change, &c);
         assert!(card.contains("version: 2") && card.contains("-mine") && card.contains("+three") && card.contains("1 added, 1 removed"), "{card}");
         assert!(card.find("-mine").unwrap() < card.find("one\nthree").unwrap(), "a long card is cut at its end: {card}");
+    }
+
+    #[tokio::test]
+    async fn ticking_leaves_heron_free_to_keep_it_up_to_date() {
+        let s = Store::in_memory().unwrap();
+        let c = ctx(&s, false);
+        create(&json!({"kind": "tracker", "title": "Trip", "content": TRACKER}), &c).await.unwrap();
+        create(&json!({"kind": "document", "title": "Plan", "content": "# Day 1\n- [ ] Castle\n  - [x] Tram"}), &c).await.unwrap();
+        let ticked = TRACKER.replace("\"no\"", "\"yes\"");
+        assert_eq!(phone_edit(&s, 1, 1, &ticked).unwrap(), Some(2));
+        assert_eq!(phone_edit(&s, 2, 1, "# Day 1\n- [x] Castle\n  - [x] Tram").unwrap(), Some(2));
+        let change = |id: i64| json!({"id": id, "version": 2, "content": "x"});
+        for id in [1, 2] {
+            assert!(!s.artifact(id).unwrap().unwrap().owner_edited);
+            assert_eq!(update_risk(&change(id), &c), Effect::LocalStateWrite);
+            assert!(s.artifact_versions(id).unwrap()[0].by_owner);
+        }
+        // Ticks a moment apart are one version. Words are the owner's, and stay so through a tick.
+        assert_eq!(phone_edit(&s, 2, 2, "# Day 1\n- [ ] Castle\n  - [x] Tram").unwrap(), Some(3));
+        assert_eq!(s.artifact_versions(2).unwrap().len(), 2);
+        assert_eq!(phone_edit(&s, 2, 3, "# Day 1\n- [ ] Castle, early\n  - [x] Tram").unwrap(), Some(4));
+        phone_edit(&s, 2, 4, "# Day 1\n- [x] Castle, early\n  - [x] Tram").unwrap();
+        assert!(s.artifact(2).unwrap().unwrap().owner_edited);
+        assert_eq!(update_risk(&change(2), &c), Effect::WorkspaceWrite);
+        create(&json!({"kind": "page", "title": "Week", "content": "<p>x</p>"}), &c).await.unwrap();
+        assert!(phone_edit(&s, 3, 1, "<p>y</p>").is_err(), "a phone doesn't write HTML");
+        assert_eq!(phone_edit(&s, 9, 1, "x").unwrap(), None);
+    }
+
+    #[test]
+    fn what_can_be_ticked_is_counted() {
+        assert_eq!(ticks("tracker", &check(Kind::Tracker, "t", TRACKER).unwrap().content), Some((1, 2)));
+        assert_eq!(ticks("document", "- [x] a\n* [ ] b\n- c\n[x] d"), Some((1, 2)));
+        assert_eq!((ticks("document", "- c"), ticks("page", "- [x] a"), ticks("tracker", r#"{"columns":["a"]}"#)), (None, None, None));
+        assert!(!only_ticks("- [ ] a", "- [ ] b") && !only_ticks("- [ ] a", "- [ ] a\nb") && !only_ticks("- [ ] a", "* [x] a") && !only_ticks("- é", "- [ ] é"));
     }
 
     #[test]

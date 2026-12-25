@@ -16,6 +16,9 @@ pub const MAX_TOTAL_BYTES: i64 = 256 * 1024 * 1024;
 const OWNER_JOIN_SECS: i64 = 600;
 /// The `run_id` of a version the owner put back. It joins nothing and nothing joins it.
 pub const RESTORED: &str = "restore";
+/// The `run_id` of a version in which the owner only ticked or picked. Such versions join each other, and
+/// the words stay whose they were, so Heron may go on keeping the artifact up to date.
+pub const TICKED: &str = "tick";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Artifact {
@@ -56,7 +59,7 @@ pub struct Draft<'a> {
     pub outside: bool,
     pub secret: bool,
     pub by_owner: bool,
-    /// The run that saves it. The versions one run makes are joined. Empty outside a run, and `RESTORED` for one put back.
+    /// The run that saves it. The versions one run makes are joined. Empty outside a run, or `RESTORED` or `TICKED`.
     pub run_id: &'a str,
 }
 
@@ -233,9 +236,9 @@ impl Store {
         // The version this one joins: the same run's last, or the owner's from a moment ago. The owner's keep
         // the time of the first, so a long day of small edits is still several versions.
         let mut since = now;
-        if draft.by_owner && draft.run_id.is_empty() {
+        if draft.by_owner && matches!(draft.run_id, "" | TICKED) {
             let began = tx
-                .query_row("SELECT created_at FROM artifact_versions WHERE artifact_id=? AND version=? AND by_owner=1 AND run_id='' AND created_at>?", params![id, current, now - OWNER_JOIN_SECS], |r| r.get(0))
+                .query_row("SELECT created_at FROM artifact_versions WHERE artifact_id=? AND version=? AND by_owner=1 AND run_id=? AND created_at>?", params![id, current, draft.run_id, now - OWNER_JOIN_SECS], |r| r.get(0))
                 .optional()?;
             if let Some(began) = began {
                 since = began;
@@ -247,8 +250,8 @@ impl Store {
         let next = current + 1;
         add_version(&tx, id, next, &sealed, draft, since)?;
         tx.execute(
-            "UPDATE artifacts SET title=?, preview=?, version=?, outside=MAX(outside, ?), secret=MAX(secret, ?), owner_edited=?, updated_at=? WHERE id=?",
-            params![sealed.title, sealed.preview, next, draft.outside as i64, draft.secret as i64, draft.by_owner as i64, now, id],
+            "UPDATE artifacts SET title=?, preview=?, version=?, outside=MAX(outside, ?), secret=MAX(secret, ?), owner_edited=CASE WHEN ? THEN owner_edited ELSE ? END, updated_at=? WHERE id=?",
+            params![sealed.title, sealed.preview, next, draft.outside as i64, draft.secret as i64, draft.run_id == TICKED, draft.by_owner as i64, now, id],
         )?;
         tx.execute(
             "DELETE FROM artifact_versions WHERE artifact_id=?1 AND by_owner=?2 AND version NOT IN (SELECT version FROM artifact_versions WHERE artifact_id=?1 AND by_owner=?2 ORDER BY version DESC LIMIT ?3)",

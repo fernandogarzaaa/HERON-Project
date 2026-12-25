@@ -68,6 +68,8 @@ public final class PhoneModel {
     /// Jobs that finished while the owner could see it, for the lake to show, the oldest first.
     public private(set) var catches: [Catch] = []
     public var reply: Reply?
+    /// What Heron made and keeps.
+    public let pages = PagesModel()
     /// Heron and the bots of the chosen computer. Only their names are remembered, so they are known before it answers.
     public private(set) var callable = PhoneModel.onlyHeron
     /// The needs being answered right now.
@@ -192,6 +194,7 @@ public final class PhoneModel {
         (finished, knowsFinished, looks, steps, catches, reply, given) = (Finished(), false, [:], [:], [], nil, [:])
         (teams, teamSaid) = (nil, nil)
         (approving, digits) = (.off, nil)
+        pages.follow(link)
         (voices, chosenVoices, cloning, packs) = ([], [:], nil, nil)
         (jobs, quietHours, askRules, ruleOffer) = (nil, nil, nil, nil)
         ring(nil)
@@ -228,6 +231,7 @@ public final class PhoneModel {
         if let next = left.first { choose(next.id); resume() } else {
             pause()
             (chosen, link, kept, callable) = (nil, nil, [], Self.onlyHeron)
+            pages.follow(nil)
         }
     }
 
@@ -381,6 +385,7 @@ public final class PhoneModel {
         if let v = got.6 { self.chosenVoices = v }
         await loadRinging()
         await loadFinished()
+        await pages.load()
         await loadJobs()
         if got.1 != nil, got.3 != nil, isCurrent(link) { heardAt = .now }
         await loadTeams()
@@ -529,6 +534,7 @@ public final class PhoneModel {
             await refresh()
         default: break
         }
+        await pages.take(event)
     }
 
     // MARK: Calls from an agent
@@ -1136,6 +1142,6 @@ public final class PhoneModel {
     }
 
     public func title(of session: String?) -> String? {
-        conversations.first { $0.id == session }.map(\.title).flatMap { $0.isEmpty ? nil : $0 }
+        conversations.first { $0.id == session }.map { PageWish.short($0.title) }.flatMap { $0.isEmpty ? nil : $0 }
     }
 }

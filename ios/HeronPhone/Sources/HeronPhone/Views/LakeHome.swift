@@ -10,7 +10,7 @@ struct LakeHome: View {
     enum Panel: Equatable { case bot(String), ask(String), outfits(String), voice(String), caught(PhoneModel.Catch), hat(PhoneModel.Catch), book, everyone, place, newBot, mind(String), team(String), gather }
     /// What opens over the lake.
     enum Page: String, Identifiable {
-        case conversation, settings, point, kept, jobs
+        case conversation, settings, point, kept, jobs, pages
         var id: String { rawValue }
     }
 
@@ -104,6 +104,7 @@ struct LakeHome: View {
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0; aim() }
             if !inCall {
                 if panel == nil { marks } else if let circle { tags(circle) }
+                if panel == nil { sails }
                 bubble
                 foot
                 hud.frame(maxHeight: .infinity, alignment: .top)
@@ -150,6 +151,7 @@ struct LakeHome: View {
         .onChange(of: call.agent) { aim() }
         .onChange(of: page) {
             world?.isCovered = page != nil
+            if page != .pages { model.pages.first = nil }
             next()
         }
         .onChange(of: model.needs) { checkPanel() }
@@ -158,6 +160,11 @@ struct LakeHome: View {
             guard let reply, !inCall else { return }
             say(reply.text, by: reply.agent, for: nil)
             world?.greet(reply.agent)
+        }
+        .onChange(of: model.pages.arrived) { _, made in
+            guard made != nil, page == nil, !inCall else { return }
+            Buzz.joy()
+            say(Self.ready, by: "heron", for: 8)
         }
         .onChange(of: model.teamSaid) { _, now in
             guard let now, !inCall, panel == .team(now.session) else { return }
@@ -174,6 +181,7 @@ struct LakeHome: View {
             switch page {
             case .conversation: ConversationView(model: model)
             case .settings: SettingsView(model: model, cards: cards, read: read)
+            case .pages: PagesView(model: model, read: read)
             case .jobs: JobsView(model: model, read: read, ask: openAsk)
             case .kept: KeptView(model: model)
             case .point:
@@ -204,12 +212,12 @@ struct LakeHome: View {
     /// Everything the 3D part shows. A change of it is drawn.
     private struct Shown: Equatable {
         var workers: [Worker], looks: [String: AgentLook], fitting: Dressed?, sky: LakeSky, place: HeronPlace, status: PhoneModel.Status, phase: PhoneCall.Phase?, agent: String
-        var waiting: [String], circle: [LakeBot]?, heron: LakeMood, talker: String?
+        var waiting: [String], circle: [LakeBot]?, heron: LakeMood, talker: String?, boats: [LakeBoat]
     }
 
     private var shown: Shown {
         Shown(workers: model.workers, looks: model.looks, fitting: fitting, sky: hour, place: place, status: model.status, phase: call.isOn ? call.phase : nil, agent: call.agent, waiting: model.needs.map(\.id),
-              circle: circle, heron: heronMood, talker: team?.speaker?.character)
+              circle: circle, heron: heronMood, talker: team?.speaker?.character, boats: boats)
     }
 
     private var heronMood: LakeMood {
@@ -217,11 +225,14 @@ struct LakeHome: View {
         return mood(model.workers.first { $0.id == "heron" }, id: "heron")
     }
 
+    private var boats: [LakeBoat] { model.pages.floating.map { LakeBoat(id: $0.id, isDone: $0.ticks.map { $0.done == $0.of } ?? false) } }
+
     private func sync() {
         guard let world else { return }
         world.talker = team?.speaker?.character
         if let circle {
             world.show(sky: hour, place: place, heron: look(of: "heron"), mood: heronMood, bots: circle, gathered: true)
+            world.float([])
             (world.speaker, world.waiting, world.isStale) = (nil, nil, true)
             return
         }
@@ -230,6 +241,7 @@ struct LakeHome: View {
         let order = bots.filter(\.isBusy) + onLake.filter { !$0.isBusy } + bots.filter { bot in !bot.isBusy && !onLake.contains(bot) }
         world.show(sky: hour, place: place, heron: look(of: "heron"), mood: heronMood,
                    bots: order.prefix(LakeWorld.most).map { LakeBot(id: $0.id, look: look(of: $0.id), mood: mood($0, id: $0.id)) })
+        world.float(boats)
         world.speaker = call.isOn ? call.agent : nil
         world.waiting = if case .ask(let id) = panel { id } else { nil }
         world.isStale = true
@@ -274,6 +286,7 @@ struct LakeHome: View {
             return
         }
         Buzz.tap()
+        if let id = LakeBoat.page(who) { return openPages(id) }
         if panel == .gather {
             // A tap on someone who came sends them home again.
             return picked.removeAll { $0 == who }
@@ -286,6 +299,14 @@ struct LakeHome: View {
         }
         if focus == who { return hello(who) }
         visit(who)
+    }
+
+    private static let ready = "Your page is ready. Tap to open it."
+
+    private func openPages(_ id: Int?) {
+        model.pages.first = id
+        (said, typing) = (nil, false)
+        page = .pages
     }
 
     private func visit(_ id: String) {
@@ -463,6 +484,30 @@ struct LakeHome: View {
         .ignoresSafeArea(.keyboard)
     }
 
+    /// The names of the kept pages, above their sails.
+    private var sails: some View {
+        LakePaced(world: world, still: still) {
+            ZStack {
+                ForEach(model.pages.floating.filter { world?.afloat.contains("page-\($0.id)") == true }) { one in
+                    let at = world?.spot("page-\(one.id)", up: 0.42) ?? .zero
+                    Button { tapped("page-\(one.id)") } label: {
+                        HStack(spacing: 5) {
+                            Text(one.title).lineLimit(1).frame(maxWidth: 84).fixedSize(horizontal: true, vertical: false)
+                            if let ticks = one.ticks { Text("\(ticks.done)/\(ticks.of)").monospacedDigit().foregroundStyle(ticks.done == ticks.of ? Look.ok : Look.ink2) }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 9).padding(.vertical, 5)
+                        .background(Look.window.opacity(0.92), in: .capsule)
+                        .frame(minHeight: 44).contentShape(.rect)
+                    }
+                    .accessibilityLabel(one.ticks.map { "\(one.title), \($0.done) of \($0.of) done" } ?? one.title).accessibilityHint("Opens this page")
+                    .position(x: min(max(at.x, 72), max(72, size.width - 72)), y: at.y - 56)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
     /// Names above the bots that stand together. A tap says whom the next message is for.
     private func tags(_ all: [LakeBot]) -> some View {
         LakePaced(world: world, still: still) {
@@ -521,6 +566,7 @@ struct LakeHome: View {
                 let at = world?.spot(said.by, up: said.by == "heron" ? 2.05 : 1.75) ?? .zero
                 Above(at: CGPoint(x: min(max(at.x, 140), max(140, size.width - 140)), y: at.y), below: 114) {
                     Button {
+                        if said.text == Self.ready, let made = model.pages.arrived { return openPages(made.id) }
                         if let team { return read(team.id) }
                         guard let reply = model.reply, reply.text == said.text else { return }
                         (self.said, model.reply) = (nil, nil)
@@ -616,6 +662,7 @@ struct LakeHome: View {
                 if model.today.newMail > 0 {
                     quest("Look at my mail", model.today.newMail == 1 ? "1 new email" : "\(model.today.newMail) new emails") { give("Tell me what matters in the new emails since yesterday.", to: "heron") }
                 }
+                if model.pages.isLoaded, model.pages.all.isEmpty { quest("Make a little page", "A list or plan to keep") { openPages(nil) } }
                 quest("Add someone", "Make a new bot") { panel = .newBot }
                 if model.teams != nil, !bots.isEmpty { quest("Bring bots together", "Two to four on one job") { panel = .gather } }
                 if bots.count > LakeWorld.most { quest("Everyone", "\(bots.count + 1) agents") { panel = .everyone } }

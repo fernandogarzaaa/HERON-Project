@@ -33,6 +33,12 @@ public actor DemoLink: HeronLink {
     /// What works in each conversation, and on what.
     private var working = ["demo-pictures": ("willow", "site/pictures.md"), "demo-dark": ("reed", "Comparing colours"), "demo-mail": ("mango", "Reading 12 emails")]
     private var clothes: [String: AgentLook]
+    private var shelf: [Int: PageReading] = [
+        1: PageReading(artifact: LittlePage(id: 1, kind: .tracker, title: "Lisbon trip", preview: "Passports, tickets, sun cream", pinned: true, sessionId: "demo-lisbon", at: Date.now.timeIntervalSince1970 - 4_000), content: PageTable(columns: [.init("Thing"), .init("Packed", "check"), .init("Who", "choice", options: ["Me", "Sam", "Both"]), .init("Note")], rows: [
+            ["Passports", "true", "Both", ""], ["Train tickets to Sintra", "true", "Me", "Leaves at 8:10"], ["Sun cream", "false", "Sam", ""], ["Rain jacket", "false", "Me", "Showers on Thursday"], ["Plug adapter", "false", "Me", ""],
+        ]).json),
+        2: PageReading(artifact: LittlePage(id: 2, kind: .document, title: "Three days in Lisbon", preview: "Alfama on foot, then the castle", sessionId: "demo-lisbon", at: Date.now.timeIntervalSince1970 - 5_000), content: "## Day 1\n\n- [x] Alfama on foot\n- [ ] The castle before sunset\n\n## Day 2\n\n- [ ] Belém by tram\n- [ ] The tile museum after lunch\n\n## Day 3\n\n- [ ] A train to Sintra. Go early, it fills up by ten."),
+    ]
     private var chosen = DemoVoices.first.compactMapValues { id in DemoVoices.all.first { $0.id == id } }
     private var team = [("heron", "Heron"), ("willow", "Willow"), ("mango", "Mango"), ("reed", "Reed")]
     private var home = HeronPlace()
@@ -277,7 +283,14 @@ public actor DemoLink: HeronLink {
             Task { await look(id, ask) }
             return id
         }
-        Task { await work(id, ["Reading your notes", "Writing it down"], "This is the demo, so I made this page up. With your own computer paired, I would really do it, and bring you what I made.") }
+        let wish = text.hasPrefix(PageWish.start) ? text.dropFirst(PageWish.start.count).prefix { !$0.isNewline } : nil
+        Task {
+            if let wish {
+                try? await Task.sleep(for: .seconds(2))
+                draw(String(wish), in: id)
+            }
+            await work(id, ["Reading your notes", "Writing it down"], "This is the demo, so I made this page up. With your own computer paired, I would really do it, and bring you what I made.")
+        }
         return id
     }
 
@@ -348,6 +361,43 @@ public actor DemoLink: HeronLink {
             out.finish()
         }
     }
+
+    // MARK: Pages
+
+    /// The demo has no AI, so every wish gets the same few lines.
+    private func draw(_ wish: String, in session: String) {
+        let id = (shelf.keys.max() ?? 0) + 1
+        let table = PageTable(columns: [.init("Thing"), .init("Done", "check")], rows: [["This is the demo, so I made these up", "false"], ["Tick me off", "false"], ["Add a line of your own", "false"]])
+        shelf[id] = PageReading(artifact: LittlePage(id: id, kind: .tracker, title: String(wish.prefix(40)), sessionId: session), content: table.json)
+        tell(HeronEvent("artifact_changed"))
+    }
+
+    public func pages() -> [LittlePage] {
+        shelf.values.map { one in
+            var page = one.artifact
+            let boxes = ArtifactBlock.checks(in: one.content).count
+            page.ticks = PageTable(one.content)?.ticks ?? (boxes == 0 ? nil : LittlePage.Ticks(done: one.content.components(separatedBy: "- [x] ").count - 1, of: boxes))
+            return page
+        }
+        .sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    public func page(_ id: Int) throws -> PageReading {
+        guard let page = shelf[id] else { throw LinkError.refused("That page no longer exists.") }
+        return page
+    }
+
+    public func change(page id: Int, base: Int, content: String) throws -> Int {
+        guard var page = shelf[id] else { throw LinkError.refused("That page no longer exists.") }
+        guard base == page.artifact.version else { throw LinkError.changed }
+        page.content = content
+        page.artifact.version += 1
+        page.artifact.updatedAt = Date.now.timeIntervalSince1970
+        shelf[id] = page
+        return page.artifact.version
+    }
+
+    public func keep(page id: Int, _ kept: Bool) { shelf[id]?.artifact.pinned = kept }
 
     /// The call and its card stay in a conversation, as they do with a real computer.
     private func keep(_ said: Said, _ line: String, _ card: CallCard) {
