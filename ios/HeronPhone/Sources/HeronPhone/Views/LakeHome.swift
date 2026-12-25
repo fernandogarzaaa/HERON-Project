@@ -10,7 +10,7 @@ struct LakeHome: View {
     enum Panel: Equatable { case bot(String), ask(String), outfits(String), voice(String), caught(PhoneModel.Catch), hat(PhoneModel.Catch), book, everyone, place, newBot, mind(String), team(String), gather }
     /// What opens over the lake.
     enum Page: String, Identifiable {
-        case conversation, settings, point, kept, pages
+        case conversation, settings, point, kept, jobs, pages
         var id: String { rawValue }
     }
 
@@ -182,6 +182,7 @@ struct LakeHome: View {
             case .conversation: ConversationView(model: model)
             case .settings: SettingsView(model: model, cards: cards, read: read)
             case .pages: PagesView(model: model, read: read)
+            case .jobs: JobsView(model: model, read: read, ask: openAsk)
             case .kept: KeptView(model: model)
             case .point:
                 let id = focus ?? "heron"
@@ -645,6 +646,9 @@ struct LakeHome: View {
                 if !model.kept.isEmpty { keptQuest }
                 if let heron = model.workers.first(where: { $0.id == "heron" }), heron.isBusy, model.needs(of: "heron").isEmpty {
                     quest(model.title(of: heron.sessionId) ?? heron.detail ?? "Working", "Heron is on it") { visit("heron") }
+                }
+                if let next = model.jobs?.next.first(where: { $0.next != nil }), let at = next.next {
+                    quest("Your jobs", "\(next.name), \(JobWords.moment(at))") { page = .jobs }
                 }
                 ForEach((model.teams ?? []).filter { $0.busy || $0.status == .waiting }.prefix(3)) { team in
                     quest(team.title ?? "Working together", team.busy ? "\(team.names) are on it" : "They wait for you") { panel = .team(team.id) }

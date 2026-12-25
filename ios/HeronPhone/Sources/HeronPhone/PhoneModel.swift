@@ -84,6 +84,12 @@ public final class PhoneModel {
     /// The call that rings on this screen.
     public private(set) var ringing: Ringing?
     @ObservationIgnored private var ringsUntil: Task<Void, Never>?
+    /// Every job at the chosen computer. Nil until it said so, and from one too old to say.
+    var jobs: Jobs?
+    var quietHours: QuietHours?
+    var askRules: AskRules?
+    /// A rule to offer, because the owner has just said no to something.
+    var ruleOffer: RuleOffer?
     /// What went wrong last, for the screen to say.
     public var problem: String?
 
@@ -104,7 +110,7 @@ public final class PhoneModel {
 
     @ObservationIgnored private let vault: any ComputerVault
     @ObservationIgnored private let signer: any Signer
-    @ObservationIgnored private let settings: UserDefaults
+    @ObservationIgnored let settings: UserDefaults
     @ObservationIgnored private let outbox: Outbox
     /// What the share sheet left here because the computer didn't answer.
     public private(set) var kept: [Outbox.Kept] = []
@@ -189,8 +195,9 @@ public final class PhoneModel {
         (teams, teamSaid) = (nil, nil)
         (approving, digits) = (.off, nil)
         pages.follow(link)
-        ring(nil)
         (voices, chosenVoices, cloning, packs) = ([], [:], nil, nil)
+        (jobs, quietHours, askRules, ruleOffer) = (nil, nil, nil, nil)
+        ring(nil)
         (heardAt, askedFor, address) = (nil, nil, nil)
         // Kept here too, so the place is right before the computer answers.
         place = settings.data(forKey: Self.placeKey(id)).flatMap { try? JSONDecoder().decode(HeronPlace.self, from: $0) } ?? HeronPlace()
@@ -212,6 +219,7 @@ public final class PhoneModel {
             signer.forget(id)
             outbox.forget(id)
             settings.removeObject(forKey: Self.aiKey(id))
+            Self.forgetRules(id, in: settings)
             settings.removeObject(forKey: Self.namesKey(id))
             reach.forget(id)
             settings.removeObject(forKey: Self.placeKey(id))
@@ -378,13 +386,14 @@ public final class PhoneModel {
         await loadRinging()
         await loadFinished()
         await pages.load()
+        await loadJobs()
         if got.1 != nil, got.3 != nil, isCurrent(link) { heardAt = .now }
         await loadTeams()
         if let openID { await load(openID) }
     }
 
     /// The answer to a question is dropped when another computer was chosen meanwhile.
-    private func isCurrent(_ asked: any HeronLink) -> Bool { link.map { ObjectIdentifier($0 as AnyObject) } == ObjectIdentifier(asked as AnyObject) }
+    func isCurrent(_ asked: any HeronLink) -> Bool { link.map { ObjectIdentifier($0 as AnyObject) } == ObjectIdentifier(asked as AnyObject) }
 
     private func load(_ id: String) async {
         guard let link else { return }
@@ -460,6 +469,7 @@ public final class PhoneModel {
             steps[id] = []
             if transcript?.id == id { transcript?.busy = true }
             await loadWorkers()
+            await loadJobs()
         case "text":
             live[id, default: Live()].text += event.text ?? ""
             live[id]?.doing = nil
@@ -511,6 +521,12 @@ public final class PhoneModel {
             if let link, let list = try? await link.conversations(), isCurrent(link) { conversations = list }
             await loadNeeds()
             await loadWorkers()
+            await loadJobs()
+            // The computer writes down what a job said just after its run ended.
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(2))
+                await self?.loadJobs()
+            }
         case "resync":
             // The phone missed something, so what it was following is read again.
             live = [:]
@@ -1079,7 +1095,10 @@ public final class PhoneModel {
         }
         do {
             try await link.answer(need, allow: allow)
-            if isCurrent(link) { needs.removeAll { $0.id == need.id } }
+            if isCurrent(link) {
+                needs.removeAll { $0.id == need.id }
+                if !allow { offerRule(after: need) }
+            }
         } catch { if isCurrent(link) { problem = Self.describe(error) } }
         await loadNeeds()
     }

@@ -174,7 +174,7 @@ fn tell(st: &Arc<super::ServerState>, web: &reqwest::Client, mut note: Note, but
     }
     for phone in all.clone().into_iter().filter(|p| p.id != but) {
         // Two phones of one name can't be told apart here, so then both hear it.
-        if super::signed::is_its_own_yes(&phone, &note.title, &note.body) && all.iter().filter(|p| p.name == phone.name).count() == 1 {
+        if super::signed::is_its_own(&phone, &note.title, &note.body) && all.iter().filter(|p| p.name == phone.name).count() == 1 {
             continue;
         }
         if let Some(to) = phone.push.clone() {

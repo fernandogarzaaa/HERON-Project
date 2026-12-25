@@ -76,6 +76,7 @@ struct PanelView: View {
         let worker = model.workers.first { $0.id == id }, job = worker?.isBusy == true ? worker?.sessionId : nil
         let steps = job.flatMap { model.steps[$0] } ?? []
         head(model.name(of: id), model.status != .awake ? "Your computer doesn't answer now." : worker?.isBusy == true ? model.title(of: job) ?? worker?.detail ?? "Working" : id == "heron" ? "Resting on one leg, mostly." : "Free for a new job")
+        RuleOfferCard(model: model)
         if model.status == .awake, worker?.isBusy == true {
             if steps.isEmpty { StepRow(text: worker?.detail ?? "Working", state: .doing, last: true) } else {
                 let last = Array(steps.suffix(5))
@@ -114,6 +115,7 @@ struct PanelView: View {
         let needs = model.needs(of: id)
         head("\(model.name(of: id)) needs your answer", needs.first.flatMap { model.title(of: $0.sessionId) } ?? "The work waits until you answer.")
         ForEach(needs) { NeedCard(model: model, need: $0) }
+        RuleOfferCard(model: model)
     }
 
     // MARK: A finished job
@@ -158,6 +160,7 @@ struct PanelView: View {
     @ViewBuilder
     private var book: some View {
         head("Catch book", model.finished.latest.isEmpty ? "Every page will be a job that really finished." : "Every page is a job that really finished.")
+        if let jobs = model.jobs { placeRow("Your jobs", jobs.next.isEmpty ? "What goes on, and what comes next" : jobs.next.count == 1 ? "1 is planned" : "\(jobs.next.count) are planned", "clock") { act(.open(.jobs)) } }
         placeRow("Your pages", model.pages.all.isEmpty ? "Lists and plans Heron makes for you" : model.pages.all.prefix(2).map(\.title).joined(separator: ", "), "checklist") { act(.open(.pages)) }
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3), spacing: 16) {
             ForEach(Array(model.finished.latest.enumerated()), id: \.element) { i, job in

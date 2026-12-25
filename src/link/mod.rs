@@ -499,6 +499,10 @@ impl RunsInProgress {
     pub fn contains(&self, session_id: &str) -> bool {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).contains_key(session_id)
     }
+
+    pub fn ids(&self) -> Vec<String> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect()
+    }
 }
 
 /// One run counted in [`RunsInProgress`].
