@@ -412,10 +412,10 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
         if case .sessionProject(let id) = request {
             if let failure = lock.withLock({ () -> CoreError? in defer { projectLookupFailure = nil }; return projectLookupFailure }) { throw failure }
-            _ = try await session(id: id)
+            _ = try readSession(id: id)
         }
         if case .bindProject(let id, _) = request {
-            let detail = try await session(id: id)
+            let detail = try readSession(id: id)
             guard detail.messages.isEmpty else { throw CoreError.failed("Start a new conversation to change its project.") }
         }
         return try await intelligenceState.request(request)
@@ -537,15 +537,19 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func session(id: String) async throws -> SessionDetail {
+        let read = try readSession(id: id)
+        if let hook = lock.withLock({ beforeSessionReturns }) { await hook(id) }
+        return read
+    }
+
+    private func readSession(id: String) throws -> SessionDetail {
         let busy = lock.withLock { activeRuns.contains(id) }
-        let read = try with { d in
+        return try with { d in
             guard let s = d.sessions[id] else { throw CoreError.notFound }
             var detail = s.detail
             detail.busy = busy
             return detail
         }
-        if let hook = lock.withLock({ beforeSessionReturns }) { await hook(id) }
-        return read
     }
 
     public func deleteSession(id: String) async throws {
@@ -778,7 +782,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func addMemory(content: String, kind: String, source: String, confirmed: Bool) async throws -> Int {
         if let failure = lock.withLock({ writeFailure }) { throw failure }
-        with { d in
+        return with { d in
             let id = (d.memories.map(\.id).max() ?? 0) + 1
             let trusted = confirmed && ["user", "onboarding", "about", "agent", "auto"].contains(source)
             d.memories.append(Memory(id: id, kind: kind, content: content, source: source, confirmed: trusted, uses: 0, createdAt: now,
@@ -874,7 +878,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func addTask(title: String, due: String?) async throws -> Int {
         if let failure = lock.withLock({ writeFailure }) { throw failure }
-        with { d in
+        return with { d in
             let id = (d.tasks.map(\.id).max() ?? 0) + 1
             d.tasks.append(TaskItem(id: id, title: title, notes: "", status: "open", due: due, owner: "user", progress: nil, completedAt: nil))
             return id
@@ -1075,7 +1079,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func setPersona(name: String?, text: String?) async throws -> Persona {
         if let failure = lock.withLock({ writeFailure }) { throw failure }
-        with { d in
+        return with { d in
             if let name = name?.trimmingCharacters(in: .whitespaces), !name.isEmpty, name.count <= 40 { d.persona.name = name }
             if let text { d.persona.text = text; d.persona.isDefault = false }
             return d.persona
