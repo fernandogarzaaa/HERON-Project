@@ -237,7 +237,11 @@ final class ArtifactsTests: XCTestCase {
         XCTAssertEqual(links, 2)
         _ = try await view.evaluateJavaScript("document.getElementById('second').click(); 0")
         await fulfillment(of: [told], timeout: 10)
-        XCTAssertEqual(view.url?.absoluteString, "about:blank", "the page stayed where it was")
+        // The app is told before the answer is back in the page, so `view.url` may still name the link. Ask the page itself.
+        try await Task.sleep(for: .milliseconds(500))
+        let place = try await view.evaluateJavaScript("location.href") as? String
+        XCTAssertEqual(place, "about:blank", "the page stayed where it was")
+        XCTAssertFalse(view.canGoBack)
     }
 
     /// The web view on its own, given a page the core would never let through.
