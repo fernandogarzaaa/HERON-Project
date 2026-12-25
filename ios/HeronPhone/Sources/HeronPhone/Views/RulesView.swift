@@ -73,7 +73,7 @@ struct RuleOfferCard: View {
             VStack(alignment: .leading, spacing: 12) {
                 Label("Always ask you first?", systemImage: "hand.raised").font(.headline)
                 Text("\(offer.words), Heron would ask you every time. You can take this back at your computer.").font(.subheadline).foregroundStyle(Look.ink2)
-                HStack(spacing: 10) {
+                SideBySide {
                     Button("No, thanks") { model.declineRule() }.buttonStyle(WideButton(quiet: true))
                     Button("Always ask") {
                         working = true

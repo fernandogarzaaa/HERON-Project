@@ -1193,6 +1193,16 @@ mod tests {
         assert!(!organized_by_owner("When: today"));
     }
 
+    #[tokio::test]
+    async fn a_calendar_place_stays_on_one_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = app_with(ScriptedLlm::new(vec![]), dir.path()).await;
+        let event = LocalEvent { location: "Room 4\nSecond floor".into(), ..local_event("e", "Pitch", now_ts() + 600) };
+        sync_calendar_local(&app, vec![event]).unwrap();
+        let body = &events_between(&app.store, 0, i64::MAX, 5)[0].body;
+        assert!(body.lines().any(|line| line == "Where: Room 4 Second floor"), "{body}");
+    }
+
     #[test]
     fn what_the_owner_answered_is_read_from_the_last_line_only() {
         let body = |lines: &str| attendance(&format!("When: today{lines}"));
