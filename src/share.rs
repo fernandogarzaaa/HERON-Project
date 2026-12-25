@@ -98,7 +98,7 @@ struct Ready {
 // ---------- in a conversation that follows someone else's words ----------
 
 /// Work that would go on without this conversation's mark, or change Heron itself.
-const KEPT_OUT: [&str; 7] = [crate::reach::PLACE_JOB, "schedule_add", "save_automation", "save_skill", "update_persona", "offer_work", "request_evolution"];
+const KEPT_OUT: [&str; 8] = [crate::reach::PLACE_JOB, crate::own_settings::TOOL, "schedule_add", "save_automation", "save_skill", "update_persona", "offer_work", "request_evolution"];
 
 /// What a look at the owner's own things opens, asked for once in a conversation: its key, and its name on the card.
 fn private(call: &Call) -> Option<(String, String)> {
@@ -113,7 +113,8 @@ fn private(call: &Call) -> Option<(String, String)> {
     let (key, name) = match call.tool {
         "recall" | "recall_unconfirmed" | "task_list" => ("memories", "your memories and tasks"),
         "session_search" | "recent_activity" => ("conversations", "your other conversations and recent work"),
-        "search_knowledge" | "upcoming_events" | "read_meeting" => ("sources", "your mail, calendar, meetings and documents"),
+        "search_knowledge" | "upcoming_events" | "read_meeting" | "list_bills" | "list_follow_ups" => ("sources", "your mail, calendar, calls, bills and documents"),
+        "list_artifacts" | "read_artifact" => ("artifacts", "the documents and pages your bots made"),
         crate::reach::LOOK => ("phone", "your iPhone's calendar, reminders, contacts and location"),
         _ => return None,
     };
@@ -891,7 +892,7 @@ mod tests {
         show::ask_first(&ctx.store, "t").unwrap();
         let place = std::path::Path::new("/srv/open/a.txt");
         let call = |tool: &'static str, effect| Call { tool, summary: "x", effect, read_target: (effect == Effect::OutsideRead).then_some(place) };
-        for (tool, effect) in [("recall", Effect::LocalRead), ("session_search", Effect::LocalRead), ("search_knowledge", Effect::LocalRead), ("phone_look", Effect::LocalRead), ("read_file", Effect::OutsideRead), ("shell", Effect::LocalRead), ("task_add", Effect::LocalStateWrite)] {
+        for (tool, effect) in [("recall", Effect::LocalRead), ("session_search", Effect::LocalRead), ("search_knowledge", Effect::LocalRead), ("list_bills", Effect::LocalRead), ("list_follow_ups", Effect::LocalRead), ("read_artifact", Effect::LocalRead), ("phone_look", Effect::LocalRead), ("read_file", Effect::OutsideRead), ("shell", Effect::LocalRead), ("task_add", Effect::LocalStateWrite)] {
             assert_eq!(policy.decide(&call(tool, effect), &own), Verdict::Allow, "{tool} elsewhere");
             assert_eq!(policy.decide(&call(tool, effect), &ctx), Verdict::Ask, "{tool}");
         }

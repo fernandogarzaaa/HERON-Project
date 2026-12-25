@@ -1815,6 +1815,11 @@ mod tests {
         let passed_on = ctx_from(Origin::User, false);
         crate::agent::Session::mark_words_outside(&passed_on.store, &passed_on.session_id).unwrap();
         assert!(!p.unbound(&passed_on, None));
+        // The owner started it, and someone else wrote the job or the bot.
+        let borrowed = ctx_from(Origin::User, false);
+        crate::show::mark_borrowed(&borrowed.store, &borrowed.session_id).unwrap();
+        assert!(!p.unbound(&borrowed, None));
+        assert_eq!(asked(&p, &borrowed, "shell", "make", Effect::ProcessExec), Verdict::Ask);
         assert!(!p.unbound(&desk, Some(&Narrowing::new(Mode::Yolo, &[], &[]).unwrap())));
         for held in [Policy::new(Mode::Yolo, &[], &[]).spoken(), Policy::new(Mode::Yolo, &[], &[]).for_phone()] {
             held.set_unrestricted(true);

@@ -544,7 +544,7 @@ fn peek_permissions(path: &std::path::Path) -> Result<SavedPermissions> {
 /// the copy was made does not go back: present now, it is copied over; absent now, it is removed from
 /// the copy. Those in [`STRICTER_KV`] are the exception: the copy's own value counts as well, so a
 /// restore never loosens them (see [`write_current_into`]).
-const KEPT_KV: &str = "k GLOB 'grants:*' OR k GLOB 'mcp_pin:*' OR k GLOB 'phones:*' OR k GLOB 'check:*' OR k GLOB 'check_agent:*' OR k IN ('phones', 'observe_settings', 'spending_limits', 'deny_rules_damaged', 'paused', 'telegram_chat', 'telegram_code', 'telegram_code_expires', 'telegram_wrong', 'telegram_session', 'telegram_locked', 'telegram_ever_paired', 'telegram_rebind_chat', 'telegram_rebind_expires', 'telegram_rebind_announce', 'telegram_mute_until', 'telegram_catchup', 'show_learned')";
+const KEPT_KV: &str = "k GLOB 'grants:*' OR k GLOB 'opened_here:*' OR k GLOB 'mcp_pin:*' OR k GLOB 'phones:*' OR k GLOB 'check:*' OR k GLOB 'check_agent:*' OR k IN ('phones', 'observe_settings', 'followups:settings', 'money:settings', 'spending_limits', 'deny_rules_damaged', 'paused', 'telegram_chat', 'telegram_code', 'telegram_code_expires', 'telegram_wrong', 'telegram_session', 'telegram_locked', 'telegram_ever_paired', 'telegram_rebind_chat', 'telegram_rebind_expires', 'telegram_rebind_announce', 'telegram_mute_until', 'telegram_catchup', 'show_learned')";
 
 /// The entries of [`KEPT_KV`] that take the stricter of the current database's value and the copy's:
 /// the pause, the pairing lock, the spending limits, the record of damaged "never" rules, and the list
@@ -2540,6 +2540,9 @@ impl App {
             self.run_triggers().await;
             if cards {
                 let _ = self.card_tick().await;
+            }
+            self.mail_watch_quietly().await;
+            if cards {
                 let _ = self.announce_cards();
             }
             return;
@@ -2554,7 +2557,17 @@ impl App {
         if cards {
             let _ = self.card_tick().await;
         }
+        self.mail_watch_quietly().await;
         let _ = self.announce_cards();
+    }
+
+    async fn mail_watch_quietly(&self) {
+        if let Err(e) = self.follow_up_tick().await {
+            eprintln!("heron: the follow-ups could not be looked at: {e:#}");
+        }
+        if let Err(e) = self.money_tick().await {
+            eprintln!("heron: the bills could not be looked at: {e:#}");
+        }
     }
 
     /// Turn observations into lasting insights with the fast model. Opt-in, at most every six hours,
@@ -2625,13 +2638,13 @@ impl App {
         (self.store.kv_get(&Self::budget_key()).and_then(|v| v.parse().ok()).unwrap_or(0), self.cfg().agent.background_tokens_per_day)
     }
 
-    fn background_budget_left(&self) -> bool {
+    pub(crate) fn background_budget_left(&self) -> bool {
         let (used, limit) = self.background_budget();
         // Work nobody asked for stops first when the user's overall allowance is running low.
         (limit == 0 || used < limit) && crate::usage::Budget::now(&self.store, &self.cfg()).background_allowed() && crate::spending::allows_background(&self.store)
     }
 
-    fn spend_background(&self, usage: &Usage) {
+    pub(crate) fn spend_background(&self, usage: &Usage) {
         // One step, because the scheduler and the observer both spend from it.
         let spent = usage.prompt_tokens + usage.completion_tokens;
         let _ = self.store.kv_update(&Self::budget_key(), |used| (used.and_then(|v| v.parse::<u64>().ok()).unwrap_or(0) + spent).to_string());
@@ -3302,7 +3315,7 @@ fn record_json(record: &crate::workflow::RunRecord, session_id: &std::sync::Mute
     value.to_string()
 }
 
-fn is_risk_notice_refusal(e: &anyhow::Error) -> bool {
+pub(crate) fn is_risk_notice_refusal(e: &anyhow::Error) -> bool {
     e.chain().any(|c| c.downcast_ref::<crate::risk_notice::RiskNoticeNotAccepted>().is_some())
 }
 
