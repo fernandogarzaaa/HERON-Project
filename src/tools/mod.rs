@@ -216,6 +216,7 @@ impl ToolRegistry {
         r.register(Arc::new(offload::tool()));
         r.register(Arc::new(crate::computers::tool()));
         r.register(Arc::new(crate::link::look::tool()));
+        r.register(Arc::new(crate::own_settings::tool()));
         // An email draft opens in the Mac's mail app, which only a Mac has. Heron never sends it.
         #[cfg(target_os = "macos")]
         r.register(Arc::new(mail_draft::DraftEmail::from_env()));

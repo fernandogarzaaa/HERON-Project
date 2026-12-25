@@ -1287,6 +1287,11 @@ impl App {
         Ok(crate::project_copy::folder(&self.store, session_id)?.unwrap_or_else(|| self.workspace.clone()))
     }
 
+    /// Let Heron's own tools reach the settings of this running app ([`crate::own_settings`]).
+    pub fn share(self: &Arc<Self>) {
+        self.store.set_live_app(self);
+    }
+
     pub fn agent(&self, approver: Arc<dyn Approver>) -> Agent {
         Agent {
             cfg: self.cfg(),

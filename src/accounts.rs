@@ -436,6 +436,15 @@ pub async fn models(cfg: &Config, account: &Account) -> Result<Vec<String>> {
     models_at(&account.name, &account.provider, &account.base_url, config_for(cfg, account, None).api_key()).await
 }
 
+/// The model names the provider in Settings offers. Empty for a CLI, which cannot list its own.
+pub(crate) async fn settings_models(cfg: &Config) -> Result<Vec<String>> {
+    if spec_for(&cfg.llm.provider).is_some() {
+        return Ok(vec![]);
+    }
+    let name = company(&cfg.llm.provider, &cfg.llm.base_url).unwrap_or_else(|| "The model server on this computer".into());
+    models_at(&name, &cfg.llm.provider, &cfg.llm.base_url, cfg.api_key()).await
+}
+
 async fn models_at(name: &str, provider: &str, base: &str, key: Option<String>) -> Result<Vec<String>> {
     let anthropic = provider == "anthropic";
     let base = base.trim_end_matches('/');

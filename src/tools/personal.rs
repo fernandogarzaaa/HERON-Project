@@ -370,7 +370,7 @@ async fn describe_self(_: &Value, ctx: &ToolCtx) -> Result<String> {
     let req = crate::persona::Requester::from_tool(ctx);
     let private = req.tainted || !req.owner_typed || ctx.store.kv_get(&format!("tainted:{}", ctx.session_id)).is_some();
     let mode = ctx.store.live_policy().map(|p| p.mode().name());
-    let lines = crate::self_model::describe(&ctx.cfg, &ctx.store, crate::self_model::Ask { mode, session: Some(&ctx.session_id), private });
+    let lines = crate::self_model::describe(&ctx.cfg, &ctx.store, crate::self_model::Ask { mode, session: Some(&ctx.session_id), private, from_phone: ctx.from_phone });
     Ok(crate::self_model::render(&lines))
 }
 
@@ -677,7 +677,7 @@ pub fn tools() -> Vec<FnTool> {
         },
         FnTool {
             name: "describe_self",
-            description: "Report your own state from your records: permission mode, your character and tone version, whether this conversation holds outside content, what was refused recently, which hosts you contacted, and memories waiting for confirmation. Use it whenever the user asks what you can do, what you are allowed to do, how you have changed or what went wrong, and report only what it returns. Read-only.",
+            description: "Report what you are and where you run, from your records: which AI model and company answer, this computer, where the user is writing from, connected apps and devices, what is switched off, permission mode, your character and tone version, whether this conversation holds outside content, what was refused recently, which hosts you contacted, and memories waiting for confirmation. Use it whenever the user asks which model you are, what you can do, what you are allowed to do, what you are connected to, how you have changed or what went wrong, and report only what it returns. Read-only.",
             parameters: schema(json!({}), &[]),
             summary: |_| String::new(),
             risk: safe,

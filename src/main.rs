@@ -1785,6 +1785,7 @@ async fn real_main() -> Result<()> {
         cfg.mcp.servers.clear(); // acting as a server: do not spawn our own MCP clients
     }
     let app = Arc::new(App::build(cfg, workspace).await?);
+    app.share();
     if matches!(command, Cmd::Chat { .. } | Cmd::Run { .. }) {
         ensure_risk_notice(&app)?;
     }
