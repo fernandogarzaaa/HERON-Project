@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import time
@@ -86,13 +87,18 @@ def run_exec(sock: socket.socket, req: dict) -> None:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             stdin=subprocess.DEVNULL,
+            start_new_session=True,
         )
         try:
             out, err = proc.communicate(timeout=timeout)
             code = proc.returncode if proc.returncode is not None else -1
         except subprocess.TimeoutExpired:
-            proc.kill()
-            out, err = proc.communicate()
+            # Everything the command started goes with it, or its pipes would never close.
+            os.killpg(proc.pid, signal.SIGKILL)
+            try:
+                out, err = proc.communicate(timeout=1)
+            except subprocess.TimeoutExpired as late:
+                out, err = late.stdout or b"", late.stderr or b""
             code = -1
             err += b"\n[timed out]"
     except OSError as exc:
@@ -236,6 +242,8 @@ def main() -> None:
         sock = connect()
         try:
             serve(sock)
+        except OSError:
+            pass
         finally:
             sock.close()
             mount_shares()

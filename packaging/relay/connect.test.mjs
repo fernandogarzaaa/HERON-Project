@@ -146,6 +146,36 @@ test("the relay passes on nothing too large, too early, or from a phone with too
   assert.equal(await status(`/v1/phone/${room.name}`, key), 429);
 });
 
+test("a computer that used its share of the day is told, cut off and refused, and others are not", async () => {
+  const small = await startRelay({ connectsPerMinute: 10000, bindings: { DAY_MESSAGES: 45 } });
+  const usual = base;
+  base = small.url.replace("http", "ws");
+  try {
+    const [room, key] = [newRoom(), randomBytes(32)];
+    const mac = await host(room, key);
+    const { phone, side } = await join(room, mac, key);
+    for (let i = 0; i < 5; i++) {
+      phone.send(`${i}`);
+      assert.equal(await side.next(), `${i}`);
+    }
+    assert.equal(await mac.next(), '{"type":"full"}');
+    assert.deepEqual([await phone.next(), await side.next()], [{ closed: 4005 }, { closed: 4005 }]);
+    const ask = (path, secret) => small.fetch(path, { headers: { upgrade: "websocket", authorization: `Bearer ${secret.toString("base64url")}` } });
+    const no = await ask(`/v1/phone/${room.name}`, key);
+    assert.deepEqual([no.status, no.headers.get("x-heron-relay"), (await no.json()).error], [503, "full", "The relay is full for today."]);
+    // Connecting again does not begin a new day.
+    const again = await dial(`/v1/host/${room.name}`, room.secret);
+    again.send(JSON.stringify({ type: "phones", keys: [sha(key).toString("hex")] }));
+    assert.equal(await again.next(), '{"type":"full"}');
+    assert.equal((await ask(`/v1/phone/${room.name}`, key)).status, 503);
+    const [other, theirs] = [newRoom(), randomBytes(32)];
+    await join(other, await host(other, theirs), theirs);
+  } finally {
+    base = usual;
+    await small.stop();
+  }
+});
+
 test("a computer that says something else is shown out", async () => {
   for (const bad of ["{", '{"type":"phones","keys":["x"]}', JSON.stringify({ type: "phones", keys: Array(12).fill("0".repeat(64)) })]) {
     const room = newRoom();

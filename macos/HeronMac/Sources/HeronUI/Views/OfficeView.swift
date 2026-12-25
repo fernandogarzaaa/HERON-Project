@@ -69,8 +69,8 @@ struct OfficeView: View {
                     .padding(Spacing.s4)
             }
         }
-        .animation(Motion.animation(Motion.std, reduceMotion: reduceMotion), value: store.pickedID)
-        .animation(Motion.animation(Motion.std, reduceMotion: reduceMotion), value: room.isEditing)
+        .animation(Motion.animation(Motion.spring, reduceMotion: reduceMotion), value: store.pickedID)
+        .animation(Motion.animation(Motion.spring, reduceMotion: reduceMotion), value: room.isEditing)
         .onExitCommand(perform: stepBack)
         .task { await store.watch() }
         // A description belongs to the agent it was written for.

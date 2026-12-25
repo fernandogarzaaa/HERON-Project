@@ -242,7 +242,9 @@
     const S = stage(host), { renderer, scene, camera, canvas } = S, env = figures.room(renderer), tags = document.createElement('div'); tags.className = 'o-tags'; host.append(tags);
     const hemi = new T.HemisphereLight(), sun = new T.DirectionalLight(); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.radius = 4; sun.shadow.normalBias = 0.03; sun.shadow.bias = -0.0004; scene.add(hemi, sun, sun.target);
     let R = null, rows = 0, layoutOf = R3.clean(plan), hand = null, data = { agents: [] }, t = 0, alive = true, raf = 0, last = 0, dirty = true, picked = null, width = 1, height = 1;
-    const people = new Map(), view = { yaw: 0.5, pitch: 0.62, zoom: 1, x: 0, y: 0, z: 0 }, aim = { ...view };
+    const people = new Map(), view = { yaw: 0.5, pitch: 0.62, zoom: 1, x: 0, y: 0, z: 0 }, aim = { ...view }, pace = {};
+    // The camera follows its aim on a spring, so it eases away, glides and settles. Where it looks swings a touch past; turning and zoom don't, so a drag stays under the hand.
+    function glide(k, dt) { if (still) { pace[k] = 0; return aim[k]; } const far = k === 'x' || k === 'y' || k === 'z', q = 6.2832 * (far ? 1.05 : 1.6), d = far ? 0.82 : 1, n = Math.max(1, Math.ceil(dt * 90)), h = dt / n; let v = pace[k] || 0, x = view[k]; for (let i = 0; i < n; i++) { v += (q * q * (aim[k] - x) - 2 * d * q * v) * h; x += v * h; } pace[k] = v; return x; }
 
     // confetti for a finished piece of work
     const N = 90, bits = new T.InstancedMesh(new T.PlaneGeometry(0.07, 0.1), new T.MeshBasicMaterial({ side: T.DoubleSide }), N), bit = Array.from({ length: N }, () => ({ life: 0, p: new T.Vector3(), v: new T.Vector3(), r: new T.Vector3() })), hidden = new T.Matrix4().makeScale(0, 0, 0); bits.frustumCulled = false; const mixed = Object.values(COLORS); bit.forEach((_, i) => { bits.setMatrixAt(i, hidden); bits.setColorAt(i, new T.Color(mixed[i % 6])); }); scene.add(bits);
@@ -329,7 +331,7 @@
     function frame(dt) {
       t += dt; people.forEach(p => live(p, dt));
       if (picked) { const p = people.get(picked); aim.x = p.x; aim.y = 0.75; aim.z = p.z; }
-      for (const k in view) view[k] = still ? aim[k] : damp(view[k], aim[k], 5, dt); put(view, base / view.zoom);
+      for (const k in view) view[k] = glide(k, dt); put(view, base / view.zoom);
       const gold = [...people.values()].some(p => p.state === 'waiting'); R.mat.material.opacity = gold ? (still ? 0.8 : 0.62 + Math.sin(t * 3) * 0.25) : 0;
       R.tick(t, still);
       let flying = false; bit.forEach((b, i) => { if (b.life <= 0) return; flying = true; b.life -= dt; b.v.y -= 5.2 * dt; b.v.multiplyScalar(1 - 0.9 * dt); b.p.addScaledVector(b.v, dt); if (b.p.y < 0.06) { b.p.y = 0.06; b.v.set(0, 0, 0); } bits.setMatrixAt(i, b.life <= 0 ? hidden : m4.compose(b.p, q4.setFromEuler(e3.set(b.r.x + b.life * 7, b.r.y + b.life * 5, b.r.z)), one)); }); if (flying) bits.instanceMatrix.needsUpdate = true;
@@ -342,7 +344,7 @@
     }
 
     function loop(now) {
-      raf = 0; if (!alive) return; const dt = Math.min(0.1, Math.max(0, now - last) / 1000), busy = [...people.values()].some(p => p.moving) || drag || Math.abs(view.zoom - aim.zoom) + Math.abs(view.yaw - aim.yaw) + Math.abs(view.x - aim.x) > 0.01;
+      raf = 0; if (!alive) return; const dt = Math.min(0.1, Math.max(0, now - last) / 1000), busy = [...people.values()].some(p => p.moving) || drag || Math.abs(view.zoom - aim.zoom) + Math.abs(view.yaw - aim.yaw) + Math.abs(view.x - aim.x) + Math.abs(pace.x || 0) + Math.abs(pace.yaw || 0) + Math.abs(pace.zoom || 0) > 0.01;
       if (still ? dirty : busy || dt >= 0.03) { last = now; if (R) frame(still ? 0.016 : dt); }
       raf = requestAnimationFrame(loop);
     }

@@ -9,7 +9,7 @@
 // nothing about it has to be saved here. The computer says which phones may knock, by the SHA-256 of
 // each one's key.
 
-import { Refused, fromBase64, sender, toBase64Url, within } from "./common.js";
+import { A_MINUTE, FULL, IS_FULL, Refused, fromBase64, sender, toBase64Url, within } from "./common.js";
 
 /** The largest message passed on. Both sides send at most half of it. */
 const MAX_MESSAGE = 64 * 1024;
@@ -19,9 +19,20 @@ const MAX_BYTES = 1024 ** 3;
 const MAX_PER_PHONE = 12;
 /** Ten paired phones, and a code that waits to be scanned. */
 const MAX_PHONES = 11;
+/** What one computer may use in a day (UTC): about a tenth of what Cloudflare gives everyone together for
+ * free, which is 28 hours of awake rooms and two million messages. */
+const DAY_AWAKE_MS = 10_000 * 1000;
+const DAY_MESSAGES = 200_000;
+/** A new connection counts for Cloudflare as much as this many messages. */
+const CONNECTION = 20;
+/** A room stays awake this long after a message. */
+const AWAKE_MS = 10_000;
+/** How often what was used is noted on the computer's socket, which remembers it while the room sleeps. */
+const NOTE_MS = 5_000;
+const DAY_MS = 86_400_000;
 const ROOM = new TextEncoder().encode("heron-relay-room-v1");
 /** Why the relay closed a connection. */
-const CLOSED = { replaced: [4000, "Another connection took this place."], removed: [4001, "This phone was removed."], gone: [4002, "The other side is gone."], wrong: [4003, "That message is not allowed."], full: [4004, "This connection has carried its share. Open a new one."] };
+const CLOSED = { replaced: [4000, "Another connection took this place."], removed: [4001, "This phone was removed."], gone: [4002, "The other side is gone."], wrong: [4003, "That message is not allowed."], full: [4004, "This connection has carried its share. Open a new one."], day: [4005, FULL] };
 
 const sha256 = async (...parts) => new Uint8Array(await crypto.subtle.digest("SHA-256", await new Blob(parts).arrayBuffer()));
 const hex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -41,15 +52,24 @@ export async function connect(request, env, { side, room, id = "" }) {
   const key = secret(request);
   if (side === "host" && toBase64Url(await sha256(ROOM, key)) !== room) throw new Refused(401, "This is not your room.");
   const headers = { upgrade: "websocket", side, id, key: side === "phone" ? hex(await sha256(key)) : "" };
-  const answer = await env.ROOMS.get(env.ROOMS.idFromName(room)).fetch("https://room/", { headers });
-  if (answer.status !== 101) throw new Refused(answer.status, await answer.text());
+  let answer;
+  try {
+    answer = await env.ROOMS.get(env.ROOMS.idFromName(room)).fetch("https://room/", { headers });
+  } catch (error) {
+    // Cloudflare's words once the day's free share of rooms is used up.
+    if (/free tier/i.test(error?.message)) throw new Refused(503, FULL, IS_FULL);
+    throw error;
+  }
+  if (answer.status !== 101) throw new Refused(answer.status, await answer.text(), { 429: A_MINUTE, 503: IS_FULL }[answer.status]);
   return answer;
 }
 
 /** One computer and the phones that are talking to it. Its state lives with its sockets, so it can sleep. */
 export class Room {
-  constructor(ctx) {
+  constructor(ctx, env) {
     this.ctx = ctx;
+    this.dayAwake = Number(env?.DAY_AWAKE_MS ?? DAY_AWAKE_MS);
+    this.dayMessages = Number(env?.DAY_MESSAGES ?? DAY_MESSAGES);
     // Answered without waking the room.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
@@ -63,9 +83,39 @@ export class Room {
     if (side === "phone") return this.knock(key);
     if (id) return this.answer(id);
     const before = this.open("host");
-    const joined = this.accept(["host"], { side: "host", phones: null });
+    const used = this.today();
+    const joined = this.accept(["host"], { side: "host", phones: null, used });
     for (const ws of before) ws.close(...CLOSED.replaced);
     return joined;
+  }
+
+  /** What this computer used today. The room forgets it when the computer is gone and nobody talks. */
+  today() {
+    const day = Math.floor(Date.now() / DAY_MS);
+    this.used ??= this.open("host")[0]?.deserializeAttachment().used;
+    if (this.used?.day !== day) this.used = { day, awake: 0, messages: 0, last: 0, noted: 0 };
+    return this.used;
+  }
+
+  isFull() {
+    const { awake, messages } = this.today();
+    return awake >= this.dayAwake || messages >= this.dayMessages;
+  }
+
+  /** Count `messages`. True when the day's share is used up with them. */
+  spend(messages) {
+    const used = this.today();
+    const now = Date.now();
+    used.awake += Math.min(now - used.last, AWAKE_MS);
+    [used.last, used.messages] = [now, used.messages + messages];
+    const full = this.isFull();
+    if (full || now - used.noted >= NOTE_MS) {
+      used.noted = now;
+      const [host] = this.open("host");
+      host?.serializeAttachment({ ...host.deserializeAttachment(), used });
+      if (full) host?.send(JSON.stringify({ type: "full" }));
+    }
+    return full;
   }
 
   accept(tags, state) {
@@ -81,9 +131,11 @@ export class Room {
     // Until the computer has said who may come in, it counts as away: "removed" would be wrong.
     if (!phones) return new Response("This computer is not connected.", { status: 404 });
     if (!phones.includes(key)) return new Response("This phone is not paired with this computer.", { status: 401 });
+    if (this.isFull()) return new Response(FULL, { status: 503 });
     if (this.open(`key:${key}`).length >= MAX_PER_PHONE) return new Response("Too many connections from this phone.", { status: 429 });
     const id = hex(crypto.getRandomValues(new Uint8Array(16)));
     const joined = this.accept([`phone:${id}`, `key:${key}`], { side: "phone", id, key, bytes: 0 });
+    this.spend(2 * CONNECTION);
     host.send(JSON.stringify({ type: "open", id }));
     return joined;
   }
@@ -113,6 +165,7 @@ export class Room {
     if (state.bytes > MAX_BYTES) return this.end(ws, CLOSED.full);
     ws.serializeAttachment(state);
     other.send(message);
+    if (this.spend(1)) for (const each of this.open()) if (each.deserializeAttachment().side !== "host") each.close(...CLOSED.day);
   }
 
   /** `{"type": "phones", "keys": [...]}`: who may knock from now on. A phone that is not named is cut off. */
@@ -125,7 +178,8 @@ export class Room {
       keys = null;
     }
     if (!Array.isArray(keys) || keys.length > MAX_PHONES || !keys.every((k) => typeof k === "string" && /^[0-9a-f]{64}$/.test(k))) return host.close(...CLOSED.wrong);
-    host.serializeAttachment({ side: "host", phones: keys });
+    host.serializeAttachment({ side: "host", phones: keys, used: this.today() });
+    if (this.isFull()) host.send(JSON.stringify({ type: "full" }));
     for (const ws of this.open()) {
       const { side, key } = ws.deserializeAttachment();
       if (side === "phone" && !keys.includes(key)) this.end(ws, CLOSED.removed);

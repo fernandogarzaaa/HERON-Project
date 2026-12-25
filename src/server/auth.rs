@@ -5,7 +5,7 @@ use super::*;
 /// A request from another device: the server listens beyond this computer, and the peer is not this
 /// computer. A peer the server could not name counts as another device.
 pub(super) fn from_another_device(st: &super::ServerState, peer: Option<&ConnectInfo<std::net::SocketAddr>>) -> bool {
-    !st.loopback_only && peer.is_none_or(|p| !is_this_computer(p.0))
+    !st.loopback_only && peer.is_none_or(|p| !is_this_computer(p.0) && st.listens_on.get() != Some(&p.0.ip().to_canonical()))
 }
 
 /// A loopback peer, including 127.0.0.1 reaching a dual-stack listener as `::ffff:127.0.0.1`.

@@ -110,7 +110,8 @@ public final class MemoryReviewStore {
         var newID = m.id
         guard await act({ newID = try await client.reviseMemory(id: m.id, content: text) }) else { return }
         queue[index] = Memory(id: newID, kind: m.kind, content: text, source: m.confirmed ? "user" : m.source,
-                              confirmed: m.confirmed, uses: m.uses, createdAt: m.createdAt, outside: m.confirmed ? false : m.outside)
+                              confirmed: m.confirmed, uses: m.uses, createdAt: m.createdAt, outside: m.confirmed ? false : m.outside,
+                              corrects: m.corrects)
         await openCurrent()
     }
 
