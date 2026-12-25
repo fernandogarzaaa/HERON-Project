@@ -15,7 +15,13 @@ task, the card is on the task too.
 - **Export** saves a document for Word, as PDF or as Markdown, a tracker for Excel or Numbers, and a page as a web page.
   Rename and Delete are in the same menu. Delete removes every version.
 
-The browser app and the phone do not show artifacts yet.
+The browser app does not show artifacts yet.
+
+## On the iPhone
+
+The phone lists them as little pages: ask for one, tick it off, fill it in, keep it on the lake
+([phone.md](phone.md)). It can read, change the content of a tracker or document, and pin. Renaming, earlier versions,
+export and delete stay at the Mac. When one changes, the core sends `{"type": "artifact_changed", "id"}` to open apps.
 
 ## What bots can do
 
@@ -25,7 +31,8 @@ The browser app and the phone do not show artifacts yet.
 | `update_artifact` | Saves a new version over the one it read | Also when you made the current version |
 | `read_artifact`, `list_artifacts` | Reads them | No |
 
-A bot changes only the version it has read. If you changed it since, the bot has to read it again. The last 30 versions
+A bot changes only the version it has read. If you changed it since, the bot has to read it again. Only ticking boxes or
+picking from a tracker's choices doesn't count as you having made the version, so a bot can keep a list up to date without asking each time. The last 30 versions
 by bots and the last 30 by you are kept apart, so a bot can't push yours out. What one run saves counts as one version,
 and so do your own changes within ten minutes. A version you restore always stands alone.
 

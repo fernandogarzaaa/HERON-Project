@@ -300,8 +300,9 @@ final class CallTests: XCTestCase {
     }
 
     func test_anEngineIsDownloadedAndRemoved() async throws {
-        let read = try CoreWire.voicePacks(Data(#"{"available":true,"packs":[],"engines":[{"id":"pocket","title":"Pocket TTS","about":"Copies.","languages":"English","bytes":10,"memory":20,"credit":"Kyutai","available":true,"installed":false}],"missing":0,"bytes":0,"job":{"pack":null,"voice_id":null,"engine":"pocket","received":5,"bytes":10,"state":"done","error":null}}"#.utf8))
+        let read = try CoreWire.voicePacks(Data(#"{"available":true,"packs":[],"engines":[{"id":"pocket","title":"Pocket TTS","about":"Copies.","languages":"English","bytes":10,"memory":20,"credit":"Kyutai","available":true,"installed":false,"warning":"Your Mac has 8 GB."}],"missing":0,"bytes":0,"job":{"pack":null,"voice_id":null,"engine":"pocket","received":5,"bytes":10,"state":"done","error":null}}"#.utf8))
         XCTAssertEqual(read.engines.map(\.id), ["pocket"])
+        XCTAssertEqual(read.engines.first?.warning, "Your Mac has 8 GB.")
         XCTAssertEqual(read.download?.want, .engine("pocket"))
         let preview = PreviewCoreClient()
         let store = SettingsStore(client: preview, sleep: { _ in await Task.yield() })

@@ -54,7 +54,7 @@ struct CloneVoice: View {
 
     @ViewBuilder
     private var about: some View {
-        Text("A copy sounds related to the person. It is not the same voice.").font(.title3.weight(.semibold))
+        Text(model.packs?.closer == true ? "A copy sounds close to the person. It is not the same voice." : "A copy sounds related to the person. It is not the same voice.").font(.title3.weight(.semibold))
         VStack(alignment: .leading, spacing: 12) {
             point("person.fill.checkmark", "The person is here with you, is an adult, and reads three short texts aloud. The first one is their yes.")
             point("desktopcomputer", "The recording goes to your own computer and stays there. The copy is only used on calls in Heron, always marked as cloned.")
@@ -158,7 +158,7 @@ struct CloneVoice: View {
     @ViewBuilder
     private func made(_ voice: Voice) -> some View {
         Text("\(voice.title)'s voice is ready").font(Look.panelTitle)
-        Text("It sounds related, not the same.").foregroundStyle(Look.ink2)
+        Text(model.packs?.closer == true ? "It sounds close, not the same. For the first half minute you hear a simpler copy." : "It sounds related, not the same.").foregroundStyle(Look.ink2)
         Button { sample.toggle(voice, model) } label: { Label(sample.now == nil ? "Listen" : "Stop", systemImage: sample.now == nil ? "play.fill" : "stop.fill") }.buttonStyle(WideButton(quiet: true))
         Button("Use it for \(model.name(of: agent))") { Task { if await model.speak(with: voice, agent: agent) { dismiss() } } }.buttonStyle(WideButton())
         Button("Delete it", role: .destructive) {

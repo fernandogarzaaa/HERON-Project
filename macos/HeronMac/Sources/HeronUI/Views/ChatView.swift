@@ -430,11 +430,14 @@ private struct MessageRow: View {
                            image: model.preferences.avatarStyle == .image ? NSImage(contentsOf: DisplayPreferences.avatarImageURL) : nil)
                 VStack(alignment: .leading, spacing: Spacing.s2) {
                     if !message.steps.isEmpty { ActivityTrack(steps: message.steps, finished: message.finished, startsExpanded: expandSteps) }
-                    if !message.text.isEmpty, model.chat.team != nil || message.text.hasPrefix(Opinion.messageStart) {
-                        MarkdownText(markdown: message.text, font: HeronFont.reading(scale: scale))
-                    } else if !message.text.isEmpty {
-                        Text(message.text).font(HeronFont.reading(scale: scale)).foregroundStyle(theme.ink)
+                    if !message.shownText.isEmpty, model.chat.team != nil || message.text.hasPrefix(Opinion.messageStart) {
+                        MarkdownText(markdown: message.shownText, font: HeronFont.reading(scale: scale))
+                    } else if !message.shownText.isEmpty {
+                        Text(message.shownText).font(HeronFont.reading(scale: scale)).foregroundStyle(theme.ink)
                             .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    }
+                    if message.finished, !message.sources.isEmpty {
+                        SourceList(sources: message.sources, session: model.chat.currentSessionID, client: model.chat.client)
                     }
                     if let error = message.error { ErrorCardView(card: error, model: model) }
                     if let session = secondOpinionSession {
@@ -492,12 +495,12 @@ struct ActivityTrack: View {
     static func symbol(for tool: String) -> String {
         switch tool {
         case "upcoming_events", "calendar": "calendar"
-        case "read_file", "write_file", "edit_file": "doc.text"
+        case "read_file", "write_file", "edit_file", "read_my_file": "doc.text"
         case "create_artifact", "update_artifact", "read_artifact", "list_artifacts": "square.on.square"
         case "list_dir", "find_files": "folder"
         case "shell", "run_command": "terminal"
         case "send_email", "read_email", "search_email": "envelope"
-        case "web_search", "search_files": "magnifyingglass"
+        case "web_search", "search_files", "search_knowledge": "magnifyingglass"
         default: "wrench.and.screwdriver"
         }
     }

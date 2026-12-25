@@ -97,7 +97,19 @@ pub(super) async fn get_session(State(st): super::S, Path(id): Path<String>) -> 
     let interrupted = !busy && messages.last().map(|m| m.role == "tool" || m.role == "user" || !m.tool_calls.is_empty()).unwrap_or(false);
     let origin = st.app.store.session_origin(&id).unwrap_or_else(|| "user".into());
     // Reasoning stays in the sealed transcript for the next model call. Clients see the answer only.
-    let messages: Vec<Value> = messages.iter().map(crate::llm::Message::client_json).collect();
+    let home = st.app.cfg().home.clone();
+    let messages: Vec<Value> = messages
+        .iter()
+        .map(|m| {
+            let mut shown = m.client_json();
+            // The model's marks become the sources the owner can open.
+            if let Some((text, sources)) = Some(m).filter(|m| m.role == "assistant").and_then(|m| crate::my_files::cited(&home, &id, m.text())) {
+                shown["content"] = json!(text);
+                shown["sources"] = json!(sources);
+            }
+            shown
+        })
+        .collect();
     Ok(Json(json!({"id": id, "title": st.app.store.session_title(&id), "messages": messages, "busy": busy, "waiting": st.app.store.waiting(&id)?, "interrupted": interrupted, "origin": origin, "team": crate::team::is_team(&st.app.store, &id)})))
 }
 

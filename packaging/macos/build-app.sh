@@ -186,6 +186,23 @@ if [ ! -f "$SHERPA_CACHE/$SHERPA_ARCHIVE" ] || [ "$(file_sha "$SHERPA_CACHE/$SHE
 fi
 export SHERPA_ONNX_ARCHIVE_DIR=$SHERPA_CACHE
 
+# qwen-tts speaks closer copies of a voice, once the owner has downloaded its model (src/qwen.rs). It is a program
+# of its own, for Apple silicon only. git checks the source against the commit. It is built for the M1 on purpose:
+# with the newer instructions it rearranges the whole model at every start. On an M5 that took 3.5 s instead of
+# 1.1 s for a short sentence, and twice the memory.
+QWEN_COMMIT=ef339be58a778b062e1c14382347964552eae007
+QWEN_SRC=$PWD/target/qwen-tts-$QWEN_COMMIT
+if [ ! -f "$QWEN_SRC/qwen_tts" ]; then
+  rm -rf "$QWEN_SRC"
+  git init --quiet "$QWEN_SRC"
+  git -C "$QWEN_SRC" fetch --quiet --depth 1 https://github.com/gabriele-mastrapasqua/qwen3-tts.git "$QWEN_COMMIT"
+  git -C "$QWEN_SRC" -c advice.detachedHead=false checkout --quiet "$QWEN_COMMIT"
+  # Apple's make 3.81 takes the # in this line for a comment and stops.
+  sed -i '' "s/'^#define __ARM_FEATURE_BF16 '/'^.define __ARM_FEATURE_BF16 '/" "$QWEN_SRC/Makefile"
+  MACOSX_DEPLOYMENT_TARGET=14.0 make -C "$QWEN_SRC" -j4 blas ARCH_FLAGS="-mcpu=apple-m1" > "$QWEN_SRC/build.log" 2>&1 \
+    || { tail -40 "$QWEN_SRC/build.log" >&2; exit 1; }
+fi
+
 # Kokoro speaks in the app, so the arm64 slice links ONNX Runtime (--features kokoro). ort-sys has no
 # prebuilt x86_64-apple-darwin binaries, so the Intel slice builds without it and falls back to the
 # system voice. The two slices are lipo'd together below.
@@ -247,6 +264,7 @@ if cmp -s "$APP/Contents/MacOS/Heron" "$APP/Contents/MacOS/heron-cli"; then
   echo "Heron and heron-cli are identical; the app binary was overwritten" >&2
   exit 1
 fi
+cp "$QWEN_SRC/qwen_tts" "$APP/Contents/MacOS/qwen-tts"
 if [ -n "$SPARKLE_KEY" ]; then
   sed -e "s/__VERSION__/$VERSION/g" -e "s|__SPARKLE_PUBLIC_ED_KEY__|$SPARKLE_KEY|" \
     packaging/macos/Info.plist > "$APP/Contents/Info.plist"
@@ -330,7 +348,7 @@ if [ "$MODE" = buildonly ]; then
   exit 0
 fi
 
-# 4. Signing. Sparkle's helpers and framework first, then heron-cli, then the app that contains them.
+# 4. Signing. Sparkle's helpers and framework first, then qwen-tts and heron-cli, then the app that contains them.
 # No --deep: each piece is signed on purpose.
 # sign_sparkle CODESIGN_ARGS...: Sparkle's nested code, inside out, in the order Sparkle documents.
 # Every piece must carry the same identity as the app (ad-hoc here), or the updater refuses to talk to
@@ -361,7 +379,7 @@ case "$MODE" in
     # Ad-hoc, so the app runs on Apple silicon. The virtualization entitlement has to be on this
     # signature too: a personal-use build has no paid Developer Program and is not notarized.
     sign_sparkle --force --sign -
-    codesign --force --sign - "$APP/Contents/MacOS/heron-cli"
+    codesign --force --sign - "$APP/Contents/MacOS/qwen-tts" "$APP/Contents/MacOS/heron-cli"
     codesign --force --sign - --entitlements packaging/macos/Heron.entitlements "$APP"
     ;;
   sign)
@@ -370,14 +388,14 @@ case "$MODE" in
     # macOS never shows the permission prompt. It goes on the app only, not on the core binary.
     # Notarization is where the rest is confirmed.
     sign_sparkle --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY"
-    codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP/Contents/MacOS/heron-cli"
+    codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP/Contents/MacOS/qwen-tts" "$APP/Contents/MacOS/heron-cli"
     codesign --force --options runtime --timestamp --entitlements packaging/macos/Heron.entitlements --sign "$CODESIGN_IDENTITY" "$APP"
     ;;
   selfsigned)
     # Same as --sign minus --timestamp (a self-signed cert has no use for Apple's timestamp server, and
     # CI must not depend on it). The identity is the certificate, so the designated requirement is stable.
     sign_sparkle --force --options runtime --sign "$CODESIGN_IDENTITY"
-    codesign --force --options runtime --sign "$CODESIGN_IDENTITY" "$APP/Contents/MacOS/heron-cli"
+    codesign --force --options runtime --sign "$CODESIGN_IDENTITY" "$APP/Contents/MacOS/qwen-tts" "$APP/Contents/MacOS/heron-cli"
     codesign --force --options runtime --entitlements packaging/macos/Heron.entitlements --sign "$CODESIGN_IDENTITY" "$APP"
     ;;
   *)

@@ -189,6 +189,17 @@ final class ArtifactsTests: XCTestCase {
         XCTAssertEqual(ArtifactBlock.parse("```\nnever closed"), [.code("never closed")])
     }
 
+    func test_tickingChangesOneBoxOfTheText() {
+        let text = "- [ ] Tram\n```\n- [ ] Tram\n```\n- [ ] Tram"
+        XCTAssertEqual(ArtifactBlock.checks(in: text), ["Tram", "Tram"])
+        XCTAssertEqual(ArtifactBlock.ticking(text, box: 1, true), "- [ ] Tram\n```\n- [ ] Tram\n```\n- [x] Tram")
+    }
+
+    func test_theCoreSaysWhenOneChanged() throws {
+        let event = try CoreWire.envelope(Data(#"{"type":"artifact_changed","id":7,"seq":4}"#.utf8)).event
+        XCTAssertEqual(event?.kind, .artifactChanged)
+    }
+
     func test_aFileFromOutsideIsMarkedLikeADownload() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

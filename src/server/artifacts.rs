@@ -1,5 +1,6 @@
 //! Artifacts for the app: the list with its previews, one with its versions, the owner's changes, pin,
-//! restore, delete and export. This computer only, like every route the phone package is not given.
+//! restore, delete and export. A paired phone gets only the list, one of them, its ticks and
+//! words, and the pin (`phone_routes`).
 
 use super::*;
 use crate::artifacts::{self as arts, Kind};
@@ -56,8 +57,14 @@ struct Change {
     content: Option<String>,
 }
 
+/// The owner changed something on one device. The others load it again.
+fn tell(st: &ServerState, id: i64) {
+    st.app.events.publish("", "", json!({"type": "artifact_changed", "id": id}));
+}
+
 async fn change(State(st): super::S, Path(id): Path<i64>, Json(b): Json<Change>) -> super::ApiResult {
     let version = arts::owner_edit(&st.app.store, id, b.base, b.title.as_deref(), b.content.as_deref()).map_err(refused)?.ok_or_else(missing)?;
+    tell(&st, id);
     Ok(Json(json!({"version": version})))
 }
 
@@ -69,6 +76,7 @@ struct Restore {
 
 async fn restore(State(st): super::S, Path(id): Path<i64>, Json(b): Json<Restore>) -> super::ApiResult {
     let version = arts::restore(&st.app.store, id, b.base, b.version).map_err(refused)?.ok_or_else(missing)?;
+    tell(&st, id);
     Ok(Json(json!({"version": version})))
 }
 
@@ -81,6 +89,7 @@ async fn pin(State(st): super::S, Path(id): Path<i64>, Json(b): Json<Pin>) -> su
     if !st.app.store.pin_artifact(id, b.pinned)? {
         return Err(missing());
     }
+    tell(&st, id);
     Ok(Json(json!({"pinned": b.pinned})))
 }
 
@@ -88,6 +97,7 @@ async fn delete(State(st): super::S, Path(id): Path<i64>) -> super::ApiResult {
     if !st.app.store.delete_artifact(id)? {
         return Err(missing());
     }
+    tell(&st, id);
     Ok(Json(json!({"deleted": true})))
 }
 
@@ -111,4 +121,43 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
         .route("/artifacts/{id}/restore", post(restore))
         .route("/artifacts/{id}/pin", post(pin))
         .route("/artifacts/{id}/export", get(export))
+}
+
+// ---------- a paired phone ----------
+
+/// The phone is told how far each of the latest ones is ticked off. Counting reads the content.
+const COUNTED: usize = 60;
+
+async fn list_for_phone(State(st): super::S) -> super::ApiResult {
+    let mut all = vec![];
+    for (i, a) in st.app.store.artifacts()?.iter().enumerate() {
+        let mut v = describe(&st, a);
+        if i < COUNTED || a.pinned {
+            let content = st.app.store.artifact_content(a.id, None)?.map(|(_, content)| content).unwrap_or_default();
+            v["ticks"] = json!(arts::ticks(&a.kind, &content).map(|(done, of)| json!({"done": done, "of": of})));
+        }
+        all.push(v);
+    }
+    Ok(Json(json!({"artifacts": all})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PhoneChange {
+    base: i64,
+    content: String,
+}
+
+async fn change_from_phone(State(st): super::S, Path(id): Path<i64>, Json(b): Json<PhoneChange>) -> super::ApiResult {
+    let version = arts::phone_edit(&st.app.store, id, b.base, &b.content).map_err(refused)?.ok_or_else(missing)?;
+    tell(&st, id);
+    Ok(Json(json!({"version": version})))
+}
+
+/// What a paired phone may do with artifacts. Delete, restore and export stay at the Mac.
+pub(super) fn phone_routes() -> Router<Arc<super::ServerState>> {
+    Router::new()
+        .route("/artifacts", get(list_for_phone))
+        .route("/artifacts/{id}", get(show).post(change_from_phone).layer(axum::extract::DefaultBodyLimit::max(2 * arts::MAX_CONTENT_BYTES)))
+        .route("/artifacts/{id}/pin", post(pin))
 }
