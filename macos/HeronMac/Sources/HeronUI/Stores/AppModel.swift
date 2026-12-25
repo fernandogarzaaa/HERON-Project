@@ -95,6 +95,8 @@ public final class AppModel {
     /// What the bots made and keep.
     public let artifacts: ArtifactsStore
     public let office: OfficeStore
+    /// "While you were away", and the year in numbers.
+    public let recap: RecapStore
     /// How Heron and the agents look.
     public let looks: LooksStore
     /// Sessions other AI tools left unfinished on this Mac.
@@ -216,6 +218,7 @@ public final class AppModel {
         let looks = LooksStore(client: client)
         self.looks = looks
         office = OfficeStore(client: client, looks: looks)
+        recap = RecapStore(client: client, now: now)
         artifacts = ArtifactsStore(client: client)
         inherit = InheritStore(client: client)
         show = ShowStore(client: client, probe: showProbe)
@@ -940,6 +943,12 @@ public final class AppModel {
             actionError = nil
         } catch { actionError = "The permission mode didn't change. \(describe(error))" }
         await refreshState()
+    }
+
+    /// Nothing else has the owner's attention, so the recap may cover the window.
+    public var recapMayOpen: Bool {
+        preferences.opensRecap && hasBootstrapped && !showsSetup && !showsRiskNoticeSheet && !showsWayAround && !call.isOn && !call.isConnecting
+            && chat.liveApproval == nil && !chat.isRunning && chat.composer.isEmpty
     }
 
     /// "Review" in the menu bar: opens the Inbox on that item.

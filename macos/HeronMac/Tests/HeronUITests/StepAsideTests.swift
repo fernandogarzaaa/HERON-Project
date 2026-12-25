@@ -31,6 +31,23 @@ final class StepAsideTests: XCTestCase {
         func post(title: String, body: String, identifier: String, suggestion: Int?) { bodies.append(body) }
     }
 
+    // MARK: Showing things by itself
+
+    func test_nothingOpensByItselfWhileOthersMaySeeTheScreen() {
+        let rig = LinkRig(preview: client(), now: now), list = FakeAudioProcessList()
+        XCTAssertFalse(rig.store.othersMaySeeTheScreen(list), "nothing else runs")
+        list.all = [AudioProcess(pid: 1, bundleID: "com.apple.Music", runningInput: false, runningOutput: true),
+                    AudioProcess(pid: ProcessInfo.processInfo.processIdentifier, bundleID: nil, runningInput: true, runningOutput: true)]
+        XCTAssertFalse(rig.store.othersMaySeeTheScreen(list), "music and Heron's own microphone are no call")
+        rig.mac.cameraTaken = true
+        XCTAssertTrue(rig.store.othersMaySeeTheScreen(list))
+        rig.mac.cameraTaken = false
+        list.all = [AudioProcess(pid: 1, bundleID: "us.zoom.xos", runningInput: true, runningOutput: false)]
+        XCTAssertTrue(rig.store.othersMaySeeTheScreen(list))
+        list.all = nil
+        XCTAssertTrue(rig.store.othersMaySeeTheScreen(list), "macOS can't say")
+    }
+
     // MARK: Which microphone
 
     func test_handsFreeListeningNeverLowersOtherSound() {
