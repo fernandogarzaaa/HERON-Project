@@ -184,6 +184,7 @@ pub fn spoken_meetings(store: &Store, agent: &AgentConfig, clock: &Clock) -> Vec
     }
     events_between(store, clock.now.saturating_add(1), clock.now.saturating_add(SPEAK_BEFORE_SECS), QUERY_LIMIT)
         .into_iter()
+        .filter(|event| !Span::from_item(event).all_day)
         .take(MEETING_CAP)
         .map(|event| Alert {
             kind: Kind::Meeting,
@@ -438,6 +439,10 @@ fn push_meetings(out: &mut Vec<Notice>, store: &Store, clock: &Clock) {
     for event in events_between(store, from, to, QUERY_LIMIT) {
         if sent >= MEETING_CAP {
             break;
+        }
+        // A birthday or a holiday is not a meeting that starts at midnight.
+        if Span::from_item(&event).all_day {
+            continue;
         }
         let key = note_key("meet", &[&event.source, &event.reference]);
         if seen(store, &key) {
@@ -899,6 +904,20 @@ mod tests {
         assert_eq!(store.list_tasks(None).unwrap().len(), 1);
         assert!(store.pending_approvals().unwrap().is_empty());
         assert!(store.list_schedules().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_all_day_event_is_not_announced_as_a_meeting() {
+        let store = store();
+        let at = clock(23 * 60 + 56);
+        store.upsert_knowledge("calendar", "holiday", "Christmas Day", "When: Friday 2026-12-25 (all day)", at.now + 4 * 60).unwrap();
+        let cfg = enabled();
+        let mut notices = vec![];
+        push_meetings(&mut notices, &store, &at);
+        assert!(notices.is_empty() && spoken_meetings(&store, &cfg, &at).is_empty());
+        store.upsert_knowledge("calendar", "real", "Late call", "When: Friday 2026-12-25 00:00", at.now + 4 * 60).unwrap();
+        push_meetings(&mut notices, &store, &at);
+        assert_eq!((notices.len(), spoken_meetings(&store, &cfg, &at).len()), (1, 1));
     }
 
     #[test]

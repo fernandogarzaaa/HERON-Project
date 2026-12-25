@@ -27,6 +27,7 @@ pub(super) fn account_json(st: &super::ServerState, a: &Account) -> Value {
         "id": a.id, "name": a.name, "provider": a.provider, "provider_name": kind, "model": a.model, "base_url": a.base_url,
         "separate_login": a.separate_login, "has_key": a.has_key, "cli": spec.is_some(),
         "blocked": crate::accounts::blocker(a), "limited_until": crate::accounts::limited_until(&st.app.store, &a.id),
+        "trouble": crate::llm::standby::trouble_now(&st.app.store, &a.id, &crate::accounts::config_for(&st.app.cfg(), a, None)),
     })
 }
 
@@ -53,9 +54,12 @@ async fn add(State(st): super::S, headers: HeaderMap, Json(d): Json<Draft>) -> s
     Ok(Json(account_json(&st, &a)))
 }
 
-/// Demo mode, or a provider in Settings that was never given its key.
-fn has_no_model(cfg: &Config) -> bool {
-    crate::llm::is_demo(cfg) || (!crate::cli_llm::is_cli_provider(cfg.llm.provider.trim()) && !crate::llm::endpoint_is_local(&cfg.llm.base_url) && cfg.api_key().is_none())
+/// Demo mode, or a provider in Settings that the owner never gave a key. A key Heron only found in
+/// the environment is not one the owner chose here, so the first key they enter takes its place.
+pub(super) fn has_no_model(cfg: &Config) -> bool {
+    // A key saved in the app is the owner's choice whenever it was saved, and whichever key a call uses.
+    let chosen = !cfg.llm.account.is_empty() || cfg.stored_api_key().is_some_and(|k| !k.trim().is_empty());
+    crate::llm::is_demo(cfg) || (!crate::cli_llm::is_cli_provider(cfg.llm.provider.trim()) && !crate::llm::endpoint_is_local(&cfg.llm.base_url) && !chosen)
 }
 
 #[derive(Deserialize)]
@@ -88,6 +92,7 @@ async fn add_key(State(st): super::S, headers: HeaderMap, Json(b): Json<KeyBody>
 async fn edit(State(st): super::S, Path(id): Path<String>, headers: HeaderMap, Json(d): Json<Draft>) -> super::ApiResult {
     super::connectors::local_connector_admin(&st, &headers)?;
     let a = crate::accounts::update(&st.app.cfg(), &st.app.store, &id, &d).map_err(failed)?;
+    let _ = crate::accounts::clear_limit(&st.app.store, &id);
     st.app.store.audit("accounts", "account.change", &a.id, "user-local", &format!("{} ({})", a.name, a.provider));
     Ok(Json(account_json(&st, &a)))
 }
@@ -106,6 +111,9 @@ async fn check(State(st): super::S, Path(id): Path<String>, headers: HeaderMap) 
     let a = crate::accounts::get(&st.app.store, &id).map_err(failed)?;
     let cfg = st.app.cfg();
     if let Some(s) = crate::accounts::probe(&cfg, &a).await {
+        if s.logged_in == Some(true) {
+            let _ = crate::accounts::clear_limit(&st.app.store, &id);
+        }
         return Ok(Json(json!({"ready": s.installed && s.logged_in != Some(false), "installed": s.installed, "signed_in": s.logged_in, "plan": s.plan, "models": [], "note": s.hint})));
     }
     Ok(Json(match crate::accounts::models(&cfg, &a).await {

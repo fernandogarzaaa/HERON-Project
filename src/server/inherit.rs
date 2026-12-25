@@ -90,22 +90,24 @@ async fn begin(st: &Arc<ServerState>, key: &str, account: Option<&str>, turn: Tu
     Ok(Continued { session_id: sid, run_id, account: name })
 }
 
-/// One turn, moved to another model account when its own reaches a usage limit. Everything stays in
-/// the same conversation, so its approvals and its outside-content mark stay too.
+/// One turn. With [`OnLimit::Ask`], it moves to another model account when its own reaches a usage limit
+/// and the owner says yes. Everything stays in the same conversation, so its approvals and its
+/// outside-content mark stay too. Without it, [`crate::llm::standby`] has already gone on by itself.
 pub(super) async fn run_turn(st: &Arc<ServerState>, agent: &Agent, session: &mut Session, message: &str, sink: &EventSink, run_id: &str, attended: bool) -> Result<String> {
     let store = &st.app.store;
     route::settle(store, &session.id)?;
     let mut input = message.to_string();
     let mut moves = 0;
     let mut shared = session.shared.clone();
+    let rule = crate::llm::standby::Rule { attended, ..Default::default() };
     loop {
         let before = session.messages.len();
-        let error = match agent.run_turn(session, &input, sink).await {
+        let error = match crate::llm::standby::run(rule, agent.run_turn(session, &input, sink)).await {
             Ok(text) => return Ok(text),
             Err(e) => e,
         };
         let cfg = st.app.cfg();
-        if !cfg.inherit.enabled || moves == MAX_MOVES || crate::accounts::limit_from_error(&format!("{error:#}"), chrono::Local::now()).is_none() {
+        if !cfg.inherit.enabled || cfg.inherit.on_limit != OnLimit::Ask || moves == MAX_MOVES || crate::accounts::limit_from_error(&format!("{error:#}"), chrono::Local::now()).is_none() {
             return Err(error);
         }
         moves += 1;
@@ -114,11 +116,11 @@ pub(super) async fn run_turn(st: &Arc<ServerState>, agent: &Agent, session: &mut
         let Some(to) = route::next(&cfg, store, &Out::account(&cfg, store, &from)?, attended)? else {
             return Err(error.context(format!("{from_name} has reached its usage limit, and no other model account can take over now")));
         };
-        if cfg.inherit.on_limit == OnLimit::Ask && !may_move(st, session, run_id, &from_name, &to).await {
+        if !may_move(st, session, run_id, &from_name, &to).await {
             return Err(error.context(format!("{from_name} has reached its usage limit. The conversation was not moved to {}", to.name)));
         }
         route::hand_over(store, &session.id, &from, &to.id)?;
-        store.audit(&session.id, "inherit.move", &to.id, if cfg.inherit.on_limit == OnLimit::Ask { "user-local" } else { "auto" }, &format!("{from_name} to {}", to.name));
+        store.audit(&session.id, "inherit.move", &to.id, "user-local", &format!("{from_name} to {}", to.name));
         let said = format!("{from_name} has reached its usage limit, so {} goes on with this conversation.", to.name);
         sink(Event::Notice(said.clone()));
         tell(st, "Moved to another account", &said);

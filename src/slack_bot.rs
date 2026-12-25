@@ -80,8 +80,9 @@ impl Transport for Slack {
         if let Some(thread) = thread_id {
             body["thread_ts"] = json!(thread);
         }
-        let Ok(resp) = self.client.post(format!("{}/chat.postMessage", self.base)).bearer_auth(&self.bot_token).json(&body).send().await else {
-            return Delivery::Retry { after: None };
+        let resp = match self.client.post(format!("{}/chat.postMessage", self.base)).bearer_auth(&self.bot_token).json(&body).send().await {
+            Ok(resp) => resp,
+            Err(err) => return Delivery::after_failed_request(&err),
         };
         let status = resp.status();
         let after = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<i64>().ok());

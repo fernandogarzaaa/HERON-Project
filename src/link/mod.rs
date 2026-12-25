@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 pub use addressing::{Dropped, Screened, Stop};
-pub use verdict::{Enrollment, Evidence, Manner, Reason, Source, Span, UtteranceInput, Verdict, VerdictFn};
+pub use verdict::{Enrollment, Evidence, Manner, Reason, Screen, Source, Span, UtteranceInput, Verdict, VerdictFn};
 
 /// The channel spoken turns run under.
 pub const ROOM: &str = "room";
@@ -49,6 +49,12 @@ No lists, headings, tables, code or web addresses. When something is better read
 pub const ON_A_CALL: &str = "\n# Live call\nYou are on a live voice call. This was said out loud, and your reply is read aloud in your own voice as you write it. Talk the way a person does on the phone: one to three short sentences, the answer first. \
 No lists, headings, tables, markdown, code or web addresses. Ask at most one question, and only if you need the answer. When something is better read than heard, say the gist and that the rest is on screen. Before work that takes a while, say in a few words what you are about to do.\n";
 
+/// Added on a call held on a phone, whose screen shows cards.
+pub const WITH_CARDS: &str = "They hold the call on their phone, where you can show one card at a time with show_card. When you speak about one particular thing worth looking at, such as a place, a product, a page, a file, an event or a price, say your first sentence and then show its card. Do not read the card out, and show none for small talk.\n";
+
+/// Added on a call held in a car.
+pub const IN_A_CAR: &str = "They are driving. They see nothing of this conversation, so never say that something is on screen, and never ask them to look at, read or tap anything. Keep it to one or two short sentences. show_card only puts something in the chat for later: use it for what they will want to look at after the drive, and say that it waits in the chat on their iPhone.\n";
+
 /// Added when the person began to speak before the last answer was over.
 pub const CUT_OFF: &str = "They cut your last answer off, so they may not have heard the end of it. Go with what they say now, and do not start that answer over unless they ask.\n";
 
@@ -58,7 +64,12 @@ pub fn speaking(store: &Store, session: &Session, input: &str) -> String {
         return String::new();
     }
     let how = if session.manner.call { ON_A_CALL } else { SPEAKING };
-    format!("{how}{}", if session.manner.interrupted { CUT_OFF } else { "" })
+    let screen = match session.manner.screen {
+        Screen::Phone if session.manner.call => WITH_CARDS,
+        Screen::Car if session.manner.call => IN_A_CAR,
+        _ => "",
+    };
+    format!("{how}{screen}{}", if session.manner.interrupted { CUT_OFF } else { "" })
 }
 
 /// Whether this turn was said out loud.
@@ -242,6 +253,8 @@ struct WireUtterance {
     call: bool,
     #[serde(default)]
     interrupted: bool,
+    #[serde(default)]
+    screen: Option<String>,
 }
 
 /// Read and check a `POST /api/voice/utterance` body. The error is the message for a 400.
@@ -282,6 +295,11 @@ pub fn parse_utterance(body: &Value) -> std::result::Result<UtteranceInput, Stri
             })
         }
     };
+    let screen = match wire.screen.as_deref() {
+        Some("phone") => Screen::Phone,
+        Some("car") => Screen::Car,
+        _ => Screen::Mac,
+    };
     let keep = |v: Option<String>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     Ok(UtteranceInput {
         text,
@@ -293,7 +311,7 @@ pub fn parse_utterance(body: &Value) -> std::result::Result<UtteranceInput, Stri
         heron_speaking: wire.heron_speaking,
         evidence,
         // Hands-free words are never a call.
-        manner: if source == Source::Talk { Manner { call: wire.call, interrupted: wire.interrupted } } else { Manner::default() },
+        manner: if source == Source::Talk { Manner { call: wire.call, interrupted: wire.interrupted, screen } } else { Manner::default() },
     })
 }
 
@@ -987,8 +1005,10 @@ mod tests {
         }
         let mut talk = Session::create_talk(&store, "").unwrap();
         assert_eq!(speaking(&store, &talk, "hello"), SPEAKING);
-        talk.manner = Manner { call: true, interrupted: true };
+        talk.manner = Manner { call: true, interrupted: true, ..Default::default() };
         assert_eq!(speaking(&store, &talk, "hello"), format!("{ON_A_CALL}{CUT_OFF}"));
+        talk.manner.screen = Screen::Car;
+        assert_eq!(speaking(&store, &talk, "hello"), format!("{ON_A_CALL}{IN_A_CAR}{CUT_OFF}"));
         let mut typed = Session::load(&store, &typed).unwrap();
         typed.manner = talk.manner;
         assert_eq!(speaking(&store, &typed, "hello"), "", "a typed turn is never a call");
@@ -1003,8 +1023,10 @@ mod tests {
             parse_utterance(&body)
         };
         let both = serde_json::json!({"call": true, "interrupted": true});
-        assert_eq!(body("talk", both.clone()).unwrap().manner, Manner { call: true, interrupted: true });
-        assert_eq!(body("talk", serde_json::json!({"call": true})).unwrap().manner, Manner { call: true, interrupted: false });
+        assert_eq!(body("talk", both.clone()).unwrap().manner, Manner { call: true, interrupted: true, ..Default::default() });
+        assert_eq!(body("talk", serde_json::json!({"call": true})).unwrap().manner, Manner { call: true, ..Default::default() });
+        assert_eq!(body("talk", serde_json::json!({"call": true, "screen": "car"})).unwrap().manner.screen, Screen::Car);
+        assert_eq!(body("talk", serde_json::json!({"call": true, "screen": "moon"})).unwrap().manner.screen, Screen::Mac);
         assert_eq!(body("talk", serde_json::json!({})).unwrap().manner, Manner::default());
         assert_eq!(body("desk", both).unwrap().manner, Manner::default());
         assert!(body("talk", serde_json::json!({"call": "yes"})).is_err());

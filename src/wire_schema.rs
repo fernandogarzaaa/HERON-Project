@@ -538,9 +538,12 @@ pub struct CoreSettingsWire {
     pub model: String,
     pub key_source: String,
     pub conversations_expire_after_days: i64,
+    pub keep_working: bool,
     pub model_context_limit: i64,
     pub handoff_threshold: f64,
     pub organism_max_iterations: i64,
+    pub model_trouble: Option<String>,
+    pub switch_accounts: bool,
 }
 
 #[derive(Serialize, JsonSchema)]

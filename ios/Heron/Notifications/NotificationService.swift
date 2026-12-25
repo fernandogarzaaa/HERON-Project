@@ -1,5 +1,7 @@
+import HeronGlance
 import HeronPush
 import UserNotifications
+import WidgetKit
 
 /// Opens a sealed notification before the phone shows it. One that can't be opened keeps the words it
 /// came with, which say only to open Heron.
@@ -25,7 +27,16 @@ final class NotificationService: UNNotificationServiceExtension {
             content.categoryIdentifier = RingingNote.category
             content.sound = UNNotificationSound(named: UNNotificationSoundName(RingingNote.sound))
         }
+        tellWidgets(note)
         show(content)
+    }
+
+    /// The numbers for the widgets. A computer that didn't count, or didn't say when, changes nothing.
+    private func tellWidgets(_ note: PushNote) {
+        guard let working = note.working, let waiting = note.waiting, let at = note.at, let store = GlanceStore(), var glance = store.read(),
+              glance.hear(working: working, waiting: waiting, from: note.computer, at: Date(timeIntervalSince1970: at)) else { return }
+        store.write(glance)
+        WidgetCenter.shared.reloadAllTimelines()
     }
 
     override func serviceExtensionTimeWillExpire() {
