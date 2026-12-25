@@ -481,7 +481,7 @@ const HeronCharacters = (() => {
 
         // Life. A change of state starts with a small dip and a blink. At rest the eyes go first and the head follows, the weight moves from one leg
         // to the other, and now and then it ruffles, stretches or tilts its head. None of this shows a state, and none of it happens when `still`.
-        const calm = 1 - busy, roam = still ? 0 : clamp(calm + .45 * talk + .3 * fish + .25 * sip) * (1 - w.seat * .3); let blink = 0, ruffle = 0, stretch = 0, peek = 0, bu = 0;
+        const calm = 1 - busy, roam = still ? 0 : clamp(calm + .45 * talk + .3 * fish + .25 * sip + .22 * listen) * (1 - w.seat * .3); let blink = 0, ruffle = 0, stretch = 0, peek = 0, bu = 0;
         if (still) L.pose = pose; else {
           if (abs(t - L.at) > 20) { L.blink = t + between(.6, 2.4); L.twice = false; L.glance = t + between(1.5, 4); L.gaze = [0, 0]; L.darts = t + 1; L.shift = t + between(3, 7); L.idle = t + between(6, 11); L.bit = null; } L.at = t;
           if (L.pose !== pose) { if (L.pose !== null) { const soft = pose === 'sleep' || pose === 'slump' || pose === 'away'; push('squash', soft ? -.3 : -1.1); if (!soft) L.blink = min(L.blink, t); L.gaze = [0, 0]; L.glance = t + between(1.2, 3); L.bit = null; L.idle = t + between(7, 13); } L.pose = pose; }
@@ -493,7 +493,7 @@ const HeronCharacters = (() => {
           if (L.bit) { const len = { ruffle: 1, stretch: 2.3, peek: 1.9 }[L.bit]; bu = t - L.began; if (bu > len || calm < .6) { L.bit = null; L.idle = t + between(9, 20); } else { const e = (a, b) => smooth(0, a, bu) * (1 - smooth(len - b, len, bu)) * calm; if (L.bit === 'ruffle') ruffle = e(.12, .55); else if (L.bit === 'stretch') stretch = e(.75, .6); else peek = e(.28, .45) * L.way; } }
         }
         const gx = spring('gx', L.gaze[0], 1.5, .8, dt, still) * roam, gy = spring('gy', L.gaze[1], 1.5, .8, dt, still) * roam, ex = still ? 0 : (L.eye[0] * roam - gx) + L.dart[0] * (1 - sleep), ey = still ? 0 : (L.eye[1] * roam - gy) + L.dart[1] * (1 - sleep);
-        const lean = spring('lean', L.side * calm * (1 - w.seat), .9, .75, dt, still);
+        const lean = spring('lean', L.side * max(calm, .5 * listen) * (1 - w.seat), .9, .75, dt, still);
 
         // The whole body: hops, a lean, a crouch.
         let y = 0, squash = 0, spin = 0; const hop = (q, h) => { if (q <= 0 || q >= 1) return; if (q < .22) squash -= .075 * sin(q / .22 * Math.PI); else if (q < .78) { const z = (q - .22) / .56; y = h * 4 * z * (1 - z); squash += .05 * (1 - abs(z * 2 - 1)); } else squash -= .065 * sin((q - .78) / .22 * Math.PI); };
