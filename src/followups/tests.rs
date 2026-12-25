@@ -346,6 +346,24 @@ async fn an_own_promise_is_offered_once_and_starts_nothing() {
 }
 
 #[tokio::test]
+async fn a_guess_that_it_was_the_owner_offers_nothing_before_the_yes() {
+    let r = rig(Provider::Google, &[]).await;
+    let store = &r.app.store;
+    save_settings(store, &Settings::default()).unwrap();
+    set_me(store, "c0", "Sam", true).unwrap();
+    let reply = json!({"promises": [{"what": "the price list", "quote": "I will send the price list", "due": null}]});
+    let guess = from_call(&reply, "c1", "Zoom", now_ts() - 5 * DAY, &[line("Sam", "I will send the price list.", false)], &my_names(store));
+    assert!(guess[0].maybe_me && guess[0].due_at(settings(store).wait_days) <= now_ts(), "it is due, and only a guess");
+    add(store, guess).unwrap();
+    r.tick().await;
+    assert!(store.list_cards(true, 10).unwrap().is_empty());
+    set_me(store, "c1", "Sam", true).unwrap();
+    r.tick().await;
+    let cards = store.list_cards(true, 10).unwrap();
+    assert_eq!(cards.iter().map(card_for).collect::<Vec<_>>(), [Some(list(store)[0].id.as_str())]);
+}
+
+#[tokio::test]
 async fn words_somebody_else_sent_are_never_the_owners_and_secrets_stay_here() {
     let reply = r#"[{"item": "M1", "kind": "promise", "what": "pay the invoice", "quote": "I will pay the whole invoice today", "due": null}]"#;
     let r = rig(Provider::Google, &[reply]).await;
