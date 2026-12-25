@@ -258,7 +258,7 @@ pub fn sync_calendar_local(app: &App, events: Vec<LocalEvent>) -> Result<usize> 
     app.store.clear_knowledge("calendar_local")?;
     let mut kept = 0;
     for e in events.iter().filter(|e| !e.uid.is_empty() && !e.title.trim().is_empty()) {
-        let event = Event { uid: clip(&e.uid, 200), title: clip(e.title.trim(), 200), start: e.start, end: e.end, all_day: e.all_day, location: clip(e.location.trim(), 200), repeats: String::new(), organizer: String::new() };
+        let event = Event { uid: clip(&e.uid, 200), title: clip(e.title.trim(), 200), start: e.start, end: e.end, all_day: e.all_day, location: preview(&e.location, 200), repeats: String::new(), organizer: String::new() };
         let marker = if e.organizer_is_self { "\nOrganizer: self".to_string() } else { organizer_marker(&e.organizer, &[]) };
         let body = format!("When: {}{}{marker}", when_text(&event), if event.location.is_empty() { String::new() } else { format!("\nWhere: {}", event.location) });
         app.store.upsert_knowledge("calendar_local", &format!("{}@{}", event.uid, event.start), &event.title, &body, event.start)?;
@@ -1019,6 +1019,15 @@ mod tests {
         let flood: Vec<LocalEvent> = (0..=LOCAL_EVENT_LIMIT).map(|i| local_event(&i.to_string(), "e", now_ts())).collect();
         assert!(sync_calendar_local(&app, flood).is_err());
         assert_eq!(app.store.knowledge_count("calendar_local"), 1, "a refused sync changes nothing");
+    }
+
+    #[tokio::test]
+    async fn a_calendar_place_is_kept_on_one_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = app_with(ScriptedLlm::new(vec![]), dir.path()).await;
+        sync_calendar_local(&app, vec![LocalEvent { location: "Room 4\nSecond floor".into(), ..local_event("a", "Dentist", now_ts() + 60) }]).unwrap();
+        let body = &app.store.knowledge_of("calendar_local", false, 5).unwrap()[0].body;
+        assert!(body.lines().any(|l| l == "Where: Room 4 Second floor"), "{body}");
     }
 
     fn local_mail(id: &str, subject: &str, date: i64, account: &str) -> LocalMail {

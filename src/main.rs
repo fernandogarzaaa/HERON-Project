@@ -14,6 +14,7 @@ use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use zeroize::Zeroizing;
 
 #[derive(Parser)]
 #[command(name = "heron", version, about = "Heron — a local-first personal AI agent", long_about = None)]
@@ -162,6 +163,11 @@ enum Cmd {
         #[command(subcommand)]
         action: Option<InheritCmd>,
     },
+    /// Reports of Heron's own crashes: off until you turn them on, kept on this computer, sent only when you send one
+    CrashReports {
+        #[command(subcommand)]
+        action: Option<CrashReportsCmd>,
+    },
     /// Show how many tokens have been used, what is left and where the month is heading
     Usage,
     /// Serve Heron's memory and tasks to other apps over MCP (stdio)
@@ -171,10 +177,14 @@ enum Cmd {
         /// Where to write the copy (default: the `backups` folder inside Heron's home). Must not exist yet.
         #[arg(long)]
         to: Option<PathBuf>,
+        /// Make one encrypted .heronbackup file to move to another computer. It asks for a password (or
+        /// reads HERON_BACKUP_PASSWORD), and nobody can open the file without it.
+        #[arg(long = "move")]
+        move_: bool,
     },
     /// Replace Heron's data with a saved copy. Close Heron first. What is there now is saved before it is replaced.
     Restore {
-        /// The copy to restore (one made by `heron backup`, or one Heron made before an upgrade)
+        /// The copy to restore (one made by `heron backup`, with or without --move, or one Heron made before an upgrade)
         file: PathBuf,
     },
 }
@@ -195,6 +205,25 @@ enum InheritCmd {
     Off,
     /// At a usage limit, go on with another account at once (auto) or ask first (ask)
     OnLimit { choice: LimitChoice },
+}
+
+#[derive(Subcommand)]
+enum CrashReportsCmd {
+    /// List them (default)
+    List,
+    /// Print one, exactly as it is
+    Show { id: String },
+    /// Print one, and after your yes send it to Heron's makers
+    Send { id: String },
+    /// Keep a report when Heron crashes
+    On,
+    /// Keep no new ones
+    Off,
+    /// Delete one, or all of them
+    Delete {
+        /// A report's id, or "all"
+        id: String,
+    },
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -935,6 +964,52 @@ async fn repl(app: Arc<App>, mut session: Session) -> Result<()> {
     Ok(())
 }
 
+/// Needs no database: a Heron that crashes at start can still be asked for its reports.
+async fn crash_reports_cmd(cfg: &Config, action: &CrashReportsCmd) -> Result<()> {
+    use heron::crash_reports;
+    match action {
+        CrashReportsCmd::On => {
+            crash_reports::set_enabled(&cfg.home, true)?;
+            println!("Heron now keeps a small report on this computer when it crashes. It says where in Heron it went wrong, and holds no chats, files or keys.\nNothing is sent by itself. See the reports with `heron crash-reports`.");
+        }
+        CrashReportsCmd::Off => {
+            crash_reports::set_enabled(&cfg.home, false)?;
+            println!("Heron keeps no new crash reports. Delete the ones that are there with `heron crash-reports delete all`.");
+        }
+        CrashReportsCmd::List => {
+            let on = crash_reports::enabled(&cfg.home);
+            println!("{}", if on { "Crash reports are on. They stay on this computer." } else { "Crash reports are off. Turn them on with `heron crash-reports on`." });
+            for report in crash_reports::list(&cfg.home)? {
+                println!("{}  {}", report.id, report.title);
+            }
+        }
+        CrashReportsCmd::Show { id } => match crash_reports::one(&cfg.home, id)? {
+            Some(report) => print!("{}", report.text),
+            None => bail!("no crash report {id}"),
+        },
+        CrashReportsCmd::Send { id } => {
+            let Some(inbox) = crash_reports::inbox() else { bail!("this Heron has no place to send reports to") };
+            let Some(report) = crash_reports::one(&cfg.home, id)? else { bail!("no crash report {id}") };
+            if !std::io::stdin().is_terminal() {
+                bail!("sending a report needs your yes, so run this in a terminal");
+            }
+            print!("{}", report.text);
+            if confirm("Send exactly this to Heron's makers?")? {
+                crash_reports::send(&inbox, &report).await?;
+                println!("Sent. Thank you.");
+            }
+        }
+        CrashReportsCmd::Delete { id } if id == "all" => println!("Deleted {}.", crash_reports::delete_all(&cfg.home)?),
+        CrashReportsCmd::Delete { id } => {
+            if !crash_reports::delete(&cfg.home, id)? {
+                bail!("no crash report {id}");
+            }
+            println!("Deleted.");
+        }
+    }
+    Ok(())
+}
+
 fn inherit_cmd(app: &App, action: InheritCmd) -> Result<()> {
     use heron::inherit::{self, Stop};
     let cfg = app.cfg();
@@ -1288,6 +1363,7 @@ async fn main() {
             heron::tools::dev_server::kill_all();
             std::process::exit(0);
         }
+        heron::crash_reports::record_panic(info); // only when the owner turned that on
         usual(info);
     }));
     let outcome = real_main().await;
@@ -1300,15 +1376,18 @@ async fn main() {
 }
 
 /// Run a command that needs no running Heron (`init`, `doctor`, `backup`, `restore`, `providers`,
-/// `eval`). `None` for every other command.
+/// `crash-reports`, `eval`). `None` for every other command.
 async fn run_standalone(cfg: &Config, command: &Cmd) -> Option<Result<()>> {
     Some(match command {
         Cmd::Init => cfg.write_default().map(|path| println!("Config: {}\nSet your key with e.g. `export {}=...`, then run `heron`.", path.display(), cfg.llm.api_key_env)),
         Cmd::Doctor { clear_damaged_nevers: true } => clear_damaged_nevers(cfg),
         Cmd::Doctor { clear_damaged_nevers: false } => doctor(cfg).await,
-        Cmd::Backup { to } => backup(cfg, to.as_deref()),
+        Cmd::Backup { to, move_: false } => backup(cfg, to.as_deref()),
+        Cmd::Backup { to, move_: true } => backup_to_move(cfg, to.as_deref()),
+        Cmd::Restore { file } if heron::backup_file::is_backup_file(file) => restore_moved(cfg, file),
         Cmd::Restore { file } => restore(cfg, file),
         Cmd::Providers => providers(cfg).await,
+        Cmd::CrashReports { action } => crash_reports_cmd(cfg, action.as_ref().unwrap_or(&CrashReportsCmd::List)).await,
         Cmd::Service { action } => service_cmd(cfg, action),
         Cmd::Eval { neural } => {
             if *neural && !heron::embed::neural_built_in() {
@@ -1528,14 +1607,167 @@ fn backup(cfg: &Config, to: Option<&std::path::Path>) -> Result<()> {
     Ok(())
 }
 
+/// The password for a backup file: HERON_BACKUP_PASSWORD, or typed without showing it.
+fn backup_password(ask: &str) -> Result<Zeroizing<String>> {
+    match std::env::var("HERON_BACKUP_PASSWORD") {
+        Ok(p) if !p.is_empty() => Ok(Zeroizing::new(p)),
+        _ if !std::io::stdin().is_terminal() => bail!("there is no terminal to ask for the password in; set HERON_BACKUP_PASSWORD"),
+        _ => read_hidden(ask),
+    }
+}
+
+/// While this lives, the terminal does not show what is typed.
+#[cfg(unix)]
+struct HiddenTyping(libc::termios);
+
+#[cfg(unix)]
+impl HiddenTyping {
+    fn start() -> std::io::Result<Self> {
+        let mut now = std::mem::MaybeUninit::uninit();
+        // SAFETY: `now` is filled by tcgetattr before it is read, and both calls only touch the terminal.
+        unsafe {
+            if libc::tcgetattr(libc::STDIN_FILENO, now.as_mut_ptr()) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let before = now.assume_init();
+            let mut hidden = before;
+            hidden.c_lflag &= !libc::ECHO;
+            if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &hidden) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(Self(before))
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for HiddenTyping {
+    fn drop(&mut self) {
+        // SAFETY: puts back the settings read in `start`.
+        unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &self.0) };
+    }
+}
+
+/// While this lives, the console does not show what is typed.
+#[cfg(windows)]
+struct HiddenTyping(u32);
+
+#[cfg(windows)]
+impl HiddenTyping {
+    fn start() -> std::io::Result<Self> {
+        use windows_sys::Win32::System::Console::{GetConsoleMode, GetStdHandle, SetConsoleMode, ENABLE_ECHO_INPUT, STD_INPUT_HANDLE};
+        let mut before = 0;
+        // SAFETY: both calls only read and set the mode of this process's console.
+        unsafe {
+            let input = GetStdHandle(STD_INPUT_HANDLE);
+            if GetConsoleMode(input, &mut before) == 0 || SetConsoleMode(input, before & !ENABLE_ECHO_INPUT) == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        Ok(Self(before))
+    }
+}
+
+#[cfg(windows)]
+impl Drop for HiddenTyping {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Console::{GetStdHandle, SetConsoleMode, STD_INPUT_HANDLE};
+        // SAFETY: puts back the mode read in `start`.
+        unsafe { SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), self.0) };
+    }
+}
+
+/// One line from the terminal, not shown while it is typed.
+fn read_hidden(ask: &str) -> Result<Zeroizing<String>> {
+    eprint!("{ask}: ");
+    let mut line = Zeroizing::new(String::new());
+    let read = {
+        let _hidden = HiddenTyping::start().context("the terminal cannot hide what you type; set HERON_BACKUP_PASSWORD")?;
+        std::io::stdin().read_line(&mut line)
+    };
+    eprintln!();
+    read?;
+    Ok(Zeroizing::new(line.trim_end_matches(['\r', '\n']).to_string()))
+}
+
+/// `heron backup --move [--to <file>]`.
+fn backup_to_move(cfg: &Config, to: Option<&std::path::Path>) -> Result<()> {
+    use heron::backup_file as bf;
+    cfg.ensure_home()?;
+    let to = match to {
+        Some(to) => std::path::absolute(to)?,
+        None => heron::store::backup_dir(&cfg.db_path()).join(format!("heron-{}.{}", chrono::Local::now().format("%Y-%m-%d-%H%M%S"), bf::EXTENSION)),
+    };
+    let store = heron::store::Store::open(&cfg.db_path()).with_context(|| format!("opening {}", cfg.db_path().display()))?;
+    let password = backup_password("Password for the backup (at least 10 characters)")?;
+    if std::env::var_os("HERON_BACKUP_PASSWORD").is_none_or(|p| p.is_empty()) && read_hidden("The same password again")? != password {
+        bail!("the two passwords are not the same; nothing was saved");
+    }
+    let made = bf::create(cfg, &store, &to, &password)?;
+    println!("Saved {} to {}", holds(&made), to.display());
+    println!("Keep the password. Without it nobody can open the file, not even Heron.\n\nNot in the file:");
+    for line in bf::LEFT_OUT {
+        println!("  - {line}");
+    }
+    println!("\nOn the other computer: heron restore <the file>");
+    Ok(())
+}
+
+fn holds(m: &heron::backup_file::Manifest) -> String {
+    format!("{} conversation(s), {} memory item(s), {} agent(s), {} schedule(s) and {} skill(s)", m.conversations, m.memories, m.agents, m.schedules, m.skills)
+}
+
+/// `heron restore <file>` for a file made with `heron backup --move`.
+fn restore_moved(cfg: &Config, file: &std::path::Path) -> Result<()> {
+    use heron::backup_file as bf;
+    let password = backup_password("Password of the backup")?;
+    let made = bf::prepare(cfg, file, &password)?;
+    println!("The backup from {} is sound. It holds {}.", fmt_ts(made.created_at), holds(&made));
+    match bf::apply_pending(cfg) {
+        Some(report) => {
+            let restored = report.ok || bf::is_pending(&cfg.home);
+            for note in &report.notes {
+                println!("{note}");
+            }
+            if !restored {
+                bail!("nothing was restored");
+            }
+            if report.ok {
+                println!("Restored. Not in the file:");
+                for line in bf::LEFT_OUT {
+                    println!("  - {line}");
+                }
+            }
+            Ok(())
+        }
+        None => bail!("another Heron put the backup in place meanwhile"),
+    }
+}
+
+/// Put a prepared restore in place before anything opens the data. Says how it went on stderr: stdout
+/// may be read by a program.
+fn finish_restore(cfg: Config, reload: impl FnOnce() -> Result<Config>) -> Result<Config> {
+    let Some(report) = heron::backup_file::apply_pending(&cfg) else { return Ok(cfg) };
+    if report.ok {
+        eprintln!("heron: the backup is restored.");
+    }
+    for note in &report.notes {
+        eprintln!("heron: {note}");
+    }
+    reload()
+}
+
 async fn real_main() -> Result<()> {
     let cli = Cli::parse();
-    let mut cfg = Config::load()?.with_cli_overrides(cli.mode.as_deref(), cli.model.as_deref())?;
+    let load = || Config::load()?.with_cli_overrides(cli.mode.as_deref(), cli.model.as_deref());
+    let cfg = load()?;
+    heron::crash_reports::start(&cfg.home);
     let command = cli.command.unwrap_or(Cmd::Chat { cont: false, session: None });
 
     if let Some(done) = run_standalone(&cfg, &command).await {
         return done;
     }
+    let mut cfg = finish_restore(cfg, load)?;
 
     let uses_app_folder = matches!(command, Cmd::Serve { .. } | Cmd::Daemon | Cmd::McpServe);
     let workspace = match cli.workspace {
@@ -1759,7 +1991,7 @@ async fn real_main() -> Result<()> {
             // The rules are reloaded before each call, so a revoke or a "never" on another core holds.
             heron::mcp::serve_app(tokio::io::BufReader::new(tokio::io::stdin()), tokio::io::stdout(), &app, &ctx).await
         }
-        Cmd::Init | Cmd::Doctor { .. } | Cmd::Providers | Cmd::Eval { .. } | Cmd::Backup { .. } | Cmd::Restore { .. } | Cmd::Service { .. } => unreachable!(),
+        Cmd::Init | Cmd::Doctor { .. } | Cmd::Providers | Cmd::Eval { .. } | Cmd::Backup { .. } | Cmd::Restore { .. } | Cmd::Service { .. } | Cmd::CrashReports { .. } => unreachable!(),
     }
 }
 

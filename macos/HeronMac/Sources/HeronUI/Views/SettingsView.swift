@@ -21,6 +21,7 @@ public struct SettingsView: View {
             .task { await model.settings.load(); await model.persona.load() }
         }
         .environment(\.heronURLOpener, model.urlOpener)
+        .modifier(AsksBeforeOpeningLinks(opener: model.urlOpener))
         .environment(\.agentFaces, model.looks.shown)
     }
 }
@@ -105,6 +106,8 @@ private struct GeneralTab: View {
                     Text("Another Heron holds the phone connection.").font(HeronFont.callout).foregroundStyle(theme.ink2)
                 }
             }
+            MoveBackupView(store: model.moveBackup, restart: { model.restartCore?() })
+            CrashReportsView(store: model.crashReports)
         }
         .task { await model.settings.refreshLaunchAtLogin() }
     }

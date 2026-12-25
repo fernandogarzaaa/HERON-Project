@@ -86,6 +86,10 @@ public final class AppModel {
     public let inherit: InheritStore
     /// Conversations with their own copy of a project.
     public let copies: CopiesStore
+    /// Settings › General › Move to another Mac.
+    public let moveBackup: MoveBackupStore
+    /// Settings › General › Crash reports.
+    public let crashReports: CrashReportsStore
     public let phones: PhonesStore
     /// "Always ask" rules, opened from the Activity screen.
     public let askRules: AskRulesStore
@@ -191,6 +195,8 @@ public final class AppModel {
         office = OfficeStore(client: client, looks: looks)
         inherit = InheritStore(client: client)
         copies = CopiesStore(client: client)
+        moveBackup = MoveBackupStore(client: client)
+        crashReports = CrashReportsStore(client: client)
         phones = PhonesStore(client: client)
         askRules = AskRulesStore(client: client)
         memoryReview = MemoryReviewStore(client: client)

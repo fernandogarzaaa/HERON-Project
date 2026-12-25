@@ -590,7 +590,7 @@ thread_local! {
 }
 
 /// Name of the working folder a restore makes in Heron's home (see [`restore_keeping_nevers`]).
-const RESTORING_PREFIX: &str = ".restoring-";
+pub(crate) const RESTORING_PREFIX: &str = ".restoring-";
 
 /// Remove the working folders of restores that did not finish (Heron was stopped in the middle of
 /// one). Only with the config file lock held, as a restore holds it while its folder is in use.
@@ -4032,6 +4032,31 @@ mod tests {
         // The copy's own "never" rules are added; none is lifted.
         restore_keeping_nevers(&cfg, &own).unwrap();
         assert_eq!(nevers(), vec!["web_fetch:*", "shell:*sudo*", "write_file:*"]);
+    }
+
+    #[test]
+    fn a_copy_from_before_encryption_reads_after_a_restore() {
+        for fresh in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = Config { home: dir.path().join("h"), ..Config::default() };
+            cfg.ensure_home().unwrap();
+            if !fresh {
+                current_with(&cfg, &[]);
+            }
+            let old = copy_with(dir.path(), "old", &[]);
+            {
+                let db = rusqlite::Connection::open(&old).unwrap();
+                db.execute("INSERT INTO messages(session_id, json, created_at) SELECT id, ?, 1 FROM sessions", [r#"{"role":"user","content":"book the ferry"}"#]).unwrap();
+                db.execute_batch("PRAGMA user_version = 6;").unwrap();
+            }
+            restore_keeping_nevers(&cfg, &old).unwrap();
+            let stored: String = rusqlite::Connection::open(cfg.db_path()).unwrap().query_row("SELECT json FROM messages", [], |r| r.get(0)).unwrap();
+            assert!(stored.starts_with("enc1:"), "{stored}");
+            let store = Store::open(&cfg.db_path()).unwrap();
+            let id = store.list_sessions(10, true).unwrap().into_iter().find(|s| s.title == "old").unwrap().id;
+            let texts: Vec<_> = store.load_messages(&id).unwrap().iter().map(|m| m.text().to_string()).collect();
+            assert_eq!(texts, ["book the ferry"], "fresh home: {fresh}");
+        }
     }
 
     /// A copy to restore from, at `<dir>/<name>-copy.db`: one session titled `name`, and the given
