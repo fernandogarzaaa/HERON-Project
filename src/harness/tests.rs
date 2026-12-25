@@ -261,12 +261,15 @@ async fn a_harness_works_with_herons_tools_and_herons_approvals() {
         assert_eq!(messages.iter().map(|m| m.role.as_str()).collect::<Vec<_>>(), ["user", "assistant", "tool", "assistant"]);
         // The process of a finished turn is gone, although it would have stayed.
         let pid: i32 = pid.parse().unwrap();
-        let gone = (0..50).any(|_| {
-            std::thread::sleep(Duration::from_millis(40));
-            // A killed child that nobody has waited for yet still has an id, and no command line.
-            let ended = unsafe { libc::kill(pid, 0) } != 0;
-            ended || std::fs::read_to_string(format!("/proc/{pid}/cmdline")).is_ok_and(|c| c.is_empty())
-        });
+        let mut gone = false;
+        for _ in 0..50 {
+            // Not a blocking sleep: the runtime has to clear away the killed child, which keeps its id until then.
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            gone = unsafe { libc::kill(pid, 0) } != 0;
+            if gone {
+                break;
+            }
+        }
         assert!(gone);
     }
 }
