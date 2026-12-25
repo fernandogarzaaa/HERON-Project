@@ -281,6 +281,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func setVoice(_ voice: AgentVoice) async throws { try await current().setVoice(voice) }
     public func dryRunSchedule(id: Int) async throws -> ScheduleDryRun { try await current().dryRunSchedule(id: id) }
     public func scheduleRuns(id: Int, limit: Int) async throws -> [ScheduleRun] { try await current().scheduleRuns(id: id, limit: limit) }
+    public func setKeepWorking(_ on: Bool) async throws { try await current().setKeepWorking(on) }
     public func setConversationsExpireAfterDays(_ days: Int) async throws { try await current().setConversationsExpireAfterDays(days) }
     public func setReadRepliesAloud(_ on: Bool) async throws { try await current().setReadRepliesAloud(on) }
     public func setEspeakPath(_ path: String) async throws { try await current().setEspeakPath(path) }

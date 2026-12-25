@@ -46,6 +46,7 @@
   "fast_model": "",
   "handoff_threshold": 0.82,
   "home": "/tmp/heron-fixture/home",
+  "keep_working": false,
   "key_source": "none",
   "link_owner_verdict": false,
   "local_reviewer": false,

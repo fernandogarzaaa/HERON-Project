@@ -200,9 +200,17 @@ phone_host = "heron.example.com"
 
 ## Away from home
 
-At home the phone finds the Mac on your own network. To reach it from anywhere, install Tailscale on both and
-sign in with the same account, then open Heron on the phone once at home so it learns the new address. The
-Mac must be awake with Heron open.
+At home the phone finds the Mac on your own network. From anywhere else there are two ways, and the Mac must
+be awake with Heron open for both:
+
+- **Heron's relay**, with nothing to set up. While a phone is paired, or a code waits to be scanned, Heron keeps
+  one connection open to `heron-relay.heronpro.workers.dev`, and the phone comes in through it when it can't
+  find the Mac directly. What goes through is the phone's own HTTPS, which ends at your Mac: the relay sees
+  internet addresses, times and sizes, can't read or change anything, and keeps nothing. A phone paired with an
+  older Heron learns this way the next time it is opened at home. Name another relay with `phone_relay` under
+  `[server]`, or set it to `""` to use none.
+- **Tailscale.** Install it on both, sign in with the same account, and open Heron on the phone once at home so
+  it learns the new address.
 
 ## Notifications
 
