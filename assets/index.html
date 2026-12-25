@@ -1346,7 +1346,7 @@ function workFields(d, bots) {
   tries.type = 'number'; tries.min = 1; tries.max = 10; tries.value = had.tries || 3;
   const g = el('div', 'grid2'), left = field('Who leads the work', lead), right = field('Tries before it stops', tries), done = field('Done when this command passes', command);
   for (const why of new Set(d.harnesses.map(h => h.blocked).filter(Boolean))) left.append(el('small', '', why));
-  done.append(el('small', '', 'Heron runs it after work that changed something, with your usual permissions. Leave it empty for no check.')); g.append(left, right);
+  done.append(el('small', '', `Heron runs it after work that changed something, with your usual permissions. ${d.agent_check ? 'Leave it empty to use the bot’s.' : 'Leave it empty for no check.'}`)); g.append(left, right);
   const asked = () => JSON.stringify([lead.value, command.value.trim(), command.value.trim() ? Number(tries.value) : 0]), was = asked();
   return { nodes: [g, done], changed: () => asked() !== was, body: () => ({ harness: lead.value || null, check: command.value.trim() ? { command: command.value.trim(), tries: Number(tries.value) } : null }) };
 }

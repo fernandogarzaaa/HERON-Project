@@ -29,7 +29,7 @@ struct WorkFields: View {
                     if store.choice.check != nil {
                         Stepper("Up to \(store.tries) \(store.tries == 1 ? "try" : "tries")", value: $store.tries, in: WorkStore.tries).fixedSize()
                     }
-                    note("Heron runs it after work that changed something, with your usual permissions. Leave it empty for no check.")
+                    note("Heron runs it after work that changed something, with your usual permissions. \(settings.agentCheck == nil ? "Leave it empty for no check." : "Leave it empty to use the bot's.")")
                 }
             }
         }
