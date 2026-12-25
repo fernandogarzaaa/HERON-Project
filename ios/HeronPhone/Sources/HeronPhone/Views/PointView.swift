@@ -26,7 +26,8 @@ struct PointView: View {
             .foregroundStyle(Look.ink)
             .navigationTitle(things.isEmpty ? "Point at something" : "Ask \(model.name(of: agent))").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                // The camera brings a button of its own to close it.
+                ToolbarItem(placement: .cancellationAction) { if !showsCamera { Button("Cancel") { dismiss() } } }
                 // The owner picks one picture. The app sees no others, and needs no permission for it.
                 ToolbarItem(placement: .primaryAction) {
                     PhotosPicker(selection: $picked, matching: .images) { Image(systemName: "photo.on.rectangle") }.accessibilityLabel("Choose a photo")
@@ -50,11 +51,14 @@ struct PointView: View {
 
     // MARK: The camera
 
+    private var canPoint: Bool { UIImagePickerController.isSourceTypeAvailable(.camera) && ![.denied, .restricted].contains(AVCaptureDevice.authorizationStatus(for: .video)) }
+    private var showsCamera: Bool { things.isEmpty && !reading && canPoint }
+
     @ViewBuilder
     private var camera: some View {
         if reading {
             ProgressView("Reading the picture").frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if !UIImagePickerController.isSourceTypeAvailable(.camera) || [.denied, .restricted].contains(AVCaptureDevice.authorizationStatus(for: .video)) {
+        } else if !canPoint {
             ContentUnavailableView("The camera can't be used", systemImage: "camera", description: Text(problem ?? "Allow \(AppName.text) to use the camera in Settings, or choose a photo with the button above."))
         } else {
             Camera { image in
@@ -105,9 +109,10 @@ struct PointView: View {
                         .padding(.horizontal, 16).padding(.vertical, 12)
                         .background(Look.raised, in: .rect(cornerRadius: 22))
                     Button { ask(note) } label: {
-                        Image(systemName: "arrow.up").font(.body.weight(.bold)).foregroundStyle(Look.onAccent).frame(width: 46, height: 46).background(Look.accent, in: .circle)
+                        Image(systemName: "arrow.up").font(.body.weight(.bold)).frame(width: 46, height: 46)
+                            .foregroundStyle(empty ? Look.ink2 : Look.onAccent).background(empty ? Look.raised : Look.accent, in: .circle)
                     }
-                    .disabled(note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).accessibilityLabel("Send")
+                    .disabled(empty).accessibilityLabel("Send")
                 }
                 if model.sending != nil { ProgressView("Sending").frame(maxWidth: .infinity) }
                 Button("Take another picture") { things = [] }.fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 44)
@@ -117,6 +122,8 @@ struct PointView: View {
         }
         .scrollDismissesKeyboard(.interactively)
     }
+
+    private var empty: Bool { note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     private func ask(_ words: String) {
         typing = false
