@@ -1159,7 +1159,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func settings() async throws -> CoreSettings {
         try with { d in
             if let failure = d.settingsFailure { d.settingsFailure = nil; throw failure }
-            return CoreSettings(workspace: d.workspace, mode: d.mode, ruleNotices: d.ruleNotices,
+            var settings = CoreSettings(workspace: d.workspace, mode: d.mode, ruleNotices: d.ruleNotices,
                          allowSubscriptionUnattended: d.allowSubscriptionUnattended, connections: d.connections,
                          awareness: d.awareness, phoneConnected: false, cliModel: d.cliModel,
                          egress: d.egress, egressAllow: d.egressAllow, denyLocalPorts: d.denyLocalPorts, maxRepeats: d.maxRepeats,
@@ -1168,6 +1168,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
                          provider: d.providers.first(where: \.isActive)?.id ?? "http", baseURL: d.baseURL, model: d.httpModel,
                          keySource: d.apiKeySaved ? "saved" : "none",
                          conversationsExpireAfterDays: d.conversationsExpireAfterDays)
+            settings.switchAccounts = d.switchAccounts
+            return settings
         }
     }
 
