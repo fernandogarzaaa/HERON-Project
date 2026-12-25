@@ -223,7 +223,7 @@ public struct PlacePainter {
         if n % 3 == 0 { body.addRect(CGRect(x: x - 0.8 * u, y: top - 9 * u, width: 1.6 * u, height: 9 * u)) }
         if n % 4 == 1 { body.addRect(CGRect(x: x - wide * 0.3, y: top - 4 * u, width: wide * 0.6, height: 5 * u)) }
         ctx.fill(body, with: .color(color.color()))
-        let share = ["dawn": 0.25, "day": 0, "dusk": 0.6, "night": 0.62][hour] ?? 0
+        let share: Double = ["dawn": 0.25, "day": 0, "dusk": 0.6, "night": 0.62][hour] ?? 0
         let columns = max(2, Int((wide / (7 * u)).rounded())), rows = max(0, Int(high / (8 * u))), step = wide / Double(columns)
         var lit = Path(), dark = Path()
         for a in 0..<columns {
