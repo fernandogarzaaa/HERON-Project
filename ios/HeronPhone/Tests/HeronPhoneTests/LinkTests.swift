@@ -53,6 +53,17 @@ final class LinkTests: XCTestCase {
         XCTAssertFalse(PinnedTrust.matches(certificateDER: der, fingerprint: ""))
     }
 
+    /// As `get_today` in src/server/watchers.rs answers.
+    func testTodayIsReadWithItsMeetings() throws {
+        let today = try Wire.decode(Today.self, Data("""
+        {"events":["(invite) [Google Calendar] Design review — Thu 14:00","[Draft] Lunch — 12:30","Walk"],"due_tasks":[{"id":3,"title":"Write the invoice","due":"2026-12-24","overdue":false}],
+        "open_tasks":1,"heron_tasks":0,"waiting":0,"unconfirmed":0,"new_mail":2,"unread":0,"paused":false}
+        """.utf8))
+        XCTAssertEqual(today.events.map(\.title), ["Design review", "[Draft] Lunch", "Walk"])
+        XCTAssertEqual(today.dueTasks.map(\.title), ["Write the invoice"])
+        XCTAssertEqual(today.newMail, 2)
+    }
+
     func testAnEventStreamIsSplitOnlyAtNewLines() {
         var lines = EventLines()
         let text = ": keep-alive\n\nid: 7\ndata: {\"type\":\"text\",\"seq\":7,\"session_id\":\"s\",\"text\":\"one\u{2028}two\"}\n\ndata: not json\n\n"

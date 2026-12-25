@@ -11,10 +11,11 @@ let package = Package(
     ],
     dependencies: [
         .package(path: "../../shared/HeronAvatar"),
+        .package(path: "../../shared/HeronPlaces"),
     ],
     targets: [
         .target(name: "HeronPush"),
-        .target(name: "HeronPhone", dependencies: ["HeronPush", .product(name: "HeronAvatar", package: "HeronAvatar")]),
+        .target(name: "HeronPhone", dependencies: ["HeronPush", .product(name: "HeronAvatar", package: "HeronAvatar"), .product(name: "HeronPlaces", package: "HeronPlaces")], resources: [.copy("Voices")]),
         .testTarget(name: "HeronPhoneTests", dependencies: ["HeronPhone", "HeronPush"]),
     ]
 )

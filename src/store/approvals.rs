@@ -50,7 +50,7 @@ impl Store {
         let db = self.db();
         db.execute(
             "INSERT INTO approvals(ts, session_id, tool, args, summary, detail, risk, tainted, origin) VALUES (?,?,?,?,?,?,?,?,?)",
-            params![now_ts(), session_id, tool, self.seal_text(args), self.seal_text(summary), self.seal_text(detail), risk, tainted as i64, origin],
+            params![now_ts(), session_id, tool, self.seal_text(args)?, self.seal_text(summary)?, self.seal_text(detail)?, risk, tainted as i64, origin],
         )?;
         Ok(db.last_insert_rowid())
     }
@@ -106,7 +106,7 @@ impl Store {
 
     /// Put a claimed request back to waiting with a new card, when what it would do has changed.
     pub fn ask_again(&self, id: i64, risk: &str, summary: &str, detail: &str) -> Result<bool> {
-        let (summary, detail) = (self.seal_text(summary), self.seal_text(detail));
+        let (summary, detail) = (self.seal_text(summary)?, self.seal_text(detail)?);
         Ok(self.db().execute("UPDATE approvals SET status='new', risk=?, summary=?, detail=?, result=NULL WHERE id=? AND status='running'", params![risk, summary, detail, id])? == 1)
     }
 
@@ -123,7 +123,9 @@ impl Store {
 
 
     pub fn resolve_approval(&self, id: i64, status: &str, result: Option<&str>) -> Result<()> {
-        let result = result.map(|text| self.seal_text(text));
+        // The action has already run or been refused: the status is always written. A result that
+        // cannot be sealed is replaced by a note, never stored as plain text.
+        let result = result.map(|text| self.seal_text(text).unwrap_or_else(|_| super::AUDIT_TEXT_NOT_SAVED.to_string()));
         self.db().execute("UPDATE approvals SET status=?, result=? WHERE id=?", params![status, result, id])?;
         Ok(())
     }

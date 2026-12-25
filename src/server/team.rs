@@ -217,13 +217,14 @@ async fn turns(st: &Arc<super::ServerState>, chat: &str, run_id: &str, sink: &Ev
         was_tainted |= store.kv_read(&taint(sid))?.is_some();
     }
     let tainted = Arc::new(AtomicBool::new(was_tainted));
+    // A credential one bot read counts for all of them too: its post may repeat it.
     let mark = |tainted: &AtomicBool| -> Result<()> {
         if tainted.load(Ordering::SeqCst) {
             for sid in &sessions {
                 store.kv_set(&taint(sid), "1")?;
             }
         }
-        Ok(())
+        crate::egress::gate::share_secret_mark(store, &sessions)
     };
     mark(&tainted)?;
     loop {
@@ -346,6 +347,8 @@ async fn take_turn(
         session.seen_urls = seen_urls.clone();
         shared.extend(st.shared.lock().unwrap_or_else(|e| e.into_inner()).remove(&me.session).unwrap_or_default());
         session.shared = shared.clone();
+        // The owner's own team does what they asked. One HERON proposed does not count as that.
+        let _asked = (store.session_origin(&chat).as_deref() == Some("user")).then(|| crate::mcp::AskedTurn::begin(&me.session));
         let (events, flush) = bot_sink(sink, crate::team::heading(&me, &model));
         let result = agent.run_turn(&mut session, &input, &events).await;
         flush();
@@ -364,7 +367,7 @@ async fn take_turn(
             team.members[who].covering = Some(to.clone()).filter(|t| *t != me.account);
             crate::team::save(store, team)?;
             say(st, &chat, sink, &format!("{from} has reached its limit, so {} carries on with {}.", me.name, crate::team::account_name(store, &to)))?;
-        } else if retried {
+        } else if retried || crate::spending::is_stop(&e) {
             return Err(e.context(format!("{} could not go on", me.name)));
         } else {
             retried = true;

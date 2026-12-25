@@ -451,6 +451,8 @@ pub struct AgentConfig {
     /// Take an APFS snapshot of this Mac at the start of a run. Off until the owner turns it on.
     /// It does nothing on a computer that is not a Mac.
     pub run_snapshots: bool,
+    /// Write a small report on this computer when Heron crashes. Off until the owner turns it on. Nothing is sent.
+    pub crash_reports: bool,
     /// Agent Link: the camera, microphone and speakers at the desk. Off until the owner turns it on.
     /// While off, hands-free desk turns are refused and Talk turns carry no evidence.
     pub agent_link: bool,
@@ -715,6 +717,7 @@ impl Default for AgentConfig {
             wake_word: false,
             wake_phrase: "heron".into(),
             run_snapshots: false,
+            crash_reports: false,
             agent_link: false,
             link_owner_verdict: false,
             voice_engine: crate::voices::AgentVoice::default().engine,
@@ -1182,7 +1185,11 @@ impl Config {
         // macOS reports the same folder as /var and /private/var. The key must not change
         // between the path SQLite records and the path the caller used.
         let canonical = dunce::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
-        let home = canonical.as_path();
+        // A restore upgrades an older copy in a folder of its own, for the home around that folder.
+        let home = match canonical.file_name().zip(canonical.parent()) {
+            Some((name, around)) if name.to_string_lossy().starts_with(crate::app::RESTORING_PREFIX) => around,
+            _ => canonical.as_path(),
+        };
         // Held across the read so two first callers cannot each mint a key.
         let mut cache = DATABASE_KEYS.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(cached) = cache.get(home) {
@@ -2057,6 +2064,7 @@ local_reviewer = false               # when true, an allowed change or send beco
 wake_word = false                    # opt-in. The phrase is matched on this computer and never approves
 wake_phrase = "heron"
 run_snapshots = false                # Mac only: an APFS snapshot at the start of a run. Off until turned on
+crash_reports = false                # a small report on this computer when Heron crashes, for you to look at. Nothing is sent
 agent_link = false                   # Mac only: camera, microphone and speakers at the desk. Nothing spoken approves anything
 link_owner_verdict = false           # trust a verified voice; even then every spoken change or send asks at the desk
 # voice_engine = "kokoro"            # Heron's own voice: kokoro | pocket | system. Unset = Kokoro where this build has it, else the Mac's voice

@@ -36,6 +36,8 @@ public struct RootView: View {
             }
             notifier.onScreen = now == .active ? model.chosen : nil
         }
+        // Nobody touches the screen on a call, and a phone that locks itself would end it.
+        .onChange(of: call.isOn) { _, on in UIApplication.shared.isIdleTimerDisabled = on }
         // Asked once there is a computer that has something to say.
         .task(id: model.pushRelay) { if model.pushRelay != nil { await notifier.turnOn() } }
         .onChange(of: notifier.token, initial: true) { _, token in model.pushToken = token }

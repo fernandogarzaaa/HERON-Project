@@ -1,6 +1,7 @@
 import Foundation
 import OSLog
 import HeronAvatar
+import HeronPlaces
 import HeronPush
 import Observation
 
@@ -46,6 +47,8 @@ public final class PhoneModel {
     public private(set) var finished = Finished()
     /// How each agent looks, by id.
     public private(set) var looks: [String: AgentLook] = [:]
+    /// Where everyone lives.
+    public private(set) var place = HeronPlace()
     /// What each running conversation has done since the phone listens.
     public private(set) var steps: [String: [Step]] = [:]
     /// Jobs that finished while the owner could see it, for the lake to show, the oldest first.
@@ -85,6 +88,7 @@ public final class PhoneModel {
     @ObservationIgnored private let connect: @Sendable (Computer) -> any HeronLink
     @ObservationIgnored private var link: (any HeronLink)?
     @ObservationIgnored private var listening: Task<Void, Never>?
+    @ObservationIgnored private var fading: Task<Void, Never>?
     @ObservationIgnored private var lastSeq: Int?
 
     /// Where the chosen computer's notifications go through. Nil when it sends none.
@@ -145,6 +149,8 @@ public final class PhoneModel {
         (finished, knowsFinished, looks, steps, catches, reply, given) = (Finished(), false, [:], [:], [], nil, [:])
         (approving, digits) = (.off, nil)
         ring(nil)
+        // Kept here too, so the place is right before the computer answers.
+        place = settings.data(forKey: Self.placeKey(id)).flatMap { try? JSONDecoder().decode(HeronPlace.self, from: $0) } ?? HeronPlace()
         (ai, asksAI, allowedAI) = (nil, false, Set(settings.stringArray(forKey: Self.aiKey(id)) ?? []))
     }
 
@@ -161,6 +167,7 @@ public final class PhoneModel {
             pushKeys.forget(id)
             signer.forget(id)
             settings.removeObject(forKey: Self.aiKey(id))
+            settings.removeObject(forKey: Self.placeKey(id))
             enrolled.remove(id)
             // Without this it would go on sending what this phone can no longer read.
             Task { try? await old?.notify(at: nil) }
@@ -191,6 +198,7 @@ public final class PhoneModel {
 
     /// The app is out of sight: hang up. The computer goes on working.
     public func pause() {
+        fading?.cancel()
         listening?.cancel()
         listening = nil
         // The relay's addresses end after some weeks, so each time the app opens a new one is sent.
@@ -215,6 +223,7 @@ public final class PhoneModel {
             // Listening first, so nothing that happens while the rest loads is missed.
             let events = link.events(since: lastSeq)
             await refresh()
+            fading?.cancel()
             status = .awake
             pushRelay = hello.pushRelay
             follow(hello.approving ?? .off)
@@ -224,9 +233,20 @@ public final class PhoneModel {
             for try await event in events { await take(event) }
         } catch {
             if Task.isCancelled { return reached }
-            if case LinkError.notPaired(let why) = error { status = .notPaired(why) } else { status = .away(Self.describe(error)) }
+            if case LinkError.notPaired(let why) = error { status = .notPaired(why) } else { fade(Self.describe(error)) }
         }
         return reached
+    }
+
+    /// A line that breaks for a moment is mostly back in the next. Only after that the lake shows that nobody answers.
+    private func fade(_ why: String) {
+        guard status == .awake else { return status = .away(why) }
+        fading?.cancel()
+        fading = Task { [weak self, chosen] in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled, let self, self.chosen == chosen, self.status == .awake else { return }
+            self.status = .away(why)
+        }
     }
 
     /// The computer's name and addresses may have changed.
@@ -267,13 +287,15 @@ public final class PhoneModel {
         async let conversations = try? link.conversations()
         async let needs = try? link.needs()
         async let looks = try? link.looks()
-        let got = await (today, workers, conversations, needs, looks)
+        async let place = try? link.place()
+        let got = await (today, workers, conversations, needs, looks, place)
         guard isCurrent(link) else { return }
         if let v = got.0 { self.today = v }
         if let v = got.1 { self.workers = v }
         if let v = got.2 { self.conversations = v }
         if let v = got.3 { self.needs = v }
         if let v = got.4 { self.looks = v }
+        if let v = got.5 { live(in: v) }
         await loadRinging()
         await loadFinished()
         if let openID { await load(openID) }
@@ -440,15 +462,16 @@ public final class PhoneModel {
     @discardableResult
     public func send(_ words: String) async -> Bool {
         let asked = chosen
-        do { return try await deliver(words, to: nil) } catch {
+        do { return try await deliver(words, to: nil) != nil } catch {
             if chosen == asked { problem = Self.describe(error) }
             return false
         }
     }
 
-    private func deliver(_ words: String, to agent: String?) async throws -> Bool {
+    /// The conversation it went to, or nil when it did not go out.
+    private func deliver(_ words: String, to agent: String?) async throws -> String? {
         let text = words.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, sending == nil, let link, mayTalk() else { return false }
+        guard !text.isEmpty, sending == nil, let link, mayTalk() else { return nil }
         let from = openID
         sending = text
         defer { sending = nil }
@@ -457,7 +480,7 @@ public final class PhoneModel {
             openID = id
             await load(id)
         }
-        return true
+        return id
     }
 
     /// Give an agent something to do in a conversation of its own. The lake shows how it goes.
@@ -467,11 +490,11 @@ public final class PhoneModel {
         reply = nil
         await open(nil)
         do {
-            guard try await deliver(job, to: agent == "heron" ? nil : agent) else { return false }
-            if let openID, chosen == asked {
-                given[openID] = agent
+            guard let id = try await deliver(job, to: agent == "heron" ? nil : agent) else { return false }
+            if chosen == asked {
+                given[id] = agent
                 // A quick answer may be over already.
-                if transcript?.busy == false { await ended(openID) }
+                if openID == id, transcript?.busy == false { await ended(id) }
             }
             return true
         } catch {
@@ -534,11 +557,103 @@ public final class PhoneModel {
         }
     }
 
-    public func describe(_ words: String, agent: String) async -> Fitting? {
+    /// `look` is the one being tried on, when it isn't the saved one.
+    public func describe(_ words: String, agent: String, from look: AgentLook? = nil) async -> Fitting? {
         guard let link, mayTalk() else { return nil }
-        do { return try await link.describe(words, agent: agent, from: look(of: agent)) } catch {
+        do { return try await link.describe(words, agent: agent, from: look ?? self.look(of: agent)) } catch {
             if isCurrent(link) { problem = Self.describe(error) }
             return nil
+        }
+    }
+
+    // MARK: The place and the team
+
+    private static func placeKey(_ computer: String) -> String { "place-\(computer)" }
+
+    private func live(in new: HeronPlace) {
+        guard new != place else { return }
+        place = new
+        if let chosen, !isDemo { settings.set(try? JSONEncoder().encode(new), forKey: Self.placeKey(chosen)) }
+    }
+
+    /// Move everyone to another place. True when the computer kept it.
+    @discardableResult
+    public func settle(in place: HeronPlace) async -> Bool {
+        guard let link else { return false }
+        do {
+            try await link.settle(in: place)
+            if isCurrent(link) { live(in: place) }
+            return true
+        } catch {
+            if isCurrent(link) { problem = Self.describe(error) }
+            return false
+        }
+    }
+
+    public func imagine(_ words: String, from place: HeronPlace) async -> ImaginedPlace? {
+        guard let link, mayTalk() else { return nil }
+        do { return try await link.imagine(words, from: place) } catch {
+            if isCurrent(link) { problem = Self.describe(error) }
+            return nil
+        }
+    }
+
+    public func starters() async -> [Starter] {
+        guard let link else { return [] }
+        return (try? await link.starters()) ?? []
+    }
+
+    public func drawUp(_ words: String, from draft: BotDraft?) async -> DrawnBot? {
+        guard let link, mayTalk() else { return nil }
+        do { return try await link.drawUp(words, from: draft) } catch {
+            if isCurrent(link) { problem = Self.describe(error) }
+            return nil
+        }
+    }
+
+    /// Add a bot to the team. Its id, or nil when the computer did not take it.
+    public func add(_ bot: BotDraft) async -> String? {
+        guard let link else { return nil }
+        do {
+            let id = try await link.add(bot)
+            guard isCurrent(link) else { return nil }
+            looks[id] = bot.look
+            await loadWorkers()
+            return id
+        } catch {
+            if isCurrent(link) { problem = Self.describe(error) }
+            return nil
+        }
+    }
+
+    /// The models set up on the computer. An older Heron there has no such list, which `quietly` keeps to itself.
+    public func models(quietly: Bool = false) async -> ModelMenu? {
+        guard let link else { return nil }
+        do { return try await link.models() } catch {
+            if !quietly, isCurrent(link) { problem = Self.describe(error) }
+            return nil
+        }
+    }
+
+    /// Every model one account offers, or nil when it could not be asked.
+    public func models(of account: String) async -> [String]? {
+        guard let link else { return nil }
+        do { return try await link.models(of: account) } catch {
+            if isCurrent(link), !(error is CancellationError) { problem = Self.describe(error) }
+            return nil
+        }
+    }
+
+    /// Let a bot answer with another model. True when the computer changed it.
+    @discardableResult
+    public func switchModel(of bot: String, to pick: ModelPick) async -> Bool {
+        guard let link else { return false }
+        do {
+            try await link.switchModel(of: bot, to: pick)
+            return true
+        } catch {
+            if isCurrent(link) { problem = Self.describe(error) }
+            return false
         }
     }
 

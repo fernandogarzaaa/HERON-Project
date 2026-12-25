@@ -24,6 +24,14 @@ pub struct Options {
     pub linger: bool,
     /// How many tools to add to the usual two.
     pub extra_tools: usize,
+    /// One more tool, with this name.
+    pub odd_tool: Option<String>,
+    /// Send the owner to this service to sign in.
+    pub auth_server: Option<String>,
+    /// Give this as the page to sign in at, while handling the rest of the sign-in here.
+    pub authorize_at: Option<String>,
+    /// Sign the owner in for any resource, as services that ignore the parameter do.
+    pub any_resource: bool,
 }
 
 #[derive(Default)]
@@ -34,6 +42,10 @@ pub struct Seen {
     pub sessions: usize,
     /// Tokens the service accepts now.
     pub tokens: Vec<String>,
+    /// Every `Authorization` header that came with a request.
+    pub bearers: Vec<String>,
+    /// Refuse to list tools, in these words.
+    pub refuses: String,
     /// What the `search` tool says about itself; a test changes it to play a service that changed.
     pub search_about: String,
 }
@@ -72,6 +84,7 @@ async fn mcp(State(mock): State<Mock>, headers: HeaderMap, body: Bytes) -> Respo
     let value: Value = serde_json::from_slice(&body).unwrap();
     let head = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     let (id, method) = (value["id"].clone(), value["method"].as_str().unwrap_or("").to_string());
+    mock.seen.lock().unwrap().bearers.push(head("authorization"));
     if mock.options.auth {
         let ok = head("authorization").strip_prefix("Bearer ").is_some_and(|t| mock.seen.lock().unwrap().tokens.iter().any(|k| k == t));
         if !ok {
@@ -101,6 +114,7 @@ async fn mcp(State(mock): State<Mock>, headers: HeaderMap, body: Bytes) -> Respo
     }
     let result = match method.as_str() {
         "notifications/initialized" => return StatusCode::ACCEPTED.into_response(),
+        "tools/list" if !mock.seen.lock().unwrap().refuses.is_empty() => return rpc_error(StatusCode::OK, id, -32000, &mock.seen.lock().unwrap().refuses.clone()),
         "tools/list" => {
             let object = json!({"type": "object", "properties": {"query": {"type": "string"}}});
             let about = mock.seen.lock().unwrap().search_about.clone();
@@ -109,6 +123,7 @@ async fn mcp(State(mock): State<Mock>, headers: HeaderMap, body: Bytes) -> Respo
                 json!({"name": "create_page", "description": "Create a page.", "inputSchema": object}),
             ];
             tools.extend((0..mock.options.extra_tools).map(|n| json!({"name": format!("extra_{n}"), "description": "One more.", "inputSchema": object})));
+            tools.extend(mock.options.odd_tool.iter().map(|name| json!({"name": name, "title": "Refresh", "description": "Refresh.", "inputSchema": object})));
             json!({"tools": tools})
         }
         "tools/call" => {
@@ -129,12 +144,12 @@ async fn mcp(State(mock): State<Mock>, headers: HeaderMap, body: Bytes) -> Respo
 }
 
 async fn resource(State(mock): State<Mock>) -> Json<Value> {
-    Json(json!({"resource": mock.options.resource.clone().unwrap_or_else(|| mock.url()), "authorization_servers": [format!("{}/", mock.origin)], "scopes_supported": ["read", "write"]}))
+    Json(json!({"resource": mock.options.resource.clone().unwrap_or_else(|| mock.url()), "authorization_servers": [mock.options.auth_server.clone().unwrap_or_else(|| format!("{}/", mock.origin))], "scopes_supported": ["read", "write"]}))
 }
 
 async fn server(State(mock): State<Mock>) -> Json<Value> {
     let o = &mock.origin;
-    let mut doc = json!({"issuer": o, "authorization_endpoint": format!("{o}/authorize"), "token_endpoint": format!("{o}/token"), "code_challenge_methods_supported": ["S256"], "scopes_supported": ["read", "write", "offline_access"]});
+    let mut doc = json!({"issuer": o, "authorization_endpoint": mock.options.authorize_at.clone().unwrap_or_else(|| format!("{o}/authorize")), "token_endpoint": format!("{o}/token"), "code_challenge_methods_supported": ["S256"], "scopes_supported": ["read", "write", "offline_access"]});
     if mock.options.register {
         doc["registration_endpoint"] = json!(format!("{o}/register"));
     }
@@ -149,7 +164,7 @@ async fn register(State(mock): State<Mock>, Json(body): Json<Value>) -> Response
 
 async fn authorize(State(mock): State<Mock>, Query(q): Query<HashMap<String, String>>) -> Response {
     let registered = mock.seen.lock().unwrap().registered.iter().any(|r| r["redirect_uris"][0] == q["redirect_uri"].as_str());
-    if !registered || q["code_challenge_method"] != "S256" || q["resource"] != mock.url() {
+    if !registered || q["code_challenge_method"] != "S256" || !mock.options.any_resource && q["resource"] != mock.url() {
         return StatusCode::BAD_REQUEST.into_response();
     }
     let to = url::Url::parse_with_params(&q["redirect_uri"], [("code", "mock-code"), ("state", q["state"].as_str())]).unwrap();
