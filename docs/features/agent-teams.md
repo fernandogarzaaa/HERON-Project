@@ -63,7 +63,7 @@ team works until it is done, needs you, or reaches a limit (30 turns or 1.5
 million tokens).
 
 **You are in the chat.** Write at any time and the team reads it at its next turn.
-Start with `@Name` to ask one bot. Pictures, recordings and documents you attach
+Start with `@Name` or `Name,` to ask one bot. Pictures, recordings and documents you attach
 reach every bot, each in the form its model takes
 ([Talk and share](talk-and-share.md)). Stop halts all of them. Leaving the chat does
 not stop the team. If Heron restarts, the team waits for your next message, or goes on by itself with

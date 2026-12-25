@@ -5,7 +5,7 @@
 //! turns inside it.
 
 use super::*;
-use crate::agent::{Event, EventSink, Session};
+use crate::agent::{Event, EventSink, Origin, Session};
 use crate::accounts::SETTINGS;
 use crate::llm::Message;
 use crate::team::{Pick, Status, Step, Team};
@@ -26,12 +26,16 @@ fn failed(e: anyhow::Error) -> super::ApiError {
 /// words are then not taken as the owner's typing. With `copy` the team works in its own copy of the
 /// git project at that folder, which its chat owns; when one can't be made, no team is started.
 pub(crate) async fn start(st: &Arc<super::ServerState>, goal: &str, picks: Option<Vec<Pick>>, roles: Option<[usize; 4]>, owner_asked: bool, copy: Option<std::path::PathBuf>) -> Result<(String, String)> {
+    start_as(st, goal, picks, roles, if owner_asked { Origin::User } else { Origin::Proactive }, copy).await
+}
+
+async fn start_as(st: &Arc<super::ServerState>, goal: &str, picks: Option<Vec<Pick>>, roles: Option<[usize; 4]>, origin: Origin, copy: Option<std::path::PathBuf>) -> Result<(String, String)> {
     let cfg = st.app.cfg();
     let picks = match picks.filter(|p| !p.is_empty()) {
         Some(p) => p,
         None => crate::team::suggest(&cfg, &st.app.store)?,
     };
-    let team = crate::team::create(&cfg, &st.app.store, goal, &picks, roles, owner_asked)?;
+    let team = crate::team::create(&cfg, &st.app.store, goal, &picks, roles, origin)?;
     let note = match copy {
         Some(folder) => {
             let (state, team, goal) = (st.clone(), team.clone(), goal.to_string());
@@ -40,12 +44,15 @@ pub(crate) async fn start(st: &Arc<super::ServerState>, goal: &str, picks: Optio
         }
         None => None,
     };
-    st.app.store.audit(&team.session, "team.start", &team.members.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", "), if owner_asked { "user-local" } else { "accepted" }, "");
+    st.app.store.audit(&team.session, "team.start", &team.members.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", "), match origin { Origin::Proactive => "accepted", Origin::Phone => "phone", _ => "user-local" }, "");
+    if origin == Origin::Phone {
+        crate::team::note_phone(&st.app.store, &team.session, 0)?;
+    }
     st.app.store.append_message(&team.session, &Message::user(goal))?;
     if let Some(note) = note {
         save_post(st, &team.session, &format!("**Heron**\n\n{note}"))?;
     }
-    let run_id = launch(st, &team.session, None).ok_or_else(|| anyhow::anyhow!("The team is already working."))?;
+    let run_id = launch(st, &team.session, origin == Origin::Phone, None).ok_or_else(|| anyhow::anyhow!("The team is already working."))?;
     Ok((team.session, run_id))
 }
 
@@ -72,13 +79,17 @@ fn own_copy(st: &super::ServerState, team: &Team, folder: &std::path::Path, goal
     }
 }
 
-/// Start a run on the team's chat. None when one is going. `away` is set when the team goes on by
-/// itself: how long the chat was then. Until the owner writes after that, the background mode applies.
-fn launch(st: &Arc<super::ServerState>, chat: &str, away: Option<usize>) -> Option<String> {
+/// Start a run on the team's chat. None when one is going. `phone`: a phone asked, and is told when it ends.
+/// `away` is set when the team goes on by itself: how long the chat was then. Until the owner writes at the
+/// Mac after that, the background mode applies.
+fn launch(st: &Arc<super::ServerState>, chat: &str, phone: bool, away: Option<usize>) -> Option<String> {
     let run_id = crate::events::new_run_id();
     let mut running = st.running.lock().unwrap();
     if running.contains_key(chat) {
         return None;
+    }
+    if phone {
+        st.phones.note_run(&run_id);
     }
     st.app.publish_run_start(chat, &run_id);
     let handle = tokio::spawn(run(st.clone(), chat.to_string(), run_id.clone(), away));
@@ -87,13 +98,17 @@ fn launch(st: &Arc<super::ServerState>, chat: &str, away: Option<usize>) -> Opti
 }
 
 /// The owner wrote in a team chat. A working team gets it at its next turn; otherwise it sets the
-/// team to work again. Either way the answer is the run's event stream.
-pub(super) fn message(st: &Arc<super::ServerState>, chat: &str, text: &str, shared: Vec<crate::senses::Share>) -> std::result::Result<Response, super::ApiError> {
+/// team to work again. Either way the answer is the run's event stream. What a `phone` wrote
+/// holds every bot to the phone's ceiling from its next turn to the end of the run.
+pub(super) fn message(st: &Arc<super::ServerState>, chat: &str, text: &str, shared: Vec<crate::senses::Share>, phone: bool) -> std::result::Result<Response, super::ApiError> {
     let events = st.app.events.subscribe(None);
     let said = if shared.is_empty() { text.to_string() } else { format!("{text}\n\n{}", crate::senses::listing(&shared)) };
     let joined = {
         // Under the lock, so the run cannot end between looking for messages and this one.
         let running = st.running.lock().unwrap();
+        if phone {
+            crate::team::note_phone(&st.app.store, chat, 0)?;
+        }
         if !shared.is_empty() {
             // Each bot gets it at its next turn, in the form its own model takes.
             for member in crate::team::load(&st.app.store, chat)?.iter().flat_map(|t| &t.members) {
@@ -105,22 +120,29 @@ pub(super) fn message(st: &Arc<super::ServerState>, chat: &str, text: &str, shar
             }
         }
         st.app.store.append_message(chat, &Message::user(&said))?;
+        if phone {
+            crate::team::note_phone(&st.app.store, chat, 1)?;
+        }
         running.get(chat).map(|(run_id, _)| run_id.clone())
     };
     let mut opening = None;
     let run_id = match joined {
         Some(run_id) => {
+            if phone {
+                st.phones.note_run(&run_id);
+            }
             // This answer starts in the middle of a run, so it names the run itself.
             opening = Some(Ok(axum::response::sse::Event::default().data(json!({"type": "session", "id": chat, "session_id": chat, "run_id": run_id}).to_string())));
             st.app.events.publish(chat, &run_id, json!({"type": "team_message", "text": said}));
             run_id
         }
-        None => match launch(st, chat, None) {
+        None => match launch(st, chat, phone, None) {
             Some(run_id) => run_id,
             None => return Ok(super::chat::session_busy()),
         },
     };
-    let stream = super::chat::run_view(events, run_id).map(|item| Ok::<_, std::convert::Infallible>(super::chat::sse(&item)));
+    let st = st.clone();
+    let stream = super::chat::run_view(events, run_id).map(move |item| Ok::<_, std::convert::Infallible>(if phone { super::phones::told(&st, &item) } else { super::chat::sse(&item) }));
     Ok(Sse::new(futures_util::stream::iter(opening).chain(stream)).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))).into_response())
 }
 
@@ -177,7 +199,8 @@ fn resume(st: &Arc<super::ServerState>, team: &Team) -> Result<()> {
     store.kv_set(&resumes_key(chat), &serde_json::to_string(&times)?)?;
     save_post(st, chat, "**Heron**\n\nHeron restarted while the team was working, so the team goes on from here. The last turn may be half done: check what is already there before you repeat a step.")?;
     store.audit(chat, "team.resume", "after a restart", "", "");
-    launch(st, chat, Some(store.load_messages(chat)?.len()));
+    let phone = crate::team::phone_wrote_since(store, chat, team.began)?;
+    launch(st, chat, phone, Some(store.load_messages(chat)?.len()));
     Ok(())
 }
 
@@ -225,6 +248,11 @@ const MAX_WAKES: u32 = 20;
 /// The team's turns. With "Keep working while I'm away" on, an error that comes after the computer
 /// slept does not end them: the team waits for the network and goes on.
 async fn turns_through_sleep(st: &Arc<super::ServerState>, chat: &str, run_id: &str, sink: &EventSink, mut away: Option<usize>) -> Result<String> {
+    if let (None, Some(mut team)) = (away, crate::team::load(&st.app.store, chat)?) {
+        // The owner's messages from here on are this run's to answer, however often it is interrupted.
+        team.began = team.answered;
+        crate::team::save(&st.app.store, &team)?;
+    }
     let mut since = Moment::now();
     let (mut wakes, mut tries) = (0, AFTER_SLEEP.len());
     loop {
@@ -354,8 +382,11 @@ async fn turns(st: &Arc<super::ServerState>, chat: &str, run_id: &str, sink: &Ev
         // The chat as saved: it holds the owner's newest words and the addresses they typed.
         let talk = Session::load(store, chat)?;
         let said = talk.messages.iter().skip(team.answered).rev().find(|m| m.role == "user").map(|m| m.text().to_string());
-        if away.is_some_and(|left| talk.messages.iter().skip(left).any(|m| m.role == "user")) {
-            *away = None;
+        if let Some(left) = *away {
+            // The owner is back when they write at the Mac. A message from the phone leaves the background mode on.
+            if talk.messages.iter().skip(left).any(|m| m.role == "user") && !crate::team::phone_wrote_since(store, chat, left)? {
+                *away = None;
+            }
         }
         let (who, step) = team.next(said.as_deref());
         if said.is_some() {
@@ -477,8 +508,16 @@ async fn take_turn(
         session.seen_urls = seen_urls.clone();
         shared.extend(st.shared.lock().unwrap_or_else(|e| e.into_inner()).remove(&me.session).unwrap_or_default());
         session.shared = shared.clone();
+        // Looked up after everything this turn is given was taken, so nothing a phone sent is missed.
+        let phone = crate::team::phone_wrote_since(store, &chat, team.began)?;
+        if phone {
+            // A team's bots have the Mac's own standing in the egress checks, so they ask, whatever
+            // ceiling is saved for the phone.
+            agent.policy = if away { st.app.away_policy_for_phone() } else { st.app.channel_policy(crate::permissions::PHONE_CALL) };
+            agent.policy.set_mode(crate::permissions::cap_mode(agent.policy.mode(), Mode::Ask));
+        }
         // The owner's own team does what they asked. One HERON proposed does not count as that.
-        let _asked = (store.session_origin(&chat).as_deref() == Some("user")).then(|| crate::mcp::AskedTurn::begin(&me.session));
+        let _asked = (!phone && store.session_origin(&chat).as_deref() == Some("user")).then(|| crate::mcp::AskedTurn::begin(&me.session));
         let (events, flush) = bot_sink(sink, crate::team::heading(&me, &model));
         let result = agent.run_turn(&mut session, &input, &events).await;
         flush();
@@ -489,14 +528,14 @@ async fn take_turn(
         };
         let why = format!("{e:#}");
         if crate::accounts::limit_from_error(&why, chrono::Local::now()).is_some() {
-            let from = crate::team::account_name(store, me.current_account());
+            let from = crate::team::spoken_account(store, me.current_account());
             let Some(to) = crate::team::stand_in(&st.app.cfg(), store, team, who) else {
                 anyhow::bail!("{} has reached the limit of {from}, and no other model account can take over now. Add one, or write here once the limit is over.", me.name);
             };
             crate::accounts::bind_session(store, &me.session, &to)?;
             team.members[who].covering = Some(to.clone()).filter(|t| *t != me.account);
             crate::team::save(store, team)?;
-            say(st, &chat, sink, &format!("{from} has reached its limit, so {} carries on with {}.", me.name, crate::team::account_name(store, &to)))?;
+            say(st, &chat, sink, &format!("{from} has reached its limit, so {} carries on with {}.", me.name, crate::team::spoken_account(store, &to)))?;
         } else if retried || crate::spending::is_stop(&e) {
             return Err(e.context(format!("{} could not go on", me.name)));
         } else {
@@ -563,6 +602,44 @@ async fn start_team(State(st): super::S, Json(b): Json<TeamBody>) -> std::result
     Ok((StatusCode::CREATED, Json(json!({"session_id": session_id, "run_id": run_id}))))
 }
 
+/// What a phone asks a team for. The folder and the roles are chosen at the Mac.
+#[derive(Deserialize)]
+pub(super) struct PhoneTeam {
+    goal: String,
+    /// Who works on it: ids of saved agents, or `heron`.
+    agents: Vec<String>,
+}
+
+/// Start a team from a paired phone. Its bots are held to the phone's ceiling.
+pub(super) async fn start_from_phone(State(st): super::S, Json(b): Json<PhoneTeam>) -> std::result::Result<(StatusCode, Json<Value>), super::ApiError> {
+    let goal = b.goal.trim();
+    if goal.is_empty() {
+        return Err(super::bad("Say what the team should do."));
+    }
+    if crate::risk_notice::blocks(&st.app.store) {
+        return Err(super::ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
+    }
+    let mut picks: Vec<Pick> = vec![];
+    for id in b.agents {
+        let pick = if id == "heron" { Pick { agent: None, account: Some(SETTINGS.into()) } } else { Pick { agent: Some(id), account: None } };
+        if !picks.contains(&pick) {
+            picks.push(pick);
+        }
+    }
+    let size = crate::team::MIN_MEMBERS..=crate::team::MAX_MEMBERS;
+    if !size.contains(&picks.len()) {
+        return Err(super::bad(&format!("Pick {} to {} bots.", size.start(), size.end())));
+    }
+    let (session_id, run_id) = start_as(&st, goal, Some(picks), None, Origin::Phone, None).await.map_err(|e| match e.to_string().as_str() {
+        "unknown_agent" => failed(e),
+        _ => {
+            eprintln!("heron: a team asked for from the phone was not started: {}", crate::util::redact_secrets(&format!("{e:#}")));
+            super::ApiError(StatusCode::CONFLICT, "Your computer couldn't start this team. Check there that each bot's model is ready.".into())
+        }
+    })?;
+    Ok((StatusCode::CREATED, Json(json!({"session_id": session_id, "run_id": run_id}))))
+}
+
 fn team_json(st: &super::ServerState, mut team: Team) -> Value {
     let busy = st.running.lock().unwrap().contains_key(&team.session);
     // A run that was stopped, or a Heron that quit, leaves "working" behind.
@@ -570,12 +647,19 @@ fn team_json(st: &super::ServerState, mut team: Team) -> Value {
         team.status = Status::Stopped;
     }
     let (cfg, store) = (st.app.cfg(), &st.app.store);
+    let agents = crate::agents::list(store).unwrap_or_default();
     let so_far = busy.then(|| st.app.events.text_since(&team.session, team.turn_after));
     let members: Vec<Value> = team
         .members
         .iter()
         .map(|m| {
-            json!({"name": m.name, "agent": m.agent, "roles": m.roles, "model": crate::team::model_of(&cfg, store, m), "account": m.current_account(),
+            let character = super::office::character(m);
+            let look = match agents.iter().find(|a| a.id == character) {
+                Some(agent) => agent.look(),
+                None if character == "heron" => crate::looks::heron(store),
+                None => crate::looks::Look::from_seed(&m.name),
+            };
+            json!({"name": m.name, "agent": m.agent, "character": character, "look": look, "roles": m.roles, "model": crate::team::model_of(&cfg, store, m), "account": m.current_account(),
                 "account_name": crate::team::account_name(store, m.current_account()), "standing_in": m.covering.is_some()})
         })
         .collect();
@@ -584,20 +668,49 @@ fn team_json(st: &super::ServerState, mut team: Team) -> Value {
         "turn_text": so_far.as_ref().map(|s| &s.0), "seq": so_far.as_ref().map(|s| s.1), "members": members, "tasks": team.tasks})
 }
 
-async fn get_team(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
-    let team = crate::team::load(&st.app.store, &id)?.ok_or_else(|| super::ApiError(StatusCode::NOT_FOUND, "That is not a team's chat.".into()))?;
-    Ok(Json(team_json(&st, team)))
+/// A member's name for a phone. Teams from before could name one after its account.
+pub(super) fn short_name(st: &super::ServerState, member: &crate::team::Member) -> String {
+    if member.agent.is_some() || crate::accounts::plain(&member.name).is_some() {
+        return member.name.clone();
+    }
+    crate::team::spoken_account(&st.app.store, &member.account)
+}
+
+/// What a phone is told about a team: who is in it, what each does, and how far they are. Not the accounts
+/// they work with or where their files are.
+fn for_phone(st: &super::ServerState, team: Team) -> Value {
+    let names: Vec<(String, String)> = team.members.iter().map(|m| (m.name.clone(), short_name(st, m))).collect();
+    let short = |name: &Value| names.iter().find(|(own, _)| name == own.as_str()).map_or("", |(_, short)| short);
+    let whole = team_json(st, team);
+    let list = |field: &str| whole[field].as_array().cloned().unwrap_or_default();
+    let members: Vec<Value> = list("members").iter().map(|m| json!({"name": short(&m["name"]), "character": m["character"], "look": m["look"], "roles": m["roles"]})).collect();
+    let tasks: Vec<Value> = list("tasks").iter().map(|t| json!({"id": t["id"], "title": t["title"], "owner": short(&t["owner"]), "state": t["state"]})).collect();
+    json!({"session_id": whole["session_id"], "title": whole["title"], "status": whole["status"], "busy": whole["busy"], "turn": whole["turn"], "members": members, "tasks": tasks})
+}
+
+pub(super) async fn get_for_phone(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
+    Ok(Json(for_phone(&st, team_of(&st, &id)?)))
+}
+
+pub(super) async fn list_for_phone(State(st): super::S) -> super::ApiResult {
+    Ok(Json(json!({"teams": all_teams(&st)?.into_iter().map(|team| for_phone(&st, team)).collect::<Vec<_>>()})))
+}
+
+fn team_of(st: &super::ServerState, id: &str) -> std::result::Result<Team, super::ApiError> {
+    crate::team::load(&st.app.store, id)?.ok_or_else(|| super::ApiError(StatusCode::NOT_FOUND, "That is not a team's chat.".into()))
 }
 
 /// Every team, the one that changed last first.
+fn all_teams(st: &super::ServerState) -> Result<Vec<Team>> {
+    Ok(st.app.store.list_sessions(500, false)?.iter().filter_map(|s| crate::team::load(&st.app.store, &s.id).ok().flatten()).collect())
+}
+
+async fn get_team(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
+    Ok(Json(team_json(&st, team_of(&st, &id)?)))
+}
+
 async fn list_teams(State(st): super::S) -> super::ApiResult {
-    let mut teams = vec![];
-    for s in st.app.store.list_sessions(500, false)? {
-        if let Ok(Some(team)) = crate::team::load(&st.app.store, &s.id) {
-            teams.push(team_json(&st, team));
-        }
-    }
-    Ok(Json(json!({"teams": teams})))
+    Ok(Json(json!({"teams": all_teams(&st)?.into_iter().map(|team| team_json(&st, team)).collect::<Vec<_>>()})))
 }
 
 // ---------- the skill check ----------

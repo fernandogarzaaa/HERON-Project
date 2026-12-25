@@ -279,6 +279,8 @@ fn router(st: Arc<super::ServerState>) -> Router {
         .route("/today", get(super::watchers::get_today))
         .route("/office", get(super::office::get_office))
         .route("/jobs/finished", get(super::office::finished))
+        .route("/teams", get(super::team::list_for_phone).post(super::team::start_from_phone))
+        .route("/teams/{id}", get(super::team::get_for_phone))
         .route("/looks", get(super::looks::list))
         .route("/looks/{id}", post(super::looks::wear))
         .route("/looks/{id}/describe", post(super::looks::describe))
@@ -431,6 +433,32 @@ struct Since {
     since: Option<u64>,
 }
 
+/// What went wrong in a team's run, for a phone. The computer's own words can name an account or a server.
+pub(super) const TEAM_FAILED: &str = "The team had to stop. Your computer shows why. Write here to let it go on.";
+
+/// An event as a phone gets it.
+pub(super) fn told(st: &super::ServerState, item: &Item) -> axum::response::sse::Event {
+    match item {
+        Item::Event(e) if e.kind() == "error" && crate::team::is_team(&st.app.store, &e.session_id) => {
+            let told = json!({"type": "error", "message": TEAM_FAILED, "seq": e.seq, "session_id": e.session_id, "run_id": e.run_id});
+            axum::response::sse::Event::default().id(e.seq.to_string()).data(told.to_string())
+        }
+        Item::Event(e) if e.kind() == "team_turn" => {
+            let mut told = e.envelope();
+            if let Some(turn) = told.as_object_mut() {
+                turn.remove("account");
+                turn.remove("model");
+                let team = crate::team::load(&st.app.store, &e.session_id).ok().flatten();
+                if let Some(who) = team.as_ref().and_then(|t| t.members.iter().find(|m| turn["bot"] == m.name.as_str())) {
+                    turn.insert("bot".into(), json!(super::team::short_name(st, who)));
+                }
+            }
+            axum::response::sse::Event::default().id(e.seq.to_string()).data(told.to_string())
+        }
+        _ => super::chat::sse(item),
+    }
+}
+
 #[derive(Deserialize)]
 struct Answered {
     id: String,
@@ -450,12 +478,12 @@ async fn answer_ask(State(st): super::S, axum::Extension(phone): axum::Extension
 async fn events(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>, Query(q): Query<Since>) -> Response {
     let open = crate::reach::for_home(&st.app.cfg().home).open(&phone.id);
     let asks = futures_util::stream::unfold(open, |mut open| async move { open.next().await.map(|ask| (Ok(SseEvent::default().data(ask.to_string())), open)) });
-    let stream = st.app.events.subscribe(q.since).into_stream().filter_map(|item| {
+    let stream = st.app.events.subscribe(q.since).into_stream().filter_map(move |item| {
         let wanted = match &item {
             Item::Event(e) => PHONE_EVENTS.contains(&e.kind()),
             Item::Resync { .. } => true,
         };
-        std::future::ready(wanted.then(|| Ok::<_, std::convert::Infallible>(super::chat::sse(&item))))
+        std::future::ready(wanted.then(|| Ok::<_, std::convert::Infallible>(told(&st, &item))))
     });
     // Ends with the first of the two to end, so a phone that has to load again does.
     let stream = futures_util::stream::select(stream.map(Some).chain(futures_util::stream::once(std::future::ready(None))), asks.map(Some)).take_while(|e| std::future::ready(e.is_some())).filter_map(std::future::ready);
@@ -602,7 +630,7 @@ pub(super) mod tests {
     async fn the_door_serves_a_paired_phone_and_only_what_is_meant_for_one() {
         let mac = mac(vec![], |_| {}).await;
         let phone = mac.pair().await;
-        for path in ["/phone", "/today", "/office", "/jobs/finished", "/looks", "/place", "/team/starters", "/team/models", "/voices", "/sessions", "/approvals", "/approvals/live"] {
+        for path in ["/phone", "/teams", "/today", "/office", "/jobs/finished", "/looks", "/place", "/team/starters", "/team/models", "/voices", "/sessions", "/approvals", "/approvals/live"] {
             assert_eq!(phone.send("GET", path, Value::Null).await.status(), 200, "{path}");
             for key in ["", "mac-token", "x"] {
                 assert_eq!(mac.call("GET", path, key, Value::Null).await.status(), 401, "{path} with {key:?}");
@@ -929,6 +957,194 @@ pub(super) mod tests {
         assert_eq!(jobs["latest"][0]["agent"], "heron");
     }
 
+    const FINISH: &str = "Ready.\n```team\n{\"finish\": true}\n```";
+
+    /// Two saved agents, and a Mac where nothing asks.
+    async fn team_mac(replies: Vec<Message>) -> Mac {
+        let mac = mac(replies, |c| c.permissions.mode = "yolo".into()).await;
+        mac.st.app.store.set_channel_ceiling(crate::permissions::PHONE_CALL, "yolo").unwrap();
+        for name in ["Willow", "Pip"] {
+            crate::agents::create(&mac.st.app.store, name, "", "yolo", vec![name.into()]).unwrap();
+        }
+        mac
+    }
+
+    async fn stopped(phone: &Paired<'_>, chat: &str) -> Value {
+        for _ in 0..500 {
+            let team = phone.json("GET", &format!("/teams/{chat}"), Value::Null).await;
+            if team["busy"] == false {
+                return team;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the team never stopped");
+    }
+
+    /// What waits for an answer now, once something does.
+    async fn asked(mac: &Mac, phone: &Paired<'_>) -> Value {
+        wait_for("a bot asks", || !mac.st.approvals.lock().unwrap().is_empty()).await;
+        phone.json("GET", "/approvals/live", Value::Null).await[0].clone()
+    }
+
+    #[tokio::test]
+    async fn a_team_from_the_phone_asks_first_even_where_the_mac_never_does() {
+        let mac = team_mac(vec![write("a.txt"), Message::assistant(FINISH), write("b.txt"), Message::assistant(FINISH), write("c.txt"), Message::assistant(FINISH)]).await;
+        let phone = mac.pair().await;
+        // Only the goal and the bots are read.
+        let made = phone.json("POST", "/teams", json!({"goal": " Write a ", "agents": ["willow", "heron", "willow"], "copy": true, "folder": "/", "roles": {"lead": 1, "builder": 1, "reviewer": 0, "researcher": 1}, "mode": "yolo"})).await;
+        let chat = made["session_id"].as_str().unwrap();
+        assert_eq!(mac.st.app.store.session_origin(chat).as_deref(), Some("phone"));
+        let ask = asked(&mac, &phone).await;
+        assert!(!mac.st.app.workspace.join("a.txt").exists());
+        assert_eq!(phone.send("POST", "/approve", json!({"id": ask["id"], "decision": "always"})).await.status(), 403);
+        assert_eq!(phone.send("POST", "/approve", json!({"id": ask["id"], "decision": "once"})).await.status(), 200);
+        let team = stopped(&phone, chat).await;
+        assert!(mac.st.app.workspace.join("a.txt").exists());
+        assert!(crate::project_copy::of(&mac.st.app.store, chat).unwrap().is_none(), "no folder is taken from a phone");
+        let seen: Vec<_> = team["members"].as_array().unwrap().iter().map(|m| (m["name"].as_str().unwrap(), m["character"].as_str().unwrap(), m["look"]["body"].is_string())).collect();
+        assert_eq!(seen, [("Willow", "willow", true), ("Heron's model", "heron", true)]);
+        assert_eq!(phone.json("GET", "/teams", Value::Null).await["teams"][0]["session_id"], chat);
+
+        // A message is held the same way, whoever it calls.
+        let (events, answers) = phone.chat(json!({"message": "Heron's model, write b", "session_id": chat}), "deny").await;
+        assert_eq!(answers, [200], "{events:?}");
+        let turn = events.iter().find(|e| e["type"] == "team_turn").unwrap();
+        assert_eq!(turn["bot"], "Heron's model");
+        assert!(turn.get("account").is_none() && turn.get("model").is_none(), "{turn}");
+        assert!(!mac.st.app.workspace.join("b.txt").exists());
+
+        // Work asked for at the Mac afterwards goes by the Mac's own settings again.
+        drop(super::super::team::message(&mac.st, chat, "write c", vec![], false));
+        stopped(&phone, chat).await;
+        assert!(mac.st.app.workspace.join("c.txt").exists());
+    }
+
+    /// A team at work on something from the Mac drops to the phone's ceiling once a phone has a say.
+    #[tokio::test]
+    async fn a_phone_message_holds_the_rest_of_a_macs_team_run() {
+        let slow = ScriptedLlm::tool_call("shell", json!({"command": "sleep 1"}));
+        let mac = team_mac(vec![slow, Message::assistant("Started."), write("a.txt"), Message::assistant(FINISH), Message::assistant(FINISH)]).await;
+        let phone = mac.pair().await;
+        let picks = ["willow", "pip"].map(|id| crate::team::Pick { agent: Some(id.into()), account: None }).to_vec();
+        let (chat, _) = super::super::team::start(&mac.st, "Go", Some(picks), None, true, None).await.unwrap();
+        let said = phone.send("POST", "/chat", json!({"message": "write a", "session_id": chat})).await;
+        assert_eq!(said.status(), 200);
+        let ask = asked(&mac, &phone).await;
+        assert_eq!(ask["session_id"], chat.as_str());
+        assert!(!mac.st.app.workspace.join("a.txt").exists());
+        assert_eq!(phone.send("POST", "/approve", json!({"id": ask["id"], "decision": "deny"})).await.status(), 200);
+        stopped(&phone, &chat).await;
+        assert!(!mac.st.app.workspace.join("a.txt").exists());
+    }
+
+    /// Leaves the team as a Heron that quits in the middle does, and starts it again as the next one would.
+    async fn cut_off_and_resume(mac: &Mac, chat: &str) {
+        let mut team = crate::team::load(&mac.st.app.store, chat).unwrap().unwrap();
+        team.status = crate::team::Status::Working;
+        crate::team::save(&mac.st.app.store, &team).unwrap();
+        super::super::team::resume_cut_off(mac.st.clone()).await;
+    }
+
+    #[tokio::test]
+    async fn a_team_from_the_phone_still_asks_when_it_goes_on_after_a_restart() {
+        let mac = team_mac(vec![Message::assistant(FINISH), write("a.txt"), Message::assistant(FINISH)]).await;
+        mac.st.app.set_cfg_for_test(|c| (c.agent.keep_working, c.permissions.daemon_mode) = (true, "yolo".into()));
+        let phone = mac.pair().await;
+        let made = phone.json("POST", "/teams", json!({"goal": "Write a", "agents": ["willow", "pip"]})).await;
+        let chat = made["session_id"].as_str().unwrap();
+        stopped(&phone, chat).await;
+        cut_off_and_resume(&mac, chat).await;
+        let ask = asked(&mac, &phone).await;
+        assert_eq!(phone.send("POST", "/approve", json!({"id": ask["id"], "decision": "deny"})).await.status(), 200);
+        stopped(&phone, chat).await;
+        assert!(!mac.st.app.workspace.join("a.txt").exists());
+    }
+
+    /// The owner left a background mode that changes nothing. Words from the phone don't loosen it.
+    #[tokio::test]
+    async fn a_phone_message_leaves_the_background_mode_on() {
+        let mac = team_mac(vec![Message::assistant(FINISH), write("a.txt"), Message::assistant("Started."), write("b.txt"), Message::assistant(FINISH), write("c.txt"), Message::assistant(FINISH)]).await;
+        mac.st.app.set_cfg_for_test(|c| (c.agent.keep_working, c.permissions.daemon_mode) = (true, "ask".into()));
+        let phone = mac.pair().await;
+        let picks = ["willow", "pip"].map(|id| crate::team::Pick { agent: Some(id.into()), account: None }).to_vec();
+        let (chat, _) = super::super::team::start(&mac.st, "Go", Some(picks), None, true, None).await.unwrap();
+        stopped(&phone, &chat).await;
+        cut_off_and_resume(&mac, &chat).await;
+        let ask = asked(&mac, &phone).await;
+        mac.st.app.set_cfg_for_test(|c| c.permissions.daemon_mode = "readonly".into());
+        assert_eq!(phone.send("POST", "/chat", json!({"message": "write b", "session_id": chat})).await.status(), 200);
+        assert_eq!(phone.send("POST", "/approve", json!({"id": ask["id"], "decision": "deny"})).await.status(), 200);
+        // It would wait here for an answer if the phone's message had ended the background mode.
+        stopped(&phone, &chat).await;
+        assert!(!mac.st.app.workspace.join("b.txt").exists());
+        assert!(mac.st.approvals.lock().unwrap().is_empty());
+
+        // The owner at the Mac sets it to work again, in their own mode.
+        drop(super::super::team::message(&mac.st, &chat, "write c", vec![], false));
+        stopped(&phone, &chat).await;
+        assert!(mac.st.app.workspace.join("c.txt").exists());
+    }
+
+    /// A team from the Mac with an account that is named after its login, in a copy of a project.
+    #[tokio::test]
+    async fn a_phone_sees_who_is_in_a_team_and_not_their_accounts_or_folders() {
+        let mac = team_mac(vec![]).await;
+        let phone = mac.pair().await;
+        let store = &mac.st.app.store;
+        let draft = crate::accounts::Draft { name: "ann@example.com".into(), provider: "http".into(), model: "gpt-6-luna".into(), base_url: "https://api.openai.com/v1".into(), key: Some("sk-very-secret".into()), ..Default::default() };
+        let account = crate::accounts::create(&mac.st.app.cfg(), store, &draft).unwrap();
+        let picks = [crate::team::Pick { agent: Some("willow".into()), account: None }, crate::team::Pick { agent: None, account: Some(account.id.clone()) }];
+        let mut team = crate::team::create(&mac.st.app.cfg(), store, "Go", &picks, None, crate::agent::Origin::User).unwrap();
+        assert_eq!(team.members[1].name, "ChatGPT", "the chat itself never says the login");
+        // As a team from before was saved.
+        team.members[1].name = "ann@example.com".into();
+        team.tasks = vec![serde_json::from_value(json!({"id": 1, "title": "Look", "owner": "ann@example.com", "state": "open"})).unwrap()];
+        crate::team::save(store, &team).unwrap();
+        let one = phone.json("GET", &format!("/teams/{}", team.session), Value::Null).await;
+        assert_eq!((one["members"][1]["name"].as_str(), one["tasks"][0]["owner"].as_str()), (Some("ChatGPT"), Some("ChatGPT")));
+        assert_eq!(phone.json("GET", "/teams", Value::Null).await["teams"], json!([one]));
+        let mut keys: Vec<&String> = one.as_object().unwrap().keys().chain(one["members"][0].as_object().unwrap().keys()).collect();
+        keys.sort();
+        assert_eq!(keys, ["busy", "character", "look", "members", "name", "roles", "session_id", "status", "tasks", "title", "turn"], "nothing else is sent");
+        assert!(!one.to_string().contains("example"));
+    }
+
+    /// Its bots' account is gone from the Mac, so none of them can go on.
+    #[tokio::test]
+    async fn a_phone_is_not_told_why_a_team_failed() {
+        let mac = team_mac(vec![]).await;
+        let phone = mac.pair().await;
+        let store = &mac.st.app.store;
+        let draft = crate::accounts::Draft { name: "ann@example.com".into(), provider: "http".into(), model: "gpt-6-luna".into(), base_url: "https://api.openai.com/v1".into(), key: Some("sk-very-secret".into()), ..Default::default() };
+        let account = crate::accounts::create(&mac.st.app.cfg(), store, &draft).unwrap();
+        let pick = crate::team::Pick { agent: None, account: Some(account.id.clone()) };
+        let mut team = crate::team::create(&mac.st.app.cfg(), store, "Go", &[pick.clone(), pick], None, crate::agent::Origin::User).unwrap();
+        // As a team from before was saved.
+        team.members[0].name = "ann@example.com".into();
+        crate::team::save(store, &team).unwrap();
+        crate::accounts::remove(&mac.st.app.cfg(), store, &account.id).unwrap();
+        let (events, _) = phone.chat(json!({"message": "Again", "session_id": team.session}), "deny").await;
+        let error = events.iter().find(|e| e["type"] == "error").unwrap();
+        assert_eq!(error["message"], TEAM_FAILED);
+        assert!(error.get("code").is_none());
+        let turn = events.iter().find(|e| e["type"] == "team_turn").unwrap();
+        assert!(!turn["bot"].as_str().unwrap().contains('@'), "{turn}");
+    }
+
+    #[tokio::test]
+    async fn a_phone_picks_two_to_four_bots_that_exist() {
+        let mac = team_mac(vec![]).await;
+        let phone = mac.pair().await;
+        for (goal, agents) in [("", json!(["willow", "pip"])), ("Go", json!([])), ("Go", json!(["willow", "willow"])), ("Go", json!(["willow", "nobody"])), ("Go", json!(["willow", "account:x"])), ("Go", json!(["heron", "willow", "pip", "a", "b"]))] {
+            let refused = phone.send("POST", "/teams", json!({"goal": goal, "agents": agents})).await;
+            let expected = if agents[1] == "nobody" || agents[1] == "account:x" { 404 } else { 400 };
+            assert_eq!(refused.status(), expected, "{goal} {agents}");
+        }
+        assert!(mac.st.app.store.list_sessions(10, true).unwrap().is_empty(), "nothing is left behind");
+        assert_eq!(phone.send("GET", "/teams/none", Value::Null).await.status(), 404);
+        assert_eq!(phone.send("POST", "/teams/plan", json!({})).await.status(), 405);
+    }
+
     /// Words said on a call are never the owner's typing, wherever the ceiling for phones stands.
     #[tokio::test]
     async fn a_call_from_the_phone_asks_before_it_changes_anything() {
@@ -945,7 +1161,7 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn a_phone_message_never_waits_in_a_busy_conversation_and_never_reaches_a_team() {
+    async fn a_phone_message_never_waits_in_a_busy_conversation() {
         let mac = mac(vec![], |_| {}).await;
         let phone = mac.pair().await;
         let sid = mac.st.app.store.create_session("At the Mac", "user").unwrap();

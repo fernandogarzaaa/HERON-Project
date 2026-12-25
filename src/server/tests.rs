@@ -1248,7 +1248,7 @@ use super::voice::MAX_SPEAK_CHARS;
         .await;
         let [a, _] = team_accounts(&h, scripted(vec![]), scripted(vec![])).await;
         let picks = [crate::team::Pick { account: Some(a), agent: None }, crate::team::Pick::default()];
-        let team = crate::team::create(&h.app.cfg(), &h.app.store, "Go", &picks, None, true).unwrap();
+        let team = crate::team::create(&h.app.cfg(), &h.app.store, "Go", &picks, None, crate::agent::Origin::User).unwrap();
         assert_eq!(team.status, Status::Working);
         assert_eq!(settled(&restart_teams(&h).await, &team.session).await, Status::Stopped);
         assert!(chat_texts(&h, &team.session).last().unwrap().contains("runs on a subscription"));

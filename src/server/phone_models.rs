@@ -3,45 +3,14 @@
 //! or anything about a login.
 
 use super::*;
-use crate::accounts::{self, Account};
+use crate::accounts::{self, maker, plain, shown, Account};
 use crate::config::Config;
-
-/// The maker's name as the owner knows it. A server of the owner's own is not named.
-fn maker(provider: &str, base_url: &str) -> String {
-    if let Some(spec) = crate::cli_llm::spec_for(provider) {
-        return match spec.id {
-            "claude-cli" => "Claude",
-            "codex-cli" => "ChatGPT",
-            "gemini-cli" => "Gemini",
-            "grok-cli" => "Grok",
-            _ => spec.display_name.split(" (").next().unwrap_or("Another AI"),
-        }
-        .into();
-    }
-    if let Some(preset) = accounts::PRESETS.iter().find(|p| p.base_url.trim_end_matches('/') == base_url.trim().trim_end_matches('/')) {
-        let name = preset.name.split(" (").next().unwrap_or(preset.name);
-        return name.strip_suffix(" models").unwrap_or(name).into();
-    }
-    match url::Url::parse(base_url.trim()).is_ok_and(|u| accounts::is_loopback(&u)) {
-        true => "Your own model".into(),
-        false => "Another AI".into(),
-    }
-}
 
 /// Where the words of a bot on this account go. None: they stay on this computer. A server is not named by its address.
 fn company(provider: &str, base_url: &str) -> Option<String> {
     let name = accounts::company(provider, base_url)?;
     let is_host = url::Url::parse(base_url.trim()).is_ok_and(|u| u.host_str() == Some(name.as_str()));
     Some(if is_host { "a service you set up".into() } else { name })
-}
-
-/// A model's name as the phone sees it. A server at home often names a model by its file, and the folders say who owns it.
-fn shown(model: &str) -> &str {
-    let is_path = model.starts_with(['/', '~', '\\']) || model.starts_with("file:") || model.as_bytes().get(1..3).is_some_and(|b| b == b":\\" || b == b":/");
-    if !is_path {
-        return model;
-    }
-    model.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or("model")
 }
 
 fn all_shown(models: &[String]) -> Vec<&str> {
@@ -53,13 +22,6 @@ fn all_shown(models: &[String]) -> Vec<&str> {
 fn meant<'a>(name: &str, models: &'a [String]) -> Option<&'a str> {
     let mut found = models.iter().filter(|m| shown(m) == name);
     found.next().filter(|_| found.next().is_none()).map(String::as_str)
-}
-
-/// The owner's own name for an account, when it can't be a login or a key.
-fn plain(name: &str) -> Option<&str> {
-    let name = name.trim();
-    let secret = name.contains(['@', '/', '\\']) || crate::util::redact_secrets(name) != name || name.split_whitespace().any(|w| w.chars().count() > 20);
-    (!secret && !name.is_empty()).then_some(name)
 }
 
 /// A name for each account. The owner's own is used only where the maker's doesn't tell two apart.
