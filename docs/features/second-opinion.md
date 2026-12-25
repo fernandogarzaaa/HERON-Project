@@ -47,7 +47,8 @@ a new one.
 
 The question, and in a chat the last question and Heron's answer to it, but not the
 rest of the chat. They cannot search the web, open your files or use any tool, so
-ask Heron itself about things that need those. Every AI you tick receives the text,
+ask Heron itself about things that need those. A command line program that keeps tools of
+its own, such as Goose or Cline, can't take part. Every AI you tick receives the text,
 which means every company behind them does.
 
 A chat in which Heron read a password or key can't be sent to other AIs. Team chats

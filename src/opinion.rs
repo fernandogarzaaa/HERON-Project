@@ -241,6 +241,13 @@ fn last_answer(cfg: &Config, store: &Store, session: &str) -> Result<(String, Vo
     Ok((crate::senses::own_words(asked.text()).trim().to_string(), voice))
 }
 
+/// A command line program that keeps its own tools could search and act. The owner is told that these AIs
+/// don't, so it takes no part. Only the model in Settings can be one ([`crate::accounts::create`]).
+fn has_own_tools(cfg: &Config, account: &str) -> bool {
+    let provider = cfg.llm.provider.trim();
+    account == SETTINGS && (provider == "custom-cli" || crate::cli_llm::spec_for(provider).is_some_and(|s| s.needs_allow_agent_tools))
+}
+
 /// Who Heron would ask: AIs that can work now, on models no other voice runs on where there are enough.
 fn suggest(cfg: &Config, store: &Store, given: Option<&Voice>) -> Result<Vec<Pick>> {
     let (least, wanted) = if given.is_some() { (1, 2) } else { (MIN_VOICES, 3) };
@@ -249,7 +256,7 @@ fn suggest(cfg: &Config, store: &Store, given: Option<&Voice>) -> Result<Vec<Pic
     for pick in crate::team::suggest(cfg, store)? {
         let bot = crate::team::candidate(cfg, store, &pick)?;
         let model = crate::team::roles::table_name(&bot.model);
-        if given.is_some_and(|v| v.account == bot.account) {
+        if given.is_some_and(|v| v.account == bot.account) || has_own_tools(cfg, &bot.account) {
             continue;
         }
         if model.is_empty() || !models.contains(&model) {
@@ -296,6 +303,9 @@ pub fn prepare(cfg: &Config, store: &Store, ask: &Ask, must_ask: bool) -> Result
             n += 1;
         }
         voices.push(Voice { name, agent: bot.agent, account: bot.account, model: bot.model, said: vec![], given: false, left: None });
+    }
+    if let Some(v) = voices.iter().find(|v| has_own_tools(cfg, &v.account)) {
+        bail!("{} runs on a program with tools of its own, so it can't take part. Ask other AIs on the Agents page.", v.name);
     }
     if !(MIN_VOICES..=MAX_VOICES).contains(&voices.len()) {
         bail!("{}", if session.is_some() { "Choose one to three other AIs." } else { "Choose two to four AIs." });
@@ -701,6 +711,20 @@ mod tests {
             assert!(!text.contains("Claude") && !text.contains("Gemini"), "{text}");
             assert_eq!(text.matches("</answer>").count(), text.matches("<answer from=").count(), "{text}");
         }
+    }
+
+    #[test]
+    fn a_program_with_its_own_tools_takes_no_part() {
+        let mut cfg = Config::default();
+        cfg.llm.cli_allow_agent_tools = true;
+        for (provider, own) in [("goose-cli", true), ("cline-cli", true), ("custom-cli", true), ("claude-cli", false), ("http", false)] {
+            cfg.llm.provider = provider.into();
+            assert_eq!(has_own_tools(&cfg, SETTINGS), own, "{provider}");
+        }
+        cfg.llm.provider = "goose-cli".into();
+        let ask = Ask { question: "Tea?".into(), members: vec![Pick { agent: None, account: Some(SETTINGS.into()) }], session_id: None, rounds: None };
+        let refused = prepare(&cfg, &Store::in_memory().unwrap(), &ask, false).unwrap_err();
+        assert!(format!("{refused:#}").contains("tools of its own"));
     }
 
     #[test]
