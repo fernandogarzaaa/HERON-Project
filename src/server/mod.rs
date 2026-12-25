@@ -41,6 +41,7 @@ mod vm;
 
 #[cfg(test)]
 pub(crate) use settings::save_settings;
+pub(crate) use settings::save_own;
 use crate::agent::Session;
 /// Suggestion-card routes (docs/designs/heron-proactive-onboarding.md).
 mod cards;
@@ -111,6 +112,7 @@ pub struct ServerState {
 }
 impl ServerState {
     fn new(app: Arc<App>, token: String, loopback_only: bool, oauth_http: crate::oauth::ProviderHttp) -> Arc<ServerState> {
+        app.share();
         // Whatever a message was waiting for ended with the last core. The owner decides about it.
         if let Err(e) = app.store.hold_all_waiting() {
             eprintln!("could not hold the waiting messages: {e:#}");
