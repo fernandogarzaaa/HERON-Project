@@ -19,7 +19,7 @@ It writes an error line without addresses when something fails.
 - Notifications are sealed by Heron and opened on the phone. A phone's push token comes back to the phone
   encrypted, as an "address" only the relay can open.
 - While they pass, the relay and Cloudflare do see internet addresses, times and sizes. For each connected
-  computer the relay holds, in memory, the hashes of its phones' keys. Cloudflare counts requests per internet
+  computer the relay holds, in memory, the hashes of its phones' keys and how much it used today. Cloudflare counts requests per internet
   connection or phone for a minute, to slow down abuse.
 
 ## Connect
@@ -43,7 +43,8 @@ then both sides send binary messages of 32 KB at most. After every 128 KB a side
 | 101 | Wait for `ready` |
 | 401 | This phone is not on the computer's list. Just after pairing the list can be a moment behind |
 | 404 | The computer is not connected |
-| 429 | Too many connections: 12 at once for a phone, or 300 new ones a minute from one address |
+| 429 | Too many connections: 12 at once for a phone, or 300 new ones a minute from one address. `retry-after` says when to try again |
+| 503 with `x-heron-relay: full` | Nothing more is carried before midnight UTC |
 
 | Close code | Meaning |
 | --- | --- |
@@ -52,9 +53,17 @@ then both sides send binary messages of 32 KB at most. After every 128 KB a side
 | 4002 | The other side is gone |
 | 4003 | A message that is not allowed |
 | 4004 | The connection carried 1 GB. Open a new one |
+| 4005 | This computer used its share of the day |
 
-The free plan stops for the day when its share is used up, and never costs anything. The paid plan has no
-such stop: before moving to it, limit what one connection may use and set a billing alert.
+One computer may use about a tenth of what the free plan gives everyone in a day (UTC): 10,000 seconds of
+an awake room, or 200,000 messages, where a new connection counts as 20. At the end of it the relay tells the
+computer `{"type":"full"}` and closes its phones' connections. The count is kept with the computer's own
+connection, so it starts again when the computer was gone for a moment with no phone connected. It keeps an
+ordinary heavy user from using up everyone's day. It does not stop someone who opens many rooms on purpose.
+
+The free plan itself stops for the day when all of it is used up, and never costs anything. Cloudflare then
+answers in the relay's place, with a 429 that has no `retry-after`. The paid plan has no such stop: before
+moving to it, set a billing alert.
 
 A room sleeps while nothing is said, and a sleeping room costs nothing. Keep a connection alive with
 WebSocket pings, never with messages, which wake it.

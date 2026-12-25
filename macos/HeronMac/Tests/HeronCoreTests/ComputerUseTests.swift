@@ -65,6 +65,17 @@ final class FakeCardSurface: CardSurface {
     }
 }
 
+/// Presses Stop while the ghost cursor is on its way.
+final class StoppingOverlay: DriverOverlay, @unchecked Sendable {
+    private let book: PermitBook
+    private(set) var moved = false
+    init(book: PermitBook) { self.book = book }
+    func willAct(on frame: CGRect, bundleID: String) async {
+        moved = true
+        _ = book.endAny()
+    }
+}
+
 enum Fixture {
     static let notes = "com.apple.Notes"
 
@@ -167,6 +178,38 @@ final class ComputerUseTests: XCTestCase {
         XCTAssertEqual(Classifier.classify(Fixture.el(1, "AXButton", "Save", inFilePanel: true)), .irreversible)
         XCTAssertEqual(Classifier.classify(Fixture.el(1, "AXTextField", "Save As", inFilePanel: true)), .irreversible)
         XCTAssertEqual(Classifier.classify(Fixture.el(1, "AXButton", "Cancel", inFilePanel: true)), .plain)
+    }
+
+    func test_aPressCountsWhateverTheRole() {
+        XCTAssertEqual(Classifier.classify(Fixture.el(1, "AXGroup", "Send")), .irreversible)
+        XCTAssertEqual(Classifier.classify(Fixture.el(1, "AXStaticText", "", value: "Delete chat")), .irreversible)
+        XCTAssertEqual(Classifier.classify(Fixture.el(1, "AXImage", "")), .irreversible)
+        XCTAssertEqual(Classifier.classify(Fixture.el(1, "AXGroup", "Packing list")), .plain)
+        XCTAssertEqual(Classifier.classify(Fixture.el(1, "AXStaticText", "Send", actions: [])), .plain)
+        XCTAssertEqual(Classifier.classify(Fixture.el(1, "AXDisclosureTriangle", "")), .plain)
+        XCTAssertEqual(Classifier.classify(Fixture.el(1, "AXTextArea", "Send a message")), .textInput)
+    }
+
+    func test_otherLanguagesAreCarded() {
+        for label in ["Senden", "Löschen", "Supprimer", "Eliminar", "Invia", "Verwijderen", "送信", "删除", "Удалить", "OK", "Continue"] {
+            XCTAssertEqual(Classifier.classify(Fixture.el(1, "AXButton", label)), .irreversible, label)
+        }
+        XCTAssertEqual(Classifier.classify(Fixture.el(1, "AXButton", "Größe")), .plain)
+    }
+
+    func test_dialogButtonsAreCardedExceptTheSafeOnes() throws {
+        var button = Fixture.el(1, "AXButton", "Keep Both")
+        XCTAssertEqual(Classifier.classify(button), .plain)
+        button.inDialog = true
+        XCTAssertEqual(Classifier.classify(button), .irreversible)
+        for label in ["Cancel", "Don\u{2019}t Allow", "Not Now"] {
+            button.label = label
+            XCTAssertEqual(Classifier.classify(button), .plain, label)
+        }
+        var box = Fixture.el(2, "AXCheckBox", "Remember this")
+        box.inDialog = true
+        XCTAssertEqual(Classifier.classify(box), .plain)
+        XCTAssertTrue(try JSONDecoder().decode(ElementInfo.self, from: JSONEncoder().encode(box)).inDialog)
     }
 
     func test_cardNumberShape() {
@@ -708,6 +751,23 @@ final class ComputerUseTests: XCTestCase {
         desktop.trees[Fixture.notes]?.elements[4].label = "Hide Completed"
         let b = await act(DriverAct(kind: .click, element: 5))
         XCTAssertEqual(b.error, .staleElement)
+    }
+
+    func test_stopWhileThePointerMovesPreventsTheAction() async {
+        for action in [DriverAct(kind: .type, element: 1, text: "socks"), DriverAct(kind: .click, element: 5), DriverAct(kind: .scroll, element: 1)] {
+            build()
+            let overlay = StoppingOverlay(book: book)
+            let allowed = self.allowed
+            var limits = DriverBridge.Limits()
+            limits.settle = .zero
+            bridge = DriverBridge(desktop: desktop, book: book, presenter: presenter, overlay: overlay, policy: { AppPolicy(allowed: allowed) }, limits: limits)
+            await driving()
+            let before = desktop.calls
+            let a = await act(action)
+            XCTAssertTrue(overlay.moved)
+            XCTAssertEqual(a.error, .ownerStopped)
+            XCTAssertEqual(desktop.calls, before, "nothing is done after Stop")
+        }
     }
 
     func test_physicalInputPausesBeforeNextAction() async {

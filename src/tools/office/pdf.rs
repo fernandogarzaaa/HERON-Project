@@ -1,6 +1,6 @@
 //! A small PDF writer for documents made from Markdown: A4 pages, the standard Helvetica and
 //! Courier fonts (nothing embedded), word wrapping and page breaks. Pure Rust, no dependencies.
-//! Text outside Windows-1252 is shown as `?`, since the standard fonts carry no other glyphs.
+//! The standard fonts only carry the letters of Windows-1252, so a text that needs others is refused.
 
 use super::markdown::{Block, Span};
 
@@ -59,24 +59,62 @@ impl Font {
     }
 }
 
+/// Where Windows-1252 puts the characters that are not at their own place in it.
+const WIN_ANSI: &str = "€\u{81}‚ƒ„…†‡ˆ‰Š‹Œ\u{8d}Ž\u{8f}\u{90}‘’“”•–—˜™š›œ\u{9d}žŸ";
+
+/// The character's byte in WinAnsiEncoding, if it has one.
+fn win_ansi(c: char) -> Option<u8> {
+    match c {
+        ' '..='~' | '\u{a0}'..='\u{ff}' => Some(c as u32 as u8),
+        '\t' => Some(b' '),
+        _ if c.is_control() => None,
+        _ => WIN_ANSI.chars().position(|w| w == c).map(|i| 0x80 + i as u8),
+    }
+}
+
+/// Common signs the fonts lack, as people type them without.
+pub fn plain(text: &str) -> std::borrow::Cow<'_, str> {
+    let written = |c| {
+        Some(match c {
+            '→' | '⇒' | '➜' => "->",
+            '←' => "<-",
+            '≥' => ">=",
+            '≤' => "<=",
+            '≠' => "!=",
+            '≈' => "~",
+            '−' | '‑' | '‐' => "-",
+            '✓' | '✔' | '✅' => "[x]",
+            '☐' => "[ ]",
+            '\u{2002}'..='\u{200a}' | '\u{202f}' => " ",
+            '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{fe0e}' | '\u{fe0f}' | '\u{feff}' => "",
+            _ => return None,
+        })
+    };
+    if !text.chars().any(|c| written(c).is_some()) {
+        return text.into();
+    }
+    text.chars().map(|c| written(c).map_or_else(|| c.to_string(), str::to_string)).collect::<String>().into()
+}
+
+/// The characters of `text`, as [`plain`] gives it, that a PDF from here can't show, each once.
+pub fn missing(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if !c.is_control() && win_ansi(c).is_none() && !out.contains(c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// Text as a PDF string literal in WinAnsiEncoding.
 fn literal(text: &str) -> String {
     let mut out = String::from("(");
     for c in text.chars() {
-        let byte: u8 = match c {
-            '(' | ')' | '\\' => {
-                out.push('\\');
-                c as u8
-            }
-            ' '..='~' => c as u8,
-            '\u{a0}'..='\u{ff}' => c as u32 as u8,
-            '\u{2018}' | '\u{2019}' => b'\'',
-            '\u{201c}' | '\u{201d}' => b'"',
-            '\u{2013}' | '\u{2014}' => b'-',
-            '\u{2022}' => 0x95,
-            '\t' => b' ',
-            _ => b'?',
-        };
+        if matches!(c, '(' | ')' | '\\') {
+            out.push('\\');
+        }
+        let byte = win_ansi(c).unwrap_or(b'?');
         if byte >= 0x80 {
             out.push_str(&format!("\\{byte:03o}"));
         } else {
@@ -298,7 +336,7 @@ pub(crate) mod tests {
 
     #[test]
     fn markdown_becomes_a_valid_pdf() {
-        let blocks = parse("# Report\n\nHello **world** (and) back\\slash, caf\u{e9} \u{2014} \u{4e2d}.\n\n- a\n- b\n\n1. one\n\n```\ncode\n```\n\n---\n");
+        let blocks = parse("# Report\n\nHello **world** (and) back\\slash, caf\u{e9} \u{2014} \u{20ac}5.\n\n- a\n- b\n\n1. one\n\n```\ncode\n```\n\n---\n");
         let pdf = render(&blocks, "Report");
         assert_eq!(check_pdf(&pdf), 1);
         let text = String::from_utf8_lossy(&pdf);
@@ -306,7 +344,14 @@ pub(crate) mod tests {
         assert!(text.contains("(\\(and\\)) Tj") && text.contains("(back\\\\slash,) Tj"), "parentheses and backslashes are escaped");
         assert!(text.contains("/F2 22.0 Tf"), "the heading is bold");
         assert!(text.contains("/BaseFont /Courier"));
-        assert!(text.contains("(?.) Tj"), "characters the standard fonts lack become ?");
+        assert!(text.contains("(\\2005.) Tj") && text.contains("(\\227) Tj"), "the euro sign and the dash");
+    }
+
+    #[test]
+    fn letters_the_fonts_lack_are_written_plainly_or_named() {
+        assert_eq!(plain("a \u{2192} b \u{2265} 3 \u{2714}\u{fe0f}"), "a -> b >= 3 [x]");
+        assert_eq!(missing("caf\u{e9} \u{2026} \u{20ac} \u{2122} \u{17d}\n"), "");
+        assert_eq!(missing("\u{4e2d}\u{6587} \u{4e2d} \u{142}"), "\u{4e2d}\u{6587}\u{142}");
     }
 
     #[test]

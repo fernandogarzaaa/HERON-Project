@@ -113,11 +113,33 @@ fn login(username: String, password: String) -> Option<VaultLogin> {
     if password.is_empty() { None } else { Some(VaultLogin { username, password }) }
 }
 
-/// `security -g` writes the password and account on its standard error.
-pub fn parse_keychain(stderr: &str) -> Option<VaultLogin> {
-    let password = quoted_after(stderr, "password:")?;
-    let username = quoted_after(stderr, "\"acct\"<blob>=").unwrap_or_default();
+/// `security -g` writes the item with its account on standard output, and the password on standard error.
+pub fn parse_keychain(stdout: &str, stderr: &str) -> Option<VaultLogin> {
+    let password = keychain_value(stderr, "password: ")?;
+    let username = keychain_value(stdout, "\"acct\"<blob>=").unwrap_or_default();
     login(username, password)
+}
+
+/// A value as `security` prints it after `marker`: `"text"`, where a quote stands as it is and a backslash
+/// as `\134`, or `0x` and hex digits when there is anything but plain ASCII in it.
+fn keychain_value(output: &str, marker: &str) -> Option<String> {
+    let line = output.lines().find_map(|line| line.trim_start().strip_prefix(marker))?.trim_end();
+    if let Some(hex) = line.strip_prefix("0x") {
+        let hex = hex.split_whitespace().next()?;
+        let bytes: Option<Vec<u8>> = (0..hex.len()).step_by(2).map(|i| hex.get(i..i + 2).and_then(|b| u8::from_str_radix(b, 16).ok())).collect();
+        return String::from_utf8(bytes?).ok();
+    }
+    let text = line.strip_prefix('"')?.strip_suffix('"')?;
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('\\') {
+        out.push_str(&rest[..at]);
+        let code = rest.get(at + 1..at + 4)?;
+        out.push(u8::from_str_radix(code, 8).ok()? as char);
+        rest = &rest[at + 4..];
+    }
+    out.push_str(rest);
+    Some(out)
 }
 
 /// `op item get --format json`.
@@ -141,26 +163,6 @@ pub fn parse_onepassword(stdout: &str) -> Option<VaultLogin> {
         }
     }
     login(std::mem::take(&mut *username), std::mem::take(&mut *password))
-}
-
-fn quoted_after(text: &str, marker: &str) -> Option<String> {
-    let rest = text.split(marker).nth(1)?.trim_start();
-    let rest = rest.strip_prefix('"')?;
-    let mut out = String::new();
-    let mut chars = rest.chars();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            if let Some(n) = chars.next() {
-                out.push(n);
-            }
-            continue;
-        }
-        if c == '"' {
-            return Some(out);
-        }
-        out.push(c);
-    }
-    None
 }
 
 /// Remove the secret from text that might be shown to the model.
@@ -207,8 +209,9 @@ mod tests {
 
     #[test]
     fn parsers_find_the_login_and_redact_hides_it() {
-        let keychain = format!("\"acct\"<blob>=\"ada@example.com\"\npassword: \"{SECRET}\"");
-        let login = parse_keychain(&keychain).unwrap();
+        // As `security find-generic-password -g` prints them.
+        let item = "keychain: \"/Users/ada/Library/Keychains/login.keychain-db\"\nattributes:\n    0x00000007 <blob>=\"example.com\"\n    \"acct\"<blob>=\"ada@example.com\"\n    \"svce\"<blob>=\"example.com\"\n";
+        let login = parse_keychain(item, &format!("password: \"{SECRET}\"\n")).unwrap();
         assert_eq!(login.username.expose(), "ada@example.com");
         assert_eq!(login.password.expose(), SECRET);
         let op = json!({"fields": [
@@ -217,7 +220,10 @@ mod tests {
         ]});
         let other = parse_onepassword(&op.to_string()).unwrap();
         assert_eq!((other.username.expose(), other.password.expose()), (login.username.expose(), login.password.expose()));
-        assert!(parse_keychain("password: \"\"").is_none());
+        for (printed, meant) in [(r#""a"b""#, "a\"b"), (r#""a\134b""#, "a\\b"), (r#"0x63616665CC81  "cafe\314\201""#, "cafe\u{301}")] {
+            assert_eq!(parse_keychain("", &format!("password: {printed}\n")).map(|l| l.password.expose().to_string()).as_deref(), Some(meant));
+        }
+        assert!(parse_keychain(item, "password: \"\"").is_none() && parse_keychain(item, "password: 0xZZ").is_none());
         let page = format!("Welcome back. The field shows {SECRET} now.");
         let note = filled_note("Work", "https://example.com", LoginField::Password, &page, SECRET);
         assert!(!note.contains(SECRET));
