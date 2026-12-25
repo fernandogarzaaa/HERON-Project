@@ -6,5 +6,7 @@
 	<string>$(APP_NAME)</string>
 	<key>HeronGroup</key>
 	<string>group.$(HERON_PHONE_ID)</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>$(APP_NAME) listens while you talk to one of your agents on your Watch. Your iPhone turns it into words, and then the sound is deleted.</string>
 </dict>
 </plist>

@@ -15,6 +15,8 @@ public final class Stage {
     let cards = CardKeeper()
     /// Where the owner sees the app right now.
     private(set) var screens: Set<Screen> = []
+    /// The owner talks to an agent on the Watch, which needs the computer too.
+    var isTalkingOnWatch = false { didSet { if !isTalkingOnWatch { rest() } } }
 
     init(model: PhoneModel) {
         (self.model, call) = (model, PhoneCall(model))
@@ -52,7 +54,7 @@ public final class Stage {
 
     /// Let go of the computer when nobody looks and nobody talks.
     func rest() {
-        if screens.isEmpty, !call.isOn { model.pause() }
+        if screens.isEmpty, !call.isOn, !isTalkingOnWatch { model.pause() }
     }
 
     /// The call that went on out of sight is over.

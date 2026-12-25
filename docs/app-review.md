@@ -45,10 +45,11 @@ October 16, 2026. Read them again when that date on Apple's page changes.
 > Background audio (2.5.4, 2.5.14): the user starts a voice call by hand in the app, and it goes on when the phone
 > locks, as a call should. While it does, a Live Activity with a "Hang up" button is on the Lock Screen beside iOS's own
 > microphone sign. Without that card the call ends as soon as the app leaves the screen. It also ends after five quiet
-> minutes. Sound is never saved or sent. To see it: start a call in the demo or on a paired Mac, then lock the phone.
+> minutes. The sound is never sent to the computer or to us. To see it: start a call in the demo or on a paired Mac, then lock the phone.
 >
 > Permissions: the camera scans the pairing code. The microphone and speech recognition are used on calls, and
-> speech is recognized on the phone. Face ID confirms approvals. Notifications are optional.
+> speech is recognized on the phone. The Watch app has a microphone too: it records one phrase while the app is on
+> screen, gives it to the iPhone to recognize, and both delete it. Face ID confirms approvals. Notifications are optional.
 
 ## Answers for App Store Connect
 

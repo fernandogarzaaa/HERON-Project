@@ -45,6 +45,14 @@ struct HomeView: View {
             .containerBackground(for: .navigation) { if dim { Color.black } else { GlanceLake(date: context.date) } }
         }
         .navigationTitle(GlanceLook.app)
+        .toolbar {
+            // Without a computer there is nobody to talk to.
+            if model.glance != nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink { TalkView(model: model, agent: "heron") } label: { Image(systemName: "mic.fill") }.accessibilityLabel("Talk to Heron")
+                }
+            }
+        }
     }
 
     @ViewBuilder
@@ -74,15 +82,20 @@ struct TeamView: View {
 
     var body: some View {
         List(model.glance?.agents ?? []) { agent in
-            HStack(spacing: 10) {
-                GlanceFace(agent, in: model.store, size: 38).id(model.pictures)
-                VStack(alignment: .leading) {
-                    Text(agent.name).font(.headline)
-                    Text(agent.state.words).font(.footnote).foregroundStyle(agent.state == .waiting ? GlanceLook.gold : GlanceLook.ink2)
+            NavigationLink { TalkView(model: model, agent: agent.id) } label: {
+                HStack(spacing: 10) {
+                    GlanceFace(agent, in: model.store, size: 38).id(model.pictures)
+                    VStack(alignment: .leading) {
+                        Text(agent.name).font(.headline)
+                        Text(agent.state.words).font(.footnote).foregroundStyle(agent.state == .waiting ? GlanceLook.gold : GlanceLook.ink2)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "mic.fill").foregroundStyle(GlanceLook.ink2)
                 }
             }
             .privacySensitive()
             .accessibilityElement(children: .combine)
+            .accessibilityHint("Talks to this agent")
         }
         .overlay { if model.glance?.agents.isEmpty ?? true { OnPhone(text: "Open \(GlanceLook.app) on your iPhone to see who it is") } }
         .navigationTitle("Your team")
