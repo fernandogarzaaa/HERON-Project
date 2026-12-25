@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 import HeronCore
 
-/// The standard Settings scene: the settings tabs, 720 pt wide.
+/// The standard Settings scene: the settings tabs, 780 pt wide.
 public struct SettingsView: View {
     @Bindable var model: AppModel
 
@@ -17,10 +17,12 @@ public struct SettingsView: View {
                         .tag(tab)
                 }
             }
-            .frame(width: 720, height: 560)
+            .frame(width: 780, height: 560)
             .task { await model.settings.load(); await model.persona.load() }
         }
         .environment(\.heronURLOpener, model.urlOpener)
+        .modifier(AsksBeforeOpeningLinks(opener: model.urlOpener))
+        .environment(\.agentFaces, model.looks.shown)
     }
 }
 
@@ -33,6 +35,9 @@ struct SettingsTabContent: View {
     var body: some View {
         HScroll {
             VStack(alignment: .leading, spacing: Spacing.s5) {
+                if let problem = model.settings.error {
+                    Text(problem).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                }
                 switch tab {
                 case .general: GeneralTab(model: model)
                 case .heron: PersonaTab(model: model)
@@ -40,6 +45,7 @@ struct SettingsTabContent: View {
                 case .model: ModelTab(model: model)
                 case .permissions: PermissionsTab(model: model)
                 case .connections: ConnectionsTab(model: model)
+                case .phone: PhoneTab(store: model.phones)
                 case .usage: UsageTab(model: model)
                 case .voice: VoiceTab(model: model)
                 case .agentLink: AgentLinkTab(model: model)
@@ -92,7 +98,7 @@ private struct GeneralTab: View {
                     Task { await model.runSetupAgain() }
                     NSApp.windows.first { $0.identifier?.rawValue.contains("main") == true }?.makeKeyAndOrderFront(nil)
                 }.buttonStyle(HButtonStyle(.secondary))
-                Text("Goes through the risk notice, your model, your sources and your name again. Nothing is reset: what Heron already knows stays.")
+                Text("Goes through your name, the risk notice, your AI and a first job again. Nothing is reset: what Heron already knows stays.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
             group("Phone connection") {
@@ -103,6 +109,8 @@ private struct GeneralTab: View {
                     Text("Another Heron holds the phone connection.").font(HeronFont.callout).foregroundStyle(theme.ink2)
                 }
             }
+            MoveBackupView(store: model.moveBackup, restart: { model.restartCore?() })
+            CrashReportsView(store: model.crashReports)
         }
         .task { await model.settings.refreshLaunchAtLogin() }
     }
@@ -147,6 +155,9 @@ private struct PersonaTab: View {
                 Button("Save") { Task { await persona.save() } }.buttonStyle(HButtonStyle(.primary)).disabled(!persona.canSave)
                 if persona.saved && !persona.isDirty { Label("Saved", systemImage: "checkmark").foregroundStyle(theme.ok) }
             }
+            if let problem = persona.loadState.failureText {
+                Text(problem).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+            }
             Divider().overlay(theme.hairline)
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 SectionLabel("Getting to know you")
@@ -170,6 +181,7 @@ private struct AppearanceTab: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s5) {
             AppearancePickers(preferences: model.preferences, agentName: model.agentName)
+            if model.preferences.avatarStyle == .figure { HeronLookSection(model: model) }
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 SectionLabel("Light or dark")
                 Picker("Light or dark", selection: Bindable(model.preferences).appearance) {
@@ -195,6 +207,10 @@ private struct ModelTab: View {
         let store = model.settings
         VStack(alignment: .leading, spacing: Spacing.s4) {
             APIKeyModelSection(model: model)
+            if let trouble = store.settings?.modelTrouble {
+                Text("Your main model's provider \(trouble). \(store.settings?.switchAccounts == true ? "Another account you connected answers when it can." : "")")
+                    .font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+            }
             RowGroup {
                 ForEach(Array(store.providers.enumerated()), id: \.element.id) { i, p in
                     if i > 0 { RowDivider() }
@@ -225,6 +241,13 @@ private struct ModelTab: View {
                 .font(HeronFont.callout).foregroundStyle(theme.ink2)
             if let active = store.activeCLIProvider {
                 CLIModelField(store: store, providerName: active.displayName)
+            }
+            if let on = store.settings?.switchAccounts {
+                VStack(alignment: .leading, spacing: Spacing.s1) {
+                    Toggle("Use another account when this one can't answer", isOn: Binding(get: { on }, set: { v in Task { await store.setSwitchAccounts(v) } }))
+                    Text("Only accounts you connected under Agents. The one that answers gets the conversation, and it may charge by use.")
+                        .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                }
             }
             VStack(alignment: .leading, spacing: Spacing.s1) {
                 Toggle("Let schedules use a subscription login", isOn: Binding(get: { store.settings?.allowSubscriptionUnattended ?? false },
@@ -409,6 +432,7 @@ private struct UsageTab: View {
                         }.padding(.horizontal, Spacing.s4).padding(.vertical, 10)
                     }
                 }
+                if let spending = usage.spending { SpendingSection(store: model.settings, spending: spending) }
                 if let axiom = usage.axiom { tokenSaver(axiom) }
             } else {
                 SkeletonRows(count: 3)

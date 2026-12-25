@@ -77,7 +77,12 @@ final class StepAsideTests: XCTestCase {
         capture.echoCancellationProblem = SharedAudioEngine.headsetSpared
         let voice = VoiceStore(capture: capture)
         await voice.toggle()
-        XCTAssertEqual(voice.echoLine, "Talk listens through the Mac's own microphone, so your headset keeps its sound quality.")
+        XCTAssertEqual(voice.echoLine, "Heron listens through the Mac's own microphone, so your headset keeps its sound quality.")
+        XCTAssertTrue(voice.sparesHeadset, "shown as a note, not as a fault")
+        await voice.toggle()
+        capture.echoCancellationProblem = "no input device"
+        await voice.toggle()
+        XCTAssertFalse(voice.sparesHeadset)
     }
 
     // MARK: Camera

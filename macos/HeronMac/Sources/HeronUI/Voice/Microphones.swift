@@ -52,6 +52,9 @@ public struct SoundSetup: Equatable, Sendable {
         self.othersPlay = othersPlay
     }
 
+    /// The chosen microphone is one that opening would disturb, such as a Bluetooth headset's.
+    public var chosenDisturbs: Bool { chosen?.disturbs == true }
+
     public func choice(for use: MicrophoneUse) -> MicrophoneChoice {
         switch use {
         case .desk:

@@ -126,12 +126,16 @@ Talk turns skip steps 3 and 4: pressing Talk is deliberate. Talk in a team chat 
 *   `GET /api/voice/speak?text=&agent_id=` streams 16-bit mono PCM at 24 kHz, one sentence per
     chunk, for up to 2,000 characters. When the agent's engine cannot speak, it answers
     `503 {"reason"}` and the app uses the Mac's own voice.
-*   `GET /api/voices` lists the engines, whether each is available and why not, and the voices.
+    `engine` and `voice_id` together speak in a voice that is not saved yet.
+*   `GET /api/voices` lists the engines, whether each is available and why not, and the voices, each
+    with `installed`: whether its files are here and pass their checks.
 *   The app plays everything, Kokoro or the system voice, through one `AVAudioEngine`. Apple's echo
-    cancelling is on while Talk is open. After each sentence it posts `POST /api/voice/played`. The core keeps the
+    cancelling is on while Talk or a call is open. After each sentence it posts `POST /api/voice/played`. The core keeps the
     last 3 sentences in memory for the echo drop.
 *   Kokoro ships in the arm64 slice of the app (`Contents/Resources/kokoro/`). Intel Macs use the
     system voice.
+*   Words are turned into sounds by dictionaries built into the core
+    ([Call an agent](voice-calls.md)).
 *   espeak-ng is optional. It runs only from the absolute path in `espeak_path`, with the text on
     stdin.
 *   Typed conversations are read aloud only when "Read replies aloud" is on. It is off by default.

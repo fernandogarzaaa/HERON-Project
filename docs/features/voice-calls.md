@@ -1,0 +1,79 @@
+# Call an agent
+
+Talk with Heron or any of your agents as on the phone. The microphone stays open, the agent answers
+out loud in its own voice, and you can cut in at any time.
+
+## In the Mac app
+
+- Press **Call** under the message box, next to an agent on the Agents screen, or Shift-Command-C.
+- Just talk. The agent answers when you pause.
+- Talk over it to stop it. A "yeah" or "mhm" does not stop it. "Stop" ends the answer.
+- Say another agent's name first to talk with that one: "Mango, are the beds watered?"
+- **Mute** closes your side. **Voice** changes how the agent sounds and lets you hear it at once.
+- Escape shrinks the call to a bar, so you can use the rest of Heron. "Goodbye" or **Hang up** ends it.
+  Work you asked for goes on.
+- A call also ends when the screen locks or sleeps, when another user takes over the Mac, and after
+  five minutes in which nobody speaks. Talk ends when the screen locks too.
+
+A call looks like a video call. The agent is there as its 3D character: it looks at you while you
+talk, thinks, waves when something needs your click, and its beak or mouth follows its voice. Change
+how it looks by describing it ([avatars.md](avatars.md)). With Reduce Motion on, it holds still.
+
+What was said is in the conversation "Heard at the desk" in the sidebar.
+
+A call works best with headphones. Heron takes its own voice out of what the microphone hears, and
+says so on the call when the Mac can't do that. With a Bluetooth headset and other sound playing, it
+listens through the Mac's own microphone, so the headset keeps its music quality.
+
+## What a call may do
+
+The same as Talk. The words count as outside content, so every change asks, and only a click on the
+screen approves it: a spoken "yes" does not. The agent says when something waits for you. Audio stays
+in memory, words are recognized on this Mac, and no recording is kept. The words themselves are saved
+in the conversation and go to the agent's model, as a typed message does.
+
+## Voices
+
+Kokoro has 54 voices: American, British, Spanish, French, Hindi, Italian, Japanese, Portuguese and
+Chinese. The Apple silicon app comes with 13 of them: Heart, and the 12 that Heron gives to new
+agents. Pick Heron's in Settings › Voice and each agent's on the Agents screen; **Preview** says a line
+before you save.
+
+Get the rest under **Voice packs** in Settings › Voice: **Download** beside a language, or **Download
+all** (about 21 MB). You can use a voice as soon as it has arrived, and it speaks without the internet.
+If the voice you chose is not on this Mac, a Download button for it shows under the picker. The files
+come from Hugging Face, and Heron keeps one only if its checksum matches the one built into Heron. A
+download that fails or is cancelled can be started again, and keeps the voices that already arrived.
+
+They speak English. A voice from another language reads English with its accent, and words in other
+alphabets are left out. Heron knows how about 180,000 English words sound and works out the rest from
+their spelling. espeak-ng (Settings › Voice) does better on names. Intel Macs use the Mac's own voice.
+
+## For developers
+
+- A call is `POST /api/voice/utterance` with `source: "talk"` and `call: true`, once for each phrase.
+  The agent is told to answer in a few spoken sentences. If its last answer in that conversation is
+  still going, it is stopped and what it had written is kept. Without `call` that is a 409.
+- `interrupted: true` tells the agent that the owner cut its last answer off.
+- `screen: "phone"` or `"car"` says where the call is held; the phones' door sets it. On a phone the agent is offered
+  `show_card` (`src/tools/show_card.rs`), and in a car it is told to keep to words. The card comes live as a `call_card`
+  event on the reply's stream, and its result `{"card": …}` is the tool's message in the conversation. A file's facts
+  come from the disk, a link must have been in the conversation before, and no picture is ever loaded.
+- None of these changes the verdict, the taint or the `room` policy. They are ignored for `desk`.
+- Speak the reply a sentence at a time with `GET /api/voice/speak`, as its `text` events arrive.
+- "Stop" answers `{"stop": true}` and leaves the run going: the app ends it with `POST /api/cancel`.
+- In the Mac app: `CallStore` is the call, `CallEars` hears it, and `CallWords` decides when a phrase
+  is over and what interrupts.
+- `CallWords`, `CallEars`, `ReplyStream`, `SpokenText` and `SpeechCollector` are shared with the iPhone app (`ios/HeronPhone`), so they
+  use nothing that only the Mac has.
+- The mouth comes from the sound: `SpeechMotion` in `shared/HeronAvatar` turns samples into how open,
+  how wide and how stressed each 60th of a second is. `AvatarVoice` hands it to `AvatarFigure`.
+- `src/pronounce.rs` turns English into Kokoro's sounds (cargo feature `pronounce`, part of `kokoro`).
+  The voices and their checksums are in `packaging/macos/kokoro.sha256`, and the ones that come with the
+  app in `packaging/macos/kokoro-starter.txt`.
+- `GET /api/voices/packs` lists the packs with what is missing, and `job` with `state` (`running`,
+  `done`, `failed`, `cancelled`), `received`, `bytes` and `error`. `POST` with `{"pack": "british"}`,
+  `{"pack": "all"}` or `{"voice_id": "bf_lily"}` starts a download (409 while one runs), and `DELETE`
+  cancels it (`src/voice_packs.rs`). Read `GET /api/voices` again when it ends.
+- Licences: Kokoro's weights and misaki's dictionaries are Apache-2.0, misaki-rs is MIT. The notice
+  ships in the app beside the voices. espeak-ng is GPL-3.0 and is not included.

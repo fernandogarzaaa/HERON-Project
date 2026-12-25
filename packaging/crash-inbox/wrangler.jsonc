@@ -1,0 +1,15 @@
+{
+  "name": "heron-crash-inbox",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  // No request is logged: the guide says the inbox keeps the report and nothing about who sent it.
+  "observability": { "enabled": false },
+  "logpush": false,
+  "workers_dev": true,
+  "preview_urls": false,
+  "d1_databases": [{ "binding": "DB", "database_name": "heron-crash-inbox", "migrations_dir": "migrations" }],
+  // Once a day: delete what is older than 90 days.
+  "triggers": { "crons": ["17 4 * * *"] },
+  // Counted per Cloudflare location, so this is a brake, not an exact limit.
+  "ratelimits": [{ "name": "SENDER_LIMIT", "namespace_id": "4201", "simple": { "limit": 10, "period": 60 } }]
+}

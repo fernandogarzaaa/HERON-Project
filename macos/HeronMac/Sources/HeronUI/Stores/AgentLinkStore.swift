@@ -98,6 +98,7 @@ public final class SystemSessionWatcher: SessionWatching {
     private var tokens: [(center: NotificationCenter, token: NSObjectProtocol)] = []
     private var locked = false
     private var asleep = false
+    private var away = false
 
     public init() {}
 
@@ -108,7 +109,7 @@ public final class SystemSessionWatcher: SessionWatching {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     apply(self)
-                    onLockChange(self.locked || self.asleep)
+                    onLockChange(self.locked || self.asleep || self.away)
                 }
             }
             tokens.append((center, token))
@@ -118,6 +119,9 @@ public final class SystemSessionWatcher: SessionWatching {
         watch(distributed, Notification.Name("com.apple.screenIsLocked")) { $0.locked = true }
         watch(distributed, Notification.Name("com.apple.screenIsUnlocked")) { $0.locked = false }
         watch(workspace, NSWorkspace.screensDidSleepNotification) { $0.asleep = true }
+        // Another user of this Mac took over the screen.
+        watch(workspace, NSWorkspace.sessionDidResignActiveNotification) { $0.away = true }
+        watch(workspace, NSWorkspace.sessionDidBecomeActiveNotification) { $0.away = false }
         watch(workspace, NSWorkspace.screensDidWakeNotification) { $0.asleep = false }
     }
 
@@ -126,6 +130,7 @@ public final class SystemSessionWatcher: SessionWatching {
         tokens = []
         locked = false
         asleep = false
+        away = false
     }
 }
 

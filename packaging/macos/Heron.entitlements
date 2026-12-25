@@ -10,7 +10,7 @@
   <key>com.apple.security.device.audio-input</key><true/>
   <!-- Agent Link uses the camera to see whether someone is at the desk. No frame is saved. -->
   <key>com.apple.security.device.camera</key><true/>
-  <!-- Heron's Linux and macOS desktop VMs. Personal-use ad-hoc and self-signed builds. No paid Developer Program and no notarization. -->
+  <!-- Heron's Linux and macOS desktop VMs. Any signature may carry it, ad-hoc or Developer ID; it needs no approval from Apple. -->
   <key>com.apple.security.virtualization</key><true/>
 </dict>
 </plist>

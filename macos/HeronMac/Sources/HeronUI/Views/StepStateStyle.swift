@@ -85,7 +85,8 @@ public enum ApprovalCardCopy {
         switch risk {
         case "external", "egress": base = "Heron asks because this sends something outside this Mac."
         case "exec": base = "Heron asks because this runs a command."
-        case "write", "state": base = "Heron asks because this changes a file."
+        case "write": base = "Heron asks because this changes a file."
+        case "state": base = "Heron asks because this changes what it keeps for you."
         case "sensitive", "sensitive-write": base = "Heron asks because this touches something sensitive."
         case "network": base = "Heron asks because this reads from the internet."
         case "outside": base = "Heron asks because this reads outside your working folder."
