@@ -6,6 +6,7 @@ private actor ShelfLink: HeronLink {
     private(set) var reading: PageReading
     private(set) var saves = 0
     private(set) var reads = 0
+    private(set) var lists = 0
     var answers = true
     /// The next save arrives, and its answer is lost.
     var losesAnswer = false
@@ -22,6 +23,7 @@ private actor ShelfLink: HeronLink {
 
     func pages() throws -> [LittlePage] {
         guard answers else { throw LinkError.unreachable }
+        lists += 1
         return [reading.artifact]
     }
     func page(_ id: Int) throws -> PageReading {
@@ -149,6 +151,17 @@ final class PagesTests: XCTestCase {
         XCTAssertEqual(PageTable(kept)?.rows.count, 4)
     }
 
+    func testChangesCloseTogetherAreReadOnce() async throws {
+        let (link, pages, _) = try await shelf(.document, "x")
+        for _ in 0..<10 { await pages.take(HeronEvent("artifact_changed")) }
+        await until("read") { await link.lists > 0 }
+        try await Task.sleep(for: .milliseconds(100))
+        let first = await link.lists
+        XCTAssertEqual(first, 1)
+        await pages.take(HeronEvent("artifact_changed"))
+        await until("read again") { await link.lists == 2 }
+    }
+
     // MARK: Asking for one
 
     func testAPageThatWasAskedForIsKeptOnTheLake() async throws {
@@ -158,6 +171,7 @@ final class PagesTests: XCTestCase {
         XCTAssertTrue(pages.floating.isEmpty)
         pages.expect("a trip", in: "made-here")
         await pages.take(HeronEvent("tool_end", session: "made-here", name: "create_artifact"))
+        await until("kept") { pages.floating.count == 1 }
         XCTAssertEqual(pages.arrived?.id, 7)
         XCTAssertEqual(pages.floating.map(\.id), [7])
         XCTAssertTrue(pages.making.isEmpty)

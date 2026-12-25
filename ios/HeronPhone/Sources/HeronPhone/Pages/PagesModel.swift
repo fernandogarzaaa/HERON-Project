@@ -119,11 +119,14 @@ public final class PagesModel {
     @ObservationIgnored private var link: (any HeronLink)?
     @ObservationIgnored private var opened: [Int: OpenPage] = [:]
     @ObservationIgnored private let settle: Duration
+    @ObservationIgnored private var soon: Task<Void, Never>?
 
     init(settle: Duration = .milliseconds(350)) { self.settle = settle }
 
     /// Another computer was chosen, or none.
     func follow(_ link: (any HeronLink)?) {
+        soon?.cancel()
+        soon = nil
         self.link = link
         (all, isLoaded, making, empty, arrived, problem, opened) = ([], false, [:], [:], nil, nil, [:])
     }
@@ -134,12 +137,24 @@ public final class PagesModel {
     public func open(_ id: Int) -> OpenPage? {
         if let page = opened[id] { return page }
         guard let link else { return nil }
-        let page = OpenPage(id, link: link, settle: settle) { [weak self] in Task { await self?.load() } }
+        let page = OpenPage(id, link: link, settle: settle) { [weak self] in self?.loadSoon() }
         opened[id] = page
         return page
     }
 
     private func isCurrent(_ asked: any HeronLink) -> Bool { link.map { ObjectIdentifier($0 as AnyObject) } == ObjectIdentifier(asked as AnyObject) }
+
+    /// One read for changes that come close together: the computer reads every page to answer.
+    private func loadSoon() {
+        guard soon == nil else { return }
+        soon = Task { [weak self, settle] in
+            try? await Task.sleep(for: settle)
+            guard !Task.isCancelled else { return }
+            // What changes from here on needs a read of its own.
+            self?.soon = nil
+            await self?.load()
+        }
+    }
 
     public func load() async {
         guard let link, let now = try? await link.pages(), isCurrent(link) else { return }
@@ -176,8 +191,8 @@ public final class PagesModel {
     /// Whether an event may have changed a page.
     func take(_ event: HeronEvent) async {
         switch event.type {
-        case "artifact_changed": await load()
-        case "tool_end" where event.ok != false && ["create_artifact", "update_artifact"].contains(event.name ?? ""): await load()
+        case "artifact_changed": loadSoon()
+        case "tool_end" where event.ok != false && ["create_artifact", "update_artifact"].contains(event.name ?? ""): loadSoon()
         case "run_end":
             guard let session = event.sessionId, making[session] != nil else { return }
             await load()
