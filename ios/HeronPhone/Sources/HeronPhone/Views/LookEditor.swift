@@ -27,11 +27,12 @@ struct DescribeBox: View {
     @State private var words = ""
     @State private var note = ""
     @State private var isMaking = false
+    @FocusState private var writes: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .bottom, spacing: 10) {
-                TextField(hint, text: $words, axis: .vertical).lineLimit(1...3)
+                TextField(hint, text: $words, axis: .vertical).lineLimit(1...3).focused($writes)
                     .padding(.horizontal, 16).padding(.vertical, 12)
                     .background(Look.raised, in: .rect(cornerRadius: 22))
                 Button(action: start) {
@@ -49,6 +50,8 @@ struct DescribeBox: View {
 
     private func start() {
         (isMaking, note) = (true, "")
+        // What is made needs the room that the keyboard takes.
+        writes = false
         Task {
             if let said = await make(text) { (words, note) = ("", said) }
             isMaking = false
@@ -192,7 +195,7 @@ struct LookEditor: View {
             }
             PanelRow(spacing: 8) { ForEach(Part.allCases) { part in Chip(text: part.rawValue, isOn: tab == part) { tab = part } } }
             choices(done)
-            HStack(spacing: 10) {
+            SideBySide {
                 Button("Put back") { wear(saved) }.buttonStyle(WideButton(quiet: true)).disabled(look == saved)
                 Button("Keep it") { keep(look) }.buttonStyle(WideButton()).disabled(look == saved)
             }
