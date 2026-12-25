@@ -4,7 +4,7 @@ import SwiftUI
 @main
 struct HeronApp: App {
     @UIApplicationDelegateAdaptor private var notifier: Notifier
-    @State private var keeper = GlanceKeeper(stage: .shared)
+    @State private var keeper = GlanceKeeper()
 
     var body: some Scene {
         WindowGroup { RootView(stage: .shared, notifier: notifier, keeper: keeper) }

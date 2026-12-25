@@ -38,11 +38,9 @@ public final class GlanceKeeper: NSObject, WCSessionDelegate {
     @ObservationIgnored private var reloadedAt = Date.distantPast
     @ObservationIgnored private var drawing: Task<Void, Never>?
     private nonisolated let store = GlanceStore()
-    @ObservationIgnored private let talk: WatchTalk
 
     /// Made as the app starts, also when it starts out of sight, so nothing the Watch sends is missed.
-    public init(stage: Stage) {
-        talk = WatchTalk(stage.model, isOnCall: { stage.call.isOn || stage.call.isConnecting }, onChange: { stage.isTalkingOnWatch = $0 })
+    public override init() {
         super.init()
         last = store?.read()
         guard WCSession.isSupported() else { return }
@@ -145,9 +143,6 @@ public final class GlanceKeeper: NSObject, WCSessionDelegate {
 
     // MARK: The Watch
 
-    /// The Watch's reply may be given from any thread.
-    private struct Reply: @unchecked Sendable { let send: (Data) -> Void }
-
     /// The question to show first, once, unless the owner tapped it long ago.
     func takeAsked() -> String? {
         defer { asked = nil }
@@ -180,10 +175,6 @@ public final class GlanceKeeper: NSObject, WCSessionDelegate {
     /// Another Watch is on the wrist.
     public nonisolated func sessionDidDeactivate(_ session: WCSession) { session.activate() }
     public nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) { hear(message) }
-    public nonisolated func session(_ session: WCSession, didReceiveMessageData data: Data, replyHandler: @escaping (Data) -> Void) {
-        let reply = Reply(send: replyHandler)
-        Task { @MainActor in talk.hear(data) { reply.send($0) } }
-    }
     public nonisolated func session(_ session: WCSession, didReceiveUserInfo info: [String: Any]) { hear(info) }
 }
 #endif
