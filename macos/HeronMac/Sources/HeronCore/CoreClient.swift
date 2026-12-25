@@ -45,6 +45,19 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         return try await send(wire.method, wire.path, body: body)
     }
 
+    /// The Keychain may ask the owner first, so an answer can take a while.
+    public func passwords(_ request: PasswordRequest) async throws -> Data {
+        let wire = request.wire
+        var message = try urlRequest(wire.method, wire.path, timeout: 600)
+        if let body = wire.body {
+            message.setValue(wire.type, forHTTPHeaderField: "Content-Type")
+            message.httpBody = body
+        }
+        let (data, response) = try await transport(message)
+        guard (200..<300).contains(response.statusCode) else { throw Self.error(status: response.statusCode, body: data) }
+        return data
+    }
+
     public func calls(_ request: CallRequest) async throws -> Data {
         let wire = request.wire
         let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
@@ -70,6 +83,11 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         let (data, response) = try await transport(try urlRequest(wire.method, wire.path, body: body, timeout: 300))
         guard (200..<300).contains(response.statusCode) else { throw Self.error(status: response.statusCode, body: data) }
         return data
+    }
+
+    public func changes(_ request: ChangeRequest) async throws -> Data {
+        let wire = request.wire
+        return try await send(wire.method, wire.path, query: wire.query, body: wire.body)
     }
 
     /// git can take minutes on a large project or a slow network.

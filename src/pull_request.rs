@@ -229,7 +229,7 @@ pub(crate) fn gh(at: &Path, args: &[&str]) -> Result<String> {
     let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
     if !status.success() {
         let said = if err.trim().is_empty() { out.trim() } else { err.trim() };
-        bail!("gh: {}", redact_secrets(&preview(said, 400)));
+        bail!("gh: {}", crate::util::clean_preview(said, 400));
     }
     Ok(out)
 }

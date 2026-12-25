@@ -803,6 +803,18 @@ pub(super) struct UndoBody {
     checkpoint: Option<String>,
 }
 
+/// The conversation whose last file change an undo in `id` takes back. In a team chat each bot's
+/// changes are kept under that bot's own conversation, so it is the one with the newest change.
+fn undo_session(store: &crate::store::Store, id: &str) -> String {
+    let Ok(Some(team)) = crate::team::load(store, id) else { return id.to_string() };
+    team.members
+        .iter()
+        .filter_map(|m| store.last_checkpoint(&m.session).ok().flatten().map(|saved| (saved.0, m.session.clone())))
+        .max_by_key(|(newest, _)| *newest)
+        .map(|(_, session)| session)
+        .unwrap_or_else(|| id.to_string())
+}
+
 pub(super) async fn undo(State(st): super::S, Json(b): Json<UndoBody>) -> super::ApiResult {
     use crate::tools::fs::Undo;
     let agent = st.app.agent(Arc::new(crate::permissions::DenyAll));
@@ -811,7 +823,8 @@ pub(super) async fn undo(State(st): super::S, Json(b): Json<UndoBody>) -> super:
         (true, Some(id)) => Some(id),
         (true, None) => return Err(super::ApiError(StatusCode::BAD_REQUEST, "restoring anyway needs the checkpoint that was asked about".into())),
     };
-    Ok(Json(match crate::tools::fs::undo(&agent.tool_ctx(&b.session_id), restore_anyway)? {
+    let session = undo_session(&st.app.store, &b.session_id);
+    Ok(Json(match crate::tools::fs::undo(&agent.tool_ctx(&session), restore_anyway)? {
         Undo::Nothing => json!({"undone": null}),
         Undo::Done(said) => json!({"undone": said}),
         Undo::Conflict { id, why } => json!({"undone": null, "conflict": why, "checkpoint": id}),
@@ -847,6 +860,43 @@ pub(super) async fn run_files_diff(State(st): super::S, Path(run_id): Path<Strin
     Ok(Json(json!({"run_id": run_id, "files": files.iter().map(|f| f.json()).collect::<Vec<_>>()})))
 }
 
+#[derive(Deserialize)]
+pub(super) struct ChangesQuery {
+    /// Continue after this change: the `next` of the page before.
+    before: Option<i64>,
+    limit: Option<usize>,
+    run: Option<String>,
+    #[serde(default)]
+    undoable: bool,
+}
+
+/// Everything Heron changed, newest first, and whether each can be taken back.
+pub(super) async fn list_changes(State(st): super::S, Query(q): Query<ChangesQuery>) -> super::ApiResult {
+    let ask = crate::changes::Ask { before: q.before, limit: q.limit.unwrap_or(100), run: q.run, undoable: q.undoable };
+    let page = crate::changes::list(&st.app.cfg(), &st.app.store, &ask)?;
+    Ok(Json(json!({"changes": page.changes.iter().map(|c| c.json()).collect::<Vec<_>>(), "next": page.next})))
+}
+
+/// What taking one change back would do (read only). 404 when it can't be taken back now.
+pub(super) async fn preview_change(State(st): super::S, Path(id): Path<i64>) -> super::ApiResult {
+    let preview = crate::changes::preview(&st.app.cfg(), &st.app.store, id)?.ok_or_else(|| super::ApiError(StatusCode::NOT_FOUND, "This can't be taken back now.".into()))?;
+    Ok(Json(preview.json()))
+}
+
+#[derive(Deserialize)]
+pub(super) struct UndoChangesBody {
+    ids: Vec<i64>,
+}
+
+/// Take back the named changes, newest first. One that was changed since is left alone and says why.
+pub(super) async fn undo_changes(State(st): super::S, Json(b): Json<UndoChangesBody>) -> super::ApiResult {
+    if b.ids.is_empty() || b.ids.len() > crate::changes::MAX_PAGE {
+        return Err(super::ApiError(StatusCode::BAD_REQUEST, format!("name 1 to {} changes", crate::changes::MAX_PAGE)));
+    }
+    let taken = crate::changes::undo(&st.app.cfg(), &st.app.store, &b.ids)?;
+    Ok(Json(json!({"results": taken.iter().map(|t| t.json()).collect::<Vec<_>>()})))
+}
+
 pub(super) fn routes() -> Router<Arc<super::ServerState>> {
     Router::new()
         .route("/sessions", get(list_sessions).post(new_session))
@@ -858,6 +908,9 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
         .route("/approve", post(approve))
         .route("/cancel", post(cancel))
         .route("/undo", post(undo))
+        .route("/changes", get(list_changes))
+        .route("/changes/undo", post(undo_changes))
+        .route("/changes/{id}/preview", get(preview_change))
         .route("/runs", get(list_runs))
         .route("/runs/{run_id}/undo-files", post(undo_run_files))
         .route("/runs/{run_id}/diff", get(run_files_diff))

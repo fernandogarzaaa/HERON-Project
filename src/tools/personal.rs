@@ -2,9 +2,11 @@
 //! These only touch Heron's own local database, so they never need approval.
 
 use super::{arg_str, opt_f64, opt_i64, opt_str, schema, FnTool, ToolCtx};
+use crate::changes;
 use crate::memory::{SaveOutcome, Standing};
 use crate::permissions::Effect;
 use crate::schedule::parse_when;
+use crate::store::RowTable;
 use crate::util::fmt_ts;
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
@@ -52,8 +54,10 @@ async fn remember(args: &Value, ctx: &ToolCtx) -> Result<String> {
     // A fact saved after outside content was read may have come from that content, so it is kept as
     // unconfirmed: usable when relevant, never part of what Heron takes as settled about the user.
     let source = if ctx.tainted.load(std::sync::atomic::Ordering::SeqCst) { "outside" } else { "agent" };
+    let newest = ctx.store.newest_memory_id()?;
     let saved = ctx.memory.save_detailed(content, kind, opt_str(args, "tags").unwrap_or(""), opt_f64(args, "importance").unwrap_or(0.6), source, replaces).await?;
     let (out, id) = (&saved.outcome, saved.outcome.id());
+    changes::note_memory(&ctx.store, newest, id, matches!(out, SaveOutcome::Updated(_)) && saved.standing != Standing::AlreadyUnconfirmed);
     // Kept unconfirmed because something similar came from outside: say so, never "remembered".
     const WHY: &str = "something similar came from outside (email, documents or other outside content), so it is not yet part of what I take as settled";
     match saved.standing {
@@ -175,6 +179,7 @@ async fn task_add(args: &Value, ctx: &ToolCtx) -> Result<String> {
     if mine {
         ctx.store.set_task_owner(id, "heron")?;
     }
+    changes::note_row(&ctx.store, RowTable::Tasks, id, None);
     Ok(format!("added task #{id}: {title}{}", if mine { " (yours to handle)" } else { "" }))
 }
 
@@ -221,9 +226,12 @@ async fn task_list(args: &Value, ctx: &ToolCtx) -> Result<String> {
 
 async fn task_update(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let id = opt_i64(args, "id").ok_or_else(|| anyhow::anyhow!("missing task id"))?;
+    let before = ctx.store.row_json(RowTable::Tasks, id)?;
     if let Some(s) = opt_str(args, "status") {
         if s == "deleted" {
-            return Ok(match ctx.store.delete_task(id)? {
+            let deleted = ctx.store.delete_task(id)?;
+            changes::note_row(&ctx.store, RowTable::Tasks, id, before);
+            return Ok(match deleted {
                 Some(0) => format!("deleted task #{id}"),
                 Some(n) => format!("deleted task #{id} and {n} finished work plan(s)"),
                 None => format!("no task #{id}"),
@@ -239,6 +247,7 @@ async fn task_update(args: &Value, ctx: &ToolCtx) -> Result<String> {
     if ok && reworded && ctx.tainted.load(std::sync::atomic::Ordering::SeqCst) {
         ctx.store.set_task_outside(id, true)?;
     }
+    changes::note_row(&ctx.store, RowTable::Tasks, id, before);
     Ok(if ok { format!("updated task #{id}") } else { format!("no task #{id}") })
 }
 
@@ -254,11 +263,13 @@ async fn schedule_add(args: &Value, ctx: &ToolCtx) -> Result<String> {
         }
         let id = ctx.store.add_trigger(&name, &trigger, prompt, "")?;
         ctx.store.finish_or_remove_schedule(id, ctx.store.set_schedule_quiet(id, quiet))?;
+        changes::note_row(&ctx.store, RowTable::Schedules, id, None);
         return Ok(format!("set up #{id} '{name}': {}. It is checked while Heron is running (files within a minute, email about every half hour).", crate::schedule::describe_trigger(&trigger)));
     }
     let when = parse_when(when_text, chrono::Local::now())?;
     let id = ctx.store.add_schedule(&name, &when.cron, prompt, when.next_run, "")?;
     ctx.store.finish_or_remove_schedule(id, ctx.store.set_schedule_quiet(id, quiet))?;
+    changes::note_row(&ctx.store, RowTable::Schedules, id, None);
     Ok(format!(
         "scheduled #{id} '{name}' — {} at {}. It runs when `heron serve` or `heron daemon` is running.",
         if when.cron.is_empty() { "one time".to_string() } else { format!("recurring ({})", when.cron) },
@@ -289,7 +300,10 @@ async fn schedule_list(_args: &Value, ctx: &ToolCtx) -> Result<String> {
 
 async fn schedule_remove(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let id = opt_i64(args, "id").ok_or_else(|| anyhow::anyhow!("missing schedule id"))?;
-    Ok(if ctx.store.remove_schedule(id)? { format!("removed schedule #{id}") } else { format!("no schedule #{id}") })
+    let before = ctx.store.row_json(RowTable::Schedules, id)?;
+    let removed = ctx.store.remove_schedule(id)?;
+    changes::note_row(&ctx.store, RowTable::Schedules, id, before);
+    Ok(if removed { format!("removed schedule #{id}") } else { format!("no schedule #{id}") })
 }
 
 async fn search_sessions(args: &Value, ctx: &ToolCtx) -> Result<String> {
@@ -341,6 +355,7 @@ async fn save_automation(args: &Value, ctx: &ToolCtx) -> Result<String> {
         }
     };
     ctx.store.finish_or_remove_schedule(id, ctx.store.set_schedule_workflow(id, &steps))?;
+    changes::note_row(&ctx.store, RowTable::Schedules, id, None);
     Ok(format!(
         "saved automation #{id} '{name}' ({runs}). {} Steps that change files or run commands will wait for the user's approval unless they allow them for this automation under Reminders.",
         if workflow.uses_model() { "It calls the AI model in some steps." } else { "It runs without the AI model." }
@@ -378,7 +393,11 @@ async fn update_persona(args: &Value, ctx: &ToolCtx) -> Result<String> {
     }
     // Only a conversation the owner typed, with no outside content in it, can change the character
     // (heron-animated-personas.md §5.4): refused here, in code, even after an approval.
+    let was = crate::persona::ensure_current(&ctx.cfg, &ctx.store)?.id;
     let v = crate::persona::apply(&ctx.cfg, &ctx.store, &change, crate::persona::Cause::Explicit, crate::persona::Requester::from_tool(ctx))?;
+    if v.id != was {
+        changes::note(&ctx.store, changes::Back::Character { before: was, left: v.id });
+    }
     Ok(format!("updated (version {}). The new character applies from the next message on. The user can review, compare or reset it under Settings.", v.id))
 }
 
@@ -429,10 +448,13 @@ async fn save_skill(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let path = dir.join(format!("{name}.md"));
     let filename = path.file_name().ok_or_else(|| anyhow::anyhow!("invalid skill filename"))?;
     let existed = crate::skills::validate_entry_capacity(&dir, filename)?;
+    let before = if existed { Some(std::fs::read(&path)?) } else { None };
     let mut file = crate::skills::open_skill_for_write(&dir, filename, &root_metadata)?;
     use std::io::Write as _;
     file.write_all(text.as_bytes())?;
     file.sync_all()?;
+    let checkpoint = ctx.store.save_checkpoint(&ctx.session_id, &path.to_string_lossy(), before.as_deref(), Some(&crate::util::sha256_hex(text.as_bytes())))?;
+    changes::note_file(&ctx.store, checkpoint);
     Ok(format!("{} skill '{name}'. It is available from the next message on.", if existed { "updated" } else { "saved" }))
 }
 

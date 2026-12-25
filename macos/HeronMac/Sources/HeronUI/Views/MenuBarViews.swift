@@ -62,7 +62,7 @@ public enum MenuBarIcon {
         case .watching: linkWords = ", Agent Link watching"
         case .listening: linkWords = ", Agent Link listening"
         case .speaking: linkWords = ", Agent Link speaking"
-        case .off, .paused, .locked: linkWords = ""
+        case .off, .paused, .locked, .steppingAside: linkWords = ""
         }
         image.accessibilityDescription = (waiting ? "Heron, waiting for you" : "Heron") + linkWords + (watching ? ", watching this Mac" : "") + (showing ? ", recording the task you show" : "")
         return image
