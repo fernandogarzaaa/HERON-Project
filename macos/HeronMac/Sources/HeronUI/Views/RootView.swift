@@ -110,6 +110,12 @@ struct MainView: View {
             .interactiveDismissDisabled(true)
         }
         .sheet(isPresented: $model.showsRiskNoticeSheet) { riskNoticeSheet }
+        .sheet(isPresented: $model.showsWayAround) {
+            WayAroundView(agentName: model.agentName, onStart: { model.showsWayAround = false; model.newConversation() },
+                          onClose: { model.showsWayAround = false })
+        }
+        // A question that waits for an answer is never kept behind the tour.
+        .onChange(of: model.chat.liveApproval != nil) { _, asks in if asks { model.showsWayAround = false } }
         .onChange(of: model.chat.needsRiskNotice) { _, needs in
             if needs { model.showsRiskNoticeSheet = true; model.chat.clearRiskNoticeRequest() }
         }
@@ -513,6 +519,9 @@ public struct HeronCommands: Commands {
     public var body: some Commands {
         CommandGroup(replacing: .newItem) {
             Button("New Conversation") { model.newConversation() }.keyboardShortcut("n", modifiers: .command)
+        }
+        CommandGroup(before: .help) {
+            Button("Find Your Way Around") { model.showsWayAround = true }.disabled(model.showsSetup)
         }
         CommandMenu("Go") {
             ForEach(Destination.allCases) { d in
