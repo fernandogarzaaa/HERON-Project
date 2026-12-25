@@ -152,7 +152,9 @@ public final class MacOSDesktopVMBackend: HeronVMBackend {
             throw VMError.rejected("tear down ephemeral VMs before replacing the golden image")
         }
         let source = try VMPathPolicy.macosMachineDirectory(home: home, id: id)
-        try copyBundle(from: source, to: VMPathPolicy.macosGoldenDirectory(home: home), freshIdentifier: false)
+        try EphemeralClone.replacing(VMPathPolicy.macosGoldenDirectory(home: home)) {
+            try copyBundle(from: source, to: $0, freshIdentifier: false)
+        }
         return instance
     }
 

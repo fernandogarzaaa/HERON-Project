@@ -108,16 +108,16 @@ impl Store {
                 params![source, reference, title, body, ts],
             )?;
         }
-        if records.is_empty() {
-            tx.execute("DELETE FROM knowledge WHERE source=?1", [source])?;
-        } else {
-            let args: Vec<&dyn rusqlite::ToSql> = std::iter::once(&source as &dyn rusqlite::ToSql)
-                .chain(records.iter().map(|row| &row.0 as &dyn rusqlite::ToSql)).collect();
-            let marks = vec!["?"; records.len()].join(",");
-            tx.execute(
-                &format!("DELETE FROM knowledge WHERE source=? AND ref NOT IN ({marks})"),
-                rusqlite::params_from_iter(args),
-            )?;
+        // Rows the new snapshot no longer holds go, one by one, so a large snapshot never runs
+        // into the limit on values in one statement.
+        let kept: std::collections::HashSet<&str> = records.iter().map(|row| row.0.as_str()).collect();
+        let gone: Vec<i64> = {
+            let mut q = tx.prepare("SELECT id, ref FROM knowledge WHERE source=?1")?;
+            let rows = q.query_map([source], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+            rows.filter_map(|r| r.ok()).filter(|(_, reference)| !kept.contains(reference.as_str())).map(|(id, _)| id).collect()
+        };
+        for id in gone {
+            tx.execute("DELETE FROM knowledge WHERE id=?1", [id])?;
         }
         tx.commit()?;
         Ok(())

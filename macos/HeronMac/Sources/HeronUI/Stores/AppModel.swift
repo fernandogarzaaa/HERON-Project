@@ -4,7 +4,7 @@ import HeronAvatar
 import HeronCore
 
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
-    case today, chat, artifacts, inbox, memory, tasks, schedules, activity, agents, office, sessions, runs, evolution, calls, plugins
+    case today, chat, artifacts, inbox, memory, tasks, schedules, activity, agents, office, sessions, runs, evolution, calls, plugins, passwords
     public var id: String { rawValue }
     public var title: String { self == .sessions ? "AI sessions" : rawValue.capitalized }
     public var symbol: String {
@@ -23,6 +23,7 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         case .runs: "list.bullet.indent"
         case .evolution: "arrow.triangle.2.circlepath"
         case .calls: "video"
+        case .passwords: "key"
         case .plugins: "puzzlepiece.extension"
         }
     }
@@ -30,7 +31,7 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
     public static let everyday: [Destination] = [.today, .chat, .artifacts, .inbox, .memory, .tasks, .schedules]
     public static let behindTheScenes: [Destination] = allCases.filter { !everyday.contains($0) }
     /// Pages reached from the sidebar and the Go menu only.
-    private static let unnumbered: Set<Destination> = [.artifacts, .office, .sessions, .evolution, .calls, .plugins]
+    private static let unnumbered: Set<Destination> = [.artifacts, .office, .sessions, .evolution, .calls, .plugins, .passwords]
     /// ⌘1 to ⌘9 for nine of the pages.
     public var shortcutDigit: Int? {
         guard !Self.unnumbered.contains(self) else { return nil }
@@ -80,11 +81,15 @@ public final class AppModel {
     public private(set) var startedOffers: [StartedOffer] = []
     public let agents: AgentsStore
     public let teams: TeamsStore
+    /// The logins Heron signs in to websites with.
+    public let passwords: PasswordsStore
     /// Agents in video calls.
     public let calls: CallsStore
     /// What the bots made and keep.
     public let artifacts: ArtifactsStore
     public let office: OfficeStore
+    /// "While you were away", and the year in numbers.
+    public let recap: RecapStore
     /// How Heron and the agents look.
     public let looks: LooksStore
     /// Sessions other AI tools left unfinished on this Mac.
@@ -204,6 +209,7 @@ public final class AppModel {
         let looks = LooksStore(client: client)
         self.looks = looks
         office = OfficeStore(client: client, looks: looks)
+        recap = RecapStore(client: client, now: now)
         artifacts = ArtifactsStore(client: client)
         inherit = InheritStore(client: client)
         copies = CopiesStore(client: client)
@@ -229,6 +235,7 @@ public final class AppModel {
         keepWorking = KeepWorkingStore(client: client, system: keepWorkingSystem)
         browserHandoff = BrowserHandoffStore(client: client)
         savedLogins = SavedLoginsStore(client: client)
+        passwords = PasswordsStore(client: client)
         settings.installer.openURL = { [urlOpener] in urlOpener.open($0) }
         persona = PersonaStore(client: client)
         firstRun = FirstRunStore(client: client)
@@ -798,6 +805,7 @@ public final class AppModel {
         case .runs: await runs.load()
         case .evolution: await evolution.load()
         case .calls: await calls.load()
+        case .passwords: await passwords.load()
         case .plugins: await plugins.load()
         }
     }
@@ -899,6 +907,12 @@ public final class AppModel {
             actionError = nil
         } catch { actionError = "The permission mode didn't change. \(describe(error))" }
         await refreshState()
+    }
+
+    /// Nothing else has the owner's attention, so the recap may cover the window.
+    public var recapMayOpen: Bool {
+        preferences.opensRecap && hasBootstrapped && !showsSetup && !showsRiskNoticeSheet && !showsWayAround && !call.isOn && !call.isConnecting
+            && chat.liveApproval == nil && !chat.isRunning && chat.composer.isEmpty
     }
 
     /// "Review" in the menu bar: opens the Inbox on that item.

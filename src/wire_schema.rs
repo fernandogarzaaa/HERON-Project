@@ -282,6 +282,8 @@ pub struct TaskItemWire {
     pub status: String,
     pub due: Option<String>,
     pub owner: String,
+    /// When it was last finished. Kept when it is opened again.
+    pub done_at: Option<i64>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -357,7 +359,8 @@ pub struct SavedLoginSiteWire {
 }
 
 /// One entry of `GET /api/logins` `logins`. `vault` is `{kind: "keychain", service, account?}` or
-/// `{kind: "1password", item, vault?}`. There is no secret on the wire.
+/// `{kind: "1password", item, vault?}` or, for Heron's own vault, `{kind: "heron", named, username, opens}`. There is no
+/// password on the wire.
 #[derive(Serialize, JsonSchema)]
 pub struct SavedLoginWire {
     pub id: String,

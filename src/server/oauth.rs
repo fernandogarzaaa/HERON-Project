@@ -356,6 +356,8 @@ pub(super) async fn get_sources(State(st): super::S) -> super::ApiResult {
             "imap_connected": cfg.sources.email.is_some(), "imap_host": cfg.sources.email.as_ref().map(|e| e.host.clone()), "imap_indexed": store.knowledge_count("email")},
         "mail_local": {"connected": store.kv_get("mail_local").is_some(), "indexed": store.knowledge_count("mail_local"), "learned": learned("mail_local")},
         "oauth": {"google": google, "microsoft": microsoft},
+        // Sources the last background refresh could not reach, with the time of the first failure.
+        "problems": crate::sources_health::as_json(store),
     })))
 }
 
