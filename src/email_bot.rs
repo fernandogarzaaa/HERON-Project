@@ -578,6 +578,8 @@ impl Transport for Smtp {
 }
 
 async fn run(app: Arc<App>, mailbox: Mailbox, password: String) -> Result<()> {
+    // A start may come with a new app password, so a refusal is said again.
+    let _ = app.store.kv_set(SIGN_IN_NOTED, "");
     let smtp = Smtp { mailbox: mailbox.clone(), password: password.clone(), store: app.store.clone() };
     let gateway = Gateway::new(app, Surface::Email, &mailbox.address, Arc::new(smtp))?;
     let _outbox = gateway.start_outbox();
