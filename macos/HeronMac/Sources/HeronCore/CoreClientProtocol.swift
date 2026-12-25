@@ -10,6 +10,8 @@ public protocol CoreClientProtocol: Sendable {
     func teams(_ request: TeamRequest) async throws -> Data
     /// Agents in video calls (`CallRequest` names the routes).
     func calls(_ request: CallRequest) async throws -> Data
+    /// What the bots made and keep (`ArtifactRequest` names the routes).
+    func artifacts(_ request: ArtifactRequest) async throws -> Data
     /// Who owes what (`FollowUpRequest` names the routes).
     func followUps(_ request: FollowUpRequest) async throws -> Data
     /// Bills and subscriptions (`BillRequest` names the routes).
@@ -355,6 +357,10 @@ public extension CoreClientProtocol {
 
     func calls(_ request: CallRequest) async throws -> Data {
         throw CoreError.failed("This client does not support video calls.")
+    }
+
+    func artifacts(_ request: ArtifactRequest) async throws -> Data {
+        throw CoreError.failed("This client keeps no artifacts.")
     }
 
     func followUps(_ request: FollowUpRequest) async throws -> Data {
