@@ -109,6 +109,7 @@ pub mod slopguard;
 pub mod slack_bot;
 pub mod snapshot;
 pub mod sources;
+pub mod sources_health;
 pub mod speech;
 pub mod spending;
 pub mod store;
