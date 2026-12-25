@@ -123,12 +123,14 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func evolution(_ request: EvolutionRequest) async throws -> Data { try await current().evolution(request) }
     public func office(_ request: OfficeRequest) async throws -> Data { try await current().office(request) }
+    public func recap(_ request: RecapRequest) async throws -> Data { try await current().recap(request) }
     public func teams(_ request: TeamRequest) async throws -> Data { try await current().teams(request) }
     public func passwords(_ request: PasswordRequest) async throws -> Data { try await current().passwords(request) }
     public func artifacts(_ request: ArtifactRequest) async throws -> Data { try await current().artifacts(request) }
     public func calls(_ request: CallRequest) async throws -> Data { try await current().calls(request) }
     public func inherit(_ request: InheritRequest) async throws -> Data { try await current().inherit(request) }
     public func phones(_ request: PhoneRequest) async throws -> Data { try await current().phones(request) }
+    public func work(_ request: WorkRequest) async throws -> Data { try await current().work(request) }
     public func copies(_ request: CopyRequest) async throws -> Data { try await current().copies(request) }
     public func changes(_ request: ChangeRequest) async throws -> Data { try await current().changes(request) }
     public func moveBackup(_ request: MoveBackupRequest) async throws -> Data { try await current().moveBackup(request) }
@@ -274,6 +276,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func voices() async throws -> VoiceListing { try await current().voices() }
     public func voicePacks() async throws -> VoicePackListing { try await current().voicePacks() }
     public func downloadVoices(_ want: VoiceWant) async throws -> VoicePackListing { try await current().downloadVoices(want) }
+    public func removeVoices(_ want: VoiceWant) async throws -> VoicePackListing { try await current().removeVoices(want) }
     public func cancelVoiceDownload() async throws { try await current().cancelVoiceDownload() }
     public func speak(text: String, agent: String?, voice: AgentVoice?) async throws -> AsyncThrowingStream<Data, Error> {
         try await current().speak(text: text, agent: agent, voice: voice)

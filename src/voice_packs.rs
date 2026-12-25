@@ -1,12 +1,14 @@
-//! Downloading Kokoro voices from Settings (`/api/voices/packs`).
+//! Downloading and removing voices and voice engines (`/api/voices/packs`).
 //!
 //! The app comes with the files in `packaging/macos/kokoro-starter.txt`. The owner downloads the
 //! rest: one accent at a time, one voice, or all. Names, checksums and the address come only from
 //! this build, so a request picks among them and never supplies one. A file is written beside its
 //! place, checked against its pin, and only then moved there. One download runs at a time.
+//! An engine ([`ENGINES`]) speaks with voices copied from a person ([`crate::voice_clones`]).
 
-use crate::speech::{self, KOKORO_FILE};
-use crate::voices::KOKORO;
+use crate::speech::{self, KOKORO_FILE, POCKET_FILES};
+use crate::voice_clones::{SPEAKER_FILE, SPEAKER_SHA256};
+use crate::voices::{AgentVoice, KOKORO, POCKET};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -18,10 +20,55 @@ use std::time::Duration;
 /// The commit of the public repository whose files match `packaging/macos/kokoro.sha256`. Kept
 /// equal to `KOKORO_REVISION` in `packaging/macos/build-app.sh` by a test.
 const SOURCE: &str = "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/1939ad2a8e416c0acfeecc08a694d14ef25f2231";
-const HOST: &str = "huggingface.co";
 /// Every voice file has this size, and the model this one.
 const VOICE_BYTES: u64 = 522_240;
 const MODEL_BYTES: u64 = 86_033_585;
+/// Where the engines' files are published.
+const RELEASES: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download";
+
+/// A file of an engine, as published under `RELEASES`.
+struct EngineFile {
+    folder: &'static str,
+    name: &'static str,
+    bytes: u64,
+    sha256: &'static str,
+}
+
+/// An engine that is not part of the app. What it says of itself is shown before the download.
+struct Engine {
+    id: &'static str,
+    title: &'static str,
+    about: &'static str,
+    languages: &'static str,
+    /// Of memory, while it speaks.
+    memory: u64,
+    credit: &'static str,
+    files: &'static [EngineFile],
+}
+
+const ENGINES: &[Engine] = &[Engine {
+    id: POCKET,
+    title: "Pocket TTS",
+    about: "Clones a voice from a short reading. The copy sounds related to the person, not the same.",
+    languages: "English",
+    memory: 650_000_000,
+    credit: "Pocket TTS by Kyutai, CC BY 4.0",
+    files: &[
+        EngineFile { folder: "speaker-recongition-models", name: SPEAKER_FILE, bytes: 26_534_404, sha256: SPEAKER_SHA256 },
+        EngineFile { folder: "tts-models", name: "sherpa-onnx-pocket-tts-int8-2026-01-26.tar.bz2", bytes: 98_337_865, sha256: "f4da7c7bd465f7b91e89191487fe90504396a51d6f0bcf94d0787633e2657293" },
+    ],
+}];
+
+impl Engine {
+    fn bytes(&self) -> u64 {
+        self.files.iter().map(|f| f.bytes).sum()
+    }
+}
+
+fn engine_file(name: &str) -> Option<&'static EngineFile> {
+    ENGINES.iter().flat_map(|e| e.files).find(|f| f.name == name)
+}
+
 /// How often one file is asked for before the download gives up.
 const TRIES: u32 = 3;
 
@@ -38,26 +85,29 @@ const PACKS: &[(&str, &str, char)] = &[
     ("chinese", "Chinese", 'z'),
 ];
 
-/// What to download.
+/// What to download or remove.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Want {
     All,
     Pack(String),
     Voice(String),
+    Engine(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum StartError {
-    /// This build has no Kokoro.
+    /// This build has not the engine that speaks it.
     Unavailable,
     Unknown,
     Busy,
+    Disk(String),
 }
 
 /// Where files come from and what each must be. Tests bring their own.
 #[derive(Clone)]
 struct Source {
     base: String,
+    releases: String,
     available: bool,
     bundled: Option<PathBuf>,
     pin: fn(&str) -> Option<String>,
@@ -69,18 +119,23 @@ impl Source {
     fn real() -> Self {
         Source {
             base: SOURCE.into(),
+            releases: RELEASES.into(),
             available: crate::voices::engine_linked(KOKORO),
             bundled: speech::bundled_dir(),
             pin: |file| match file.strip_suffix(".bin") {
                 Some(id) => speech::kokoro_voice_pin(id).map(String::from),
-                None => (file == KOKORO_FILE).then(|| speech::KOKORO_SHA256.to_string()),
+                None if file == KOKORO_FILE => Some(speech::KOKORO_SHA256.to_string()),
+                None => engine_file(file).map(|f| f.sha256.to_string()),
             },
-            size: |file| if file == KOKORO_FILE { MODEL_BYTES } else { VOICE_BYTES },
+            size: |file| if file == KOKORO_FILE { MODEL_BYTES } else { engine_file(file).map_or(VOICE_BYTES, |f| f.bytes) },
             retry_after: Duration::from_secs(1),
         }
     }
 
     fn url(&self, file: &str) -> String {
+        if let Some(f) = engine_file(file) {
+            return format!("{}/{}/{file}", self.releases, f.folder);
+        }
         format!("{}/{}/{file}", self.base, if file == KOKORO_FILE { "onnx" } else { "voices" })
     }
 
@@ -111,6 +166,7 @@ fn voices_of(want: &Want) -> Option<Vec<&'static str>> {
             let id = crate::voices::current_kokoro_id(id);
             all.filter(|v| *v == id).collect()
         }
+        Want::Engine(_) => return None,
     };
     (!picked.is_empty()).then_some(picked)
 }
@@ -131,13 +187,14 @@ struct Job {
 
 impl Job {
     fn json(&self) -> Value {
-        let (pack, voice) = match &self.want {
-            Want::All => (Some("all"), None),
-            Want::Pack(id) => (Some(id.as_str()), None),
-            Want::Voice(id) => (None, Some(id.as_str())),
+        let (pack, voice, engine) = match &self.want {
+            Want::All => (Some("all"), None, None),
+            Want::Pack(id) => (Some(id.as_str()), None, None),
+            Want::Voice(id) => (None, Some(id.as_str()), None),
+            Want::Engine(id) => (None, None, Some(id.as_str())),
         };
         json!({
-            "id": self.id, "pack": pack, "voice_id": voice, "files": self.files, "done_files": self.done_files,
+            "id": self.id, "pack": pack, "voice_id": voice, "engine": engine, "files": self.files, "done_files": self.done_files,
             "received": (self.finished + self.current).min(self.bytes), "bytes": self.bytes, "state": self.state, "error": self.error,
         })
     }
@@ -170,28 +227,78 @@ impl VoicePacks {
                 let bytes: u64 = missing.iter().map(|v| (self.source.size)(&bank(v))).sum();
                 missing_in_all += missing.len();
                 bytes_in_all += bytes;
-                json!({"id": id, "title": title, "voices": voices.len(), "missing": missing.len(), "bytes": if missing.is_empty() { 0 } else { bytes + model }})
+                // Those in the app itself can't be removed.
+                let removable = voices.iter().filter(|v| downloads(home).join(bank(v)).exists()).count();
+                json!({"id": id, "title": title, "voices": voices.len(), "missing": missing.len(), "removable": removable, "bytes": if missing.is_empty() { 0 } else { bytes + model }})
             })
+            .collect();
+        let engines: Vec<Value> = ENGINES
+            .iter()
+            .map(|e| json!({"id": e.id, "title": e.title, "about": e.about, "languages": e.languages, "bytes": e.bytes(), "memory": e.memory, "credit": e.credit, "available": crate::voices::engine_linked(e.id), "installed": crate::voice_clones::ready(home)}))
             .collect();
         let job = self.job.lock().unwrap().as_ref().map(Job::json);
         json!({
-            "available": self.source.available, "packs": packs, "missing": missing_in_all,
+            "available": self.source.available, "packs": packs, "engines": engines, "missing": missing_in_all,
             "bytes": bytes_in_all + model, "job": job,
         })
     }
 
-    /// Start downloading what `want` still misses. Call it on the async runtime.
-    pub fn start(&self, home: &Path, want: Want) -> Result<(), StartError> {
+    /// The files that `want` still misses, and where they go.
+    fn needs(&self, home: &Path, want: &Want) -> Result<(Vec<String>, PathBuf), StartError> {
+        if let Want::Engine(id) = want {
+            let engine = ENGINES.iter().find(|e| e.id == id).ok_or(StartError::Unknown)?;
+            if !self.source.available || !(cfg!(test) || crate::voices::engine_linked(id)) {
+                return Err(StartError::Unavailable);
+            }
+            let files = if crate::voice_clones::ready(home) { vec![] } else { engine.files.iter().map(|f| f.name.to_string()).collect() };
+            return Ok((files, crate::voice_clones::folder(home)));
+        }
         if !self.source.available {
             return Err(StartError::Unavailable);
         }
-        let voices = voices_of(&want).ok_or(StartError::Unknown)?;
+        let voices = voices_of(want).ok_or(StartError::Unknown)?;
+        // The model first: without it no voice speaks. A build outside the app may not have it.
+        Ok((std::iter::once(KOKORO_FILE.to_string()).chain(voices.into_iter().map(bank)).filter(|f| !self.source.here(home, f)).collect(), downloads(home)))
+    }
+
+    /// Delete what was downloaded for `want`, except the voices in `used`. Recordings of people stay when their
+    /// engine goes, and speak again when it is back. Reads files, so call it where blocking is fine.
+    pub fn remove(&self, home: &Path, want: &Want, used: &[AgentVoice]) -> Result<(), StartError> {
+        // Held, so that no download starts meanwhile.
+        let slot = self.job.lock().unwrap();
+        if slot.as_ref().is_some_and(|j| j.state == "running") {
+            return Err(StartError::Busy);
+        }
+        let paths: Vec<PathBuf> = match want {
+            Want::Engine(id) if ENGINES.iter().any(|e| e.id == id) => {
+                let dir = crate::voice_clones::folder(home);
+                POCKET_FILES.iter().map(|(f, _)| *f).chain([SPEAKER_FILE, LICENSE]).map(|f| dir.join(f)).collect()
+            }
+            _ => {
+                let voices = voices_of(want).ok_or(StartError::Unknown)?;
+                let used = |id: &str| used.iter().any(|u| u.engine == KOKORO && crate::voices::current_kokoro_id(&u.voice_id) == id);
+                voices.into_iter().filter(|v| !used(v)).map(|v| downloads(home).join(bank(v))).collect()
+            }
+        };
+        for path in paths {
+            match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(StartError::Disk(e.to_string())),
+                _ => {}
+            }
+        }
+        if matches!(want, Want::Engine(_)) {
+            crate::pocket::forget();
+        }
+        Ok(())
+    }
+
+    /// Start downloading what `want` still misses. Call it on the async runtime.
+    pub fn start(&self, home: &Path, want: Want) -> Result<(), StartError> {
+        let (files, dir) = self.needs(home, &want)?;
         let mut slot = self.job.lock().unwrap();
         if slot.as_ref().is_some_and(|j| j.state == "running") {
             return Err(StartError::Busy);
         }
-        // The model first: without it no voice speaks. A build outside the app may not have it.
-        let files: Vec<String> = std::iter::once(KOKORO_FILE.to_string()).chain(voices.into_iter().map(bank)).filter(|f| !self.source.here(home, f)).collect();
         let id = slot.as_ref().map_or(1, |j| j.id + 1);
         let mut job = Job {
             id,
@@ -205,7 +312,7 @@ impl VoicePacks {
             error: None,
             task: None,
         };
-        let (source, dir, shared) = (self.source.clone(), downloads(home), self.job.clone());
+        let (source, shared) = (self.source.clone(), self.job.clone());
         let task = tokio::spawn(async move {
             let result = fetch_all(&source, &dir, &files, id, &shared).await;
             update(&shared, id, |j| {
@@ -275,17 +382,38 @@ async fn fetch_all(source: &Source, dir: &Path, files: &[String], id: u64, job: 
             j.current = 0;
         });
     }
+    for archive in files.iter().filter(|f| f.ends_with(".tar.bz2")) {
+        unpack(dir, archive).await?;
+    }
+    Ok(())
+}
+
+const LICENSE: &str = "LICENSE";
+
+/// Take the engine's files out of the published archive, which goes away. Only the files named here are taken.
+async fn unpack(dir: &Path, archive: &str) -> Result<(), String> {
+    let archive_file = Part(dir.join(archive));
+    let mut tar = tokio::process::Command::new("tar");
+    let top = archive.trim_end_matches(".tar.bz2");
+    tar.arg("-xjf").arg(&archive_file.0).arg("-C").arg(dir).arg("--strip-components=1");
+    tar.args(POCKET_FILES.iter().map(|(f, _)| *f).chain([LICENSE]).map(|f| format!("{top}/{f}"))).kill_on_drop(true);
+    let done = tar.output().await.map_err(|e| format!("The voice engine could not be unpacked: {e}"))?;
+    if !done.status.success() {
+        return Err("The voice engine could not be unpacked. Is there enough free space?".into());
+    }
     Ok(())
 }
 
 async fn fetch(source: &Source, client: &reqwest::Client, dir: &Path, file: &str, id: u64, job: &Mutex<Option<Job>>) -> Result<(), Failed> {
-    let offline = |_| Failed { why: format!("Heron could not reach {HOST}. Check your internet connection, then try again."), again: true };
+    let url = source.url(file);
+    let host = url::Url::parse(&url).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_default();
+    let offline = |_| Failed { why: format!("Heron could not reach {host}. Check your internet connection, then try again."), again: true };
     let on_disk = |e: std::io::Error| Failed { why: disk_error(&e), again: false };
     let pin = (source.pin)(file).ok_or_else(|| Failed { why: format!("{file} has no checksum in this Heron."), again: false })?;
     update(job, id, |j| j.current = 0);
-    let reply = client.get(source.url(file)).send().await.map_err(offline)?;
+    let reply = client.get(&url).send().await.map_err(offline)?;
     if !reply.status().is_success() {
-        return Err(Failed { why: format!("{HOST} answered with an error ({}). Try again later.", reply.status().as_u16()), again: true });
+        return Err(Failed { why: format!("{host} answered with an error ({}). Try again later.", reply.status().as_u16()), again: true });
     }
     let part = Part::create(dir.join(format!("{file}.{id}.part"))).map_err(on_disk)?;
     let mut out = std::fs::File::create(&part.0).map_err(on_disk)?;
@@ -375,6 +503,7 @@ pub(crate) mod tests {
         let base = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let source = Source {
+            releases: base.clone(),
             base,
             available: true,
             bundled: None,
@@ -509,10 +638,54 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn downloaded_voices_can_be_removed_but_not_one_in_use() {
+        let home = tempfile::tempdir().unwrap();
+        let (packs, _site) = packs().await;
+        packs.start(home.path(), Want::Pack("british".into())).unwrap();
+        finished(&packs, home.path()).await;
+        assert_eq!(packs.status(home.path())["packs"][1]["removable"], 8);
+        let used = [AgentVoice { engine: KOKORO.into(), voice_id: "bf_emma".into() }];
+        packs.remove(home.path(), &Want::Pack("british".into()), &used).unwrap();
+        assert_eq!(names(home.path()), ["bf_emma.bin", KOKORO_FILE]);
+        assert_eq!(packs.remove(home.path(), &Want::Engine("../x".into()), &[]), Err(StartError::Unknown));
+    }
+
+    #[tokio::test]
+    async fn an_engine_that_cannot_be_unpacked_leaves_no_archive_and_removing_it_keeps_recordings() {
+        let home = tempfile::tempdir().unwrap();
+        let (packs, site) = packs().await;
+        let dir = crate::voice_clones::folder(home.path());
+        packs.start(home.path(), Want::Engine(POCKET.into())).unwrap();
+        let job = finished(&packs, home.path()).await;
+        assert_eq!((job["state"].clone(), job["engine"].clone()), (json!("failed"), json!("pocket")));
+        assert!(job["error"].as_str().unwrap().contains("unpacked"), "the stand-in's archive is only a name: {job}");
+        assert_eq!(site.asked.load(SeqCst), 2);
+        std::fs::write(dir.join("clone-1.wav"), "x").unwrap();
+        packs.remove(home.path(), &Want::Engine(POCKET.into()), &[]).unwrap();
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left, ["clone-1.wav"]);
+        assert_eq!(packs.status(home.path())["engines"][0]["installed"], false);
+    }
+
+    /// Downloads 125 MB: `HERON_TEST_CLONE_HOME` is the home it goes to.
+    #[tokio::test]
+    #[ignore = "downloads the real engine"]
+    async fn the_real_engine_arrives_and_is_ready() {
+        let home = PathBuf::from(std::env::var("HERON_TEST_CLONE_HOME").unwrap());
+        let packs = VoicePacks { source: Source { available: true, ..Source::real() }, job: Default::default() };
+        packs.start(&home, Want::Engine(POCKET.into())).unwrap();
+        while packs.status(&home)["job"]["state"] == "running" {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        let status = packs.status(&home);
+        assert_eq!((&status["job"]["error"], &status["engines"][0]["installed"]), (&Value::Null, &json!(true)));
+    }
+
+    #[tokio::test]
     async fn only_known_names_are_downloaded() {
         let home = tempfile::tempdir().unwrap();
         let (mut packs, site) = packs().await;
-        for want in [Want::Pack("../x".into()), Want::Voice("../../x".into()), Want::Voice(String::new())] {
+        for want in [Want::Pack("../x".into()), Want::Voice("../../x".into()), Want::Voice(String::new()), Want::Engine("../x".into())] {
             assert_eq!(packs.start(home.path(), want), Err(StartError::Unknown));
         }
         packs.source.available = false;

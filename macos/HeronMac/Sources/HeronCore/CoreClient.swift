@@ -81,6 +81,11 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         return try await send(wire.method, wire.path, query: wire.query, body: wire.body)
     }
 
+    public func work(_ request: WorkRequest) async throws -> Data {
+        let wire = request.wire
+        return try await send(wire.method, wire.path, body: wire.body)
+    }
+
     /// git can take minutes on a large project or a slow network.
     public func copies(_ request: CopyRequest) async throws -> Data {
         let wire = request.wire
@@ -106,6 +111,11 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func phones(_ request: PhoneRequest) async throws -> Data {
         let wire = request.wire
         return try await send(wire.method, wire.path, body: wire.body?.mapValues(\.json))
+    }
+
+    public func recap(_ request: RecapRequest) async throws -> Data {
+        let wire = request.wire
+        return try await send(wire.method, wire.path, query: wire.query, body: wire.body)
     }
 
     public func office(_ request: OfficeRequest) async throws -> Data {
@@ -734,6 +744,9 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func voicePacks() async throws -> VoicePackListing { try CoreWire.voicePacks(try await send("GET", "/voices/packs")) }
     public func downloadVoices(_ want: VoiceWant) async throws -> VoicePackListing {
         try CoreWire.voicePacks(try await send("POST", "/voices/packs", body: want.body))
+    }
+    public func removeVoices(_ want: VoiceWant) async throws -> VoicePackListing {
+        try CoreWire.voicePacks(try await send("POST", "/voices/packs/remove", body: want.body))
     }
     public func cancelVoiceDownload() async throws { try await send("DELETE", "/voices/packs") }
 

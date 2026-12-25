@@ -229,6 +229,8 @@ public final class ChatStore {
     @ObservationIgnored private var locallyAnswered: Set<String> = []
 
     /// Makes the conversation a first typed message goes to, when it should have its own copy of a project. Nil: an ordinary one.
+    /// Who leads the work in the conversation that the next message starts, and its check.
+    public var chosenWork: WorkChoice?
     @ObservationIgnored public var startInCopy: (@MainActor (_ words: String) async throws -> String?)?
 
     public init(client: any CoreClientProtocol, now: @escaping () -> Date = Date.init) {
@@ -462,6 +464,7 @@ public final class ChatStore {
             if !detail.busy { dropHeldEventsOfFinishedRun(in: id) }
             opened = (id, detail.title)
             currentSessionID = id
+            chosenWork = nil
             currentRunID = nil
             readOnlyTranscript = detail.isScheduledRun || readOnly == true
             var loaded = detail.messages.map { m in
@@ -533,6 +536,7 @@ public final class ChatStore {
         projectError = nil
         projectBindingKnown = true
         currentSessionID = nil
+        chosenWork = nil
         currentRunID = nil
         messages = []
         waiting = []
@@ -666,6 +670,7 @@ public final class ChatStore {
             if currentSessionID == nil, let projectID {
                 currentSessionID = try await IntelligenceStore(client: client).newConversation(project: projectID)
             }
+            if let chosenWork { try await begin(with: chosenWork, agent: agent) }
             let start = try await client.sendMessage(sessionID: currentSessionID, message: body, title: title, agent: agent, attachments: shared)
             remember(agent: agent, ofRun: start.runID)
             currentSessionID = start.sessionID
@@ -831,6 +836,19 @@ public final class ChatStore {
     }
 
     /// The agent whose voice reads the reply of `runID`.
+    /// Gives the conversation its choice before its first message, so it holds from the first word.
+    private func begin(with work: WorkChoice, agent: String) async throws {
+        let made = try await currentSessionID == nil ? IntelligenceStore(client: client).newConversation(project: nil) : nil
+        guard let id = currentSessionID ?? made else { return }
+        do { _ = try await client.work(.setSession(id, work, agent: agent)) } catch {
+            // The message was not sent, so no empty conversation stays behind.
+            if let made { try? await client.deleteSession(id: made) }
+            throw error
+        }
+        currentSessionID = id
+        chosenWork = nil
+    }
+
     func remember(agent: String, ofRun runID: String) {
         runAgents.append((runID: runID, agent: agent))
         if runAgents.count > 32 { runAgents.removeFirst(runAgents.count - 32) }

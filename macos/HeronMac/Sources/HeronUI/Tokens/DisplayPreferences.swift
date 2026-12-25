@@ -16,6 +16,7 @@ public final class DisplayPreferences {
         public static let textSize = "textSize"
         public static let showMenuBarExtra = "showMenuBarExtra"
         public static let quickShortcut = "quickShortcut"
+        public static let opensRecap = "opensRecap"
         public static let ownerName = "ownerName"
         public static let setupLeftovers = "setupLeftovers"
         public static let sawWayAround = "sawWayAround"
@@ -38,6 +39,8 @@ public final class DisplayPreferences {
     public var showMenuBarExtra: Bool { didSet { defaults.set(showMenuBarExtra, forKey: Key.showMenuBarExtra) } }
     /// The keys that open Quick Heron from any app.
     public var quickShortcut: QuickShortcut { didSet { defaults.set(quickShortcut.rawValue, forKey: Key.quickShortcut) } }
+    /// Whether "While you were away" opens by itself. Off, it waits as a row on Today.
+    public var opensRecap: Bool { didSet { defaults.set(opensRecap, forKey: Key.opensRecap) } }
     /// What the owner asked to be called in the guide. Empty until then: the Mac's own first name is used.
     public var ownerName: String { didSet { defaults.set(ownerName, forKey: Key.ownerName) } }
     /// The optional setup steps the guide left for later, which Today keeps offering.
@@ -73,6 +76,7 @@ public final class DisplayPreferences {
         textSize = TextSizeChoice(rawValue: defaults.string(forKey: Key.textSize) ?? "") ?? .m
         showMenuBarExtra = defaults.object(forKey: Key.showMenuBarExtra) as? Bool ?? true
         quickShortcut = QuickShortcut(rawValue: defaults.string(forKey: Key.quickShortcut) ?? "") ?? .controlOptionH
+        opensRecap = defaults.object(forKey: Key.opensRecap) as? Bool ?? true
         sawWayAround = defaults.bool(forKey: Key.sawWayAround)
         ownerName = defaults.string(forKey: Key.ownerName) ?? ""
         setupLeftovers = (defaults.stringArray(forKey: Key.setupLeftovers) ?? []).compactMap(NextStep.init(rawValue:))

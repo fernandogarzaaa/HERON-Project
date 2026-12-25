@@ -44,6 +44,7 @@ struct PanelView: View {
         switch panel {
         case .bot(let id): bot(id)
         case .ask(let id): ask(id)
+        case .voice(let id): VoicePicker(model: model, agent: id)
         case .outfits(let id): LookEditor(model: model, agent: id, tryOn: { act(.tryOn($0, id)) }, keep: { act(.keepLook($0, id)) })
         case .caught(let done): caught(done)
         case .hat(let done): hat(done)
@@ -89,6 +90,7 @@ struct PanelView: View {
             Button { act(.call(id)) } label: { Label("Call", systemImage: "phone") }.buttonStyle(WideButton()).disabled(model.status != .awake)
             Button { act(.show(.outfits(id))) } label: { Label("Change look", systemImage: "tshirt") }.buttonStyle(WideButton(quiet: true)).disabled(model.status != .awake)
         }
+        Button { act(.show(.voice(id))) } label: { Label(model.voice(of: id).map { "Voice: \($0.title)" } ?? "Voice", systemImage: "waveform") }.buttonStyle(WideButton(quiet: true)).disabled(model.status != .awake)
         if let job { Button("Read along") { act(.read(job)) }.fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 44) }
     }
 
