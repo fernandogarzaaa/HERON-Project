@@ -739,6 +739,10 @@ public final class SettingsStore {
         do { try await client.setUnattendedSubscription(allowed); settings?.allowSubscriptionUnattended = allowed } catch { self.error = describe(error) }
     }
 
+    public func setSwitchAccounts(_ on: Bool) async {
+        do { try await client.setSwitchAccounts(on); settings?.switchAccounts = on } catch { self.error = describe(error) }
+    }
+
     public func setAwareness(_ enabled: Bool) async {
         do { try await client.setAwareness(enabled); settings?.awareness = enabled } catch { self.error = describe(error) }
     }

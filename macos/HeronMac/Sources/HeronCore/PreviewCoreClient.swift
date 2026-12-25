@@ -1148,6 +1148,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public var apiKeyModelSaves: [PreviewAPIKeySave] { with { $0.apiKeyModelSaves } }
 
     public func setUnattendedSubscription(_ allowed: Bool) async throws { with { $0.allowSubscriptionUnattended = allowed } }
+    public func setSwitchAccounts(_ on: Bool) async throws { with { $0.switchAccounts = on } }
     public func setCLIModel(_ model: String) async throws { with { $0.cliModel = model } }
     public func setAwareness(_ enabled: Bool) async throws { with { $0.awareness = enabled } }
     public func watching() async throws -> WatchSettings { with { $0.watching } }

@@ -618,7 +618,7 @@ public enum CoreWire {
             var modelContextLimit: Int?
             var handoffThreshold: Double?
             var organismMaxIterations: Int?
-            var modelTrouble: String?
+            var modelTrouble: String?; var switchAccounts: Bool?
         }
         let d = try decode(DTO.self, data)
         struct Awareness: Decodable { var enabled: Bool }
@@ -639,6 +639,7 @@ public enum CoreWire {
                             modelContextLimit: d.modelContextLimit ?? 0, handoffThreshold: d.handoffThreshold ?? 0.82,
                             organismMaxIterations: d.organismMaxIterations ?? 8)
         settings.modelTrouble = d.modelTrouble
+        settings.switchAccounts = d.switchAccounts
         return settings
     }
 

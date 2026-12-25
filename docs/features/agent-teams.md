@@ -51,8 +51,8 @@ It holds for Heron and every bot, in chats, calls, scheduled jobs and Telegram.
 
 The activity log says which account answered and why (`model.switch`), and Settings
 and the Agents screen show what is wrong with an account. When none works, Heron says
-in one sentence what to fix. To turn this off, use the switch in the browser app's
-Settings, or set `switch_accounts = false` under `[llm]`. A stand-in may be paid by
+in one sentence what to fix. To turn this off, use the switch in
+Settings under Model, or set `switch_accounts = false` under `[llm]`. A stand-in may be paid by
 use where your own choice was a subscription.
 
 ## Agents
