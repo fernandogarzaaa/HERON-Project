@@ -12,7 +12,7 @@ mod gui;
 mod network;
 mod policy;
 mod routes;
-mod runtime;
+pub(crate) mod runtime;
 mod tool;
 
 pub use bridge::{attach, for_home};

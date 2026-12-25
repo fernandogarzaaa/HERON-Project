@@ -113,8 +113,16 @@ impl Room {
 pub enum Status {
     Connecting,
     Connected,
+    /// Nothing more is carried before this moment, when the relay's next day begins.
+    Full(i64),
     /// Not connected, and why. It is tried again by itself.
     Away(String),
+}
+
+/// The relay's day is Cloudflare's, which begins at midnight UTC.
+fn full_until(now: i64) -> i64 {
+    const DAY: i64 = 24 * 60 * 60;
+    (now.div_euclid(DAY) + 1) * DAY
 }
 
 /// Keep `room` open and carry phones to `door` until this is dropped. `phones` are the ids that may
@@ -126,7 +134,8 @@ pub async fn run(room: Room, door: SocketAddr, mut phones: watch::Receiver<Vec<S
         let since = std::time::Instant::now();
         let ended = attend(&room, door, &mut phones, &status, &joined).await;
         let Err(why) = ended else { return };
-        status.send_replace(Status::Away(format!("{why:#}")));
+        let refused = why.downcast_ref::<crate::bot_channel::SocketRefused>();
+        status.send_replace(if refused.is_some_and(|r| r.full) { Status::Full(full_until(crate::util::now_ts())) } else { Status::Away(format!("{why:#}")) });
         wait = if since.elapsed() > Duration::from_secs(60) { 1 } else { (wait * 2).min(longest_wait(&why)) };
         // Not all computers at the same moment after the relay restarts.
         let spread = u64::from(uuid::Uuid::new_v4().as_bytes()[0]) * 4;
@@ -169,6 +178,13 @@ async fn attend(room: &Room, door: SocketAddr, phones: &mut watch::Receiver<Vec<
                     bail!("this computer slept");
                 }
                 looked = SystemTime::now();
+                status.send_if_modified(|now| {
+                    let over = matches!(now, Status::Full(until) if crate::util::now_ts() >= *until);
+                    if over {
+                        *now = Status::Connected;
+                    }
+                    over
+                });
                 if past(heard) > PING_EVERY * 5 / 2 {
                     bail!("the relay went quiet");
                 }
@@ -182,7 +198,9 @@ async fn attend(room: &Room, door: SocketAddr, phones: &mut watch::Receiver<Vec<
                 heard = SystemTime::now();
                 match said.context("the relay closed the connection")?? {
                     Message::Text(text) => {
-                        if let Some(id) = opened(&text) {
+                        if is_full(&text) {
+                            status.send_replace(Status::Full(full_until(crate::util::now_ts())));
+                        } else if let Some(id) = opened(&text) {
                             let (room, joined) = (room.clone(), joined.clone());
                             tokio::spawn(async move {
                                 // With too many already, the phone is left to give up by itself.
@@ -199,6 +217,11 @@ async fn attend(room: &Room, door: SocketAddr, phones: &mut watch::Receiver<Vec<
             }
         }
     }
+}
+
+/// `{"type": "full"}`: this computer used its share of the relay's day.
+fn is_full(text: &str) -> bool {
+    serde_json::from_str::<Value>(text).is_ok_and(|said| said["type"] == "full")
 }
 
 /// The id in `{"type": "open", "id": ...}`. It goes into an address, so it is only taken in its one form.
@@ -355,6 +378,50 @@ mod tests {
         assert_eq!((no.to_string().as_str(), longest_wait(&no)), ("the socket was refused (429)", LONGEST_WAIT_REFUSED));
         let away = room.dial("").await.err().unwrap();
         assert_eq!(longest_wait(&away), LONGEST_WAIT, "{away:#}");
+    }
+
+    #[test]
+    fn a_full_relay_is_back_when_its_next_day_begins() {
+        assert_eq!((full_until(1_798_156_800), full_until(1_798_243_199)), (1_798_243_200, 1_798_243_200));
+    }
+
+    /// Says no with each of these headers, then takes the computer in and says that its share is used up.
+    #[tokio::test]
+    async fn the_owner_hears_that_the_relay_is_full_and_not_when_it_is_only_busy() {
+        for (answer, full) in [
+            ("503 Service Unavailable\r\nx-heron-relay: full", true),
+            ("429 Too Many Requests", true),
+            ("429 Too Many Requests\r\nretry-after: 60", false),
+            ("503 Service Unavailable", false),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let room = Room::new(&format!("http://{}", listener.local_addr().unwrap()), [7; 32]).unwrap();
+            tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let _ = stream.read(&mut [0; 2048]).await;
+                stream.write_all(format!("HTTP/1.1 {answer}\r\ncontent-length: 0\r\n\r\n").as_bytes()).await.unwrap();
+            });
+            assert_eq!(said_by(room).await, full, "{answer}");
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let room = Room::new(&format!("http://{}", listener.local_addr().unwrap()), [7; 32]).unwrap();
+        tokio::spawn(async move {
+            let mut socket = tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await.unwrap();
+            socket.send(Message::text(r#"{"type":"full"}"#)).await.unwrap();
+            while socket.next().await.is_some() {}
+        });
+        assert!(said_by(room).await);
+    }
+
+    /// Whether the relay turns out to be full, once it is clear.
+    async fn said_by(room: Room) -> bool {
+        let (_phones, allowed) = watch::channel(vec![]);
+        let (said, mut status) = watch::channel(Status::Connecting);
+        let task = tokio::spawn(run(room, "127.0.0.1:9".parse().unwrap(), allowed, said));
+        let end = status.wait_for(|s| matches!(s, Status::Full(_) | Status::Away(_)));
+        let full = matches!(*tokio::time::timeout(DIAL, end).await.unwrap().unwrap(), Status::Full(_));
+        task.abort();
+        full
     }
 
     #[test]

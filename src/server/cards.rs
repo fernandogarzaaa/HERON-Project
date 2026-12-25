@@ -101,7 +101,14 @@ pub(super) async fn answer(st: &Arc<ServerState>, card: Card, b: Value) -> ApiRe
                     store.kv_set(&format!("session_agent:{sid}"), agent)?;
                 }
             }
-            store.answer_card(card.id, "approved", None, Some(&sid))?;
+            // Two requests can both have read the card as open. The one that marks it starts the work.
+            if !store.claim_card(card.id, &sid)? {
+                store.delete_session(&sid)?;
+                return match store.get_card(card.id) {
+                    Some(c) if c.status == "approved" => Ok(Json(json!({"status": "approved", "session_id": c.session_id, "run_id": Value::Null}))),
+                    _ => Err(answered()),
+                };
+            }
             let run_id = start_run(st, session, brief);
             Ok(Json(json!({"status": "approved", "session_id": sid, "run_id": run_id})))
         }
