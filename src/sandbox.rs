@@ -49,10 +49,16 @@ const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 #[cfg(any(target_os = "linux", all(test, unix)))]
 const BWRAP_CANDIDATES: &[&str] = &["/usr/bin/bwrap", "/usr/local/bin/bwrap"];
 
+/// A command sees and signals only the processes it started, and holds no capability. Some containers
+/// allow no new `/proc`; there bubblewrap runs without these.
+const BWRAP_APART: &[&str] = &["--unshare-user", "--unshare-pid", "--proc", "/proc", "--cap-drop", "ALL"];
+
 /// What the probe found: the sandbox and the exact program it checked, which [`wrap`] then runs.
 struct Probed {
     kind: Kind,
     program: PathBuf,
+    /// Whether bubblewrap can give a command a list of processes of its own ([`BWRAP_APART`]).
+    apart: bool,
 }
 
 /// The program at `candidate` when it can be trusted: its real path is an executable file, and that
@@ -76,16 +82,20 @@ fn probe() -> Probed {
     #[cfg(target_os = "linux")]
     {
         let found = BWRAP_CANDIDATES.iter().find_map(|c| trusted_program(Path::new(c), |uid| uid == 0));
-        if let Some(program) = found.filter(|p| ok(p, &["--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--tmpfs", "/tmp", "true"])) {
-            return Probed { kind: Kind::Bubblewrap, program };
+        if let Some(program) = found {
+            let base = ["--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--tmpfs", "/tmp"];
+            let apart = ok(&program, &[&base, BWRAP_APART, &["true"]].concat());
+            if apart || ok(&program, &[&base[..], &["true"]].concat()) {
+                return Probed { kind: Kind::Bubblewrap, program, apart };
+            }
         }
         // Linux runs commands without a sandbox when there is none (docs/designs/heron-v1.md), so say so once.
         eprintln!("heron: no usable bubblewrap owned by root at {}, so shell commands run without a sandbox", BWRAP_CANDIDATES.join(" or "));
     }
     if cfg!(target_os = "macos") && ok(Path::new(SANDBOX_EXEC), &["-p", "(version 1)(allow default)", "/usr/bin/true"]) {
-        return Probed { kind: Kind::Seatbelt, program: PathBuf::from(SANDBOX_EXEC) };
+        return Probed { kind: Kind::Seatbelt, program: PathBuf::from(SANDBOX_EXEC), apart: false };
     }
-    Probed { kind: Kind::None, program: PathBuf::new() }
+    Probed { kind: Kind::None, program: PathBuf::new(), apart: false }
 }
 
 fn probed() -> &'static Probed {
@@ -113,7 +123,10 @@ pub fn fit_for_server() -> anyhow::Result<()> {
     if unsafe { libc::geteuid() } == 0 {
         anyhow::bail!("Heron does not run as a server from the root account. Give it an account of its own (packaging/server/setup.sh does this).");
     }
-    let program = &probed().program;
+    let Probed { program, apart, .. } = probed();
+    if !apart {
+        anyhow::bail!("This computer does not let bubblewrap keep a command away from Heron's own processes. Allow user namespaces, or run Heron outside a container.");
+    }
     if std::fs::metadata(program)?.mode() & 0o4000 != 0 {
         anyhow::bail!("{} is set to run as root, which weakens the sandbox. Turn that off with: sudo chmod u-s {}", program.display(), program.display());
     }
@@ -316,7 +329,7 @@ const LINUX_SOCKETS: &[&str] = &[
 
 /// What every bubblewrap command line starts with.
 fn bwrap_base() -> Vec<String> {
-    let mut a: Vec<String> = ["--die-with-parent", "--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--tmpfs", "/tmp", "--unsetenv", "XDG_RUNTIME_DIR"].iter().map(|x| (*x).to_string()).collect();
+    let mut a: Vec<String> = ["--die-with-parent", "--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--tmpfs", "/tmp", "--unsetenv", "XDG_RUNTIME_DIR"].iter().chain(if probed().apart { BWRAP_APART } else { &[] }).map(|x| (*x).to_string()).collect();
     cover(&mut a, &existing(LINUX_SOCKETS.iter().map(PathBuf::from)));
     a
 }
