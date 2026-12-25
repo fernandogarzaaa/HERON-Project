@@ -58,14 +58,12 @@ fn model_words(cfg: &Config, model: Option<&str>) -> String {
 
 /// The model that answers `session`. `cfg` is the turn's, which already stands for the model account
 /// the conversation is bound to.
-pub fn model(cfg: &Config, store: &Store, session: Option<&str>) -> String {
+pub fn model(cfg: &Config, store: &Store, session: Option<&str>, private: bool) -> String {
     let bot = session.and_then(|s| crate::agents::bound_agent(store, s).ok().flatten());
     let pinned = bot.filter(|b| b.account.is_none() && cfg.llm.account.is_empty()).and_then(|b| b.model).filter(|m| crate::job_opts::check_model_pin(m).is_ok());
     let mut out = model_words(cfg, pinned.as_deref());
     if !cfg.llm.account.is_empty() {
-        if let Ok(account) = crate::accounts::get(store, &cfg.llm.account) {
-            out.push_str(&format!(" (the account called {})", name(&account.name)));
-        }
+        out.push_str(&account_called(store, &cfg.llm.account, private));
     }
     let fast = cfg.llm.fast_model.trim();
     if pinned.is_none() && !fast.is_empty() && fast != cfg.llm.model && !cfg.agent.routing.eq_ignore_ascii_case("off") {
@@ -74,7 +72,11 @@ pub fn model(cfg: &Config, store: &Store, session: Option<&str>) -> String {
     out
 }
 
-fn accounts_name(store: &Store, id: &str) -> String {
+/// The owner's name for an account, which a private report leaves out.
+fn account_called(store: &Store, id: &str, private: bool) -> String {
+    if private {
+        return String::new();
+    }
     crate::accounts::get(store, id).map(|a| format!(" (the account called {})", name(&a.name))).unwrap_or_default()
 }
 
@@ -136,9 +138,9 @@ fn switched_off(cfg: &Config) -> Vec<&'static str> {
 /// The lines [`crate::self_model::describe`] adds. In a private report they hold counts and kinds only.
 pub fn lines(cfg: &Config, store: &Store, ask: Ask<'_>) -> Vec<Line> {
     let mut out = vec![];
-    out.push(line("model", format!("I answer with {}.", model(cfg, store, ask.session)), "settings", "model", None));
+    out.push(line("model", format!("I answer with {}.", model(cfg, store, ask.session, ask.private)), "settings", "model", None));
     if let Some(now) = crate::llm::standby::acting() {
-        let called = accounts_name(store, &now.account);
+        let called = account_called(store, &now.account, ask.private);
         out.push(line("model", format!("Right now {} answers instead{called}, because the chosen account could not.", model_name(&now.model)), "accounts", "acting", None));
     }
     if let Ok(accounts) = crate::accounts::list(store) {
@@ -209,11 +211,11 @@ mod tests {
     fn a_subscription_and_a_local_model_are_told_apart_from_a_key() {
         let (_d, mut cfg, store) = setup();
         cfg.llm.provider = "claude-cli".into();
-        assert!(model(&cfg, &store, None).contains("the default model from Anthropic, through Claude Code on this computer"), "{}", model(&cfg, &store, None));
+        assert!(model(&cfg, &store, None, false).contains("the default model from Anthropic, through Claude Code on this computer"), "{}", model(&cfg, &store, None, false));
         cfg.llm.provider = "http".into();
         cfg.llm.base_url = "http://localhost:11434/v1".into();
         cfg.llm.model = "/Users/dana/models/llama.gguf".into();
-        assert_eq!(model(&cfg, &store, None), "llama.gguf, running on this computer");
+        assert_eq!(model(&cfg, &store, None, false), "llama.gguf, running on this computer");
     }
 
     #[test]
@@ -221,9 +223,9 @@ mod tests {
         let (_d, mut cfg, store) = setup();
         cfg.llm.fast_model = "claude-haiku-5-5".into();
         cfg.agent.routing = "auto".into();
-        assert!(model(&cfg, &store, None).ends_with("Short, simple requests go to claude-haiku-5-5"));
+        assert!(model(&cfg, &store, None, false).ends_with("Short, simple requests go to claude-haiku-5-5"));
         cfg.agent.routing = "off".into();
-        assert!(!model(&cfg, &store, None).contains("haiku"));
+        assert!(!model(&cfg, &store, None, false).contains("haiku"));
     }
 
     #[test]
@@ -241,10 +243,18 @@ mod tests {
         let (_d, mut cfg, store) = setup();
         crate::phones::add(&store, "Dana's iPhone").unwrap();
         cfg.mcp.servers.insert("payroll".into(), Default::default());
-        let open = render(&describe(&cfg, &store, Ask::default()));
-        assert!(open.contains("Dana's iPhone") && open.contains("payroll"), "{open}");
-        let private = render(&describe(&cfg, &store, Ask { private: true, ..Default::default() }));
-        assert!(!private.contains("Dana") && !private.contains("payroll") && !private.contains(&crate::phones::computer_name()), "{private}");
+        let account = |name: &str| {
+            let draft = crate::accounts::Draft { name: name.into(), provider: "http".into(), base_url: "http://127.0.0.1:9/v1".into(), model: "gpt-5".into(), ..Default::default() };
+            crate::accounts::create(&cfg, &store, &draft).unwrap().id
+        };
+        let (chosen, stand_in) = (account("Acme work"), account("Globex home"));
+        cfg.llm.account = chosen;
+        let report = |ask: Ask| crate::llm::standby::standing_in(&stand_in, "gpt-5", || render(&describe(&cfg, &store, ask)));
+        let open = report(Ask::default());
+        assert!(["Dana's iPhone", "payroll", "Acme work", "Globex home"].iter().all(|n| open.contains(n)), "{open}");
+        let private = report(Ask { private: true, ..Default::default() });
+        assert!(private.contains("Right now gpt-5 answers instead, because"), "{private}");
+        assert!(!private.contains("Acme") && !private.contains("Globex") && !private.contains("Dana") && !private.contains("payroll") && !private.contains(&crate::phones::computer_name()), "{private}");
         assert!(private.contains("Paired phones: 1."), "{private}");
     }
 

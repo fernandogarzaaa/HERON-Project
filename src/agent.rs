@@ -758,7 +758,7 @@ impl Agent {
             String::new()
         } else {
             let from = crate::surroundings::speaking_from(&self.store, &session.id, self.policy.is_for_phone());
-            format!("- You answer with: {}.\n{}", crate::surroundings::model(&self.cfg, &self.store, Some(&session.id)), from.map(|f| format!("- The user is writing from: {f}.\n")).unwrap_or_default())
+            format!("- You answer with: {}.\n{}", crate::surroundings::model(&self.cfg, &self.store, Some(&session.id), false), from.map(|f| format!("- The user is writing from: {f}.\n")).unwrap_or_default())
         };
         // Said aloud, by voice in and voice out: a written answer would be painful to listen to.
         let speaking = crate::link::speaking(&self.store, session, input);
