@@ -9,13 +9,17 @@ struct OfficeSceneView: NSViewRepresentable {
     let picked: String?
     /// How much of the width the open card covers, in points.
     let cardWidth: CGFloat
+    /// The room as its owner arranged it. nil is the first room.
+    var plan: OfficePlan?
+    /// Set while the owner changes the room: then a click chooses a piece of furniture, and a drag moves it.
+    var hands: OfficeHands?
     let onPick: (String?) -> Void
     @Environment(\.heronTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.heronSnapshotMode) private var snapshotMode
 
     func makeNSView(context: Context) -> OfficeCanvas {
-        let view = OfficeCanvas(night: theme.isDark, still: reduceMotion, drawsAtOnce: snapshotMode)
+        let view = OfficeCanvas(night: theme.isDark, still: reduceMotion, plan: plan, drawsAtOnce: snapshotMode)
         apply(to: view)
         return view
     }
@@ -26,8 +30,21 @@ struct OfficeSceneView: NSViewRepresentable {
 
     private func apply(to view: OfficeCanvas) {
         view.onPick = onPick
+        view.arrange(plan, hands: hands)
         view.show(now, picked: picked, cardWidth: cardWidth, theme: theme, still: reduceMotion)
     }
+}
+
+/// What the owner does with the furniture. Whoever holds the plan decides what comes of it.
+struct OfficeHands {
+    enum Key { case left, right, up, down, turn, remove, done }
+
+    /// The chosen piece.
+    var picked: String?
+    var onPick: (String?) -> Void
+    /// Where a piece was let go, in metres, and on which wall. Returns false when it may not stand there.
+    var onMove: (_ id: String, _ place: SIMD3<Float>, _ wall: String?) -> Bool
+    var onKey: (Key) -> Void
 }
 
 /// Draws the stage and the names over it. It draws only while its window can be seen: as often as the screen allows while
@@ -46,9 +63,18 @@ final class OfficeCanvas: NSView {
     private var dragged = false
     private var pickedID: String?
     private var cardWidth: CGFloat = 0
+    private var hands: OfficeHands?
+    /// The piece in the hand: where it stood, how far the pointer is from its middle, and where it is now.
+    private var held: Held?
 
-    init(night: Bool, still: Bool, drawsAtOnce: Bool = false) {
-        stage = OfficeStage(night: night, still: still, drawsAtOnce: drawsAtOnce)
+    private struct Held {
+        let piece: OfficeBuilt.Standing
+        let off: SIMD3<Float>
+        var to: (place: SIMD3<Float>, wall: String?)?
+    }
+
+    init(night: Bool, still: Bool, plan: OfficePlan? = nil, drawsAtOnce: Bool = false) {
+        stage = OfficeStage(night: night, still: still, plan: plan, drawsAtOnce: drawsAtOnce)
         super.init(frame: .zero)
         picture.scene = stage.scene
         picture.pointOfView = stage.camera
@@ -81,6 +107,27 @@ final class OfficeCanvas: NSView {
             self.cardWidth = cardWidth
             stage.select(picked, card: bounds.width > 0 ? cardWidth / bounds.width : 0)
         }
+    }
+
+    func arrange(_ plan: OfficePlan?, hands: OfficeHands?) {
+        let moved = plan.map { $0 != stage.plan } ?? false
+        if moved, let plan {
+            held = nil
+            stage.arrange(plan)
+        }
+        let before = self.hands?.picked, wasOn = self.hands != nil
+        self.hands = hands
+        guard moved || before != hands?.picked || wasOn != (hands != nil) else { return }
+        if hands == nil { held = nil }
+        markPicked()
+        placeTags()
+    }
+
+    /// Marks the place of the chosen piece.
+    private func markPicked() {
+        guard let id = hands?.picked, let o = stage.room.standing.first(where: { $0.id == id }) else { return stage.mark(nil, wall: nil, refused: false) }
+        let place = OfficePlanner.shared.test(stage.plan, rows: stage.rows, id: id, x: o.x, z: o.z, y: o.y, wall: o.wall)
+        stage.mark(place?.ground, wall: o.wall, refused: false)
     }
 
     // MARK: Drawing
@@ -138,7 +185,8 @@ final class OfficeCanvas: NSView {
         for tag in all.sorted(by: { ($0.point?.y ?? -1) > ($1.point?.y ?? -1) }) {
             let view = tags[tag.id] ?? addTag(tag.id)
             view.show(tag, theme: theme)
-            guard let point = tag.point else {
+            // The names step aside while the room is changed, except for who waits for the owner.
+            guard let point = tag.point, hands == nil || tag.state == .waiting else {
                 view.isHidden = true
                 continue
             }
@@ -176,20 +224,27 @@ final class OfficeCanvas: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        pressed = convert(event.locationInWindow, from: nil)
+        let at = convert(event.locationInWindow, from: nil)
+        pressed = at
         dragged = false
+        guard hands != nil else { return }
+        window?.makeFirstResponder(self)
+        grab(at)
     }
 
     override func mouseDragged(with event: NSEvent) {
         guard let pressed else { return }
         let at = convert(event.locationInWindow, from: nil)
         if hypot(at.x - pressed.x, at.y - pressed.y) > 4 { dragged = true }
+        if held != nil { return carry(to: at) }
         if dragged { stage.turn(yaw: Float(event.deltaX) * 0.006, pitch: Float(event.deltaY) * 0.004) }
     }
 
     override func mouseUp(with event: NSEvent) {
         defer { pressed = nil; dragged = false }
+        if held != nil { return letGo() }
         guard pressed != nil, !dragged else { return }
+        if let hands { return hands.onPick(nil) }
         let hits = picture.hitTest(picture.convert(event.locationInWindow, from: nil), options: [.searchMode: SCNHitTestSearchMode.closest.rawValue])
         var node = hits.first?.node
         while let here = node {
@@ -197,6 +252,57 @@ final class OfficeCanvas: NSView {
             node = here.parent
         }
         onPick(nil)
+    }
+
+    private func grab(_ point: NSPoint) {
+        guard let id = stage.piece(at: point), let piece = stage.room.standing.first(where: { $0.id == id }) else { return }
+        hands?.onPick(id)
+        guard let at = stage.ground(at: point, hanging: piece.wall != nil) else { return }
+        held = Held(piece: piece, off: v3(Float(piece.x), Float(piece.y ?? 0), Float(piece.z)) - at.place)
+    }
+
+    private func carry(to point: NSPoint) {
+        guard dragged, var now = held, let at = stage.ground(at: point, hanging: now.piece.wall != nil) else { return }
+        // On the other wall the old distance from the middle means nothing.
+        var to = at.wall == now.piece.wall ? at.place + now.off : at.place
+        let b = stage.room.bounds
+        to = v3((to.x * 20).rounded() / 20, (to.y * 20).rounded() / 20, (to.z * 20).rounded() / 20)
+        to.x = at.wall == "left" ? b.x0 : min(b.x1, max(b.x0, to.x))
+        to.z = at.wall == "back" ? b.z0 : min(b.z1, max(b.z0, to.z))
+        to.y = at.wall == nil ? 0.05 : min(2.7, max(0.4, to.y))
+        now.to = (to, at.wall)
+        held = now
+        let trial = OfficePlanner.shared.test(stage.plan, rows: stage.rows, id: now.piece.id, x: Double(to.x), z: Double(to.z),
+                                              y: at.wall == nil ? nil : Double(to.y), wall: at.wall)
+        stage.hold(now.piece.id, at: to, wall: at.wall)
+        stage.mark(trial?.ground, wall: at.wall, refused: trial?.why != nil)
+    }
+
+    private func letGo() {
+        guard let was = held else { return }
+        held = nil
+        guard let to = was.to else { return }
+        // It goes back first: a new plan draws it where it now stands, and one that may not stand there is home again.
+        stage.hold(was.piece.id, at: nil, wall: nil)
+        markPicked()
+        _ = hands?.onMove(was.piece.id, to.place, to.wall)
+    }
+
+    override var acceptsFirstResponder: Bool { hands != nil }
+
+    override func keyDown(with event: NSEvent) {
+        guard let hands, hands.picked != nil, event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else { return super.keyDown(with: event) }
+        switch event.specialKey {
+        case .leftArrow?: hands.onKey(.left)
+        case .rightArrow?: hands.onKey(.right)
+        case .upArrow?: hands.onKey(.up)
+        case .downArrow?: hands.onKey(.down)
+        case .delete?, .deleteForward?, .backspace?: hands.onKey(.remove)
+        default:
+            if event.keyCode == 53 { hands.onKey(.done) }
+            else if event.charactersIgnoringModifiers?.lowercased() == "r" { hands.onKey(.turn) }
+            else { super.keyDown(with: event) }
+        }
     }
 
     override func scrollWheel(with event: NSEvent) {

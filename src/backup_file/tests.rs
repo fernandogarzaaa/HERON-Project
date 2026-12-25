@@ -634,7 +634,7 @@ const MOVES: &[&str] = &[
     "archived:", "pinned:", "calendar_link:", "tainted:", "words_outside:", "script_only:", "egress-gate:", "session_account:", "session_agent:", "session_covering:", "session_from:", "harness:", "check_result:",
     "team:", "team_member:", "team_phone:", "team_resumes:", "waiting:", "run:", "runs:", "call:", "calls:", "meeting:", "meetings:", "conversations_expired_at",
     // What the owner made or chose.
-    "deny_rules", "deny_rules_last_good", "deny_rules_damaged", "paused", "onboarded", "named_agents", "model_accounts", "heron_look", "harness_heron", "place", "watch:", "spending_", "corrects:", "opinion:",
+    "deny_rules", "deny_rules_last_good", "deny_rules_damaged", "paused", "onboarded", "named_agents", "model_accounts", "heron_look", "harness_heron", "office_room", "place", "watch:", "spending_", "corrects:", "opinion:",
     // How far a job has read, and what was already said or counted.
     "account_limit:", "account_trouble:", "alert:", "axiom:", "bg_tokens:", "daemon:", "evolution-memory:", "gap:", "hermes_proposals", "observer_last", "proactive_", "reflect_last",
     "recap:", "skill_check:", "sources_last", "trigger_cursor:", "trigger_cursor_v2:",

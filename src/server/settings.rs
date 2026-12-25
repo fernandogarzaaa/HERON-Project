@@ -16,7 +16,7 @@ pub(super) async fn get_state(State(st): super::S) -> super::ApiResult {
     let usage = st.app.usage.lock().unwrap().clone();
     let cred = crate::llm::model_credential(&cfg);
     Ok(Json(json!({
-        "name": cfg.agent.name, "version": env!("CARGO_PKG_VERSION"), "model": cfg.llm.model, "model_label": model_label(&cfg), "mode": st.app.policy.mode().name(),
+        "name": cfg.agent.name, "version": env!("CARGO_PKG_VERSION"), "model": cfg.llm.model, "model_label": model_label(&cfg), "mode": st.app.policy.mode().name(), "unrestricted": st.app.policy.unrestricted(),
         "workspace": st.app.workspace.display().to_string(), "has_key": cred.http_key, "model_ready": cred.model_ready, "provider": cfg.llm.provider, "demo": crate::llm::is_demo(&cfg),
         "memories": st.app.store.memory_count(), "unread": unread, "paused": st.app.paused(), "waiting": st.app.store.pending_approvals()?.len(), "onboarded": st.app.store.kv_get("onboarded").is_some(), "suggestions": st.app.store.list_suggestions(true, 50)?.len() + st.app.store.list_cards(true, 100)?.len(), "mcp": st.app.mcp_status, "usage": usage,
         "tools": st.app.tools.names().len(), "os": std::env::consts::OS, "sandbox": crate::sandbox::active(&cfg).name(),
@@ -67,6 +67,12 @@ pub(super) async fn get_settings(State(st): super::S) -> super::ApiResult {
         "rule_notices": st.app.policy.rule_notices().into_iter().map(|(rule, notice)| json!({"rule": rule, "notice": notice})).collect::<Vec<_>>(),
         "mcp": st.app.mcp_status, "mcp_changed": st.app.mcp_pending.keys().collect::<Vec<_>>(),
     });
+    for (key, value) in [("call_morning", json!(cfg.agent.call_morning)), ("call_morning_at", json!(cfg.agent.call_morning_at)), ("call_weekends", json!(cfg.agent.call_weekends)), ("call_waiting", json!(cfg.agent.call_waiting)), ("call_mail", json!(cfg.agent.call_mail))] {
+        settings[key] = value;
+    }
+    settings["unrestricted"] = json!(st.app.policy.unrestricted());
+    settings["work_folders"] = json!(cfg.agent.work_folders);
+    settings["ask_outside_sandbox"] = json!(cfg.agent.ask_outside_sandbox);
     settings["switch_accounts"] = json!(cfg.llm.switch_accounts);
     settings["model_trouble"] = json!(crate::llm::standby::trouble_now(&st.app.store, crate::accounts::SETTINGS, &cfg));
     settings["browser_minimized"] = json!(cfg.agent.browser_minimized);
@@ -127,6 +133,7 @@ pub(crate) fn save_settings(app: &App, body: &Value) -> std::result::Result<bool
     // cannot raise its own ceiling; it reads the row this endpoint writes.
     let chosen: &[&str] = if mode.is_some() { &["permissions.mode"] } else { &[] };
     let mut restart_browser = false;
+    let before = app.cfg().agent.clone();
     let saved = app.update_config_choosing(ConfigChange::try_edit(|cfg| {
         restart_browser = body.get("browser_visible").and_then(|v| v.as_bool()).is_some_and(|v| v != cfg.agent.browser_visible)
             || body.get("browser_minimized").and_then(|v| v.as_bool()).is_some_and(|v| v != cfg.agent.browser_minimized);
@@ -149,6 +156,7 @@ pub(crate) fn save_settings(app: &App, body: &Value) -> std::result::Result<bool
         }
     }
     saved?;
+    crate::owner_call::settings_changed(&app.store, &before, &app.cfg().agent, &crate::brief::Clock::local_now())?;
     app.policy.set_local_review(app.cfg().agent.local_reviewer);
     // Turning Agent Link off deletes the face and voice templates, so turning it on again starts
     // with enrollment.
@@ -345,6 +353,12 @@ pub(super) fn apply_settings(body: &Value, cfg: &mut Config) -> std::result::Res
         }
         cfg.agent.deny_local_ports = ports;
     }
+    if let Some(v) = body.get("work_folders") {
+        cfg.agent.work_folders = work_folders_from(v, cfg)?;
+    }
+    if let Some(v) = body.get("ask_outside_sandbox") {
+        cfg.agent.ask_outside_sandbox = v.as_bool().ok_or_else(|| super::bad("ask_outside_sandbox must be true or false."))?;
+    }
     if let Some(v) = body.get("morning_brief").and_then(|v| v.as_bool()) {
         cfg.agent.morning_brief = v;
     }
@@ -363,6 +377,17 @@ pub(super) fn apply_settings(body: &Value, cfg: &mut Config) -> std::result::Res
     if let Some(v) = body.get("watch_urgent_mail").and_then(|v| v.as_bool()) {
         cfg.agent.watch_urgent_mail = v;
     }
+    if let Some(v) = text("call_morning_at") {
+        if crate::brief::parse_hm(&v).is_none() {
+            return Err(super::bad("call_morning_at must be HH:MM in 24-hour form, such as 08:00."));
+        }
+        cfg.agent.call_morning_at = v;
+    }
+    let on = |k: &str, now: bool| body.get(k).and_then(Value::as_bool).unwrap_or(now);
+    cfg.agent.call_morning = on("call_morning", cfg.agent.call_morning);
+    cfg.agent.call_weekends = on("call_weekends", cfg.agent.call_weekends);
+    cfg.agent.call_waiting = on("call_waiting", cfg.agent.call_waiting);
+    cfg.agent.call_mail = on("call_mail", cfg.agent.call_mail);
     if let Some(v) = text("quiet_hours") {
         if !v.is_empty() && crate::alerts::parse_quiet(&v).is_none() {
             return Err(super::bad("quiet_hours must be empty or HH:MM-HH:MM, such as 22:00-07:00."));
@@ -465,7 +490,52 @@ pub(super) async fn set_mode(State(st): super::S, Json(b): Json<ModeBody>) -> su
     // user's explicit choice, so it is written even when `--mode` already set the same mode, and
     // made live under the save's lock.
     st.app.set_mode(mode)?;
-    Ok(Json(json!({"mode": st.app.policy.mode().name()})))
+    Ok(Json(json!({"mode": st.app.policy.mode().name(), "unrestricted": st.app.policy.unrestricted()})))
+}
+
+#[derive(Deserialize)]
+pub(super) struct UnrestrictedBody {
+    on: bool,
+    /// The owner was shown what the mode does and agreed. Needed to turn it on.
+    #[serde(default)]
+    understood: bool,
+}
+
+/// Turn unrestricted mode on or off. Only from this computer: a phone has no such request, and
+/// another device is refused before it gets here and again here.
+pub(super) async fn set_unrestricted(State(st): super::S, peer: Option<axum::Extension<ConnectInfo<std::net::SocketAddr>>>, Json(b): Json<UnrestrictedBody>) -> super::ApiResult {
+    if super::auth::from_another_device(&st, peer.map(|p| p.0).as_ref()) {
+        return Err(super::ApiError(StatusCode::FORBIDDEN, "Unrestricted mode is turned on and off at the computer Heron runs on.".into()));
+    }
+    if b.on && !b.understood {
+        return Err(super::bad("Unrestricted mode is turned on in Settings › Permissions, after reading what it does."));
+    }
+    st.app.set_unrestricted(b.on)?;
+    Ok(Json(json!({"mode": st.app.policy.mode().name(), "unrestricted": st.app.policy.unrestricted()})))
+}
+
+/// The work folders of a settings request: each a folder that exists and that Heron may open.
+fn work_folders_from(v: &Value, cfg: &Config) -> std::result::Result<Vec<String>, super::ApiError> {
+    let entries = v.as_array().ok_or_else(|| super::bad("work_folders must be a list of folders."))?;
+    let mut out: Vec<String> = vec![];
+    for entry in entries {
+        let raw = entry.as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| super::bad(&format!("Not a folder: {entry}.")))?;
+        // One already saved stays, also while its disk is away.
+        if !cfg.agent.work_folders.iter().any(|f| f == raw) {
+            crate::config::validate_work_folder(raw).map_err(|e| super::bad(&e.to_string()))?;
+            let folder = crate::permissions::expand_tilde(raw);
+            if !folder.is_dir() {
+                return Err(super::bad(&format!("There is no folder at {raw}.")));
+            }
+            let real = dunce::canonicalize(&folder).map_err(|e| super::bad(&format!("{raw} can't be opened: {e}.")))?;
+            crate::config::validate_work_folder(&real.to_string_lossy()).map_err(|e| super::bad(&e.to_string()))?;
+            crate::permissions::check_workspace(&real, cfg).map_err(|_| super::bad(&format!("{raw} is in a place Heron never opens, such as its own data or another app's sign-in.")))?;
+        }
+        if !out.iter().any(|f| f == raw) {
+            out.push(raw.to_string());
+        }
+    }
+    Ok(out)
 }
 
 pub(super) async fn get_risk_notice(State(st): super::S) -> super::ApiResult {
@@ -647,6 +717,7 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
         .route("/state", get(get_state))
         .route("/service", get(get_service).post(set_service))
         .route("/mode", post(set_mode))
+        .route("/unrestricted", post(set_unrestricted))
         .route("/persona", get(get_persona).post(set_persona).delete(reset_persona))
         .route("/persona/versions", get(super::persona_api::list_versions))
         .route("/persona/versions/{id}/restore", post(super::persona_api::restore_version))
