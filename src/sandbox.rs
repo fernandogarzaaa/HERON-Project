@@ -49,10 +49,16 @@ const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 #[cfg(any(target_os = "linux", all(test, unix)))]
 const BWRAP_CANDIDATES: &[&str] = &["/usr/bin/bwrap", "/usr/local/bin/bwrap"];
 
+/// A command sees and signals only the processes it started, and holds no capability. Some containers
+/// allow no new `/proc`; there bubblewrap runs without these.
+const BWRAP_APART: &[&str] = &["--unshare-user", "--unshare-pid", "--proc", "/proc", "--cap-drop", "ALL"];
+
 /// What the probe found: the sandbox and the exact program it checked, which [`wrap`] then runs.
 struct Probed {
     kind: Kind,
     program: PathBuf,
+    /// Whether bubblewrap can give a command a list of processes of its own ([`BWRAP_APART`]).
+    apart: bool,
 }
 
 /// The program at `candidate` when it can be trusted: its real path is an executable file, and that
@@ -76,16 +82,20 @@ fn probe() -> Probed {
     #[cfg(target_os = "linux")]
     {
         let found = BWRAP_CANDIDATES.iter().find_map(|c| trusted_program(Path::new(c), |uid| uid == 0));
-        if let Some(program) = found.filter(|p| ok(p, &["--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--tmpfs", "/tmp", "true"])) {
-            return Probed { kind: Kind::Bubblewrap, program };
+        if let Some(program) = found {
+            let base = ["--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--tmpfs", "/tmp"];
+            let apart = ok(&program, &[&base, BWRAP_APART, &["true"]].concat());
+            if apart || ok(&program, &[&base[..], &["true"]].concat()) {
+                return Probed { kind: Kind::Bubblewrap, program, apart };
+            }
         }
         // Linux runs commands without a sandbox when there is none (docs/designs/heron-v1.md), so say so once.
         eprintln!("heron: no usable bubblewrap owned by root at {}, so shell commands run without a sandbox", BWRAP_CANDIDATES.join(" or "));
     }
     if cfg!(target_os = "macos") && ok(Path::new(SANDBOX_EXEC), &["-p", "(version 1)(allow default)", "/usr/bin/true"]) {
-        return Probed { kind: Kind::Seatbelt, program: PathBuf::from(SANDBOX_EXEC) };
+        return Probed { kind: Kind::Seatbelt, program: PathBuf::from(SANDBOX_EXEC), apart: false };
     }
-    Probed { kind: Kind::None, program: PathBuf::new() }
+    Probed { kind: Kind::None, program: PathBuf::new(), apart: false }
 }
 
 fn probed() -> &'static Probed {
@@ -102,6 +112,25 @@ pub fn available() -> Kind {
 pub fn active(cfg: &Config) -> Kind {
     let off = cfg.agent.sandbox.eq_ignore_ascii_case("off") || std::env::var("HERON_SANDBOX").map(|v| v.eq_ignore_ascii_case("off")).unwrap_or(false);
     if off { Kind::None } else { available() }
+}
+
+/// Whether this account and this bubblewrap give a server's commands a sandbox of full strength. It
+/// comes from a user namespace, which bubblewrap makes only for an ordinary account it runs as itself.
+#[cfg(target_os = "linux")]
+pub fn fit_for_server() -> anyhow::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        anyhow::bail!("Heron does not run as a server from the root account. Give it an account of its own (packaging/server/setup.sh does this).");
+    }
+    let Probed { program, apart, .. } = probed();
+    if !apart {
+        anyhow::bail!("This computer does not let bubblewrap keep a command away from Heron's own processes. Allow user namespaces, or run Heron outside a container.");
+    }
+    if std::fs::metadata(program)?.mode() & 0o4000 != 0 {
+        anyhow::bail!("{} is set to run as root, which weakens the sandbox. Turn that off with: sudo chmod u-s {}", program.display(), program.display());
+    }
+    Ok(())
 }
 
 /// Must commands and CLIs run inside the sandbox? True on macOS: with the sandbox off there, the shell
@@ -184,6 +213,10 @@ pub const SEATBELT_SECRET_PATTERNS: &[&str] = &[
     r"^.*/\.zsh_sessions(/.*)?$",
     r"^.*/\.local/share/fish/fish_history$",
     r"^.*/(login data|login data for account|cookies|web data)(-journal)?$",
+    r"^.*/[^/]*passwords?[^/]*\.csv$",
+    r"^.*/logins\.csv$",
+    r"^.*\.1pux$",
+    r"^.*/[^/]*(bitwarden|lastpass|dashlane|nordpass|proton ?pass|keepass|1password)[^/]*\.(csv|json|zip)$",
     r"^.*\.(p8|p12|pfx)$",
     r"^.*/\.?heron-signing(/.*)?$",
 ];
@@ -300,7 +333,7 @@ const LINUX_SOCKETS: &[&str] = &[
 
 /// What every bubblewrap command line starts with.
 fn bwrap_base() -> Vec<String> {
-    let mut a: Vec<String> = ["--die-with-parent", "--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--tmpfs", "/tmp", "--unsetenv", "XDG_RUNTIME_DIR"].iter().map(|x| (*x).to_string()).collect();
+    let mut a: Vec<String> = ["--die-with-parent", "--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--tmpfs", "/tmp", "--unsetenv", "XDG_RUNTIME_DIR"].iter().chain(if probed().apart { BWRAP_APART } else { &[] }).map(|x| (*x).to_string()).collect();
     cover(&mut a, &existing(LINUX_SOCKETS.iter().map(PathBuf::from)));
     a
 }
@@ -363,7 +396,7 @@ fn unreadable_file(cfg: &Config) -> PathBuf {
 
 /// Folders a command must not even read (the Linux sandbox).
 fn hidden(cfg: &Config, home: &Path, workspace: &Path) -> Vec<PathBuf> {
-    let mut v = existing(LINUX_SECRETS.iter().map(|d| home.join(d)).chain([cfg.home.clone()]));
+    let mut v = existing(LINUX_SECRETS.iter().map(|d| home.join(d)).chain([cfg.home.clone()]).chain(crate::file_vault::key_folder()));
     // Never hide the folder we are working in (or one of its parents).
     v.retain(|p| !workspace.starts_with(p));
     v
@@ -817,7 +850,9 @@ pub fn seatbelt_profile(cfg: &Config, home: &Path, workdir: &Path, profile: &Pro
     let launch = format!("{JOB_CREATION}\n{LAUNCH_SERVICES}\n");
     match profile {
         Profile::Shell { grants, protect, egress, toolchain } => {
+            let folders = cfg.work_folders(workdir);
             let mut readable = vec![workdir.to_path_buf()];
+            readable.extend(folders.iter().cloned());
             readable.extend(grants.iter().filter_map(|g| match g {
                 ReadGrant::Folder(f) => Some(f.clone()),
                 ReadGrant::Exact(_) => None,
@@ -835,9 +870,14 @@ pub fn seatbelt_profile(cfg: &Config, home: &Path, workdir: &Path, profile: &Pro
             p.push_str("(deny file-write*)\n");
             let mut writable = vec![PathBuf::from("/private/tmp"), PathBuf::from("/private/var/folders"), PathBuf::from("/dev"), workdir.to_path_buf()];
             writable.extend(writable_extras(home));
+            writable.extend(folders.iter().cloned());
             p.push_str(&format!("(allow file-write*{})\n", subpaths(&writable)));
-            let (protect_rules, protected) = crate::protect::seatbelt_rules(workdir, home, &crate::permissions::heron_homes(cfg), protect, &writable);
-            p.push_str(&protect_rules);
+            let mut protected = vec![];
+            for folder in std::iter::once(workdir).chain(folders.iter().map(PathBuf::as_path)) {
+                let (protect_rules, paths) = crate::protect::seatbelt_rules(folder, home, &crate::permissions::heron_homes(cfg), protect, &writable);
+                p.push_str(&protect_rules);
+                protected.extend(paths.into_iter().filter(|p| !protected.contains(p)).collect::<Vec<_>>());
+            }
             p.push_str(&format!("(deny file-read* file-write*{})\n", subpaths(roots.refused_paths())));
             p.push_str(&ancestors(roots.refused_paths(), &writable));
             p.push_str(&secrets());
@@ -901,7 +941,8 @@ pub fn wrap(cfg: &Config, workdir: &Path, profile: &Profile) -> Option<(String, 
         (Kind::None, _) | (Kind::Bubblewrap, Profile::Cli { .. }) => None,
         (Kind::Bubblewrap, Profile::Shell { protect, .. }) => {
             let mut a = bwrap_base();
-            for dir in writable_extras(&home).iter().chain([&workdir.to_path_buf()]) {
+            let folders = cfg.work_folders(workdir);
+            for dir in writable_extras(&home).iter().chain(&folders).chain([&workdir.to_path_buf()]) {
                 a.extend(["--bind".to_string(), s(dir), s(dir)]);
             }
             let concealed = mcp_concealed(cfg, &home, workdir);
@@ -911,6 +952,9 @@ pub fn wrap(cfg: &Config, workdir: &Path, profile: &Profile) -> Option<(String, 
                 a.extend(["--bind".to_string(), s(workdir), s(workdir)]);
             }
             hold_repositories(&mut a, workdir, &protect.repos);
+            for folder in &folders {
+                hold_repositories(&mut a, folder, &protect.repos);
+            }
             let blank = unreadable_file(cfg);
             for path in crate::protect::secrets_to_hide(&protect.secrets, &protect.repos) {
                 a.extend(["--ro-bind".to_string(), s(&blank), s(&path)]);
@@ -1017,8 +1061,25 @@ pub(crate) fn skip_seatbelt_test(why: &str) {
     eprintln!("{why}; skipping");
 }
 
-/// Shown to the model when a sandboxed command fails in a way the sandbox explains.
-pub const DENIED_HINT: &str = "[This ran inside Heron's sandbox. Commands can change files only in the working folder and temporary folders. They can read the working folder, system and toolchain folders, and folders the user granted, but not the rest of the home folder, secrets or Heron's own data. To read another file, use read_file, which can ask the user.]";
+/// Shown to the model when a command was refused in a way Heron's own rules explain. `folders` are the
+/// owner's folders it could not read.
+pub fn blocked_hint(folders: &[PathBuf]) -> String {
+    let mut text = if folders.is_empty() {
+        String::from(
+            "[Heron's own protection may have stopped part of this, so what it printed may be incomplete. Commands read only the working folder and system folders, and change files only in the working folder. \
+             To read another folder of the user's, run the command again with it in `read_folders`. ",
+        )
+    } else {
+        let names: Vec<String> = folders.iter().map(|f| serde_json::to_string(&f.to_string_lossy()).unwrap_or_default()).collect();
+        format!(
+            "[Heron's own protection stopped this, not macOS or a system setting, so what it printed is wrong or incomplete. \
+             If it only reads there, run the same command again now with \"read_folders\": [{}]: the user is asked, and the work goes on after their yes. That opens nothing for writing. ",
+            names.join(", ")
+        )
+    };
+    text.push_str("One file is simpler with read_file. To write a file outside the working folder, use write_file. Both ask the user when they must. Secrets and Heron's own data stay closed. Don't send the user to System Settings, and don't talk to them about shells, sandboxes or tools: say that you need their permission for the folder.]");
+    text
+}
 
 pub fn looks_denied(output: &str) -> bool {
     ["Read-only file system", "Operation not permitted", "Permission denied"].iter().any(|m| output.contains(m))
@@ -1089,6 +1150,8 @@ mod tests {
             "/Users/u/.heron/heron.db", "/Users/u/.heron/heron.db-wal", "/Users/u/.heron/secrets.json", "/Users/u/.config/gh/hosts.yml", "/Users/u/.config/git/credentials", "/Users/u/.cargo/credentials.toml",
             "/Users/u/.bash_history", "/Users/u/.zsh_history", "/Users/u/.python_history", "/Users/u/.lesshst", "/Users/u/.zsh_sessions/abc.history", "/Users/u/.local/share/fish/fish_history",
             "/Users/u/Library/Application Support/Google/Chrome/Default/Login Data", "/Users/u/Library/x/Cookies", "/Users/u/Library/x/Web Data-journal",
+            "/Users/u/Downloads/Chrome Passwords.csv", "/Users/u/Downloads/passwords.csv", "/Users/u/Downloads/logins.csv", "/Users/u/Downloads/x.1PUX", "/Users/u/Downloads/bitwarden_export_20261224.json", "/Users/u/Downloads/Proton Pass_export.csv",
+            "/Users/u/p/password_reset.rs", "/Users/u/p/data.csv", "/Users/u/p/keepass.md",
             "/Users/u/p/notes.md", "/Users/u/p/src/main.rs", "/Users/u/p/keys.txt", "/Users/u/p/monkey", "/Users/u/p/history.md", "/Users/u/.cargo/config.toml", "/Users/u/p/.github/workflows/ci.yml",
             "/Users/u/p/environment.ts", "/Users/u/p/.envy/x", "/opt/homebrew/bin/git", "/Users/u/p/my.pem.txt", "/Users/u/p/sshd/x",
         ];

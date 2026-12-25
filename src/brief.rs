@@ -10,7 +10,7 @@
 
 use crate::config::AgentConfig;
 use crate::link::speak_first::{self, Alert, Kind};
-use crate::sources::{events_between, mail_between};
+use crate::sources::{attendance, events_between, mail_between, Attendance};
 use crate::store::{KnowledgeItem, Store};
 use chrono::{Local, TimeZone, Timelike};
 
@@ -184,6 +184,7 @@ pub fn spoken_meetings(store: &Store, agent: &AgentConfig, clock: &Clock) -> Vec
     }
     events_between(store, clock.now.saturating_add(1), clock.now.saturating_add(SPEAK_BEFORE_SECS), QUERY_LIMIT)
         .into_iter()
+        .filter(|event| !Span::from_item(event).all_day)
         .take(MEETING_CAP)
         .map(|event| Alert {
             kind: Kind::Meeting,
@@ -200,11 +201,141 @@ pub fn mail_to_triage(store: &Store, agent: &AgentConfig, clock: &Clock) -> Vec<
     if !agent.watch_urgent_mail {
         return Vec::new();
     }
+    recent_mail(store, clock).into_iter().filter(|item| !speak_first::was_spoken(store, &urgent_key(item))).take(SPEAK_MAIL_CAP).collect()
+}
+
+/// Mail young enough to be news, newest first.
+pub fn recent_mail(store: &Store, clock: &Clock) -> Vec<KnowledgeItem> {
     mail_between(store, clock.now.saturating_sub(SPEAK_MAIL_WITHIN_SECS), clock.now.saturating_add(3600), QUERY_LIMIT)
-        .into_iter()
-        .filter(|item| !speak_first::was_spoken(store, &urgent_key(item)))
-        .take(SPEAK_MAIL_CAP)
-        .collect()
+}
+
+/// Longer events are a kind of day ("Office", "On call"), not a meeting.
+const MEETING_AT_MOST_SECS: i64 = 4 * 60 * 60;
+/// How long a meeting counts whose end the calendar didn't say.
+const MEETING_GUESS_SECS: i64 = 60 * 60;
+
+/// Whether the calendar has a meeting now, or one about to start. An invite the owner has not answered is none:
+/// anyone can send those, and so could keep Heron quiet.
+pub fn in_meeting(store: &Store, clock: &Clock) -> bool {
+    events_between(store, clock.now.saturating_sub(MEETING_AT_MOST_SECS), clock.now.saturating_add(120), QUERY_LIMIT).iter().filter(|e| matches!(attendance(&e.body), Attendance::Going | Attendance::Unknown)).map(Span::from_item).any(|s| {
+        let end = s.end.unwrap_or(s.start.saturating_add(MEETING_GUESS_SECS));
+        !s.all_day && end.saturating_sub(s.start) <= MEETING_AT_MOST_SECS && clock.now < end
+    })
+}
+
+/// How many events, and how many tasks, the morning call names.
+const CALL_NAMES: usize = 3;
+
+/// What a call begins with. Titles and names are other people's words, so they are kept apart from Heron's.
+#[derive(Debug, PartialEq)]
+pub struct Opening {
+    /// All of it, to be said.
+    pub text: String,
+    /// The same with a number in the place of each quote: `[1]`.
+    pub fixed: String,
+    /// The quotes in order, one short line each.
+    pub quotes: Vec<String>,
+}
+
+#[derive(Default)]
+struct Quotes(Vec<String>);
+
+impl Quotes {
+    /// Marks the place of a quote. No quote holds the marking character, because `spoken` takes it out.
+    fn add(&mut self, raw: &str) -> String {
+        self.0.push(spoken(raw));
+        format!("\u{1}{}\u{1}", self.0.len())
+    }
+
+    fn opening(self, marked: String) -> Opening {
+        let (mut text, mut fixed) = (marked.clone(), marked);
+        for (i, quote) in self.0.iter().enumerate() {
+            let mark = format!("\u{1}{}\u{1}", i + 1);
+            text = text.replace(&mark, quote);
+            fixed = fixed.replace(&mark, &format!("[{}]", i + 1));
+        }
+        Opening { text, fixed, quotes: self.0 }
+    }
+}
+
+impl From<String> for Opening {
+    /// Nothing in it is anyone else's.
+    fn from(text: String) -> Opening {
+        Opening { fixed: text.clone(), text, quotes: vec![] }
+    }
+}
+
+/// What Heron says when the owner takes the call about an urgent mail, if the mail is still there.
+pub fn mail_call(mail: Option<&KnowledgeItem>, name: &str) -> Opening {
+    let mut quotes = Quotes::default();
+    let about = mail.map(|m| {
+        let from = crate::mail::sender_display(mail_from(&m.body));
+        let from = if from.is_empty() { "an unknown sender".to_string() } else { quotes.add(&from) };
+        format!(" From {from}: {}.", quotes.add(&m.title))
+    });
+    quotes.opening(format!("Hi, it's {name}. An email came in that looks urgent.{} I haven't answered it. What would you like to do?", about.unwrap_or_default()))
+}
+
+/// What Heron says when the owner takes the morning call: the day, what is left of it, and what waits.
+/// No model is asked.
+pub fn morning_call(store: &Store, name: &str, clock: &Clock) -> Opening {
+    let mut quotes = Quotes::default();
+    let at = |ts: i64, form: &str| Local.timestamp_opt(ts, 0).earliest().map(|t| t.format(form).to_string()).unwrap_or_default();
+    let hello = match clock.minutes {
+        0..=719 => "Good morning",
+        720..=1079 => "Good afternoon",
+        _ => "Good evening",
+    };
+    let mut say = vec![format!("{hello}, it's {name}. Today is {}.", at(clock.now, "%A, %B %-d"))];
+    let mut events = events_between(store, clock.day_start, clock.day_end.saturating_sub(1), QUERY_LIMIT);
+    events.retain(|e| attendance(&e.body) != Attendance::Declined);
+    let (whole, timed): (Vec<Span>, Vec<Span>) = events.iter().map(Span::from_item).partition(|s| s.all_day);
+    // Anyone can send an invite, so it is not called the owner's own.
+    let mut named = |s: &Span| format!("{}{}", if s.invite { "an invite to " } else { "" }, quotes.add(&s.title));
+    let ahead: Vec<&Span> = timed.iter().filter(|s| s.start >= clock.now).collect();
+    if ahead.is_empty() {
+        say.push(if timed.is_empty() { "Your calendar is clear." } else { "Nothing more is in your calendar today." }.into());
+    } else {
+        let named: Vec<String> = ahead.iter().take(CALL_NAMES).map(|s| format!("{} at {}", named(s), at(s.start, "%-I:%M %p"))).collect();
+        let more = ahead.len().saturating_sub(CALL_NAMES);
+        say.push(format!("You have {}{}: {}.", count(ahead.len(), "event"), if ahead.len() == timed.len() { "" } else { " left" }, listed(named, more)));
+    }
+    if !whole.is_empty() {
+        say.push(format!("All day: {}.", listed(whole.iter().take(CALL_NAMES).map(&mut named).collect(), whole.len().saturating_sub(CALL_NAMES))));
+    }
+    let tasks = store.list_tasks(Some("open")).unwrap_or_default();
+    let due: Vec<_> = tasks.iter().filter(|t| due_by(t.due.as_deref(), &clock.day)).collect();
+    if !due.is_empty() {
+        let named = due.iter().take(CALL_NAMES).map(|t| quotes.add(&t.title)).collect();
+        say.push(format!("{} due: {}.", if due.len() == 1 { "1 task is".into() } else { format!("{} tasks are", due.len()) }, listed(named, due.len().saturating_sub(CALL_NAMES))));
+    }
+    // From six in the evening on, which is when most people stop looking.
+    let done = store.finished_jobs(60).unwrap_or_default().iter().filter(|j| j.at >= clock.day_start - 6 * 3600 && j.at <= clock.now).count();
+    if done > 0 {
+        say.push(format!("I finished {} since yesterday evening.", count(done, "job")));
+    }
+    match store.pending_approvals().map(|p| p.len()).unwrap_or(0) {
+        0 => {}
+        1 => say.push("1 thing is waiting for your answer on the screen.".into()),
+        n => say.push(format!("{n} things are waiting for your answer on the screen.")),
+    }
+    say.push("What would you like to start with?".into());
+    quotes.opening(say.join(" "))
+}
+
+fn count(n: usize, one: &str) -> String {
+    if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") }
+}
+
+/// "a, b and c", or "a, b, c and 2 more".
+fn listed(mut names: Vec<String>, more: usize) -> String {
+    if more > 0 {
+        names.push(format!("{more} more"));
+    }
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => names.join(""),
+    }
 }
 
 /// The once-only key of one mail: the `alerts` fingerprint of its source and reference.
@@ -238,9 +369,9 @@ pub fn urgent_alert(item: &KnowledgeItem) -> Alert {
     Alert { kind: Kind::Urgent, key: urgent_key(item), line: "You have an urgent email.".into(), details: format!("From {name}: {}.", spoken(&item.title)) }
 }
 
-/// Outside text made fit to say: one line, no control characters, at most 80 characters.
+/// Outside text made fit to say: one line, no control or hidden characters, at most 80 characters.
 fn spoken(raw: &str) -> String {
-    let flat: String = raw.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let flat: String = crate::hidden_text::strip(raw).0.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     flat.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect()
 }
 
@@ -308,6 +439,10 @@ fn push_meetings(out: &mut Vec<Notice>, store: &Store, clock: &Clock) {
     for event in events_between(store, from, to, QUERY_LIMIT) {
         if sent >= MEETING_CAP {
             break;
+        }
+        // A birthday or a holiday is not a meeting that starts at midnight.
+        if Span::from_item(&event).all_day {
+            continue;
         }
         let key = note_key("meet", &[&event.source, &event.reference]);
         if seen(store, &key) {
@@ -406,6 +541,8 @@ struct Span {
     start: i64,
     end: Option<i64>,
     all_day: bool,
+    /// Someone else's, and the owner is not known to have said yes.
+    invite: bool,
 }
 
 impl Span {
@@ -423,11 +560,16 @@ impl Span {
                 explicit_end(first, item.ts)
             },
             all_day,
+            invite: attendance(&item.body) != Attendance::Going,
         }
     }
 }
 
 fn explicit_end(line: &str, start: i64) -> Option<i64> {
+    // Without a range, a second time is no end but the offset in "2026-12-06T09:00:00+02:00".
+    if !line.contains('–') {
+        return None;
+    }
     let times = clock_times(line);
     if times.len() < 2 {
         return None;
@@ -762,6 +904,20 @@ mod tests {
         assert_eq!(store.list_tasks(None).unwrap().len(), 1);
         assert!(store.pending_approvals().unwrap().is_empty());
         assert!(store.list_schedules().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_all_day_event_is_not_announced_as_a_meeting() {
+        let store = store();
+        let at = clock(23 * 60 + 56);
+        store.upsert_knowledge("calendar", "holiday", "Christmas Day", "When: Friday 2026-12-25 (all day)", at.now + 4 * 60).unwrap();
+        let cfg = enabled();
+        let mut notices = vec![];
+        push_meetings(&mut notices, &store, &at);
+        assert!(notices.is_empty() && spoken_meetings(&store, &cfg, &at).is_empty());
+        store.upsert_knowledge("calendar", "real", "Late call", "When: Friday 2026-12-25 00:00", at.now + 4 * 60).unwrap();
+        push_meetings(&mut notices, &store, &at);
+        assert_eq!((notices.len(), spoken_meetings(&store, &cfg, &at).len()), (1, 1));
     }
 
     #[test]

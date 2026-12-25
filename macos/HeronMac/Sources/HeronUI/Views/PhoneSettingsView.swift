@@ -24,9 +24,8 @@ struct PhoneTab: View {
                 row(phone)
                 if phone.approving == .waiting { PhoneNumbersField(store: store, phone: phone) }
             }
-            if let listing = store.listing, !listing.reachableFromAway {
-                Text("Your phone can reach this Mac on your own network now. To reach it from anywhere, install Tailscale on both and sign in with the same account. Then open Heron on the phone once at home, so it learns the new address.")
-                    .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            if let note = store.listing?.awayNote {
+                Text(note).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             }
         }
         .task { await store.watch() }

@@ -215,6 +215,19 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(seen.path, "/api/memories/12/history")
     }
 
+    func testAForgottenMemoryIsPutBackThroughItsRoute() async throws {
+        let client = makeClient { _ in .init(200, json: #"{"id":7}"#) }
+        try await client.restoreMemory(id: 7)
+        let seen = try XCTUnwrap(StubProtocol.seen.first)
+        XCTAssertEqual(seen.method, "POST")
+        XCTAssertEqual(seen.path, "/api/memories/7/restore")
+        let late = makeClient { _ in .init(404, json: #"{"error":"That memory can no longer be brought back."}"#) }
+        do {
+            try await late.restoreMemory(id: 7)
+            XCTFail("a memory the core no longer has was restored")
+        } catch CoreError.notFound {}
+    }
+
     func testRecipeImportSendsTheValuesAndTheDryRunCheck() async throws {
         let client = makeClient { _ in .init(200, json: #"{"id":9,"name":"Watch","enabled":false,"allow":""}"#) }
         let id = try await client.importRecipe(.bundled("ticket-watch"), values: ["url": "https://example.com"], check: "abc123")
@@ -296,7 +309,7 @@ final class CoreClientTests: XCTestCase {
         let client = makeClient { _ in .init(200, json: #"{"indexed":2}"#) }
         try await client.connectSource(.localCalendar(events: [
             LocalCalendarEvent(uid: "e1", title: "Dentist", start: 1_795_100_000, end: 1_795_101_800, allDay: false, location: "Main St"),
-            LocalCalendarEvent(uid: "e2", title: "Holiday", start: 1_795_200_000, end: nil, allDay: true),
+            LocalCalendarEvent(uid: "e2", title: "Holiday", start: 1_795_200_000, end: nil, allDay: true, reply: "declined"),
         ]))
         let seen = try XCTUnwrap(StubProtocol.seen.first)
         XCTAssertEqual(seen.method, "POST")
@@ -309,6 +322,8 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(events[0]["location"] as? String, "Main St")
         XCTAssertEqual(events[1]["all_day"] as? Bool, true)
         XCTAssertNil(events[1]["end"], "an event with no end sends none")
+        XCTAssertNil(events[0]["reply"])
+        XCTAssertEqual(events[1]["reply"] as? String, "declined")
     }
 
     func testOAuthRoutes() async throws {
@@ -692,8 +707,10 @@ final class CoreClientTests: XCTestCase {
         try await client.setAwareness(true)
         try await client.setOnboarded()
         try await client.acceptProviderVersion(id: "claude-cli", version: "2.3.0")
+        try await client.setSwitchAccounts(false)
         let seen = StubProtocol.seen
-        XCTAssertEqual(seen.map(\.path), ["/api/settings", "/api/settings", "/api/awareness", "/api/onboarded", "/api/providers/claude-cli/accept-version"])
+        XCTAssertEqual(seen.map(\.path), ["/api/settings", "/api/settings", "/api/awareness", "/api/onboarded", "/api/providers/claude-cli/accept-version", "/api/settings"])
+        XCTAssertEqual(try body(seen[5])["switch_accounts"] as? Bool, false)
         XCTAssertEqual(try body(seen[0])["provider"] as? String, "codex-cli")
         XCTAssertEqual(try body(seen[1])["allow_unattended_subscription"] as? Bool, true)
         XCTAssertEqual(try body(seen[2])["enabled"] as? Bool, true)
@@ -804,6 +821,23 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual([s.egress, String(s.egressAllow.count), String(s.denyLocalPorts.count), String(s.maxRepeats)], ["allowlist", "0", "0", "4"])
     }
 
+    func testUnrestrictedAndTheSandboxChoicesHaveTheirOwnRequests() async throws {
+        let client = makeClient { _ in .init(200, json: "{}") }
+        try await client.setUnrestricted(true)
+        try await client.setUnrestricted(false)
+        try await client.setWorkFolders(["/Users/x/Code"])
+        try await client.setAskOutsideSandbox(true)
+        let seen = StubProtocol.seen
+        XCTAssertEqual(seen.map(\.path), ["/api/unrestricted", "/api/unrestricted", "/api/settings", "/api/settings"])
+        let bodies = try seen.map { try body($0) }
+        XCTAssertEqual([bodies[0]["on"] as? Bool, bodies[0]["understood"] as? Bool, bodies[1]["on"] as? Bool], [true, true, false])
+        XCTAssertEqual(bodies[2].keys.sorted() + bodies[3].keys.sorted(), ["work_folders", "ask_outside_sandbox"], "nothing else is sent along")
+        let json = #"{"workspace":"~/Work","mode":"ask","rule_notices":[],"allow_unattended_subscription":false,"work_folders":["/a"],"ask_outside_sandbox":true,"unrestricted":true}"#
+        let s = try await makeClient { _ in .init(200, json: json) }.settings()
+        XCTAssertEqual(s.workFolders, ["/a"])
+        XCTAssertTrue(s.askOutsideSandbox && s.unrestricted)
+    }
+
     func testToolchainReadsAChangedStateAndTrustSendsTheSinceItShowed() async throws {
         let changed = #"{"state":"changed","toolchains":["stable-x"],"files":["bin/rustc"],"since":1763900000,"during":"cargo install --path ."}"#
         let client = makeClient { seen in seen.method == "GET" ? .init(200, json: changed) : .init(200, json: #"{"state":"trusted"}"#) }
@@ -832,13 +866,41 @@ final class CoreClientTests: XCTestCase {
         } catch { XCTAssertEqual(error as? CoreError, .failed(sentence)) }
     }
 
-    func testPausingASingleScheduleIsAKnownGap() async throws {
-        let client = makeClient { _ in .init(200) }
-        do { try await client.setScheduleEnabled(id: 1, enabled: false); XCTFail("expected an error") } catch {
-            guard case CoreError.failed(let message) = error else { return XCTFail("\(error)") }
-            XCTAssertTrue(message.contains("can't pause or resume"), message)
-        }
-        XCTAssertEqual(StubProtocol.seen.count, 0, "no request that the core would answer with 400")
+    func testAPageWatchSendsTheConditionAndThePriceTheOwnerPicked() async throws {
+        let client = makeClient { _ in .init(200, json: #"{"id":3}"#) }
+        try await client.addPageWatch(PageWatchDraft(url: "https://shop.example/lamp", condition: .priceAtMost, amount: "49,90",
+                                                     price: PagePrice(shown: "$60.00", currency: "$", from: "text", label: "Our price:", nth: 0), once: true))
+        let seen = try XCTUnwrap(StubProtocol.seen.first)
+        XCTAssertEqual(seen.path, "/api/page-watches")
+        let body = try XCTUnwrap(seen.body.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] })
+        XCTAssertEqual(body["when"] as? [String: String], ["kind": "price_at_most", "amount": "49,90", "currency": "$"])
+        XCTAssertEqual((body["price"] as? [String: Any])?["label"] as? String, "Our price:")
+        XCTAssertEqual(body["every"] as? Int, 60)
+    }
+
+    func testRemovingASchedule() async throws {
+        let client = makeClient { _ in .init(200, json: "{}") }
+        try await client.deleteSchedule(id: 1)
+        XCTAssertEqual(StubProtocol.seen.map(\.path), ["/api/schedules/1"])
+        XCTAssertEqual(StubProtocol.seen.map(\.method), ["DELETE"])
+    }
+
+    func testPausingAndTurningOnASingleSchedule() async throws {
+        let client = makeClient { _ in .init(200, json: #"{"ok":true,"enabled":false}"#) }
+        try await client.setScheduleEnabled(id: 1, enabled: false)
+        try await client.setScheduleEnabled(id: 7, enabled: true)
+        let seen = StubProtocol.seen
+        XCTAssertEqual(seen.map(\.path), ["/api/schedules/1", "/api/schedules/7"])
+        XCTAssertEqual(seen.map(\.method), ["POST", "POST"])
+        XCTAssertEqual(try body(seen[0])["enabled"] as? Bool, false)
+        XCTAssertEqual(try body(seen[1])["enabled"] as? Bool, true)
+    }
+
+    func testACancelledRequestIsNotAnUnreachableCore() {
+        XCTAssertTrue(CoreClient.unreachable(URLError(.cancelled)) is CancellationError)
+        XCTAssertTrue(CoreClient.unreachable(CancellationError()) is CancellationError)
+        guard case CoreError.failed(let message) = CoreClient.unreachable(URLError(.cannotConnectToHost)) else { return XCTFail("expected a failure") }
+        XCTAssertTrue(message.hasPrefix("Can't reach Heron's core"), message)
     }
 
     func testEventsConnectionAsksForSinceAndYieldsLines() async throws {

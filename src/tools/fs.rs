@@ -493,6 +493,7 @@ pub(crate) fn write_with_checkpoint(permit: &crate::capability_gate::Permit, ctx
     if let Some(run) = crate::agent::current_run() {
         run.note_checkpoint(&ctx.session_id, id)?;
     }
+    crate::changes::note_file(&ctx.store, id);
     Ok(())
 }
 
@@ -573,9 +574,10 @@ pub(crate) fn restore_checkpoint(store: &crate::store::Store, session_id: &str, 
             None => format!("{path} was already removed"),
         }));
     }
-    // Checkpoints from before this check existed have no hash and are restored as they always were.
+    // A checkpoint from before this check existed has no hash, so Heron cannot tell whether the
+    // file was changed since. It asks, and keeps a copy, as for a file it knows was changed.
     let untouched = match (&after, &current) {
-        (None, _) => true,
+        (None, _) => false,
         (Some(hash), Some(bytes)) => *hash == content_hash(bytes),
         (Some(_), None) => false,
     };
@@ -586,6 +588,7 @@ pub(crate) fn restore_checkpoint(store: &crate::store::Store, session_id: &str, 
                 return Ok(Undo::Conflict {
                     id: name,
                     why: match current {
+                        Some(_) if after.is_none() => format!("This change is from an older version of Heron, which did not note what it wrote, so Heron cannot tell whether {path} has been changed since. Undoing replaces the file as it is now. Nothing was restored."),
                         Some(_) => format!("{path} has been changed since Heron edited it, so undoing would overwrite those changes. Nothing was restored."),
                         None => format!("{path} has been removed or moved since Heron edited it. Nothing was restored."),
                     },
@@ -670,6 +673,9 @@ async fn read_file(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let bytes = read_regular_file(&path).await?;
     if bytes.iter().take(8192).any(|b| *b == 0) {
         bail!("{} appears to be a binary file ({} bytes)", path.display(), bytes.len());
+    }
+    if crate::login_import::looks_like_export(&path.to_string_lossy(), &bytes) {
+        bail!("{} holds saved passwords, so it is not read into the conversation. The owner can import it on the Passwords page in the Heron app.", path.display());
     }
     let text = String::from_utf8_lossy(&bytes);
     let offset = opt_i64(args, "offset").unwrap_or(1).max(1) as usize;
@@ -880,6 +886,7 @@ async fn search_files(args: &Value, ctx: &ToolCtx) -> Result<String> {
     tokio::task::spawn_blocking(move || {
         let mut out = String::new();
         let mut hits = 0usize;
+        let mut left_out = false;
         'files: for entry in walker(&root, scope.clone()).flatten() {
             let p = entry.path();
             if !p.is_file() {
@@ -899,8 +906,15 @@ async fn search_files(args: &Value, ctx: &ToolCtx) -> Result<String> {
                 continue;
             }
             let text = String::from_utf8_lossy(&bytes);
+            let mut checked = false;
             for (i, line) in text.lines().enumerate() {
                 if re.is_match(line) {
+                    if !checked && crate::login_import::looks_like_export(&rel.to_string_lossy(), &bytes) {
+                        out.push_str(&format!("[{} left out: it holds saved passwords]\n", rel.display()));
+                        left_out = true;
+                        break;
+                    }
+                    checked = true;
                     out.push_str(&format!("{}:{}: {}\n", rel.display(), i + 1, preview(line, 240)));
                     hits += 1;
                     if hits >= max {
@@ -910,7 +924,7 @@ async fn search_files(args: &Value, ctx: &ToolCtx) -> Result<String> {
                 }
             }
         }
-        if hits == 0 { "no matches".to_string() } else { out }
+        if hits == 0 && !left_out { "no matches".to_string() } else { out }
     })
     .await
     .map_err(|e| anyhow!("search failed: {e}"))
@@ -1254,6 +1268,26 @@ mod undo_tests {
         // Asked properly, it gets its own question with its own name.
         let Undo::Conflict { id: new_question, .. } = undo(&c, None).unwrap() else { panic!("expected to be asked") };
         assert_ne!(new_question, old_question);
+    }
+
+    #[tokio::test]
+    async fn undoing_a_change_from_an_older_heron_asks_first_and_keeps_what_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ctx(dir.path());
+        let file = c.workspace.join("notes.md");
+        // An older Heron noted the file as it was, but not what it wrote.
+        c.store.save_checkpoint("s", &file.to_string_lossy(), Some(b"original"), None).unwrap();
+        std::fs::write(&file, "rewritten by the owner since").unwrap();
+
+        let Undo::Conflict { id, why } = undo(&c, None).unwrap() else { panic!("it must ask first") };
+        assert!(why.contains("cannot tell") && why.contains("Nothing was restored"), "{why}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "rewritten by the owner since");
+
+        let Undo::Done(said) = undo(&c, Some(&id)).unwrap() else { panic!("a yes restores") };
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "original");
+        let kept: Vec<_> = std::fs::read_dir(&c.workspace).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p != &file).collect();
+        assert_eq!(kept.len(), 1, "{said}");
+        assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), "rewritten by the owner since");
     }
 
     #[tokio::test]

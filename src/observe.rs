@@ -49,7 +49,12 @@ const MAX_GAP: i64 = 30 * 60;
 
 const EXCLUDED: &[&str] = &[
     "com.1password.1password", "com.agilebits.onepassword7", "com.bitwarden.desktop", "com.lastpass.lastpass",
-    "com.apple.keychainaccess", "com.apple.passwords", "com.apple.systempreferences",
+    "com.apple.keychainaccess", "com.apple.passwords", "com.apple.systempreferences", "com.dashlane.dashlanephonefinal",
+    "org.keepassxc.keepassxc", "com.nordsec.nordpass", "me.proton.pass.electron", "in.sinew.enpass-desktop.app",
+];
+/// Password apps by name, for the ones with several bundle ids.
+const PASSWORD_APPS: &[&str] = &[
+    "1password", "bitwarden", "lastpass", "dashlane", "nordpass", "proton pass", "keepass", "strongbox", "enpass", "keeper password", "roboform",
 ];
 /// Other password managers, by a part of the app's id: their small pop-up windows are apps of their own.
 const PASSWORD_MANAGERS: &[&str] = &["1password", "bitwarden", "lastpass", "dashlane", "keepass", "enpass", "nordpass", "strongbox", "protonpass", "proton.pass"];
@@ -96,6 +101,7 @@ impl Settings {
             || self.exclude.iter().any(|x| x.eq_ignore_ascii_case(&bundle))
             || bundle.contains("bank")
             || app.contains("bank")
+            || PASSWORD_APPS.iter().any(|w| app.contains(w))
             || PRIVATE_TITLES.iter().any(|w| title.contains(w))
     }
 }
@@ -457,7 +463,7 @@ mod tests {
         assert_eq!(log.record(&Settings::default(), &v, now).unwrap(), 0);
         assert_eq!(log.record(&Settings { paused_until: now + 60, ..BOTH }, &v, now).unwrap(), 0);
         assert_eq!(log.record(&Settings { exclude: vec!["test.numbers".into()], ..BOTH }, &v, now).unwrap(), 0);
-        for (app, title) in [("MyBank", "Home"), ("Safari", "Start Page, Private Browsing"), ("Chrome", "Example Bank - Accounts")] {
+        for (app, title) in [("MyBank", "Home"), ("Strongbox Pro", "Home"), ("Safari", "Start Page, Private Browsing"), ("Chrome", "Example Bank - Accounts")] {
             assert_eq!(log.record(&BOTH, &[visit(now - 600, 5, app, title, "")], now).unwrap(), 0, "{app} {title}");
         }
         assert_eq!(log.record(&BOTH, &[visit(now + 9_000, 5, "Numbers", "x", ""), visit(now - 5 * DAY, 5, "Numbers", "x", "")], now).unwrap(), 0, "times that can't be right");

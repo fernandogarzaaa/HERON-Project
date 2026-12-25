@@ -12,6 +12,7 @@ struct WayAroundView: View {
         switch page {
         case .today: "Your day at a glance, and a box to ask for anything"
         case .chat: "One conversation at a time. Older ones are listed in the sidebar"
+        case .artifacts: "Documents, trackers and pages your bots made for you"
         case .inbox: "What waits for your yes or no, and offers of work"
         case .memory: "What Heron knows about you. Correct it or remove it here"
         case .tasks: "Your to-do list. Heron can add to it"

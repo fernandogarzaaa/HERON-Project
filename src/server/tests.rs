@@ -1,10 +1,13 @@
+    mod changes;
+    mod hooks;
     #[cfg(unix)]
     mod look_after;
-    mod move_backup;
     #[cfg(unix)]
     mod share;
     #[cfg(unix)]
     mod show;
+    mod pieces;
+    mod move_backup;
     use super::*;
 use super::channels::TELEGRAM_CREDENTIAL_TRANSITION;
 use super::voice::MAX_SPEAK_CHARS;
@@ -14,6 +17,7 @@ use super::voice::MAX_SPEAK_CHARS;
     use std::collections::VecDeque;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream};
 
+    mod artifacts;
     mod plugins;
 
     #[test]
@@ -795,6 +799,20 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn another_endpoint_needs_its_own_key() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        h.json("POST", "/settings", json!({"api_key": "sk-one", "base_url": "https://one.example/v1"})).await;
+        let moved = h.json("POST", "/settings", json!({"base_url": "https://two.example/v1"})).await;
+        assert_eq!((&moved["key_source"], h.app.cfg().api_key()), (&json!("none"), None));
+        assert_eq!(h.json("POST", "/settings", json!({"base_url": "https://one.example/v1"})).await["key_source"], "saved");
+        h.json("POST", "/settings", json!({"api_key": "sk-two", "base_url": "https://two.example/v1"})).await;
+        assert_eq!(h.app.cfg().api_key().as_deref(), Some("sk-two"));
+        // In the clear over the internet: refused, and nothing changes.
+        assert_eq!(h.send("POST", "/settings", json!({"api_key": "sk-three", "base_url": "http://three.example/v1"})).await.status, 400);
+        assert_eq!(h.app.cfg().api_key().as_deref(), Some("sk-two"));
+    }
+
+    #[tokio::test]
     async fn saving_an_endpoint_points_the_key_variable_at_the_same_provider() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         // The default key variable is OpenRouter's: an OpenRouter key in the environment would win over the
@@ -916,6 +934,48 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.send("POST", &format!("/accounts/{id}/login"), json!({})).await.status, 400, "a key account has no sign-in");
         h.json("DELETE", &format!("/accounts/{id}"), Value::Null).await;
         assert_eq!(h.send("GET", &format!("/accounts/{id}/login"), Value::Null).await.status, 404);
+    }
+
+    #[tokio::test]
+    async fn a_key_entered_in_settings_is_the_one_used_and_stays_with_its_service() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        std::env::set_var("HERON_TEST_STRAY_KEY", "sk-stray");
+        h.app.update_config(ConfigChange::edit(|c| c.llm.api_key_env = "HERON_TEST_STRAY_KEY".into())).unwrap();
+        assert_eq!(h.json("GET", "/settings", Value::Null).await["key_source"], "environment");
+        // The first key entered takes the place of one that was only found.
+        assert!(crate::server::accounts::has_no_model(&h.app.cfg()));
+
+        h.json("POST", "/settings", json!({"provider": "http", "base_url": "https://api.anthropic.com/v1", "model": "claude-sonnet-5-6", "api_key": "sk-entered"})).await;
+        h.app.update_config(ConfigChange::edit(|c| c.llm.api_key_env = "HERON_TEST_STRAY_KEY".into())).unwrap();
+        let cfg = h.app.cfg();
+        assert_eq!((cfg.llm.key_saved_for.as_str(), cfg.api_key().as_deref()), ("https://api.anthropic.com", Some("sk-entered")));
+        assert_eq!(Config::read_saved(&cfg.home).unwrap().llm.key_saved_for, "https://api.anthropic.com", "and it is saved");
+        assert_eq!(h.json("GET", "/settings", Value::Null).await["key_source"], "saved");
+        assert!(!crate::server::accounts::has_no_model(&cfg));
+
+        // Moving to another service does not take the key along.
+        h.json("POST", "/settings", json!({"base_url": "https://api.openai.com/v1"})).await;
+        h.app.update_config(ConfigChange::edit(|c| c.llm.api_key_env = "HERON_TEST_STRAY_KEY".into())).unwrap();
+        assert_ne!(h.app.cfg().api_key().as_deref(), Some("sk-entered"));
+        h.json("POST", "/settings", json!({"base_url": "https://api.anthropic.com/v1"})).await;
+        assert_eq!(h.app.cfg().api_key().as_deref(), Some("sk-entered"));
+
+        h.json("POST", "/settings", json!({"remove_api_key": true})).await;
+        assert_eq!(h.app.cfg().llm.key_saved_for, "");
+
+        // A key saved by an older Heron is the owner's choice too, also beside a key in the
+        // environment: a new account does not take the place of their model.
+        h.app.cfg().store_api_key("sk-saved-long-ago").unwrap();
+        std::env::set_var("HERON_TEST_STRAY_KEY", "sk-new-in-the-environment");
+        assert!(matches!(h.app.cfg().api_key_from(), Some((_, crate::config::KeyFrom::Environment(_)))));
+        assert!(!crate::server::accounts::has_no_model(&h.app.cfg()));
+
+        // Settings that are refused leave the key as it was.
+        assert_eq!(h.send("POST", "/settings", json!({"api_key": "sk-not-kept", "base_url": "not an address"})).await.status, 400);
+        assert_eq!(h.app.cfg().stored_api_key().as_deref(), Some("sk-saved-long-ago"));
+        assert_eq!(h.send("POST", "/settings", json!({"api_key": "sk-not-kept", "mode": "no such mode"})).await.status, 400);
+        assert_eq!(h.app.cfg().stored_api_key().as_deref(), Some("sk-saved-long-ago"));
+        std::env::remove_var("HERON_TEST_STRAY_KEY");
     }
 
     #[tokio::test]
@@ -1044,6 +1104,28 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.send("GET", &format!("/teams/{chat}"), Value::Null).await.status, 404);
     }
 
+    /// Undo in a team chat takes back the newest change any of its bots made.
+    #[tokio::test]
+    async fn undo_in_a_team_chat_restores_what_a_bot_changed_last() {
+        use crate::team::{Member, Status, Team};
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let member = |name: &str| Member { name: name.into(), agent: None, account: "settings".into(), roles: vec![], session: format!("{name}-own"), covering: None, seen: 0 };
+        crate::team::save(&h.app.store, &Team { session: "chat".into(), members: vec![member("a"), member("b")], tasks: vec![], status: Status::Done, answered: 0, turn: 0, turn_after: 0, began: 0 }).unwrap();
+        let (first, second) = (h.app.workspace.join("first.txt"), h.app.workspace.join("second.txt"));
+        std::fs::write(&first, "changed by a").unwrap();
+        std::fs::write(&second, "changed by b").unwrap();
+        h.app.store.save_checkpoint("a-own", &first.to_string_lossy(), Some(b"before a"), Some(&crate::util::sha256_hex(b"changed by a"))).unwrap();
+        h.app.store.save_checkpoint("b-own", &second.to_string_lossy(), Some(b"before b"), Some(&crate::util::sha256_hex(b"changed by b"))).unwrap();
+        let undone = h.json("POST", "/undo", json!({"session_id": "chat"})).await;
+        assert!(undone["undone"].is_string(), "{undone}");
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "before b");
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "changed by a");
+        let undone = h.json("POST", "/undo", json!({"session_id": "chat"})).await;
+        assert!(undone["undone"].is_string(), "{undone}");
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "before a");
+        assert!(h.json("POST", "/undo", json!({"session_id": "chat"})).await["undone"].is_null());
+    }
+
     #[tokio::test]
     async fn a_team_can_work_in_one_copy_that_its_chat_owns() {
         let copies = tempfile::tempdir().unwrap();
@@ -1104,6 +1186,173 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(team_run(&h, &chat).await["status"], "stopped");
         h.json("DELETE", &format!("/sessions/{chat}"), Value::Null).await;
         assert!(crate::project_copy::attached(&h.app.store, &chat).unwrap().is_empty());
+    }
+
+    /// A second Heron on the same data, as after a restart: what it does for teams when it starts.
+    async fn restart_teams(h: &Harness) -> Arc<ServerState> {
+        let (_, state) = build(h.app.clone(), "test-token".into(), true, crate::oauth::ProviderHttp::Live, crate::install::Installs::real());
+        team::resume_cut_off(state.clone()).await;
+        state
+    }
+
+    async fn settled(state: &Arc<ServerState>, chat: &str) -> crate::team::Status {
+        for _ in 0..500 {
+            if !state.running.lock().unwrap().contains_key(chat) {
+                return crate::team::load(&state.app.store, chat).unwrap().unwrap().status;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the team never stopped");
+    }
+
+    #[tokio::test]
+    async fn a_team_a_restart_cut_off_goes_on_only_when_the_owner_wants_that() {
+        use crate::team::{Status, Team};
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let done = || Message::assistant("All there.\n```team\n{\"finish\": true}\n```");
+        let gpt = Arc::new(ScriptedLlm::new((0..8).map(|_| done()).collect()));
+        let [a, b] = team_accounts(&h, gpt.clone(), scripted(vec![])).await;
+        let made = h.json("POST", "/teams", json!({"goal": "Go", "members": [{"account": a}, {"account": b}], "roles": {"lead": 0, "builder": 0, "reviewer": 1, "researcher": 1}})).await;
+        let chat = made["session_id"].as_str().unwrap().to_string();
+        assert_eq!(team_run(&h, &chat).await["status"], "done");
+        // What a Heron that quits in the middle leaves behind.
+        let cut_off = || {
+            let mut team: Team = crate::team::load(&h.app.store, &chat).unwrap().unwrap();
+            team.status = Status::Working;
+            crate::team::save(&h.app.store, &team).unwrap();
+        };
+        let asked = || gpt.requests.lock().unwrap().len();
+        let before = asked();
+
+        cut_off();
+        settled(&restart_teams(&h).await, &chat).await;
+        assert_eq!(asked(), before, "off: the team waits for the owner");
+
+        assert_eq!(h.json("POST", "/settings", json!({"keep_working": true})).await["keep_working"], true);
+        h.app.set_paused(true);
+        settled(&restart_teams(&h).await, &chat).await;
+        assert_eq!(asked(), before, "a paused Heron starts nothing");
+        h.app.set_paused(false);
+
+        for n in 1..=3 {
+            cut_off();
+            assert_eq!(settled(&restart_teams(&h).await, &chat).await, Status::Done);
+            assert_eq!(asked(), before + n);
+        }
+        assert!(chat_texts(&h, &chat).iter().any(|t| t.contains("Heron restarted while the team was working, so the team goes on")));
+        assert_eq!(settled(&restart_teams(&h).await, &chat).await, Status::Done);
+        assert_eq!(asked(), before + 3, "a finished team is left alone");
+
+        cut_off();
+        assert_eq!(settled(&restart_teams(&h).await, &chat).await, Status::Stopped);
+        assert_eq!(asked(), before + 3, "a team that keeps being cut off does not start for ever");
+        assert!(chat_texts(&h, &chat).last().unwrap().contains("ended 4 times in a day"));
+    }
+
+    /// Left in auto mode, a team that goes on by itself is held to the background mode until the owner writes.
+    #[tokio::test]
+    async fn a_team_that_goes_on_by_itself_follows_the_background_mode() {
+        let h = harness(scripted(vec![]), true, |c| {
+            c.agent.keep_working = true;
+            c.permissions.mode = "auto".into();
+        })
+        .await;
+        let end = || Message::assistant("Done.\n```team\n{\"finish\": true}\n```");
+        let [a, b] = team_accounts(&h, scripted(vec![write("one.txt", "1"), end(), write("two.txt", "2"), write("three.txt", "3"), end()]), scripted(vec![])).await;
+        let made = h.json("POST", "/teams", json!({"goal": "Go", "members": [{"account": a}, {"account": b}], "roles": {"lead": 0, "builder": 0, "reviewer": 1, "researcher": 1}})).await;
+        let chat = made["session_id"].as_str().unwrap().to_string();
+        assert_eq!(team_run(&h, &chat).await["status"], "done");
+        assert!(h.app.workspace.join("one.txt").exists(), "auto mode writes without asking");
+
+        // The owner's last words from before the restart are still unanswered. They do not count as being back.
+        h.app.store.append_message(&chat, &Message::user("Go on")).unwrap();
+        let mut team = crate::team::load(&h.app.store, &chat).unwrap().unwrap();
+        team.status = crate::team::Status::Working;
+        crate::team::save(&h.app.store, &team).unwrap();
+        let state = restart_teams(&h).await;
+        let mut asked = 0;
+        for _ in 0..200 {
+            asked = state.approvals.lock().unwrap().len();
+            if asked > 0 || !state.running.lock().unwrap().contains_key(&chat) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(asked, 1, "it asks");
+        assert!(!h.app.workspace.join("two.txt").exists());
+        let (_, handle) = state.running.lock().unwrap().remove(&chat).unwrap();
+        handle.abort();
+        let _ = handle.await;
+
+        assert!(!h.chat(json!({"session_id": chat, "message": "I'm back"})).await.all().await.is_empty());
+        assert!(h.app.workspace.join("three.txt").exists(), "the owner's own mode again");
+    }
+
+    /// A model whose connection fails this many times, as after sleep, and then works.
+    struct CutLlm(std::sync::atomic::AtomicUsize, ScriptedLlm);
+
+    #[async_trait]
+    impl Llm for CutLlm {
+        async fn chat(&self, req: crate::llm::ChatRequest, delta: crate::llm::DeltaFn<'_>) -> anyhow::Result<crate::llm::ChatResponse> {
+            use std::sync::atomic::Ordering::SeqCst;
+            let left = self.0.load(SeqCst);
+            if left > 0 {
+                self.0.store(left - 1, SeqCst);
+                anyhow::bail!("error sending request: connection reset");
+            }
+            self.1.chat(req, delta).await
+        }
+        fn audit_identity(&self) -> (String, String) {
+            ("test".into(), String::new())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_team_cut_off_by_sleep_goes_on_only_when_the_owner_wants_that() {
+        // A turn is tried twice by itself, so 4 failures are two tries of the run, and 9 are more than it gets.
+        for (on, slept, failures, status) in [(true, true, 4, "done"), (false, true, 4, "stopped"), (true, false, 4, "stopped"), (true, true, 9, "stopped")] {
+            let h = harness(scripted(vec![]), true, |c| c.agent.keep_working = on).await;
+            let gpt = Arc::new(CutLlm(failures.into(), ScriptedLlm::new(vec![Message::assistant("All there.\n```team\n{\"finish\": true}\n```")])));
+            let [a, b] = team_accounts(&h, gpt, scripted(vec![])).await;
+            team::TEST_SLEPT.set(slept);
+            let made = h.json("POST", "/teams", json!({"goal": "Go", "members": [{"account": a}, {"account": b}], "roles": {"lead": 0, "builder": 0, "reviewer": 1, "researcher": 1}})).await;
+            let chat = made["session_id"].as_str().unwrap().to_string();
+            assert_eq!(team_run(&h, &chat).await["status"], status, "on {on}, slept {slept}, {failures} failures");
+            let said = chat_texts(&h, &chat).iter().filter(|t| t.contains("This computer slept")).count();
+            assert_eq!(said, usize::from(on && slept), "said once, and only when it goes on");
+            team::TEST_SLEPT.set(false);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_team_on_a_subscription_waits_after_a_restart_until_the_owner_allows_that() {
+        use crate::team::Status;
+        let h = harness(scripted(vec![]), true, |c| {
+            c.agent.keep_working = true;
+            c.llm.provider = "claude-cli".into();
+        })
+        .await;
+        let [a, _] = team_accounts(&h, scripted(vec![]), scripted(vec![])).await;
+        let picks = [crate::team::Pick { account: Some(a), agent: None }, crate::team::Pick::default()];
+        let team = crate::team::create(&h.app.cfg(), &h.app.store, "Go", &picks, None, crate::agent::Origin::User).unwrap();
+        assert_eq!(team.status, Status::Working);
+        assert_eq!(settled(&restart_teams(&h).await, &team.session).await, Status::Stopped);
+        assert!(chat_texts(&h, &team.session).last().unwrap().contains("runs on a subscription"));
+    }
+
+    #[tokio::test]
+    async fn a_team_the_owner_stopped_does_not_go_on_after_a_restart() {
+        let h = harness(scripted(vec![]), true, |c| c.agent.keep_working = true).await;
+        let [a, b] = team_accounts(&h, scripted(vec![write("a.txt", "a")]), scripted(vec![])).await;
+        let made = h.json("POST", "/teams", json!({"goal": "Go", "members": [{"account": a}, {"account": b}], "roles": {"lead": 0, "builder": 0, "reviewer": 1, "researcher": 1}})).await;
+        let chat = made["session_id"].as_str().unwrap().to_string();
+        while h.json("GET", "/approvals/live", Value::Null).await == json!([]) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(h.json("POST", "/cancel", json!({"session_id": chat})).await["cancelled"], true);
+        let state = restart_teams(&h).await;
+        assert!(!state.running.lock().unwrap().contains_key(&chat));
+        assert_eq!(crate::team::load(&h.app.store, &chat).unwrap().unwrap().status, crate::team::Status::Stopped);
     }
 
     #[tokio::test]
@@ -1220,6 +1469,36 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.json("GET", "/agents", Value::Null).await[0]["look"]["hat"], "tophat");
         let scene = h.send("GET", "/office/scene.js", Value::Null).await;
         assert_eq!(scene.status, 200);
+    }
+
+    #[tokio::test]
+    async fn the_owner_arranges_the_office_and_can_say_what_they_want() {
+        let llm = Arc::new(ScriptedLlm::new(vec![
+            Message::assistant(r#"{"change": {"wallColor": "sky", "add": [{"kind": "piano"}, {"kind": "throne"}]}, "note": ""}"#),
+            Message::assistant("I would rather not."),
+        ]));
+        let h = harness(llm.clone(), true, |_| {}).await;
+        assert_eq!(h.json("GET", "/office/room", Value::Null).await, json!({"plan": {"style": "lakeside"}}));
+        let mine = json!({"plan": {"style": "cabin", "wood": "walnut", "things": [{"id": "t1", "kind": "sofa", "x": 1.0, "z": 2.0, "turn": 0}]}});
+        assert_eq!(h.json("POST", "/office/room", mine.clone()).await, mine);
+        // A phone may change only the style. The sofa stays, the walnut goes with the cabin.
+        let beach = h.json("POST", "/office/room", json!({"style": "seaside"})).await;
+        assert_eq!(beach, json!({"plan": {"style": "seaside", "things": mine["plan"]["things"]}}));
+        for bad in [json!({}), json!({"style": "castle"}), json!({"plan": {"style": "castle"}}), json!({"plan": "cabin"})] {
+            assert_eq!(h.send("POST", "/office/room", bad).await.status, 400);
+        }
+
+        let got = h.json("POST", "/office/room/describe", json!({"words": "blue walls and a piano"})).await;
+        assert_eq!(got, json!({"change": {"wallColor": "sky", "add": [{"kind": "piano", "count": 1}]}, "note": "Heron could not do this part: throne."}));
+        assert_eq!(h.json("GET", "/office/room", Value::Null).await, beach, "words alone save nothing");
+        assert_eq!(h.send("POST", "/office/room/describe", json!({"words": "x", "plan": {"style": "space"}})).await.status, 502);
+        for bad in [json!({"words": " "}), json!({"words": "x".repeat(401)}), json!({"words": "x", "plan": {"style": "castle"}})] {
+            assert_eq!(h.send("POST", "/office/room/describe", bad).await.status, 400);
+        }
+        let requests = llm.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2, "a refused request never reaches the model");
+        assert!(requests[0].tools.is_empty() && requests[0].messages[0].text().contains("blue walls and a piano") && requests[0].messages[0].text().contains("Furniture in it: sofa."));
+        assert!(requests[1].messages[0].text().contains(r#""style":"space""#));
     }
 
     #[tokio::test]
@@ -1364,7 +1643,7 @@ use super::voice::MAX_SPEAK_CHARS;
         let edited = h.json("POST", "/agents/mango", json!({"instructions": "Keep the garden notes.", "mode_ceiling": "readonly"})).await;
         assert_eq!((edited["instructions"].as_str(), edited["mode_ceiling"].as_str()), (Some("Keep the garden notes."), Some("readonly")));
         if cfg!(feature = "kokoro") {
-            assert_eq!(edited["voice"]["voice_id"], "af_heart");
+            assert_eq!(edited["voice"]["voice_id"], crate::voices::cast_ids()[0], "a new agent gets a voice of its own, not Heron's");
             let voiced = h.json("POST", "/agents/mango", json!({"instructions": "Keep the garden notes.", "voice_engine": "kokoro", "voice_id": "bm_george"})).await;
             assert_eq!(voiced["voice"]["voice_id"], "bm_george");
         } else {
@@ -1870,7 +2149,8 @@ use super::voice::MAX_SPEAK_CHARS;
     async fn desk_chatter_and_echo_are_dropped_by_the_route() {
         let h = harness(scripted(vec![Message::assistant("never")]), true, |cfg| cfg.agent.agent_link = true).await;
         let before = session_count(&h);
-        h.json("POST", "/voice/played", json!({"text": "You have an urgent email from Dana.", "start_ms": 1, "end_ms": 2})).await;
+        let now = crate::link::clock::now_ms();
+        h.json("POST", "/voice/played", json!({"text": "You have an urgent email from Dana.", "start_ms": now - 3_000, "end_ms": now - 500})).await;
         for text in ["what's on my calendar", "...", "Heron", "you have an urgent email from dana", "Heron, you have an urgent email from Dana"] {
             let reply = h.json("POST", "/voice/utterance", utterance("desk", text, None)).await;
             assert_eq!(reply, json!({"dropped": true}), "{text:?}");
@@ -2241,10 +2521,10 @@ use super::voice::MAX_SPEAK_CHARS;
         let own = json!({"voice_engine": "pocket", "voice_id": "owner"});
         let refused = h.send("POST", "/settings", own.clone()).await;
         assert_eq!(refused.status, 400);
-        assert_eq!(refused.json().await["error"], crate::voices::OWNER_LINK_MESSAGE);
+        assert_eq!(refused.json().await["error"], crate::voices::CLONE_LINK_MESSAGE);
         let refused = h.send("POST", "/agents/mango", own).await;
         assert_eq!(refused.status, 400);
-        assert_eq!(refused.json().await["error"], crate::voices::OWNER_LINK_MESSAGE);
+        assert_eq!(refused.json().await["error"], crate::voices::CLONE_LINK_MESSAGE);
         assert_eq!(h.json("GET", "/settings", Value::Null).await["voice_id"], json!(crate::voices::AgentVoice::default().voice_id));
         h.json("POST", "/settings", json!({"agent_link": false})).await;
     }
@@ -2290,7 +2570,7 @@ use super::voice::MAX_SPEAK_CHARS;
         let refused = link.join().unwrap().expect_err("Agent Link saved over the owner's cloned voice");
         assert!(refused.contains("can't turn on") && refused.contains("cloned voice"), "{refused}");
         let cfg = h.app.cfg();
-        assert!(!(cfg.agent.agent_link && crate::voices::is_owner_clone(&crate::voices::AgentVoice { engine: cfg.agent.voice_engine.clone(), voice_id: cfg.agent.voice_id.clone() })));
+        assert!(!(cfg.agent.agent_link && crate::voices::is_clone(&crate::voices::AgentVoice { engine: cfg.agent.voice_engine.clone(), voice_id: cfg.agent.voice_id.clone() })));
         assert!(!cfg.agent.agent_link);
     }
 
@@ -2353,7 +2633,7 @@ use super::voice::MAX_SPEAK_CHARS;
         })).unwrap();
         let spoken = h.send("GET", "/voice/speak?text=hello", Value::Null).await;
         assert_eq!(spoken.status, 503);
-        assert_eq!(spoken.json().await["reason"], crate::voices::OWNER_LINK_MESSAGE);
+        assert_eq!(spoken.json().await["reason"], crate::voices::CLONE_LINK_MESSAGE);
     }
 
     #[tokio::test]
@@ -2401,7 +2681,7 @@ use super::voice::MAX_SPEAK_CHARS;
         let reply = h.send("GET", "/voice/speak?text=hello", Value::Null).await;
         assert_eq!(reply.status, 503);
         let reason = reply.json().await["reason"].as_str().unwrap_or_default().to_string();
-        assert_ne!(reason, crate::voices::OWNER_LINK_MESSAGE);
+        assert_ne!(reason, crate::voices::CLONE_LINK_MESSAGE);
         assert!(reason.contains("Mac"), "{reason}");
         // Link off, the clone: the link rule does not apply, so that message is not the answer.
         let h = harness(scripted(vec![]), true, |cfg| {
@@ -2412,7 +2692,7 @@ use super::voice::MAX_SPEAK_CHARS;
         crate::agents::record_owner_voice(&h.app.store, 8_000).unwrap();
         let reply = h.send("GET", "/voice/speak?text=hello", Value::Null).await;
         assert_eq!(reply.status, 503);
-        assert_ne!(reply.json().await["reason"], crate::voices::OWNER_LINK_MESSAGE);
+        assert_ne!(reply.json().await["reason"], crate::voices::CLONE_LINK_MESSAGE);
     }
 
     #[test]
@@ -2788,6 +3068,22 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(said(&h, &sid), ["write a"]);
         let left = h.json("GET", &format!("/sessions/{sid}/waiting"), Value::Null).await;
         assert_eq!((texts(&left), &left["waiting"][0]["held"]), (vec!["later"], &json!(true)));
+    }
+
+    /// A conversation a job is working in is not deleted, and takes no second reply beside it.
+    #[tokio::test]
+    async fn a_conversation_waits_for_the_job_that_works_in_it() {
+        let h = harness(Arc::new(ScriptedLlm::new(vec![Message::assistant("Hello."), Message::assistant("Again.")])), true, |_| {}).await;
+        let events = h.chat(json!({"message": "Hi"})).await.all().await;
+        let sid = h.app.store.list_sessions(10, false).unwrap()[0].id.clone();
+        assert!(events.iter().any(|e| e["type"] == "done"));
+        let job = h.app.unattended.hold(&sid);
+        assert_eq!(h.send("DELETE", &format!("/sessions/{sid}"), Value::Null).await.status, 409);
+        assert_eq!(h.send("POST", "/chat", json!({"session_id": sid, "message": "More"})).await.status, 409);
+        drop(job);
+        let events = h.chat(json!({"session_id": sid, "message": "More"})).await.all().await;
+        assert!(events.iter().any(|e| e["type"] == "done"));
+        h.json("DELETE", &format!("/sessions/{sid}"), Value::Null).await;
     }
 
     #[tokio::test]
@@ -3401,10 +3697,64 @@ use super::voice::MAX_SPEAK_CHARS;
         panic!("the model was not asked {times} times");
     }
 
+    const EXPIRED: &str = "[m] 401 Unauthorized from https://openrouter.ai/api/v1: {\"error\":{\"message\":\"API key expired.\"}}";
     const USED_UP: &str = "429: You have hit your usage limit. Try again in 3 hours.";
 
     #[tokio::test]
-    async fn a_conversation_at_its_limit_moves_to_another_account_and_back() {
+    async fn a_team_that_goes_on_by_itself_gets_a_subscription_only_when_the_owner_allows_that() {
+        use crate::team::Status;
+        for (failure, allowed) in [(USED_UP, false), (USED_UP, true), (EXPIRED, false), (EXPIRED, true)] {
+            let main = Arc::new(ScriptedLlm::new(vec![Message::assistant("All there.\n```team\n{\"finish\": true}\n```")]));
+            let h = harness(main.clone(), true, |c| {
+                c.agent.keep_working = true;
+                c.llm.provider = "claude-cli".into();
+                c.llm.cli_command = std::env::current_exe().unwrap().to_string_lossy().into();
+                c.llm.allow_unattended_subscription = allowed;
+            })
+            .await;
+            let picks = team_accounts(&h, Arc::new(FailingLlm(failure)), Arc::new(FailingLlm(failure))).await.map(|id| crate::team::Pick { account: Some(id), agent: None });
+            let team = crate::team::create(&h.app.cfg(), &h.app.store, "Go", &picks, None, crate::agent::Origin::User).unwrap();
+            let status = settled(&restart_teams(&h).await, &team.session).await;
+            assert_eq!((status, main.requests.lock().unwrap().len()), if allowed { (Status::Done, 1) } else { (Status::Stopped, 0) }, "{failure}, allowed {allowed}: {:?}", chat_texts(&h, &team.session));
+        }
+    }
+
+    #[tokio::test]
+    async fn how_a_bot_and_a_conversation_work_is_chosen_and_checked() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let refused = h.send("POST", "/agents/heron/work", json!({"harness": "claude-code"})).await;
+        assert_eq!(refused.status, 409, "the model in Settings is not a Claude sign-in");
+        assert_eq!(h.json("GET", "/agents/heron/work", Value::Null).await["harness"], "heron");
+
+        let account = crate::accounts::create(&h.app.cfg(), &h.app.store, &crate::accounts::Draft { name: "Claude".into(), provider: "claude-cli".into(), ..Default::default() }).unwrap();
+        let bot = h.json("POST", "/agents", json!({"name": "Ada", "account": account.id})).await["id"].as_str().unwrap().to_string();
+        let set = h.json("POST", &format!("/agents/{bot}/work"), json!({"harness": "claude-code", "check": {"command": "npm test"}})).await;
+        assert_eq!((set["harness"].as_str(), set["check"]["command"].as_str(), set["check"]["tries"].as_u64()), (Some("claude-code"), Some("npm test"), Some(3)), "{set}");
+
+        let s = Session::create(&h.app.store, "").unwrap();
+        h.app.store.kv_set(&format!("session_agent:{}", s.id), &bot).unwrap();
+        let path = format!("/sessions/{}/work", s.id);
+        let work = h.json("GET", &path, Value::Null).await;
+        assert_eq!((&work["harness"], work["agent_harness"].as_str(), work["agent_check"]["command"].as_str()), (&Value::Null, Some("claude-code"), Some("npm test")), "{work}");
+        let blocked: Vec<bool> = work["harnesses"].as_array().unwrap().iter().map(|x| !x["blocked"].is_null()).collect();
+        assert_eq!(blocked, [false, false, true]);
+        let work = h.json("POST", &path, json!({"harness": "heron"})).await;
+        assert_eq!((work["harness"].as_str(), &work["check"]), (Some("heron"), &Value::Null), "only what was sent changes: {work}");
+        assert_eq!(h.json("POST", &path, json!({"harness": null})).await["harness"], Value::Null);
+        assert_eq!(h.send("POST", &path, json!({"check": {"command": "a\nb"}})).await.status, 400);
+
+        // Before the first message the conversation has no bot yet, so the request names the one it is for.
+        let new = h.json("POST", "/sessions", Value::Null).await["id"].as_str().unwrap().to_string();
+        let path = format!("/sessions/{new}/work");
+        assert_eq!(h.send("POST", &path, json!({"harness": "claude-code"})).await.status, 409);
+        assert_eq!(h.json("POST", &path, json!({"harness": "claude-code", "agent": bot})).await["harness"], "claude-code");
+
+        h.json("DELETE", &format!("/agents/{bot}"), Value::Null).await;
+        assert_eq!(crate::done_check::of_agent(&h.app.store, &bot), None);
+    }
+
+    #[tokio::test]
+    async fn a_conversation_at_its_limit_is_answered_by_another_account_and_goes_back() {
         let main = Arc::new(ScriptedLlm::new(vec![]));
         let h = harness(main.clone(), true, |c| c.inherit.enabled = true).await;
         let gemini = Arc::new(ScriptedLlm::new(vec![Message::assistant("Hello from Gemini.")]));
@@ -3412,15 +3762,40 @@ use super::voice::MAX_SPEAK_CHARS;
         let s = Session::create(&h.app.store, "").unwrap();
         crate::accounts::bind_session(&h.app.store, &s.id, &gpt).unwrap();
         let events = h.chat(json!({"session_id": s.id, "message": "hi"})).await.all().await;
-        assert!(events.iter().any(|e| e["type"] == "notice" && e.to_string().contains("ChatGPT has reached its usage limit, so Gemini goes on")), "{events:?}");
+        assert!(!events.iter().any(|e| matches!(e["type"].as_str(), Some("notice" | "error"))), "nothing interrupts: {events:?}");
+        assert!(events.iter().any(|e| e["type"] == "model" && e["why"] == "ChatGPT is at its limit for now, so Gemini answers"), "{events:?}");
         assert_eq!(chat_texts(&h, &s.id), ["hi", "Hello from Gemini."], "the request is there once");
-        assert_eq!(crate::accounts::session_account(&h.app.store, &s.id).unwrap(), Some(gem));
+        assert_eq!(crate::accounts::session_account(&h.app.store, &s.id).unwrap(), Some(gpt.clone()), "it keeps its own account");
+        let log = serde_json::to_string(&h.app.store.audit_log(50).unwrap()).unwrap();
+        assert!(log.contains("model.switch") && log.contains(&gem), "{log}");
         assert!(main.requests.lock().unwrap().is_empty());
 
         crate::accounts::clear_limit(&h.app.store, &gpt).unwrap();
         crate::accounts::test_clients::set(&gpt, scripted(vec![Message::assistant("Back.")]));
         h.chat(json!({"session_id": s.id, "message": "still there?"})).await.all().await;
         assert_eq!(chat_texts(&h, &s.id).last().unwrap(), "Back.");
+    }
+
+    #[tokio::test]
+    async fn a_refused_key_is_never_shown_while_another_account_works() {
+        let h = harness(Arc::new(FailingLlm(EXPIRED)), true, |_| {}).await;
+        let gpt_llm = Arc::new(ScriptedLlm::new(vec![Message::assistant("Hello."), Message::assistant("Again.")]));
+        let [gpt, _] = team_accounts(&h, gpt_llm.clone(), scripted(vec![])).await;
+        let events = h.chat(json!({"message": "hi"})).await.all().await;
+        assert!(!format!("{events:?}").contains("Unauthorized") && !events.iter().any(|e| matches!(e["type"].as_str(), Some("notice" | "error"))), "{events:?}");
+        assert!(events.iter().any(|e| e["type"] == "text" && e["text"] == "Hello."), "{events:?}");
+        assert_eq!(h.json("GET", "/settings", Value::Null).await["model_trouble"], "did not accept its key");
+
+        // A bot whose account has no key any more is answered too, and Settings says what is wrong.
+        crate::accounts::test_clients::set(&gpt, Arc::new(FailingLlm(EXPIRED)));
+        let accounts = |v: Value| v["accounts"].as_array().unwrap().iter().find(|a| a["id"] == gpt.as_str()).cloned().unwrap();
+        assert_eq!(accounts(h.json("GET", "/accounts", Value::Null).await)["trouble"], Value::Null);
+        h.chat(json!({"message": "hi"})).await.all().await;
+        assert_eq!(accounts(h.json("GET", "/accounts", Value::Null).await)["trouble"], "did not accept its key");
+
+        // Switched off, the failure is said.
+        h.json("POST", "/settings", json!({"switch_accounts": false})).await;
+        assert!(h.chat(json!({"message": "hi"})).await.all().await.iter().any(|e| e["type"] == "error"));
     }
 
     #[tokio::test]
@@ -3472,8 +3847,7 @@ use super::voice::MAX_SPEAK_CHARS;
         h.chat(json!({"session_id": s.id, "message": "write one"})).await.all().await;
         let requests = gemini.requests.lock().unwrap();
         let seen: Vec<&str> = requests[0].messages.iter().map(|m| m.role.as_str()).collect();
-        assert_eq!(&seen[1..], ["user", "assistant", "tool", "user"]);
-        assert!(requests[0].messages.last().unwrap().text().starts_with("[system notice]"));
+        assert_eq!(&seen[1..], ["user", "assistant", "tool"]);
     }
 
     #[tokio::test]
@@ -3499,8 +3873,7 @@ use super::voice::MAX_SPEAK_CHARS;
         }
         idle(&h, &s.id).await;
         let texts = said(&h, &s.id);
-        assert_eq!((texts.len(), texts[0].as_str(), texts[1].as_str(), texts[3].as_str()), (4, "write one", "in French please", "then the next"), "{texts:?}");
-        assert!(texts[2].starts_with("[system notice]"));
+        assert_eq!(texts, ["write one", "in French please", "then the next"]);
         assert_eq!(gemini.requests.lock().unwrap().len(), 2);
         assert!(h.app.store.waiting(&s.id).unwrap().is_empty());
     }
@@ -3572,14 +3945,24 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
-    async fn a_finished_or_declined_session_is_not_continued() {
-        for end in [json!({"type": "task_complete"}), json!({"type": "task_complete", "error": {"message": "no", "codex_error_info": "cyber_policy"}})] {
-            let llm = Arc::new(ScriptedLlm::new(vec![]));
-            let h = inherit_harness(llm.clone(), end).await;
-            assert!(h.json("GET", "/inherit", Value::Null).await["sessions"].as_array().unwrap().is_empty());
-            assert_eq!(h.send("POST", "/inherit/continue", json!({"key": "codex:s1"})).await.status, 409);
-            assert!(llm.requests.lock().unwrap().is_empty());
-        }
+    async fn a_declined_session_is_never_continued_and_a_finished_one_only_when_the_owner_asks() {
+        let llm = Arc::new(ScriptedLlm::new(vec![]));
+        let h = inherit_harness(llm.clone(), json!({"type": "task_complete", "error": {"message": "no", "codex_error_info": "cyber_policy"}})).await;
+        assert_eq!(h.send("POST", "/inherit/continue", json!({"key": "codex:s1"})).await.status, 409);
+        assert!(llm.requests.lock().unwrap().is_empty());
+
+        let llm = Arc::new(ScriptedLlm::new(vec![Message::assistant("What comes next?")]));
+        let h = inherit_harness(llm.clone(), json!({"type": "task_complete"})).await;
+        assert!(h.json("GET", "/inherit", Value::Null).await["sessions"].as_array().unwrap().is_empty());
+        assert_eq!(h.json("GET", "/inherit?all=true", Value::Null).await["sessions"][0]["stop"]["why"], "finished");
+        let st = ServerState::new(h.app.clone(), "t".into(), true, crate::oauth::ProviderHttp::Live);
+        assert!(super::inherit::continue_unfinished(&st, "codex:s1").await.is_err(), "an old offer of it is not work any more");
+        // Its folder is not on this computer, so it can't have a copy, and nothing is left behind.
+        assert_eq!(h.send("POST", "/inherit/continue", json!({"key": "codex:s1", "copy": true})).await.status, 409);
+        assert!(h.app.store.kv_read("inherit:codex:s1").unwrap().is_none());
+        h.json("POST", "/inherit/continue", json!({"key": "codex:s1"})).await;
+        asked(&llm, 1).await;
+        assert!(llm.requests.lock().unwrap()[0].messages.iter().any(|m| m.text().contains("Ask me what comes next")));
         let h = inherit_harness(Arc::new(ScriptedLlm::new(vec![])), at_the_limit()).await;
         assert_eq!(h.send("POST", "/inherit/continue", json!({"key": "codex:gone"})).await.status, 404);
     }
@@ -3641,6 +4024,40 @@ use super::voice::MAX_SPEAK_CHARS;
         let sources = h.json("POST", "/awareness", json!({"proactive": "suggest", "sources": ["mail", "calendar", "tasks", "code"]})).await;
         assert_eq!(sources["sources"], json!(["mail", "calendar", "tasks", "code"]));
         assert_eq!(h.send("POST", "/awareness", json!({"sources": ["bot"]})).await.status, 400, "a bot's offers are not a source to switch on");
+    }
+
+    /// A change to Heron's own code is made in a copy of it, and the code itself stays as it is.
+    #[tokio::test]
+    async fn an_approved_change_to_herons_code_works_in_its_own_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("heron-code");
+        crate::proactive::code::tests::checkout(&repo, crate::util::now_ts());
+        let write = ScriptedLlm::tool_call("write_file", json!({"path": "ics.txt", "content": "new"}));
+        let h = harness(scripted(vec![write, Message::assistant("Done.")]), true, |c| {
+            c.evolution.repo_path = repo.display().to_string();
+            c.agent.copies_dir = dir.path().join("copies").display().to_string();
+        })
+        .await;
+        let mut events = h.app.events.subscribe(None);
+        let id = crate::proactive::offer::save_own_code(&h.app.store, "s1", "Teach Heron to export a calendar", "No ics writer.", "Add an ics writer.", crate::util::now_ts()).unwrap();
+        let approved = h.json("POST", &format!("/suggestions/{id}"), json!({"action": "approve"})).await;
+        let sid = approved["session_id"].as_str().unwrap();
+        let copy = crate::project_copy::of(&h.app.store, sid).unwrap().expect("its own copy");
+        let ask = next_of(&mut events, "approval").await;
+        assert_eq!(ask["tool"], "write_file", "work there still asks");
+        h.json("POST", "/approve", json!({"id": ask["id"], "decision": "once"})).await;
+        next_of(&mut events, "done").await;
+        assert!(copy.path.join("ics.txt").exists() && !repo.join("ics.txt").exists());
+        let first = h.app.store.load_messages(sid).unwrap().into_iter().find(|m| m.role == "user").unwrap();
+        assert!(first.text().starts_with("[The working folder is your own copy of Heron's source code."));
+    }
+
+    #[tokio::test]
+    async fn a_missing_code_folder_leaves_the_offer_open() {
+        let h = harness(scripted(vec![]), true, |c| c.evolution.repo_path = "/nowhere/heron".into()).await;
+        let id = crate::proactive::offer::save_own_code(&h.app.store, "s1", "Teach Heron to export a calendar", "No ics writer.", "Add an ics writer.", crate::util::now_ts()).unwrap();
+        assert_eq!(h.send("POST", &format!("/suggestions/{id}"), json!({"action": "approve"})).await.status, 400);
+        assert_eq!(h.app.store.get_card(id).unwrap().status, "new");
     }
 
     #[tokio::test]
@@ -3775,6 +4192,78 @@ use super::voice::MAX_SPEAK_CHARS;
         use axum::http::Method;
         for (method, path) in [(Method::GET, "/api/logins"), (Method::POST, "/api/logins"), (Method::DELETE, "/api/logins/work-github")] {
             assert!(!super::auth::another_device_may_call(&method, path), "{method} {path}");
+        }
+    }
+
+    /// Every step of the vault, working and failing, with one password to look for afterwards: it is in
+    /// no answer, no audit row, no log line in the database and no file of Heron's.
+    #[tokio::test]
+    async fn the_password_vault_never_shows_a_password_again() {
+        const MARK: &str = "marker-Pw-7731-zq";
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        h.app.cfg().enroll_test_vault();
+        let mut said = String::new();
+        let mut call = async |method: &str, path: &str, body: Value| -> (u16, Value) {
+            let answer = h.send(method, path, body).await;
+            let status = answer.status;
+            let body = answer.json().await;
+            said.push_str(&body.to_string());
+            (status, body)
+        };
+        let (ok, added) = call("POST", "/passwords", json!({"label": "Shop", "site": "shop.example/login", "username": "ada", "password": MARK})).await;
+        assert_eq!(ok, 200, "{added}");
+        assert_eq!(added["logins"][0]["vault"], json!({"kind": "heron", "named": true, "username": "ada", "opens": true}));
+        assert_eq!(added["vault"], json!({"available": true, "problem": null}));
+        // Refusals: a twin, no password, no site, a site moved without the password, the wrong shape.
+        for (path, body) in [
+            ("/passwords", json!({"site": "https://shop.example", "username": "ada", "password": MARK})),
+            ("/passwords", json!({"site": "https://b.example", "username": MARK})),
+            ("/passwords", json!({"site": "http://b.example:8080", "username": "x", "password": MARK})),
+            ("/passwords", json!({"label": [MARK], "password": MARK})),
+            ("/passwords", json!({"site": "b.example", "password": format!("{MARK}\n")})),
+            ("/passwords/shop-example", json!({"site": "https://evil.example"})),
+            ("/passwords/none", json!({"password": MARK})),
+            ("/logins", json!({"id": "shop-example", "label": "x", "site": {"origin": "https://shop.example"}, "vault": {"kind": "keychain", "service": "x"}})),
+            ("/logins", json!({"id": "x", "label": "x", "site": {"origin": "https://x.example"}, "vault": {"kind": "heron", "password": MARK}})),
+            ("/password-imports", json!({"items": MARK})),
+            ("/password-imports", json!({"encrypted": true, "data": MARK})),
+            ("/password-imports/none", json!({"rows": [0]})),
+        ] {
+            let (status, answer) = call("POST", path, body).await;
+            assert_eq!(status, 400, "{path}: {answer}");
+        }
+        assert_eq!(call("POST", "/passwords/shop-example", json!({"password": format!("{MARK}-2")})).await.0, 200);
+        let export = json!({"items": [{"type": 1, "name": "News", "login": {"uris": [{"uri": "https://news.example"}], "username": "ada", "password": MARK}}, {"type": 1, "name": "Shop", "login": {"uris": [{"uri": "https://shop.example"}], "username": "ada", "password": MARK}}]});
+        let (_, preview) = call("POST", "/password-imports", export).await;
+        assert_eq!((&preview["rows"][0]["state"], &preview["rows"][1]["state"]), (&json!("new"), &json!("changed")));
+        let (_, saved) = call("POST", &format!("/password-imports/{}", preview["id"].as_str().unwrap()), json!({"rows": [0]})).await;
+        assert_eq!(saved["saved"], json!({"added": 1, "updated": 0}));
+        assert_eq!(saved["logins"].as_array().unwrap().len(), 2);
+        // A vault that no longer opens says so, still lists its logins, and can be cleared.
+        h.app.cfg().delete_vault_only_secret("login_vault_key").unwrap();
+        let (_, shut) = call("GET", "/logins", Value::Null).await;
+        assert!(shut["vault"]["problem"].as_str().unwrap().contains("Remove these logins") && shut["logins"][0]["vault"]["opens"] == false, "{shut}");
+        assert_eq!(call("POST", "/passwords", json!({"site": "c.example", "username": "ada", "password": MARK})).await.0, 400);
+        assert_eq!(call("DELETE", "/logins/shop-example", Value::Null).await.0, 200);
+        assert!(!said.contains("marker-Pw"), "{said}");
+        let audit = h.send("GET", "/audit", Value::Null).await.text().await;
+        assert!(audit.contains("logins_imported") && !audit.contains("marker-Pw"), "{audit}");
+        let mut folders = vec![h.dir.path().to_path_buf()];
+        let mut files = 0;
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap().flatten() {
+                if entry.file_type().unwrap().is_dir() {
+                    folders.push(entry.path());
+                } else {
+                    files += 1;
+                    let bytes = std::fs::read(entry.path()).unwrap_or_default();
+                    assert!(!bytes.windows(9).any(|w| w == b"marker-Pw"), "{}", entry.path().display());
+                }
+            }
+        }
+        assert!(files > 1);
+        for path in ["/passwords", "/passwords/x", "/password-imports", "/password-imports/x"] {
+            assert!(!super::auth::another_device_may_call(&axum::http::Method::POST, path), "{path}");
         }
     }
 
@@ -3958,6 +4447,23 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn undoing_a_forget_brings_back_the_same_memory() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let id = h.json("POST", "/memories", json!({"content": "I drink tea", "kind": "fact"})).await["id"].as_i64().unwrap();
+        let id = h.json("POST", &format!("/memories/{id}"), json!({"content": "I drink green tea"})).await["id"].as_i64().unwrap();
+        let before = h.json("GET", "/memories", Value::Null).await;
+        let history = h.json("GET", &format!("/memories/{id}/history"), Value::Null).await;
+        assert_eq!(h.json("DELETE", &format!("/memories/{id}"), Value::Null).await["deleted"], true);
+        assert_eq!(h.json("GET", "/memories", Value::Null).await, json!([]));
+        assert_eq!(h.json("POST", &format!("/memories/{id}/restore"), json!({})).await["id"], id);
+        assert_eq!(h.json("GET", "/memories", Value::Null).await, before);
+        assert_eq!(h.json("GET", &format!("/memories/{id}/history"), Value::Null).await, history);
+        // Search finds it again, and a second Undo has nothing to do.
+        assert_eq!(h.json("GET", "/memories?q=green%20tea", Value::Null).await[0]["id"], id);
+        assert_eq!(h.send("POST", &format!("/memories/{id}/restore"), json!({})).await.status, 404);
+    }
+
+    #[tokio::test]
     async fn editing_a_memory_keeps_the_previous_wording() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let id = h.json("POST", "/memories", json!({"content": "I drink tea", "kind": "fact"})).await["id"]
@@ -3973,6 +4479,41 @@ use super::voice::MAX_SPEAK_CHARS;
         assert!(history.iter().any(|c| c == "I drink tea"), "{history:?}");
         assert_eq!(h.send("POST", "/memories/99999", json!({"content": "no such row here"})).await.status, 404);
         assert_eq!(h.send("POST", &format!("/memories/{new_id}"), json!({"content": "x"})).await.status, 400);
+    }
+
+    #[tokio::test]
+    async fn unrestricted_mode_needs_its_own_request_and_a_yes() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        assert_eq!(h.json("GET", "/state", Value::Null).await["unrestricted"], false);
+        assert_eq!(h.send("POST", "/unrestricted", json!({"on": true})).await.status, 400, "turned on only after the explanation");
+        for (path, body) in [("/settings", json!({"unrestricted": true, "permissions": {"unrestricted": true}})), ("/mode", json!({"mode": "yolo", "unrestricted": true}))] {
+            h.json("POST", path, body).await;
+            assert_eq!(h.json("GET", "/settings", Value::Null).await["unrestricted"], false, "{path}");
+        }
+        assert_eq!(h.json("POST", "/unrestricted", json!({"on": true, "understood": true})).await["unrestricted"], true);
+        assert_eq!(h.json("GET", "/state", Value::Null).await["unrestricted"], true);
+        assert!(h.app.policy.unrestricted());
+        h.json("POST", "/settings", json!({"mode": "yolo", "morning_brief": true})).await;
+        assert!(h.app.policy.unrestricted(), "a form that sends the mode it has ends nothing");
+        assert_eq!(h.json("POST", "/unrestricted", json!({"on": false})).await["unrestricted"], false);
+        assert!(!super::auth::another_device_may_call(&axum::http::Method::POST, "/unrestricted"));
+    }
+
+    #[tokio::test]
+    async fn work_folders_are_checked_when_they_are_saved() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let folder = h.dir.path().join("side");
+        std::fs::create_dir_all(&folder).unwrap();
+        let folder = folder.to_string_lossy().into_owned();
+        let saved = h.json("POST", "/settings", json!({"work_folders": [folder, folder], "ask_outside_sandbox": true})).await;
+        assert_eq!((saved["work_folders"].clone(), saved["ask_outside_sandbox"].clone()), (json!([folder]), json!(true)));
+        let home = h.dir.path().join("home").to_string_lossy().into_owned();
+        for bad in [json!(["relative"]), json!(["/"]), json!(["~"]), json!([format!("{folder}/missing")]), json!([home]), json!([""]), json!("x")] {
+            assert_eq!(h.send("POST", "/settings", json!({"work_folders": bad})).await.status, 400, "{bad}");
+        }
+        std::fs::remove_dir(&folder).unwrap();
+        assert_eq!(h.json("POST", "/settings", json!({"work_folders": [folder]})).await["work_folders"], json!([folder]), "one already saved stays while its disk is away");
+        assert_eq!(h.json("POST", "/settings", json!({"work_folders": []})).await["work_folders"], json!([]));
     }
 
     #[tokio::test]
@@ -6253,6 +6794,28 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn a_page_watch_is_previewed_made_listed_and_paused() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let url = "https://api-shop.example/lamp";
+        crate::app::test_pages::serve(url, Ok("<title>Desk lamp</title><h1>Desk lamp, brushed steel</h1><p>Our price: $60.00</p><p>Free delivery over $35</p>"));
+        let seen = h.json("POST", "/page-watches/look", json!({"url": url})).await;
+        assert_eq!((seen["title"].as_str(), seen["prices"][0]["shown"].as_str(), seen["prices"][1]["amount"].as_f64()), (Some("Desk lamp"), Some("$60.00"), Some(35.0)), "{seen}");
+        let made = h.json("POST", "/page-watches", json!({"url": url, "when": {"kind": "price_at_most", "amount": "50.00", "currency": "$"}, "price": seen["prices"][0]["pick"], "every": 360})).await;
+        let id = made["id"].as_i64().unwrap_or_else(|| panic!("{made}"));
+        h.app.check_page_now(id).await.unwrap();
+        let list = h.json("GET", "/schedules", Value::Null).await;
+        let row = list.as_array().unwrap().iter().find(|r| r["id"] == id).unwrap();
+        assert_eq!(row["trigger"], "When the price at api-shop.example is $50.00 or less");
+        assert_eq!((row["page"]["shows"].as_str(), row["page"]["how_often"].as_str(), row["page"]["once"].as_bool(), row["page"]["tells_only"].as_bool()), (Some("$60.00"), Some("every 6 hours"), Some(true), Some(true)));
+        h.json("POST", &format!("/schedules/{id}"), json!({"enabled": false})).await;
+        assert!(!h.app.store.get_schedule(id).unwrap().enabled);
+        for bad in [json!({"url": url}), json!({"url": "http://127.0.0.1/", "when": {"kind": "changes"}}), json!({"url": url, "when": {"kind": "changes"}, "every": 1}), json!({"url": url, "when": {"kind": "says", "text": ""}}), json!({"url": url, "when": {"kind": "price_at_most", "amount": "cheap"}}), json!({"url": url, "when": {"kind": "changes"}, "may": "everything"})] {
+            assert_eq!(h.send("POST", "/page-watches", bad.clone()).await.status, 400, "{bad}");
+        }
+        assert_eq!(h.app.store.list_schedules().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
     async fn schedule_runs_route_keeps_old_fields() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let (schedule, _, _) = seed_runs(&h);
@@ -6595,6 +7158,40 @@ use super::voice::MAX_SPEAK_CHARS;
         assert!(run["files"].as_array().unwrap().is_empty(), "{body}");
     }
 
+    #[tokio::test]
+    async fn the_recap_tells_what_ended_and_what_failed_until_it_was_read() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        assert_eq!(h.json("GET", "/recap", Value::Null).await["show"], false, "the first look only starts the clock");
+        let left = crate::util::now_ts() - 3 * 3600;
+        h.app.store.kv_set("recap:seen", &left.to_string()).unwrap();
+        let sid = h.app.store.create_session("Fix the menu", "user").unwrap();
+        let only_talk = h.app.store.create_session("A question", "user").unwrap();
+        let broken = h.app.store.create_session("⏰ Price list", "schedule").unwrap();
+        for (sid, run, used, outcome) in [(&sid, "r1", true, Ok("Done")), (&only_talk, "r2", false, Ok("At 9.")), (&broken, "r3", false, Err(anyhow::anyhow!("no answer")))] {
+            h.app.publish_run_start(sid, run);
+            if used {
+                h.app.events.publish(sid, run, json!({"type": "tool_end", "id": "c", "name": "shell", "ok": true, "preview": ""}));
+            }
+            h.app.publish_outcome(sid, run, outcome.as_ref().map(|t| *t));
+            h.app.publish_run_end(sid, run);
+        }
+        let recap = h.json("GET", "/recap", Value::Null).await;
+        assert_eq!(recap["show"], true);
+        let mut told: Vec<(&str, bool)> = recap["items"].as_array().unwrap().iter().map(|i| (i["title"].as_str().unwrap(), i["ok"].as_bool().unwrap())).collect();
+        told.sort();
+        assert_eq!(told, [("Fix the menu", true), ("Price list", false)], "an answer alone is not news");
+        assert_eq!(h.json("GET", "/recap/year", Value::Null).await["jobs"], 1, "only the finished one counts");
+
+        h.json("POST", "/recap/seen", json!({"until": recap["until"]})).await;
+        assert!(h.json("GET", "/recap", Value::Null).await["items"].as_array().unwrap().is_empty());
+        assert_eq!(h.json("POST", "/recap/estimates", json!({"agent": "heron", "minutes": 15})).await["minutes"], 15);
+        assert_eq!(h.json("GET", "/recap/year", Value::Null).await["saved_minutes"], 15);
+        assert_eq!(h.send("POST", "/recap/estimates", json!({"agent": "heron", "minutes": -5})).await.status, 400);
+        for path in ["/api/recap", "/api/recap/year"] {
+            assert!(!super::auth::another_device_may_call(&axum::http::Method::GET, path), "{path} stays on this computer");
+        }
+    }
+
     // ---- computer use: the Mac app's driver routes ----
 
     #[tokio::test]
@@ -6671,10 +7268,11 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(reports[0]["text"], file, "the text is the whole file");
         assert!(reports[0]["title"].as_str().unwrap().starts_with("Heron was stopped by signal 11, "));
 
-        let no_inbox = h.send("POST", &format!("/crash-reports/{id}/send"), Value::Null).await;
-        assert_eq!(no_inbox.status, 400);
+        let shown = json!({"text": file});
+        assert_eq!(h.send("POST", &format!("/crash-reports/{id}/send"), json!({"text": format!("{file} ")})).await.status, 409, "only what was shown is sent");
+        assert_eq!(h.send("POST", &format!("/crash-reports/{id}/send"), shown.clone()).await.status, 400, "there is no inbox");
         assert_eq!(h.send("DELETE", &format!("/crash-reports/{id}"), Value::Null).await.status, 204);
-        assert_eq!(h.send("POST", &format!("/crash-reports/{id}/send"), Value::Null).await.status, 404);
+        assert_eq!(h.send("POST", &format!("/crash-reports/{id}/send"), shown).await.status, 404);
         assert_eq!(h.send("DELETE", &format!("/crash-reports/{id}"), Value::Null).await.status, 404);
         h.json("POST", "/crash-reports/exit", json!({"kind": "exit_code", "number": 1})).await;
         assert_eq!(h.send("DELETE", "/crash-reports", Value::Null).await.status, 204);
@@ -6689,4 +7287,14 @@ use super::voice::MAX_SPEAK_CHARS;
         bridge.set_permit("s", crate::computer::bridge::Permit { id: "p1".into(), goal: "g".into(), apps: vec!["com.apple.Notes".into()], allow_typing: true, max_steps: 60, expires_at: u64::MAX });
         assert_eq!(h.send("POST", "/computer/end", json!({"permit": "p1", "reason": "owner_stopped"})).await.status, 204);
         assert!(bridge.permit("s").is_none());
+    }
+
+    #[test]
+    fn a_port_is_herons_only_while_a_server_listens_on_it() {
+        // No test's server gets port 1.
+        let (first, second) = (BoundPort::note(1), BoundPort::note(1));
+        drop(first);
+        assert!(bound_ports().contains(&1), "the other server still listens");
+        drop(second);
+        assert!(!bound_ports().contains(&1));
     }

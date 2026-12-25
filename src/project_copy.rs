@@ -27,6 +27,14 @@ use std::process::{Command, Output, Stdio};
 
 /// The longest patch returned for review. The file list is always complete.
 pub const MAX_PATCH_BYTES: usize = 400 * 1024;
+/// The most branches offered to start a copy from.
+const MAX_BRANCHES: usize = 200;
+/// Where a project keeps its notes for whoever works on it. The first one found counts.
+const NOTES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
+/// The most of those notes a conversation is given.
+const MAX_NOTES_CHARS: usize = 16_000;
+/// What the branches of copies start with.
+const BRANCHES: &str = "heron/";
 const KEY: &str = "copy:";
 const ATTACHED: &str = "copy_of:";
 
@@ -213,7 +221,7 @@ pub fn folder(store: &Store, session_id: &str) -> Result<Option<PathBuf>> {
 }
 
 /// Where copies are kept: `[agent] copies_dir`, or `HeronCopies` in the user's home folder.
-fn copies_dir(cfg: &Config) -> Result<PathBuf> {
+pub(crate) fn copies_dir(cfg: &Config) -> Result<PathBuf> {
     let set = cfg.agent.copies_dir.trim();
     if !set.is_empty() {
         return Ok(crate::permissions::expand_tilde(set));
@@ -236,7 +244,16 @@ pub(crate) fn git_command() -> Command {
     cmd
 }
 
-fn finish(mut cmd: Command, input: Option<&[u8]>) -> Result<Output> {
+/// Longer than any honest fetch or push, short enough that a remote which went quiet does not
+/// hold a button, or the watcher of every pull request, for ever.
+const GIT_WAIT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+fn finish(cmd: Command, input: Option<&[u8]>) -> Result<Output> {
+    finish_within(cmd, input, GIT_WAIT)
+}
+
+fn finish_within(mut cmd: Command, input: Option<&[u8]>, wait: std::time::Duration) -> Result<Output> {
+    use std::io::Read;
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     if input.is_some() {
         cmd.stdin(Stdio::piped());
@@ -246,11 +263,34 @@ fn finish(mut cmd: Command, input: Option<&[u8]>) -> Result<Output> {
         let (mut stdin, bytes) = (child.stdin.take().expect("piped"), bytes.to_vec());
         std::thread::spawn(move || stdin.write_all(&bytes))
     });
-    let out = child.wait_with_output()?;
+    let read = |mut pipe: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut all = Vec::new();
+            let _ = pipe.read_to_end(&mut all);
+            all
+        })
+    };
+    let stdout = read(Box::new(child.stdout.take().expect("piped")));
+    let stderr = read(Box::new(child.stderr.take().expect("piped")));
+    let deadline = std::time::Instant::now() + wait;
+    let mut nap = std::time::Duration::from_millis(1);
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            // The readers are left behind on purpose: a helper git started may still hold the pipes.
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("git did not finish within {} minutes and was stopped. Check the connection to the remote and try again.", wait.as_secs().max(60) / 60);
+        }
+        std::thread::sleep(nap);
+        nap = (nap * 2).min(std::time::Duration::from_millis(40));
+    };
     if let Some(w) = writer {
         let _ = w.join();
     }
-    Ok(out)
+    Ok(Output { status, stdout: stdout.join().unwrap_or_default(), stderr: stderr.join().unwrap_or_default() })
 }
 
 fn text(out: &Output) -> String {
@@ -419,6 +459,21 @@ impl ProjectCopy {
             .unwrap_or_else(|| "origin".into())
     }
 
+    /// The project's own notes for whoever works on it. Only from a commit the owner has in the
+    /// project: the local branch the copy was made from, else the one the project is on. `base` can be
+    /// someone else's commit from the remote, and a branch of Heron's own holds what a conversation wrote.
+    pub fn notes(&self) -> Option<(&'static str, String)> {
+        let local = format!("refs/heads/{}", self.from_branch);
+        let theirs = self.from_branch.is_empty() || self.from_branch.starts_with(BRANCHES) || !in_project(&self.project, &["show-ref", "--verify", "--quiet", &local]).is_ok_and(|o| o.status.success());
+        let at = if theirs { "HEAD" } else { &local };
+        NOTES.into_iter().find_map(|name| {
+            let out = in_project(&self.project, &["cat-file", "blob", &format!("{at}:{name}")]).ok().filter(|o| o.status.success())?;
+            // Every line end is one the reader sees, and so is every hidden character.
+            let notes = text(&out).replace("\r\n", "\n").replace(['\r', '\u{2028}', '\u{2029}', '\u{85}'], "\n");
+            Some((name, crate::util::truncate_middle(&crate::hidden_text::reveal(&notes), MAX_NOTES_CHARS))).filter(|(_, t)| !t.is_empty())
+        })
+    }
+
     fn head(&self) -> Result<String> {
         self.git_text(&["rev-parse", "--verify", &format!("{}^{{commit}}", self.branch_ref())])
     }
@@ -530,15 +585,8 @@ fn slug(name: &str) -> String {
     if out.is_empty() { "work".into() } else { out }
 }
 
-/// Give a new conversation its own copy of the project at `folder`, from the project's last commit.
-/// Returns the copy and how many files in the project are not committed, which the copy lacks.
-pub fn create(store: &Store, cfg: &Config, session_id: &str, folder: &Path, name: &str) -> Result<(ProjectCopy, usize)> {
-    if working_in(store, session_id)?.is_some() {
-        return refuse("This conversation already has a copy.");
-    }
-    if !store.load_messages(session_id)?.is_empty() {
-        return refuse("Start a new conversation for a copy: this one already worked in another folder.");
-    }
+/// The git project that holds `folder`, when Heron may work there.
+fn project_at(cfg: &Config, folder: &Path) -> Result<PathBuf> {
     let folder = dunce::canonicalize(folder).map_err(|_| Refused::Other(format!("There is no folder at {}.", folder.display())))?;
     crate::permissions::check_workspace(&folder, cfg)?;
     let top = in_project(&folder, &["rev-parse", "--show-toplevel"])?;
@@ -547,17 +595,74 @@ pub fn create(store: &Store, cfg: &Config, session_id: &str, folder: &Path, name
     }
     let project = dunce::canonicalize(text(&top))?;
     crate::permissions::check_workspace(&project, cfg)?;
+    Ok(project)
+}
+
+fn on_branch(project: &Path) -> String {
+    in_project(project, &["symbolic-ref", "--short", "-q", "HEAD"]).map(|o| text(&o)).unwrap_or_default()
+}
+
+/// The branches a copy can start from: the one the project is on, then the others with the newest
+/// work first. Those on GitHub are as this computer last saw them.
+pub fn branches(cfg: &Config, folder: &Path) -> Result<Vec<String>> {
+    let project = project_at(cfg, folder)?;
+    let mut out: Vec<String> = Some(on_branch(&project)).filter(|b| !b.is_empty()).into_iter().collect();
+    let listed = project_text(&project, &["for-each-ref", "--sort=-committerdate", &format!("--count={MAX_BRANCHES}"), "--format=%(refname)", "refs/heads", "refs/remotes/origin"])?;
+    for name in listed.lines().filter_map(|r| r.strip_prefix("refs/heads/").or_else(|| r.strip_prefix("refs/remotes/origin/"))) {
+        if name != "HEAD" && !out.iter().any(|b| b == name) {
+            out.push(name.to_string());
+        }
+    }
+    Ok(out)
+}
+
+/// The last commit of a branch: the one on this computer, or else the one on the project's remote,
+/// which is fetched first. The project's own branches stay as they are.
+fn tip(project: &Path, branch: &str) -> Result<String> {
+    if !in_project(project, &["check-ref-format", "--branch", branch])?.status.success() || branch.starts_with('-') || branch.starts_with('@') {
+        return refuse(format!("{branch:?} is not the name of a branch."));
+    }
+    let commit = |r: String| in_project(project, &["rev-parse", "-q", "--verify", &format!("{r}^{{commit}}")]).ok().filter(|o| o.status.success()).map(|o| text(&o));
+    if let Some(found) = commit(format!("refs/heads/{branch}")) {
+        return Ok(found);
+    }
+    let kept = format!("refs/heron/remote/{branch}");
+    let fetched = in_project(project, &["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "origin", &format!("+refs/heads/{branch}:{kept}")])?.status.success();
+    match fetched.then(|| commit(kept)).flatten().or_else(|| commit(format!("refs/remotes/origin/{branch}"))) {
+        Some(found) => Ok(found),
+        None => refuse(format!("There is no branch {branch} in this project, here or on its remote.")),
+    }
+}
+
+/// Give a new conversation its own copy of the project at `folder`, from the project's last commit.
+/// Returns the copy and how many files in the project are not committed, which the copy lacks.
+pub fn create(store: &Store, cfg: &Config, session_id: &str, folder: &Path, name: &str) -> Result<(ProjectCopy, usize)> {
+    create_from(store, cfg, session_id, folder, name, None)
+}
+
+/// [`create`], from the last commit of `start`. The copy's pull request then goes into that branch.
+pub fn create_from(store: &Store, cfg: &Config, session_id: &str, folder: &Path, name: &str, start: Option<&str>) -> Result<(ProjectCopy, usize)> {
+    if working_in(store, session_id)?.is_some() {
+        return refuse("This conversation already has a copy.");
+    }
+    if !store.load_messages(session_id)?.is_empty() {
+        return refuse("Start a new conversation for a copy: this one already worked in another folder.");
+    }
+    let project = project_at(cfg, folder)?;
     let head = in_project(&project, &["rev-parse", "--verify", "HEAD^{commit}"])?;
     if !head.status.success() {
         return refuse("This project has no commits yet. Commit something first.");
     }
-    let base = text(&head);
-    let from_branch = in_project(&project, &["symbolic-ref", "--short", "-q", "HEAD"]).map(|o| text(&o)).unwrap_or_default();
+    let current = on_branch(&project);
+    let (base, from_branch) = match start.filter(|b| *b != current) {
+        Some(branch) => (tip(&project, branch)?, branch.to_string()),
+        None => (text(&head), current),
+    };
     check_filters(&project, &base, None)?;
     let uncommitted = checked("git status", in_project_plainly(&project, &["status", "--porcelain", "-z", "--no-renames", "--ignore-submodules=all"])?)?.stdout.split(|b| *b == 0).filter(|l| !l.is_empty()).count();
 
     let id = uuid::Uuid::new_v4().simple().to_string()[..6].to_string();
-    let branch = format!("heron/{}-{id}", slug(name));
+    let branch = format!("{BRANCHES}{}-{id}", slug(name));
     let project_name = project.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "project".into());
     let parent = copies_dir(cfg)?;
     std::fs::create_dir_all(&parent).with_context(|| format!("creating {}", parent.display()))?;
@@ -649,6 +754,11 @@ pub fn update(store: &Store, session_id: &str) -> Result<Vec<String>> {
         return refuse("The project was on no branch when this copy was made, so there is nothing to update from.");
     }
     let from = format!("refs/heads/{}", copy.from_branch);
+    // A copy of a branch that is only on the remote.
+    if copy.git_text(&["rev-parse", "-q", "--verify", &from]).is_err() {
+        let branch = copy.from_branch.clone();
+        return update_from_remote(store, session_id, &branch);
+    }
     update_to(store, copy, &from)
 }
 
@@ -708,6 +818,10 @@ pub fn merge(store: &Store, session_id: &str, seen: &str, message: &str) -> Resu
     let into = text(&in_project(&copy.project, &["symbolic-ref", "--short", "-q", "HEAD"])?);
     if into.is_empty() {
         return refuse("The project is not on a branch right now. Switch it to one first.");
+    }
+    // The changes were shown against another branch, whose own work would come along unseen.
+    if into != copy.from_branch && !copy.from_branch.is_empty() && !in_project(&copy.project, &["merge-base", "--is-ancestor", &copy.base, "HEAD"])?.status.success() {
+        return refuse(format!("This copy started from {}, and the project is on {into}. Switch the project to {} first, or publish the copy.", copy.from_branch, copy.from_branch));
     }
     for busy in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD"] {
         if in_project(&copy.project, &["rev-parse", "-q", "--verify", busy])?.status.success() {
@@ -864,6 +978,21 @@ pub fn discard(store: &Store, session_id: &str, sure: bool) -> Result<Option<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_git_that_never_finishes_is_stopped_and_said_so() {
+        let mut stuck = Command::new("sleep");
+        stuck.arg("30");
+        let started = std::time::Instant::now();
+        let err = finish_within(stuck, None, std::time::Duration::from_millis(200)).unwrap_err().to_string();
+        assert!(err.contains("did not finish") && err.contains("was stopped"), "{err}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "it does not wait for the program");
+        let mut quick = Command::new("sh");
+        quick.args(["-c", "cat; echo err >&2"]);
+        let out = finish_within(quick, Some(b"in and out"), std::time::Duration::from_secs(20)).unwrap();
+        assert_eq!((out.stdout.as_slice(), out.stderr.as_slice()), (&b"in and out"[..], &b"err\n"[..]));
+    }
 
     #[test]
     fn a_patch_is_split_into_its_files() {

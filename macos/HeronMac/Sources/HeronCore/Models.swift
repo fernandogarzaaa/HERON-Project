@@ -37,7 +37,7 @@ public enum PermissionMode: String, Sendable, CaseIterable, Equatable {
         case .readonly: "Heron can look and search, and changes nothing."
         case .ask: "Heron asks before it writes, sends or runs anything."
         case .auto: "Heron does safe things on its own and asks before anything risky."
-        case .yolo: "Heron does everything without asking. Only for a folder you can lose."
+        case .yolo: "Heron rarely asks. It still does for secrets, and after it has read outside content. Commands stay in the sandbox."
         }
     }
 
@@ -304,6 +304,8 @@ public struct CoreState: Sendable, Equatable {
     /// The core serves the sandbox kind as a name: `seatbelt`, `bubblewrap` or `none`.
     public var sandbox: String
     public var hasKey: Bool
+    /// Unrestricted mode: in conversations typed on this Mac nothing asks, and commands run without the sandbox.
+    public var unrestricted: Bool = false
 
     /// On macOS the sandbox is on when the core reports anything but `none`.
     public var sandboxOn: Bool { sandbox != "none" }
@@ -405,6 +407,10 @@ public struct SpokenUtterance: Sendable, Equatable {
     public var endMs: Int64
     public var heronSpeaking: Bool
     public var lastPlaybackEndMs: Int64?
+    /// Heron's own voice was playing during the phrase itself, with no margin around it.
+    public var overlapsPlayback: Bool = false
+    /// Another app was playing sound, or could have been, so the words may be a video's.
+    public var othersPlaying: Bool = false
     /// Face and voice scores for this phrase, once the owner is enrolled. Numbers only.
     public var evidence: UtteranceEvidence?
     /// What was in the message box when Talk heard this. Hands-free phrases carry nothing.
@@ -742,8 +748,11 @@ public struct Memory: Sendable, Equatable, Identifiable {
     public var createdAt: Date
     /// Whether the core counts `source` as outside content. The core decides; the app never classifies sources.
     public var outside: Bool
+    /// For a waiting memory: the confirmed one that confirming it replaces.
+    public var corrects: String?
 
-    public init(id: Int, kind: String, content: String, source: String, confirmed: Bool, uses: Int, createdAt: Date, outside: Bool = false) {
+    public init(id: Int, kind: String, content: String, source: String, confirmed: Bool, uses: Int, createdAt: Date, outside: Bool = false,
+                corrects: String? = nil) {
         self.id = id
         self.kind = kind
         self.content = content
@@ -752,6 +761,7 @@ public struct Memory: Sendable, Equatable, Identifiable {
         self.uses = uses
         self.createdAt = createdAt
         self.outside = outside
+        self.corrects = corrects
     }
 }
 
@@ -877,10 +887,12 @@ public struct ScheduleItem: Sendable, Equatable, Identifiable {
     public var heldReason: String?
     /// "May only read and look things up".
     public var permissionsNote: String
+    /// Set when this schedule watches a web page.
+    public var page: PageWatch?
     /// A saved automation, whose steps a dry run can list. False for a plain request.
     public var hasSteps: Bool
 
-    public init(id: Int, name: String, prompt: String, trigger: String, enabled: Bool, nextRun: Date?, lastRun: Date?, lastResult: String?, tokens: Int, heldReason: String?, permissionsNote: String, hasSteps: Bool = false) {
+    public init(id: Int, name: String, prompt: String, trigger: String, enabled: Bool, nextRun: Date?, lastRun: Date?, lastResult: String?, tokens: Int, heldReason: String?, permissionsNote: String, page: PageWatch? = nil, hasSteps: Bool = false) {
         self.id = id
         self.name = name
         self.prompt = prompt
@@ -892,6 +904,7 @@ public struct ScheduleItem: Sendable, Equatable, Identifiable {
         self.tokens = tokens
         self.heldReason = heldReason
         self.permissionsNote = permissionsNote
+        self.page = page
         self.hasSteps = hasSteps
     }
 }
@@ -965,7 +978,7 @@ public struct AuditEntry: Sendable, Equatable, Identifiable {
     public var tainted: Bool
 
     public var isRefused: Bool { decision.contains("refus") || decision.contains("denied") }
-    public var isChange: Bool { !["read_file", "list_dir", "search_files", "find_files", "web_search"].contains(tool) }
+    public var isChange: Bool { !["read_file", "list_dir", "search_files", "find_files", "web_search", "read_artifact", "list_artifacts"].contains(tool) }
 
     public init(id: Int, timestamp: Date, sessionID: String, tool: String, args: String, decision: String, result: String, provider: String, cliVersion: String, agentID: String = NamedAgent.defaultID, agentName: String = "Heron", tainted: Bool = false) {
         self.id = id
@@ -1236,8 +1249,11 @@ public struct LocalCalendarEvent: Sendable, Equatable {
     public var end: Int?
     public var allDay: Bool
     public var location: String
+    /// What the owner answered to an invite: `accepted`, `tentative`, `declined` or `pending`. Empty when it was none.
+    public var reply: String
 
-    public init(uid: String, title: String, start: Int, end: Int? = nil, allDay: Bool = false, location: String = "") {
+    public init(uid: String, title: String, start: Int, end: Int? = nil, allDay: Bool = false, location: String = "", reply: String = "") {
+        self.reply = reply
         self.uid = uid; self.title = title; self.start = start; self.end = end; self.allDay = allDay; self.location = location
     }
 }
@@ -1385,6 +1401,10 @@ public struct CoreSettings: Sendable, Equatable {
     public var mode: PermissionMode
     public var ruleNotices: [RuleNotice]
     public var allowSubscriptionUnattended: Bool
+    /// What keeps the main model from answering now, to follow its provider's name. nil when nothing does.
+    public var modelTrouble: String?
+    /// Another connected account answers when the chosen one can't. nil from a core that can't do that.
+    public var switchAccounts: Bool?
     public var connections: [ConnectionInfo]
     public var awareness: Bool
     public var phoneConnected: Bool
@@ -1417,19 +1437,26 @@ public struct CoreSettings: Sendable, Equatable {
     public var keySource: String
     /// `conversations_expire_after_days`: 0 keeps every conversation, 7, 30 or 90 deletes the idle ones older than that.
     public var conversationsExpireAfterDays: Int
+    /// `keep_working`: a bot team that a restart cut off goes on by itself, and the app keeps the Mac awake. Off by default.
+    public var keepWorking: Bool
     /// `model_context_limit`: the context window used for handoff pressure. 0 uses the agent's token budget.
     public var modelContextLimit: Int
     /// `handoff_threshold`: fraction of that window that starts a session handoff.
     public var handoffThreshold: Double
     /// `organism_max_iterations`: how many feedback-loop passes one persistent run may take.
     public var organismMaxIterations: Int
+    /// Folders besides the working folder where Heron may read and change files.
+    public var workFolders: [String] = []
+    /// Heron may ask to run one command outside the sandbox. It asks every time.
+    public var askOutsideSandbox: Bool = false
+    public var unrestricted: Bool = false
 
     public init(workspace: String, mode: PermissionMode, ruleNotices: [RuleNotice], allowSubscriptionUnattended: Bool, connections: [ConnectionInfo], awareness: Bool, phoneConnected: Bool,
                 cliModel: String = "", egress: String = "allowlist", egressAllow: [String] = [], denyLocalPorts: [Int] = [], maxRepeats: Int = 4,
                 voiceEngine: String = AgentVoice.kokoro, voiceID: String = AgentVoice.defaultVoiceID, espeakPath: String = "", readRepliesAloud: Bool = false,
                 agentLink: Bool = false, urgentSenders: [String] = [],
                 provider: String = "", baseURL: String = "", model: String = "", keySource: String = "none",
-                conversationsExpireAfterDays: Int = 0,
+                conversationsExpireAfterDays: Int = 0, keepWorking: Bool = false,
                 modelContextLimit: Int = 0, handoffThreshold: Double = 0.82, organismMaxIterations: Int = 8) {
         self.agentLink = agentLink
         self.urgentSenders = urgentSenders
@@ -1438,6 +1465,7 @@ public struct CoreSettings: Sendable, Equatable {
         self.model = model
         self.keySource = keySource
         self.conversationsExpireAfterDays = conversationsExpireAfterDays
+        self.keepWorking = keepWorking
         self.modelContextLimit = modelContextLimit
         self.handoffThreshold = handoffThreshold
         self.organismMaxIterations = organismMaxIterations

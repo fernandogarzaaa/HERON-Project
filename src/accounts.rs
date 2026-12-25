@@ -407,6 +407,44 @@ pub fn client(cfg: &Config, store: &Store) -> Result<Arc<dyn Llm>> {
     Ok(Arc::new(llm))
 }
 
+/// The maker's name as the owner knows it. A server of the owner's own is not named.
+pub fn maker(provider: &str, base_url: &str) -> String {
+    if let Some(spec) = spec_for(provider) {
+        return match spec.id {
+            "claude-cli" => "Claude",
+            "codex-cli" => "ChatGPT",
+            "gemini-cli" => "Gemini",
+            "grok-cli" => "Grok",
+            _ => spec.display_name.split(" (").next().unwrap_or("Another AI"),
+        }
+        .into();
+    }
+    if let Some(preset) = PRESETS.iter().find(|p| p.base_url.trim_end_matches('/') == base_url.trim().trim_end_matches('/')) {
+        let name = preset.name.split(" (").next().unwrap_or(preset.name);
+        return name.strip_suffix(" models").unwrap_or(name).into();
+    }
+    match url::Url::parse(base_url.trim()).is_ok_and(|u| is_loopback(&u)) {
+        true => "Your own model".into(),
+        false => "Another AI".into(),
+    }
+}
+
+/// A model's name as the phone sees it. A server at home often names a model by its file, and the folders say who owns it.
+pub fn shown(model: &str) -> &str {
+    let is_path = model.starts_with(['/', '~', '\\']) || model.starts_with("file:") || model.as_bytes().get(1..3).is_some_and(|b| b == b":\\" || b == b":/");
+    if !is_path {
+        return model;
+    }
+    model.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or("model")
+}
+
+/// The owner's own name for an account, when it can't be a login or a key.
+pub fn plain(name: &str) -> Option<&str> {
+    let name = name.trim();
+    let secret = name.contains(['@', '/', '\\']) || crate::util::redact_secrets(name) != name || name.split_whitespace().any(|w| w.chars().count() > 20);
+    (!secret && !name.is_empty()).then_some(name)
+}
+
 /// Whether the account can be used now, and what to do when it cannot. No keychain read.
 pub fn blocker(account: &Account) -> Option<String> {
     if account.is_cli() || account.has_key || crate::llm::endpoint_is_local(&account.base_url) {
@@ -434,6 +472,15 @@ pub async fn models(cfg: &Config, account: &Account) -> Result<Vec<String>> {
         return Ok(vec![]);
     }
     models_at(&account.name, &account.provider, &account.base_url, config_for(cfg, account, None).api_key()).await
+}
+
+/// The model names the provider in Settings offers. Empty for a CLI, which cannot list its own.
+pub(crate) async fn settings_models(cfg: &Config) -> Result<Vec<String>> {
+    if spec_for(&cfg.llm.provider).is_some() {
+        return Ok(vec![]);
+    }
+    let name = company(&cfg.llm.provider, &cfg.llm.base_url).unwrap_or_else(|| "The model server on this computer".into());
+    models_at(&name, &cfg.llm.provider, &cfg.llm.base_url, cfg.api_key()).await
 }
 
 async fn models_at(name: &str, provider: &str, base: &str, key: Option<String>) -> Result<Vec<String>> {
@@ -555,7 +602,9 @@ pub fn note_limited(store: &Store, account: &str, until: i64) -> Result<()> {
     store.kv_set(&format!("account_limit:{account}"), &until.to_string())
 }
 
+/// Forget what kept an account from answering: its limit is over, or its key, sign-in or model was changed.
 pub fn clear_limit(store: &Store, account: &str) -> Result<()> {
+    store.kv_delete(&crate::llm::standby::key(account))?;
     store.kv_delete(&format!("account_limit:{account}"))
 }
 

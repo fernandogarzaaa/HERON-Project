@@ -30,8 +30,11 @@ public actor DemoLink: HeronLink {
     /// What works in each conversation, and on what.
     private var working = ["demo-pictures": ("willow", "site/pictures.md"), "demo-dark": ("reed", "Comparing colours"), "demo-mail": ("mango", "Reading 12 emails")]
     private var clothes: [String: AgentLook]
+    private var chosen = DemoVoices.first.compactMapValues { id in DemoVoices.all.first { $0.id == id } }
     private var team = [("heron", "Heron"), ("willow", "Willow"), ("mango", "Mango"), ("reed", "Reed")]
     private var home = HeronPlace()
+    private var crews: [TeamChat] = []
+    private var talks: [String: Task<Void, Never>] = [:]
     private var minds: [String: ModelPick] = ["willow": ModelPick(account: "chatgpt")]
     private var listeners: [UUID: AsyncThrowingStream<HeronEvent, Error>.Continuation] = [:]
 
@@ -108,6 +111,75 @@ public actor DemoLink: HeronLink {
         return id
     }
 
+    public func teams() -> [TeamChat] { crews }
+
+    public func startTeam(_ job: String, bots: [String]) throws -> String {
+        let picked = team.filter { bots.contains($0.0) }
+        guard (2...4).contains(picked.count) else { throw LinkError.refused("Pick 2 to 4 bots.") }
+        let id = "demo-team-\(crews.count)", roles = [["lead", "reviewer"], ["builder", "researcher"], ["researcher"], ["reviewer"]]
+        let members = picked.enumerated().map { i, one in TeamChat.Member(name: one.1, character: one.0, look: clothes[one.0] ?? AgentLook(), roles: roles[i]) }
+        crews.insert(TeamChat(sessionId: id, title: job, status: .working, busy: true, turn: 0, members: members), at: 0)
+        chats.insert(Transcript(id: id, title: job, messages: [.init(role: "user", content: job)], busy: true, team: true), at: 0)
+        var lines = [
+            Line(0, "I split it in two. \(members[1].name), will you make the first version? I'll check it."),
+            Line(1, "On it. The first version is ready. I kept it short on purpose."),
+            Line(0, "Good start, \(members[1].name). The ending needs one clear next step."),
+            Line(1, "You're right. I added it."),
+        ]
+        for i in members.indices.dropFirst(2) { lines.append(Line(i, "I checked it too, and I have nothing to add.")) }
+        lines.append(Line(0, "Done! This is the demo, so we made it up. With your own computer paired, we would really do it."))
+        talk(id, lines)
+        return id
+    }
+
+    private struct Line {
+        let who: Int, text: String
+        init(_ who: Int, _ text: String) { (self.who, self.text) = (who, text) }
+    }
+
+    /// They say their lines one after another.
+    private func talk(_ id: String, _ lines: [Line]) {
+        talks[id]?.cancel()
+        talks[id] = Task {
+            tell(HeronEvent("session", session: id))
+            for line in lines {
+                guard let i = crews.firstIndex(where: { $0.id == id }) else { return }
+                let me = crews[i].members[line.who]
+                (crews[i].turn, crews[i].busy, crews[i].status) = (line.who, true, .working)
+                working[id] = (me.character, "Writing to the others")
+                var turn = HeronEvent("team_turn", session: id)
+                turn.bot = me.name
+                tell(turn)
+                try? await Task.sleep(for: .seconds(1.6))
+                if Task.isCancelled { return }
+                tell(HeronEvent("text", session: id, text: line.text))
+                try? await Task.sleep(for: .seconds(0.6))
+                if Task.isCancelled { return }
+                change(id) { $0.messages.append(.init(role: "assistant", content: "**\(me.name)** · \(me.roles.joined(separator: " and ")) · demo\n\n\(line.text)")) }
+                var said = HeronEvent("team_said", session: id, text: line.text)
+                said.bot = me.name
+                tell(said)
+                try? await Task.sleep(for: .seconds(1.8))
+                if Task.isCancelled { return }
+            }
+            rest(id, .done)
+        }
+    }
+
+    private func rest(_ id: String, _ status: TeamChat.Status) {
+        if let i = crews.firstIndex(where: { $0.id == id }) { (crews[i].turn, crews[i].busy, crews[i].status) = (nil, false, status) }
+        working[id] = nil
+        change(id) { $0.busy = false }
+        tell(HeronEvent("run_end", session: id))
+    }
+
+    /// The one who is called by name answers, and the first one otherwise.
+    private func hear(_ text: String, in crew: TeamChat) {
+        change(crew.id) { $0.messages.append(.init(role: "user", content: text)); $0.busy = true }
+        let who = crew.members.firstIndex { text.lowercased().hasPrefix("@\($0.name.lowercased())") } ?? 0, other = (who + 1) % crew.members.count
+        talk(crew.id, [Line(who, "Good point. I changed it. \(crew.members[other].name), does it still fit with yours?"), Line(other, "It does. This is the demo, so that was easy.")])
+    }
+
     public func models() -> ModelMenu {
         ModelMenu(choices: [
             .init(id: "", name: "Claude", company: "Anthropic", model: "", models: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"], more: false, ready: true),
@@ -123,7 +195,18 @@ public actor DemoLink: HeronLink {
     public func card(for need: Need) throws -> ApprovalCard { throw LinkError.refused("The demo has nothing to sign.") }
     public func allow(_ card: ApprovalCard, signature: Data) {}
 
-    public func speak(_ text: String, agent: String) -> Data? { DemoVoices.sound(text, voice: DemoVoices.first[agent] ?? "af_heart") }
+    public func speak(_ text: String, agent: String) -> Data? { DemoVoices.sound(text, voice: chosen[agent]?.id ?? "af_heart") }
+
+    public func voices() -> [Voice] { DemoVoices.all }
+    public func chosenVoices() -> [String: Voice] { chosen }
+    public func sample(_ voice: Voice) -> Data? { DemoVoices.sound(DemoVoices.sample, voice: voice.id) }
+    public func choose(_ voice: Voice, agent: String) -> Voice {
+        chosen[agent] = voice
+        return voice
+    }
+
+    public func voicePacks() -> VoicePacks { VoicePacks(available: false, packs: [], engines: []) }
+    public func cloning() -> Cloning { Cloning(available: false, ready: false, agentLink: false) }
 
     public func answer(_ need: Need, allow: Bool) {
         asks.removeAll { $0.id == need.id }
@@ -133,6 +216,10 @@ public actor DemoLink: HeronLink {
     }
 
     public func send(_ text: String, session: String?, agent: String?) -> String {
+        if let crew = crews.first(where: { $0.id == session }) {
+            hear(text, in: crew)
+            return crew.id
+        }
         let id = session ?? "demo-\(UUID().uuidString)"
         if !chats.contains(where: { $0.id == id }) { chats.insert(Transcript(id: id, title: text, messages: [], busy: true, team: false), at: 0) }
         change(id) { $0.messages.append(.init(role: "user", content: text)); $0.busy = true }
@@ -198,17 +285,40 @@ public actor DemoLink: HeronLink {
     public func say(_ said: Said) -> AsyncThrowingStream<HeronEvent, Error> {
         let lines = ["I can start on a job while we talk.", "With your own computer paired, you can ask me anything on a call.", "This is the demo, so I only have a few lines to say."]
         let line = lines[abs(said.text.count) % lines.count]
+        let card = CallCard(title: "Trip plan for Lisbon", note: "Made up, to show what a card looks like", facts: ["3 days in all", "Sintra on day 3, by train"], file: .init(name: "lisbon.md", folder: "Trips", bytes: 4_212, modified: Date.now.timeIntervalSince1970 - 5_000))
+        keep(said, line, card)
         return AsyncThrowingStream { out in
             var first = HeronEvent("verdict", session: "demo-call")
             first.agentId = said.agent
             out.yield(first)
             out.yield(HeronEvent("text", session: "demo-call", text: line))
+            var shown = HeronEvent("call_card", session: "demo-call")
+            shown.card = card
+            out.yield(shown)
             out.yield(HeronEvent("done", session: "demo-call", text: line))
             out.finish()
         }
     }
 
+    /// The call and its card stay in a conversation, as they do with a real computer.
+    private func keep(_ said: Said, _ line: String, _ card: CallCard) {
+        let id = "demo-call", show = "card-\(chats.first { $0.id == id }?.messages.count ?? 0)"
+        if !chats.contains(where: { $0.id == id }) { chats.insert(Transcript(id: id, title: "A call", messages: [], busy: false, team: false), at: 0) }
+        change(id) {
+            $0.messages += [
+                .init(role: "user", content: said.text),
+                .init(role: "assistant", content: nil, toolCalls: [.init(id: show, name: CallCard.tool)]),
+                .init(role: "tool", content: card.result, toolCallId: show),
+                .init(role: "assistant", content: line),
+            ]
+        }
+    }
+
     public func stop(_ session: String) {
+        if let talk = talks.removeValue(forKey: session) {
+            talk.cancel()
+            return rest(session, .stopped)
+        }
         working[session] = nil
         change(session) { $0.busy = false }
         tell(HeronEvent("run_end", session: session))

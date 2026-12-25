@@ -96,6 +96,7 @@ pub struct CoreStateWire {
     pub model: String,
     pub model_label: Option<String>,
     pub mode: String,
+    pub unrestricted: bool,
     pub workspace: String,
     pub paused: bool,
     pub waiting: i64,
@@ -137,6 +138,10 @@ pub struct SpokenUtteranceWire {
     pub end_ms: i64,
     pub heron_speaking: bool,
     pub last_playback_end_ms: Option<i64>,
+    /// Heron's own voice was playing during the phrase itself.
+    pub overlaps_playback: bool,
+    /// Another app was playing sound, or could have been.
+    pub others_playing: bool,
     /// Face and voice scores for the phrase (Agent Link U10): `faces_min`, `faces_max`, `face_span_ms`,
     /// `face_score`, `voice_score`, `face_samples`, `enrollment_version`. Numbers only, never a frame or audio.
     pub evidence: Option<serde_json::Value>,
@@ -235,6 +240,8 @@ pub struct MemoryWire {
     pub uses: i64,
     pub created_at: i64,
     pub outside: bool,
+    /// What a waiting memory replaces once it is confirmed.
+    pub corrects: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -277,6 +284,8 @@ pub struct TaskItemWire {
     pub status: String,
     pub due: Option<String>,
     pub owner: String,
+    /// When it was last finished. Kept when it is opened again.
+    pub done_at: Option<i64>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -290,6 +299,8 @@ pub struct ScheduleItemWire {
     pub last_run: Option<i64>,
     pub last_result: Option<String>,
     pub last_tokens: i64,
+    /// The watched page and its state, for a page watch only (`App::page_summary`).
+    pub page: Option<serde_json::Value>,
     /// The steps in words, for a saved automation.
     pub outline: Option<String>,
 }
@@ -352,7 +363,8 @@ pub struct SavedLoginSiteWire {
 }
 
 /// One entry of `GET /api/logins` `logins`. `vault` is `{kind: "keychain", service, account?}` or
-/// `{kind: "1password", item, vault?}`. There is no secret on the wire.
+/// `{kind: "1password", item, vault?}` or, for Heron's own vault, `{kind: "heron", named, username, opens}`. There is no
+/// password on the wire.
 #[derive(Serialize, JsonSchema)]
 pub struct SavedLoginWire {
     pub id: String,
@@ -462,6 +474,7 @@ pub struct LocalCalendarEventWire {
     pub end: Option<i64>,
     pub all_day: bool,
     pub location: String,
+    pub reply: String,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -526,6 +539,9 @@ pub struct CoreSettingsWire {
     pub egress: String,
     pub egress_allow: Vec<String>,
     pub deny_local_ports: Vec<i64>,
+    pub work_folders: Vec<String>,
+    pub ask_outside_sandbox: bool,
+    pub unrestricted: bool,
     pub max_repeats: i64,
     pub voice_engine: String,
     pub voice_id: String,
@@ -538,9 +554,12 @@ pub struct CoreSettingsWire {
     pub model: String,
     pub key_source: String,
     pub conversations_expire_after_days: i64,
+    pub keep_working: bool,
     pub model_context_limit: i64,
     pub handoff_threshold: f64,
     pub organism_max_iterations: i64,
+    pub model_trouble: Option<String>,
+    pub switch_accounts: bool,
 }
 
 #[derive(Serialize, JsonSchema)]

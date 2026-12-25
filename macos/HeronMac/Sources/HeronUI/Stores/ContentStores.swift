@@ -94,6 +94,8 @@ public final class InboxStore {
     public private(set) var suggestions: [Suggestion] = []
     /// Why the last answer to a suggestion did not go through.
     public private(set) var answerError: String?
+    /// Why "Mark all as read" did not go through.
+    public private(set) var readError: String?
     public var filter: Filter = .all
     public var selection: Selection?
     public private(set) var loadState: LoadState = .idle
@@ -119,8 +121,11 @@ public final class InboxStore {
     }
 
     public func markAllRead() async {
-        try? await client.markInboxRead()
-        items = items.map { var i = $0; i.read = true; return i }
+        do {
+            try await client.markInboxRead()
+            items = items.map { var i = $0; i.read = true; return i }
+            readError = nil
+        } catch { readError = "Nothing was marked as read. \(describe(error))" }
     }
 
     /// Accepting returns the tainted conversation the core opened for the suggestion, or nil. A suggestion whose
@@ -164,7 +169,9 @@ public final class MemoryStore {
     public private(set) var loadState: LoadState = .idle
     /// The memory just forgotten, so the view can offer Undo for 5 seconds.
     public private(set) var lastForgotten: Memory?
-    /// Why the last edit failed, shown on the Memory screen until the next one succeeds.
+    /// Counts failed Undos, so each one gives the owner another few seconds to press it again.
+    public private(set) var failedUndos = 0
+    /// Why the last change failed, shown on the Memory screen until the next one succeeds.
     public private(set) var actionError: String?
 
     public init(client: any CoreClientProtocol) { self.client = client }
@@ -193,18 +200,32 @@ public final class MemoryStore {
     public var noResults: Bool { visible.isEmpty && !query.isEmpty && loadState == .loaded }
 
     public func confirm(_ m: Memory) async {
-        try? await client.confirmMemory(id: m.id)
-        if let i = memories.firstIndex(where: { $0.id == m.id }) { memories[i].confirmed = true }
+        do {
+            try await client.confirmMemory(id: m.id)
+            if let i = memories.firstIndex(where: { $0.id == m.id }) { memories[i].confirmed = true }
+            actionError = nil
+        } catch { actionError = "That memory isn't confirmed yet. \(describe(error))" }
     }
 
     public func forget(_ m: Memory) async {
-        do { try await client.deleteMemory(id: m.id); memories.removeAll { $0.id == m.id }; lastForgotten = m } catch {}
+        do {
+            try await client.deleteMemory(id: m.id)
+            memories.removeAll { $0.id == m.id }
+            lastForgotten = m
+            actionError = nil
+        } catch { actionError = "Heron still remembers that. \(describe(error))" }
     }
 
     public func undoForget() async {
         guard let m = lastForgotten else { return }
-        lastForgotten = nil
-        await restore(m, content: m.content)
+        do {
+            try await restore(m)
+            if lastForgotten?.id == m.id { lastForgotten = nil }
+            actionError = nil
+        } catch {
+            failedUndos += 1
+            actionError = "Heron couldn't bring that memory back. \(describe(error))"
+        }
         await load()
     }
 
@@ -224,19 +245,22 @@ public final class MemoryStore {
         await load()
     }
 
-    /// Saves `content` with `m`'s source and standing, so a fact from outside, or one still waiting
-    /// for the owner, comes back as it was.
-    @discardableResult
-    private func restore(_ m: Memory, content: String) async -> Int? {
-        guard let id = try? await client.addMemory(content: content, kind: m.kind, source: m.source, confirmed: m.confirmed) else { return nil }
-        if m.confirmed { try? await client.confirmMemory(id: id) }
-        return id
+    /// The core puts back the row it just deleted, with its dates, uses and history. One it no longer has (the core
+    /// restarted) is saved again with its source and standing, so a fact still waiting for the owner keeps waiting.
+    private func restore(_ m: Memory) async throws {
+        do { try await client.restoreMemory(id: m.id) } catch CoreError.notFound {
+            let id = try await client.addMemory(content: m.content, kind: m.kind, source: m.source, confirmed: m.confirmed)
+            if m.confirmed { try await client.confirmMemory(id: id) }
+        }
     }
 
     public func add(_ content: String, kind: String = "fact") async {
         let text = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.count >= 3 else { return }
-        _ = try? await client.addMemory(content: text, kind: kind)
+        do {
+            _ = try await client.addMemory(content: text, kind: kind)
+            actionError = nil
+        } catch { actionError = "Heron didn't save that. \(describe(error))" }
         await load()
     }
 
@@ -282,6 +306,8 @@ public final class TasksStore {
     public let client: any CoreClientProtocol
     public private(set) var tasks: [TaskItem] = []
     public private(set) var loadState: LoadState = .idle
+    /// Why the last change failed, shown on the Tasks screen until the next one succeeds.
+    public private(set) var actionError: String?
     public var newTitle = ""
     @ObservationIgnored private let now: () -> Date
 
@@ -306,13 +332,20 @@ public final class TasksStore {
     public func add(due: String? = nil) async {
         let title = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return }
-        newTitle = ""
-        _ = try? await client.addTask(title: title, due: due)
+        do {
+            _ = try await client.addTask(title: title, due: due)
+            // Something typed meanwhile stays.
+            if newTitle.trimmingCharacters(in: .whitespacesAndNewlines) == title { newTitle = "" }
+            actionError = nil
+        } catch { actionError = "That task wasn't added. \(describe(error))" }
         await load()
     }
 
     public func toggle(_ task: TaskItem) async {
-        try? await client.setTaskDone(id: task.id, done: task.status != "done")
+        do {
+            try await client.setTaskDone(id: task.id, done: task.status != "done")
+            actionError = nil
+        } catch { actionError = "“\(task.title)” didn't change. \(describe(error))" }
         await load()
     }
 }
@@ -324,12 +357,16 @@ public final class TasksStore {
 public final class SchedulesStore {
     public let client: any CoreClientProtocol
     public private(set) var schedules: [ScheduleItem] = []
+    /// Why the last Run now, Pause or Turn on failed, shown on the Schedules screen until the next one succeeds.
+    public private(set) var actionError: String?
     public private(set) var loadState: LoadState = .idle
 
     public init(client: any CoreClientProtocol) { self.client = client }
 
-    public var active: [ScheduleItem] { schedules.filter(\.enabled) }
-    public var held: [ScheduleItem] { schedules.filter { !$0.enabled } }
+    public var active: [ScheduleItem] { schedules.filter { $0.enabled && $0.page == nil } }
+    public var held: [ScheduleItem] { schedules.filter { !$0.enabled && $0.page == nil } }
+    /// Watched web pages, on or off: a finished one still shows what it saw.
+    public var pages: [ScheduleItem] { schedules.filter { $0.page != nil } }
 
     public func load() async {
         loadState = .loading
@@ -394,8 +431,29 @@ public final class SchedulesStore {
         return parts.joined(separator: " ")
     }
 
-    public func runNow(_ s: ScheduleItem) async { try? await client.runSchedule(id: s.id); await load() }
-    public func setEnabled(_ s: ScheduleItem, _ enabled: Bool) async { try? await client.setScheduleEnabled(id: s.id, enabled: enabled); await load() }
+    public func runNow(_ s: ScheduleItem) async {
+        do {
+            try await client.runSchedule(id: s.id)
+            actionError = nil
+        } catch { actionError = "“\(s.name)” didn't start. \(describe(error))" }
+        await load()
+    }
+
+    public func setEnabled(_ s: ScheduleItem, _ enabled: Bool) async {
+        do {
+            try await client.setScheduleEnabled(id: s.id, enabled: enabled)
+            actionError = nil
+        } catch { actionError = "“\(s.name)” is still \(enabled ? "off" : "on"). \(describe(error))" }
+        await load()
+    }
+
+    public func remove(_ s: ScheduleItem) async {
+        do {
+            try await client.deleteSchedule(id: s.id)
+            actionError = nil
+        } catch { actionError = "“\(s.name)” is still there. \(describe(error))" }
+        await load()
+    }
 }
 
 // MARK: Runs
@@ -488,6 +546,16 @@ public final class ActivityStore {
     public private(set) var log = AuditLog(entries: [], intact: true)
     /// Every outbound connection the core recorded, newest first. Empty on a core that doesn't serve `/api/egress`.
     public private(set) var egress: [EgressEntry] = []
+    private var egressError: String?
+    private var runsError: String?
+    /// Why what the filter shows could not be read. Nil on All when only the runs above the timeline are missing.
+    public var failure: String? {
+        switch filter {
+        case .network: egressError
+        case .runs: runsError
+        case .all, .changes, .refused: loadState.failureText
+        }
+    }
     /// Conversations nobody typed in, newest first: scheduled runs, automations and work Heron started itself.
     public private(set) var runs: [SessionSummary] = []
     public var filter: Filter = .all
@@ -502,7 +570,7 @@ public final class ActivityStore {
         let reloads: Bool = switch event.kind {
         case .toolEnd, .approval, .approvalResolved, .approvalParked, .done, .cancelled, .runEnd, .resync:
             true
-        case .session, .text, .toolStart, .usage, .model, .notice, .notification, .presence, .speak, .lookRequest, .agentVoice, .teamSaid, .learned, .verdict, .error, .feedbackTick, .contextPressure, .sessionHandoff, .teamTurn, .teamMessage, .teamTasks, .browserWaiting, .waiting, .messageTaken:
+        case .session, .text, .toolStart, .usage, .model, .notice, .notification, .presence, .speak, .ringAsk, .ring, .ringEnd, .lookRequest, .agentVoice, .teamSaid, .learned, .verdict, .error, .feedbackTick, .contextPressure, .sessionHandoff, .teamTurn, .teamMessage, .teamTasks, .browserWaiting, .waiting, .messageTaken:
             false
         }
         if reloads { generation += 1 }
@@ -557,8 +625,17 @@ public final class ActivityStore {
         loadState = .loading
         do { log = try await client.audit(); loadState = .loaded } catch { loadState = .failed(describe(error)) }
         // The network list is extra: an older core without the route still shows the timeline.
-        egress = (try? await client.egress()) ?? []
-        runs = ((try? await client.sessions(includeScheduled: true)) ?? []).filter(\.isHeronsOwnRun).sorted { $0.updatedAt > $1.updatedAt }
+        do {
+            egress = try await client.egress()
+            egressError = nil
+        } catch CoreError.notFound {
+            egress = []
+            egressError = nil
+        } catch { egressError = describe(error) }
+        do {
+            runs = try await client.sessions(includeScheduled: true).filter(\.isHeronsOwnRun).sorted { $0.updatedAt > $1.updatedAt }
+            runsError = nil
+        } catch { runsError = describe(error) }
     }
 
     /// "api.github.com · 17.8 KB" or "paste.example.net · blocked".
@@ -591,6 +668,9 @@ public final class ActivityStore {
         case "send_email": "Sent an email:"
         case "draft_email": "Opened an email draft"
         case "web_search": "Searched the web for"
+        case "create_artifact": "Made an artifact:"
+        case "update_artifact": "Changed an artifact:"
+        case "read_artifact": "Read an artifact:"
         case "request_evolution": "Asked to evolve"
         default: "Used \(e.tool):"
         }

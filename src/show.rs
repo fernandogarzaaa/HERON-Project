@@ -11,6 +11,7 @@
 //!   out, and is deleted when the task is saved or discarded, or after a day;
 //! - saving gives no permission. A practice run counts as outside content, so every change in it asks. A conversation that
 //!   repeats a task asks before commands, sends, later work and anything hard to undo, in every mode ([`asks_first`]).
+//! - unrestricted mode is the exception to both: the owner chose not to be asked (`Policy::unbound`).
 
 use crate::observe::{clean, Settings};
 use crate::permissions::Effect;
@@ -168,15 +169,16 @@ fn is_secret_field(name: &str) -> bool {
     .is_match(name)
 }
 
+/// Terminals, remote screens and virtual machines: a password typed there is in no password field.
 fn is_terminal(bundle: &str) -> bool {
     let b = bundle.to_lowercase();
-    ["com.apple.terminal", "iterm", "ghostty", "warp", "kitty", "alacritty", "wezterm", "hyper", "tabby", "raphaelamorim", "termius", "royaltsx"].iter().any(|w| b.contains(w))
+    ["com.apple.terminal", "iterm", "ghostty", "warp", "kitty", "alacritty", "wezterm", "hyper", "tabby", "raphaelamorim", "termius", "royaltsx", "screensharing", "remotedesktop", "teamviewer", "anydesk", "microsoft.rdc", "vncviewer", "p5sys.jump", "parallels.desktop", "vmware.fusion", "utmapp"].iter().any(|w| b.contains(w))
 }
 
 /// Editors with a terminal inside. Only a field that is named, and not as a terminal, is known to be something else.
 fn is_editor(bundle: &str) -> bool {
     let b = bundle.to_lowercase();
-    ["vscode", "vscodium", "todesktop", "cursor", "windsurf", "jetbrains", "android.studio", "dev.zed"].iter().any(|w| b.contains(w))
+    ["vscode", "vscodium", "todesktop", "cursor", "windsurf", "jetbrains", "android.studio", "dev.zed", "panic.nova"].iter().any(|w| b.contains(w))
 }
 
 /// Whether what is typed here may be a password that nothing marks as one, as in `sudo`.
@@ -223,7 +225,7 @@ pub fn lines(settings: &Settings, actions: &[Action]) -> Vec<Line> {
         let text = if hidden {
             "You did something in a window I leave out.".to_string()
         } else if terminal {
-            "You typed in a terminal. I didn't keep it.".to_string()
+            "You typed in a terminal or on another computer's screen. I didn't keep it.".to_string()
         } else if secret {
             "You typed something private. I didn't keep it.".to_string()
         } else {
@@ -555,6 +557,19 @@ pub fn learned(store: &Store) -> Vec<Learned> {
     store.kv_get(LEARNED).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
 }
 
+/// The tasks of two lists, for a restore: a task on either one still asks. The entry of `now` wins.
+pub(crate) fn of_both(now: Option<String>, theirs: Option<String>) -> Option<String> {
+    let mut all: Vec<Learned> = vec![];
+    for list in [now, theirs].into_iter().flatten() {
+        for task in serde_json::from_str::<Vec<Learned>>(&list).unwrap_or_default() {
+            if !all.iter().any(|t| t.skill == task.skill) {
+                all.push(task);
+            }
+        }
+    }
+    if all.is_empty() { None } else { serde_json::to_string(&all).ok() }
+}
+
 /// Two saves at once must not drop each other's entry.
 static LIST: Mutex<()> = Mutex::new(());
 
@@ -588,7 +603,7 @@ pub fn save(store: &Store, cfg: &crate::config::Config, draft: &Draft, now: i64)
     let taken: BTreeSet<String> = crate::skills::load_all(&cfg.skills_dir()).into_iter().map(|s| s.name.to_lowercase()).collect();
     let free = |name: &String| !taken.contains(name) && !cfg.skills_dir().join(format!("{name}.md")).exists();
     let skill = std::iter::once(base.clone()).chain((2..100).map(|n| format!("{base}-{n}"))).find(free).ok_or_else(|| anyhow!("too many tasks have this name"))?;
-    crate::skills::write(cfg, &skill, &skill_text(&draft.name, plan), false)?;
+    crate::skills::write(cfg, &skill, &skill_text(&draft.name, plan))?;
     let mut kept = plan.clone();
     kept.inputs.iter_mut().filter(|i| i.changes).for_each(|i| i.value.clear());
     let task = Learned { skill, name: draft.name.clone(), at: now, steps: plan.steps.len(), changes: plan.inputs.iter().filter(|i| i.changes).map(|i| i.name.clone()).collect(), plan: Some(kept) };
@@ -673,10 +688,10 @@ mod tests {
         let typed = |bundle: &str, target: &str| lines(&Settings::default(), &[Action { bundle: bundle.into(), ..act(Did::Type, "App", "ssh sam@host", target, "hunter2") }]);
         for (bundle, target) in [
             ("com.apple.Terminal", "shell"), ("com.googlecode.iterm2", ""), ("com.mitchellh.ghostty", ""), ("dev.warp.Warp-Stable", ""), ("net.kovidgoyal.kitty", ""),
-            ("com.microsoft.VSCode", "Terminal 1, zsh"), ("com.microsoft.VSCode", ""), ("com.jetbrains.intellij", ""),
+            ("com.apple.ScreenSharing", ""), ("com.microsoft.rdc.macos", "Desktop"), ("com.microsoft.VSCode", "Terminal 1, zsh"), ("com.microsoft.VSCode", ""), ("com.jetbrains.intellij", ""),
         ] {
             let got = typed(bundle, target);
-            assert_eq!((got[0].private, got[0].text.as_str()), (true, "You typed in a terminal. I didn't keep it."), "{bundle}");
+            assert_eq!((got[0].private, got[0].text.as_str()), (true, "You typed in a terminal or on another computer's screen. I didn't keep it."), "{bundle}");
         }
         assert_eq!(typed("com.apple.Terminal", "")[0].window, "");
         assert_eq!(typed("com.microsoft.VSCode", "Search")[0].text, "Typed “hunter2” in “Search”");
@@ -779,5 +794,17 @@ mod tests {
         assert!(forget(&store, &cfg, &task.skill).unwrap());
         assert!(!forget(&store, &cfg, "file-the-power-bill").unwrap(), "only what was shown can be forgotten here");
         assert!(crate::skills::find(&cfg.skills_dir(), &task.skill).is_none() && learned(&store).is_empty());
+    }
+
+    #[test]
+    fn a_restore_keeps_every_learned_task_on_the_list() {
+        let list = |skills: &[&str], name: &str| {
+            let tasks: Vec<Learned> = skills.iter().map(|s| Learned { skill: s.to_string(), name: name.into(), at: 1, steps: 1, changes: vec![], plan: None }).collect();
+            serde_json::to_string(&tasks).unwrap()
+        };
+        let both: Vec<Learned> = serde_json::from_str(&of_both(Some(list(&["bill", "post"], "now")), Some(list(&["old", "bill"], "then"))).unwrap()).unwrap();
+        assert_eq!(both.iter().map(|t| (t.skill.as_str(), t.name.as_str())).collect::<Vec<_>>(), [("bill", "now"), ("post", "now"), ("old", "then")]);
+        assert_eq!(of_both(None, None), None);
+        assert!(of_both(None, Some(list(&["old"], "then"))).unwrap().contains("old"));
     }
 }

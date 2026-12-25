@@ -18,7 +18,7 @@ const CARRIED: [(&str, &[&str]); 5] = [
             "urgent_senders", "code_mode", "model_context_limit", "handoff_threshold", "organism_max_iterations",
         ],
     ),
-    ("llm", &["base_url", "model", "fallback_models", "fast_model", "embedding_model", "max_tokens", "request_timeout_secs", "max_retries", "provider", "cli_model", "thinking"]),
+    ("llm", &["base_url", "model", "fallback_models", "switch_accounts", "fast_model", "embedding_model", "max_tokens", "request_timeout_secs", "max_retries", "provider", "cli_model", "thinking"]),
     ("sources", &["calendars"]),
     ("conversations", &["expire_after_days"]),
     ("axiom", &["enabled", "tools", "results", "history"]),
@@ -167,12 +167,13 @@ mod tests {
 
     /// What stays, so that a new setting has to be put on one side or the other.
     const STAYS: &[&str] = &[
-        "agent.crash_reports",
-        "llm.api_key_env", "llm.cli_command", "llm.cli_config_dir", "llm.cli_allow_agent_tools", "llm.cli_allow_api_key", "llm.allow_unattended_subscription", "llm.cli_args", "llm.cli_subscription",
+        "agent.crash_reports", "agent.keep_working",
+        "llm.api_key_env", "llm.key_saved_for", "llm.env_key_for", "llm.cli_command", "llm.cli_config_dir", "llm.cli_allow_agent_tools", "llm.cli_allow_api_key", "llm.allow_unattended_subscription", "llm.cli_args", "llm.cli_subscription",
         "agent.notify_command", "agent.shell", "agent.shell_backend", "agent.shell_env", "agent.sandbox", "agent.browser", "agent.copies_dir", "agent.ambient_context", "agent.reflect",
-        "agent.proactive", "agent.proactive_allow", "agent.proactive_sources", "agent.egress", "agent.egress_allow", "agent.deny_local_ports", "agent.local_reviewer", "agent.wake_word",
+        "agent.call_morning", "agent.call_morning_at", "agent.call_weekends", "agent.call_waiting", "agent.call_mail",
+        "agent.proactive", "agent.proactive_allow", "agent.proactive_sources", "agent.egress", "agent.egress_allow", "agent.deny_local_ports", "agent.work_folders", "agent.ask_outside_sandbox", "agent.local_reviewer", "agent.wake_word",
         "agent.run_snapshots", "agent.agent_link", "agent.link_owner_verdict", "agent.espeak_path",
-        "permissions.mode", "permissions.daemon_mode", "permissions.allow", "server.*", "mcp.trusted", "telegram.*", "computer.*", "evolution.*", "inherit.*",
+        "permissions.mode", "permissions.daemon_mode", "permissions.allow", "permissions.unrestricted", "server.*", "mcp.trusted", "telegram.*", "computer.*", "evolution.*", "inherit.*",
     ];
 
     #[test]
@@ -180,6 +181,7 @@ mod tests {
         let mut all = Config::default();
         // Left out of the file while they are the default.
         all.computer.enabled = true;
+        all.llm.env_key_for = "https://x y".into();
         all.conversations.expire_after_days = 1;
         all.evolution.auto_draft = false;
         all.inherit.enabled = true;

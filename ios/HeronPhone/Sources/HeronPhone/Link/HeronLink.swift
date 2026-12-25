@@ -33,6 +33,10 @@ public protocol HeronLink: Sendable {
     func drawUp(_ words: String, from draft: BotDraft?) async throws -> DrawnBot
     /// Add the bot, and return its id. It always asks first: what it may do is not the phone's to say.
     func add(_ bot: BotDraft) async throws -> String
+    /// Chats where several bots work together, the one that changed last first.
+    func teams() async throws -> [TeamChat]
+    /// Put bots together on a job, by their ids. Returns their chat.
+    func startTeam(_ job: String, bots: [String]) async throws -> String
     /// The models set up on the computer, and what each bot answers with.
     func models() async throws -> ModelMenu
     /// Every model one account offers. The computer asks for them.
@@ -40,6 +44,24 @@ public protocol HeronLink: Sendable {
     func switchModel(of bot: String, to pick: ModelPick) async throws
     /// A sentence in the agent's own voice: 16-bit little-endian samples, mono, 24,000 a second. Nil when the computer can't speak it.
     func speak(_ text: String, agent: String) async throws -> Data?
+    /// The voices of the computer, and by agent the ones they speak with.
+    func voices() async throws -> [Voice]
+    func chosenVoices() async throws -> [String: Voice]
+    func choose(_ voice: Voice, agent: String) async throws -> Voice
+    /// A few words in a voice, as `speak` gives them.
+    func sample(_ voice: Voice) async throws -> Data?
+    func cloning() async throws -> Cloning
+    func voicePacks() async throws -> VoicePacks
+    /// Have the computer download voices, or an engine that copies them. One at a time.
+    func download(_ want: VoicePacks.Want) async throws -> VoicePacks
+    func cancelDownload() async throws
+    func remove(_ want: VoicePacks.Want) async throws -> VoicePacks
+    /// The texts to read aloud. `mine` says that it is the owner's own voice.
+    func startClone(_ name: String, mine: Bool) async throws -> Reading
+    /// One text as it was read. The last one gives the copy.
+    func read(_ reading: Reading, page: Int, heard: String, sound: Data) async throws -> Voice?
+    func stopClone() async throws
+    func deleteClone(_ id: String) async throws
     /// Say something to an agent on a call. The first event says who took it, the rest is the answer.
     func say(_ said: Said) async throws -> AsyncThrowingStream<HeronEvent, Error>
     /// Send a message and return the conversation it went to. Without `session` a new one starts.
@@ -47,8 +69,14 @@ public protocol HeronLink: Sendable {
     /// Start a job at a place, as a conversation of its own.
     func start(_ job: PlaceJob) async throws
     func stop(_ session: String) async throws
+    /// The call from an agent that rings now.
+    func ringing() async throws -> Ringing?
+    /// Take a call or put it away. Only the first device that does so gets through.
+    func endRing(_ id: String, _ how: Ringing.End) async throws -> Opening
     /// Say how to notify this phone, or with nil that it takes no notifications.
     func notify(at address: PushAddress?) async throws
+    /// Say how to keep this phone's Lock Screen card up to date, or with nil that there is none.
+    func follow(card: CardAddress?) async throws
     /// The app goes out of sight: let go of what costs something to keep.
     func rest() async
     /// Answer what an agent asked of this phone.
@@ -60,12 +88,17 @@ public protocol HeronLink: Sendable {
 
 public extension HeronLink {
     func rest() async {}
+    func ringing() async throws -> Ringing? { nil }
+    func endRing(_ id: String, _ how: Ringing.End) async throws -> Opening { throw LinkError.refused("This call is already over.") }
+    func follow(card: CardAddress?) async throws {}
     func report(_ answer: PhoneAnswer) async throws {}
     func start(_ job: PlaceJob) async throws { _ = try await send(job.words, session: nil, agent: job.agent == "heron" ? nil : job.agent) }
 }
 
 public enum LinkError: LocalizedError, Equatable {
     case unreachable
+    /// The only way in from here is the relay, which carries nothing more before this moment.
+    case relayFull(until: Date)
     /// The computer removed this phone.
     case notPaired(String)
     case busy
@@ -74,6 +107,7 @@ public enum LinkError: LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .unreachable: "Your computer doesn't answer. Check that it is awake and online, and that Heron is open there."
+        case .relayFull(let until): "Heron's free connection is full for today. It works again at \(until.formatted(date: .omitted, time: .shortened)). On the same Wi-Fi as your computer, Heron still works."
         case .notPaired(let why), .refused(let why): why
         case .busy: "Heron is still replying in this conversation. Stop it first, or wait."
         }
@@ -120,7 +154,7 @@ public actor ComputerLink: HeronLink {
         // The code works once, so it goes to one address that is known to answer.
         let tunnel = link.relay.map { RelayTunnel($0) }
         defer { tunnel?.close() }
-        guard let host = await reach(link.hosts, port: link.port, tunnel: tunnel, session: session) else { throw LinkError.unreachable }
+        guard let host = await reach(link.hosts, port: link.port, tunnel: tunnel, session: session) else { throw silence(tunnel) }
         let body = try JSONEncoder().encode(["code": link.code, "name": phoneName])
         let data = try await fetch(request(host, "/pair", key: "", body: body), session)
         let made = try Wire.decode(Paired.self, data)
@@ -187,9 +221,12 @@ public actor ComputerLink: HeronLink {
         }
     }
 
+    /// Why nothing answered.
+    private static func silence(_ tunnel: RelayTunnel?) -> LinkError { tunnel?.fullUntil.map { .relayFull(until: $0) } ?? .unreachable }
+
     private func address() async throws -> Address {
         if let good { return good }
-        guard let found = await Self.reach(computer.hosts, port: computer.port, tunnel: tunnel, session: session) else { throw LinkError.unreachable }
+        guard let found = await Self.reach(computer.hosts, port: computer.port, tunnel: tunnel, session: session) else { throw Self.silence(tunnel) }
         good = found
         return found
     }
@@ -216,7 +253,7 @@ public actor ComputerLink: HeronLink {
         return data
     }
 
-    private func call(_ path: String, body: Data? = nil) async throws -> Data {
+    func call(_ path: String, body: Data? = nil) async throws -> Data {
         let request = Self.request(try await address(), path, key: computer.key, body: body)
         do { return try await Self.fetch(request, session) } catch LinkError.unreachable {
             // The phone may have changed networks. Only a question is safe to ask twice.
@@ -226,7 +263,11 @@ public actor ComputerLink: HeronLink {
         }
     }
 
-    private func get<T: Decodable>(_ type: T.Type, _ path: String) async throws -> T { try Wire.decode(type, try await call(path)) }
+    func delete(_ path: String) async throws {
+        _ = try await Self.fetch(Self.request(try await address(), path, method: "DELETE", key: computer.key), session)
+    }
+
+    func get<T: Decodable>(_ type: T.Type, _ path: String) async throws -> T { try Wire.decode(type, try await call(path)) }
 
     private struct Message: Encodable { var message: String; var session_id: String?; var agent: String?; var outside: Bool? }
 
@@ -329,12 +370,21 @@ public actor ComputerLink: HeronLink {
     public func drawUp(_ words: String, from draft: BotDraft?) async throws -> DrawnBot { try await think(DrawnBot.self, "/team/bots/describe", BotWish(words: words, draft: draft)) }
     public func add(_ bot: BotDraft) async throws -> String { try Wire.decode(Added.self, try await call("/team/bots", body: JSONEncoder().encode(bot))).id }
 
+    private struct TeamWish: Encodable { var goal: String; var agents: [String] }
+    private struct TeamStarted: Decodable { var sessionId: String }
+
+    public func teams() async throws -> [TeamChat] { try await get(TeamList.self, "/teams").teams }
+    public func startTeam(_ job: String, bots: [String]) async throws -> String { try Wire.decode(TeamStarted.self, try await call("/teams", body: JSONEncoder().encode(TeamWish(goal: job, agents: bots)))).sessionId }
+
     public func models() async throws -> ModelMenu { try await get(ModelMenu.self, "/team/models") }
     public func models(of account: String) async throws -> [String] { try await get(Offer.self, "/team/models/\(account)").models }
     public func switchModel(of bot: String, to pick: ModelPick) async throws { _ = try await call("/team/bots/\(bot)/model", body: JSONEncoder().encode(pick)) }
 
     public func speak(_ text: String, agent: String) async throws -> Data? {
-        let query = [URLQueryItem(name: "text", value: text), URLQueryItem(name: "agent_id", value: agent)]
+        try await sound([URLQueryItem(name: "text", value: text), URLQueryItem(name: "agent_id", value: agent)])
+    }
+
+    func sound(_ query: [URLQueryItem]) async throws -> Data? {
         let request = Self.request(try await address(), "/voice/speak", query: query, key: computer.key)
         let (data, response) = try await session.data(for: request)
         // 503: no voice is installed there, or the chosen one is the Mac's own.
@@ -344,11 +394,11 @@ public actor ComputerLink: HeronLink {
     private struct Utterance: Encodable {
         struct Span: Encodable { var start_ms: Int64; var end_ms: Int64 }
         var text: String; var source = "talk"; var agent_id: String; var session_id: String?
-        var utterance: Span; var heron_speaking = false; var call = true; var interrupted: Bool
+        var utterance: Span; var heron_speaking = false; var call = true; var interrupted: Bool; var screen: String
     }
 
     public func say(_ said: Said) async throws -> AsyncThrowingStream<HeronEvent, Error> {
-        let body = Utterance(text: said.text, agent_id: said.agent, session_id: said.session, utterance: .init(start_ms: said.start, end_ms: said.end), interrupted: said.interrupted)
+        let body = Utterance(text: said.text, agent_id: said.agent, session_id: said.session, utterance: .init(start_ms: said.start, end_ms: said.end), interrupted: said.interrupted, screen: said.inCar ? "car" : "phone")
         var request = Self.request(try await address(), "/voice/utterance", key: computer.key, body: try JSONEncoder().encode(body))
         // An answer may take a while to begin. The computer keeps the connection alive meanwhile.
         request.timeoutInterval = 120
@@ -357,11 +407,26 @@ public actor ComputerLink: HeronLink {
 
     public func stop(_ session: String) async throws { _ = try await call("/cancel", body: JSONEncoder().encode(["session_id": session])) }
 
+    public func ringing() async throws -> Ringing? { try await get(Ringing?.self, "/ring") }
+
+    public func endRing(_ id: String, _ how: Ringing.End) async throws -> Opening {
+        guard id.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { throw LinkError.refused("This call is already over.") }
+        return try Wire.decode(Opening.self, try await call("/ring/\(id)", body: JSONEncoder().encode(["how": how.rawValue])))
+    }
+
     public func notify(at address: PushAddress?) async throws {
         if let address {
             _ = try await call("/phone/push", body: JSONEncoder().encode(address))
         } else {
-            _ = try await Self.fetch(Self.request(try await self.address(), "/phone/push", method: "DELETE", key: computer.key), session)
+            try await delete("/phone/push")
+        }
+    }
+
+    public func follow(card: CardAddress?) async throws {
+        if let card {
+            _ = try await call("/phone/card", body: JSONEncoder().encode(card))
+        } else {
+            _ = try await Self.fetch(Self.request(try await address(), "/phone/card", method: "DELETE", key: computer.key), session)
         }
     }
 

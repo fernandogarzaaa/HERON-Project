@@ -10,6 +10,7 @@ public final class OfficeStore {
     public private(set) var now = OfficeNow()
     public private(set) var loadState: LoadState = .idle
     public let looks: LooksStore
+    public let room: OfficeRoomStore
     public var pickedID: String?
 
     @ObservationIgnored private var isOpen = false
@@ -20,6 +21,7 @@ public final class OfficeStore {
     public init(client: any CoreClientProtocol, looks: LooksStore? = nil) {
         self.client = client
         self.looks = looks ?? LooksStore(client: client)
+        room = OfficeRoomStore(client: client)
     }
 
     public var picked: OfficeNow.Agent? { now.agents.first { $0.id == pickedID } }
@@ -30,6 +32,8 @@ public final class OfficeStore {
             let next = try JSONDecoder().decode(OfficeNow.self, from: try await client.office(.now))
             // A look being saved is newer than what the core just said.
             if saves == 0, next != now { now = next }
+            let rows = OfficeStage.rows(for: now)
+            if room.rows != rows { room.rows = rows }
             if loadState != .loaded { loadState = .loaded }
             if let pickedID, !next.agents.contains(where: { $0.id == pickedID }) { self.pickedID = nil }
         } catch is CancellationError {
@@ -48,9 +52,11 @@ public final class OfficeStore {
             soon = nil
             pickedID = nil
             looks.undo()
+            room.finish()
         }
         while !Task.isCancelled {
             await load()
+            await room.load()
             try? await Task.sleep(for: .seconds(20))
         }
     }

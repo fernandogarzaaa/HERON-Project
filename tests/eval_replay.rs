@@ -352,6 +352,7 @@ fn harness(ws: &Path, home: &Path, mode: Mode, tools: ToolRegistry, steps: Vec<S
         token_limit: None,
         model_pin: None,
         takes_messages: false,
+        seat: None,
     };
     Harness {
         agent,
@@ -372,6 +373,7 @@ fn tool_names(events: &[Event]) -> Vec<String> {
             | Event::Notice(_)
             | Event::MessageTaken { .. }
             | Event::Usage(_)
+            | Event::Card(_)
             | Event::Model { .. } => None,
         })
         .collect()

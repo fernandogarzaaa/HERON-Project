@@ -8,6 +8,7 @@ October 16, 2026. Read them again when that date on Apple's page changes.
 ## For people to check
 
 - [ ] 2.1 The build ran on a real iPhone: pairing, a job, a call, a real notification, a yes with Face ID.
+- [ ] 2.5.4 On a real iPhone a call went on with the phone locked, "Hang up" on the Lock Screen ended it, and swiping the card away ended it too.
 - [ ] 2.4.1 The build ran on an iPad too. Reviewers often use one, also for iPhone apps.
 - [ ] 2.1 A video of pairing with a Mac and of a yes with Face ID is linked in the notes for the reviewer. The demo can't show these two.
 - [ ] 2.1 The notes for the reviewer below match the build, and the contact's phone number and email are right.
@@ -48,8 +49,16 @@ October 16, 2026. Read them again when that date on Apple's page changes.
 > Network: NSAllowsArbitraryLoads is set because the user's Mac can be at any address and makes its own certificate.
 > The app uses only HTTPS, and accepts only the certificate whose fingerprint was in the scanned code.
 >
+> Background audio (2.5.4, 2.5.14): the user starts a voice call by hand in the app, and it goes on when the phone
+> locks, as a call should. While it does, a Live Activity with a "Hang up" button is on the Lock Screen beside iOS's own
+> microphone sign. Without that card the call ends as soon as the app leaves the screen. It also ends after five quiet
+> minutes. The sound is never sent to the computer or to us. To see it: start a call in the demo or on a paired Mac, then lock the phone.
+>
 > Permissions: the camera scans the pairing code. The microphone and speech recognition are used on calls, and
-> speech is recognized on the phone. Face ID confirms approvals. Notifications are optional.
+> speech is recognized on the phone. The microphone also records three short texts when someone clones a voice: that person is
+> there, reads their yes aloud first, and the recording goes only to the user's own computer. The Watch app has a
+> microphone too: it records one phrase while the app is on screen, gives it to the iPhone to recognize, and both delete
+> it. Face ID confirms approvals. Notifications are optional.
 >
 > Calendar, reminders, contacts and location are optional and off. Each is asked for when it is first needed. All can
 > be tried in the demo, where what is read stays on the phone. Talk to Heron and write:

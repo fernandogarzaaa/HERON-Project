@@ -108,6 +108,9 @@ pub(super) async fn delete_session(State(st): super::S, Path(id): Path<String>) 
     if st.running.lock().unwrap().contains_key(&id) {
         return Err(super::ApiError(StatusCode::CONFLICT, "Stop the running reply before deleting this conversation.".into()));
     }
+    if st.app.unattended.contains(&id) {
+        return Err(super::ApiError(StatusCode::CONFLICT, "Heron is still working in this conversation. Delete it when the work is done.".into()));
+    }
     if crate::project_copy::of(&st.app.store, &id)?.is_some_and(|c| c.state == crate::project_copy::State::Open) {
         return Err(super::ApiError(StatusCode::CONFLICT, "This conversation has its own copy of a project. Throw the copy away first, then delete the conversation.".into()));
     }
@@ -249,14 +252,10 @@ pub(super) fn send_message(st: &Arc<super::ServerState>, body: ChatBody, turn: T
         return Err(super::ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
     }
     if let Some(id) = body.session_id.as_deref().filter(|id| crate::team::is_team(&st.app.store, id)) {
-        // A team's bots run at the desktop's settings, which a phone's message may not use.
-        if phone {
-            return Err(super::ApiError(StatusCode::FORBIDDEN, "Write to a team at the Mac for now. From the phone you can write to Heron or to one agent.".into()));
-        }
-        return super::team::message(st, id, &message, shared);
+        return super::team::message(st, id, &message, shared, phone);
     }
     if phone && body.session_id.as_deref().is_some_and(|id| crate::team::is_member(&st.app.store, id)) {
-        return Err(super::bad("This belongs to a team. Write to the team's chat at the Mac."));
+        return Err(super::bad("This belongs to a team. Write in the team's chat."));
     }
     let from = if phone { crate::agent::Origin::Phone } else { crate::agent::Origin::User };
     let route = crate::agents::route_chat(&st.app.store, body.session_id.as_deref(), &message, body.agent.as_deref(), from).map_err(|e| {
@@ -280,7 +279,7 @@ pub(super) fn send_message(st: &Arc<super::ServerState>, body: ChatBody, turn: T
             return Ok(kept);
         }
     }
-    if st.running.lock().unwrap().contains_key(&route.session_id) {
+    if st.running.lock().unwrap().contains_key(&route.session_id) || st.app.unattended.contains(&route.session_id) {
         return Ok(session_busy());
     }
     let mut session = Session::load(&st.app.store, &route.session_id).map_err(|e| super::ApiError(StatusCode::NOT_FOUND, e.to_string()))?;
@@ -485,6 +484,12 @@ pub(super) enum Turn {
     PullRequest,
     /// Heron started it by itself: `App::self_started_policy` and a token allowance apply.
     SelfStarted,
+    /// A piece of split work the owner approved (`pieces.rs`): the conversation's own policy and a
+    /// token allowance.
+    Piece,
+    /// Heron tells the conversation that split the work how it ended: as `SelfStarted`, and nothing
+    /// is learned from it.
+    Report,
 }
 
 pub(super) async fn run_chat(st: Arc<super::ServerState>, session: Session, message: String, run_id: String, turn: Turn) {
@@ -551,8 +556,10 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
             agent.policy.set_mode(crate::permissions::cap_mode(agent.policy.mode(), Mode::Ask));
         }
     }
-    if turn == Turn::SelfStarted {
+    if matches!(turn, Turn::SelfStarted | Turn::Report) {
         agent.policy = st.app.self_started_policy();
+    }
+    if matches!(turn, Turn::SelfStarted | Turn::Report | Turn::Piece) {
         agent.token_limit = Some(crate::team::MAX_TOKENS);
     }
     // Connected apps' look-ups run without asking only in a turn the owner typed (`AppRules::may_look`).
@@ -561,13 +568,16 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     // The frame ends before the outcome is published, so a protected-file notice reaches the stream.
     let sink = st.app.sink_for(&sid, &run_id);
     let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.folder_for(&sid).unwrap_or_else(|_| st.app.workspace.clone()), st.app.store.clone(), sink.clone());
-    st.app.snapshot_run(&run_id);
-    let turned = super::inherit::run_turn(&st, &agent, &mut session, &message, &sink, &run_id, matches!(turn, Turn::Typed | Turn::Borrowed | Turn::Phone | Turn::Spoken | Turn::PhoneCall));
+    st.app.snapshot_run(&run_id).await;
+    let turned = super::inherit::run_turn(&st, &agent, &mut session, &message, &sink, &run_id, matches!(turn, Turn::Typed | Turn::Borrowed | Turn::Phone | Turn::Spoken | Turn::PhoneCall | Turn::Piece));
     let outcome = crate::agent::in_run(frame, turned).await;
     drop(asked);
     if turn == Turn::PullRequest {
         // Before the conversation is free, so nothing written after this can go out with the fix.
         super::look_after::after_fix(&st, &sid, outcome.is_ok()).await;
+    }
+    if turn == Turn::Piece {
+        super::pieces::ended(&st, &sid, outcome.as_ref().map(|_| ()).map_err(|e| format!("{e:#}")));
     }
     // Free the conversation before the (slower) background learning step.
     if !st.finish(&sid, &run_id) {
@@ -580,7 +590,18 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
         // What broke this reply would likely break the next one too.
         hold_waiting(&st, &sid, &run_id);
     }
-    st.app.publish_outcome(&sid, &run_id, outcome.as_deref());
+    // On a phone's call the reply is heard, so a model that could not be used is said in one sentence.
+    let on_call = match (&outcome, turn) {
+        (Err(e), Turn::PhoneCall) => crate::events::call_failure_json(e, st.app.events.has_said(&run_id)),
+        _ => None,
+    };
+    match on_call {
+        Some((say, error)) => {
+            st.app.events.publish(&sid, &run_id, say);
+            st.app.events.publish(&sid, &run_id, error);
+        }
+        None => st.app.publish_outcome(&sid, &run_id, outcome.as_deref()),
+    }
     // Nothing is learned from a spoken turn, a pull request's findings or a shared job: none is the owner's typing.
     if let (Ok(text), Turn::Typed | Turn::Phone | Turn::SelfStarted) = (&outcome, turn) {
         let learned = agent.learn(&session, &message, text).await;
@@ -612,6 +633,7 @@ pub(super) async fn ask(State(st): super::S, peer: Option<axum::Extension<Connec
     let title = crate::util::preview(&message, 60);
     let mut session = crate::agent::Session::create_with_origin(&st.app.store, &title, if remote { crate::agent::Origin::Phone } else { crate::agent::Origin::User })?;
     let sid = session.id.clone();
+    let _held = (st.app.runs.hold(&sid), st.app.unattended.hold(&sid));
     let run_id = crate::events::new_run_id();
     st.app.publish_run_start(&sid, &run_id);
     let origin = if remote { "Phone" } else { "Shortcuts" };
@@ -623,8 +645,8 @@ pub(super) async fn ask(State(st): super::S, peer: Option<axum::Extension<Connec
     }
     let sink = st.app.sink_for(&sid, &run_id);
     let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.workspace.clone(), st.app.store.clone(), sink.clone());
-    st.app.snapshot_run(&run_id);
-    let outcome = crate::agent::in_run(frame, agent.run_turn(&mut session, &message, &sink)).await;
+    st.app.snapshot_run(&run_id).await;
+    let outcome = crate::agent::in_run(frame, crate::llm::standby::run(crate::llm::standby::Rule { attended: true, ..Default::default() }, agent.run_turn(&mut session, &message, &sink))).await;
     st.app.publish_outcome(&sid, &run_id, outcome.as_deref());
     st.app.publish_run_end(&sid, &run_id);
     let reply = outcome.map_err(|e| super::ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
@@ -720,6 +742,8 @@ pub(super) async fn stop_run(st: &Arc<super::ServerState>, sid: &str, for_a_call
     let (st, sid) = (st.clone(), sid.to_string());
     let ended = tokio::spawn(async move {
         let _ = handle.await;
+        // A team the owner stopped must not count as one a restart cut off.
+        super::team::note_stopped(&st, &sid);
         // An approval that step registered after the ones above were cleared goes too.
         let late: Vec<(String, super::PendingApproval)> = {
             let mut approvals = st.approvals.lock().unwrap();
@@ -781,6 +805,18 @@ pub(super) struct UndoBody {
     checkpoint: Option<String>,
 }
 
+/// The conversation whose last file change an undo in `id` takes back. In a team chat each bot's
+/// changes are kept under that bot's own conversation, so it is the one with the newest change.
+fn undo_session(store: &crate::store::Store, id: &str) -> String {
+    let Ok(Some(team)) = crate::team::load(store, id) else { return id.to_string() };
+    team.members
+        .iter()
+        .filter_map(|m| store.last_checkpoint(&m.session).ok().flatten().map(|saved| (saved.0, m.session.clone())))
+        .max_by_key(|(newest, _)| *newest)
+        .map(|(_, session)| session)
+        .unwrap_or_else(|| id.to_string())
+}
+
 pub(super) async fn undo(State(st): super::S, Json(b): Json<UndoBody>) -> super::ApiResult {
     use crate::tools::fs::Undo;
     let agent = st.app.agent(Arc::new(crate::permissions::DenyAll));
@@ -789,7 +825,8 @@ pub(super) async fn undo(State(st): super::S, Json(b): Json<UndoBody>) -> super:
         (true, Some(id)) => Some(id),
         (true, None) => return Err(super::ApiError(StatusCode::BAD_REQUEST, "restoring anyway needs the checkpoint that was asked about".into())),
     };
-    Ok(Json(match crate::tools::fs::undo(&agent.tool_ctx(&b.session_id), restore_anyway)? {
+    let session = undo_session(&st.app.store, &b.session_id);
+    Ok(Json(match crate::tools::fs::undo(&agent.tool_ctx(&session), restore_anyway)? {
         Undo::Nothing => json!({"undone": null}),
         Undo::Done(said) => json!({"undone": said}),
         Undo::Conflict { id, why } => json!({"undone": null, "conflict": why, "checkpoint": id}),
@@ -825,6 +862,43 @@ pub(super) async fn run_files_diff(State(st): super::S, Path(run_id): Path<Strin
     Ok(Json(json!({"run_id": run_id, "files": files.iter().map(|f| f.json()).collect::<Vec<_>>()})))
 }
 
+#[derive(Deserialize)]
+pub(super) struct ChangesQuery {
+    /// Continue after this change: the `next` of the page before.
+    before: Option<i64>,
+    limit: Option<usize>,
+    run: Option<String>,
+    #[serde(default)]
+    undoable: bool,
+}
+
+/// Everything Heron changed, newest first, and whether each can be taken back.
+pub(super) async fn list_changes(State(st): super::S, Query(q): Query<ChangesQuery>) -> super::ApiResult {
+    let ask = crate::changes::Ask { before: q.before, limit: q.limit.unwrap_or(100), run: q.run, undoable: q.undoable };
+    let page = crate::changes::list(&st.app.cfg(), &st.app.store, &ask)?;
+    Ok(Json(json!({"changes": page.changes.iter().map(|c| c.json()).collect::<Vec<_>>(), "next": page.next})))
+}
+
+/// What taking one change back would do (read only). 404 when it can't be taken back now.
+pub(super) async fn preview_change(State(st): super::S, Path(id): Path<i64>) -> super::ApiResult {
+    let preview = crate::changes::preview(&st.app.cfg(), &st.app.store, id)?.ok_or_else(|| super::ApiError(StatusCode::NOT_FOUND, "This can't be taken back now.".into()))?;
+    Ok(Json(preview.json()))
+}
+
+#[derive(Deserialize)]
+pub(super) struct UndoChangesBody {
+    ids: Vec<i64>,
+}
+
+/// Take back the named changes, newest first. One that was changed since is left alone and says why.
+pub(super) async fn undo_changes(State(st): super::S, Json(b): Json<UndoChangesBody>) -> super::ApiResult {
+    if b.ids.is_empty() || b.ids.len() > crate::changes::MAX_PAGE {
+        return Err(super::ApiError(StatusCode::BAD_REQUEST, format!("name 1 to {} changes", crate::changes::MAX_PAGE)));
+    }
+    let taken = crate::changes::undo(&st.app.cfg(), &st.app.store, &b.ids)?;
+    Ok(Json(json!({"results": taken.iter().map(|t| t.json()).collect::<Vec<_>>()})))
+}
+
 pub(super) fn routes() -> Router<Arc<super::ServerState>> {
     Router::new()
         .route("/sessions", get(list_sessions).post(new_session))
@@ -836,6 +910,9 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
         .route("/approve", post(approve))
         .route("/cancel", post(cancel))
         .route("/undo", post(undo))
+        .route("/changes", get(list_changes))
+        .route("/changes/undo", post(undo_changes))
+        .route("/changes/{id}/preview", get(preview_change))
         .route("/runs", get(list_runs))
         .route("/runs/{run_id}/undo-files", post(undo_run_files))
         .route("/runs/{run_id}/diff", get(run_files_diff))

@@ -183,6 +183,10 @@ public final class SettingsStore {
     public private(set) var launchAtLogin = false
     /// Why installing or removing the login item failed, shown under the toggle.
     public private(set) var launchError: String?
+    /// Why unrestricted mode wasn't turned on, shown under its switch.
+    public private(set) var unrestrictedError: String?
+    /// Asks the Mac to confirm its owner. Replaced in tests, which have nobody to ask.
+    @ObservationIgnored public var confirmOwner: @Sendable (String) async -> OwnerCheck = { await OwnerCheck.ask($0) }
     /// Settings › Voice (`GET /api/voices` and the speech keys of `GET /api/settings`). The listing is nil until the core
     /// has answered; the picker then falls back on `VoiceCatalog`.
     public internal(set) var voiceListing: VoiceListing?
@@ -251,6 +255,25 @@ public final class SettingsStore {
     public var sandboxOn: Bool { state?.sandboxOn ?? false }
     public var mode: PermissionMode { settings?.mode ?? state?.mode ?? .ask }
     public var ruleNotices: [RuleNotice] { settings?.ruleNotices ?? [] }
+    public var unrestricted: Bool { settings?.unrestricted ?? state?.unrestricted ?? false }
+
+    /// Reads the settings again after something outside this page changed them.
+    public func reloadSettings() async {
+        guard settings != nil, let fresh = try? await client.settings() else { return }
+        settings = fresh
+    }
+
+    /// Turns unrestricted mode on, once the Mac has confirmed its owner.
+    public func turnOnUnrestricted() async {
+        unrestrictedError = nil
+        switch await confirmOwner(UnrestrictedCopy.reason) {
+        case .cancelled: return
+        case .failed(let why): unrestrictedError = why
+        case .confirmed:
+            do { try await client.setUnrestricted(true) } catch { unrestrictedError = describe(error) }
+            await reloadSettings()
+        }
+    }
 
     public func load() async {
         loadState = .loading
@@ -338,6 +361,42 @@ public final class SettingsStore {
         await applySandbox(hosts: current.egressAllow.filter { $0 != host })
     }
 
+    // MARK: Work folders, and commands outside the sandbox
+
+    /// Adds a folder where Heron may work besides the working folder. The core's sentence shows if it refuses.
+    @discardableResult
+    public func addWorkFolder(_ path: String) async -> Bool {
+        guard let current = settings else { return false }
+        if current.workFolders.contains(path) {
+            sandboxError = "\(path) is already on the list."
+            return false
+        }
+        return await changeSandbox { try await $0.setWorkFolders(current.workFolders + [path]) }
+    }
+
+    public func removeWorkFolder(_ path: String) async {
+        guard let current = settings else { return }
+        await changeSandbox { try await $0.setWorkFolders(current.workFolders.filter { $0 != path }) }
+    }
+
+    public func setAskOutsideSandbox(_ on: Bool) async {
+        await changeSandbox { try await $0.setAskOutsideSandbox(on) }
+    }
+
+    @discardableResult
+    private func changeSandbox(_ change: (any CoreClientProtocol) async throws -> Void) async -> Bool {
+        guard !isChangingSandbox else { return false }
+        isChangingSandbox = true
+        defer { isChangingSandbox = false }
+        sandboxError = nil
+        do { try await change(client) } catch {
+            sandboxError = describe(error)
+            return false
+        }
+        await reloadSettings()
+        return true
+    }
+
     @discardableResult
     public func addDeniedPort(_ text: String) async -> Bool {
         guard let current = settings else { return false }
@@ -383,7 +442,7 @@ public final class SettingsStore {
     }
 
     public func revoke(_ grant: Grant) async {
-        do { try await client.revokeGrant(rule: grant.rule); grants.removeAll { $0.rule == grant.rule } } catch { self.error = describe(error) }
+        do { try await client.revokeGrant(rule: grant.rule); grants.removeAll { $0.rule == grant.rule }; error = nil } catch { self.error = describe(error) }
     }
 
     // MARK: "Never" rules (heron-v1.md item 35h)
@@ -705,7 +764,7 @@ public final class SettingsStore {
     }
 
     public func setMode(_ mode: PermissionMode) async {
-        do { try await client.setMode(mode); settings?.mode = mode; state?.mode = mode } catch { self.error = describe(error) }
+        do { try await client.setMode(mode); settings?.mode = mode; state?.mode = mode; settings?.unrestricted = false; state?.unrestricted = false; error = nil } catch { self.error = describe(error) }
     }
 
     /// Reads `/api/providers` again, so a CLI installed outside Heron (or by the Install sheet) shows as installed.
@@ -717,12 +776,12 @@ public final class SettingsStore {
     }
 
     public func select(provider: ProviderStatus) async {
-        do { try await client.selectProvider(id: provider.id); await load() } catch { self.error = describe(error) }
+        do { try await client.selectProvider(id: provider.id); error = nil; await load() } catch { self.error = describe(error) }
     }
 
     public func acceptVersion(_ provider: ProviderStatus) async {
         guard let version = provider.version else { return }
-        do { try await client.acceptProviderVersion(id: provider.id, version: version); await load() } catch { self.error = describe(error) }
+        do { try await client.acceptProviderVersion(id: provider.id, version: version); error = nil; await load() } catch { self.error = describe(error) }
     }
 
     /// The CLI provider in use, if one is: the Model field applies to it.
@@ -732,15 +791,19 @@ public final class SettingsStore {
     public func setCLIModel(_ model: String) async {
         let model = model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard model != settings?.cliModel else { return }
-        do { try await client.setCLIModel(model); settings?.cliModel = model } catch { self.error = describe(error) }
+        do { try await client.setCLIModel(model); settings?.cliModel = model; error = nil } catch { self.error = describe(error) }
     }
 
     public func setUnattended(_ allowed: Bool) async {
-        do { try await client.setUnattendedSubscription(allowed); settings?.allowSubscriptionUnattended = allowed } catch { self.error = describe(error) }
+        do { try await client.setUnattendedSubscription(allowed); settings?.allowSubscriptionUnattended = allowed; error = nil } catch { self.error = describe(error) }
+    }
+
+    public func setSwitchAccounts(_ on: Bool) async {
+        do { try await client.setSwitchAccounts(on); settings?.switchAccounts = on } catch { self.error = describe(error) }
     }
 
     public func setAwareness(_ enabled: Bool) async {
-        do { try await client.setAwareness(enabled); settings?.awareness = enabled } catch { self.error = describe(error) }
+        do { try await client.setAwareness(enabled); settings?.awareness = enabled; error = nil } catch { self.error = describe(error) }
     }
 }
 
@@ -865,7 +928,20 @@ public final class FirstRunStore {
     /// now does not start the guide again.
     public func continueToNext() async {
         step = .next
-        try? await client.setOnboarded()
+        await saveName()
+        _ = await setOnboarded()
+    }
+
+    /// False, with the reason in `error`, when the core did not note that Heron is set up: the guide would come back.
+    private func setOnboarded() async -> Bool {
+        do {
+            try await client.setOnboarded()
+            error = nil
+            return true
+        } catch {
+            self.error = "Heron couldn't save that setup is done. \(describe(error))"
+            return false
+        }
     }
 
     private func saveName() async {
@@ -947,9 +1023,12 @@ public final class FirstRunStore {
         } catch { self.error = describe(error) }
     }
 
-    public func finish() async {
-        try? await client.setOnboarded()
+    /// False, with the reason in `error`, when the core did not take it. The guide stays, so the owner can press again.
+    @discardableResult
+    public func finish() async -> Bool {
+        guard await setOnboarded() else { return false }
         isFinished = true
+        return true
     }
 }
 

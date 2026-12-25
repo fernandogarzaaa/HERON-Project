@@ -124,6 +124,10 @@ impl Cron {
     }
 }
 
+#[path = "schedule_words.rs"]
+mod words;
+pub use words::due_date;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct When {
     /// Cron expression if recurring, empty if one-shot.
@@ -183,16 +187,20 @@ fn local_ts(dt: NaiveDateTime) -> Result<i64> {
 /// Recognise "when something happens" expressions. Returns the stored trigger:
 /// `@file:<glob>` (a file or folder changes in the working folder), `@email:<text>` (a new email),
 /// `@calendar:<text>` (a calendar event is added) or `@message:<text>` (an incoming message).
+/// A phrase that names a web address becomes a page watch, `@page:<json>` (see [`crate::page_watch`]).
 /// Empty text means any of that kind. Otherwise the sender, title or subject must contain it.
 pub fn parse_trigger(expr: &str) -> Option<String> {
     let e = expr.trim();
+    // A web address may hold "mail" or end in ".md": it is never one of the phrases below.
+    if crate::page_watch::names_a_page(e) {
+        return crate::page_watch::parse_phrase(e)?.trigger().ok();
+    }
     // ASCII lowercasing keeps every byte offset, so `lower`'s offsets index `e` too.
     let lower = e.to_ascii_lowercase();
     let rest = lower.strip_prefix("when ").or_else(|| lower.strip_prefix("whenever "))?;
     let rest = rest.trim();
     if rest.contains("email") || rest.contains("mail arrives") {
-        let needle = rest.split_once(" from ").or_else(|| rest.split_once(" about ")).map(|(_, n)| n.trim().trim_matches(['"', '\'', '.']).to_lowercase()).unwrap_or_default();
-        return Some(format!("@email:{needle}"));
+        return Some(format!("@email:{}", event_needle(rest)));
     }
     if rest.contains("calendar") {
         return Some(format!("@calendar:{}", event_needle(rest)));
@@ -247,6 +255,9 @@ fn fmt_local(ts: i64, now: &DateTime<Local>) -> String {
 
 /// Plain description of a stored trigger, for display.
 pub fn describe_trigger(trigger: &str) -> String {
+    if let Some(watch) = crate::page_watch::Watch::of(trigger) {
+        return watch.describe();
+    }
     match trigger.split_once(':') {
         Some(("@file", "**")) => "When any file in your folder changes".into(),
         Some(("@file", glob)) => format!("When {glob} changes"),
@@ -280,7 +291,9 @@ fn days_phrase(phrase: &str) -> Option<(&'static str, NaiveTime)> {
 }
 
 pub fn parse_when(expr: &str, now: DateTime<Local>) -> Result<When> {
-    let e = expr.trim();
+    // Everyday wording ("every morning", "at 5pm", "next monday") is put into a form read below.
+    let reworded = words::plain(expr, now);
+    let e = reworded.as_deref().unwrap_or(expr).trim();
     let lower = e.to_lowercase();
 
     if let Some(rest) = lower.strip_prefix("in ") {
@@ -297,7 +310,7 @@ pub fn parse_when(expr: &str, now: DateTime<Local>) -> Result<When> {
         let cron = if let Some(t) = rest.strip_prefix("day at ").or_else(|| rest.strip_prefix("day ")).and_then(parse_time) {
             format!("{} {} * * *", t.minute(), t.hour())
         } else {
-            let d = parse_duration(rest).or_else(|| parse_duration(&format!("1 {rest}"))).ok_or_else(|| anyhow!("could not parse interval '{rest}'"))?;
+            let d = parse_duration(rest).or_else(|| parse_duration(&format!("1 {rest}"))).ok_or_else(|| anyhow!(words::every_help(rest)))?;
             let mins = d.num_minutes();
             match mins {
                 1..=59 if 60 % mins == 0 => format!("*/{mins} * * * *"),
@@ -385,7 +398,7 @@ mod tests {
     fn a_trigger_with_letters_that_grow_when_lowercased_is_parsed() {
         assert_eq!(parse_trigger("When İİİ/*.md changes").as_deref(), Some("@file:İİİ/*.md"));
         assert_eq!(parse_trigger("WHENEVER anything in İzmir changes").as_deref(), Some("@file:İzmir/**"));
-        assert_eq!(parse_trigger("when email from ÉMILE arrives").as_deref(), Some("@email:émile arrives"));
+        assert_eq!(parse_trigger("when email from ÉMILE arrives").as_deref(), Some("@email:émile"));
     }
 
     fn next(cron: &str, from: &str) -> String {
@@ -421,7 +434,10 @@ mod tests {
         assert_eq!(describe_trigger("@calendar:the dentist"), "When a calendar event about \"the dentist\" is added");
         assert_eq!(parse_trigger("when a folder changes").as_deref(), Some("@file:**"));
         assert_eq!(parse_trigger("when I get an email from Maria").as_deref(), Some("@email:maria"));
-        assert_eq!(parse_trigger("when a new email about invoices arrives").as_deref(), Some("@email:invoices arrives").map(|_| "@email:invoices arrives").map(|s| s.trim_end_matches(" arrives")).map(|_| "@email:invoices arrives"));
+        assert_eq!(parse_trigger("when a new email about invoices arrives").as_deref(), Some("@email:invoices"));
+        // A web address is a page to watch, whatever words it holds, and never a file or an email.
+        assert_eq!(parse_trigger("when https://mail.example/a.md changes").map(|t| describe_trigger(&t)).as_deref(), Some("When the page at mail.example changes"));
+        assert_eq!(parse_trigger("when https://mail.example/a.md is nice"), None);
         assert_eq!(parse_trigger("tomorrow 9:00"), None);
         assert_eq!(parse_trigger("when I feel like it"), None);
         assert_eq!(describe_trigger("@email:maria"), "When an email arrives from or about \"maria\"");

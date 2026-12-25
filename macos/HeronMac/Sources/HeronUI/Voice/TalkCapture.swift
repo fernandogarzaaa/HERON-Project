@@ -7,6 +7,7 @@ public enum TalkBlock: Equatable, Sendable {
     case microphoneDenied
     case speechDenied
     case speechUnavailable
+    case noMicrophone
 
     public var message: String {
         switch self {
@@ -16,6 +17,8 @@ public enum TalkBlock: Equatable, Sendable {
             "Heron can't use speech recognition. Turn it on in System Settings. What you say is turned into text on this Mac."
         case .speechUnavailable:
             "Speech recognition on this Mac isn't available, so Talk stays off. Nothing was recorded."
+        case .noMicrophone:
+            "This Mac has no microphone connected. Connect one, then turn Talk on again."
         }
     }
 
@@ -25,7 +28,7 @@ public enum TalkBlock: Equatable, Sendable {
             URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
         case .speechDenied:
             URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition")
-        case .speechUnavailable:
+        case .speechUnavailable, .noMicrophone:
             nil
         }
     }
@@ -33,7 +36,7 @@ public enum TalkBlock: Equatable, Sendable {
     public var actionTitle: String? {
         switch self {
         case .microphoneDenied, .speechDenied: "System Settings"
-        case .speechUnavailable: nil
+        case .speechUnavailable, .noMicrophone: nil
         }
     }
 }
@@ -147,9 +150,13 @@ public final class VoiceStore {
         microphoneIsOn && lastVerdict?.isOwner != true ? LiveVoiceSession.outsideContentLine : nil
     }
 
+    /// The echo canceller is off on purpose, to leave a headset at music quality: nothing went wrong.
+    public var sparesHeadset: Bool { echoProblem == SharedAudioEngine.headsetSpared }
+
     /// Said while Talk listens without the echo canceller: Heron's own voice reaches the microphone at full strength.
     public var echoLine: String? {
-        echoProblem.map { "Echo cancelling is off (\($0)), so Talk may hear Heron's own voice." }
+        if sparesHeadset { return "Heron listens through the Mac's own microphone, so your headset keeps its sound quality." }
+        return echoProblem.map { "Echo cancelling is off (\($0)), so Talk may hear Heron's own voice." }
     }
 
     public func toggle() async {
@@ -219,7 +226,7 @@ public final class VoiceStore {
                 block = nil
             } catch {
                 end()
-                block = .speechUnavailable
+                block = error as? VoiceSessionError == .noMicrophone ? .noMicrophone : .speechUnavailable
             }
         case .microphoneDenied:
             end()

@@ -8,6 +8,7 @@ struct AgentsView: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
     @State private var pendingArchive: NamedAgent?
+    @State private var showsHeronsWork = false
     /// Models to pick from for the provider chosen in the editor. Any other name can be typed.
     @State private var offeredModels: [String] = []
 
@@ -49,6 +50,7 @@ struct AgentsView: View {
             if model.settings.voiceListing == nil { await model.settings.loadVoice() }
         }
         .modifier(SharingSheets(store: model.jobs))
+        .sheet(isPresented: $showsHeronsWork) { WorkSheet(title: "How Heron works", client: store.client, target: .agent(NamedAgent.defaultID)) }
         .confirmationDialog(archiveTitle, isPresented: Binding(get: { pendingArchive != nil }, set: { if !$0 { pendingArchive = nil } }),
                             titleVisibility: .visible) {
             Button("Archive", role: .destructive) {
@@ -164,6 +166,7 @@ struct AgentsView: View {
                 Text(modelNote)
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
+            WorkFields(store: store.work)
             VoicePickers(voice: Bindable(store).draftVoice,
                          options: VoiceOptions(listing: model.settings.voiceListing),
                          onPreview: previewAction,
@@ -174,6 +177,7 @@ struct AgentsView: View {
                 Button("Cancel") { store.cancelEdit() }.buttonStyle(HButtonStyle(.secondary))
             }
         }
+        .task(id: store.editingID) { if let id = store.editingID { await store.work.load(.agent(id)) } }
         .task(id: store.draftAccount) { offeredModels = await model.teams.models(for: store.draftAccount) }
         .onChange(of: desktop) { _, mode in store.draftCeiling = store.draftCeiling.clamped(to: mode) }
         .heronCard()
@@ -211,7 +215,11 @@ struct AgentsView: View {
                 .disabled(model.call.isOn || model.call.isConnecting)
                 .help("Talk with \(agent.name) out loud")
                 .accessibilityLabel("Call \(agent.name)")
-            if !agent.isDefault {
+            if agent.isDefault {
+                Button("Work…") { showsHeronsWork = true }
+                    .buttonStyle(HButtonStyle(.secondary))
+                    .help("Who leads \(agent.name)'s work, and when it counts as done")
+            } else {
                 VStack(alignment: .trailing, spacing: Spacing.s2) {
                     Button("Edit") { store.beginEdit(agent, desktop: desktop) }.buttonStyle(HButtonStyle(.secondary))
                     Button("Share…") { Task { await share(agent) } }.buttonStyle(HButtonStyle(.secondary)).disabled(model.jobs.isBusy)

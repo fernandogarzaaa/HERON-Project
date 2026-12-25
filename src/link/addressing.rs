@@ -16,9 +16,13 @@ use std::sync::Mutex;
 /// A hands-free transcript that starts within this long after Heron went quiet needs no name.
 pub const FOLLOW_UP_MS: i64 = 8_000;
 
-/// A transcript is Heron's echo when at least this share of its words, in percent, appear in one of
-/// the last sentences it said. A transcript contained in one of them is the 100% case.
+/// A transcript is Heron's echo when at least this share of its words, in percent, appear in the
+/// last sentences it said. A transcript contained in one of them is the 100% case.
 pub const ECHO_SHARE_PERCENT: usize = 80;
+
+/// How long after a sentence its echo may still start: the room, wireless speakers and the microphone
+/// each add a little. Speech that starts later is someone answering.
+pub const ECHO_TAIL_MS: i64 = 500;
 
 /// How many spoken sentences are kept.
 pub const KEEP: usize = 3;
@@ -140,18 +144,17 @@ pub fn stop_command(text: &str, names: &[String]) -> Option<Stop> {
     Stop::parse(&wake::plain(text)).or_else(|| names.iter().filter_map(|name| wake::strip_prefix(name, text)).find_map(|rest| Stop::parse(&wake::plain(&rest))))
 }
 
-/// Whether `text` is one of the `played` sentences coming back through the microphone: at least
-/// [`ECHO_SHARE_PERCENT`] of its words appear in one of them. Case, punctuation and spacing do not
-/// matter. A transcript with no words is not an echo of anything.
+/// Whether `text` is the `played` sentences coming back through the microphone: at least
+/// [`ECHO_SHARE_PERCENT`] of its words appear in them, taken together, because one phrase can hold
+/// several sentences in a row. Case, punctuation and spacing do not matter. A transcript with no
+/// words is not an echo of anything.
 pub fn is_echo(text: &str, played: &[Played]) -> bool {
     let heard: Vec<String> = wake::words(text).into_iter().map(|(word, _)| word).collect();
     if heard.is_empty() {
         return false;
     }
-    played.iter().any(|sentence| {
-        let said: Vec<String> = wake::words(&sentence.text).into_iter().map(|(word, _)| word).collect();
-        heard.iter().filter(|word| said.contains(word)).count() * 100 >= heard.len() * ECHO_SHARE_PERCENT
-    })
+    let said: Vec<String> = played.iter().flat_map(|sentence| wake::words(&sentence.text)).map(|(word, _)| word).collect();
+    heard.iter().filter(|word| said.contains(word)).count() * 100 >= heard.len() * ECHO_SHARE_PERCENT
 }
 
 /// Whether an utterance starting at `start_ms` follows Heron's playback, which ended at
@@ -161,14 +164,21 @@ fn follows_playback(start_ms: i64, last_playback_end_ms: Option<i64>) -> bool {
     last_playback_end_ms.is_some_and(|end| (0..=FOLLOW_UP_MS).contains(&start_ms.saturating_sub(end)))
 }
 
+/// Whether `heard` was said while `sentence` played, or right after it.
+fn could_be_echo(heard: &super::verdict::Span, sentence: &Played) -> bool {
+    heard.end >= sentence.start_ms && heard.start <= sentence.end_ms.saturating_add(ECHO_TAIL_MS)
+}
+
 /// Screen one spoken transcript. `names` are what may start it to address the agent (its name, its
 /// call names, the configured wake phrase) and `played` is what Heron last said.
 ///
 /// Both sources: a stop command is matched first, from any voice and during playback, and is exempt
 /// from the echo drop. Hands-free (`desk`) transcripts then pass, in this order:
-/// 1. the echo drop;
+/// 1. the echo drop: anything that overlaps Heron's own voice, since the microphone hears both, and
+///    what sounds like the sentences that played meanwhile or just before;
 /// 2. addressing: kept only when it starts with one of `names`, and then only what follows the name
-///    goes on, or when it starts within [`FOLLOW_UP_MS`] after Heron finished speaking.
+///    goes on, or when it starts within [`FOLLOW_UP_MS`] after Heron finished speaking and no other
+///    app was playing sound.
 ///
 /// Talk is deliberate, so a Talk turn is neither dropped as echo nor needs a name.
 pub fn screen(input: &UtteranceInput, names: &[String], played: &[Played]) -> Screened {
@@ -182,7 +192,8 @@ pub fn screen(input: &UtteranceInput, names: &[String], played: &[Played]) -> Sc
     if wake::words(&input.text).is_empty() {
         return Screened::Dropped(Dropped::Unaddressed);
     }
-    if is_echo(&input.text, played) {
+    let played: Vec<Played> = played.iter().filter(|sentence| could_be_echo(&input.utterance, sentence)).cloned().collect();
+    if input.overlaps_playback || is_echo(&input.text, &played) {
         return Screened::Dropped(Dropped::Echo);
     }
     // Of the names that start it, the longest: "Heron two, hi" is for "Heron two", not "Heron".
@@ -190,7 +201,7 @@ pub fn screen(input: &UtteranceInput, names: &[String], played: &[Played]) -> Sc
     match named {
         Some(rest) if rest.is_empty() => Screened::Dropped(Dropped::Unaddressed),
         Some(rest) => Screened::Forward(rest),
-        None if follows_playback(input.utterance.start, input.last_playback_end_ms) => Screened::Forward(input.text.clone()),
+        None if !input.others_playing && follows_playback(input.utterance.start, input.last_playback_end_ms) => Screened::Forward(input.text.clone()),
         None => Screened::Dropped(Dropped::Unaddressed),
     }
 }
@@ -248,7 +259,25 @@ mod tests {
     }
 
     fn said_text(text: &str) -> Played {
-        Played { text: text.into(), start_ms: 0, end_ms: 1 }
+        // While the turn of `passing` is spoken.
+        let during = passing(Source::Desk).utterance;
+        Played { text: text.into(), start_ms: during.start - 300, end_ms: during.end }
+    }
+
+    #[test]
+    fn an_answer_that_repeats_the_question_is_heard() {
+        let start = passing(Source::Desk).utterance.start;
+        let asked = |ended: i64| [Played { text: "Shall I send it now or later?".into(), start_ms: ended - 2_000, end_ms: ended }];
+        for (ended_before, echo) in [(-1_000, true), (0, true), (ECHO_TAIL_MS, true), (ECHO_TAIL_MS + 1, false), (3_000, false), (FOLLOW_UP_MS, false)] {
+            let ended = start - ended_before;
+            let screened = screen(&heard("later", Source::Desk, Some(ended.min(start))), &names(), &asked(ended));
+            assert_eq!(screened, if echo { Screened::Dropped(Dropped::Echo) } else { Screened::Forward("later".into()) }, "{ended_before} ms");
+        }
+        // Hours later the words mean nothing, so a name is all it takes.
+        assert_eq!(screen(&desk("Heron, send it now"), &names(), &asked(start - 7_200_000)), Screened::Forward("send it now".into()));
+        // What was said before Heron spoke is no echo of it.
+        let before = [Played { text: "Send it later.".into(), start_ms: start + 60_000, end_ms: start + 61_000 }];
+        assert_eq!(screen(&desk("Heron, send it"), &names(), &before), Screened::Forward("send it".into()));
     }
 
     /// A passing turn with `text` and `source`, and Heron's playback last ending at `last_end`.
@@ -363,6 +392,40 @@ mod tests {
         // A huge or reversed clock does not wrap around into the window.
         assert_eq!(screen(&heard("hi", Source::Desk, Some(i64::MIN)), &names(), &[]), dropped);
         assert_eq!(screen(&heard("hi", Source::Desk, Some(i64::MAX)), &names(), &[]), dropped);
+    }
+
+    #[test]
+    fn several_sentences_in_one_phrase_are_still_echo() {
+        let played = [said_text("Mango is ready."), said_text("You have an urgent email from Dana."), said_text("Your meeting starts soon.")];
+        let phrase = "Mango is ready you have an urgent email from Dana your meeting starts soon";
+        assert_eq!(screen(&desk(phrase), &names(), &played), Screened::Dropped(Dropped::Echo));
+        assert_eq!(screen(&desk("Mango, what did she write about?"), &names(), &played), Screened::Forward("what did she write about?".into()));
+    }
+
+    #[test]
+    fn words_over_herons_own_voice_are_dropped_except_a_stop() {
+        let mut input = desk("Heron, open the door");
+        input.overlaps_playback = true;
+        assert_eq!(screen(&input, &names(), &[]), Screened::Dropped(Dropped::Echo));
+        input.text = "Heron, stop".into();
+        assert_eq!(screen(&input, &names(), &[]), Screened::Stop(Stop::Stop));
+        // Talk is deliberate, and the margin around playback alone drops nothing: people answer fast.
+        let mut talk = heard("open the door", Source::Talk, None);
+        talk.overlaps_playback = true;
+        assert_eq!(screen(&talk, &names(), &[]), Screened::Forward("open the door".into()));
+        let mut quick = heard("yes please", Source::Desk, Some(NOW - 3_000 - 100));
+        quick.heron_speaking = true;
+        assert_eq!(screen(&quick, &names(), &[]), Screened::Forward("yes please".into()));
+    }
+
+    #[test]
+    fn a_follow_up_needs_a_name_while_another_app_plays() {
+        let mut input = heard("open the door", Source::Desk, Some(NOW - 3_000 - 1_000));
+        assert_eq!(screen(&input, &names(), &[]), Screened::Forward("open the door".into()));
+        input.others_playing = true;
+        assert_eq!(screen(&input, &names(), &[]), Screened::Dropped(Dropped::Unaddressed));
+        input.text = "Heron, open the door".into();
+        assert_eq!(screen(&input, &names(), &[]), Screened::Forward("open the door".into()));
     }
 
     #[test]

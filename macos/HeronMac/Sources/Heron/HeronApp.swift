@@ -6,21 +6,23 @@ import HeronUI
 /// The app's runtime: the bundled core, and the client that follows it across restarts.
 ///
 /// `HERON_PREVIEW=1` runs on `PreviewCoreClient` instead, for working on the screens without a core binary
-/// (`swift run Heron`). Anything else is the real thing: `CoreClient` over `CoreProcess`.
+/// (`swift run Heron`, debug builds only). Anything else is the real thing: `CoreClient` over `CoreProcess`.
 @MainActor
 final class Runtime {
     let client: any CoreClientProtocol
     let process: CoreProcess?
 
     init(environment: [String: String] = ProcessInfo.processInfo.environment) {
+        #if DEBUG
         if environment["HERON_PREVIEW"] == "1" {
             client = PreviewCoreClient(pace: .milliseconds(450))
             process = nil
-        } else {
-            let process = CoreProcess(launch: .bundled(environment: environment), pidFile: HeronHome.corePidFile())
-            self.process = process
-            client = ManagedCoreClient(process: process)
+            return
         }
+        #endif
+        let process = CoreProcess(launch: .bundled(environment: environment), pidFile: HeronHome.corePidFile())
+        self.process = process
+        client = ManagedCoreClient(process: process)
     }
 
     /// Starts the core and feeds its status to the model (the banners and the "core stopped" card).
@@ -44,11 +46,13 @@ final class Runtime {
                     VMHost.shared.coreChanged(endpoint)
                     model.coreStatus = .restarted; model.dismissedRestartBanner = false
                     model.chat.coreWentAway()
+                    model.quick.chat.coreWentAway()
                 case .stopped(let details):
                     ComputerUseApp.coreStopped()
                     VMHost.shared.coreStopped()
                     model.coreStatus = .stopped(details: details)
                     model.chat.coreWentAway()
+                    model.quick.chat.coreWentAway()
                 }
             }
         }
@@ -66,23 +70,34 @@ struct HeronApp: App {
     /// Sparkle, when this build carries a public update key (AppUpdates.swift).
     private let updates: AppUpdates?
     private let showPill: ShowPillPanel
+    private let quickPanel: QuickPanel
+    private let callPanel: IncomingCallPanel
 
     init() {
         let runtime = Runtime()
         let poster = UserNotificationPoster()
-        let model = AppModel(client: runtime.client, preferences: DisplayPreferences(defaults: HeronHome.defaults()), notifier: poster, watchProbe: SystemWatchProbe(), showProbe: SystemShowProbe(),
-                             urlOpener: URLOpener { NSWorkspace.shared.open($0) })
+        let model = AppModel(client: runtime.client, preferences: DisplayPreferences(defaults: HeronHome.defaults()), notifier: poster, watchProbe: SystemWatchProbe(),
+                             showProbe: SystemShowProbe(), quickSource: SystemQuickSource(), callDesk: SystemCallDesk(), urlOpener: URLOpener { NSWorkspace.shared.open($0) }, keepWorkingSystem: MacKeepWorking())
         poster?.onOffer = { id, answer in Task { await model.answerNotification(suggestion: id, answer) } }
         runtime.start(model: model)
         TalkHotKeyInstaller.install { Task { await model.voice.toggle() } }
+        callPanel = IncomingCallPanel(model: model)
         _model = State(initialValue: model)
         updates = AppUpdates.startIfConfigured()
         showPill = ShowPillPanel(store: model.show)
+        quickPanel = QuickPanel(model: model)
+    }
+
+    /// Without the menu bar item, closing the window quits the app. So it stays while Heron keeps working, whatever the
+    /// preference says, and the preference is left as it was.
+    private var menuBarShown: Binding<Bool> {
+        Binding(get: { model.preferences.showMenuBarExtra || model.keepWorking.isOn },
+                set: { if !model.keepWorking.isOn { model.preferences.showMenuBarExtra = $0 } })
     }
 
     var body: some Scene {
         Window("Heron", id: "main") {
-            RootView(model: model)
+            RootView(model: model).modifier(MainWindowOpener(panel: quickPanel))
         }
         .defaultSize(width: 1180, height: 760)
         .commands {
@@ -94,7 +109,7 @@ struct HeronApp: App {
             SettingsView(model: model)
         }
 
-        MenuBarExtra(isInserted: Bindable(model.preferences).showMenuBarExtra) {
+        MenuBarExtra(isInserted: menuBarShown) {
             MenuBarContent(model: model)
         } label: {
             Image(nsImage: MenuBarIcon.image(waiting: model.waitingCount > 0, link: model.link.status, watching: model.watch.isWatching, showing: model.show.isShowing))

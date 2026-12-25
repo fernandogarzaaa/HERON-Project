@@ -80,6 +80,7 @@ struct TodayView: View {
                     Text(today.greeting(now: now)).font(HeronFont.large).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
                     Text(today.subtitle(now: now)).foregroundStyle(theme.ink2)
                 }
+                RecapRow(model: model)
                 AskBar(model: model)
                 OffersPanel(model: model)
                 SetupLeftoversPanel(model: model)
@@ -202,7 +203,7 @@ struct TodayView: View {
     private func finish(_ task: DueTask) async {
         guard await model.finishDueTask(task.id) else { await model.today.load(); return }
         if !reduceMotion {
-            withAnimation(Motion.std) { _ = finished.insert(task.id) }
+            withAnimation(Motion.spring) { _ = finished.insert(task.id) }
             lake.catchFish()
             try? await Task.sleep(for: .seconds(1))
         }
@@ -231,6 +232,11 @@ struct InboxView: View {
                     .disabled(inbox.unreadCount == 0)
             }
             .padding(.horizontal, Spacing.s4).padding(.vertical, Spacing.s2)
+            if let problem = inbox.approvals.error ?? inbox.readError {
+                Text(problem).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Spacing.s4).padding(.bottom, Spacing.s2)
+            }
             Rectangle().fill(theme.hairline).frame(height: 1)
             if inbox.isEmpty && !inbox.loadState.isLoading {
                 EmptyStateView(title: "Nothing waiting for you",
@@ -299,10 +305,10 @@ struct InboxView: View {
     @ViewBuilder private var detail: some View {
         switch inbox.selection {
         case .parked(let id):
-            if let p = inbox.approvals.parked.first(where: { $0.id == id }) { HScroll { parkedDetail(p) } } else { placeholder }
+            if let p = inbox.approvals.parked.first(where: { $0.id == id }) { HScroll { ParkedApprovalCard(item: p, model: model).padding(Spacing.s6) } } else { placeholder }
         case .live(let id):
             if let r = inbox.approvals.live.first(where: { $0.id == id }) {
-                ApprovalSheetView(request: r, avatarStyle: model.preferences.avatarStyle, agentName: model.agentName) { decision in
+                ApprovalSheetView(request: r, avatarStyle: model.preferences.avatarStyle, agentName: model.agentName, passwords: model.passwords) { decision in
                     Task { await inbox.approvals.answer(r, decision) }
                 }.padding(Spacing.s6)
             } else { placeholder }
@@ -323,46 +329,6 @@ struct InboxView: View {
 
     private var placeholder: some View {
         Text("Choose something from the list.").foregroundStyle(theme.ink3).frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private func parkedDetail(_ p: ParkedApproval) -> some View {
-        let request = p.asRequest
-        return VStack(alignment: .leading, spacing: Spacing.s4) {
-            HStack(alignment: .firstTextBaseline, spacing: Spacing.s2) {
-                Text(ApprovalCopy.title(request)).font(HeronFont.title2).foregroundStyle(theme.ink)
-                if p.tainted { OutsideContentChip() }
-            }
-            Text("Heron wanted to do this at \(Fmt.time(p.timestamp)) during “\(p.origin)”. Nobody was here to answer, so it skipped this step and carried on.")
-                .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
-            Text(p.detail.isEmpty ? p.summary : p.detail).font(HeronFont.mono).foregroundStyle(theme.ink)
-                .frame(maxWidth: .infinity, alignment: .leading).padding(Spacing.s3)
-                .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(theme.raised)).textSelection(.enabled)
-            ApprovalCardFacts(tool: p.tool, summary: p.summary, detail: p.detail, risk: p.risk, tainted: p.tainted)
-            VStack(alignment: .leading, spacing: Spacing.s2) {
-                ForEach(Array(ApprovalCopy.impact(request).enumerated()), id: \.offset) { _, line in
-                    Label(line.text, systemImage: line.symbol).foregroundStyle(theme.ink)
-                }
-                if ApprovalCopy.isIncomplete(request) { Label(ApprovalCopy.incompleteLine, systemImage: "scissors").foregroundStyle(theme.danger) }
-                if p.tainted {
-                    Label(ApprovalCopy.taintedLine(request), systemImage: "globe").foregroundStyle(theme.outside)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            HStack {
-                Button("Dismiss") { Task { await inbox.approvals.answerParked(p, .dismiss) } }.buttonStyle(HButtonStyle(.secondary))
-                Button(approveTitle(p)) { Task { await inbox.approvals.answerParked(p, .approve) } }
-                    .buttonStyle(HButtonStyle(p.isHighRisk ? .danger : .primary))
-                Button("Open “\(p.origin)”") { Task { await model.openConversation(p.sessionID) } }.buttonStyle(HButtonStyle(.link))
-            }
-            Text("Approving runs this one step now, with the job's permissions. It doesn't change what the job may do next time.")
-                .font(HeronFont.callout).foregroundStyle(theme.ink3)
-        }
-        .padding(Spacing.s6)
-    }
-
-    private func approveTitle(_ p: ParkedApproval) -> String {
-        let name = ApprovalCopy.primaryTitle(p.asRequest)
-        return name == "Allow" ? "Approve" : "Approve and \(name.lowercased())"
     }
 
     private func suggestionDetail(_ s: Suggestion) -> some View {
@@ -387,6 +353,65 @@ struct InboxView: View {
                     .buttonStyle(HButtonStyle(.primary))
             }
         }.padding(Spacing.s6)
+    }
+}
+
+/// Everything about one approval nobody was there to answer, and the buttons that answer it. Inbox and the recap share it, so
+/// neither can show less of it than the other.
+struct ParkedApprovalCard: View {
+    let item: ParkedApproval
+    let model: AppModel
+    /// Answers it in place of the approvals list, where the page keeps track of the answer.
+    var onAnswer: ((ParkedAction) -> Void)?
+    @Environment(\.heronTheme) private var theme
+
+    var body: some View {
+        let request = item.asRequest
+        VStack(alignment: .leading, spacing: Spacing.s4) {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.s2) {
+                Text(ApprovalCopy.title(request)).font(HeronFont.title2).foregroundStyle(theme.ink)
+                if item.tainted { OutsideContentChip() }
+            }
+            Text(verbatim: "Heron wanted to do this at \(Fmt.time(item.timestamp)) during “\(item.origin)”. Nobody was here to answer, so it skipped this step and carried on.")
+                .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            Text(item.detail.isEmpty ? item.summary : item.detail).font(HeronFont.mono).foregroundStyle(theme.ink)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(Spacing.s3)
+                .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(theme.raised)).textSelection(.enabled)
+            ApprovalCardFacts(tool: item.tool, summary: item.summary, detail: item.detail, risk: item.risk, tainted: item.tainted)
+            VStack(alignment: .leading, spacing: Spacing.s2) {
+                ForEach(Array(ApprovalCopy.impact(request).enumerated()), id: \.offset) { _, line in
+                    Label(line.text, systemImage: line.symbol).foregroundStyle(theme.ink)
+                }
+                if ApprovalCopy.isIncomplete(request) { Label(ApprovalCopy.incompleteLine, systemImage: "scissors").foregroundStyle(theme.danger) }
+                if item.tainted {
+                    Label(ApprovalCopy.taintedLine(request), systemImage: "globe").foregroundStyle(theme.outside)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            HStack {
+                Button("Dismiss") { answer(.dismiss) }.buttonStyle(HButtonStyle(.secondary))
+                Button(approveTitle) { answer(.approve) }
+                    .buttonStyle(HButtonStyle(item.isHighRisk ? .danger : .primary))
+                Button {
+                    Task {
+                        // Opened from Inbox, a recap that still waits to be read stays unread.
+                        if model.recap.isOpen { await model.recap.close() }
+                        await model.openConversation(item.sessionID)
+                    }
+                } label: { Text(verbatim: "Open “\(item.origin)”") }.buttonStyle(HButtonStyle(.link))
+            }
+            Text("Approving runs this one step now, with the job's permissions. It doesn't change what the job may do next time.")
+                .font(HeronFont.callout).foregroundStyle(theme.ink3)
+        }
+    }
+
+    private func answer(_ action: ParkedAction) {
+        if let onAnswer { onAnswer(action) } else { Task { await model.approvals.answerParked(item, action) } }
+    }
+
+    private var approveTitle: String {
+        let name = ApprovalCopy.primaryTitle(item.asRequest)
+        return name == "Allow" ? "Approve" : "Approve and \(name.lowercased())"
     }
 }
 
@@ -432,7 +457,10 @@ struct MemoryView: View {
                     Button("Undo") { Task { await memory.undoForget() } }.buttonStyle(HButtonStyle(.link))
                 }
                 .padding(Spacing.s3).background(theme.raised).transition(.opacity)
-                .task(id: m.id) { try? await Task.sleep(for: .seconds(5)); memory.clearUndo() }
+                .task(id: [m.id, memory.failedUndos]) {
+                    do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                    memory.clearUndo()
+                }
             }
         }
     }
@@ -493,6 +521,9 @@ struct MemoryView: View {
                 }
             } else {
                 Text(m.content).foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
+                if checking, let old = m.corrects {
+                    Text("Confirming replaces “\(old)”").font(HeronFont.sub).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                }
                 HStack(spacing: Spacing.s2) {
                     if checking { HTag("Not used until you confirm", tone: .waiting) }
                     Text(sourceLine(m, checking: checking)).font(HeronFont.sub).foregroundStyle(theme.ink3)
@@ -540,12 +571,16 @@ struct TasksView: View {
                                              actionTitle: "Add a task") { Task { await tasks.add() } }) {
             let now = Date()
             VStack(alignment: .leading, spacing: Spacing.s5) {
+                if let problem = tasks.actionError {
+                    Text(problem).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                }
                 VStack(alignment: .leading, spacing: Spacing.s2) {
                     SectionLabel("Yours")
                     RowGroup {
                         ForEach(Array(tasks.yours.enumerated()), id: \.element.id) { i, t in
                             if i > 0 { RowDivider() }
                             taskRow(t, now: now)
+                            TaskArtifacts(taskID: t.id, model: model)
                         }
                         if !tasks.yours.isEmpty { RowDivider() }
                         HStack {
@@ -569,6 +604,7 @@ struct TasksView: View {
                                     Spacer()
                                     HTag("Working", tone: .accent)
                                 }.padding(.horizontal, Spacing.s4).padding(.vertical, 10)
+                                TaskArtifacts(taskID: t.id, model: model)
                             }
                         }
                     }
@@ -622,6 +658,7 @@ struct SchedulesView: View {
     @Environment(\.heronTheme) private var theme
     @State private var showsRecipes = false
     @State private var showsTrigger = false
+    @State private var showsPageWatch = false
 
     private var schedules: SchedulesStore { model.schedules }
 
@@ -634,6 +671,9 @@ struct SchedulesView: View {
         .sheet(isPresented: $showsTrigger, onDismiss: { Task { await schedules.load() } }) {
             IntelligenceTriggerView(client: model.client)
         }
+        .sheet(isPresented: $showsPageWatch, onDismiss: { Task { await schedules.load() } }) {
+            PageWatchSheet(client: model.client)
+        }
         .sheet(isPresented: $showsRecipes, onDismiss: { Task { await schedules.load() } }) {
             RecipesView(store: model.recipes, onDone: { showsRecipes = false })
         }
@@ -642,11 +682,11 @@ struct SchedulesView: View {
     private var header: some View {
         HStack {
             Spacer()
+            Button("Watch a page…") { showsPageWatch = true }.help("Hear when a web page changes or a price drops.")
             Button("Event trigger…") { showsTrigger = true }
-            Button("Recipes…") { showsRecipes = true }
+            Button("Recipes…") { showsRecipes = true }.help("Import a shared automation, or start from an example.")
         }
         .buttonStyle(HButtonStyle(.secondary))
-        .help("Import a shared automation, or start from an example.")
         .padding(.horizontal, Spacing.s4).padding(.vertical, Spacing.s2)
     }
 
@@ -658,7 +698,21 @@ struct SchedulesView: View {
             VStack(alignment: .leading, spacing: Spacing.s5) {
                 Text("Things Heron does at a set time or when something happens, while Heron is running. Scheduled runs can read and search, and change nothing unless you allow more.")
                     .foregroundStyle(theme.ink2)
+                if let problem = schedules.actionError {
+                    Text(problem).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                }
                 group("Active", schedules.active)
+                if !schedules.pages.isEmpty {
+                    VStack(alignment: .leading, spacing: Spacing.s2) {
+                        SectionLabel("Web pages")
+                        RowGroup {
+                            ForEach(Array(schedules.pages.enumerated()), id: \.element.id) { i, s in
+                                if i > 0 { RowDivider() }
+                                if let page = s.page { PageWatchRow(model: model, schedule: s, page: page) }
+                            }
+                        }
+                    }
+                }
                 group("Held", schedules.held)
             }
         }
@@ -832,7 +886,21 @@ struct ActivityView: View {
             }
             .padding(.horizontal, Spacing.s4).padding(.vertical, Spacing.s2)
             Rectangle().fill(theme.hairline).frame(height: 1)
-            ScreenScaffold(loading: activity.loadState.isLoading, failure: activity.loadState.failureText, isEmpty: activity.isEmpty,
+            if activity.filter == .changes {
+                ChangesTimeline(store: model.changes)
+                    .task(id: activity.generation) { await model.changes.load() }
+            } else {
+                actions
+            }
+        }
+        .task(id: activity.generation) { await activity.load() }
+        .sheet(isPresented: $showsAskRules) {
+            AskRulesSheet(store: model.askRules, onDone: { showsAskRules = false })
+        }
+    }
+
+    private var actions: some View {
+            ScreenScaffold(loading: activity.loadState.isLoading, failure: activity.failure, isEmpty: activity.isEmpty,
                            empty: emptyState) {
                 VStack(alignment: .leading, spacing: 0) {
                     if activity.filter == .network {
@@ -851,11 +919,6 @@ struct ActivityView: View {
                     }
                 }
             }
-            .task(id: activity.generation) { await activity.load() }
-        }
-        .sheet(isPresented: $showsAskRules) {
-            AskRulesSheet(store: model.askRules, onDone: { showsAskRules = false })
-        }
     }
 
     private var emptyState: EmptyStateView {

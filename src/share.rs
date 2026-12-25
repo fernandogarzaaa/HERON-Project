@@ -623,6 +623,7 @@ pub fn add(store: &Store, file: &str, check: &str, name: Option<&str>, now: i64)
                 identity: who,
                 look: look(&bot.look),
                 borrowed: true,
+                harness: None,
             };
             crate::agents::save(store, &agent)?;
             all.extend(bot.jobs.iter().map(|j| entry(j, Some(id.clone()))));

@@ -58,6 +58,18 @@ pub fn agent_plist(binary: &Path, log: &Path, home: &Path) -> String {
     )
 }
 
+/// The largest the login item's log may be when it starts.
+const LOG_LIMIT: u64 = 5 * 1024 * 1024;
+
+/// Empties the login item's log once it has grown too large. launchd appends to it and never trims it.
+pub fn trim_log(log: &Path) {
+    if std::fs::metadata(log).is_ok_and(|m| m.is_file() && m.len() > LOG_LIMIT) {
+        if let Err(e) = std::fs::OpenOptions::new().write(true).open(log).and_then(|f| f.set_len(0)) {
+            eprintln!("heron: {} could not be emptied: {e}", log.display());
+        }
+    }
+}
+
 pub fn plist_path(agents_dir: &Path) -> PathBuf {
     agents_dir.join(format!("{LABEL}.plist"))
 }
@@ -185,6 +197,20 @@ pub fn bootout(plist: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_log_that_grew_too_large_is_emptied() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("daemon.log");
+        trim_log(&log);
+        assert!(!log.exists());
+        std::fs::write(&log, "short").unwrap();
+        trim_log(&log);
+        assert_eq!(std::fs::read(&log).unwrap(), b"short");
+        std::fs::File::create(&log).unwrap().set_len(LOG_LIMIT + 1).unwrap();
+        trim_log(&log);
+        assert_eq!(std::fs::metadata(&log).unwrap().len(), 0);
+    }
 
     #[test]
     fn a_heron_with_its_own_data_folder_leaves_the_login_item_alone() {

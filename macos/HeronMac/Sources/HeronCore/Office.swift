@@ -11,6 +11,12 @@ public enum OfficeRequest: Sendable, Equatable {
     case describe(agent: String, words: String, from: AgentLook? = nil)
     /// Saves a look. nil puts back the agent's first one.
     case wear(agent: String, AgentLook?)
+    /// The office as its owner arranged it.
+    case room
+    /// Saves how the office is arranged: a plan as JSON (`OfficePlanner.brief`).
+    case arrange(plan: Data)
+    /// Asks the owner's model to turn words into a change to the room `plan`. Saves nothing.
+    case redecorate(words: String, plan: Data)
 
     var wire: (method: String, path: String, body: IntelligenceJSON?) {
         switch self {
@@ -21,8 +27,13 @@ public enum OfficeRequest: Sendable, Equatable {
             if let base { body["look"] = base.json }
             return ("POST", Self.path(agent) + "/describe", .object(body))
         case let .wear(agent, look): return ("POST", Self.path(agent), .object(["look": look?.json ?? .null]))
+        case .room: return ("GET", "/office/room", nil)
+        case let .arrange(plan): return ("POST", "/office/room", .object(["plan": Self.json(plan)]))
+        case let .redecorate(words, plan): return ("POST", "/office/room/describe", .object(["words": .string(words), "plan": Self.json(plan)]))
         }
     }
+
+    private static func json(_ data: Data) -> IntelligenceJSON { (try? JSONDecoder().decode(IntelligenceJSON.self, from: data)) ?? .null }
 
     private static func path(_ agent: String) -> String {
         "/looks/" + (agent.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")
@@ -30,8 +41,10 @@ public enum OfficeRequest: Sendable, Equatable {
 
     /// A model may need a while to answer.
     var timeout: TimeInterval? {
-        if case .describe = self { return 180 }
-        return nil
+        switch self {
+        case .describe, .redecorate: return 180
+        default: return nil
+        }
     }
 }
 
@@ -77,6 +90,28 @@ public struct DescribedLook: Sendable, Equatable, Decodable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         look = try c.decode(AgentLook.self, forKey: .look)
+        note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+    }
+}
+
+/// `GET` and `POST /api/office/room`: how the office is arranged, for `OfficePlanner` to read.
+public struct ArrangedOffice: Sendable, Decodable {
+    public var plan: IntelligenceJSON
+    public var data: Data { (try? JSONEncoder().encode(plan)) ?? Data("null".utf8) }
+}
+
+/// A change to the room made from the owner's words. Nothing is saved yet.
+public struct DescribedRoom: Sendable, Decodable {
+    /// For `OfficePlanner.apply`. null when there is nothing to change.
+    public var change: IntelligenceJSON
+    /// What could not be done as asked, in words. Empty when everything could.
+    public var note: String
+
+    private enum CodingKeys: String, CodingKey { case change, note }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        change = try c.decodeIfPresent(IntelligenceJSON.self, forKey: .change) ?? .null
         note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
     }
 }

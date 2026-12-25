@@ -51,6 +51,9 @@ enum Cmd {
         /// Work in a new copy of this git project, so the project itself does not change
         #[arg(long, conflicts_with = "session")]
         copy: bool,
+        /// Start the copy from this branch, here or on the project's remote
+        #[arg(long, requires = "copy", value_name = "BRANCH")]
+        from: Option<String>,
     },
     /// Copies of a project that conversations work in: see, save, bring in, publish, throw away
     Copy {
@@ -78,7 +81,13 @@ enum Cmd {
         /// token, and exit when stdin closes
         #[arg(long)]
         print_endpoint: bool,
+        /// For a Heron that stays on, on a Linux server: this computer only, a link that survives a
+        /// restart, and no start without a sandbox and an encrypted vault. See `heron link`
+        #[arg(long, conflicts_with = "print_endpoint")]
+        server: bool,
     },
+    /// Print the private link to a Heron started with `heron serve --server`
+    Link,
     /// Run only the scheduler (reminders and recurring jobs)
     Daemon,
     /// Create a starter config file
@@ -133,7 +142,7 @@ enum Cmd {
         #[command(subcommand)]
         action: MeetingCmd,
     },
-    /// Pair Slack, Discord, iMessage or WhatsApp with this Mac
+    /// Pair Slack, Discord or Teams with this computer
     Channel {
         #[command(subcommand)]
         action: ChannelCmd,
@@ -150,6 +159,15 @@ enum Cmd {
     },
     /// Show recent outbound network destinations
     Egress,
+    /// Show what Heron changed in the last 30 days, and take changes back
+    Changes {
+        /// Take back the change with this number (repeat for more)
+        #[arg(long, value_name = "NUMBER")]
+        undo: Vec<i64>,
+        /// Show only what can be taken back now
+        #[arg(long)]
+        undoable: bool,
+    },
     /// Put back the files one run wrote or edited
     UndoRun {
         /// The run's id
@@ -346,12 +364,10 @@ enum MeetingCmd {
 
 #[derive(Subcommand)]
 enum ChannelCmd {
-    /// Show a pairing code, or name the only iMessage handle
+    /// Show a pairing code
     Pair {
-        /// slack, discord, imessage or whatsapp
+        /// slack, discord or teams
         surface: String,
-        /// For iMessage, the handle (an email or phone number)
-        handle: Option<String>,
     },
     /// Which of those chats is paired
     Status,
@@ -543,7 +559,7 @@ fn terminal_sink() -> EventSink {
                 newline_if_needed(&mut out);
                 let _ = writeln!(out, "{}", st.dim(&format!("  {n}")));
             }
-            Event::Usage(_) | Event::MessageTaken { .. } => {}
+            Event::Usage(_) | Event::MessageTaken { .. } | Event::Card(_) => {}
             Event::Model { name, why } => {
                 let _ = writeln!(out, "{}", st.dim(&format!("  model: {name} ({why})")));
             }
@@ -792,7 +808,7 @@ async fn show_code(app: &App, cfg: &Config, hosts: &[String], code: &str, until:
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
     let port = port.context("Heron isn't running here, or can't open its door for phones. Start it with `heron serve`, then pair again")?;
-    let link = ph::link(hosts, port, &heron::server_tls::phone_fingerprint(&cfg.server, &cfg.home)?, code);
+    let link = ph::link(hosts, port, &heron::server_tls::phone_fingerprint(&cfg.server, &cfg.home)?, code, ph::room(&app.store, ph::relay(&cfg.server))?.as_ref());
     let picture = qrcode::QrCode::with_error_correction_level(&link, qrcode::EcLevel::L)
         .map_err(|e| anyhow::anyhow!("the code can't be drawn: {e}"))?
         .render::<qrcode::render::unicode::Dense1x2>()
@@ -834,7 +850,7 @@ async fn turn(app: &App, agent: &Agent, session: &mut Session, input: &str) -> R
     // What another Heron on this home granted or revoked since the last turn applies to this one.
     app.reload_rules();
     let result = tokio::select! {
-        r = agent.run_turn(session, input, &sink) => r,
+        r = heron::llm::standby::run(heron::llm::standby::Rule { attended: true, ..Default::default() }, agent.run_turn(session, input, &sink)) => r,
         _ = tokio::signal::ctrl_c() => {
             println!("\n{}", style().dim("  stopped"));
             return Ok(String::new());
@@ -876,7 +892,7 @@ async fn repl(app: Arc<App>, mut session: Session) -> Result<()> {
     let st = style();
     let cfg = app.cfg();
     let agent = app.agent(Arc::new(TerminalApprover));
-    println!("{} — {} · mode: {} · {}", st.bold(&cfg.agent.name), cfg.llm.model, app.policy.mode().name(), app.workspace.display());
+    println!("{} — {} · mode: {} · {}", st.bold(&cfg.agent.name), cfg.llm.model, if app.policy.unrestricted() { "unrestricted, nothing asks and commands run without the sandbox" } else { app.policy.mode().name() }, app.workspace.display());
     for s in &app.mcp_status {
         println!("{}", st.dim(&format!("  mcp {s}")));
     }
@@ -928,6 +944,7 @@ async fn repl(app: Arc<App>, mut session: Session) -> Result<()> {
                 "mode" => match Mode::parse(arg) {
                     Ok(m) => {
                         app.policy.set_mode(m);
+                        app.policy.set_unrestricted(false);
                         println!("{}", st.dim(&format!("  mode: {}", m.name())));
                     }
                     Err(e) => println!("{}", st.red(&e.to_string())),
@@ -957,7 +974,7 @@ async fn repl(app: Arc<App>, mut session: Session) -> Result<()> {
         let done = turn(&app, &agent, &mut session, input).await;
         drop(asked);
         if let Err(e) = done {
-            println!("{}", st.red(&format!("error: {e:#}")));
+            println!("{}", st.red(&format!("error: {}", heron::llm::explain::for_user(&format!("{e:#}")))));
         }
     }
     let _ = rl.save_history(&history);
@@ -1187,6 +1204,9 @@ fn restore(cfg: &Config, file: &std::path::Path) -> Result<()> {
     if let Some(previous) = previous {
         println!("What was there before is kept at {}", previous.display());
     }
+    if !heron::store::Store::open(&cfg.db_path())?.conversations_open() {
+        println!("The conversations in this copy cannot be read here: their text was encrypted with the key of another computer or another Heron folder. Everything else in it works. To bring conversations along, make the copy there with: heron backup --move");
+    }
     println!("If Heron was running during this, close and reopen it.");
     Ok(())
 }
@@ -1370,7 +1390,7 @@ async fn main() {
     heron::tools::dev_server::kill_all();
     heron::browser::shutdown().await; // never leave a browser running behind us
     if let Err(e) = outcome {
-        eprintln!("{}", style().red(&format!("error: {e:#}")));
+        eprintln!("{}", style().red(&format!("error: {}", heron::llm::explain::for_user(&format!("{e:#}")))));
         std::process::exit(1);
     }
 }
@@ -1387,6 +1407,7 @@ async fn run_standalone(cfg: &Config, command: &Cmd) -> Option<Result<()>> {
         Cmd::Restore { file } if heron::backup_file::is_backup_file(file) => restore_moved(cfg, file),
         Cmd::Restore { file } => restore(cfg, file),
         Cmd::Providers => providers(cfg).await,
+        Cmd::Link => link(cfg),
         Cmd::CrashReports { action } => crash_reports_cmd(cfg, action.as_ref().unwrap_or(&CrashReportsCmd::List)).await,
         Cmd::Service { action } => service_cmd(cfg, action),
         Cmd::Eval { neural } => {
@@ -1439,7 +1460,7 @@ fn meeting_cmd(app: &App, action: MeetingCmd) -> Result<()> {
 fn channel_cmd(app: &App, action: ChannelCmd) -> Result<()> {
     match action {
         ChannelCmd::Status => {
-            for surface in [Surface::Slack, Surface::Discord, Surface::Imessage, Surface::Whatsapp] {
+            for surface in [Surface::Slack, Surface::Discord, Surface::Teams] {
                 match channel_pair::paired(&app.store, surface) {
                     Some(who) => println!("{:<10} paired  {}", surface.name(), who.chat_id),
                     None => println!("{:<10} not paired", surface.name()),
@@ -1447,17 +1468,8 @@ fn channel_cmd(app: &App, action: ChannelCmd) -> Result<()> {
             }
             Ok(())
         }
-        ChannelCmd::Pair { surface, handle } => {
-            let Some(surface) = Surface::parse(&surface) else { bail!("say slack, discord, imessage or whatsapp") };
-            if surface == Surface::Imessage {
-                let Some(handle) = handle else { bail!("name the iMessage handle: heron channel pair imessage you@icloud.com") };
-                channel_pair::pair_imessage(&app.store, &handle)?;
-                println!("iMessage is paired with {handle}. Heron reads and sends only that handle.");
-                return Ok(());
-            }
-            if handle.is_some() {
-                bail!("{} pairs with a code, not a handle", surface.name());
-            }
+        ChannelCmd::Pair { surface } => {
+            let Some(surface) = Surface::parse(&surface) else { bail!("say slack, discord or teams") };
             let code = channel_pair::issue_code(&app.store, surface)?;
             println!("Send this code from the {} chat you want paired. It lasts five minutes.", surface.name());
             println!("{code}");
@@ -1501,10 +1513,7 @@ fn bot_cmd(app: &App, action: BotCmd) -> Result<()> {
             }
             let mut secrets = vec![];
             for name in surface.secrets() {
-                eprint!("{name}: ");
-                let mut line = String::new();
-                std::io::stdin().read_line(&mut line)?;
-                secrets.push((*name, line.trim().to_string()));
+                secrets.push((*name, secret_line(name)?));
             }
             bot::connect(store, &cfg, surface, &secrets, &settings)?;
             println!("{} is connected and still off. Next: heron bot pair {0} (or allow), then heron bot on {0}", surface.name());
@@ -1596,6 +1605,36 @@ fn service_cmd(cfg: &Config, action: &ServiceCmd) -> Result<()> {
     }
 }
 
+/// A server is on the internet and works while nobody watches, so what is optional on a desk is not here.
+fn ready_for_server(cfg: &Config) -> Result<()> {
+    use heron::{file_vault, sandbox};
+    cfg.ensure_home()?;
+    if sandbox::active(cfg) == sandbox::Kind::None {
+        bail!("Heron does not run as a server without a sandbox for its commands. On Debian or Ubuntu, install bubblewrap (packaging/server/setup.sh does this), and do not set the sandbox to off.");
+    }
+    #[cfg(target_os = "linux")]
+    sandbox::fit_for_server()?;
+    if cfg!(target_os = "linux") {
+        let Some(key) = file_vault::key_file() else {
+            bail!("Heron does not run as a server without an encrypted vault for its keys. Set {} (packaging/server/setup.sh does this).", file_vault::KEY_FILE_ENV);
+        };
+        file_vault::FileVault::open(&cfg.home, &key)?.check()?;
+    }
+    Ok(())
+}
+
+/// `heron link`: the address and token of the Heron on this server.
+fn link(cfg: &Config) -> Result<()> {
+    if !cfg.home.join("server.token").exists() {
+        bail!("No Heron has run here with `heron serve --server` yet.");
+    }
+    let port = cfg.server.port;
+    println!("http://127.0.0.1:{port}/?token={}", heron::server::kept_token(&cfg.home)?);
+    println!("\nKeep this link private. It opens on this server only. To use it from your own computer, leave this running there:");
+    println!("  ssh -N -L {port}:127.0.0.1:{port} you@this-server");
+    Ok(())
+}
+
 /// `heron backup [--to <file>]`.
 fn backup(cfg: &Config, to: Option<&std::path::Path>) -> Result<()> {
     cfg.ensure_home()?;
@@ -1603,6 +1642,7 @@ fn backup(cfg: &Config, to: Option<&std::path::Path>) -> Result<()> {
     let saved = store.backup(to)?;
     println!("Saved a copy of Heron's data to {}", saved.display());
     println!("It holds everything in the database. Settings and saved keys are separate files and are not in it.");
+    println!("The text of conversations in it can only be read on this computer, in this Heron folder. To take Heron to another computer, use: heron backup --move");
     println!("To go back to it later: heron restore \"{}\"", saved.display());
     Ok(())
 }
@@ -1677,12 +1717,23 @@ impl Drop for HiddenTyping {
     }
 }
 
+/// A bot's token or password: typed unseen in a terminal, or read from what is piped in.
+fn secret_line(name: &str) -> Result<String> {
+    use std::io::IsTerminal;
+    if std::io::stdin().is_terminal() {
+        return Ok(read_hidden(name)?.trim().to_string());
+    }
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(line.trim().to_string())
+}
+
 /// One line from the terminal, not shown while it is typed.
 fn read_hidden(ask: &str) -> Result<Zeroizing<String>> {
     eprint!("{ask}: ");
     let mut line = Zeroizing::new(String::new());
     let read = {
-        let _hidden = HiddenTyping::start().context("the terminal cannot hide what you type; set HERON_BACKUP_PASSWORD")?;
+        let _hidden = HiddenTyping::start().context("the terminal cannot hide what you type")?;
         std::io::stdin().read_line(&mut line)
     };
     eprintln!();
@@ -1769,6 +1820,9 @@ async fn real_main() -> Result<()> {
     }
     let mut cfg = finish_restore(cfg, load)?;
 
+    if matches!(command, Cmd::Serve { server: true, .. }) {
+        ready_for_server(&cfg)?;
+    }
     let uses_app_folder = matches!(command, Cmd::Serve { .. } | Cmd::Daemon | Cmd::McpServe);
     let workspace = match cli.workspace {
         Some(w) => w,
@@ -1785,6 +1839,7 @@ async fn real_main() -> Result<()> {
         cfg.mcp.servers.clear(); // acting as a server: do not spawn our own MCP clients
     }
     let app = Arc::new(App::build(cfg, workspace).await?);
+    app.share();
     if matches!(command, Cmd::Chat { .. } | Cmd::Run { .. }) {
         ensure_risk_notice(&app)?;
     }
@@ -1801,7 +1856,7 @@ async fn real_main() -> Result<()> {
             };
             repl(app, session).await
         }
-        Cmd::Run { prompt, session, copy } => {
+        Cmd::Run { prompt, session, copy, from } => {
             let mut text = prompt.join(" ");
             if !std::io::stdin().is_terminal() {
                 let mut piped = String::new();
@@ -1818,7 +1873,7 @@ async fn real_main() -> Result<()> {
                 None => Session::create(&app.store, "")?,
             };
             if copy {
-                let (made, uncommitted) = heron::project_copy::create(&app.store, &app.cfg(), &session.id, &app.workspace, &heron::util::preview(&text, 40))?;
+                let (made, uncommitted) = heron::project_copy::create_from(&app.store, &app.cfg(), &session.id, &app.workspace, &heron::util::preview(&text, 40), from.as_deref())?;
                 app.store.set_session_title(&session.id, &heron::util::preview(&text, 60))?;
                 eprintln!("Working in a copy: {}\nConversation {}. See its changes with `heron copy show {}`.", made.path.display(), session.id, &session.id[..8]);
                 if uncommitted > 0 {
@@ -1831,8 +1886,14 @@ async fn real_main() -> Result<()> {
         Cmd::Computer { action } => computers(&app, action.unwrap_or(ComputerCmd::List)).await,
         Cmd::Phone { action } => phones(&app, action.unwrap_or(PhoneCmd::List)).await,
         Cmd::Copy { action } => project_copies(&app, action.unwrap_or(CopyCmd::List)),
-        Cmd::Serve { port, no_open, print_endpoint } => {
+        Cmd::Serve { port, no_open, print_endpoint, server } => {
             let cfg = app.cfg();
+            if server {
+                let started = heron::server::start_server(app.clone(), port.unwrap_or(cfg.server.port)).await?;
+                // The link holds the token, and a server keeps this output in its log.
+                println!("Heron is running on port {}. For its private link, run: heron link", started.port);
+                return started.task.await?;
+            }
             if print_endpoint {
                 // The Mac app's core: loopback whatever the config says, a free port, the app
                 // attached to show notifications, and one line on stdout for the app to read
@@ -1860,9 +1921,11 @@ async fn real_main() -> Result<()> {
             }
         }
         Cmd::Daemon => {
+            heron::service::trim_log(&app.cfg().home.join("daemon.log"));
             app.own_background_work(); // before anything runs; the loop says so if another Heron already does
             println!("Heron scheduler running (jobs use '{}' mode). Ctrl-C to stop.", app.cfg().permissions.daemon_mode);
             tokio::spawn(app.clone().observer_loop());
+            tokio::spawn(app.clone().page_watch_loop());
             if heron::telegram::spawn_if_configured(&app) {
                 println!("Phone connection (Telegram) is on.");
             }
@@ -1916,6 +1979,35 @@ async fn real_main() -> Result<()> {
                 }
             }
             println!("\nSet limits in the app (Usage), or daily_token_limit / monthly_token_limit under [agent] in the config file.");
+            Ok(())
+        }
+        Cmd::Changes { undo, undoable } => {
+            use heron::changes::{self, State};
+            if !undo.is_empty() {
+                let taken = changes::undo(&app.cfg(), &app.store, &undo)?;
+                for t in &taken {
+                    match &t.why {
+                        None => println!("took back change {}", t.id),
+                        Some(why) => println!("left change {} alone: {why}", t.id),
+                    }
+                }
+                if taken.iter().any(|t| !t.undone) {
+                    std::process::exit(1);
+                }
+                return Ok(());
+            }
+            let page = changes::list(&app.cfg(), &app.store, &changes::Ask { limit: 50, undoable, ..Default::default() })?;
+            if page.changes.is_empty() {
+                println!("{}", if undoable { "nothing to take back" } else { "Heron has changed nothing in the last 30 days" });
+            }
+            for c in page.changes {
+                let state = match c.state {
+                    State::Available => format!("heron changes --undo {}", c.row.id),
+                    State::Undone(_) => "taken back".into(),
+                    State::Blocked(why) | State::Never(why) => why,
+                };
+                println!("{}  {}\n  {state}", fmt_ts(c.row.ts), c.title);
+            }
             Ok(())
         }
         Cmd::UndoRun { run_id, restore_anyway } => {
@@ -1997,7 +2089,7 @@ async fn real_main() -> Result<()> {
             // The rules are reloaded before each call, so a revoke or a "never" on another core holds.
             heron::mcp::serve_app(tokio::io::BufReader::new(tokio::io::stdin()), tokio::io::stdout(), &app, &ctx).await
         }
-        Cmd::Init | Cmd::Doctor { .. } | Cmd::Providers | Cmd::Eval { .. } | Cmd::Backup { .. } | Cmd::Restore { .. } | Cmd::Service { .. } | Cmd::CrashReports { .. } => unreachable!(),
+        Cmd::Init | Cmd::Doctor { .. } | Cmd::Providers | Cmd::Eval { .. } | Cmd::Backup { .. } | Cmd::Restore { .. } | Cmd::Service { .. } | Cmd::CrashReports { .. } | Cmd::Link => unreachable!(),
     }
 }
 

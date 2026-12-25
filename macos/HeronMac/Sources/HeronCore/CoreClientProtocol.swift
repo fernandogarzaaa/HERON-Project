@@ -10,8 +10,14 @@ public protocol CoreClientProtocol: Sendable {
     func teams(_ request: TeamRequest) async throws -> Data
     /// Agents in video calls (`CallRequest` names the routes).
     func calls(_ request: CallRequest) async throws -> Data
+    /// The Passwords page (`PasswordRequest` names the routes).
+    func passwords(_ request: PasswordRequest) async throws -> Data
+    /// What the bots made and keep (`ArtifactRequest` names the routes).
+    func artifacts(_ request: ArtifactRequest) async throws -> Data
     /// The agents' office and their looks.
     func office(_ request: OfficeRequest) async throws -> Data
+    /// What happened while the owner was away, and the year in numbers.
+    func recap(_ request: RecapRequest) async throws -> Data
     /// Sessions other AI tools keep on this Mac (`InheritRequest` names the routes).
     func inherit(_ request: InheritRequest) async throws -> Data
     /// Showing Heron a task once (`ShowRequest` names the routes).
@@ -20,7 +26,12 @@ public protocol CoreClientProtocol: Sendable {
     func shared(_ request: SharedRequest) async throws -> Data
     /// Conversations with their own copy of a project (`CopyRequest` names the routes). Throws `CopyRefusal` when the core refuses.
     func copies(_ request: CopyRequest) async throws -> Data
+    func work(_ request: WorkRequest) async throws -> Data
+    /// What Heron changed, and taking it back (`ChangeRequest` names the routes).
+    func changes(_ request: ChangeRequest) async throws -> Data
     func phones(_ request: PhoneRequest) async throws -> Data
+    /// Calls from Heron to the owner (`/api/ring`), and when it may make them.
+    func incomingCalls(_ request: IncomingCallRequest) async throws -> Data
     /// Connected apps and plugins (`/api/apps`, `/api/plugins`).
     func plugins(_ request: PluginsRequest) async throws -> Data
     /// One encrypted file that carries Heron to another Mac (`MoveBackupRequest` names the routes).
@@ -69,6 +80,8 @@ public protocol CoreClientProtocol: Sendable {
 
     // Mode and pause
     func setMode(_ mode: PermissionMode) async throws                        // POST /api/mode
+    /// `POST /api/unrestricted`: only after the owner read what it does and proved it's them.
+    func setUnrestricted(_ on: Bool) async throws
     func setPaused(_ paused: Bool) async throws                              // POST /api/pause
 
     // Today and inbox
@@ -85,6 +98,8 @@ public protocol CoreClientProtocol: Sendable {
     func addMemory(content: String, kind: String, source: String, confirmed: Bool) async throws -> Int  // POST /api/memories
     func confirmMemory(id: Int) async throws                                 // POST /api/memories/{id}/confirm
     func deleteMemory(id: Int) async throws                                  // DELETE /api/memories/{id}
+    /// `POST /api/memories/{id}/restore`: puts back the memory deleted last, as it was. `CoreError.notFound` when the core no longer has it.
+    func restoreMemory(id: Int) async throws
     /// `POST /api/memories/{id}/revise {"content"}`: new wording that keeps the memory's standing (one still waiting for the
     /// owner keeps waiting). The old wording is kept as history. Returns the id of the current row.
     func reviseMemory(id: Int, content: String) async throws -> Int          // POST /api/memories/{id}/revise
@@ -101,6 +116,9 @@ public protocol CoreClientProtocol: Sendable {
     /// `GET /api/schedules/{id}/runs?limit=`: the newest runs first, each with the conversation it wrote to (nil once deleted).
     func scheduleRuns(id: Int, limit: Int) async throws -> [ScheduleRun]
     func setScheduleEnabled(id: Int, enabled: Bool) async throws             // POST /api/schedules/{id}
+    func deleteSchedule(id: Int) async throws                                // DELETE /api/schedules/{id}
+    func lookAtPage(url: String) async throws -> PagePreview                 // POST /api/page-watches/look
+    func addPageWatch(_ draft: PageWatchDraft) async throws                  // POST /api/page-watches
     // Recipes: shareable automation templates. Import needs a dry run's `check` and saves the automation off,
     // with no permissions.
     func recipes() async throws -> [RecipeSummary]                           // GET /api/recipes
@@ -148,7 +166,9 @@ public protocol CoreClientProtocol: Sendable {
     // Settings
     func settings() async throws -> CoreSettings                             // GET /api/settings
     func setUnattendedSubscription(_ allowed: Bool) async throws             // POST /api/settings
+    func setSwitchAccounts(_ on: Bool) async throws                          // POST /api/settings
     /// `conversations_expire_after_days`: 0, 7, 30 or 90. The core refuses any other value.
+    func setKeepWorking(_ on: Bool) async throws                             // POST /api/settings
     func setConversationsExpireAfterDays(_ days: Int) async throws           // POST /api/settings
     func setCLIModel(_ model: String) async throws                           // POST /api/settings
     /// Saves an API-key endpoint: `base_url`, `model`, and `api_key` when one is given (write-only; the core keeps it in
@@ -206,6 +226,9 @@ public protocol CoreClientProtocol: Sendable {
     func trustToolchain(since: Int?) async throws -> ToolchainStatus
     /// `POST /api/settings`: replaces the egress mode, the allowed hosts, the denied local ports and the repeat limit.
     func setSandbox(egress: String, hosts: [String], denyPorts: [Int], maxRepeats: Int) async throws
+    /// `POST /api/settings`: the folders besides the working folder. The core refuses one it can't work in, with its reason.
+    func setWorkFolders(_ folders: [String]) async throws
+    func setAskOutsideSandbox(_ on: Bool) async throws
 
     // Speech
     /// `GET /api/voices`: the engines (with whether each can speak and why not) and the voices to pick from.
@@ -214,6 +237,8 @@ public protocol CoreClientProtocol: Sendable {
     func voicePacks() async throws -> VoicePackListing
     /// `POST /api/voices/packs`: starts one. The core checks every file before it keeps it, and refuses a second download.
     func downloadVoices(_ want: VoiceWant) async throws -> VoicePackListing
+    /// `POST /api/voices/packs/remove`: a voice that an agent speaks with stays.
+    func removeVoices(_ want: VoiceWant) async throws -> VoicePackListing
     /// `DELETE /api/voices/packs`: voices that already arrived stay.
     func cancelVoiceDownload() async throws
     /// `GET /api/voice/speak?text=&agent_id=`: `text` (at most 2,000 characters) as 16-bit signed little-endian mono PCM at
@@ -337,6 +362,10 @@ public extension CoreClientProtocol {
         throw CoreError.failed("This client does not have an office.")
     }
 
+    func recap(_ request: RecapRequest) async throws -> Data {
+        throw CoreError.failed("This client keeps no recap.")
+    }
+
     func setSpending(_ change: SpendingChange) async throws -> UsageReport {
         throw CoreError.failed("This client does not keep spending limits.")
     }
@@ -349,8 +378,16 @@ public extension CoreClientProtocol {
     func releaseWaiting(sessionID: String, id: String, when: WaitingMessage.When) async throws { throw CoreError.notFound }
     func removeWaiting(sessionID: String, id: String) async throws -> String { throw CoreError.notFound }
 
+    func passwords(_ request: PasswordRequest) async throws -> Data {
+        throw CoreError.failed("This client does not support saved passwords.")
+    }
+
     func calls(_ request: CallRequest) async throws -> Data {
         throw CoreError.failed("This client does not support video calls.")
+    }
+
+    func artifacts(_ request: ArtifactRequest) async throws -> Data {
+        throw CoreError.failed("This client keeps no artifacts.")
     }
 
     func inherit(_ request: InheritRequest) async throws -> Data {
@@ -368,6 +405,14 @@ public extension CoreClientProtocol {
         throw CoreError.failed("This client does not support project copies.")
     }
 
+    func work(_ request: WorkRequest) async throws -> Data {
+        throw CoreError.failed("This client can't choose who leads the work.")
+    }
+
+    func changes(_ request: ChangeRequest) async throws -> Data {
+        throw CoreError.failed("This client can't list what Heron changed.")
+    }
+
     func moveBackup(_ request: MoveBackupRequest) async throws -> Data {
         throw CoreError.failed("This client does not support backups.")
     }
@@ -378,6 +423,9 @@ public extension CoreClientProtocol {
 
     func phones(_ request: PhoneRequest) async throws -> Data {
         throw CoreError.failed("This client can't pair phones.")
+    }
+    func incomingCalls(_ request: IncomingCallRequest) async throws -> Data {
+        throw CoreError.failed("This client can't be called.")
     }
 }
 

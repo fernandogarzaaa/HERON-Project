@@ -18,7 +18,26 @@ public enum Classifier {
         "archive", "move", "forward", "export", "upload", "invite", "leave", "block", "approve", "decline", "buy", "purchase",
         "pay", "order", "checkout", "confirm", "submit", "transfer", "publish", "post", "share", "unshare", "sign", "accept",
         "agree", "subscribe", "unsubscribe", "install", "uninstall", "format", "don't save",
+        "ok", "yes", "continue", "proceed", "done", "finish", "allow", "apply", "quit", "log out", "call", "dial", "merge", "run",
+        "join", "donate", "book now", "reserve", "restore", "restart", "shut down", "unfriend", "unfollow",
+        // The same for apps in German, French, Spanish, Italian, Portuguese and Dutch.
+        "senden", "absenden", "abschicken", "löschen", "entfernen", "verwerfen", "ersetzen", "leeren", "verschieben", "kaufen",
+        "bezahlen", "bestellen", "bestätigen", "überweisen", "veröffentlichen", "teilen", "akzeptieren", "zustimmen", "installieren",
+        "ja", "weiter", "fertig", "erlauben", "beenden", "abmelden",
+        "envoyer", "supprimer", "effacer", "vider", "remplacer", "déplacer", "acheter", "payer", "commander", "confirmer", "valider",
+        "publier", "partager", "accepter", "installer", "oui", "continuer", "terminer", "autoriser", "quitter", "déconnexion",
+        "enviar", "eliminar", "borrar", "vaciar", "reemplazar", "mover", "comprar", "pagar", "pedir", "confirmar", "publicar",
+        "compartir", "aceptar", "instalar", "transferir", "sí", "continuar", "permitir", "salir", "cerrar sesión",
+        "invia", "elimina", "cancella", "svuota", "sostituisci", "sposta", "acquista", "compra", "paga", "ordina", "conferma",
+        "pubblica", "condividi", "accetta", "installa", "sì", "continua", "consenti", "esci",
+        "excluir", "apagar", "esvaziar", "substituir", "encomendar", "partilhar", "compartilhar", "aceitar", "sim", "sair",
+        "verzenden", "versturen", "verwijderen", "wissen", "vervangen", "verplaatsen", "kopen", "betalen", "bevestigen", "publiceren",
+        "delen", "accepteren", "installeren", "doorgaan", "toestaan", "afmelden",
     ]
+
+    /// The only buttons in a sheet or dialog that go ahead without a card.
+    public static let safeDialogButtons: Set<String> = ["cancel", "close", "back", "not now", "later", "don't allow", "help", "show details", "hide details",
+                                                        "learn more", "abbrechen", "annuler", "cancelar", "annulla", "annuleren"]
 
     public static let pressableRoles: Set<String> = ["AXButton", "AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXCheckBox",
                                                     "AXRadioButton", "AXRow"]
@@ -50,6 +69,11 @@ public enum Classifier {
         return isText && contains(e.names, anyOf: securePhrases)
     }
 
+    /// Whether the text has a letter outside the Latin script. The word lists can't read those.
+    static func isUnreadable(_ text: String) -> Bool {
+        text.unicodeScalars.contains { $0.value > 0x24F && $0.properties.isAlphabetic && !(0x1E00...0x1EFF).contains($0.value) }
+    }
+
     /// The element's class. `extraWords` are the owner's own irreversible words (CQ8).
     public static func classify(_ e: ElementInfo, extraWords: [String] = []) -> ElementClass {
         if isSecure(e) { return .secureField }
@@ -58,13 +82,22 @@ public enum Classifier {
             return e.role == "AXButton" && spaced(e.names) == " cancel " ? .plain : .irreversible
         }
         if e.role == "AXLink" { return .irreversible }
-        if pressableRoles.contains(e.role) {
-            if e.names.trimmingCharacters(in: .whitespaces).isEmpty { return .irreversible }
-            if contains(e.names, anyOf: irreversiblePhrases + extraWords) { return .irreversible }
-            return .plain
-        }
         if textRoles.contains(e.role) { return .textInput }
-        return .plain
+        let isControl = pressableRoles.contains(e.role)
+        // Web and custom views put a press on groups, images and text, so the action counts as much as the role.
+        guard isControl || e.actions.contains(AXAction.press.rawValue) else { return .plain }
+        // A disclosure triangle only shows or hides rows, and it never has a label.
+        if e.role == "AXDisclosureTriangle" { return .plain }
+        // Pressable text says what it does in its value. A checkbox's value is only its state.
+        let names = isControl || !e.names.isEmpty ? e.names : e.value
+        if names.trimmingCharacters(in: .whitespaces).isEmpty { return .irreversible }
+        // The buttons of a sheet or dialog answer a question the label alone doesn't show.
+        if e.inDialog, e.role == "AXButton" || !isControl {
+            let label = [e.label, e.description, names].first { !$0.isEmpty } ?? ""
+            let safe = safeDialogButtons.contains(spaced(label).trimmingCharacters(in: .whitespaces)) && !contains(names, anyOf: extraWords)
+            return safe ? .plain : .irreversible
+        }
+        return contains(names, anyOf: irreversiblePhrases + extraWords) || isUnreadable(names) ? .irreversible : .plain
     }
 
     /// Services menu items can run the owner's shell-script Quick Actions: refused, not carded.

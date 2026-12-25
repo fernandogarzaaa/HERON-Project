@@ -182,6 +182,7 @@ struct PreviewData {
     /// `GET /api/schedules/{id}/runs`, by schedule id.
     var scheduleRuns: [Int: [ScheduleRun]] = [:]
     var conversationsExpireAfterDays = 0
+    var keepWorking = false
     var audit: [AuditEntry] = []
     var egressLog: [EgressEntry] = []
     /// Named agents other than Heron, who is always listed and is not stored here.
@@ -223,6 +224,7 @@ struct PreviewData {
     var connections: [ConnectionInfo] = []
     var usage = UsageReport(days: [], monthTokens: 0)
     var allowSubscriptionUnattended = false
+    var switchAccounts = true
     var cliModel = ""
     /// The API-key endpoint (`[llm] base_url`, `model`), as a fresh core has it.
     var baseURL = "https://openrouter.ai/api/v1"
@@ -241,6 +243,9 @@ struct PreviewData {
         "objects.githubusercontent.com", "release-assets.githubusercontent.com", "pypi.org", "files.pythonhosted.org", "registry.npmjs.org",
     ]
     var denyLocalPorts: [Int] = []
+    var workFolders: [String] = []
+    var askOutsideSandbox = false
+    var unrestricted = false
     var maxRepeats = 4
     var toolchain = ToolchainStatus(state: .trusted)
     var toolchainTrustRequests: [Int?] = []
@@ -255,6 +260,7 @@ struct PreviewData {
     var voiceListing = PreviewData.sampleVoices
     var voicePacks = [PreviewData.sampleVoicePacks]
     var voiceWants: [VoiceWant] = []
+    var voiceRemovals: [VoiceWant] = []
     var voiceCancels = 0
     /// What `GET /api/voice/speak` answers (a test hook), and every request and played report it took.
     var speech = PreviewSpeech.pcm([Data(count: 4_800)])

@@ -513,7 +513,10 @@ impl Host for DryHost {
 
 /// Run the filled recipe with nothing real behind it, and check its schedule.
 pub async fn dry_run(filled: &Filled) -> Result<(RunRecord, String)> {
-    when_of(&filled.when)?;
+    // The import itself is off and takes no room. Turning it on counts the watches.
+    if let When::Trigger(trigger) = when_of(&filled.when)? {
+        crate::page_watch::check_address(&trigger).await?;
+    }
     Ok((crate::workflow::run(&DryHost, &filled.workflow, Some("(dry run)")).await, filled.check()))
 }
 
@@ -543,8 +546,8 @@ pub fn import(app: &App, filled: &Filled, check: &str) -> Result<i64> {
     let workflow = opts.store_with(&filled.workflow)?;
     let id = match when_of(&filled.when)? {
         When::Trigger(trigger) => {
-            if trigger.starts_with("@email") && app.cfg().sources.email.is_none() {
-                bail!("connect your email first, then this recipe can react to new messages");
+            if let Some(why) = crate::sources::trigger_problem(&app.cfg(), &app.store, &trigger) {
+                bail!("{why}");
             }
             app.store.add_automation_off(&filled.name, &trigger, None, &workflow, NO_GRANTS)?
         }
@@ -744,6 +747,16 @@ args = { url = "[[url]]" }
             let (_, check) = dry_run(&filled).await.unwrap();
             let id = import(&app, &filled, &check).unwrap();
             assert_eq!(app.store.kv_get(&format!("seen:{id}")).as_deref(), Some("0:1"), "{when}: off, with its steps, from the first moment");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_recipe_cannot_watch_a_page_inside_the_owners_network() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app_in(dir.path()).await;
+        for (when, ok) in [("when http://192.168.0.1/ changes", false), ("when https://shop.example/ changes", true)] {
+            let r = Recipe::parse(&json!({"recipe": 1, "name": "R", "when": when, "steps": [{"id": "s", "do": "notify", "text": "hi"}]}).to_string()).unwrap();
+            assert_eq!(dry_run(&r.fill(&values(&[]), &app.tools.names()).unwrap()).await.is_ok(), ok, "{when}");
         }
     }
 

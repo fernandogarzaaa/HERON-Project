@@ -11,6 +11,8 @@ pub struct Task {
     pub priority: i64,
     pub due: Option<String>,
     pub created_at: i64,
+    /// When it was last finished. Kept when it is opened again.
+    pub done_at: Option<i64>,
     /// Who is doing it: "user" or "heron".
     pub owner: String,
     /// Its words may come from outside content, and the owner has not written or confirmed them. They
@@ -51,7 +53,12 @@ impl Store {
     }
 
 
-    fn mark_task(db: &Connection, id: i64, outside: bool) -> Result<()> {
+    pub(super) fn task_marked(db: &Connection, id: i64) -> Result<bool> {
+        Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM kv WHERE k=?)", [outside_key(id)], |r| r.get(0))?)
+    }
+
+
+    pub(super) fn mark_task(db: &Connection, id: i64, outside: bool) -> Result<()> {
         if outside {
             db.execute("INSERT OR REPLACE INTO kv(k,v) VALUES (?,'1')", [outside_key(id)])?;
         } else {
@@ -70,11 +77,11 @@ impl Store {
     pub fn list_tasks(&self, status: Option<&str>) -> Result<Vec<Task>> {
         let db = self.read();
         let mut st = db.prepare(
-            "SELECT id, title, notes, status, priority, due, created_at, owner, EXISTS(SELECT 1 FROM kv WHERE k='task-outside:' || tasks.id) FROM tasks WHERE (?1 IS NULL OR status=?1)
+            "SELECT id, title, notes, status, priority, due, created_at, owner, EXISTS(SELECT 1 FROM kv WHERE k='task-outside:' || tasks.id), done_at FROM tasks WHERE (?1 IS NULL OR status=?1)
              ORDER BY status='done', priority, COALESCE(due,'9999'), id",
         )?;
         let v = st
-            .query_map(params![status], |r| Ok(Task { id: r.get(0)?, title: r.get(1)?, notes: r.get(2)?, status: r.get(3)?, priority: r.get(4)?, due: r.get(5)?, created_at: r.get(6)?, owner: r.get(7)?, outside: r.get(8)? }))?
+            .query_map(params![status], |r| Ok(Task { id: r.get(0)?, title: r.get(1)?, notes: r.get(2)?, status: r.get(3)?, priority: r.get(4)?, due: r.get(5)?, created_at: r.get(6)?, owner: r.get(7)?, outside: r.get(8)?, done_at: r.get(9)? }))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(v)
     }
@@ -84,7 +91,7 @@ impl Store {
         let db = self.db();
         let n = db.execute(
             "UPDATE tasks SET title=COALESCE(?2,title), notes=COALESCE(?3,notes), status=COALESCE(?4,status),
-             priority=COALESCE(?5,priority), due=COALESCE(?6,due),
+             priority=COALESCE(?5,priority), due=CASE WHEN ?6 IS NULL THEN due ELSE NULLIF(?6,'') END,
              done_at=CASE WHEN ?4='done' THEN ?7 ELSE done_at END WHERE id=?1",
             params![id, title.map(one_line), notes, status, priority, due, now_ts()],
         )?;
@@ -123,6 +130,7 @@ impl Store {
             if !pinned { Self::delete_session_in(&tx, &session)?; }
         }
         tx.execute("DELETE FROM tasks WHERE id=?", [id])?;
+        crate::changes::row_deleted(&tx, crate::store::RowTable::Tasks, id)?;
         Self::mark_task(&tx, id, false)?;
         tx.commit()?;
         Ok(Some(removed))

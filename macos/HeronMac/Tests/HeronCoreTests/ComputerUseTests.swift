@@ -65,6 +65,17 @@ final class FakeCardSurface: CardSurface {
     }
 }
 
+/// Presses Stop while the ghost cursor is on its way.
+final class StoppingOverlay: DriverOverlay, @unchecked Sendable {
+    private let book: PermitBook
+    private(set) var moved = false
+    init(book: PermitBook) { self.book = book }
+    func willAct(on frame: CGRect, bundleID: String) async {
+        moved = true
+        _ = book.endAny()
+    }
+}
+
 enum Fixture {
     static let notes = "com.apple.Notes"
 
@@ -169,6 +180,38 @@ final class ComputerUseTests: XCTestCase {
         XCTAssertEqual(Classifier.classify(Fixture.el(1, "AXButton", "Cancel", inFilePanel: true)), .plain)
     }
 
+    func test_aPressCountsWhateverTheRole() {
+        XCTAssertEqual(Classifier.classify(Fixture.el(1, "AXGroup", "Send")), .irreversible)
+        XCTAssertEqual(Classifier.classify(Fixture.el(1, "AXStaticText", "", value: "Delete chat")), .irreversible)
+        XCTAssertEqual(Classifier.classify(Fixture.el(1, "AXImage", "")), .irreversible)
+        XCTAssertEqual(Classifier.classify(Fixture.el(1, "AXGroup", "Packing list")), .plain)
+        XCTAssertEqual(Classifier.classify(Fixture.el(1, "AXStaticText", "Send", actions: [])), .plain)
+        XCTAssertEqual(Classifier.classify(Fixture.el(1, "AXDisclosureTriangle", "")), .plain)
+        XCTAssertEqual(Classifier.classify(Fixture.el(1, "AXTextArea", "Send a message")), .textInput)
+    }
+
+    func test_otherLanguagesAreCarded() {
+        for label in ["Senden", "Löschen", "Supprimer", "Eliminar", "Invia", "Verwijderen", "送信", "删除", "Удалить", "OK", "Continue"] {
+            XCTAssertEqual(Classifier.classify(Fixture.el(1, "AXButton", label)), .irreversible, label)
+        }
+        XCTAssertEqual(Classifier.classify(Fixture.el(1, "AXButton", "Größe")), .plain)
+    }
+
+    func test_dialogButtonsAreCardedExceptTheSafeOnes() throws {
+        var button = Fixture.el(1, "AXButton", "Keep Both")
+        XCTAssertEqual(Classifier.classify(button), .plain)
+        button.inDialog = true
+        XCTAssertEqual(Classifier.classify(button), .irreversible)
+        for label in ["Cancel", "Don\u{2019}t Allow", "Not Now"] {
+            button.label = label
+            XCTAssertEqual(Classifier.classify(button), .plain, label)
+        }
+        var box = Fixture.el(2, "AXCheckBox", "Remember this")
+        box.inDialog = true
+        XCTAssertEqual(Classifier.classify(box), .plain)
+        XCTAssertTrue(try JSONDecoder().decode(ElementInfo.self, from: JSONEncoder().encode(box)).inDialog)
+    }
+
     func test_cardNumberShape() {
         XCTAssertTrue(Classifier.isCardNumber("4242 4242 4242 4242"))
         XCTAssertTrue(Classifier.isCardNumber("4111-1111-1111-1111"))
@@ -219,6 +262,13 @@ final class ComputerUseTests: XCTestCase {
         XCTAssertTrue(AppPolicy.isDenied("com.example.ide", category: "public.app-category.developer-tools"))
         XCTAssertTrue(AppPolicy.isDenied("com.example.bank", category: "public.app-category.finance"))
         XCTAssertFalse(AppPolicy(allowed: ["com.example.ide"]).mayPermit("com.example.ide", category: "public.app-category.developer-tools"))
+    }
+
+    func test_familiesOfDeniedAppsDenied() {
+        for id in ["com.google.Chrome.canary", "org.mozilla.thunderbird", "com.microsoft.Outlook", "com.microsoft.VSCodeInsiders", "com.vivaldi.Vivaldi", "com.tdesktop.Telegram"] {
+            XCTAssertTrue(AppPolicy.isDenied(id), id)
+        }
+        XCTAssertFalse(AppPolicy.isDenied("com.microsoft.Excel"))
     }
 
     func test_messagingAppsDenied() {
@@ -433,6 +483,23 @@ final class ComputerUseTests: XCTestCase {
         let pasted = await act(DriverAct(kind: .key, keys: "cmd+v"))
         XCTAssertTrue(pasted.ok)
         XCTAssertTrue(desktop.calls.contains(.postKey("cmd+v", Fixture.notes)))
+    }
+
+    func test_aKeyIsCheckedAgainAfterItsCard() async {
+        await driving()
+        desktop.pasteboard = "charger"
+        presenter.stepAnswer = .allowOnce
+        presenter.whileCardOpen = { [desktop] in desktop?.pasteboard = "4242 4242 4242 4242" }
+        let changedClipboard = await act(DriverAct(kind: .key, keys: "cmd+v"))
+        XCTAssertEqual(changedClipboard.error, .cardNumber)
+        desktop.pasteboard = "charger"
+        presenter.whileCardOpen = { [desktop] in
+            desktop?.trees[Fixture.notes]?.elements[0].focused = false
+            desktop?.trees[Fixture.notes]?.elements[1].focused = true
+        }
+        let movedFocus = await act(DriverAct(kind: .key, keys: "cmd+v"))
+        XCTAssertEqual(movedFocus.error, .targetMoved)
+        XCTAssertFalse(desktop.postedInput)
     }
 
     func test_secureFieldValueNeverObserved() async {
@@ -708,6 +775,23 @@ final class ComputerUseTests: XCTestCase {
         desktop.trees[Fixture.notes]?.elements[4].label = "Hide Completed"
         let b = await act(DriverAct(kind: .click, element: 5))
         XCTAssertEqual(b.error, .staleElement)
+    }
+
+    func test_stopWhileThePointerMovesPreventsTheAction() async {
+        for action in [DriverAct(kind: .type, element: 1, text: "socks"), DriverAct(kind: .click, element: 5), DriverAct(kind: .scroll, element: 1)] {
+            build()
+            let overlay = StoppingOverlay(book: book)
+            let allowed = self.allowed
+            var limits = DriverBridge.Limits()
+            limits.settle = .zero
+            bridge = DriverBridge(desktop: desktop, book: book, presenter: presenter, overlay: overlay, policy: { AppPolicy(allowed: allowed) }, limits: limits)
+            await driving()
+            let before = desktop.calls
+            let a = await act(action)
+            XCTAssertTrue(overlay.moved)
+            XCTAssertEqual(a.error, .ownerStopped)
+            XCTAssertEqual(desktop.calls, before, "nothing is done after Stop")
+        }
     }
 
     func test_physicalInputPausesBeforeNextAction() async {

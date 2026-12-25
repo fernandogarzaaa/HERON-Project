@@ -76,10 +76,26 @@ pub struct UtteranceInput {
     pub last_playback_end_ms: Option<i64>,
     /// True if any of Heron's playback overlapped `[start - 500, end]`.
     pub heron_speaking: bool,
+    /// Heron's own voice was playing during the utterance itself, with no margin around it.
+    pub overlaps_playback: bool,
+    /// Another app was playing sound, or could have been, so the words may be a video's.
+    pub others_playing: bool,
     /// Absent when Agent Link is off or before enrollment.
     pub evidence: Option<Evidence>,
     /// How it was said. It changes only how the agent is told to answer, never whose words they are.
     pub manner: Manner,
+}
+
+/// What the person on a call has in front of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Screen {
+    /// The conversation at the Mac.
+    #[default]
+    Mac,
+    /// The call screen of a paired phone, which shows cards.
+    Phone,
+    /// The road.
+    Car,
 }
 
 /// Part of a live call, and whether it cut the agent's last answer off. Talk only.
@@ -87,6 +103,7 @@ pub struct UtteranceInput {
 pub struct Manner {
     pub call: bool,
     pub interrupted: bool,
+    pub screen: Screen,
 }
 
 /// The owner's enrolled face and voice, as far as the verdict needs them.
@@ -232,6 +249,8 @@ pub(crate) mod tests {
             session_id: None,
             utterance,
             last_playback_end_ms: None,
+            overlaps_playback: false,
+            others_playing: false,
             heron_speaking: false,
             evidence: Some(Evidence {
                 faces_min: 1,

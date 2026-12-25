@@ -121,10 +121,10 @@ async fn a_bot_from_a_file_is_outside_content_in_chats_jobs_and_teams() {
 
     let cfg = h.app.cfg();
     let picks = |a: &str| vec![crate::team::Pick { agent: Some(a.into()), account: None }, crate::team::Pick { agent: None, account: Some("settings".into()) }];
-    let team = crate::team::create(&cfg, &h.app.store, "Plant", &picks("mango"), None, true).unwrap();
+    let team = crate::team::create(&cfg, &h.app.store, "Plant", &picks("mango"), None, crate::agent::Origin::User).unwrap();
     assert!(h.app.store.kv_get(&format!("tainted:{}", team.session)).is_some(), "the other bots are told who it is");
     h.json("POST", "/agents", json!({"name": "Kiwi"})).await;
-    let team = crate::team::create(&cfg, &h.app.store, "Plant", &picks("kiwi"), None, true).unwrap();
+    let team = crate::team::create(&cfg, &h.app.store, "Plant", &picks("kiwi"), None, crate::agent::Origin::User).unwrap();
     assert!(h.app.store.kv_get(&format!("tainted:{}", team.session)).is_none());
 
     // The same name twice, and one that would pass for Heron.

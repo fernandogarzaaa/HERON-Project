@@ -62,7 +62,7 @@ public enum MenuBarIcon {
         case .watching: linkWords = ", Agent Link watching"
         case .listening: linkWords = ", Agent Link listening"
         case .speaking: linkWords = ", Agent Link speaking"
-        case .off, .paused, .locked: linkWords = ""
+        case .off, .paused, .locked, .steppingAside: linkWords = ""
         }
         image.accessibilityDescription = (waiting ? "Heron, waiting for you" : "Heron") + linkWords + (watching ? ", watching this Mac" : "") + (showing ? ", recording the task you show" : "")
         return image
@@ -116,6 +116,9 @@ private struct Panel: View {
                         .font(HeronFont.sub).foregroundStyle(model.voice.microphoneIsOn ? theme.danger : theme.ink2)
                     if let line = model.voice.outsideLine {
                         Text(line).font(HeronFont.sub).foregroundStyle(theme.outside)
+                    }
+                    if model.keepWorking.isHoldingAwake {
+                        Text("Keeping this Mac awake").font(HeronFont.sub).foregroundStyle(theme.ink2)
                     }
                     if model.link.isOn {
                         Text("Agent Link · \(model.link.statusText)").font(HeronFont.sub).foregroundStyle(theme.ink2)

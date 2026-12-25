@@ -285,7 +285,7 @@ private struct ShowStepsView: View {
                 Button("Discard…", action: onDiscard).buttonStyle(HButtonStyle(.link))
             }
         default:
-            Text("Heron does the task once while you watch, for real. It asks before each change it makes, and you can stop it at any moment. You can save the task after that.")
+            Text("Heron does the task once while you watch, for real. It asks before each change it makes, unless unrestricted mode is on, and you can stop it at any moment. You can save the task after that.")
                 .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: Spacing.s2) {
                 Button("Try it while I watch") { Task { await model.practiseShown() } }.buttonStyle(HButtonStyle(.primary))
