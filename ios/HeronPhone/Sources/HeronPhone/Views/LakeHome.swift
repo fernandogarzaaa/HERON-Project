@@ -399,7 +399,7 @@ struct LakeHome: View {
         if let said {
             LakePaced(world: world, still: still) {
                 let at = world?.spot(said.by, up: said.by == "heron" ? 2.05 : 1.75) ?? .zero
-                Above(at: CGPoint(x: min(max(at.x, 140), max(140, size.width - 140)), y: max(at.y, 170))) {
+                Above(at: CGPoint(x: min(max(at.x, 140), max(140, size.width - 140)), y: at.y), below: 114) {
                     Button {
                         guard let reply = model.reply, reply.text == said.text else { return }
                         (self.said, model.reply) = (nil, nil)
@@ -536,11 +536,17 @@ private extension View {
 /// Stands its one view with the bottom middle on a point.
 private struct Above: Layout {
     let at: CGPoint
+    /// The top edge stays under this, so a long text never runs over what is up there.
+    var below: CGFloat?
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { proposal.replacingUnspecifiedDimensions() }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for one in subviews { one.place(at: CGPoint(x: bounds.minX + at.x, y: bounds.minY + at.y), anchor: .bottom, proposal: ProposedViewSize(width: 260, height: nil)) }
+        let room = ProposedViewSize(width: 260, height: nil)
+        for one in subviews {
+            let y = below.map { max(at.y, $0 + one.sizeThatFits(room).height) } ?? at.y
+            one.place(at: CGPoint(x: bounds.minX + at.x, y: bounds.minY + y), anchor: .bottom, proposal: room)
+        }
     }
 }
 #endif
