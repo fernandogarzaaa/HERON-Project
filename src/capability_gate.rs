@@ -68,7 +68,7 @@ impl ActionKind {
             "write_file" | "edit_file" | "create_document" | "create_slides" => Some(ActionKind::FsWrite),
             "web_fetch" | "web_search" => Some(ActionKind::WebFetch),
             "browser_open" | "browser_click" | "browser_type" | "browser_handoff" | "page_check" => Some(ActionKind::Browser),
-            "browser_fill_login" => Some(ActionKind::Login),
+            name if crate::login_broker::TOOLS.contains(&name) => Some(ActionKind::Login),
             "draft_email" => Some(ActionKind::Mail),
             "computer_start" | "computer_act" | "computer_open_app" | "computer_stop" => Some(ActionKind::ComputerUse),
             "vm_exec" | "vm_gui" | "vm_task" => Some(ActionKind::VmExec),
@@ -157,6 +157,9 @@ impl std::error::Error for GateError {}
 /// (and the evolution acceptor, which re-checks the desktop evolution gate).
 pub struct ApprovedToken {
     scope: Scope,
+    /// The command may run without the sandbox: in unrestricted mode, or because the owner said yes
+    /// to exactly that for this call.
+    outside_sandbox: bool,
     spent: AtomicBool,
     _seal: Seal,
 }
@@ -210,6 +213,12 @@ pub(crate) fn take(kind: ActionKind, target: &str, ctx: &ToolCtx) -> Result<Perm
     ARMED.try_with(|token| token.issue(kind, target, ctx)).unwrap_or(Err(GateError::Missing))
 }
 
+/// Whether the armed token lets its command run without the sandbox. It spends nothing: the shell
+/// asks before it builds the sandbox, and spends the token when it starts the command.
+pub(crate) fn outside_sandbox() -> bool {
+    ARMED.try_with(|token| token.outside_sandbox).unwrap_or(false)
+}
+
 impl ApprovedToken {
     fn issue(&self, kind: ActionKind, target: &str, ctx: &ToolCtx) -> Result<Permit, GateError> {
         self.authorize(&Scope { kind, target: target.to_string(), tainted: ctx.tainted.load(Ordering::SeqCst), surface: session_surface(ctx) })?;
@@ -248,7 +257,7 @@ pub fn target_of(name: &str, args: &Value) -> String {
         "web_fetch" | "browser_open" => text(args, "url"),
         "web_search" => text(args, "query"),
         "request_evolution" => text(args, "capability"),
-        "browser_fill_login" => crate::login_broker::login_target(args),
+        name if crate::login_broker::TOOLS.contains(&name) => crate::login_broker::login_target(args),
         _ => format!("{name}\n{}", crate::journal::args_hash(args)),
     }
 }
@@ -389,7 +398,8 @@ impl CapabilityGate {
         if let Verdict::Deny(reason) = verdict {
             return Err(GateError::Denied(reason));
         }
-        if tainted && restricted(call.tool, call.effect) && matches!(grant, Grant::Auto) {
+        let unbound = policy.unbound(ctx, narrowing);
+        if tainted && !unbound && restricted(call.tool, call.effect) && matches!(grant, Grant::Auto) {
             return Err(GateError::TaintedAuto);
         }
         if desktop_only(call.tool, call.effect) && surface != "desktop" {
@@ -399,6 +409,7 @@ impl CapabilityGate {
                 Grant::Approved(_) => {}
             }
         }
+        let outside_sandbox = call.tool == "shell" && (unbound || matches!(grant, Grant::Approved(_)) && crate::tools::shell::asks_outside(args, ctx));
         match grant {
             Grant::Auto => {
                 if !matches!(verdict, Verdict::Allow) {
@@ -422,7 +433,7 @@ impl CapabilityGate {
                 }
             }
         }
-        Ok(ApprovedToken { scope: Scope { kind, target: target.to_string(), tainted, surface }, spent: AtomicBool::new(false), _seal: Seal })
+        Ok(ApprovedToken { scope: Scope { kind, target: target.to_string(), tainted, surface }, outside_sandbox, spent: AtomicBool::new(false), _seal: Seal })
     }
 }
 
@@ -520,6 +531,7 @@ pub(crate) fn arm_for_test(ctx: &ToolCtx, tool: &str, args: &Value) -> Result<Ap
     let kind = ActionKind::for_tool(tool).ok_or(GateError::Harness)?;
     Ok(ApprovedToken {
         scope: Scope { kind, target: target_of(tool, args), tainted: ctx.tainted.load(Ordering::SeqCst), surface: session_surface(ctx) },
+        outside_sandbox: false,
         spent: AtomicBool::new(false),
         _seal: Seal,
     })
@@ -567,6 +579,7 @@ pub(crate) fn issue_evolution(diff_hash: &str, approval_id: &str, nonce: &str, e
     // Accept does not burn the candidate's only nonce.
     Ok(ApprovedToken {
         scope: Scope { kind: ActionKind::SelfEvolution, target: diff_hash.to_string(), tainted: false, surface: "desktop".to_string() },
+        outside_sandbox: false,
         spent: AtomicBool::new(false),
         _seal: Seal,
     })

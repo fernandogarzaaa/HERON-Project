@@ -30,7 +30,28 @@ pub(super) fn hash_fields(fields: &[&str]) -> String {
         h.update((field.len() as u64).to_le_bytes());
         h.update(field.as_bytes());
     }
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    // Lowercase hex, written straight into one string: this runs once per row of the chain check.
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let digest = h.finalize();
+    let mut out = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 15) as usize] as char);
+    }
+    out
+}
+
+#[cfg(test)]
+mod hash_tests {
+    #[test]
+    fn the_hash_is_lowercase_hex_of_the_length_prefixed_fields() {
+        // SHA-256 of 8 zero bytes: one empty field is its length (0 as u64) and nothing else.
+        assert_eq!(super::hash_fields(&[""]), "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc");
+        let h = super::hash_fields(&["a", "bc"]);
+        assert_eq!(h.len(), 64);
+        assert!(h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+        assert_ne!(h, super::hash_fields(&["ab", "c"]), "field boundaries are part of the hash");
+    }
 }
 
 /// One entry for the activity log, with the model that acted: `provider` is a CLI provider id,
@@ -213,11 +234,18 @@ impl Store {
     }
 
 
+    /// The newest entries first.
     pub fn audit_log(&self, limit: usize) -> Result<Vec<AuditEntry>> {
+        self.audit_rows(i64::MIN, i64::MAX, limit)
+    }
+
+
+    /// The entries from `from` to `to`, both included, newest first.
+    pub fn audit_rows(&self, from: i64, to: i64, limit: usize) -> Result<Vec<AuditEntry>> {
         let db = self.read();
-        let mut st = db.prepare("SELECT ts, session_id, tool, args, decision, result, provider, cli_version, tainted FROM audit ORDER BY id DESC LIMIT ?")?;
+        let mut st = db.prepare("SELECT ts, session_id, tool, args, decision, result, provider, cli_version, tainted FROM audit WHERE ts BETWEEN ? AND ? ORDER BY id DESC LIMIT ?")?;
         let v = st
-            .query_map([limit as i64], |r| {
+            .query_map(params![from, to, limit as i64], |r| {
                 Ok(AuditEntry { ts: r.get(0)?, session_id: r.get(1)?, tool: r.get(2)?, args: r.get(3)?, decision: r.get(4)?, result: r.get(5)?, provider: r.get(6)?, cli_version: r.get(7)?, tainted: r.get::<_, i64>(8)? != 0 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;

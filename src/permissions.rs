@@ -270,6 +270,9 @@ pub struct Policy {
     spoken: bool,
     /// A phone's turn (see [`Policy::for_phone`]): each question is answered for its one call.
     phone: bool,
+    /// Unrestricted mode (see [`Policy::unbound`]). Only the app's live policy is ever given it. Every
+    /// policy made for a channel, a phone, a room, a job or Heron's own work starts without.
+    unrestricted: RwLock<bool>,
 }
 
 /// The four tools that read files. Their "always" answer is a folder grant, never the whole tool.
@@ -350,7 +353,7 @@ impl Narrowing {
 impl Policy {
     pub fn new(mode: Mode, allow: &[String], deny: &[String]) -> Self {
         let (rejected, kept): (Vec<String>, Vec<String>) = allow.iter().cloned().partition(|r| unloadable(r).is_some());
-        Policy { mode: RwLock::new(mode), allow: RwLock::new(compile(&kept)), deny: RwLock::new(compile(deny)), ask: RwLock::new(vec![]), rejected: RwLock::new(rejected), standing: vec![], review: RwLock::new(false), spoken: false, phone: false }
+        Policy { mode: RwLock::new(mode), allow: RwLock::new(compile(&kept)), deny: RwLock::new(compile(deny)), ask: RwLock::new(vec![]), rejected: RwLock::new(rejected), standing: vec![], review: RwLock::new(false), spoken: false, phone: false, unrestricted: RwLock::new(false) }
     }
 
     /// The same policy, with ask rules loaded. An ask rule forces [`Verdict::Ask`] in every mode.
@@ -416,6 +419,64 @@ impl Policy {
 
     pub fn set_local_review(&self, on: bool) {
         *self.review.write().unwrap() = on;
+    }
+
+    /// Whether the owner has unrestricted mode on.
+    pub fn unrestricted(&self) -> bool {
+        *self.unrestricted.read().unwrap()
+    }
+
+    pub fn set_unrestricted(&self, on: bool) {
+        *self.unrestricted.write().unwrap() = on;
+    }
+
+    /// Whether this run is unrestricted: the owner turned the mode on, and this is a conversation they
+    /// type at this computer. A phone, a chat channel, a shared room, spoken words, another program
+    /// over MCP, a job, Heron's own work and a bot with limits of its own keep the usual rules.
+    pub fn unbound(&self, ctx: &ToolCtx, narrowing: Option<&Narrowing>) -> bool {
+        self.unrestricted() && narrowing.is_none() && !self.spoken && !self.phone && !ctx.from_phone && crate::capability_gate::session_surface(ctx) == crate::capability_gate::DESKTOP
+            // Words in it that the owner sent but did not write. An unreadable mark counts as one.
+            && matches!(ctx.store.kv_read(&format!("words_outside:{}", ctx.session_id)), Ok(None))
+    }
+
+    /// The decision in unrestricted mode, also after outside content was read. What still holds:
+    /// wiping a disk or the home folder, the owner's own never and ask rules, Heron's own folder,
+    /// a camera look, what changes Heron itself (its persona, its code, and settings that give it more room), and
+    /// what the owner chose to keep (2026-12-25): paying, and signing in with a saved login.
+    fn decide_unbound(&self, call: &Call, ctx: &ToolCtx) -> Verdict {
+        let Call { tool, summary, effect, read_target } = *call;
+        let key = format!("{tool}:{summary}");
+        if effect == Effect::Forbidden {
+            return Verdict::Deny("this action is blocked in every mode because it is catastrophic or irreversible".into());
+        }
+        if let Some(denied) = self.denied_by_rule(tool, &key) {
+            return denied;
+        }
+        if effect == Effect::Refused {
+            // Only a file tool's path says what would be opened. Anything else refused stays so.
+            let path = read_target.map(Path::to_path_buf).or_else(|| WRITE_TOOLS.contains(&tool).then(|| resolve_path(&ctx.workspace, summary)));
+            if path.is_none_or(|p| in_heron_home(&p, &ctx.cfg)) {
+                return Verdict::Deny(format!("Heron's file tools never open {summary}: it holds Heron's own data, or can't be resolved to where it really is."));
+            }
+        }
+        let asks = self.ask.read().unwrap().iter().any(|(_, g)| g.is_match(&key))
+            || tool == crate::link::look::TOOL
+            || tool == "update_persona"
+            || ((tool == crate::own_settings::TOOL || tool == "request_evolution") && effect == Effect::Privileged)
+            || crate::login_broker::TOOLS.contains(&tool)
+            || (effect == Effect::SensitiveWrite && (tool == "computer_act" || tool.starts_with("browser_")));
+        if asks {
+            Verdict::Ask
+        } else {
+            Verdict::Allow
+        }
+    }
+
+    /// The owner's never rule that covers this call, if one does.
+    fn denied_by_rule(&self, tool: &str, key: &str) -> Option<Verdict> {
+        let deny = self.deny.read().unwrap();
+        let (rule, _) = deny.iter().find(|(_, g)| g.is_match(key))?;
+        Some(Verdict::Deny(if *rule == format!("{tool}:*") { "the user has switched this ability off in Settings".to_string() } else { format!("blocked by deny rule '{rule}'") }))
     }
 
     pub fn mode(&self) -> Mode {
@@ -590,6 +651,14 @@ impl Policy {
     /// [`Policy::decide`] for a run of a named agent. Its never rules sit with the owner's deny rules,
     /// its ask rules with the owner's ask rules, and its ceiling caps the mode.
     pub fn decide_narrowed(&self, call: &Call, ctx: &ToolCtx, narrowing: Option<&Narrowing>) -> Verdict {
+        if self.unbound(ctx, narrowing) {
+            let verdict = self.decide_unbound(call, ctx);
+            // Kept for when the mode is turned off in the middle of a conversation.
+            if matches!(call.effect, Effect::SensitiveRead | Effect::SensitiveWrite) && !matches!(verdict, Verdict::Deny(_)) {
+                crate::egress::gate::note_secret(ctx);
+            }
+            return verdict;
+        }
         let verdict = self.decide_unreviewed(call, ctx, narrowing);
         // M-1: a credential read or outside content, then egress, asks (see `egress::gate`).
         let verdict = crate::egress::gate::tighten(verdict, self.mode_narrowed(narrowing), call, ctx);
@@ -609,8 +678,8 @@ impl Policy {
             return Verdict::Deny("this action is blocked in every mode because it is catastrophic or irreversible".into());
         }
         // 2. The user's own refusals beat everything that allows.
-        if let Some((rule, _)) = self.deny.read().unwrap().iter().find(|(_, g)| g.is_match(&key)) {
-            return Verdict::Deny(if *rule == format!("{tool}:*") { "the user has switched this ability off in Settings".to_string() } else { format!("blocked by deny rule '{rule}'") });
+        if let Some(denied) = self.denied_by_rule(tool, &key) {
+            return denied;
         }
         if let Some((rule, _)) = narrowing.and_then(|n| n.deny.iter().find(|(_, g)| g.is_match(&key))) {
             return Verdict::Deny(format!("blocked by this agent's never rule '{rule}'"));
@@ -1115,6 +1184,9 @@ fn sensitive_path() -> &'static Regex {
             r"|(^|/)\.(bash|zsh|sh|python|node_repl|psql|mysql|sqlite)_history$|(^|/)\.lesshst$",
             r"|(^|/)\.zsh_sessions(/|$)|(^|/)\.local/share/fish/fish_history$",
             r"|(^|/)(Login Data|Login Data For Account|Cookies|Web Data)(-journal)?$",
+            // Password exports, as browsers and password managers name them.
+            r"|(^|/)[^/]*passwords?[^/]*\.csv$|(^|/)logins\.csv$|\.1pux$",
+            r"|(^|/)[^/]*(bitwarden|lastpass|dashlane|nordpass|proton ?pass|keepass|1password)[^/]*\.(csv|json|zip)$",
             // Signing certificates and their keys (packaging/macos/developer-id.sh, make-signing-cert.sh).
             r"|\.(p8|p12|pfx)$|(^|/)\.?heron-signing(/|$)",
         ))
@@ -1427,6 +1499,19 @@ pub fn heron_homes(cfg: &Config) -> Vec<PathBuf> {
     homes
 }
 
+/// Whether a path lies in one of [`heron_homes`], as written, as it really is or by its data-volume
+/// name. A path that can't be resolved counts as inside.
+fn in_heron_home(path: &Path, cfg: &Config) -> bool {
+    if unresolvable(path) {
+        return true;
+    }
+    let forms = [path.to_path_buf(), canonical_existing(path)].map(|p| data_volume_normalized(&p));
+    let homes = heron_homes(cfg).into_iter().flat_map(|h| [canonical_existing(&h), h]).map(|h| data_volume_normalized(&h));
+    // Names are compared without regard to case, as a Mac's disk does.
+    let lower = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+    homes.into_iter().any(|h| forms.iter().any(|p| lower(p).starts_with(lower(&h))))
+}
+
 /// The protected-file refusal for writing `path`, checked on the path as given, its canonical form
 /// and the data-volume alias of each.
 pub fn protected_write(path: &Path, workspace: &Path, cfg: &Config) -> Option<crate::protect::Refusal> {
@@ -1446,6 +1531,7 @@ pub fn classify_path(path: &Path, workspace: &Path, cfg: &Config, write: bool) -
     }
     let roots = ReadRoots::of(cfg);
     let workspace_alias = without_data_volume(workspace);
+    let folders = cfg.work_folders(workspace);
     let one = |p: &Path| -> Effect {
         if roots.refused(p).is_some() {
             return Effect::Refused;
@@ -1453,7 +1539,7 @@ pub fn classify_path(path: &Path, workspace: &Path, cfg: &Config, write: bool) -
         let secret = is_secret_path(p);
         // A file or working folder named by its alias is still inside.
         let p_alias = without_data_volume(p);
-        let inside = [Some(p), p_alias.as_deref()].into_iter().flatten().any(|p| is_inside(p, workspace) || workspace_alias.as_deref().is_some_and(|w| is_inside(p, w)));
+        let inside = [Some(p), p_alias.as_deref()].into_iter().flatten().any(|p| is_inside(p, workspace) || workspace_alias.as_deref().is_some_and(|w| is_inside(p, w)) || folders.iter().any(|f| is_inside(p, f)));
         match (write, secret, inside) {
             (true, false, true) => Effect::WorkspaceWrite,
             (true, true, _) => Effect::SensitiveWrite,
@@ -1646,6 +1732,143 @@ pub async fn check_url(raw: &str) -> Result<url::Url> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A context for a conversation of `origin`, clean or after outside content.
+    fn ctx_from(origin: crate::agent::Origin, tainted: bool) -> ToolCtx {
+        let mut ctx = test_ctx(tainted);
+        ctx.session_id = crate::agent::Session::create_with_origin(&ctx.store, "", origin).unwrap().id;
+        ctx
+    }
+
+    fn unrestricted_policy() -> Policy {
+        let p = Policy::new(Mode::Ask, &[], &["mail_send:*".into()]).with_ask(&["shell:*git push*".into()]).with_review(true);
+        p.set_unrestricted(true);
+        p
+    }
+
+    fn asked(p: &Policy, ctx: &ToolCtx, tool: &str, summary: &str, effect: Effect) -> Verdict {
+        p.decide(&Call { tool, summary, effect, read_target: None }, ctx)
+    }
+
+    #[test]
+    fn unrestricted_mode_asks_nothing_at_the_desk_even_after_outside_content() {
+        use crate::agent::Origin;
+        let p = unrestricted_policy();
+        for tainted in [false, true] {
+            let ctx = ctx_from(Origin::User, tainted);
+            for effect in Effect::ALL {
+                let v = asked(&p, &ctx, "shell", "make", effect);
+                match effect {
+                    Effect::Refused | Effect::Forbidden => assert!(matches!(v, Verdict::Deny(_)), "{effect:?}: {v:?}"),
+                    _ => assert_eq!(v, Verdict::Allow, "{effect:?}, tainted {tainted}"),
+                }
+            }
+            // The owner's own rules still count, and so does what changes Heron itself or looks at them.
+            assert!(matches!(asked(&p, &ctx, "mail_send", "a@example.com", Effect::ExternalWrite), Verdict::Deny(_)));
+            assert_eq!(asked(&p, &ctx, "shell", "git push origin main", Effect::ProcessExec), Verdict::Ask);
+            assert_eq!(asked(&p, &ctx, crate::link::look::TOOL, "", Effect::NetworkEgress), Verdict::Ask);
+            assert_eq!(asked(&p, &ctx, "update_persona", "", Effect::LocalStateWrite), Verdict::Ask);
+            assert_eq!(asked(&p, &ctx, "request_evolution", "", Effect::Privileged), Verdict::Ask);
+            // So do a buy button and a saved login.
+            for tool in crate::login_broker::TOOLS {
+                assert_eq!(asked(&p, &ctx, tool, "", Effect::ExternalWrite), Verdict::Ask, "{tool}");
+            }
+            for tool in ["browser_click", "computer_act"] {
+                assert_eq!(asked(&p, &ctx, tool, "", Effect::SensitiveWrite), Verdict::Ask, "{tool}");
+                assert_eq!(asked(&p, &ctx, tool, "", Effect::ExternalWrite), Verdict::Allow, "{tool}");
+            }
+            assert_eq!(asked(&p, &ctx, crate::own_settings::TOOL, "", Effect::Privileged), Verdict::Ask);
+        }
+    }
+
+    #[test]
+    fn unrestricted_mode_holds_only_for_what_the_owner_types_at_the_desk() {
+        use crate::agent::Origin;
+        let p = unrestricted_policy();
+        let desk = ctx_from(Origin::User, false);
+        assert!(p.unbound(&desk, None));
+        for origin in [Origin::Telegram, Origin::Schedule, Origin::Automation, Origin::Proactive, Origin::Channel] {
+            let ctx = ctx_from(origin, false);
+            assert!(!p.unbound(&ctx, None), "{origin:?}");
+            assert_eq!(asked(&p, &ctx, "shell", "make", Effect::ProcessExec), Verdict::Ask, "{origin:?}");
+        }
+        // Another program over MCP, a session nobody recorded, a phone, and a bot with its own limits.
+        assert!(!p.unbound(&ToolCtx { session_id: "mcp-1".into(), ..desk.clone() }, None));
+        assert!(!p.unbound(&ToolCtx { session_id: "unknown".into(), ..desk.clone() }, None));
+        assert!(!p.unbound(&ToolCtx { from_phone: true, ..desk.clone() }, None));
+        // The owner sent it, and someone else wrote it.
+        let passed_on = ctx_from(Origin::User, false);
+        crate::agent::Session::mark_words_outside(&passed_on.store, &passed_on.session_id).unwrap();
+        assert!(!p.unbound(&passed_on, None));
+        assert!(!p.unbound(&desk, Some(&Narrowing::new(Mode::Yolo, &[], &[]).unwrap())));
+        for held in [Policy::new(Mode::Yolo, &[], &[]).spoken(), Policy::new(Mode::Yolo, &[], &[]).for_phone()] {
+            held.set_unrestricted(true);
+            assert!(!held.unbound(&desk, None));
+        }
+        // Every policy is made without it.
+        assert!(!Policy::new(Mode::Yolo, &["*".into()], &[]).unrestricted());
+    }
+
+    #[test]
+    fn unrestricted_file_tools_open_a_protected_file_but_never_herons_own_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let mut ctx = ctx_from(crate::agent::Origin::User, false);
+        ctx.workspace = root.join("ws");
+        ctx.cfg = Arc::new(Config { home: root.join("heron-home"), ..Default::default() });
+        std::fs::create_dir_all(ctx.workspace.join(".git/hooks")).unwrap();
+        std::fs::create_dir_all(&ctx.cfg.home).unwrap();
+        std::fs::write(ctx.cfg.home.join("config.toml"), "").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&ctx.cfg.home, ctx.workspace.join("link")).unwrap();
+        let p = unrestricted_policy();
+        assert_eq!(asked(&p, &ctx, "write_file", ".git/hooks/pre-commit", Effect::Refused), Verdict::Allow);
+        let mut own = vec!["../heron-home/config.toml", "../heron-home/new.toml"];
+        if cfg!(unix) {
+            own.push("link/config.toml");
+        }
+        for path in own {
+            assert!(matches!(asked(&p, &ctx, "write_file", path, Effect::Refused), Verdict::Deny(_)), "{path}");
+            let target = resolve_path(&ctx.workspace, path);
+            assert!(matches!(p.decide(&Call { tool: "read_file", summary: path, effect: Effect::Refused, read_target: Some(&target) }, &ctx), Verdict::Deny(_)), "{path}");
+        }
+        assert!(matches!(asked(&p, &ctx, "some_tool", "whatever", Effect::Refused), Verdict::Deny(_)), "what can't be named stays refused");
+    }
+
+    #[test]
+    fn a_work_folder_is_worked_in_as_the_working_folder_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        for sub in ["ws", "side/.git/hooks", "side/deep", "elsewhere", "heron-home"] {
+            std::fs::create_dir_all(root.join(sub)).unwrap();
+        }
+        let (ws, side) = (root.join("ws"), root.join("side"));
+        let mut cfg = Config { home: root.join("heron-home"), ..Default::default() };
+        let name = |p: &Path| p.to_string_lossy().into_owned();
+        assert_eq!(classify_path(&side.join("a.txt"), &ws, &cfg, true), Effect::Privileged);
+        cfg.agent.work_folders = vec![name(&side), name(&side.join("deep")), name(&root.join("gone")), name(&cfg.home), "/".into(), "relative".into(), name(&ws)];
+        assert_eq!(cfg.work_folders(&ws), vec![side.clone()], "one inside another, a missing one, Heron's own and too broad ones are left out");
+        assert_eq!(classify_path(&side.join("a.txt"), &ws, &cfg, true), Effect::WorkspaceWrite);
+        // A conversation in a copy of a project can't change the project through a work folder.
+        let copies = root.join("copies");
+        std::fs::create_dir_all(copies.join("one/sub")).unwrap();
+        std::fs::create_dir_all(root.join("tree")).unwrap();
+        std::fs::write(root.join("tree/.git"), "gitdir: /x/.git/worktrees/tree\n").unwrap();
+        let with_copies = Config { agent: crate::config::AgentConfig { copies_dir: name(&copies), ..cfg.agent.clone() }, ..cfg.clone() };
+        for copy in [copies.join("one"), copies.join("one/sub"), root.join("tree")] {
+            assert!(with_copies.work_folders(&copy).is_empty(), "{}", copy.display());
+            assert_eq!(classify_path(&side.join("a.txt"), &copy, &with_copies, true), Effect::Privileged);
+        }
+        assert_eq!(classify_path(&side.join("a.txt"), &ws, &cfg, false), Effect::LocalRead);
+        assert_eq!(classify_path(&side.join(".env"), &ws, &cfg, false), Effect::SensitiveRead, "secrets there still ask");
+        assert_eq!(classify_path(&side.join(".git/hooks/pre-commit"), &ws, &cfg, true), Effect::Refused, "protected files there stay protected");
+        assert_eq!(classify_path(&root.join("elsewhere/a.txt"), &ws, &cfg, true), Effect::Privileged);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("elsewhere"), side.join("out")).unwrap();
+            assert_eq!(classify_path(&side.join("out/a.txt"), &ws, &cfg, true), Effect::Privileged, "a link out of it leads out of it");
+        }
+    }
 
     #[test]
     fn long_option_spellings_are_as_dangerous_as_short_ones() {

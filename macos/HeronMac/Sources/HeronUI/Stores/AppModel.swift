@@ -4,7 +4,7 @@ import HeronAvatar
 import HeronCore
 
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
-    case today, chat, artifacts, inbox, memory, tasks, schedules, activity, agents, office, sessions, runs, evolution, calls, plugins
+    case today, chat, artifacts, inbox, memory, tasks, schedules, activity, agents, office, sessions, runs, evolution, calls, plugins, passwords
     public var id: String { rawValue }
     public var title: String { self == .sessions ? "AI sessions" : rawValue.capitalized }
     public var symbol: String {
@@ -23,6 +23,7 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         case .runs: "list.bullet.indent"
         case .evolution: "arrow.triangle.2.circlepath"
         case .calls: "video"
+        case .passwords: "key"
         case .plugins: "puzzlepiece.extension"
         }
     }
@@ -30,7 +31,7 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
     public static let everyday: [Destination] = [.today, .chat, .artifacts, .inbox, .memory, .tasks, .schedules]
     public static let behindTheScenes: [Destination] = allCases.filter { !everyday.contains($0) }
     /// Pages reached from the sidebar and the Go menu only.
-    private static let unnumbered: Set<Destination> = [.artifacts, .office, .sessions, .evolution, .calls, .plugins]
+    private static let unnumbered: Set<Destination> = [.artifacts, .office, .sessions, .evolution, .calls, .plugins, .passwords]
     /// ⌘1 to ⌘9 for nine of the pages.
     public var shortcutDigit: Int? {
         guard !Self.unnumbered.contains(self) else { return nil }
@@ -80,11 +81,15 @@ public final class AppModel {
     public private(set) var startedOffers: [StartedOffer] = []
     public let agents: AgentsStore
     public let teams: TeamsStore
+    /// The logins Heron signs in to websites with.
+    public let passwords: PasswordsStore
     /// Agents in video calls.
     public let calls: CallsStore
     /// What the bots made and keep.
     public let artifacts: ArtifactsStore
     public let office: OfficeStore
+    /// "While you were away", and the year in numbers.
+    public let recap: RecapStore
     /// How Heron and the agents look.
     public let looks: LooksStore
     /// Sessions other AI tools left unfinished on this Mac.
@@ -96,6 +101,8 @@ public final class AppModel {
     /// Settings › General › Crash reports.
     public let crashReports: CrashReportsStore
     public let phones: PhonesStore
+    /// Calls from Heron to the owner.
+    public let incoming: IncomingCallStore
     /// "Always ask" rules, opened from the Activity screen.
     public let askRules: AskRulesStore
     /// The Memory screen's review sheet.
@@ -174,10 +181,11 @@ public final class AppModel {
     ///   - capture: what Talk listens with. Without one, Talk listens on the same engine Heron speaks on.
     ///   - link: Agent Link. Without one, the app builds it on the real camera, microphone and lock watcher, none of which
     ///     does anything until the switch is on.
+    ///   - callDesk: what a call from Heron sees of this Mac and rings with. Without one it rings without a sound.
     public init(client: any CoreClientProtocol, preferences: DisplayPreferences? = nil,
                 userFirstName: String? = nil, notifier: (any NotificationPosting)? = nil, watchProbe: (any WatchProbe)? = nil,
                 audio: AudioOut? = nil, capture: (any TalkCapture)? = nil, link: AgentLinkStore? = nil,
-                urlOpener: URLOpener = URLOpener(), keepWorkingSystem: (any KeepWorkingSystem)? = nil,
+                callDesk: (any CallDesk)? = nil, urlOpener: URLOpener = URLOpener(), keepWorkingSystem: (any KeepWorkingSystem)? = nil,
                 now: @escaping () -> Date = Date.init) {
         self.client = client
         self.notifier = notifier
@@ -204,12 +212,14 @@ public final class AppModel {
         let looks = LooksStore(client: client)
         self.looks = looks
         office = OfficeStore(client: client, looks: looks)
+        recap = RecapStore(client: client, now: now)
         artifacts = ArtifactsStore(client: client)
         inherit = InheritStore(client: client)
         copies = CopiesStore(client: client)
         moveBackup = MoveBackupStore(client: client)
         crashReports = CrashReportsStore(client: client)
         phones = PhonesStore(client: client)
+        incoming = IncomingCallStore(client: client, desk: callDesk ?? OpenDesk())
         askRules = AskRulesStore(client: client)
         memoryReview = MemoryReviewStore(client: client)
         recipes = RecipesStore(client: client)
@@ -229,6 +239,7 @@ public final class AppModel {
         keepWorking = KeepWorkingStore(client: client, system: keepWorkingSystem)
         browserHandoff = BrowserHandoffStore(client: client)
         savedLogins = SavedLoginsStore(client: client)
+        passwords = PasswordsStore(client: client)
         settings.installer.openURL = { [urlOpener] in urlOpener.open($0) }
         persona = PersonaStore(client: client)
         firstRun = FirstRunStore(client: client)
@@ -253,6 +264,8 @@ public final class AppModel {
                 }
             }
         }
+        incoming.isTalking = { [weak self] in self.map { $0.voice.microphoneIsOn || $0.call.isOn || $0.call.isConnecting } ?? false }
+        incoming.onAnswer = { [weak self] answered in await self?.pickedUp(answered) }
         voice.playback = voiceOut
         chat.spokenEvidence = { [weak self] phrase in await self?.link.identity.evidence(for: phrase) }
         // A Talk press or a stop command ends Heron's speech at once.
@@ -334,6 +347,7 @@ public final class AppModel {
 
     /// "Sandbox on · Ask first", from `/api/state`.
     public var footerLine: String {
+        if state?.unrestricted == true { return "Unrestricted · No sandbox" }
         let mode = state?.mode.title ?? PermissionMode.ask.title
         let sandbox = state?.sandboxOn == false ? "Sandbox off" : "Sandbox on"
         return "\(sandbox) · \(mode)"
@@ -501,6 +515,7 @@ public final class AppModel {
             }
             return
         }
+        if incoming.handle(event) { return }
         if case .presence(let faces, let owner) = event.kind {
             link.presenceChanged(faces: faces, owner: owner)
             return
@@ -551,6 +566,7 @@ public final class AppModel {
             lastNotifiedSeq = 0
             notificationGeneration += 1
             link.resynchronized()
+            Task { await incoming.catchUp() }
             Task { await resynchronize() }
         case .runEnd, .approvalParked:
             chat.handle(event)
@@ -580,6 +596,16 @@ public final class AppModel {
         if looks.look(of: chat.selectedAgentID) == nil { await looks.load() }
         let id = chat.selectedAgentID
         await call.start(agent: id, name: id == NamedAgent.defaultID ? agentName : chat.selectedAgentName)
+    }
+
+    /// The owner took a call from Heron: the agent that called speaks first.
+    private func pickedUp(_ answered: AnsweredCall) async {
+        if agents.agents.isEmpty { await agents.load() }
+        let agent = agents.agents.first { $0.id == answered.agent }
+        if let agent { chat.select(agent) }
+        if settings.voiceListing == nil { await settings.loadVoice() }
+        if looks.look(of: answered.agent) == nil { await looks.load() }
+        await call.start(agent: agent?.id ?? NamedAgent.defaultID, name: agent?.name ?? agentName, opening: answered.text.isEmpty ? nil : answered.text)
     }
 
     /// How the agent on the call looks. nil for one that has no 3D character.
@@ -798,6 +824,7 @@ public final class AppModel {
         case .runs: await runs.load()
         case .evolution: await evolution.load()
         case .calls: await calls.load()
+        case .passwords: await passwords.load()
         case .plugins: await plugins.load()
         }
     }
@@ -899,6 +926,23 @@ public final class AppModel {
             actionError = nil
         } catch { actionError = "The permission mode didn't change. \(describe(error))" }
         await refreshState()
+        await settings.reloadSettings()
+    }
+
+    /// "Turn off", in the banner and in Settings. Turning it on is `SettingsStore.turnOnUnrestricted`, after the explanation.
+    public func endUnrestricted() async {
+        do {
+            try await client.setUnrestricted(false)
+            actionError = nil
+        } catch { actionError = "Unrestricted mode is still on. \(describe(error))" }
+        await refreshState()
+        await settings.reloadSettings()
+    }
+
+    /// Nothing else has the owner's attention, so the recap may cover the window.
+    public var recapMayOpen: Bool {
+        preferences.opensRecap && hasBootstrapped && !showsSetup && !showsRiskNoticeSheet && !showsWayAround && !call.isOn && !call.isConnecting && incoming.ringing == nil
+            && chat.liveApproval == nil && !chat.isRunning && chat.composer.isEmpty
     }
 
     /// "Review" in the menu bar: opens the Inbox on that item.

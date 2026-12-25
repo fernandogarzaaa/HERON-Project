@@ -102,9 +102,14 @@ struct MainView: View {
         .overlay {
             if showsCall { CallView(model: model).transition(.opacity) }
         }
+        .overlay {
+            if model.recap.isOpen { RecapView(model: model).transition(.opacity) }
+        }
         .animation(reduceMotion ? Motion.crossfade : Motion.std, value: showsCall)
+        .animation(reduceMotion ? Motion.crossfade : Motion.std, value: model.recap.isOpen)
+        .modifier(RecapPresence(model: model))
         .sheet(item: Binding(get: { model.chat.liveApproval }, set: { _ in })) { request in
-            ApprovalSheetView(request: request, avatarStyle: model.preferences.avatarStyle, agentName: model.agentName, problem: model.chat.answerProblem) { decision in
+            ApprovalSheetView(request: request, avatarStyle: model.preferences.avatarStyle, agentName: model.agentName, passwords: model.passwords, problem: model.chat.answerProblem) { decision in
                 Task { await model.chat.answer(decision) }
             }
             .interactiveDismissDisabled(true)
@@ -141,10 +146,24 @@ struct MainView: View {
                             .padding(Spacing.s4).frame(width: 320)
                     }
             }
+            // No dismiss button: it stays for as long as the mode does.
+            if model.state?.unrestricted == true {
+                BannerView(kind: .error, text: UnrestrictedCopy.banner,
+                           actionTitle: "Turn off", action: { Task { await model.endUnrestricted() } })
+            }
             if let block = model.voice.block {
                 BannerView(kind: .warning, text: block.message, actionTitle: block.actionTitle, action: {
                     if let url = block.settingsURL { opener.open(url) }
                 }, onDismiss: { model.voice.dismissBlock() })
+            }
+            if let ringing = model.incoming.ringing {
+                BannerView(kind: .info, text: "\(ringing.name) is calling. \(ringing.why).",
+                           actionTitle: "Answer", action: { Task { await model.incoming.answer() } },
+                           secondaryTitle: "Decline", secondaryAction: { Task { await model.incoming.decline() } })
+            } else if let missed = model.incoming.missed {
+                BannerView(kind: .info, text: "You missed a call from \(missed.name). \(missed.why).",
+                           actionTitle: "Call back", action: { Task { await model.incoming.answer() } },
+                           onDismiss: { model.incoming.dismissMissed() })
             }
             if let note = model.call.endedNote {
                 BannerView(kind: .info, text: note, onDismiss: { model.call.dismissEndedNote() })
@@ -185,7 +204,7 @@ struct MainView: View {
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
-            if model.selection == .chat && model.chat.isOutsideContent {
+            if model.selection == .chat && model.chat.isOutsideContent && model.state?.unrestricted != true {
                 HTag("Outside content", tone: .outside, symbol: "globe")
                     .help("This conversation has read outside content, so Heron asks before it writes, sends or reads outside your folder.")
                     .accessibilityLabel("Outside content. This conversation has read outside content, so Heron asks before it writes, sends or reads outside your folder.")
@@ -193,11 +212,17 @@ struct MainView: View {
             Menu {
                 ForEach(PermissionMode.allCases, id: \.self) { mode in
                     Button { Task { await model.setMode(mode) } } label: {
-                        if model.state?.mode == mode { Label(mode.title, systemImage: "checkmark") } else { Text(mode.title) }
+                        if model.state?.mode == mode && model.state?.unrestricted != true { Label(mode.title, systemImage: "checkmark") } else { Text(mode.title) }
                     }
                 }
-            } label: { Label(model.state?.mode.title ?? "Ask first", systemImage: "hand.raised") }
-                .help("Permission mode: \(model.state?.mode.sentence ?? "")")
+            } label: {
+                if model.state?.unrestricted == true {
+                    Label(UnrestrictedCopy.title, systemImage: "exclamationmark.shield.fill").foregroundStyle(theme.danger)
+                } else {
+                    Label(model.state?.mode.title ?? "Ask first", systemImage: "hand.raised")
+                }
+            }
+                .help("Permission mode: \(model.state?.unrestricted == true ? UnrestrictedCopy.off : model.state?.mode.sentence ?? "")")
                 .accessibilityLabel("Permission mode")
             Button { Task { await model.setPaused(!model.paused) } } label: {
                 Label(model.paused ? "Resume Heron" : "Pause Heron", systemImage: "pause.circle")
@@ -281,6 +306,7 @@ struct DestinationView: View {
         case .runs: RunsView(model: model)
         case .evolution: EvolutionView(model: model)
         case .calls: CallsView(model: model)
+        case .passwords: PasswordsView(model: model)
         case .plugins: PluginsView(model: model)
         }
     }
@@ -532,6 +558,9 @@ public struct HeronCommands: Commands {
             ForEach(Destination.allCases) { d in
                 destinationButton(d)
             }
+            Divider()
+            Button("While You Were Away") { Task { await model.recap.openNow() } }
+            Button("Your Year with Heron") { model.recap.showsYear = true }
         }
         CommandGroup(after: .toolbar) {
             Button(model.voice.microphoneIsOn ? "End Talk" : "Talk") { Task { await model.voice.toggle() } }

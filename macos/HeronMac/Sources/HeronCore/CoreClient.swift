@@ -45,6 +45,19 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         return try await send(wire.method, wire.path, body: body)
     }
 
+    /// The Keychain may ask the owner first, so an answer can take a while.
+    public func passwords(_ request: PasswordRequest) async throws -> Data {
+        let wire = request.wire
+        var message = try urlRequest(wire.method, wire.path, timeout: 600)
+        if let body = wire.body {
+            message.setValue(wire.type, forHTTPHeaderField: "Content-Type")
+            message.httpBody = body
+        }
+        let (data, response) = try await transport(message)
+        guard (200..<300).contains(response.statusCode) else { throw Self.error(status: response.statusCode, body: data) }
+        return data
+    }
+
     public func calls(_ request: CallRequest) async throws -> Data {
         let wire = request.wire
         let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
@@ -66,6 +79,11 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func changes(_ request: ChangeRequest) async throws -> Data {
         let wire = request.wire
         return try await send(wire.method, wire.path, query: wire.query, body: wire.body)
+    }
+
+    public func work(_ request: WorkRequest) async throws -> Data {
+        let wire = request.wire
+        return try await send(wire.method, wire.path, body: wire.body)
     }
 
     /// git can take minutes on a large project or a slow network.
@@ -93,6 +111,16 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func phones(_ request: PhoneRequest) async throws -> Data {
         let wire = request.wire
         return try await send(wire.method, wire.path, body: wire.body?.mapValues(\.json))
+    }
+
+    public func incomingCalls(_ request: IncomingCallRequest) async throws -> Data {
+        let wire = request.wire
+        return try await send(wire.method, wire.path, body: wire.body?.mapValues(\.json))
+    }
+
+    public func recap(_ request: RecapRequest) async throws -> Data {
+        let wire = request.wire
+        return try await send(wire.method, wire.path, query: wire.query, body: wire.body)
     }
 
     public func office(_ request: OfficeRequest) async throws -> Data {
@@ -378,6 +406,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     // MARK: Mode and pause
 
     public func setMode(_ mode: PermissionMode) async throws { try await send("POST", "/mode", body: ["mode": mode.rawValue]) }
+    public func setUnrestricted(_ on: Bool) async throws { try await send("POST", "/unrestricted", body: ["on": on, "understood": on]) }
     public func setPaused(_ paused: Bool) async throws { try await send("POST", "/pause", body: ["paused": paused]) }
 
     public func setOrganismPaused(_ id: String, _ paused: Bool) async throws {
@@ -674,6 +703,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
             body["events"] = events.map { e -> [String: Any] in
                 var o: [String: Any] = ["uid": e.uid, "title": e.title, "start": e.start, "all_day": e.allDay, "location": e.location]
                 if let end = e.end { o["end"] = end }
+                if !e.reply.isEmpty { o["reply"] = e.reply }
                 return o
             }
         case .localMail(let messages):
@@ -716,6 +746,8 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         return try CoreWire.toolchain(try await send("POST", "/toolchain/trust", body: body))
     }
 
+    public func setWorkFolders(_ folders: [String]) async throws { try await send("POST", "/settings", body: ["work_folders": folders]) }
+    public func setAskOutsideSandbox(_ on: Bool) async throws { try await send("POST", "/settings", body: ["ask_outside_sandbox": on]) }
     public func setSandbox(egress: String, hosts: [String], denyPorts: [Int], maxRepeats: Int) async throws {
         try await send("POST", "/settings", body: ["egress": egress, "egress_allow": hosts, "deny_local_ports": denyPorts, "max_repeats": maxRepeats])
     }
@@ -727,6 +759,9 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func voicePacks() async throws -> VoicePackListing { try CoreWire.voicePacks(try await send("GET", "/voices/packs")) }
     public func downloadVoices(_ want: VoiceWant) async throws -> VoicePackListing {
         try CoreWire.voicePacks(try await send("POST", "/voices/packs", body: want.body))
+    }
+    public func removeVoices(_ want: VoiceWant) async throws -> VoicePackListing {
+        try CoreWire.voicePacks(try await send("POST", "/voices/packs/remove", body: want.body))
     }
     public func cancelVoiceDownload() async throws { try await send("DELETE", "/voices/packs") }
 

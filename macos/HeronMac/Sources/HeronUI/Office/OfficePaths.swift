@@ -15,44 +15,41 @@ struct OfficeSpot: Equatable {
     /// What one does here while free.
     var pose: OfficePose = .stand
 
-    static func seat(_ x: Float, _ z: Float, yaw: Float, from: SIMD2<Float>) -> OfficeSpot {
-        OfficeSpot(at: v2(x, z), yaw: yaw, sits: true, from: from, pose: .sit)
+    /// The same for the same place after the room was changed.
+    var key = ""
+
+    init(_ spot: OfficeBuilt.Spot) {
+        at = v2(spot.x, spot.z)
+        yaw = spot.yaw
+        sits = spot.sit
+        from = v2(spot.from[0], spot.from[1])
+        pose = spot.how.flatMap(OfficePose.init(rawValue:)) ?? (spot.sit ? .sit : .stand)
+        key = spot.key
     }
 
-    static func stand(_ x: Float, _ z: Float, yaw: Float, pose: OfficePose = .stand) -> OfficeSpot {
-        OfficeSpot(at: v2(x, z), yaw: yaw, from: v2(x, z), pose: pose)
+    init(_ desk: OfficeBuilt.Desk) {
+        at = v2(desk.x, desk.z)
+        yaw = desk.yaw
+        sits = true
+        from = v2(desk.from[0], desk.from[1])
+        pose = .sit
+        key = desk.key
     }
 }
 
-/// A piece of furniture on the floor plan. `y` is the room's z.
-struct OfficeBlock {
-    var low: SIMD2<Float>
-    var high: SIMD2<Float>
-}
-
-/// Ways round the furniture: A* over a 25 cm grid, then the corners cut.
+/// Ways round the furniture: A* over the room's own grid of 25 cm squares, then the corners cut.
 struct OfficePaths {
     private let step: Float = 0.25
     private let low: SIMD2<Float>
     private let columns: Int
     private let rows: Int
-    private var shut: [Bool]
+    private let shut: [Bool]
 
-    init(low: SIMD2<Float>, high: SIMD2<Float>, blocks: [OfficeBlock]) {
-        self.low = low
-        columns = Int(((high.x - low.x) / step).rounded(.up))
-        rows = Int(((high.y - low.y) / step).rounded(.up))
-        shut = Array(repeating: false, count: columns * rows)
-        for j in 0..<rows {
-            for i in 0..<columns {
-                let p = low + v2(Float(i) + 0.5, Float(j) + 0.5) * step
-                let byWall = p.x < low.x + 0.25 || p.x > high.x - 0.25 || p.y < low.y + 0.25 || p.y > high.y - 0.25
-                let inside = blocks.contains { b in
-                    p.x > b.low.x - 0.17 && p.x < b.high.x + 0.17 && p.y > b.low.y - 0.17 && p.y < b.high.y + 0.17
-                }
-                shut[j * columns + i] = byWall || inside
-            }
-        }
+    init(_ grid: OfficeBuilt.Grid) {
+        low = v2(grid.x0, grid.z0)
+        columns = grid.w
+        rows = grid.h
+        shut = grid.shut.map { $0 != 0 }
     }
 
     func isOpen(_ p: SIMD2<Float>) -> Bool {

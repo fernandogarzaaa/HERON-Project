@@ -309,7 +309,7 @@ final class CoreClientTests: XCTestCase {
         let client = makeClient { _ in .init(200, json: #"{"indexed":2}"#) }
         try await client.connectSource(.localCalendar(events: [
             LocalCalendarEvent(uid: "e1", title: "Dentist", start: 1_795_100_000, end: 1_795_101_800, allDay: false, location: "Main St"),
-            LocalCalendarEvent(uid: "e2", title: "Holiday", start: 1_795_200_000, end: nil, allDay: true),
+            LocalCalendarEvent(uid: "e2", title: "Holiday", start: 1_795_200_000, end: nil, allDay: true, reply: "declined"),
         ]))
         let seen = try XCTUnwrap(StubProtocol.seen.first)
         XCTAssertEqual(seen.method, "POST")
@@ -322,6 +322,8 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(events[0]["location"] as? String, "Main St")
         XCTAssertEqual(events[1]["all_day"] as? Bool, true)
         XCTAssertNil(events[1]["end"], "an event with no end sends none")
+        XCTAssertNil(events[0]["reply"])
+        XCTAssertEqual(events[1]["reply"] as? String, "declined")
     }
 
     func testOAuthRoutes() async throws {
@@ -817,6 +819,23 @@ final class CoreClientTests: XCTestCase {
         let without = #"{"workspace":"~/Work","mode":"ask","rule_notices":[],"allow_unattended_subscription":false}"#
         s = try await makeClient { _ in .init(200, json: without) }.settings()
         XCTAssertEqual([s.egress, String(s.egressAllow.count), String(s.denyLocalPorts.count), String(s.maxRepeats)], ["allowlist", "0", "0", "4"])
+    }
+
+    func testUnrestrictedAndTheSandboxChoicesHaveTheirOwnRequests() async throws {
+        let client = makeClient { _ in .init(200, json: "{}") }
+        try await client.setUnrestricted(true)
+        try await client.setUnrestricted(false)
+        try await client.setWorkFolders(["/Users/x/Code"])
+        try await client.setAskOutsideSandbox(true)
+        let seen = StubProtocol.seen
+        XCTAssertEqual(seen.map(\.path), ["/api/unrestricted", "/api/unrestricted", "/api/settings", "/api/settings"])
+        let bodies = try seen.map { try body($0) }
+        XCTAssertEqual([bodies[0]["on"] as? Bool, bodies[0]["understood"] as? Bool, bodies[1]["on"] as? Bool], [true, true, false])
+        XCTAssertEqual(bodies[2].keys.sorted() + bodies[3].keys.sorted(), ["work_folders", "ask_outside_sandbox"], "nothing else is sent along")
+        let json = #"{"workspace":"~/Work","mode":"ask","rule_notices":[],"allow_unattended_subscription":false,"work_folders":["/a"],"ask_outside_sandbox":true,"unrestricted":true}"#
+        let s = try await makeClient { _ in .init(200, json: json) }.settings()
+        XCTAssertEqual(s.workFolders, ["/a"])
+        XCTAssertTrue(s.askOutsideSandbox && s.unrestricted)
     }
 
     func testToolchainReadsAChangedStateAndTrustSendsTheSinceItShowed() async throws {

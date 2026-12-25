@@ -43,11 +43,13 @@ final class PhoneCall: AvatarVoice {
     /// A call nobody speaks on for this many minutes hangs up. A car's microphone is for talking only.
     private var quiet: Int { isInCar ? 1 : 5 }
 
-    private struct Piece { let text: String; let sound: Task<Spoken?, Never> }
-    private struct Off: LocalizedError { var errorDescription: String? }
+    /// `personal` is spoken by iOS itself: no app gets the sound of a Personal Voice.
+    private struct Piece { let text: String; let personal: String?; let sound: Task<Spoken?, Never> }
+    struct Off: LocalizedError { var errorDescription: String? }
 
     @ObservationIgnored private let model: PhoneModel
     @ObservationIgnored private let sound = CallSound()
+    @ObservationIgnored private let personal = PersonalVoice()
     @ObservationIgnored private var ears: CallEars?
     @ObservationIgnored private var session: String?
     @ObservationIgnored private var nextLine = 0
@@ -88,13 +90,14 @@ final class PhoneCall: AvatarVoice {
 
     // MARK: The call
 
+    /// `opening` is what the agent says first when it was the one who called.
     // In small steps on purpose: Swift 6.4's optimizer stops on them in one function.
-    func start(_ agent: String) async {
+    func start(_ agent: String, opening: String? = nil) async {
         guard !isOn, !isConnecting, model.mayTalk() else { return }
         clear(for: agent)
         let isOpen = await openSound()
         isConnecting = false
-        if isOpen, isGivenUp { closeSound() } else if isOpen { begin() }
+        if isOpen, isGivenUp { closeSound() } else if isOpen { begin(opening) }
     }
 
     private func clear(for agent: String) {
@@ -126,7 +129,7 @@ final class PhoneCall: AvatarVoice {
         } catch { return false }
     }
 
-    private func begin() {
+    private func begin(_ opening: String?) {
         (isOn, startedAt, lastSound) = (true, .now, .now)
         watch = Task { [weak self] in
             while !Task.isCancelled {
@@ -135,7 +138,10 @@ final class PhoneCall: AvatarVoice {
                 self?.endIfQuiet()
             }
         }
-        say("Hi, it's \(name). I'm listening.")
+        let hello = opening.flatMap { $0.isEmpty ? nil : $0 }
+        // It also stays on screen, because it is longer than a hello.
+        if let hello { _ = add(hello, mine: false) }
+        say(hello ?? "Hi, it's \(name). I'm listening.")
         // Nothing can be heard in the demo here, so it goes on with something said for you.
         if ears == nil { takes(HeardPhrase(words: "What are you working on?")) }
     }
@@ -183,15 +189,18 @@ final class PhoneCall: AvatarVoice {
         if Date.now.timeIntervalSince(lastSound) >= Double(quiet) * 60 { end("Your call ended because nobody spoke for \(isInCar ? "a minute" : "five minutes").") }
     }
 
-    private static func recognizer() async throws -> SFSpeechRecognizer {
+    /// Turns speech into words on this phone. Asks for what it needs. Without `language` it hears the phone's own.
+    // Inlined, it crashes the optimizer of Swift 6.4.4 in a Release build for the simulator.
+    @inline(never)
+    static func recognizer(_ language: Locale? = nil) async throws -> SFSpeechRecognizer {
         #if targetEnvironment(simulator)
         // Its microphone is the Mac's, and without the Mac's own permission opening it ends the app.
-        throw Off(errorDescription: "The simulator has no microphone. Call from a real iPhone.")
+        throw Off(errorDescription: "The simulator has no microphone. Use a real iPhone.")
         #else
         guard await AVAudioApplication.requestRecordPermission() else { throw Off(errorDescription: "\(AppName.text) can't use the microphone. Turn it on in the Settings app, under \(AppName.text).") }
         let answer = await withCheckedContinuation { (done: CheckedContinuation<SFSpeechRecognizerAuthorizationStatus, Never>) in SFSpeechRecognizer.requestAuthorization { done.resume(returning: $0) } }
         guard answer == .authorized else { throw Off(errorDescription: "\(AppName.text) can't turn speech into words. Turn on Speech Recognition in the Settings app, under \(AppName.text).") }
-        guard let made = SFSpeechRecognizer(), made.supportsOnDeviceRecognition else { throw Off(errorDescription: "This phone can't recognize speech by itself in your language, so calls don't work here.") }
+        guard let made = language.map({ SFSpeechRecognizer(locale: $0) }) ?? SFSpeechRecognizer(), made.supportsOnDeviceRecognition else { throw Off(errorDescription: "This phone can't recognize \(language == nil ? "speech in your language" : "English speech") by itself, so this doesn't work here.") }
         return made
         #endif
     }
@@ -321,13 +330,13 @@ final class PhoneCall: AvatarVoice {
     /// Says it after whatever is being said.
     private func say(_ text: String) {
         guard isOn, let line = model.line else { return }
-        let agent = agent
+        let agent = agent, own = model.personal(agent).flatMap { PersonalVoice.isHere($0) ? $0 : nil }
         for sentence in SentenceSplitter.split(SpokenText.plain(text)) {
             let before = queue.last?.sound
-            queue.append(Piece(text: sentence, sound: Task {
+            queue.append(Piece(text: sentence, personal: own, sound: Task {
                 // One after another, so the first sentence never waits for a later one.
                 _ = await before?.value
-                guard !Task.isCancelled else { return nil }
+                guard own == nil, !Task.isCancelled else { return nil }
                 var samples = (try? await line.speak(sentence, agent: agent)).flatMap { $0 }.map(Spoken.samples)
                 if samples?.isEmpty ?? true, !Task.isCancelled { samples = try? await PhoneVoice.render(sentence) }
                 guard let samples, !samples.isEmpty, !Task.isCancelled else { return nil }
@@ -344,9 +353,12 @@ final class PhoneCall: AvatarVoice {
             let spoken = await piece.sound.value
             guard mine == turn else { return }
             queue.removeFirst()
-            guard let spoken else { continue }
+            guard spoken != nil || piece.personal != nil else { continue }
             isSpeaking = true
             recentlySaid = recentlySaid.suffix(2) + [piece.text]
+            if let own = piece.personal { await personal.say(piece.text, own) }
+            guard mine == turn else { return }
+            guard let spoken else { continue }
             heard = (spoken.motion, CACurrentMediaTime() + sound.delay)
             await sound.play(spoken.samples)
             guard mine == turn else { return }
@@ -362,6 +374,7 @@ final class PhoneCall: AvatarVoice {
         speaking?.cancel()
         (queue, speaking, isSpeaking, heard) = ([], nil, false, nil)
         sound.silence()
+        personal.stop()
     }
 }
 #endif

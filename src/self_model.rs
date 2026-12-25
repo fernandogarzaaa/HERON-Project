@@ -159,7 +159,12 @@ pub fn describe(cfg: &Config, store: &Store, ask: Ask<'_>) -> Vec<Line> {
     if let Some(mode) = ask.mode {
         out.push(line("mode", format!("Permission mode: {mode}."), "policy", "mode", None));
     }
-    out.push(line("limits", "In every mode I never read or change my own data folder, a CLI's login or a personal store.".into(), "policy", "refused", None));
+    let limits = if store.live_policy().is_some_and(|p| p.unrestricted()) {
+        "My file tools never open my own data folder. Outside unrestricted mode I also never read or change a CLI's login or a personal store."
+    } else {
+        "In every mode I never read or change my own data folder, a CLI's login or a personal store."
+    };
+    out.push(line("limits", limits.into(), "policy", "refused", None));
     match crate::persona::latest(store, crate::persona::DEFAULT_PERSONA_ID) {
         Ok(None) => out.push(line("character", "Character and tone: the defaults, with no changes recorded yet.".into(), "persona", "default", None)),
         Ok(Some(v)) => {
@@ -180,6 +185,9 @@ pub fn describe(cfg: &Config, store: &Store, ask: Ask<'_>) -> Vec<Line> {
             "This conversation holds no outside content."
         };
         out.push(line("session", text.into(), "session", key, None));
+    }
+    if let Ok(gaps) = crate::evolution::ways::gaps(cfg, store) {
+        out.push(line("gaps", crate::evolution::ways::line_of(&gaps, ask.private), "evolution_signals", "missing", gaps.first().map(|g| g.last_seen)));
     }
     if let Ok(rows) = store.audit_log(RECORDS) {
         let when = Window::of(rows.last().map(|a| a.ts), rows.len(), now, WEEK, "last 7 days");

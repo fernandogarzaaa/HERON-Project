@@ -2,12 +2,14 @@
 //! Loopback-only by default; every API call requires the per-launch token.
 
 mod accounts;
+mod work;
 mod calls;
 mod team;
 mod looks;
 mod office;
 mod auth;
 mod chat;
+mod clones;
 mod computers;
 mod copies;
 mod crash_reports;
@@ -24,6 +26,7 @@ mod phone_models;
 mod phone_team;
 mod places;
 mod signed;
+mod owner_call;
 mod voice;
 mod settings;
 mod schedules;
@@ -37,6 +40,7 @@ mod evolution;
 mod inherit;
 mod providers;
 mod watchers;
+mod passwords;
 mod vm;
 
 #[cfg(test)]
@@ -107,6 +111,8 @@ pub struct ServerState {
     forgotten: Mutex<Option<(i64, crate::store::ForgottenMemory)>>,
     /// The one voice download.
     voice_packs: crate::voice_packs::VoicePacks,
+    /// Copying a person's voice, one at a time.
+    studio: Arc<crate::voice_clones::Studio>,
     /// The one CLI sign-in (owner routes only).
     logins: crate::cli_login::Logins,
     skill_checks: team::SkillChecks,
@@ -122,7 +128,7 @@ impl ServerState {
         if let Err(e) = app.store.hold_all_waiting() {
             eprintln!("could not hold the waiting messages: {e:#}");
         }
-        Arc::new(ServerState { app, token, loopback_only, listens_on: Default::default(), hooks_running: Default::default(), approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default(), spoken: Default::default(), pieces: Default::default(), forgotten: Default::default(), installs: crate::install::Installs::real(), voice_packs: Default::default(), logins: Default::default(), skill_checks: Default::default(), shared: Default::default(), phones: Default::default() })
+        Arc::new(ServerState { app, token, loopback_only, listens_on: Default::default(), hooks_running: Default::default(), approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default(), spoken: Default::default(), pieces: Default::default(), forgotten: Default::default(), installs: crate::install::Installs::real(), voice_packs: Default::default(), studio: Default::default(), logins: Default::default(), skill_checks: Default::default(), shared: Default::default(), phones: Default::default() })
     }
 
     /// The run is over: clear its entry. False when a cancel got there first, in which case the
@@ -146,6 +152,7 @@ mod persona_api;
 mod apps_api;
 mod plugins_api;
 mod recipes_api;
+mod recap;
 type S = State<Arc<ServerState>>;
 type ApiResult = std::result::Result<Json<Value>, ApiError>;
 pub struct ApiError(StatusCode, String);
@@ -216,13 +223,16 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(memory::routes())
         .merge(agents::routes())
         .merge(accounts::routes())
+        .merge(work::routes())
         .merge(team::routes())
         .merge(calls::routes())
         .merge(looks::routes())
         .merge(office::routes())
         .merge(schedules::routes())
+        .merge(recap::routes())
         .merge(if crate::webhook::offered() { schedules::hook_routes() } else { Router::new() })
         .merge(watchers::routes())
+        .merge(passwords::routes())
         .merge(observe::routes())
         .merge(connectors::routes())
         .merge(apps_api::routes())
@@ -230,6 +240,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(voice::routes())
         .merge(approvals::routes())
         .merge(phones::routes())
+        .merge(owner_call::routes())
         .merge(channels::routes())
         .merge(oauth::routes())
         .merge(providers::routes())

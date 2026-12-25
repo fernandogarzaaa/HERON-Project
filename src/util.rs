@@ -75,6 +75,12 @@ pub fn redact_secrets(s: &str) -> String {
     out
 }
 
+/// A short one-line record of `s` for a log: credentials are removed from the whole text first and
+/// only then is it shortened, so the cut can never leave part of one behind.
+pub fn clean_preview(s: &str, max_chars: usize) -> String {
+    preview(&redact_secrets(s), max_chars)
+}
+
 /// Wrap content that came from outside the user's control so the model treats it as data.
 /// A message with every outside-content block removed, leaving only what the user (or Heron's own
 /// framing) wrote.
@@ -177,6 +183,16 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         assert_eq!((session, group), (pid, pid));
+    }
+
+    #[test]
+    fn a_log_record_is_cleaned_before_it_is_shortened() {
+        let key = format!("-----BEGIN OPENSSH PRIVATE KEY-----\n{}\n-----END OPENSSH PRIVATE KEY-----", "b3BlbnNzaC1rZXktdjEA".repeat(40));
+        let said = clean_preview(&format!("the file holds\n{key}\nand a note"), 300);
+        assert!(!said.contains("b3Blbn") && said.contains("[REDACTED]") && said.contains("and a note"), "{said}");
+        let token = format!("{}sk-{}", "x ".repeat(140), "A1b2".repeat(12));
+        let said = clean_preview(&token, 300);
+        assert!(!said.contains("sk-A1b2") && said.chars().count() <= 301, "{said}");
     }
 
     #[test]

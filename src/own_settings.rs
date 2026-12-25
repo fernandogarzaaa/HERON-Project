@@ -130,7 +130,9 @@ static SETTINGS: &[Setting] = &[
 /// What only the owner changes, and where: words that point at it, and the sentence that says so.
 const KEPT: &[(&[&str], &str)] = &[
     (&["key", "keys", "api", "provider", "url", "endpoint", "login", "signin", "subscription", "account"], "Connecting an AI provider, its key or its sign-in: Settings › Model. A key is never typed into a chat."),
-    (&["network", "egress", "sandbox", "hosts", "ports"], "Where commands may connect, and the sandbox: Settings › Permissions."),
+    (&["unrestricted", "unbounded", "unlimited"], "Unrestricted mode: Settings › Permissions on this computer. Only the user turns it on."),
+    (&["network", "egress", "sandbox", "outside_sandbox", "hosts", "ports"], "Where commands may connect, and the sandbox: Settings › Permissions."),
+    (&["work_folders", "folders"], "Other folders I may work in: Settings › Permissions."),
     (&["phone", "channel", "telegram", "ceiling", "pairing", "device", "devices"], "Which phones and chats may reach me and what they may do: Settings › Phone and Settings › Permissions."),
     (&["allow", "always", "grant", "grants", "rule", "rules", "permission"], "Standing permissions (\"always allow\"): Settings › Permissions."),
     (&["camera", "agent_link", "microphone"], "The camera and hands-free talk: Settings › Agent Link."),
@@ -138,6 +140,17 @@ const KEPT: &[(&[&str], &str)] = &[
     (&["crash", "report", "reports"], "Crash reports: Settings › General."),
     (&["password", "passwords", "logins"], "Saved logins: Settings › Permissions."),
 ];
+
+/// The settings that only need switching on: their name here and what they do.
+pub(crate) fn switched_off(cfg: &Config, store: &Store) -> Vec<(&'static str, &'static str)> {
+    let now = Now { cfg, store, session: "", mode: String::new() };
+    let off = |s: &&Setting| match s.kind {
+        Kind::OnOff => (s.now)(&now) == json!(false),
+        Kind::Steps(steps) => s.key == "proactive" && (s.now)(&now).as_str() == steps.first().copied(),
+        _ => false,
+    };
+    SETTINGS.iter().filter(off).map(|s| (s.key, s.what)).collect()
+}
 
 fn on_cli(cfg: &Config) -> bool {
     crate::cli_llm::spec_for(&cfg.llm.provider).is_some()

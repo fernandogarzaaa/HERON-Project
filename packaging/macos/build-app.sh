@@ -169,12 +169,29 @@ for target in $TARGETS; do
     *) rustup target add "$target" ;;
   esac
 done
+# sherpa-onnx speaks with cloned voices (--features pocket). Its build script would download this archive
+# without checking it, so it is fetched and checked here. The version is the one in Cargo.lock.
+SHERPA_VERSION=2.0.3
+SHERPA_SHA256=c86468ad8f79b679550f0865cc1a67747f58b8cc8780623ed7d8367fd4b541a3
+SHERPA_CACHE=$PWD/target/sherpa-cache
+SHERPA_ARCHIVE=sherpa-onnx-v$SHERPA_VERSION-osx-arm64-static-lib.tar.bz2
+grep -A1 '^name = "sherpa-onnx-sys"' Cargo.lock | grep -q "\"$SHERPA_VERSION\"" \
+  || { echo "SHERPA_VERSION and Cargo.lock differ" >&2; exit 1; }
+mkdir -p "$SHERPA_CACHE"
+if [ ! -f "$SHERPA_CACHE/$SHERPA_ARCHIVE" ] || [ "$(file_sha "$SHERPA_CACHE/$SHERPA_ARCHIVE")" != "$SHERPA_SHA256" ]; then
+  curl --fail --location --silent --show-error --retry 3 --output "$SHERPA_CACHE/$SHERPA_ARCHIVE" \
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/v$SHERPA_VERSION/$SHERPA_ARCHIVE"
+  [ "$(file_sha "$SHERPA_CACHE/$SHERPA_ARCHIVE")" = "$SHERPA_SHA256" ] \
+    || { rm -f "$SHERPA_CACHE/$SHERPA_ARCHIVE"; echo "$SHERPA_ARCHIVE does not match its checksum" >&2; exit 1; }
+fi
+export SHERPA_ONNX_ARCHIVE_DIR=$SHERPA_CACHE
+
 # Kokoro speaks in the app, so the arm64 slice links ONNX Runtime (--features kokoro). ort-sys has no
 # prebuilt x86_64-apple-darwin binaries, so the Intel slice builds without it and falls back to the
 # system voice. The two slices are lipo'd together below.
 for target in $TARGETS; do
   features=""
-  [ "$target" = aarch64-apple-darwin ] && features="--features kokoro"
+  [ "$target" = aarch64-apple-darwin ] && features="--features kokoro,pocket"
   # $features is empty or two words on purpose.
   # shellcheck disable=SC2086
   MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --locked --release --bins --target "$target" $features
@@ -245,6 +262,8 @@ if grep -q '__[A-Z_]*__' "$APP/Contents/Info.plist"; then
 fi
 plutil -lint "$APP/Contents/Info.plist"
 cp packaging/icons/icon.icns "$APP/Contents/Resources/icon.icns"
+# The ringing of a call from Heron is the iPhone app's (packaging/sounds/ring.py makes it).
+cp ios/Heron/App/heron-ring.wav "$APP/Contents/Resources/"
 cp LICENSE LICENSE-APACHE THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
 # App Intents metadata ("Ask Heron" in Siri and Shortcuts). Xcode's own extract step does not see
 # AskHeronIntent: swiftbuild runs it on HeronCore and HeronUI, which have no intents, and writes nothing.

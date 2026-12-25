@@ -36,8 +36,12 @@ Every tool call, from every entry point, is classified into one `Effect` and dec
 3. Read-only mode refuses everything that changes anything.
 4. A read that may expose secrets always asks.
 5. After outside content has entered the conversation, anything that changes state or sends
-   model-composed text out asks, in every mode including unrestricted.
+   model-composed text out asks, in every permission mode.
 6. Only then: allow rules and the mode's conveniences.
+
+Unrestricted mode ([docs/features/unrestricted.md](../features/unrestricted.md)) is a switch apart from
+the modes. While the owner has it on, conversations they type at the computer skip steps 3 to 6, and
+`Policy::decide_unbound` says what still asks or is refused.
 
 The full table is the test `permissions::tests::the_decision_table`.
 

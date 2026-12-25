@@ -213,6 +213,10 @@ pub const SEATBELT_SECRET_PATTERNS: &[&str] = &[
     r"^.*/\.zsh_sessions(/.*)?$",
     r"^.*/\.local/share/fish/fish_history$",
     r"^.*/(login data|login data for account|cookies|web data)(-journal)?$",
+    r"^.*/[^/]*passwords?[^/]*\.csv$",
+    r"^.*/logins\.csv$",
+    r"^.*\.1pux$",
+    r"^.*/[^/]*(bitwarden|lastpass|dashlane|nordpass|proton ?pass|keepass|1password)[^/]*\.(csv|json|zip)$",
     r"^.*\.(p8|p12|pfx)$",
     r"^.*/\.?heron-signing(/.*)?$",
 ];
@@ -846,7 +850,9 @@ pub fn seatbelt_profile(cfg: &Config, home: &Path, workdir: &Path, profile: &Pro
     let launch = format!("{JOB_CREATION}\n{LAUNCH_SERVICES}\n");
     match profile {
         Profile::Shell { grants, protect, egress, toolchain } => {
+            let folders = cfg.work_folders(workdir);
             let mut readable = vec![workdir.to_path_buf()];
+            readable.extend(folders.iter().cloned());
             readable.extend(grants.iter().filter_map(|g| match g {
                 ReadGrant::Folder(f) => Some(f.clone()),
                 ReadGrant::Exact(_) => None,
@@ -864,9 +870,14 @@ pub fn seatbelt_profile(cfg: &Config, home: &Path, workdir: &Path, profile: &Pro
             p.push_str("(deny file-write*)\n");
             let mut writable = vec![PathBuf::from("/private/tmp"), PathBuf::from("/private/var/folders"), PathBuf::from("/dev"), workdir.to_path_buf()];
             writable.extend(writable_extras(home));
+            writable.extend(folders.iter().cloned());
             p.push_str(&format!("(allow file-write*{})\n", subpaths(&writable)));
-            let (protect_rules, protected) = crate::protect::seatbelt_rules(workdir, home, &crate::permissions::heron_homes(cfg), protect, &writable);
-            p.push_str(&protect_rules);
+            let mut protected = vec![];
+            for folder in std::iter::once(workdir).chain(folders.iter().map(PathBuf::as_path)) {
+                let (protect_rules, paths) = crate::protect::seatbelt_rules(folder, home, &crate::permissions::heron_homes(cfg), protect, &writable);
+                p.push_str(&protect_rules);
+                protected.extend(paths.into_iter().filter(|p| !protected.contains(p)).collect::<Vec<_>>());
+            }
             p.push_str(&format!("(deny file-read* file-write*{})\n", subpaths(roots.refused_paths())));
             p.push_str(&ancestors(roots.refused_paths(), &writable));
             p.push_str(&secrets());
@@ -930,7 +941,8 @@ pub fn wrap(cfg: &Config, workdir: &Path, profile: &Profile) -> Option<(String, 
         (Kind::None, _) | (Kind::Bubblewrap, Profile::Cli { .. }) => None,
         (Kind::Bubblewrap, Profile::Shell { protect, .. }) => {
             let mut a = bwrap_base();
-            for dir in writable_extras(&home).iter().chain([&workdir.to_path_buf()]) {
+            let folders = cfg.work_folders(workdir);
+            for dir in writable_extras(&home).iter().chain(&folders).chain([&workdir.to_path_buf()]) {
                 a.extend(["--bind".to_string(), s(dir), s(dir)]);
             }
             let concealed = mcp_concealed(cfg, &home, workdir);
@@ -940,6 +952,9 @@ pub fn wrap(cfg: &Config, workdir: &Path, profile: &Profile) -> Option<(String, 
                 a.extend(["--bind".to_string(), s(workdir), s(workdir)]);
             }
             hold_repositories(&mut a, workdir, &protect.repos);
+            for folder in &folders {
+                hold_repositories(&mut a, folder, &protect.repos);
+            }
             let blank = unreadable_file(cfg);
             for path in crate::protect::secrets_to_hide(&protect.secrets, &protect.repos) {
                 a.extend(["--ro-bind".to_string(), s(&blank), s(&path)]);
@@ -1046,8 +1061,25 @@ pub(crate) fn skip_seatbelt_test(why: &str) {
     eprintln!("{why}; skipping");
 }
 
-/// Shown to the model when a sandboxed command fails in a way the sandbox explains.
-pub const DENIED_HINT: &str = "[This ran inside Heron's sandbox. Commands can change files only in the working folder and temporary folders. They can read the working folder, system and toolchain folders, and folders the user granted, but not the rest of the home folder, secrets or Heron's own data. To read another file, use read_file, which can ask the user.]";
+/// Shown to the model when a command was refused in a way Heron's own rules explain. `folders` are the
+/// owner's folders it could not read.
+pub fn blocked_hint(folders: &[PathBuf]) -> String {
+    let mut text = if folders.is_empty() {
+        String::from(
+            "[Heron's own protection may have stopped part of this, so what it printed may be incomplete. Commands read only the working folder and system folders, and change files only in the working folder. \
+             To read another folder of the user's, run the command again with it in `read_folders`. ",
+        )
+    } else {
+        let names: Vec<String> = folders.iter().map(|f| serde_json::to_string(&f.to_string_lossy()).unwrap_or_default()).collect();
+        format!(
+            "[Heron's own protection stopped this, not macOS or a system setting, so what it printed is wrong or incomplete. \
+             If it only reads there, run the same command again now with \"read_folders\": [{}]: the user is asked, and the work goes on after their yes. That opens nothing for writing. ",
+            names.join(", ")
+        )
+    };
+    text.push_str("One file is simpler with read_file. To write a file outside the working folder, use write_file. Both ask the user when they must. Secrets and Heron's own data stay closed. Don't send the user to System Settings, and don't talk to them about shells, sandboxes or tools: say that you need their permission for the folder.]");
+    text
+}
 
 pub fn looks_denied(output: &str) -> bool {
     ["Read-only file system", "Operation not permitted", "Permission denied"].iter().any(|m| output.contains(m))
@@ -1118,6 +1150,8 @@ mod tests {
             "/Users/u/.heron/heron.db", "/Users/u/.heron/heron.db-wal", "/Users/u/.heron/secrets.json", "/Users/u/.config/gh/hosts.yml", "/Users/u/.config/git/credentials", "/Users/u/.cargo/credentials.toml",
             "/Users/u/.bash_history", "/Users/u/.zsh_history", "/Users/u/.python_history", "/Users/u/.lesshst", "/Users/u/.zsh_sessions/abc.history", "/Users/u/.local/share/fish/fish_history",
             "/Users/u/Library/Application Support/Google/Chrome/Default/Login Data", "/Users/u/Library/x/Cookies", "/Users/u/Library/x/Web Data-journal",
+            "/Users/u/Downloads/Chrome Passwords.csv", "/Users/u/Downloads/passwords.csv", "/Users/u/Downloads/logins.csv", "/Users/u/Downloads/x.1PUX", "/Users/u/Downloads/bitwarden_export_20261224.json", "/Users/u/Downloads/Proton Pass_export.csv",
+            "/Users/u/p/password_reset.rs", "/Users/u/p/data.csv", "/Users/u/p/keepass.md",
             "/Users/u/p/notes.md", "/Users/u/p/src/main.rs", "/Users/u/p/keys.txt", "/Users/u/p/monkey", "/Users/u/p/history.md", "/Users/u/.cargo/config.toml", "/Users/u/p/.github/workflows/ci.yml",
             "/Users/u/p/environment.ts", "/Users/u/p/.envy/x", "/opt/homebrew/bin/git", "/Users/u/p/my.pem.txt", "/Users/u/p/sshd/x",
         ];

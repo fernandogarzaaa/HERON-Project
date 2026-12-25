@@ -243,6 +243,9 @@ struct PreviewData {
         "objects.githubusercontent.com", "release-assets.githubusercontent.com", "pypi.org", "files.pythonhosted.org", "registry.npmjs.org",
     ]
     var denyLocalPorts: [Int] = []
+    var workFolders: [String] = []
+    var askOutsideSandbox = false
+    var unrestricted = false
     var maxRepeats = 4
     var toolchain = ToolchainStatus(state: .trusted)
     var toolchainTrustRequests: [Int?] = []
@@ -257,6 +260,7 @@ struct PreviewData {
     var voiceListing = PreviewData.sampleVoices
     var voicePacks = [PreviewData.sampleVoicePacks]
     var voiceWants: [VoiceWant] = []
+    var voiceRemovals: [VoiceWant] = []
     var voiceCancels = 0
     /// What `GET /api/voice/speak` answers (a test hook), and every request and played report it took.
     var speech = PreviewSpeech.pcm([Data(count: 4_800)])
