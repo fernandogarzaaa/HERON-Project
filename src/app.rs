@@ -161,6 +161,8 @@ pub struct ConfigChange<'a> {
     edit: Box<dyn Edit + 'a>,
     /// The permission mode to make live once the change is saved, under the same lock.
     mode: Option<Mode>,
+    /// Whether unrestricted mode is live once the change is saved, when this change decides that.
+    unrestricted: Option<bool>,
 }
 
 /// What a [`ConfigChange`] does to the settings.
@@ -178,13 +180,19 @@ impl<'a> ConfigChange<'a> {
 
     /// A change that may refuse: its error is returned and nothing is saved.
     pub fn try_edit(f: impl FnOnce(&mut Config) -> Result<()> + 'a) -> Self {
-        ConfigChange { edit: Box::new(f), mode: None }
+        ConfigChange { edit: Box::new(f), mode: None, unrestricted: None }
     }
 
     /// Also make `mode` the live permission mode, once the change is saved and before the config
     /// lock is let go, so two changes of mode end with the policy saying what the file says.
     pub fn setting_mode(mut self, mode: Option<Mode>) -> Self {
         self.mode = mode;
+        self
+    }
+
+    /// Also turn unrestricted mode on or off with this change, live and in the file.
+    fn setting_unrestricted(mut self, on: bool) -> Self {
+        self.unrestricted = Some(on);
         self
     }
 }
@@ -845,6 +853,7 @@ impl App {
 
         let mode = Mode::parse(&cfg.permissions.mode)?;
         let policy = Policy::new(mode, &cfg.permissions.allow, &cfg.permissions.deny).with_ask(&cfg.permissions.ask).with_review(cfg.agent.local_reviewer);
+        policy.set_unrestricted(cfg.permissions.unrestricted);
         let saved = parse_rules(store.kv_get(RULES_KEY).as_deref());
         for r in &saved {
             // A rule that may not be a standing rule (a too-broad folder) is skipped here and
@@ -927,6 +936,17 @@ impl App {
             let before = self.cfg();
             let mut new = (*before).clone();
             (change.edit)(&mut new)?;
+            // Choosing another mode ends unrestricted mode: the owner asked for that mode's limits.
+            let other_mode = change.mode.is_some_and(|m| m != self.policy.mode());
+            let unrestricted = change.unrestricted.or(other_mode.then_some(false));
+            let mut chosen = chosen.to_vec();
+            if let Some(on) = unrestricted {
+                new.permissions.unrestricted = on;
+                chosen.push("permissions.unrestricted");
+            } else {
+                // No other change of settings decides it.
+                new.permissions.unrestricted = before.permissions.unrestricted;
+            }
             // Build the replacement client first. A provider the new settings
             // cannot run (Cline/Goose without cli_allow_agent_tools, Custom
             // CLI without a command) must be rejected before anything is
@@ -942,7 +962,7 @@ impl App {
             // When they cannot be read, none is written, and none is lifted either: a change of
             // settings never lifts one, as the file's list is only ever added to here.
             let nevers = self.saved_nevers().unwrap_or_default();
-            new.save_changes_held(&before, chosen, &members(&nevers))?;
+            new.save_changes_held(&before, &chosen, &members(&nevers))?;
             // This one's own changes to the standing rules are in the file now; what else changed
             // there is taken in below.
             note_own_changes(&mut seen.allow, &before.permissions.allow, &new.permissions.allow);
@@ -965,6 +985,9 @@ impl App {
                 #[cfg(test)]
                 self.test_hooks.before_unlock();
             }
+            if let Some(on) = unrestricted {
+                self.policy.set_unrestricted(on);
+            }
         }
         self.reload_rules();
         Ok(())
@@ -973,7 +996,16 @@ impl App {
     /// Choose the permission mode: saved in `config.toml` (written even when `--mode` already set
     /// the same one, as it is the user's choice) and made live under the same lock.
     pub fn set_mode(&self, mode: Mode) -> Result<()> {
-        self.update_config_choosing(ConfigChange::edit(|c| c.permissions.mode = mode.name().to_string()).setting_mode(Some(mode)), &["permissions.mode"])
+        self.update_config_choosing(ConfigChange::edit(|c| c.permissions.mode = mode.name().to_string()).setting_mode(Some(mode)).setting_unrestricted(false), &["permissions.mode"])
+    }
+
+    /// Turn unrestricted mode on or off ([`crate::permissions::Policy::unbound`]). Only the owner's own
+    /// switch in Settings calls this with `true`: no tool, chat, phone or other setting does. The mode
+    /// chosen before stays, for everything unrestricted mode does not cover and for when it ends.
+    pub fn set_unrestricted(&self, on: bool) -> Result<()> {
+        self.update_config(ConfigChange::edit(|_| {}).setting_unrestricted(on))?;
+        self.store.audit("", "unrestricted_mode", "", if on { "on" } else { "off" }, "the owner changed it in Settings");
+        Ok(())
     }
 
     /// Why `config.toml` could not be read at the last reload, while it still cannot. Until it can,
@@ -3265,6 +3297,46 @@ mod tests {
         let app = App::assemble(cfg, dir.join("ws"), Store::in_memory().unwrap(), llm.clone()).await.unwrap();
         crate::risk_notice::accept_current(&app.store).unwrap();
         (app, llm)
+    }
+
+    /// Unrestricted mode is a switch of its own: saved, live, ended by choosing another mode, and
+    /// given to no policy made for anything but the owner's own turns.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn unrestricted_mode_is_the_owners_switch_and_reaches_no_other_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let saved = || Config::read_saved(&dir.path().join("home")).unwrap().permissions;
+        assert!(!app.policy.unrestricted());
+        app.set_unrestricted(true).unwrap();
+        assert!(app.policy.unrestricted() && saved().unrestricted && app.cfg().permissions.unrestricted);
+        assert_eq!(app.policy.mode(), Mode::Ask, "the mode underneath stays, for everything else");
+        for (what, policy) in [
+            ("telegram", app.channel_policy("telegram")),
+            ("room", app.channel_policy(crate::link::ROOM)),
+            ("phone", app.channel_policy(crate::permissions::PHONE_CALL)),
+            ("call", app.phone_call_policy()),
+            ("its own work", app.self_started_policy()),
+            ("away", app.away_policy()),
+            ("away, from a phone", app.away_policy_for_phone()),
+        ] {
+            assert!(!policy.unrestricted(), "{what}");
+        }
+        // Another setting neither ends it nor can turn it on, and nor does saving the same mode again.
+        app.update_config(ConfigChange::edit(|c| c.permissions.unrestricted = false)).unwrap();
+        app.update_config(ConfigChange::edit(|_| {}).setting_mode(Some(Mode::Ask))).unwrap();
+        assert!(app.policy.unrestricted() && saved().unrestricted);
+        // Choosing a mode does.
+        app.set_mode(Mode::Ask).unwrap();
+        assert!(!app.policy.unrestricted() && !saved().unrestricted);
+        app.update_config(ConfigChange::edit(|c| c.permissions.unrestricted = true)).unwrap();
+        assert!(!app.policy.unrestricted() && !saved().unrestricted && !app.cfg().permissions.unrestricted);
+        app.set_unrestricted(true).unwrap();
+        app.update_config(ConfigChange::edit(|c| c.permissions.mode = "auto".into()).setting_mode(Some(Mode::Auto))).unwrap();
+        assert!(!app.policy.unrestricted() && !saved().unrestricted);
+        // A run started with a mode of its own is held to it.
+        assert!(!Config { permissions: crate::config::PermissionConfig { unrestricted: true, ..Default::default() }, ..Default::default() }.with_cli_overrides(Some("ask"), None).unwrap().permissions.unrestricted);
+        let seen: Vec<String> = app.store.audit_log(50).unwrap().into_iter().map(|e| format!("{e:?}")).filter(|e| e.contains("unrestricted_mode")).collect();
+        assert_eq!(seen.len(), 2, "each switch is in the activity log: {seen:?}");
     }
 
     fn set_llm(app: &App, f: impl FnOnce(&mut crate::config::LlmConfig)) {

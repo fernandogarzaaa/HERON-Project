@@ -243,6 +243,9 @@ struct PreviewData {
         "objects.githubusercontent.com", "release-assets.githubusercontent.com", "pypi.org", "files.pythonhosted.org", "registry.npmjs.org",
     ]
     var denyLocalPorts: [Int] = []
+    var workFolders: [String] = []
+    var askOutsideSandbox = false
+    var unrestricted = false
     var maxRepeats = 4
     var toolchain = ToolchainStatus(state: .trusted)
     var toolchainTrustRequests: [Int?] = []

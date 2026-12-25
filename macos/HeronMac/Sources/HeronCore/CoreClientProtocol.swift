@@ -65,6 +65,8 @@ public protocol CoreClientProtocol: Sendable {
 
     // Mode and pause
     func setMode(_ mode: PermissionMode) async throws                        // POST /api/mode
+    /// `POST /api/unrestricted`: only after the owner read what it does and proved it's them.
+    func setUnrestricted(_ on: Bool) async throws
     func setPaused(_ paused: Bool) async throws                              // POST /api/pause
 
     // Today and inbox
@@ -206,6 +208,9 @@ public protocol CoreClientProtocol: Sendable {
     func trustToolchain(since: Int?) async throws -> ToolchainStatus
     /// `POST /api/settings`: replaces the egress mode, the allowed hosts, the denied local ports and the repeat limit.
     func setSandbox(egress: String, hosts: [String], denyPorts: [Int], maxRepeats: Int) async throws
+    /// `POST /api/settings`: the folders besides the working folder. The core refuses one it can't work in, with its reason.
+    func setWorkFolders(_ folders: [String]) async throws
+    func setAskOutsideSandbox(_ on: Bool) async throws
 
     // Speech
     /// `GET /api/voices`: the engines (with whether each can speak and why not) and the voices to pick from.

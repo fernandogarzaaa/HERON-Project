@@ -819,6 +819,23 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual([s.egress, String(s.egressAllow.count), String(s.denyLocalPorts.count), String(s.maxRepeats)], ["allowlist", "0", "0", "4"])
     }
 
+    func testUnrestrictedAndTheSandboxChoicesHaveTheirOwnRequests() async throws {
+        let client = makeClient { _ in .init(200, json: "{}") }
+        try await client.setUnrestricted(true)
+        try await client.setUnrestricted(false)
+        try await client.setWorkFolders(["/Users/x/Code"])
+        try await client.setAskOutsideSandbox(true)
+        let seen = StubProtocol.seen
+        XCTAssertEqual(seen.map(\.path), ["/api/unrestricted", "/api/unrestricted", "/api/settings", "/api/settings"])
+        let bodies = try seen.map { try body($0) }
+        XCTAssertEqual([bodies[0]["on"] as? Bool, bodies[0]["understood"] as? Bool, bodies[1]["on"] as? Bool], [true, true, false])
+        XCTAssertEqual(bodies[2].keys.sorted() + bodies[3].keys.sorted(), ["work_folders", "ask_outside_sandbox"], "nothing else is sent along")
+        let json = #"{"workspace":"~/Work","mode":"ask","rule_notices":[],"allow_unattended_subscription":false,"work_folders":["/a"],"ask_outside_sandbox":true,"unrestricted":true}"#
+        let s = try await makeClient { _ in .init(200, json: json) }.settings()
+        XCTAssertEqual(s.workFolders, ["/a"])
+        XCTAssertTrue(s.askOutsideSandbox && s.unrestricted)
+    }
+
     func testToolchainReadsAChangedStateAndTrustSendsTheSinceItShowed() async throws {
         let changed = #"{"state":"changed","toolchains":["stable-x"],"files":["bin/rustc"],"since":1763900000,"during":"cargo install --path ."}"#
         let client = makeClient { seen in seen.method == "GET" ? .init(200, json: changed) : .init(200, json: #"{"state":"trusted"}"#) }

@@ -880,7 +880,7 @@ async fn repl(app: Arc<App>, mut session: Session) -> Result<()> {
     let st = style();
     let cfg = app.cfg();
     let agent = app.agent(Arc::new(TerminalApprover));
-    println!("{} — {} · mode: {} · {}", st.bold(&cfg.agent.name), cfg.llm.model, app.policy.mode().name(), app.workspace.display());
+    println!("{} — {} · mode: {} · {}", st.bold(&cfg.agent.name), cfg.llm.model, if app.policy.unrestricted() { "unrestricted, nothing asks and commands run without the sandbox" } else { app.policy.mode().name() }, app.workspace.display());
     for s in &app.mcp_status {
         println!("{}", st.dim(&format!("  mcp {s}")));
     }
@@ -932,6 +932,7 @@ async fn repl(app: Arc<App>, mut session: Session) -> Result<()> {
                 "mode" => match Mode::parse(arg) {
                     Ok(m) => {
                         app.policy.set_mode(m);
+                        app.policy.set_unrestricted(false);
                         println!("{}", st.dim(&format!("  mode: {}", m.name())));
                     }
                     Err(e) => println!("{}", st.red(&e.to_string())),

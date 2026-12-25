@@ -4240,6 +4240,41 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn unrestricted_mode_needs_its_own_request_and_a_yes() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        assert_eq!(h.json("GET", "/state", Value::Null).await["unrestricted"], false);
+        assert_eq!(h.send("POST", "/unrestricted", json!({"on": true})).await.status, 400, "turned on only after the explanation");
+        for (path, body) in [("/settings", json!({"unrestricted": true, "permissions": {"unrestricted": true}})), ("/mode", json!({"mode": "yolo", "unrestricted": true}))] {
+            h.json("POST", path, body).await;
+            assert_eq!(h.json("GET", "/settings", Value::Null).await["unrestricted"], false, "{path}");
+        }
+        assert_eq!(h.json("POST", "/unrestricted", json!({"on": true, "understood": true})).await["unrestricted"], true);
+        assert_eq!(h.json("GET", "/state", Value::Null).await["unrestricted"], true);
+        assert!(h.app.policy.unrestricted());
+        h.json("POST", "/settings", json!({"mode": "yolo", "morning_brief": true})).await;
+        assert!(h.app.policy.unrestricted(), "a form that sends the mode it has ends nothing");
+        assert_eq!(h.json("POST", "/unrestricted", json!({"on": false})).await["unrestricted"], false);
+        assert!(!super::auth::another_device_may_call(&axum::http::Method::POST, "/unrestricted"));
+    }
+
+    #[tokio::test]
+    async fn work_folders_are_checked_when_they_are_saved() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let folder = h.dir.path().join("side");
+        std::fs::create_dir_all(&folder).unwrap();
+        let folder = folder.to_string_lossy().into_owned();
+        let saved = h.json("POST", "/settings", json!({"work_folders": [folder, folder], "ask_outside_sandbox": true})).await;
+        assert_eq!((saved["work_folders"].clone(), saved["ask_outside_sandbox"].clone()), (json!([folder]), json!(true)));
+        let home = h.dir.path().join("home").to_string_lossy().into_owned();
+        for bad in [json!(["relative"]), json!(["/"]), json!(["~"]), json!([format!("{folder}/missing")]), json!([home]), json!([""]), json!("x")] {
+            assert_eq!(h.send("POST", "/settings", json!({"work_folders": bad})).await.status, 400, "{bad}");
+        }
+        std::fs::remove_dir(&folder).unwrap();
+        assert_eq!(h.json("POST", "/settings", json!({"work_folders": [folder]})).await["work_folders"], json!([folder]), "one already saved stays while its disk is away");
+        assert_eq!(h.json("POST", "/settings", json!({"work_folders": []})).await["work_folders"], json!([]));
+    }
+
+    #[tokio::test]
     async fn mode_change_is_written_to_config() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let saved = || toml::from_str::<Config>(&std::fs::read_to_string(h.dir.path().join("home/config.toml")).unwrap()).unwrap();

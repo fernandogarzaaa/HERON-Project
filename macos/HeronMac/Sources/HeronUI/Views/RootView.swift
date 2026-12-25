@@ -141,6 +141,11 @@ struct MainView: View {
                             .padding(Spacing.s4).frame(width: 320)
                     }
             }
+            // No dismiss button: it stays for as long as the mode does.
+            if model.state?.unrestricted == true {
+                BannerView(kind: .error, text: UnrestrictedCopy.banner,
+                           actionTitle: "Turn off", action: { Task { await model.endUnrestricted() } })
+            }
             if let block = model.voice.block {
                 BannerView(kind: .warning, text: block.message, actionTitle: block.actionTitle, action: {
                     if let url = block.settingsURL { opener.open(url) }
@@ -185,7 +190,7 @@ struct MainView: View {
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
-            if model.selection == .chat && model.chat.isOutsideContent {
+            if model.selection == .chat && model.chat.isOutsideContent && model.state?.unrestricted != true {
                 HTag("Outside content", tone: .outside, symbol: "globe")
                     .help("This conversation has read outside content, so Heron asks before it writes, sends or reads outside your folder.")
                     .accessibilityLabel("Outside content. This conversation has read outside content, so Heron asks before it writes, sends or reads outside your folder.")
@@ -193,11 +198,17 @@ struct MainView: View {
             Menu {
                 ForEach(PermissionMode.allCases, id: \.self) { mode in
                     Button { Task { await model.setMode(mode) } } label: {
-                        if model.state?.mode == mode { Label(mode.title, systemImage: "checkmark") } else { Text(mode.title) }
+                        if model.state?.mode == mode && model.state?.unrestricted != true { Label(mode.title, systemImage: "checkmark") } else { Text(mode.title) }
                     }
                 }
-            } label: { Label(model.state?.mode.title ?? "Ask first", systemImage: "hand.raised") }
-                .help("Permission mode: \(model.state?.mode.sentence ?? "")")
+            } label: {
+                if model.state?.unrestricted == true {
+                    Label(UnrestrictedCopy.title, systemImage: "exclamationmark.shield.fill").foregroundStyle(theme.danger)
+                } else {
+                    Label(model.state?.mode.title ?? "Ask first", systemImage: "hand.raised")
+                }
+            }
+                .help("Permission mode: \(model.state?.unrestricted == true ? UnrestrictedCopy.off : model.state?.mode.sentence ?? "")")
                 .accessibilityLabel("Permission mode")
             Button { Task { await model.setPaused(!model.paused) } } label: {
                 Label(model.paused ? "Resume Heron" : "Pause Heron", systemImage: "pause.circle")

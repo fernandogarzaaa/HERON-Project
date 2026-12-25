@@ -365,6 +365,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     // MARK: Mode and pause
 
     public func setMode(_ mode: PermissionMode) async throws { try await send("POST", "/mode", body: ["mode": mode.rawValue]) }
+    public func setUnrestricted(_ on: Bool) async throws { try await send("POST", "/unrestricted", body: ["on": on, "understood": on]) }
     public func setPaused(_ paused: Bool) async throws { try await send("POST", "/pause", body: ["paused": paused]) }
 
     public func setOrganismPaused(_ id: String, _ paused: Bool) async throws {
@@ -701,6 +702,8 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         return try CoreWire.toolchain(try await send("POST", "/toolchain/trust", body: body))
     }
 
+    public func setWorkFolders(_ folders: [String]) async throws { try await send("POST", "/settings", body: ["work_folders": folders]) }
+    public func setAskOutsideSandbox(_ on: Bool) async throws { try await send("POST", "/settings", body: ["ask_outside_sandbox": on]) }
     public func setSandbox(egress: String, hosts: [String], denyPorts: [Int], maxRepeats: Int) async throws {
         try await send("POST", "/settings", body: ["egress": egress, "egress_allow": hosts, "deny_local_ports": denyPorts, "max_repeats": maxRepeats])
     }

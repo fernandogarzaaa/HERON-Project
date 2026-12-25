@@ -421,6 +421,11 @@ pub struct AgentConfig {
     /// Hosts a sandboxed command may reach under `egress = "allowlist"`. Each is an exact host name or
     /// `*.` followed by at least two labels. A list set here replaces the default.
     pub egress_allow: Vec<String>,
+    /// Folders besides the working folder where Heron may read and change files as it may in the
+    /// working folder, with its file tools and with commands. Read through [`Config::work_folders`].
+    pub work_folders: Vec<String>,
+    /// Let Heron ask to run one command outside the sandbox. It asks every time, in every mode.
+    pub ask_outside_sandbox: bool,
     /// Local ports a sandboxed command may not connect to, on top of Heron's own API ports.
     pub deny_local_ports: Vec<u16>,
     /// Local morning brief, once a day at `morning_brief_at`. Off until the owner turns it on.
@@ -508,6 +513,9 @@ pub struct PermissionConfig {
     pub deny: Vec<String>,
     /// Globs that ask every time, in every mode. Losing one would loosen Heron, the way a never rule does.
     pub ask: Vec<String>,
+    /// Nothing asks and commands run without the sandbox, in conversations the owner types at this
+    /// computer (see [`crate::permissions::Policy::unbound`]). Turned on only by the owner in Settings.
+    pub unrestricted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -719,6 +727,8 @@ impl Default for AgentConfig {
             max_repeats: 4,
             egress: "allowlist".into(),
             egress_allow: crate::egress::DEFAULT_ALLOW.iter().map(|h| h.to_string()).collect(),
+            work_folders: vec![],
+            ask_outside_sandbox: false,
             deny_local_ports: vec![],
             morning_brief: false,
             morning_brief_at: "08:00".into(),
@@ -763,6 +773,9 @@ impl AgentConfig {
         if self.deny_local_ports.contains(&0) {
             bail!("Port 0 can't be denied.");
         }
+        for folder in &self.work_folders {
+            validate_work_folder(folder)?;
+        }
         if !matches!(self.shell_backend.as_str(), "" | "host" | "vm") {
             bail!("shell_backend must be \"host\" or \"vm\".");
         }
@@ -784,6 +797,19 @@ impl AgentConfig {
             _ => "invalid",
         }
     }
+}
+
+/// A work folder is written as a full path (or from `~`), and is never the home folder, a disk or
+/// anything above them. Whether it exists is not checked: a disk may be away for now.
+pub fn validate_work_folder(raw: &str) -> Result<()> {
+    let folder = crate::permissions::expand_tilde(raw.trim());
+    if !folder.is_absolute() {
+        bail!("A work folder needs its full path: {raw}.");
+    }
+    if crate::permissions::too_broad(&folder) {
+        bail!("{raw} is too broad to be a work folder. Choose a folder inside it.");
+    }
+    Ok(())
 }
 
 /// An egress allowlist entry: an exact host name, or `*.` followed by at least two labels. An IP
@@ -808,7 +834,7 @@ pub fn validate_egress_host(entry: &str) -> Result<()> {
 
 impl Default for PermissionConfig {
     fn default() -> Self {
-        PermissionConfig { mode: "ask".into(), daemon_mode: "ask".into(), allow: vec![], deny: vec![], ask: vec![] }
+        PermissionConfig { mode: "ask".into(), daemon_mode: "ask".into(), allow: vec![], deny: vec![], ask: vec![], unrestricted: false }
     }
 }
 
@@ -942,6 +968,24 @@ pub fn default_home() -> PathBuf {
 }
 
 impl Config {
+    /// The folders besides `workspace` where Heron may work ([`AgentConfig::work_folders`]), as they
+    /// really are now. Left out: one that is missing, too broad, or in a place Heron never opens, and
+    /// one inside `workspace` or another of them, since what can change its parent could put a link
+    /// to somewhere else in its place.
+    pub fn work_folders(&self, workspace: &Path) -> Vec<PathBuf> {
+        let named: Vec<PathBuf> = self.agent.work_folders.iter().filter(|f| validate_work_folder(f).is_ok()).map(|f| crate::permissions::expand_tilde(f.trim())).collect();
+        let mut out: Vec<PathBuf> = vec![];
+        for (i, folder) in named.iter().enumerate() {
+            let nested = crate::permissions::is_inside(folder, workspace) || named.iter().enumerate().any(|(j, other)| i != j && folder != other && folder.starts_with(other));
+            let Ok(real) = dunce::canonicalize(folder) else { continue };
+            if nested || !real.is_dir() || crate::permissions::too_broad(&real) || crate::permissions::check_workspace(&real, self).is_err() || out.contains(&real) {
+                continue;
+            }
+            out.push(real);
+        }
+        out
+    }
+
     /// Load config from `$HERON_HOME/config.toml` (defaults if absent), then apply env overrides.
     pub fn load() -> Result<Config> {
         let mut cfg = Self::read_saved(&default_home())?;
@@ -962,6 +1006,7 @@ impl Config {
         }
         if let Ok(v) = std::env::var("HERON_MODE") {
             cfg.permissions.mode = v;
+            cfg.permissions.unrestricted = false; // this run is held to the mode it was given
         }
         cfg.llm.align_key_env();
         Ok(cfg)
@@ -1007,6 +1052,7 @@ impl Config {
         if let Some(m) = mode {
             crate::permissions::Mode::parse(m)?;
             self.permissions.mode = m.to_string();
+            self.permissions.unrestricted = false; // held to the mode it was given
         }
         if let Some(m) = model {
             self.llm.model = m.to_string();
@@ -2116,6 +2162,8 @@ link_owner_verdict = false           # trust a verified voice; even then every s
 espeak_path = ""                     # absolute path to espeak-ng for better Kokoro pronunciation, e.g. /opt/homebrew/bin/espeak-ng. Empty = off; PATH is never searched
 read_replies_aloud = false           # also speak the replies of typed conversations
 urgent_senders = []                  # Agent Link: senders whose mail, when it passed DMARC, is spoken as urgent
+work_folders = []                    # other folders Heron may read and change like its working folder, e.g. ["~/Code"]
+ask_outside_sandbox = false          # true lets Heron ask, every time, to run one command outside the sandbox
 code_mode = true                     # offer run_program: one sandboxed script for bulk tool work; every call still asks as usual
 
 [permissions]
@@ -2124,6 +2172,7 @@ daemon_mode = "ask"                  # unattended jobs: anything needing approva
 allow = []                           # e.g. ["shell:git status*", "shell:cargo *"]
 deny = []                            # e.g. ["shell:*sudo*"]
 ask = []                             # e.g. ["shell:*git push*"]; asks every time, even in yolo
+unrestricted = false                 # true: in conversations typed at this computer nothing asks and commands run without the sandbox. See docs/features/unrestricted.md
 
 [server]
 bind = "127.0.0.1"
