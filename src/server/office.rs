@@ -120,13 +120,22 @@ pub(super) async fn get_office(State(st): super::S) -> super::ApiResult {
     Ok(Json(office(&st)?))
 }
 
-/// How many agents work right now and how many questions wait, for a phone's widgets. A run ends a moment after
-/// it says so, so `over` names a conversation that no longer counts.
-pub(super) fn counts(st: &super::ServerState, over: Option<&str>) -> Result<(usize, usize)> {
+/// The states that count as work.
+pub(super) const WORKS: &[&str] = &["working", "talking", "thinking", "listening"];
+
+/// The office, with how many agents work right now and how many questions wait. A run ends a moment after it says so,
+/// so `over` names a conversation that no longer counts.
+pub(super) fn counted(st: &super::ServerState, over: Option<&str>) -> Result<(Value, (usize, usize))> {
     let office = office(st)?;
-    let works = |a: &&Value| matches!(a["state"].as_str(), Some("working" | "talking" | "thinking" | "listening")) && !(over.is_some() && a["session_id"].as_str() == over);
+    let works = |a: &&Value| a["state"].as_str().is_some_and(|s| WORKS.contains(&s)) && !(over.is_some() && a["session_id"].as_str() == over);
     let working = office["agents"].as_array().map_or(0, |agents| agents.iter().filter(works).count());
-    Ok((working, st.approvals.lock().unwrap().len() + st.app.store.pending_approvals()?.len()))
+    let waiting = st.approvals.lock().unwrap().len() + st.app.store.pending_approvals()?.len();
+    Ok((office, (working, waiting)))
+}
+
+/// Only the numbers, for a phone's widgets.
+pub(super) fn counts(st: &super::ServerState, over: Option<&str>) -> Result<(usize, usize)> {
+    counted(st, over).map(|(_, counts)| counts)
 }
 
 fn office(st: &super::ServerState) -> Result<Value> {

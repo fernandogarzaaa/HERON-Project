@@ -11,6 +11,7 @@
 		4E0000000000000000000020 /* HeronPush in Frameworks */ = {isa = PBXBuildFile; productRef = 4E0000000000000000000021 /* HeronPush */; };
 		4E0000000000000000000022 /* HeronNotifications.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 4E0000000000000000000023 /* HeronNotifications.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		4E0000000000000000000035 /* HeronGlance in Frameworks */ = {isa = PBXBuildFile; productRef = 4E0000000000000000000034 /* HeronGlance */; };
+		4E00000000000000000000F2 /* HeronGlance in Frameworks */ = {isa = PBXBuildFile; productRef = 4E00000000000000000000F1 /* HeronGlance */; };
 		4E000000000000000000003F /* HeronGlance in Frameworks */ = {isa = PBXBuildFile; productRef = 4E000000000000000000003E /* HeronGlance */; };
 		4E0000000000000000000045 /* HeronWatchWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 4E000000000000000000003C /* HeronWatchWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		4E000000000000000000004D /* HeronGlance in Frameworks */ = {isa = PBXBuildFile; productRef = 4E000000000000000000004C /* HeronGlance */; };
@@ -119,6 +120,11 @@
 			path = Widgets;
 			sourceTree = "<group>";
 		};
+		4E00000000000000000000F0 /* Shared */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Shared;
+			sourceTree = "<group>";
+		};
 		4E000000000000000000003D /* WatchWidgets */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = WatchWidgets;
@@ -136,6 +142,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				4E00000000000000000000F2 /* HeronGlance in Frameworks */,
 				4E0000000000000000000001 /* HeronPhone in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -183,6 +190,7 @@
 				4E000000000000000000002A /* Notifications */,
 				4E0000000000000000000027 /* Heron.entitlements */,
 				4E0000000000000000000033 /* Widgets */,
+				4E00000000000000000000F0 /* Shared */,
 				4E000000000000000000003D /* WatchWidgets */,
 				4E000000000000000000004B /* Watch */,
 				4E000000000000000000005D /* Glance.entitlements */,
@@ -230,10 +238,12 @@
 			);
 			fileSystemSynchronizedGroups = (
 				4E0000000000000000000005 /* App */,
+				4E00000000000000000000F0 /* Shared */,
 			);
 			name = Heron;
 			packageProductDependencies = (
 				4E0000000000000000000011 /* HeronPhone */,
+				4E00000000000000000000F1 /* HeronGlance */,
 			);
 			productName = Heron;
 			productReference = 4E0000000000000000000002 /* Heron.app */;
@@ -275,6 +285,7 @@
 			);
 			fileSystemSynchronizedGroups = (
 				4E0000000000000000000033 /* Widgets */,
+				4E00000000000000000000F0 /* Shared */,
 			);
 			name = HeronWidgets;
 			packageProductDependencies = (
@@ -707,6 +718,11 @@
 			productName = HeronPush;
 		};
 		4E0000000000000000000034 /* HeronGlance */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 4E0000000000000000000010 /* XCLocalSwiftPackageReference "../HeronPhone" */;
+			productName = HeronGlance;
+		};
+		4E00000000000000000000F1 /* HeronGlance */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 4E0000000000000000000010 /* XCLocalSwiftPackageReference "../HeronPhone" */;
 			productName = HeronGlance;

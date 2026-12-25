@@ -49,10 +49,29 @@ fn is_quiet(st: &super::ServerState) -> bool {
     alerts::parse_quiet(&st.app.cfg().agent.quiet_hours).is_some_and(|window| alerts::in_quiet(alerts::local_minutes(), window))
 }
 
-/// Nonce, ciphertext and tag in base64. The body is cut until the box fits.
-fn seal(note: &Note, computer: &str, key: &[u8]) -> Result<String> {
+/// Nonce, ciphertext and tag in base64. `aad` keeps one kind of message from passing for another.
+pub(super) fn seal_json(plain: &Value, key: &[u8], aad: &[u8]) -> Result<String> {
     use aes_gcm::aead::{Aead, KeyInit, Payload};
     let cipher = aes_gcm::Aes256Gcm::new_from_slice(key).map_err(|_| anyhow::anyhow!("the phone's key has the wrong length"))?;
+    let nonce = uuid::Uuid::new_v4().into_bytes();
+    let nonce = &nonce[..12];
+    let sealed = cipher
+        .encrypt(aes_gcm::Nonce::from_slice(nonce), Payload { msg: plain.to_string().as_bytes(), aad })
+        .map_err(|_| anyhow::anyhow!("the message could not be sealed"))?;
+    Ok(base64::engine::general_purpose::STANDARD.encode([nonce, &sealed].concat()))
+}
+
+/// The address and the key a phone sent are usable.
+pub(super) fn check(to: &PushTo) -> std::result::Result<(), super::ApiError> {
+    let key = base64::engine::general_purpose::STANDARD.decode(&to.key).map(|k| k.len());
+    if key != Ok(32) || to.address.is_empty() || to.address.len() > 4096 {
+        return Err(super::bad("That is not an address and a 32-byte key."));
+    }
+    Ok(())
+}
+
+/// The note as one box. The body is cut until it fits.
+fn seal(note: &Note, computer: &str, key: &[u8]) -> Result<String> {
     let mut note = note.clone();
     note.title = crate::util::preview(&note.title, 120);
     for chars in [900, 450, 200, 60, 0] {
@@ -60,12 +79,7 @@ fn seal(note: &Note, computer: &str, key: &[u8]) -> Result<String> {
         let mut plain = serde_json::to_value(&note)?;
         plain["computer"] = json!(computer);
         plain["at"] = json!(crate::util::now_ts());
-        let nonce = uuid::Uuid::new_v4().into_bytes();
-        let nonce = &nonce[..12];
-        let sealed = cipher
-            .encrypt(aes_gcm::Nonce::from_slice(nonce), Payload { msg: plain.to_string().as_bytes(), aad: b"heron-push-v1" })
-            .map_err(|_| anyhow::anyhow!("the notification could not be sealed"))?;
-        let text = base64::engine::general_purpose::STANDARD.encode([nonce, &sealed].concat());
+        let text = seal_json(&plain, key, b"heron-push-v1")?;
         if text.len() <= MAX_BOX {
             return Ok(text);
         }
@@ -80,7 +94,7 @@ fn collapse(note: &Note, key: &str) -> Option<String> {
     (!note.session.is_empty()).then(|| digest[..16].iter().map(|b| format!("{b:02x}")).collect())
 }
 
-enum Sent {
+pub(super) enum Sent {
     Yes,
     /// The phone no longer takes notifications at this address.
     Gone,
@@ -89,7 +103,7 @@ enum Sent {
     Later(String),
 }
 
-async fn post(web: &reqwest::Client, relay: &url::Url, body: &Value) -> Sent {
+pub(super) async fn post(web: &reqwest::Client, relay: &url::Url, body: &Value) -> Sent {
     let Ok(url) = relay.join("/v1/push") else { return Sent::Refused("push_relay is not a web address".into()) };
     match web.post(url).json(body).send().await.map(|r| r.status()) {
         Ok(s) if s.is_success() => Sent::Yes,
@@ -196,6 +210,7 @@ fn note_for(st: &super::ServerState, e: &crate::events::BusEvent) -> Option<Note
 /// Watch what happens and tell the phones, for as long as Heron runs.
 pub(super) fn start(st: &Arc<super::ServerState>) -> Result<()> {
     let web = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(20)).build()?;
+    super::phone_card::start(st, web.clone());
     let mut events = st.app.events.subscribe(None);
     let watched = Arc::downgrade(st);
     tokio::spawn(async move {
@@ -207,6 +222,7 @@ pub(super) fn start(st: &Arc<super::ServerState>) -> Result<()> {
                 events = st.app.events.subscribe(None);
                 continue;
             };
+            super::phone_card::note(&st, e.kind());
             if e.kind() == "approval" {
                 let (later, web) = (Arc::downgrade(&st), web.clone());
                 tokio::spawn(async move {
@@ -236,10 +252,14 @@ pub(super) mod tests {
     }
 
     pub(in crate::server) fn open(sealed: &str, key: &[u8]) -> Option<Value> {
+        open_as(sealed, key, b"heron-push-v1")
+    }
+
+    pub(in crate::server) fn open_as(sealed: &str, key: &[u8], aad: &[u8]) -> Option<Value> {
         use aes_gcm::aead::{Aead, KeyInit, Payload};
         let bytes = base64::engine::general_purpose::STANDARD.decode(sealed).unwrap();
         let cipher = aes_gcm::Aes256Gcm::new_from_slice(key).unwrap();
-        let plain = cipher.decrypt(aes_gcm::Nonce::from_slice(&bytes[..12]), Payload { msg: &bytes[12..], aad: b"heron-push-v1" }).ok()?;
+        let plain = cipher.decrypt(aes_gcm::Nonce::from_slice(&bytes[..12]), Payload { msg: &bytes[12..], aad }).ok()?;
         serde_json::from_slice(&plain).ok()
     }
 

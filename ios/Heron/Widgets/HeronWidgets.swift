@@ -8,5 +8,7 @@ struct HeronWidgets: WidgetBundle {
         LakeWidget()
         TeamWidget()
         NumbersWidget()
+        WorkCardWidget()
+        CallCardWidget()
     }
 }

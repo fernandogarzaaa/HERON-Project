@@ -25,9 +25,28 @@ what it is really doing: at work, waiting for you, or at rest. Tap one to see it
 
 Open someone on the lake and choose Call. Speech is turned into words on the iPhone, the words go to your
 computer as any message does, and the answer is spoken in the voice that agent has at the Mac. When the computer
-has no voice to send, the iPhone's own is used. You can interrupt by talking, and read along. The call ends when
-the app goes to the background or after five quiet minutes. A question that needs your yes is shown on the call
+has no voice to send, the iPhone's own is used. You can interrupt by talking, and read along. The call goes
+on when you lock the phone or open another app, as long as its card shows on the Lock Screen (see below). When Live
+Activities are off for the app, or you swipe the card away, it ends. It also ends after five quiet minutes, and when
+the phone rings. A question that needs your yes is shown on the call
 and answered with a tap and Face ID, never by voice.
+
+## On the Lock Screen
+
+While your agents work, a small card with Heron stays on the Lock Screen and in the Dynamic Island: how many work, for
+how long, and in gold when something needs you. It goes away by itself ten minutes after the last one is done (up to
+four hours with a relay that doesn't know that yet). A call has a card of its own with a "Hang up" button. Nothing can
+be allowed from a card; tapping one that needs you opens the question.
+
+- iOS lets the app start a card only while it is open. So it shows work that is going on when you have the app open, and
+  not what starts at the Mac later. iOS ends a card after eight hours.
+- With the app closed, the computer keeps it up to date through the same relay as notifications, sealed with a key made
+  for that one card. This needs notifications to be on. Without news for an hour, or ten minutes when the computer can't
+  send any, the card says "Open Heron Pro for the latest".
+- It names nobody unless you turn on "Show names and titles" in Settings. Then it shows the agent's name and the
+  conversation's title. What Heron asks, commands and file names are never on it.
+- Swipe it away and it stays away until new work starts. "Show work that is going on" turns it off.
+- On iOS 18 or later it also shows on the Apple Watch.
 
 ## Widgets and Apple Watch
 

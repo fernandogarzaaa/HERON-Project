@@ -132,12 +132,13 @@ public final class GlanceKeeper: NSObject, WCSessionDelegate {
     }
 
     /// That moment has come.
-    public func ask(_ model: PhoneModel) async {
+    public func ask(_ stage: Stage) async {
+        let model = stage.model
         plan(model)
         await model.refresh()
         keep(model)
         // The app may have been opened meanwhile, and then goes on listening.
-        if UIApplication.shared.applicationState == .background { model.pause() }
+        stage.rest()
     }
 
     // MARK: The Watch

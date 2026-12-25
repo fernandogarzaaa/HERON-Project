@@ -24,7 +24,7 @@ public struct RootView: View {
 
     public var body: some View {
         Group {
-            if model.chosen == nil { PairView(model: model) } else { LakeHome(model: model, call: call, page: $page, showsNeeds: $showsNeeds).modifier(Around(model: model)) }
+            if model.chosen == nil { PairView(model: model) } else { LakeHome(model: model, call: call, cards: stage.cards, page: $page, showsNeeds: $showsNeeds).modifier(Around(model: model)) }
         }
         .tint(Look.accent)
         .onChange(of: phase, initial: true) { _, now in
@@ -35,7 +35,7 @@ public struct RootView: View {
             notifier.onScreen = now == .active ? model.chosen : nil
             if now == .active { showAsked() }
         }
-        // Nobody touches the screen on a call, and a phone that locks itself would end it.
+        // Nobody touches the screen on a call, and the agent should stay in sight.
         .onChange(of: call.isOn) { _, on in UIApplication.shared.isIdleTimerDisabled = on }
         // Asked once there is a computer that has something to say.
         .task(id: model.pushRelay) { if model.pushRelay != nil { await notifier.turnOn() } }
