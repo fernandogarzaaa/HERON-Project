@@ -31,7 +31,7 @@ public protocol PlaceWatching: AnyObject {
 }
 
 /// The jobs at places, and those whose computer didn't answer. Kept on this phone only: in no backup, and
-/// without any record of where the phone was.
+/// with nothing about where the phone was but when each job last started.
 @MainActor
 @Observable
 public final class PlaceJobs {

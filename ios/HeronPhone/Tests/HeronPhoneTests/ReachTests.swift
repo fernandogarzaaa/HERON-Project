@@ -229,6 +229,27 @@ final class ReachTests: XCTestCase {
         XCTAssertEqual(said, ["id": "a", "state": "no", "why": "off"])
     }
 
+    func testAPlaceThatIOSStoppedWatchingIsSaid() async throws {
+        let reach = made()
+        await flip(reach, .places)
+        phone.allowed = false
+        XCTAssertTrue(reach.isBlocked(.places, for: "one"))
+    }
+
+    func testAJobAtAPlaceInTheDemoAsksForTheJobAlone() async throws {
+        let model = PhoneModel(vault: MemoryVault(), settings: settings, reach: made())
+        model.choose(PhoneModel.demoID)
+        model.resume()
+        await until("connected") { model.status == .awake }
+        await model.send("When I arrive at the office, tell me what is open")
+        await until("a question") { model.reach.question != nil }
+        model.reach.answer(.yes)
+        let proposed = await draft(model.reach)
+        let job = try XCTUnwrap(proposed)
+        XCTAssertEqual(job.words, "tell me what is open")
+        model.reach.answer(.no)
+    }
+
     func testTheDemoShowsWhatACalendarQuestionIsLike() async {
         let model = PhoneModel(vault: MemoryVault(), settings: settings, reach: made())
         model.choose(PhoneModel.demoID)

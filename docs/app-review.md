@@ -51,7 +51,10 @@ October 16, 2026. Read them again when that date on Apple's page changes.
 > "What is on my calendar?", "Show my reminders", "What is near me?", "Who is Anna?" (this opens the contact picker, and
 > the app has no access to the rest), and "When I arrive at the office, tell me what is open".
 > The last one makes a job that starts at a place. Only this uses location in the background, by region monitoring:
-> the app is told on arriving or leaving, starts the user's own job, and keeps no record of where the user was.
+> the app is told on arriving or leaving, starts the user's own job, and keeps only when each job last
+> started. The place's coordinates stay on the phone. A place the user names in a chat is part of that chat. The computer
+> keeps the conversation each job starts, until the user deletes it. The demo has no computer, so after arriving, open
+> the app: a card shows the job with "Start it now". Location has to be set to Always, with Precise Location on.
 > Settings, "What Heron can reach", shows and switches off all five.
 
 ## Answers for App Store Connect

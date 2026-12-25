@@ -77,7 +77,7 @@ struct ReachView: View {
 
     private func save(_ job: PlaceJob) {
         Task {
-            if await !reach.places.save(job) { model.problem = "iOS doesn't let \(AppName.text) notice places while it is closed. In Settings, under \(AppName.text), set Location to Always, then add the place again." }
+            if await !reach.places.save(job) { model.problem = "iOS doesn't let \(AppName.text) notice places while it is closed. In Settings, under \(AppName.text), set Location to Always and switch on Precise Location, then add the place again." }
         }
     }
 }
@@ -137,7 +137,7 @@ struct PlaceJobForm: View {
                 .pickerStyle(.segmented)
                 TextField("What should Heron do then?", text: $draft.words, axis: .vertical).lineLimit(3...8)
             } footer: {
-                Text("These words are sent to your computer each time, as if you had typed them. To notice the place while the app is closed, iOS has to allow location Always, and asks you for it.")
+                Text("These words are sent to your computer each time, as if you had typed them. To notice the place while the app is closed, iOS has to allow location Always with Precise Location on, and asks you for it.")
             }
         }
         .toolbar {
@@ -200,7 +200,8 @@ struct ReachCard: View {
             if let job = model.missedJob {
                 card {
                     Text(job.title).font(Look.panelTitle)
-                    Text("\(job.last.map { "At \($0.formatted(date: .abbreviated, time: .shortened)), your" } ?? "Your") computer didn't take this job:")
+                    let when = job.last.map { "At \($0.formatted(date: .abbreviated, time: .shortened)), your" } ?? "Your"
+                    Text(model.isDemo ? "With your own computer paired, this job would have started by itself:" : "\(when) computer didn't take this job:")
                     Text(job.words).frame(maxWidth: .infinity, alignment: .leading).padding(12).background(Look.raised, in: .rect(cornerRadius: 12))
                     Button("Start it now") { Task { await model.start(job) } }.buttonStyle(WideButton())
                     Button("Skip it this time") { reach.places.settle(job.id) }.buttonStyle(WideButton(quiet: true))

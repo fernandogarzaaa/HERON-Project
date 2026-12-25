@@ -63,8 +63,10 @@ Say "when I leave the office, tell me what is open", or add one in Settings. The
 and nothing starts before you save them. iOS then asks to allow location Always, which it needs to notice a place
 while the app is closed. It is asked for nothing else.
 
-- The places are kept on the phone only, and in no backup. Nobody keeps a list of where you were. The computer gets
-  your words when the job starts, and those may of course name the place.
+- The place's coordinates stay on the phone, and in no backup. If you ask for a job or reminder in a chat, the place
+  you name is part of that chat. The app keeps only when each job last started. Your computer keeps the conversation
+  each job starts, until you delete it.
+- iOS can't watch places while Precise Location is off for the app, so a job can't be saved then.
 - iOS watches at most 20 places, 150 metres around each, and may take a few minutes to notice. If you close the app by
   swiping it away, iOS may stop telling it until you open it again.
 - A job starts at most once in ten minutes, and is under the same rules as anything you write on the phone. If the

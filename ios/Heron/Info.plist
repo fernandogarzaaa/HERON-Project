@@ -36,7 +36,7 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>$(APP_NAME) talks to your own computer on this network.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-	<string>$(APP_NAME) starts the jobs you set for a place when you arrive there or leave, also while the app is closed. The place stays on this iPhone.</string>
+	<string>$(APP_NAME) starts the jobs you set for a place when you arrive there or leave, also while the app is closed. The place's coordinates stay on this iPhone.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>When you ask about what is near you, $(APP_NAME) tells your computer and the AI it uses which part of town you are in. It is also needed for jobs that start at a place.</string>
 	<key>NSMicrophoneUsageDescription</key>

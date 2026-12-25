@@ -142,7 +142,7 @@ final class LivePhoneData: PhoneData {
             alarm.structuredLocation = place
             alarm.proximity = ring.leaving ? .leave : .enter
             reminder.addAlarm(alarm)
-            when = ". It rings on \(ring.leaving ? "leaving" : "arriving at") \(ring.spot.line). Tell the owner this address, so they can say if it is the wrong one"
+            when = ". It rings on \(ring.leaving ? "leaving" : "arriving at") \(ring.spot.name). The address that was found is in the reminder on the iPhone. Ask the owner to check that it is the right one"
         }
         try store.save(reminder, commit: true)
         let saved = Entry(title: new.title, start: new.start?.date, allDay: new.start?.wholeDay ?? false, list: list.title)
@@ -298,7 +298,8 @@ final class PlaceWatch: NSObject, CLLocationManagerDelegate, PlaceWatching {
 
     var access: Access {
         switch manager.authorizationStatus {
-        case .authorizedAlways: .yes
+        // With Precise Location off iOS watches no places.
+        case .authorizedAlways: manager.accuracyAuthorization == .fullAccuracy ? .yes : .no
         // iOS asks for "always" only after "while using".
         case .notDetermined, .authorizedWhenInUse: .notAsked
         default: .no
@@ -314,7 +315,7 @@ final class PlaceWatch: NSObject, CLLocationManagerDelegate, PlaceWatching {
             manager.requestAlwaysAuthorization()
             await settled { $0 != .authorizedWhenInUse }
         }
-        return manager.authorizationStatus == .authorizedAlways
+        return access == .yes
     }
 
     /// Waits for the owner's answer. iOS says nothing when the answer changes nothing, and shows nothing when it
@@ -354,6 +355,12 @@ final class PlaceWatch: NSObject, CLLocationManagerDelegate, PlaceWatching {
 
     private func crossed(_ id: String, leaving: Bool) {
         guard let job = jobs.crossed(id, leaving: leaving) else { return }
+        guard job.computer != PhoneModel.demoID else {
+            // The demo has no computer. The card in the app starts it there.
+            jobs.miss(job)
+            Task { await tell(job) }
+            return
+        }
         // Another start of the same job is at least ten minutes away, so its id is free.
         running[id] = UIApplication.shared.beginBackgroundTask(withName: "place") { MainActor.assumeIsolated { self.end(id) } }
         Task {
@@ -374,7 +381,7 @@ final class PlaceWatch: NSObject, CLLocationManagerDelegate, PlaceWatching {
     private func tell(_ job: PlaceJob) async {
         let note = UNMutableNotificationContent()
         note.title = job.title
-        note.body = "Your computer didn't take this job. Open \(AppName.text) to start it: \(job.words)"
+        note.body = "\(job.computer == PhoneModel.demoID ? "This is the demo." : "Your computer didn't take this job.") Open \(AppName.text) to start it: \(job.words)"
         note.sound = .default
         note.userInfo = ["heron-note": ["kind": "notice", "session": "", "computer": job.computer]]
         try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "place-\(job.id)", content: note, trigger: nil))

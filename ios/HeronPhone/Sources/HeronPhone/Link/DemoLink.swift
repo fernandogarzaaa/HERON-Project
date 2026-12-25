@@ -106,11 +106,17 @@ public actor DemoLink: HeronLink {
         let words = Set(text.lowercased().split { !$0.isLetter }.map(String.init))
         var ask = PhoneAsk(id: UUID().uuidString, what: "")
         if !words.isDisjoint(with: ["arrive", "leave"]) {
-            (ask.what, ask.title, ask.place, ask.when) = ("place_job", text, "", words.contains("leave") ? "leaving" : "arriving")
+            (ask.what, ask.title, ask.place, ask.when) = ("place_job", job(in: text), "", words.contains("leave") ? "leaving" : "arriving")
         } else if words.contains("calendar") { ask.what = "calendar" } else if !words.isDisjoint(with: ["reminder", "reminders"]) { ask.what = "reminders" } else if !words.isDisjoint(with: ["near", "nearby", "where"]) { ask.what = "place" } else if words.contains("who") {
             (ask.what, ask.name) = ("person", text)
         } else { return nil }
         return ask
+    }
+
+    /// "When I arrive at the office, tell me what is open" is a job to tell what is open.
+    private static func job(in text: String) -> String {
+        let after = text.split(separator: ",", maxSplits: 1).dropFirst().first?.trimmingCharacters(in: .whitespaces) ?? ""
+        return after.isEmpty ? text : after
     }
 
     private var looking: [String: String] = [:]

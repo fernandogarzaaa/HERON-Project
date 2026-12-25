@@ -50,7 +50,7 @@ public enum ReachKind: String, CaseIterable, Identifiable, Codable, Sendable {
     func goes(to readers: String) -> String {
         guard !readers.isEmpty else { return "In this demo it stays on the phone." }
         return switch self {
-        case .places: "The job you wrote goes to your computer at that moment, and from there to \(readers). The place stays on this iPhone, and nobody keeps a list of where you were."
+        case .places: "The job you wrote goes to your computer at that moment, and from there to \(readers). The place's coordinates stay on this iPhone. If you ask for a job or reminder in a chat, the place you name is part of that chat. The app keeps only when each job last started. Your computer keeps the conversation each job starts, until you delete it."
         case .people: "Only the name, numbers and email addresses of the person you pick go to your computer, and from there to \(readers)."
         case .reminders, .calendar, .here: "It goes to your computer, and from there to \(readers), only when an answer needs it."
         }
