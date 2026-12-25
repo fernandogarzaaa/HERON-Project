@@ -330,6 +330,13 @@ impl Session {
         Ok(session)
     }
 
+    /// This conversation's messages may hold words the owner didn't write, though they sent them. It
+    /// counts as holding outside content from now on, and no address in it as given by the owner.
+    pub fn mark_words_outside(store: &Store, id: &str) -> Result<()> {
+        store.kv_set(&format!("tainted:{id}"), "1")?;
+        store.kv_set(&format!("words_outside:{id}"), "1")
+    }
+
     pub fn create_with_origin(store: &Store, title: &str, origin: Origin) -> Result<Session> {
         let owner_typed = matches!(origin, Origin::User | Origin::Telegram | Origin::Phone);
         Ok(Session { id: store.create_session(title, origin.as_str())?, messages: vec![], summary: None, persist: true, tainted: Default::default(), seen_urls: Default::default(), owner_typed, shared: vec![], manner: Default::default(), save_failed: false })
@@ -339,7 +346,7 @@ impl Session {
         let id = store.resolve_session(id)?;
         let tainted = Arc::new(std::sync::atomic::AtomicBool::new(store.kv_get(&format!("tainted:{id}")).is_some()));
         let messages = store.load_messages(&id)?;
-        let owner_typed = store.session_origin(&id).is_none_or(|o| o == Origin::User.as_str() || o == Origin::Telegram.as_str() || o == Origin::Phone.as_str());
+        let owner_typed = store.kv_get(&format!("words_outside:{id}")).is_none() && store.session_origin(&id).is_none_or(|o| o == Origin::User.as_str() || o == Origin::Telegram.as_str() || o == Origin::Phone.as_str());
         let seen_urls = crate::tools::SeenUrls::default();
         for m in messages.iter().filter(|m| owner_typed && typed_by_owner(m)) {
             seen_urls.note(&crate::util::without_untrusted(m.text()));
@@ -981,7 +988,12 @@ impl Agent {
     pub async fn run_turn(&self, session: &mut Session, input: &str, sink: &EventSink) -> Result<String> {
         let bound = self.on_account(&session.id)?;
         let agent = bound.as_ref().unwrap_or(self);
-        let result = agent.run_turn_here(session, input, sink).await;
+        let result = if self.depth == 0 {
+            let bot = crate::spending::bot_of(&self.store, &session.id, &agent.cfg);
+            crate::spending::as_bot(bot, agent.run_turn_here(session, input, sink)).await
+        } else {
+            agent.run_turn_here(session, input, sink).await
+        };
         if let (0, Err(e)) = (self.depth, &result) {
             // Remembered, so the next piece of work can go to an account that still has room.
             if let Some(until) = crate::accounts::limit_from_error(&format!("{e:#}"), chrono::Local::now()) {
@@ -1199,6 +1211,9 @@ impl Agent {
                 u.cache_creation_tokens += resp.usage.cache_creation_tokens;
                 u.cache_read_tokens += resp.usage.cache_read_tokens;
                 sink(Event::Usage(u.clone()));
+            }
+            for warning in crate::spending::news(&self.store) {
+                sink(Event::Notice(warning));
             }
             let calls = resp.message.tool_calls.clone();
             // A step spent only on loading tools is what AXIOM cost, not work the user asked for.
@@ -2353,6 +2368,9 @@ pub(crate) mod tests {
             ("read_meeting", json!({"id": "m"}), LocalRead),
             ("save_meeting_notes", json!({"id": "m", "notes": "n"}), LocalStateWrite),
             ("join_call", json!({"link": "https://meet.google.com/abc-defg-hij"}), ExternalWrite),
+            ("phone_look", json!({"what": "calendar"}), LocalRead),
+            ("phone_add", json!({"kind": "reminder", "title": "Buy milk"}), ExternalWrite),
+            ("phone_place_job", json!({"place": "Office", "when": "leaving", "job": "x"}), LocalRead),
             ("request_evolution", json!({"capability": "export a calendar", "why": "there is no ics tool"}), LocalStateWrite),
         ];
         // Built in on a Mac only (src/tools/mail_draft.rs).

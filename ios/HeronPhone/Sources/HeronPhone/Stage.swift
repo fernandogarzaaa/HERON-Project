@@ -21,6 +21,7 @@ public final class Stage {
     @ObservationIgnored private var ringing: Task<Void, Never>?
     /// A call asked for from outside waits for the computer.
     private(set) var isRinging = false
+    private var wasAsking = false
 
     init(model: PhoneModel) {
         (self.model, call) = (model, PhoneCall(model))
@@ -113,7 +114,11 @@ public final class Stage {
         let isOpen = screens.contains(.phone)
         // Read here, so a change of either comes back even while no card shows.
         _ = (model.glance, model.address)
-        cards.keep(call, needsYou: call.isOn && !model.needs(of: call.agent).isEmpty, isOpen: isOpen)
+        // An agent may also wait for something of this phone, which only the open app can ask about.
+        let asks = model.reach.question != nil
+        if asks, !wasAsking, call.isOutOfSight || call.isInCar { call.pointToPhone() }
+        wasAsking = asks
+        cards.keep(call, needsYou: call.isOn && (asks || !model.needs(of: call.agent).isEmpty), isOpen: isOpen)
         cards.keep(model, isOpen: isOpen)
     }
 }

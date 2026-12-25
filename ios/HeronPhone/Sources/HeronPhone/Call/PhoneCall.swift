@@ -315,6 +315,9 @@ final class PhoneCall: AvatarVoice {
 
     // MARK: Speaking
 
+    /// The open app has a question, and nobody sees it.
+    func pointToPhone() { say(isInCar ? "I need to ask you something on your iPhone. Leave it until you've parked." : "I need to ask you something. Open \(AppName.text) to answer.") }
+
     /// Says it after whatever is being said.
     private func say(_ text: String) {
         guard isOn, let line = model.line else { return }
