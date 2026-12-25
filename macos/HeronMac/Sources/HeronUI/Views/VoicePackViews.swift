@@ -87,6 +87,9 @@ private struct CloningEngines: View {
                     }
                     Text("\(engine.about) \(engine.languages). Uses about \(engine.memory.formatted(.byteCount(style: .memory))) of memory while it speaks. \(engine.credit).")
                         .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                    if let warning = engine.warning {
+                        Label(warning, systemImage: "exclamationmark.triangle").font(HeronFont.callout).foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
+                    }
                     if let download = store.download(of: want), download.state == .failed, let line = download.error { VoiceDownloadError(line: line) }
                 }
             }

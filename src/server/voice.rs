@@ -242,6 +242,7 @@ fn pack_error(e: crate::voice_packs::StartError) -> super::ApiError {
         StartError::Busy => super::ApiError(StatusCode::CONFLICT, "Voices are already downloading. Wait for that or cancel it.".into()),
         StartError::Unknown => super::ApiError(StatusCode::NOT_FOUND, "Heron does not know these voices.".into()),
         StartError::Unavailable => super::ApiError(StatusCode::CONFLICT, "These voices need a Mac with Apple silicon.".into()),
+        StartError::Needed => super::ApiError(StatusCode::CONFLICT, "Qwen3-TTS needs Pocket TTS. Remove Qwen3-TTS first.".into()),
         StartError::Disk(why) => super::ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("The voices could not be removed: {why}")),
     }
 }

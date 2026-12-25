@@ -87,12 +87,14 @@ pub fn remove(store: &Store, home: &Path, id: &str) -> Result<bool> {
         return Ok(false);
     }
     // `id` is one Heron made, since it was on the list.
-    for file in [format!("{id}.wav"), format!("{id}.sha256")] {
-        match std::fs::remove_file(folder(home).join(&file)) {
+    let clip = folder(home).join(format!("{id}.wav"));
+    for file in [clip.with_extension("sha256"), clip.clone()] {
+        match std::fs::remove_file(file) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).context("The recording could not be deleted"),
             _ => {}
         }
     }
+    crate::qwen::forget(&clip).context("The recording could not be deleted")?;
     crate::pocket::forget();
     save(store, &all)?;
     Ok(true)
@@ -275,6 +277,7 @@ impl Studio {
         all.push(made.clone());
         save(store, &all)?;
         *slot = None;
+        crate::qwen::prepare_all(home);
         Ok(Some(made))
     }
 }

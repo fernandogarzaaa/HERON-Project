@@ -79,6 +79,7 @@ pub mod pieces;
 pub mod places;
 pub mod plugins;
 pub mod pocket;
+pub mod qwen;
 pub mod reach;
 pub mod recipes;
 pub mod persona;

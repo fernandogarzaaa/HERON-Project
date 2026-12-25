@@ -6,6 +6,7 @@
 //! place, checked against its pin, and only then moved there. One download runs at a time.
 //! An engine ([`ENGINES`]) speaks with voices copied from a person ([`crate::voice_clones`]).
 
+use crate::qwen::{self, QWEN};
 use crate::speech::{self, KOKORO_FILE, POCKET_FILES};
 use crate::voice_clones::{SPEAKER_FILE, SPEAKER_SHA256};
 use crate::voices::{AgentVoice, KOKORO, POCKET};
@@ -23,16 +24,11 @@ const SOURCE: &str = "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX
 /// Every voice file has this size, and the model this one.
 const VOICE_BYTES: u64 = 522_240;
 const MODEL_BYTES: u64 = 86_033_585;
-/// Where the engines' files are published.
+/// Where Pocket's files are published.
 const RELEASES: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download";
 
-/// A file of an engine, as published under `RELEASES`.
-struct EngineFile {
-    folder: &'static str,
-    name: &'static str,
-    bytes: u64,
-    sha256: &'static str,
-}
+/// Name, size and SHA-256 of a file of an engine.
+type EngineFile = (&'static str, u64, &'static str);
 
 /// An engine that is not part of the app. What it says of itself is shown before the download.
 struct Engine {
@@ -46,27 +42,60 @@ struct Engine {
     files: &'static [EngineFile],
 }
 
-const ENGINES: &[Engine] = &[Engine {
-    id: POCKET,
-    title: "Pocket TTS",
-    about: "Clones a voice from a short reading. The copy sounds related to the person, not the same.",
-    languages: "English",
-    memory: 650_000_000,
-    credit: "Pocket TTS by Kyutai, CC BY 4.0",
-    files: &[
-        EngineFile { folder: "speaker-recongition-models", name: SPEAKER_FILE, bytes: 26_534_404, sha256: SPEAKER_SHA256 },
-        EngineFile { folder: "tts-models", name: "sherpa-onnx-pocket-tts-int8-2026-01-26.tar.bz2", bytes: 98_337_865, sha256: "f4da7c7bd465f7b91e89191487fe90504396a51d6f0bcf94d0787633e2657293" },
-    ],
-}];
+const ENGINES: &[Engine] = &[
+    Engine {
+        id: POCKET,
+        title: "Pocket TTS",
+        about: "Clones a voice from a short reading. The copy sounds related to the person, not the same.",
+        languages: "English",
+        memory: 650_000_000,
+        credit: "Pocket TTS by Kyutai, CC BY 4.0",
+        files: &[
+            (SPEAKER_FILE, 26_534_404, SPEAKER_SHA256),
+            ("sherpa-onnx-pocket-tts-int8-2026-01-26.tar.bz2", 98_337_865, "f4da7c7bd465f7b91e89191487fe90504396a51d6f0bcf94d0787633e2657293"),
+        ],
+    },
+    // It speaks the copies that Pocket's voice check let through, and Pocket steps in when it can't, so Pocket comes with it.
+    Engine {
+        id: QWEN,
+        title: "Qwen3-TTS",
+        about: "Makes copies sound much closer to the person, though still not the same. The copies you have get closer too.",
+        languages: "English, Spanish, French, German, Italian, Portuguese, Russian, Chinese, Japanese and Korean",
+        memory: 6_000_000_000,
+        credit: "Qwen3-TTS by Alibaba's Qwen team, Apache 2.0",
+        files: qwen::FILES,
+    },
+];
+
+/// Below this much memory, an engine that needs gigabytes comes with a warning. A 16 GB Mac reports all of its 16.
+const ROOMY: u64 = 15 << 30;
 
 impl Engine {
-    fn bytes(&self) -> u64 {
-        self.files.iter().map(|f| f.bytes).sum()
+    fn folder(&self, home: &Path) -> PathBuf {
+        if self.id == QWEN { qwen::folder(home) } else { crate::voice_clones::folder(home) }
+    }
+
+    fn installed(&self, home: &Path) -> bool {
+        if self.id == QWEN { qwen::ready(home) } else { crate::voice_clones::ready(home) }
+    }
+
+    fn available(&self) -> bool {
+        crate::voices::engine_linked(POCKET) && (self.id != QWEN || qwen::program().is_some())
+    }
+
+    /// Said before the download, on a Mac with `memory` bytes that will have a hard time.
+    fn warning(&self, memory: Option<u64>) -> Option<String> {
+        let memory = memory.filter(|m| *m < ROOMY && self.memory > 2_000_000_000)?;
+        Some(format!("Your Mac has {} GB of memory, and 16 GB or more is best for this one. Other apps may slow down while a copy speaks.", memory.div_ceil(1 << 30)))
     }
 }
 
+fn pocket() -> &'static Engine {
+    &ENGINES[0]
+}
+
 fn engine_file(name: &str) -> Option<&'static EngineFile> {
-    ENGINES.iter().flat_map(|e| e.files).find(|f| f.name == name)
+    ENGINES.iter().flat_map(|e| e.files).find(|f| f.0 == name)
 }
 
 /// How often one file is asked for before the download gives up.
@@ -100,6 +129,8 @@ pub enum StartError {
     Unavailable,
     Unknown,
     Busy,
+    /// Another engine that is here can't do without it.
+    Needed,
     Disk(String),
 }
 
@@ -108,6 +139,7 @@ pub enum StartError {
 struct Source {
     base: String,
     releases: String,
+    qwen: String,
     available: bool,
     bundled: Option<PathBuf>,
     pin: fn(&str) -> Option<String>,
@@ -120,21 +152,26 @@ impl Source {
         Source {
             base: SOURCE.into(),
             releases: RELEASES.into(),
+            qwen: qwen::SOURCE.into(),
             available: crate::voices::engine_linked(KOKORO),
             bundled: speech::bundled_dir(),
             pin: |file| match file.strip_suffix(".bin") {
                 Some(id) => speech::kokoro_voice_pin(id).map(String::from),
                 None if file == KOKORO_FILE => Some(speech::KOKORO_SHA256.to_string()),
-                None => engine_file(file).map(|f| f.sha256.to_string()),
+                None => engine_file(file).map(|f| f.2.to_string()),
             },
-            size: |file| if file == KOKORO_FILE { MODEL_BYTES } else { engine_file(file).map_or(VOICE_BYTES, |f| f.bytes) },
+            size: |file| if file == KOKORO_FILE { MODEL_BYTES } else { engine_file(file).map_or(VOICE_BYTES, |f| f.1) },
             retry_after: Duration::from_secs(1),
         }
     }
 
     fn url(&self, file: &str) -> String {
-        if let Some(f) = engine_file(file) {
-            return format!("{}/{}/{file}", self.releases, f.folder);
+        if qwen::FILES.iter().any(|f| f.0 == file) {
+            return format!("{}/{file}", self.qwen);
+        }
+        if engine_file(file).is_some() {
+            // Spelled as it is published.
+            return format!("{}/{}/{file}", self.releases, if file == SPEAKER_FILE { "speaker-recongition-models" } else { "tts-models" });
         }
         format!("{}/{}/{file}", self.base, if file == KOKORO_FILE { "onnx" } else { "voices" })
     }
@@ -145,6 +182,9 @@ impl Source {
         self.bundled.iter().chain([&downloads(home)]).any(|dir| speech::file_matches_pin(&dir.join(file), &pin))
     }
 }
+
+/// A file to download, and the folder it goes to.
+type Missing = (PathBuf, String);
 
 fn downloads(home: &Path) -> PathBuf {
     home.join("voices").join(KOKORO)
@@ -234,7 +274,15 @@ impl VoicePacks {
             .collect();
         let engines: Vec<Value> = ENGINES
             .iter()
-            .map(|e| json!({"id": e.id, "title": e.title, "about": e.about, "languages": e.languages, "bytes": e.bytes(), "memory": e.memory, "credit": e.credit, "available": crate::voices::engine_linked(e.id), "installed": crate::voice_clones::ready(home)}))
+            .map(|e| {
+                let missing = self.engine_needs(home, e);
+                // What is here already is not downloaded again. An engine that is all here still says how large it is.
+                let bytes: u64 = if missing.is_empty() { e.files.iter().map(|f| f.1).sum() } else { missing.iter().map(|(_, f)| (self.source.size)(f)).sum() };
+                json!({
+                    "id": e.id, "title": e.title, "about": e.about, "languages": e.languages, "bytes": bytes, "memory": e.memory,
+                    "credit": e.credit, "available": e.available(), "installed": e.installed(home), "warning": e.warning(qwen::memory()),
+                })
+            })
             .collect();
         let job = self.job.lock().unwrap().as_ref().map(Job::json);
         json!({
@@ -243,22 +291,34 @@ impl VoicePacks {
         })
     }
 
-    /// The files that `want` still misses, and where they go.
-    fn needs(&self, home: &Path, want: &Want) -> Result<(Vec<String>, PathBuf), StartError> {
+    fn engine_needs(&self, home: &Path, engine: &Engine) -> Vec<Missing> {
+        let mut missing = vec![];
+        if !pocket().installed(home) {
+            missing.extend(pocket().files.iter().map(|f| (pocket().folder(home), f.0.to_string())));
+        }
+        if engine.id == QWEN {
+            // Each file was checked before it came to its place, so its size is enough to know it by.
+            let here = |file: &str| std::fs::metadata(engine.folder(home).join(file)).is_ok_and(|m| m.len() == (self.source.size)(file));
+            missing.extend(engine.files.iter().filter(|f| !here(f.0)).map(|f| (engine.folder(home), f.0.to_string())));
+        }
+        missing
+    }
+
+    /// The files that `want` still misses.
+    fn needs(&self, home: &Path, want: &Want) -> Result<Vec<Missing>, StartError> {
         if let Want::Engine(id) = want {
             let engine = ENGINES.iter().find(|e| e.id == id).ok_or(StartError::Unknown)?;
-            if !self.source.available || !(cfg!(test) || crate::voices::engine_linked(id)) {
+            if !self.source.available || !(cfg!(test) || engine.available()) {
                 return Err(StartError::Unavailable);
             }
-            let files = if crate::voice_clones::ready(home) { vec![] } else { engine.files.iter().map(|f| f.name.to_string()).collect() };
-            return Ok((files, crate::voice_clones::folder(home)));
+            return Ok(self.engine_needs(home, engine));
         }
         if !self.source.available {
             return Err(StartError::Unavailable);
         }
         let voices = voices_of(want).ok_or(StartError::Unknown)?;
         // The model first: without it no voice speaks. A build outside the app may not have it.
-        Ok((std::iter::once(KOKORO_FILE.to_string()).chain(voices.into_iter().map(bank)).filter(|f| !self.source.here(home, f)).collect(), downloads(home)))
+        Ok(std::iter::once(KOKORO_FILE.to_string()).chain(voices.into_iter().map(bank)).filter(|f| !self.source.here(home, f)).map(|f| (downloads(home), f)).collect())
     }
 
     /// Delete what was downloaded for `want`, except the voices in `used`. Recordings of people stay when their
@@ -270,7 +330,9 @@ impl VoicePacks {
             return Err(StartError::Busy);
         }
         let paths: Vec<PathBuf> = match want {
-            Want::Engine(id) if ENGINES.iter().any(|e| e.id == id) => {
+            Want::Engine(id) if id == QWEN => qwen::FILES.iter().map(|f| qwen::folder(home).join(f.0)).collect(),
+            Want::Engine(id) if id == POCKET && qwen::ready(home) => return Err(StartError::Needed),
+            Want::Engine(id) if id == POCKET => {
                 let dir = crate::voice_clones::folder(home);
                 POCKET_FILES.iter().map(|(f, _)| *f).chain([SPEAKER_FILE, LICENSE]).map(|f| dir.join(f)).collect()
             }
@@ -294,12 +356,13 @@ impl VoicePacks {
 
     /// Start downloading what `want` still misses. Call it on the async runtime.
     pub fn start(&self, home: &Path, want: Want) -> Result<(), StartError> {
-        let (files, dir) = self.needs(home, &want)?;
+        let files = self.needs(home, &want)?;
         let mut slot = self.job.lock().unwrap();
         if slot.as_ref().is_some_and(|j| j.state == "running") {
             return Err(StartError::Busy);
         }
         let id = slot.as_ref().map_or(1, |j| j.id + 1);
+        let closer = want == Want::Engine(QWEN.into());
         let mut job = Job {
             id,
             want,
@@ -307,14 +370,17 @@ impl VoicePacks {
             done_files: 0,
             finished: 0,
             current: 0,
-            bytes: files.iter().map(|f| (self.source.size)(f)).sum(),
+            bytes: files.iter().map(|(_, f)| (self.source.size)(f)).sum(),
             state: "running",
             error: None,
             task: None,
         };
-        let (source, shared) = (self.source.clone(), self.job.clone());
+        let (source, shared, home) = (self.source.clone(), self.job.clone(), home.to_path_buf());
         let task = tokio::spawn(async move {
-            let result = fetch_all(&source, &dir, &files, id, &shared).await;
+            let result = fetch_all(&source, &files, id, &shared).await;
+            if closer && result.is_ok() {
+                qwen::prepare_all(&home);
+            }
             update(&shared, id, |j| {
                 j.state = if result.is_ok() { "done" } else { "failed" };
                 j.error = result.err();
@@ -352,13 +418,17 @@ struct Failed {
     again: bool,
 }
 
-async fn fetch_all(source: &Source, dir: &Path, files: &[String], id: u64, job: &Mutex<Option<Job>>) -> Result<(), String> {
+async fn fetch_all(source: &Source, files: &[Missing], id: u64, job: &Mutex<Option<Job>>) -> Result<(), String> {
     let on_disk = |e: std::io::Error| disk_error(&e);
-    std::fs::create_dir_all(dir).map_err(on_disk)?;
+    let mut folders: Vec<PathBuf> = files.iter().filter_map(|(dir, f)| dir.join(f).parent().map(Path::to_path_buf)).collect();
+    folders.dedup();
     // What a download left behind when Heron stopped in the middle of it.
-    for entry in std::fs::read_dir(dir).map_err(on_disk)?.flatten() {
-        if entry.path().extension().is_some_and(|e| e == "part") {
-            let _ = std::fs::remove_file(entry.path());
+    for dir in folders {
+        std::fs::create_dir_all(&dir).map_err(on_disk)?;
+        for entry in std::fs::read_dir(&dir).map_err(on_disk)?.flatten() {
+            if entry.path().extension().is_some_and(|e| e == "part") {
+                let _ = std::fs::remove_file(entry.path());
+            }
         }
     }
     let client = reqwest::Client::builder()
@@ -367,7 +437,7 @@ async fn fetch_all(source: &Source, dir: &Path, files: &[String], id: u64, job: 
         .read_timeout(Duration::from_secs(30))
         .build()
         .map_err(|e| format!("The download could not start: {e}"))?;
-    for file in files {
+    for (dir, file) in files {
         let mut tries = 1;
         while let Err(failed) = fetch(source, &client, dir, file, id, job).await {
             if !failed.again || tries == TRIES {
@@ -381,9 +451,9 @@ async fn fetch_all(source: &Source, dir: &Path, files: &[String], id: u64, job: 
             j.finished += (source.size)(file);
             j.current = 0;
         });
-    }
-    for archive in files.iter().filter(|f| f.ends_with(".tar.bz2")) {
-        unpack(dir, archive).await?;
+        if file.ends_with(".tar.bz2") {
+            unpack(dir, file).await?;
+        }
     }
     Ok(())
 }
@@ -496,14 +566,19 @@ pub(crate) mod tests {
         Ok(if site.damaged.load(SeqCst) { file.to_uppercase() } else { file }.into_bytes())
     }
 
+    async fn serve_deep(site: State<Arc<Site>>, UrlPath(file): UrlPath<String>) -> Result<Vec<u8>, StatusCode> {
+        serve(site, UrlPath(("qwen".into(), file))).await
+    }
+
     pub(crate) async fn packs() -> (VoicePacks, Arc<Site>) {
         let site = Arc::new(Site::default());
-        let app = axum::Router::new().route("/{folder}/{file}", axum::routing::get(serve)).with_state(site.clone());
+        let app = axum::Router::new().route("/{folder}/{file}", axum::routing::get(serve)).route("/qwen/{*file}", axum::routing::get(serve_deep)).with_state(site.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let source = Source {
             releases: base.clone(),
+            qwen: format!("{base}/qwen"),
             base,
             available: true,
             bundled: None,
@@ -665,6 +740,43 @@ pub(crate) mod tests {
         let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
         assert_eq!(left, ["clone-1.wav"]);
         assert_eq!(packs.status(home.path())["engines"][0]["installed"], false);
+    }
+
+    #[tokio::test]
+    async fn the_closer_engine_downloads_only_what_is_missing_and_goes_without_the_other() {
+        let home = tempfile::tempdir().unwrap();
+        let (packs, site) = packs().await;
+        let (closer, dir) = (Want::Engine(QWEN.into()), qwen::folder(home.path()));
+        // Pocket is missing too, so it comes first. The stand-in's archive can't be unpacked.
+        packs.start(home.path(), closer.clone()).unwrap();
+        assert!(finished(&packs, home.path()).await["error"].as_str().unwrap().contains("unpacked"));
+        assert_eq!(site.asked.load(SeqCst), 2);
+        let missing = |packs: &VoicePacks| packs.engine_needs(home.path(), &ENGINES[1]).into_iter().filter(|(d, _)| *d == dir).collect::<Vec<_>>();
+        let files = missing(&packs);
+        assert_eq!(files.len(), qwen::FILES.len());
+        fetch_all(&packs.source, &files, 0, &packs.job).await.unwrap();
+        assert_eq!(std::fs::read(dir.join("speech_tokenizer/config.json")).unwrap(), b"speech_tokenizer/config.json");
+        assert_eq!(missing(&packs), []);
+        std::fs::remove_file(dir.join("vocab.json")).unwrap();
+        assert_eq!(missing(&packs), [(dir.clone(), "vocab.json".into())], "what arrived before a cut is not asked for again");
+        packs.remove(home.path(), &closer, &[]).unwrap();
+        assert!(qwen::FILES.iter().all(|f| !dir.join(f.0).exists()));
+    }
+
+    #[test]
+    fn pocket_stays_while_the_closer_engine_needs_it_and_a_small_mac_is_warned() {
+        let home = tempfile::tempdir().unwrap();
+        for (name, bytes, _) in qwen::FILES {
+            let path = qwen::folder(home.path()).join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            // Holes only, so no gigabytes are written.
+            std::fs::File::create(path).unwrap().set_len(*bytes).unwrap();
+        }
+        assert!(qwen::ready(home.path()));
+        assert_eq!(VoicePacks::default().remove(home.path(), &Want::Engine(POCKET.into()), &[]), Err(StartError::Needed));
+        let warning = |engine: usize, gb: u64| ENGINES[engine].warning(Some(gb << 30));
+        assert!(warning(1, 8).unwrap().starts_with("Your Mac has 8 GB"));
+        assert_eq!((warning(1, 16), warning(0, 8), ENGINES[1].warning(None)), (None, None, None));
     }
 
     /// Downloads 125 MB: `HERON_TEST_CLONE_HOME` is the home it goes to.

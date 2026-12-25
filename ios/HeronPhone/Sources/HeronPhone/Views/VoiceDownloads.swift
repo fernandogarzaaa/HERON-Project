@@ -87,6 +87,7 @@ struct EngineCard: View {
             }
             Text(engine.about)
             Text("\(engine.languages). \(engine.bytes.formatted(.byteCount(style: .file))) to download. Uses about \(engine.memory.formatted(.byteCount(style: .memory))) of memory while it speaks.").font(.footnote).foregroundStyle(Look.ink2)
+            if let warning = engine.warning, engine.available { Label(warning, systemImage: "exclamationmark.triangle").font(.footnote) }
             if !engine.available { Text("Your computer can't use it. It needs a Mac with Apple silicon.").font(.footnote).foregroundStyle(Look.ink2) }
             if let job = model.packs?.job, job.want == .engine(engine.id), job.state == "failed", let why = job.error { Text(why).font(.footnote).foregroundStyle(Look.danger) }
         }
