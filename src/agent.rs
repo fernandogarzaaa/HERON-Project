@@ -806,7 +806,7 @@ impl Agent {
             if !shared_room {
                 blocks.push(PromptBlock {
                     source: PromptSource::BaseInstructions,
-                    text: "# Yourself\nYou know what you are and can change how you are set up. `describe_self` says which model answers, what you run on, what is connected and what is off. `my_settings` reads every setting and changes it when the user asks. Look before you say you don't know or can't, and when something is switched off, say so and offer to switch it on. When you can't do what the user wants because something is missing, call `request_evolution` before you say no: it remembers the gap and tells you what would close it. Then say what is missing and offer that one step.\n".into(),
+                    text: "# Yourself\nYou know what you are and can change how you are set up. `describe_self` says which model answers, what you run on, what is connected and what is off. `my_settings` reads every setting and changes it when the user asks. Look before you say you don't know or can't, and when something is switched off, say so and offer to switch it on. When you can't do what the user wants because something is missing, call `request_evolution` before you say no: it remembers the gap and tells you what would close it. Then say what is missing and offer that one step. Speak in everyday words: say what you need permission for, never shell, sandbox, tool or command names.\n".into(),
                 });
             }
             if let Ok(Some(agent)) = crate::agents::bound_agent(&self.store, &session.id) {
@@ -1606,6 +1606,21 @@ impl Agent {
                     }
                 }
             };
+            // The Mac may ask about the folder itself. That question is on its screen, so whoever is on
+            // the phone is told where to answer it.
+            let places = crate::mac_folders::places(tool.as_ref(), &args, ctx);
+            let asking = format!("{}-mac", call.id);
+            let opened = crate::mac_folders::open(&places, |words| {
+                sink(match words {
+                    Some(words) => Event::ToolStart { id: asking.clone(), name: name.into(), summary: words.into(), risk },
+                    None => Event::ToolEnd { id: asking.clone(), name: name.into(), ok: true, preview: String::new() },
+                })
+            });
+            if let Err(text) = opened.await {
+                self.audit(&ctx.session_id, name, &audit_args, "not-run", &text, tainted);
+                return Done::clean(format!("Error: {text}"), Settled::Failed);
+            }
+
             if decision != "allowed" {
                 if let Some(surface) = self.approver.approval_surface() {
                     crate::capability_gate::note_approval_surface(&ctx.session_id, surface);

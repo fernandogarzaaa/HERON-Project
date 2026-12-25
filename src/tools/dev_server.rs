@@ -131,7 +131,7 @@ fn other_port(output: &str, asked: u16) -> Option<u16> {
 }
 
 /// Start `command` as a server of this conversation and wait until it answers.
-pub(super) async fn start(command: &str, args: &Value, ctx: &ToolCtx) -> Result<String> {
+pub(super) async fn start(command: &str, args: &Value, ctx: &ToolCtx, folders: &[std::path::PathBuf]) -> Result<String> {
     let timeout_secs = opt_i64(args, "timeout_secs");
     if ctx.cfg.agent.shell_target() != "host" {
         bail!("keep_running works only when commands run on this computer, not in the virtual machine");
@@ -144,7 +144,7 @@ pub(super) async fn start(command: &str, args: &Value, ctx: &ToolCtx) -> Result<
         bail!("{MAX_SERVERS} servers are already running in this conversation. Stop one with dev_server first:\n{}", list(&ctx.session_id));
     }
     let port = std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
-    let mut started = super::shell::start(command, ctx, Some(port)).await?;
+    let mut started = super::shell::start(command, ctx, Some(port), folders).await?;
     let group = started.child.id();
     let server = Server { port, command: command.to_string(), output: Default::default(), used: Arc::new(Mutex::new(Instant::now())), ended: Default::default(), stop: Default::default(), stopped: Default::default(), group, reached: started.proxy.as_ref().map(|p| p.log()) };
     // Its closing is what ends the group (see `END_WITH_HERON`), and waiting for a child closes it.

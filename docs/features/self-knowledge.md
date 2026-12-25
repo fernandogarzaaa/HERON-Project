@@ -58,6 +58,19 @@ at what is already here:
 It remembers what it couldn't do. Ask "what couldn't you do so far?" and it lists
 that, and says which may work now because something was added or Heron was updated.
 
+**A folder it may not open.** Commands Heron runs read only the working folder. For
+another one, such as Downloads, Heron asks you: the card shows the command and the
+folder, and a yes opens that folder for reading, for that one command. On your
+iPhone it takes Face ID. "Always" for a folder is given when Heron lists or reads it
+as a file. Your whole home folder, passwords and keys, and Heron's own data can't be
+opened this way.
+
+macOS has a question of its own about Desktop, Documents, Downloads, iCloud Drive
+and other disks. It appears on the Mac's screen the first time. If you are on your
+iPhone, Heron tells you that the Mac is waiting, and goes on after you click Allow
+there. It waits five minutes. If someone once chose Don't Allow, Heron says so and
+where to switch it on, because the Mac does not ask again.
+
 **A change to Heron itself.** If nothing fits, Heron can offer to change its own
 code. This needs a copy of the code on this computer:
 
