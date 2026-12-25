@@ -335,7 +335,8 @@ struct PracticeCallView: View {
                 }
             }
             if let line = model.voice.echoLine {
-                Label("\(line) Headphones help.", systemImage: "speaker.wave.2").foregroundStyle(theme.danger)
+                let fine = model.voice.sparesHeadset
+                Label(fine ? line : "\(line) Headphones help.", systemImage: "speaker.wave.2").foregroundStyle(fine ? theme.ink3 : theme.danger)
             }
             if let line = model.audio.voiceLine { Text(line).foregroundStyle(theme.ink3) }
         }
