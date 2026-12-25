@@ -736,8 +736,11 @@ public struct Memory: Sendable, Equatable, Identifiable {
     public var createdAt: Date
     /// Whether the core counts `source` as outside content. The core decides; the app never classifies sources.
     public var outside: Bool
+    /// For a waiting memory: the confirmed one that confirming it replaces.
+    public var corrects: String?
 
-    public init(id: Int, kind: String, content: String, source: String, confirmed: Bool, uses: Int, createdAt: Date, outside: Bool = false) {
+    public init(id: Int, kind: String, content: String, source: String, confirmed: Bool, uses: Int, createdAt: Date, outside: Bool = false,
+                corrects: String? = nil) {
         self.id = id
         self.kind = kind
         self.content = content
@@ -746,6 +749,7 @@ public struct Memory: Sendable, Equatable, Identifiable {
         self.uses = uses
         self.createdAt = createdAt
         self.outside = outside
+        self.corrects = corrects
     }
 }
 
@@ -962,7 +966,7 @@ public struct AuditEntry: Sendable, Equatable, Identifiable {
     public var tainted: Bool
 
     public var isRefused: Bool { decision.contains("refus") || decision.contains("denied") }
-    public var isChange: Bool { !["read_file", "list_dir", "search_files", "find_files", "web_search"].contains(tool) }
+    public var isChange: Bool { !["read_file", "list_dir", "search_files", "find_files", "web_search", "read_artifact", "list_artifacts"].contains(tool) }
 
     public init(id: Int, timestamp: Date, sessionID: String, tool: String, args: String, decision: String, result: String, provider: String, cliVersion: String, agentID: String = NamedAgent.defaultID, agentName: String = "Heron", tainted: Bool = false) {
         self.id = id

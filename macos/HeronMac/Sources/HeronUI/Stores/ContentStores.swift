@@ -668,6 +668,9 @@ public final class ActivityStore {
         case "send_email": "Sent an email:"
         case "draft_email": "Opened an email draft"
         case "web_search": "Searched the web for"
+        case "create_artifact": "Made an artifact:"
+        case "update_artifact": "Changed an artifact:"
+        case "read_artifact": "Read an artifact:"
         case "request_evolution": "Asked to evolve"
         default: "Used \(e.tool):"
         }

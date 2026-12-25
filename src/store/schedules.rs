@@ -24,6 +24,23 @@ pub struct Schedule {
 }
 
 
+/// The id of the job just added. SQLite may give it the number of a job that was deleted, so a hook left
+/// from that one goes.
+fn new_schedule_id(db: &rusqlite::Connection) -> Result<i64> {
+    let id = db.last_insert_rowid();
+    drop_hooks_of(db, id)?;
+    Ok(id)
+}
+
+/// Delete the webhooks that start this job.
+fn drop_hooks_of(db: &rusqlite::Connection, job: i64) -> rusqlite::Result<()> {
+    let names = db.prepare("SELECT k FROM kv WHERE k GLOB 'hook:*:job' AND v=?")?.query_map([job.to_string()], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    for name in names.iter().filter_map(|k| k.strip_suffix("job")) {
+        db.execute("DELETE FROM kv WHERE substr(k, 1, length(?1))=?1", [name])?;
+    }
+    Ok(())
+}
+
 impl Store {
 
     // ---------- schedules ----------
@@ -32,7 +49,7 @@ impl Store {
     pub fn add_trigger(&self, name: &str, trigger: &str, prompt: &str, allow: &str) -> Result<i64> {
         let db = self.db();
         db.execute("INSERT INTO schedules(name, cron, prompt, next_run, created_at, allow) VALUES (?,?,?,NULL,?,?)", params![name, trigger, prompt, now_ts(), allow])?;
-        Ok(db.last_insert_rowid())
+        new_schedule_id(&db)
     }
 
 
@@ -40,7 +57,7 @@ impl Store {
     pub fn add_trigger_off(&self, name: &str, trigger: &str, prompt: &str, workflow_json: &str, allow: &str) -> Result<i64> {
         let db = self.db();
         db.execute("INSERT INTO schedules(name, cron, prompt, next_run, created_at, allow, workflow, enabled) VALUES (?,?,?,NULL,?,?,?,0)", params![name, trigger, prompt, now_ts(), allow, workflow_json])?;
-        Ok(db.last_insert_rowid())
+        new_schedule_id(&db)
     }
 
 
@@ -60,7 +77,17 @@ impl Store {
             "INSERT INTO schedules(name, cron, prompt, next_run, created_at, allow, workflow, enabled) VALUES (?,?,'automation',?,?,?,?,0)",
             params![name, cron, next_run, now_ts(), allow, workflow_json],
         )?;
-        Ok(db.last_insert_rowid())
+        new_schedule_id(&db)
+    }
+
+
+    /// For the last step of adding a job: when it failed, the half-made job goes again, so none is left
+    /// that would run without its steps or settings.
+    pub fn finish_or_remove_schedule(&self, id: i64, last_step: Result<()>) -> Result<()> {
+        if last_step.is_err() {
+            self.remove_schedule(id)?;
+        }
+        last_step
     }
 
 
@@ -135,7 +162,7 @@ impl Store {
     pub fn add_schedule(&self, name: &str, cron: &str, prompt: &str, next_run: i64, allow: &str) -> Result<i64> {
         let db = self.db();
         db.execute("INSERT INTO schedules(name, cron, prompt, next_run, created_at, allow) VALUES (?,?,?,?,?,?)", params![name, cron, prompt, next_run, now_ts(), allow])?;
-        Ok(db.last_insert_rowid())
+        new_schedule_id(&db)
     }
 
 
@@ -236,24 +263,34 @@ impl Store {
 
     pub fn finish_job_run(&self, run_id: i64, status: &str, note: &str) -> Result<()> {
         self.db().execute("UPDATE job_runs SET status=?, note=?, finished_at=? WHERE id=? AND status='running'", params![status, note, now_ts(), run_id])?;
+        self.db().execute("DELETE FROM kv WHERE k='job_proc:' || ?", [run_id])?;
         Ok(())
     }
 
 
     /// Runs that were under way when Heron last stopped. Whether they finished is not known, so they are
     /// marked that way and returned (schedule id, job name) for the user to be told. They are not repeated.
-    pub fn recover_interrupted_jobs(&self, notice: &str) -> Result<Vec<(i64, String)>> {
+    /// A run whose process is still `alive` is left alone.
+    pub fn recover_interrupted_jobs(&self, notice: &str, alive: impl Fn(&str) -> bool) -> Result<Vec<(i64, String)>> {
         let mut db = self.db();
         // One transaction: a run is never marked without its notice being written, so stopping
         // half-way cannot leave an interrupted run that nobody is told about.
         let tx = db.transaction()?;
-        let found: Vec<(i64, String)> = {
-            let mut st = tx.prepare("SELECT schedule_id, name FROM job_runs WHERE status='running' ORDER BY id")?;
-            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        let running: Vec<(i64, i64, String, Option<String>)> = {
+            let mut st = tx.prepare("SELECT j.id, j.schedule_id, j.name, kv.v FROM job_runs j LEFT JOIN kv ON kv.k='job_proc:' || j.id WHERE j.status='running' ORDER BY j.id")?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
             rows
         };
         let now = now_ts();
-        tx.execute("UPDATE job_runs SET status='unknown', finished_at=?, note='Heron stopped while this was running' WHERE status='running'", [now])?;
+        let mut found = vec![];
+        for (id, schedule, name, proc) in running {
+            if proc.is_some_and(|p| alive(&p)) {
+                continue;
+            }
+            tx.execute("UPDATE job_runs SET status='unknown', finished_at=?, note='Heron stopped while this was running' WHERE id=?", params![now, id])?;
+            tx.execute("DELETE FROM kv WHERE k='job_proc:' || ?", [id])?;
+            found.push((schedule, name));
+        }
         for (_, name) in &found {
             tx.execute("INSERT INTO inbox(ts, title, body) VALUES (?,?,?)", params![now, name, notice])?;
         }
@@ -278,6 +315,19 @@ impl Store {
     }
 
 
+    /// The webhooks, as `(name, job)`.
+    pub fn hooks(&self) -> Result<Vec<(String, i64)>> {
+        let all = self.kv_with_prefix("hook:")?;
+        Ok(all.iter().filter_map(|(k, v)| Some((k.strip_prefix("hook:")?.strip_suffix(":job")?.to_string(), v.parse().ok()?))).collect())
+    }
+
+
+    /// False when there is no such hook.
+    pub fn remove_hook(&self, name: &str) -> Result<bool> {
+        Ok(self.db().execute("DELETE FROM kv WHERE k GLOB 'hook:*' AND substr(k, 1, length(?1))=?1", [format!("hook:{name}:")])? > 0)
+    }
+
+
     pub fn remove_schedule(&self, id: i64) -> Result<bool> {
         let mut db = self.db();
         let tx = db.transaction()?;
@@ -287,6 +337,10 @@ impl Store {
         tx.execute("DELETE FROM trigger_receipts WHERE trigger_id=?", [id])?;
         // Ids are used again, so what a page watch remembered must not outlive it.
         tx.execute("DELETE FROM kv WHERE k=?", [crate::page_watch::state::key(id)])?;
+        drop_hooks_of(&tx, id)?;
+        // A later job can get this number, and would show these runs as its own. They stay in the list of
+        // what ran, but belong to no job.
+        tx.execute("UPDATE job_runs SET schedule_id=-id WHERE schedule_id=?", [id])?;
         let removed = tx.execute("DELETE FROM schedules WHERE id=?", [id])? > 0;
         tx.commit()?;
         Ok(removed)

@@ -257,6 +257,33 @@ public enum GuestKeyParser {
         return GuestKeystroke(characters: mapped.characters, keyCode: mapped.code, command: command, option: option, control: control, shift: shift || mapped.shift)
     }
 
+    /// Keys of a US keyboard, as typed without and with Shift.
+    private static let symbols: [(plain: Character, shifted: Character, code: UInt16)] = [
+        ("1", "!", 18), ("2", "@", 19), ("3", "#", 20), ("4", "$", 21), ("5", "%", 23), ("6", "^", 22), ("7", "&", 26), ("8", "*", 28),
+        ("9", "(", 25), ("0", ")", 29), ("-", "_", 27), ("=", "+", 24), ("[", "{", 33), ("]", "}", 30), ("\\", "|", 42),
+        (";", ":", 41), ("'", "\"", 39), (",", "<", 43), (".", ">", 47), ("/", "?", 44), ("`", "~", 50),
+    ]
+
+    /// The key that types one character on a US keyboard. A character without one is refused, not swapped for another key.
+    public static func character(_ character: Character) throws -> GuestKeystroke {
+        func key(_ code: UInt16, shift: Bool = false, characters: String? = nil) -> GuestKeystroke {
+            GuestKeystroke(characters: characters ?? String(character), keyCode: code, command: false, option: false, control: false, shift: shift)
+        }
+        switch character {
+        case "\n", "\r", "\r\n": return key(36, characters: "\r")
+        case "\t": return key(48)
+        case " ": return key(49)
+        default: break
+        }
+        if let symbol = symbols.first(where: { $0.plain == character || $0.shifted == character }) {
+            return key(symbol.code, shift: symbol.shifted == character)
+        }
+        guard character.isASCII, character.isLetter else {
+            throw VMError.rejected("“\(character)” isn't on the VM's US keyboard, so nothing was typed")
+        }
+        return key(try map(character.lowercased()).code, shift: character.isUppercase)
+    }
+
     private static func map(_ key: String) throws -> (characters: String, code: UInt16, shift: Bool) {
         let letters: [Character: UInt16] = [
             "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9,

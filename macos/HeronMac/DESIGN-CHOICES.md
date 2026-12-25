@@ -98,7 +98,7 @@
 *   **Two exits within 60 seconds stop the core; exits further apart restart it each time.** The spec says "restarts once, stops after a second exit within 60 seconds"; a sliding window is the reading under which a core that runs for a week and crashes isn't treated as a crash loop. "Restart Heron's core" on the card clears the history.
 *   **A core that prints no endpoint within 20 seconds is terminated** and counts as an exit, so a hung start ends at the "core stopped" card.
 *   **Stdout and stderr are read to the end for as long as the core runs.** A pipe nobody reads fills and blocks the core. The last lines are kept and shown on the card.
-*   **`HERON_CLI_PATH` points a development build at another core binary, and `HERON_PREVIEW=1` runs on `PreviewCoreClient`.** `swift run Heron` has no `Contents/MacOS/heron-cli`; without these a development build could only show the "core stopped" card. Neither is read in a release build's normal path.
+*   **`HERON_CLI_PATH` points a development build at another core binary, and `HERON_PREVIEW=1` runs on `PreviewCoreClient`.** `swift run Heron` has no `Contents/MacOS/heron-cli`; without these a development build could only show the "core stopped" card. A release build has neither: they are compiled only into debug builds.
 
 ### Tests
 

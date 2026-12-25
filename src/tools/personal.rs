@@ -170,7 +170,7 @@ pub(crate) fn watch_page(store: &crate::store::Store, args: &Value) -> Result<St
 /// The due date a task tool was given, as a date the list can sort. Loose words ("next friday")
 /// are turned into one; what cannot be is refused, so no task is kept with a date that never comes.
 fn said_due(args: &Value) -> Result<Option<String>> {
-    match opt_str(args, "due").map(str::trim) {
+    match args.get("due").and_then(Value::as_str).map(str::trim) {
         None => Ok(None),
         Some("") => Ok(Some(String::new())),
         Some(said) => crate::schedule::due_date(said, chrono::Local::now()).map(Some),
@@ -179,7 +179,7 @@ fn said_due(args: &Value) -> Result<Option<String>> {
 
 async fn task_add(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let title = arg_str(args, "title")?;
-    let due = said_due(args)?;
+    let due = said_due(args)?.filter(|due| !due.is_empty());
     let id = ctx.store.add_task_from(title, opt_str(args, "notes").unwrap_or(""), opt_i64(args, "priority").unwrap_or(2).clamp(1, 3), due.as_deref(), ctx.tainted.load(std::sync::atomic::Ordering::SeqCst))?;
     let mine = opt_str(args, "owner") == Some("heron");
     if mine {
@@ -244,7 +244,7 @@ async fn task_update(args: &Value, ctx: &ToolCtx) -> Result<String> {
         }
     }
     let due = said_due(args)?;
-    let ok = ctx.store.update_task(id, opt_str(args, "title"), opt_str(args, "notes"), opt_str(args, "status"), opt_i64(args, "priority"), due.as_deref())?;
+    let ok = ctx.store.update_task(id, opt_str(args, "title"), opt_str(args, "notes"), opt_str(args, "status"), opt_i64(args, "priority").map(|p| p.clamp(1, 3)), due.as_deref())?;
     let reworded = opt_str(args, "title").is_some() || opt_str(args, "notes").is_some();
     if ok && reworded && ctx.tainted.load(std::sync::atomic::Ordering::SeqCst) {
         ctx.store.set_task_outside(id, true)?;
@@ -259,10 +259,13 @@ async fn schedule_add(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let quiet = crate::tools::opt_bool(args, "only_if_needed");
     // Jobs created by the agent never carry extra permissions: only the user can grant those (in the app).
     if let Some(trigger) = crate::schedule::parse_trigger(when_text) {
+        if let Some(why) = crate::sources::trigger_problem(&ctx.cfg, &ctx.store, &trigger) {
+            anyhow::bail!("this job would never start. {why}");
+        }
         crate::page_watch::may_add(&ctx.store, &trigger).await?;
         if let Some(watch) = crate::page_watch::Watch::of(&trigger) {
             let id = ctx.store.add_trigger(&name, &trigger, prompt, "")?;
-            ctx.store.set_schedule_quiet(id, quiet)?;
+            ctx.store.finish_or_remove_schedule(id, ctx.store.set_schedule_quiet(id, quiet))?;
             return Ok(format!(
                 "set up #{id} '{name}': {}, checked {}{}. Heron looks at the page while it is running, without using the AI model. The user can change or stop it under Schedules (called Reminders in the browser).",
                 watch.describe(),
@@ -271,12 +274,12 @@ async fn schedule_add(args: &Value, ctx: &ToolCtx) -> Result<String> {
             ));
         }
         let id = ctx.store.add_trigger(&name, &trigger, prompt, "")?;
-        ctx.store.set_schedule_quiet(id, quiet)?;
+        ctx.store.finish_or_remove_schedule(id, ctx.store.set_schedule_quiet(id, quiet))?;
         return Ok(format!("set up #{id} '{name}': {}. It is checked while Heron is running (files within a minute, email about every half hour).", crate::schedule::describe_trigger(&trigger)));
     }
     let when = parse_when(when_text, chrono::Local::now())?;
     let id = ctx.store.add_schedule(&name, &when.cron, prompt, when.next_run, "")?;
-    ctx.store.set_schedule_quiet(id, quiet)?;
+    ctx.store.finish_or_remove_schedule(id, ctx.store.set_schedule_quiet(id, quiet))?;
     Ok(format!(
         "scheduled #{id} '{name}' — {} at {}. It runs when `heron serve` or `heron daemon` is running.",
         if when.cron.is_empty() { "one time".to_string() } else { format!("recurring ({})", when.cron) },
@@ -349,6 +352,7 @@ async fn save_automation(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::Config, &crate::capability_gate::target_of("save_automation", args), ctx)?;
     permit.ensure(crate::capability_gate::ActionKind::Config)?;
     let (name, when_text, workflow, opts) = automation_from(args)?;
+    let steps = opts.store_with(&workflow)?;
     // Like any job the agent creates, it starts with no extra permissions; the user grants those in the app.
     let (id, runs) = match crate::schedule::parse_trigger(&when_text) {
         Some(trigger) => {
@@ -360,7 +364,7 @@ async fn save_automation(args: &Value, ctx: &ToolCtx) -> Result<String> {
             (ctx.store.add_schedule(&name, &when.cron, "automation", when.next_run, "")?, format!("next at {}", fmt_ts(when.next_run)))
         }
     };
-    ctx.store.set_schedule_workflow(id, &opts.store_with(&workflow)?)?;
+    ctx.store.finish_or_remove_schedule(id, ctx.store.set_schedule_workflow(id, &steps))?;
     Ok(format!(
         "saved automation #{id} '{name}' ({runs}). {} Steps that change files or run commands will wait for the user's approval unless they allow them for this automation under Reminders.",
         if workflow.uses_model() { "It calls the AI model in some steps." } else { "It runs without the AI model." }

@@ -546,8 +546,8 @@ pub fn import(app: &App, filled: &Filled, check: &str) -> Result<i64> {
     let workflow = opts.store_with(&filled.workflow)?;
     let id = match when_of(&filled.when)? {
         When::Trigger(trigger) => {
-            if trigger.starts_with("@email") && app.cfg().sources.email.is_none() {
-                bail!("connect your email first, then this recipe can react to new messages");
+            if let Some(why) = crate::sources::trigger_problem(&app.cfg(), &app.store, &trigger) {
+                bail!("{why}");
             }
             app.store.add_automation_off(&filled.name, &trigger, None, &workflow, NO_GRANTS)?
         }

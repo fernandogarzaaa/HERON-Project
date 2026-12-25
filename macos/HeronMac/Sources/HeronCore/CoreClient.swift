@@ -51,6 +51,12 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         return try await send(wire.method, wire.path, body: body)
     }
 
+    public func artifacts(_ request: ArtifactRequest) async throws -> Data {
+        let wire = request.wire
+        let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
+        return try await send(wire.method, wire.path, query: wire.query, body: body, conflict: .artifactChanged)
+    }
+
     public func inherit(_ request: InheritRequest) async throws -> Data {
         let wire = request.wire
         let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
@@ -149,11 +155,15 @@ public final class CoreClient: CoreClientProtocol, Sendable {
             return (data, http)
         } catch let error as CoreError {
             throw error
-        } catch is CancellationError {
-            throw CancellationError()
         } catch {
-            throw CoreError.failed("Can't reach Heron's core: \(error.localizedDescription)")
+            throw Self.unreachable(error)
         }
+    }
+
+    /// A request the app itself called off is a cancellation, not a core that can't be reached.
+    static func unreachable(_ error: Error) -> Error {
+        if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled { return CancellationError() }
+        return CoreError.failed("Can't reach Heron's core: \(error.localizedDescription)")
     }
 
     /// Starts a streaming request and returns once the response headers are in.
@@ -164,10 +174,8 @@ public final class CoreClient: CoreClientProtocol, Sendable {
             return (bytes, http)
         } catch let error as CoreError {
             throw error
-        } catch is CancellationError {
-            throw CancellationError()
         } catch {
-            throw CoreError.failed("Can't reach Heron's core: \(error.localizedDescription)")
+            throw Self.unreachable(error)
         }
     }
 
