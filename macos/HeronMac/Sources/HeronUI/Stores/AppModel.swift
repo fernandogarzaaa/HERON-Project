@@ -103,6 +103,7 @@ public final class AppModel {
     /// Bills and subscriptions, from mail.
     public let bills: BillsStore
     public let office: OfficeStore
+    public let lake: LakeStore
     /// "While you were away", and the year in numbers.
     public let recap: RecapStore
     /// How Heron and the agents look.
@@ -235,6 +236,7 @@ public final class AppModel {
         let looks = LooksStore(client: client)
         self.looks = looks
         office = OfficeStore(client: client, looks: looks)
+        lake = LakeStore(client: client, now: now)
         recap = RecapStore(client: client, now: now)
         artifacts = ArtifactsStore(client: client)
         inherit = InheritStore(client: client)

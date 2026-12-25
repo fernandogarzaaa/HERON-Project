@@ -59,6 +59,89 @@ final class LakeViewTests: XCTestCase {
         XCTAssertEqual(model.tasks.tasks.first { $0.id == due.id }?.status, "done")
     }
 
+    private func lake(until: Double? = nil, streak: Int = 0) -> LakeDay {
+        LakeDay(season: "autumn", weather: "rain", seasonName: "Autumn", weatherName: "Rain", why: "Six meetings today.",
+                visitors: [.init(id: "ducks", count: 2, name: "A duck with two ducklings", why: "Two meetings are left.")], wind: 0.5,
+                focus: .init(until: until, today: streak > 0 ? 1 : 0, streak: streak, next: .init(name: "Water lilies", days: 2)))
+    }
+
+    func test_theLakeIsReadAndAChoiceIsSent() async throws {
+        let client = PreviewCoreClient(endpoint: CoreEndpoint(port: 1, token: "t", backgroundOwner: true, version: "test"), now: now)
+        let store = LakeStore(client: client)
+        await store.load()
+        XCTAssertNil(store.day, "an older core has no day, and the lake is plain")
+        XCTAssertNil(store.failure)
+        let rainy = lake()
+        client.interceptLake { request in
+            if request == .cheerful(true) {
+                var day = rainy
+                day.weather = "clear"
+                day.choices.cheerful = true
+                return day
+            }
+            if case .place = request { throw CoreError.failed("disk full") }
+            return rainy
+        }
+        await store.load()
+        XCTAssertEqual(store.day, rainy)
+        await store.send(.cheerful(true))
+        XCTAssertEqual(store.day?.weather, "clear")
+        await store.send(.place("south"))
+        XCTAssertNotNil(store.failure)
+        XCTAssertEqual(store.day?.weather, "clear", "what was not saved changes nothing")
+    }
+
+    func test_aFocusThatRanItsTimeIsFinishedAndAStoppedOneIsNot() async throws {
+        let client = PreviewCoreClient(endpoint: CoreEndpoint(port: 1, token: "t", backgroundOwner: true, version: "test"), now: now)
+        let start = now.timeIntervalSince1970, clock = Clock(now), running = lake(until: start + 1500), done = lake(streak: 1), rest = lake()
+        let store = LakeStore(client: client, now: { clock.now })
+        client.interceptLake { request in
+            if case .focus = request { return running }
+            return request == .now ? done : rest
+        }
+        await store.send(.focus(minutes: 25))
+        XCTAssertEqual(store.day?.focus.until, start + 1500)
+        await store.send(.stopFocus)
+        XCTAssertEqual(store.finished, 0)
+        await store.send(.focus(minutes: 25))
+        clock.now = now.addingTimeInterval(1501)
+        await store.load()
+        XCTAssertEqual(store.finished, 1)
+        XCTAssertEqual(store.day?.focus.streak, 1)
+    }
+
+    func test_focusIsSaidInWords() {
+        XCTAssertEqual(FocusWords.left(until: now.timeIntervalSince1970 + 61, now: now), "Heron is fishing while you work. 2 minutes left.")
+        XCTAssertEqual(FocusWords.left(until: now.timeIntervalSince1970 + 5, now: now), "Heron is fishing while you work. Less than a minute left.")
+        XCTAssertEqual(FocusWords.resting(lake(streak: 1).focus), "Done for today: one day. “Water lilies” comes after 2 days in a row. Weekends off are fine.")
+        XCTAssertEqual(FocusWords.resting(.init(streak: 21)), "So far: 21 days in a row.")
+    }
+
+    /// The seasons, weather and visitors on the Mac's lake. Pictures when `HERON_PROOF_DIR` names a folder.
+    func test_everyDayDraws() throws {
+        var dir: URL?
+        if let path = ProcessInfo.processInfo.environment["HERON_PROOF_DIR"], !path.isEmpty { dir = URL(fileURLWithPath: path, isDirectory: true) }
+        if let dir { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
+        let guests = [LakeDay.Visitor(id: "ducks", count: 3), .init(id: "otter"), .init(id: "turtle"), .init(id: "deer"), .init(id: "owl")]
+        let grown = ["lilies", "lantern", "boat", "hut", "balloon"].map { LakeDay.Focus.Grown(id: $0) }
+        var pictures: Set<Data> = []
+        for (season, weather, hour) in [("spring", "clear", 13), ("summer", "rainbow", 13), ("autumn", "rain", 15), ("winter", "snow", 8), ("dry", "fog", 7), ("rainy", "clouds", 22)] {
+            let day = LakeDay(season: season, weather: weather, visitors: guests, wind: 0.5, focus: .init(until: 1, grown: grown))
+            let painter = TodayLakePainter(palette: LakeSky.at(hour: hour).palette(on: day), day: day, hour: hour, now: now, still: false, rings: [],
+                                           lookedAt: nil, caughtAt: nil, legRing: .white)
+            let image = try Snapshot.render(Canvas { ctx, size in painter.draw(ctx, size) }.frame(width: 900, height: 204), width: 900, height: 204)
+            let png = try Snapshot.pngData(image)
+            pictures.insert(png)
+            if let dir { try png.write(to: dir.appendingPathComponent("lake-\(season)-\(weather)-\(hour).png")) }
+        }
+        XCTAssertEqual(pictures.count, 6, "each day looks different")
+    }
+
+    private final class Clock {
+        var now: Date
+        init(_ now: Date) { self.now = now }
+    }
+
     /// Pictures for a reviewer when `HERON_PROOF_DIR` names a folder; otherwise it checks that each frame draws.
     func test_everySkyDraws() throws {
         var dir: URL?
@@ -66,10 +149,10 @@ final class LakeViewTests: XCTestCase {
         if let dir { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
         var pictures: [Data] = []
         for (hour, sinceCatch) in [(7, 0.4), (13, 1.0), (19, 5.0), (23, 5.0)] {
-            let painter = LakePainter(palette: LakeSky.at(hour: hour).palette, hour: hour, now: now, still: false,
+            let painter = TodayLakePainter(palette: LakeSky.at(hour: hour).palette, hour: hour, now: now, still: false,
                                       rings: [LakeScene.Ring(center: CGPoint(x: 400, y: 180), width: 80, start: now.addingTimeInterval(-0.6))],
                                       lookedAt: nil, caughtAt: now.addingTimeInterval(-sinceCatch), legRing: .white)
-            let image = try Snapshot.render(Canvas { ctx, size in painter.draw(ctx, size) }.frame(width: 900, height: 180), width: 900, height: 180)
+            let image = try Snapshot.render(Canvas { ctx, size in painter.draw(ctx, size) }.frame(width: 900, height: 204), width: 900, height: 204)
             let png = try Snapshot.pngData(image)
             XCTAssertGreaterThan(png.count, 5_000)
             pictures.append(png)

@@ -93,6 +93,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var projectLookupFailure: CoreError?
     private var intelligenceHook: (@Sendable (IntelligenceRequest) async throws -> Data?)?
     private var officeHook: (@Sendable (OfficeRequest) async throws -> Data?)?
+    private var lakeHook: (@Sendable (LakeRequest) async throws -> LakeDay?)?
     private var recapHook: (@Sendable (RecapRequest) async throws -> Data?)?
     private var teamsHook: (@Sendable (TeamRequest) async throws -> Data?)?
     private var passwordsHook: (@Sendable (PasswordRequest) async throws -> Data?)?
@@ -346,6 +347,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { officeHook = hook }
     }
 
+    /// Tests: answers lake requests. Without it the preview has the plain lake of the hour, with no day.
+    public func interceptLake(_ hook: (@Sendable (LakeRequest) async throws -> LakeDay?)?) {
+        lock.withLock { lakeHook = hook }
+    }
+
     /// Tests: answers the recap's requests before the preview does. Returning nil falls through to it.
     public func interceptRecap(_ hook: (@Sendable (RecapRequest) async throws -> Data?)?) {
         lock.withLock { recapHook = hook }
@@ -489,10 +495,16 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         case .describe, .redecorate: throw CoreError.failed("The preview has no model to ask.")
         case .room: return Data(#"{"plan":{"style":"lakeside"}}"#.utf8)
         case .arrange(let plan): return try JSONEncoder().encode(["plan": JSONDecoder().decode(IntelligenceJSON.self, from: plan)])
+        case let .manner(agent, manner): return try JSONEncoder().encode(IntelligenceJSON.object(["id": .string(agent), "manner": .string(manner)]))
         case let .wear(agent, look):
             let row: IntelligenceJSON = .object(["id": .string(agent), "name": .string(agent), "look": (look ?? AgentLook()).json])
             return try JSONEncoder().encode(row)
         }
+    }
+
+    public func lake(_ request: LakeRequest) async throws -> LakeDay {
+        if let hook = lock.withLock({ lakeHook }), let day = try await hook(request) { return day }
+        throw CoreError.failed("The preview has no day for the lake.")
     }
 
     public func recap(_ request: RecapRequest) async throws -> Data {
