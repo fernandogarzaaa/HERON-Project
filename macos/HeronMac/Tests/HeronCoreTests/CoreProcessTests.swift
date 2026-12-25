@@ -202,6 +202,18 @@ final class CoreProcessTests: XCTestCase {
         XCTAssertEqual(count, "2", "the hung core was terminated once and started once more")
     }
 
+    /// Each hung start takes longer than the window, so the window alone would restart it for ever.
+    func testASecondHungStartStopsTheCoreHoweverFarApart() async throws {
+        let core = try FakeCore(.hang)
+        let process = CoreProcess(launch: .init(executable: core.script), restartWindow: 60, endpointTimeout: 0.2,
+                                  startCeiling: 0.5, now: StepClock(step: 600).now)
+        defer { process.stop(grace: 0.2) }
+        let stream = process.statuses()
+        process.start()
+        let seen = try await collect(stream, until: { isStopped($0.last) })
+        XCTAssertTrue(isStopped(seen.last), "\(seen)")
+    }
+
     func testProgressLinesFromTheCoreExtendTheCeiling() async throws {
         let core = try FakeCore(.waitForStdin, progress: (lines: 6, interval: 0.4))
         let process = CoreProcess(launch: .init(executable: core.script), restartWindow: 60, endpointTimeout: 0.2,

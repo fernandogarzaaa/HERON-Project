@@ -5,7 +5,8 @@ import Darwin
 ///
 /// * The core prints one line, `{"port","token","background_owner","version"}`; that is the `CoreEndpoint`.
 /// * If the core exits it is started once more (the port and token change, so `Status.restarted` carries the new endpoint).
-/// * A second exit within `restartWindow` (60 seconds) stops it for good (`Status.stopped`); the app shows the
+/// * A second exit within `restartWindow` (60 seconds), or a second start in a row that never got as far as the
+///   endpoint line, stops it for good (`Status.stopped`); the app shows the
 ///   "Heron's core stopped" card and `restart()` is the user's button.
 /// * On quit, `stop()` closes the core's stdin, which is how the core knows its app is gone, and waits briefly
 ///   before terminating it.
@@ -162,6 +163,8 @@ public final class CoreProcess: @unchecked Sendable {
     private var current: Running?
     private var generation = 0
     private var exits: [Date] = []
+    /// Starts in a row that ended without an endpoint line.
+    private var failedStarts = 0
     private var stopping = false
     private var badExit: BadExit?
     /// The token of the core that runs now, from its endpoint line until it ends.
@@ -222,6 +225,7 @@ public final class CoreProcess: @unchecked Sendable {
         lock.withLock {
             guard !stopping else { return }
             exits.removeAll()
+            failedStarts = 0
             tail.removeAll()
             if let old = current {
                 generation += 1 // its exit is no longer news
@@ -278,7 +282,7 @@ public final class CoreProcess: @unchecked Sendable {
             try process.run()
         } catch {
             current = nil
-            recordExit(details: "Heron's core couldn't start (\(launch.executable.path)): \(error.localizedDescription)", isRestart: isRestart)
+            recordExit(details: "Heron's core couldn't start (\(launch.executable.path)): \(error.localizedDescription)", hadStarted: false)
             return
         }
         current = Running(process: process, stdin: stdin.fileHandleForWriting, generation: gen, isRestart: isRestart)
@@ -327,6 +331,7 @@ public final class CoreProcess: @unchecked Sendable {
             }
             guard gen == generation, var running = current, !running.gotEndpoint else { return }
             running.gotEndpoint = true
+            failedStarts = 0
             current = running
             liveToken = endpoint.token
             publish(running.isRestart ? .restarted(endpoint) : .running(endpoint))
@@ -344,7 +349,7 @@ public final class CoreProcess: @unchecked Sendable {
     }
 
     /// A core that prints no endpoint line and no stderr line for `startCeiling` is hung. It is terminated, which
-    /// takes the same path as any exit: the first one restarts it, a second within the window stops it for good.
+    /// takes the same path as any exit: the first one restarts it, a second in a row stops it for good.
     /// Any stderr line before the endpoint moves the ceiling out again.
     private func scheduleCeilingCheck(generation gen: Int, after delay: TimeInterval) {
         DispatchQueue.global().asyncAfter(deadline: .now() + max(delay, 0.01)) { [weak self] in
@@ -408,15 +413,17 @@ public final class CoreProcess: @unchecked Sendable {
                 badExit = BadExit(kind: exit.reason == .uncaughtSignal ? .signal : .exitCode, number: Int(exit.status))
             }
             let how = exit.reason == .uncaughtSignal ? "was stopped by signal \(exit.status)" : "exited with status \(exit.status)"
-            recordExit(details: "Heron's core \(how).", isRestart: running.isRestart)
+            recordExit(details: "Heron's core \(how).", hadStarted: running.gotEndpoint)
         }
     }
 
-    /// An exit, or a start that failed. The first within the window restarts the core, the second stops it.
-    private func recordExit(details: String, isRestart: Bool) {
+    /// An exit, or a start that failed. The first within the window restarts the core, the second stops it. A
+    /// hung start ends long after the window, so starts that failed are counted however far apart they are.
+    private func recordExit(details: String, hadStarted: Bool) {
+        if !hadStarted { failedStarts += 1 }
         let t = now()
         exits = exits.filter { t.timeIntervalSince($0) < restartWindow } + [t]
-        if exits.count >= 2 {
+        if exits.count >= 2 || failedStarts >= 2 {
             let log = tail.suffix(5).joined(separator: "\n")
             publish(.stopped(details: log.isEmpty ? details : details + "\n" + log))
         } else {

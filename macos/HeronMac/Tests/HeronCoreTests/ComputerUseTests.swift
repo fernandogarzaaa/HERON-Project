@@ -264,6 +264,13 @@ final class ComputerUseTests: XCTestCase {
         XCTAssertFalse(AppPolicy(allowed: ["com.example.ide"]).mayPermit("com.example.ide", category: "public.app-category.developer-tools"))
     }
 
+    func test_familiesOfDeniedAppsDenied() {
+        for id in ["com.google.Chrome.canary", "org.mozilla.thunderbird", "com.microsoft.Outlook", "com.microsoft.VSCodeInsiders", "com.vivaldi.Vivaldi", "com.tdesktop.Telegram"] {
+            XCTAssertTrue(AppPolicy.isDenied(id), id)
+        }
+        XCTAssertFalse(AppPolicy.isDenied("com.microsoft.Excel"))
+    }
+
     func test_messagingAppsDenied() {
         for id in ["com.apple.mail", "com.apple.MobileSMS", "com.tinyspeck.slackmacgap", "net.whatsapp.WhatsApp", "com.hnc.Discord", "com.apple.Safari", "com.apple.finder"] {
             XCTAssertTrue(AppPolicy.isDenied(id), id)
@@ -476,6 +483,23 @@ final class ComputerUseTests: XCTestCase {
         let pasted = await act(DriverAct(kind: .key, keys: "cmd+v"))
         XCTAssertTrue(pasted.ok)
         XCTAssertTrue(desktop.calls.contains(.postKey("cmd+v", Fixture.notes)))
+    }
+
+    func test_aKeyIsCheckedAgainAfterItsCard() async {
+        await driving()
+        desktop.pasteboard = "charger"
+        presenter.stepAnswer = .allowOnce
+        presenter.whileCardOpen = { [desktop] in desktop?.pasteboard = "4242 4242 4242 4242" }
+        let changedClipboard = await act(DriverAct(kind: .key, keys: "cmd+v"))
+        XCTAssertEqual(changedClipboard.error, .cardNumber)
+        desktop.pasteboard = "charger"
+        presenter.whileCardOpen = { [desktop] in
+            desktop?.trees[Fixture.notes]?.elements[0].focused = false
+            desktop?.trees[Fixture.notes]?.elements[1].focused = true
+        }
+        let movedFocus = await act(DriverAct(kind: .key, keys: "cmd+v"))
+        XCTAssertEqual(movedFocus.error, .targetMoved)
+        XCTAssertFalse(desktop.postedInput)
     }
 
     func test_secureFieldValueNeverObserved() async {
