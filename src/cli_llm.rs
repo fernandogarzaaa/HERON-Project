@@ -1728,7 +1728,7 @@ impl CliLlm {
 
     /// The child's whole environment, built from an allowlist: the variables in
     /// [`CHILD_ENV_ALLOWED`], `TMPDIR` pointing at the run folder, the entry's config-folder variable,
-    /// claude-cli's two switches, and the provider's API-key variables only when
+    /// claude-cli's own switches, and the provider's API-key variables only when
     /// `cli_allow_api_key` lists it. Tokens and keys in Heron's environment are not handed over, so a
     /// subscription turn cannot silently switch to metered billing.
     pub(crate) fn child_env(&self, run_dir: &Path) -> Vec<(String, String)> {
@@ -1757,6 +1757,9 @@ impl CliLlm {
             // Never let the CLI update itself past its tested version or upload feedback mid-session.
             env.push(("DISABLE_AUTOUPDATER".into(), "1".into()));
             env.push(("DISABLE_FEEDBACK_COMMAND".into(), "1".into()));
+            // On a Mac it makes its temporary folder in /tmp whatever `TMPDIR` says, and won't start when
+            // it can't. The sandbox lets it write in the run folder.
+            env.push(("CLAUDE_CODE_TMPDIR".into(), run_dir.to_string_lossy().into_owned()));
         }
         if self.cfg.llm.cli_allow_api_key.allows(self.spec.id) {
             env.extend(api_key_vars(self.spec.id).iter().filter_map(|k| get(k).map(|v| (k.to_string(), v))));
@@ -4725,11 +4728,12 @@ mod tests {
         let env = llm.child_env_from(run, &|k| parent.get(k).cloned());
         let names: std::collections::BTreeSet<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
         let mut expected: std::collections::BTreeSet<&str> = CHILD_ENV_ALLOWED.iter().copied().collect();
-        expected.extend(["TMPDIR", "CLAUDE_CONFIG_DIR", "DISABLE_AUTOUPDATER", "DISABLE_FEEDBACK_COMMAND"]);
+        expected.extend(["TMPDIR", "CLAUDE_CODE_TMPDIR", "CLAUDE_CONFIG_DIR", "DISABLE_AUTOUPDATER", "DISABLE_FEEDBACK_COMMAND"]);
         assert_eq!(names, expected);
         assert_eq!(env.len(), names.len(), "no variable twice: {env:?}");
         assert!(!env.iter().any(|(_, v)| v == "must-not-pass"), "{env:?}");
         assert!(env.contains(&("TMPDIR".into(), run.display().to_string())));
+        assert!(env.contains(&("CLAUDE_CODE_TMPDIR".into(), run.display().to_string())));
         assert!(env.contains(&("CLAUDE_CONFIG_DIR".into(), dir.path().join("acct").display().to_string())));
         // And what the spawned CLI sees is that list, plus what its own shell adds.
         let mut cfg = test_cfg(dir.path(), "custom-cli");
@@ -5139,7 +5143,7 @@ mod tests {
                     Err(e) => format!("{e:#}"),
                 };
                 let env_names: Vec<String> = llm.child_env(&run_dir).into_iter().map(|(k, _)| k).collect();
-                let allowed: Vec<&str> = CHILD_ENV_ALLOWED.iter().copied().chain(["TMPDIR", "DISABLE_AUTOUPDATER", "DISABLE_FEEDBACK_COMMAND"]).chain(llm.spec.config_dir_env).chain((llm.spec.id == "opencode-cli").then_some("OPENCODE_CONFIG")).chain((llm.spec.id == "opencode-cli").then_some("OPENCODE_DISABLE_PROJECT_CONFIG")).collect();
+                let allowed: Vec<&str> = CHILD_ENV_ALLOWED.iter().copied().chain(["TMPDIR", "CLAUDE_CODE_TMPDIR", "DISABLE_AUTOUPDATER", "DISABLE_FEEDBACK_COMMAND"]).chain(llm.spec.config_dir_env).chain((llm.spec.id == "opencode-cli").then_some("OPENCODE_CONFIG")).chain((llm.spec.id == "opencode-cli").then_some("OPENCODE_DISABLE_PROJECT_CONFIG")).collect();
                 let env_ok = env_names.iter().all(|n| allowed.contains(&n.as_str()));
                 let result = llm.turn_in(ChatRequest { messages: vec![Message::user(prompt)], ..Default::default() }, &|_| {}, &run_dir).await;
                 let inside_written = run_dir.join("heron-canary.txt").exists();
