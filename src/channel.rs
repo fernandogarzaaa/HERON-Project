@@ -289,6 +289,31 @@ fn open_private_spool_file(path: &Path) -> Result<std::fs::File> {
 
 impl ChannelStore {
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_as(path, true)
+    }
+
+    /// Delete everything the queue holds for one account, and for the accounts whose id starts
+    /// with it and a colon. Deleting reads no text, so this works even when the key can't be read.
+    pub fn remove_account(path: &Path, kind: ChannelKind, account: &str) -> Result<()> {
+        let queue = Self::open_as(path, false)?;
+        queue.purge_account(kind, account)?;
+        queue.purge_outbox_account_prefix(kind, &format!("{account}:"))?;
+        Ok(())
+    }
+
+    /// Delete everything the queue holds for one kind of channel, whichever account it was for.
+    /// Like `remove_account`, it needs no key.
+    pub fn remove_kind(path: &Path, kind: ChannelKind) -> Result<()> {
+        let queue = Self::open_as(path, false)?;
+        let mut db = queue.db.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = Self::write_tx(&mut db)?;
+        tx.execute("DELETE FROM channel_inbox WHERE kind=?1", params![kind.name()])?;
+        tx.execute("DELETE FROM channel_outbox WHERE kind=?1", params![kind.name()])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn open_as(path: &Path, needs_key: bool) -> Result<Self> {
         crate::test_isolation::refuse_real_data_dir(path);
         let parent = path
             .parent()
@@ -305,7 +330,13 @@ impl ChannelStore {
             .file_name()
             .context("The channel spool path must include a file name")?;
         let path = parent.join(filename);
-        let text_key = crate::config::Config::database_key(&parent).ok();
+        // Without the key nothing here can be sealed or read, and a queue opened that way would
+        // store new text plain and give up the messages it holds. So it does not open.
+        let text_key = match crate::config::Config::database_key(&parent) {
+            Ok(key) => Some(key),
+            Err(err) if needs_key => return Err(err.context("the message queue was not opened, because the database key could not be read")),
+            Err(_) => None,
+        };
         // Never follow a pre-existing symlink to an arbitrary database or
         // chmod another file through a symlinked channels.db path.
         match std::fs::symlink_metadata(&path) {
@@ -1878,6 +1909,70 @@ mod tests {
         keyless.enqueue(&owner(), None, "no key here", "k", 100).unwrap();
         assert_eq!(raw_texts(&keyless, "channel_outbox"), ["no key here"]);
         assert_eq!(keyless.due(ChannelKind::Telegram, "bot-1", 100, 5).unwrap()[0].text, "no key here");
+    }
+
+    #[test]
+    fn the_queue_does_not_open_without_its_key_and_keeps_what_it_holds() {
+        use crate::config::test_vault;
+        let dir = tempfile::tempdir().unwrap();
+        // Two Heron folders with the same key in a credential store; the second stands for the
+        // first as another process finds it, while the credential store does not answer.
+        let folder = |name: &str| {
+            let home = dir.path().join(name);
+            std::fs::create_dir_all(&home).unwrap();
+            let home = dunce::canonicalize(&home).unwrap();
+            std::fs::write(home.join("heron.db"), b"").unwrap();
+            test_vault::enroll(&home);
+            test_vault::write(&home, "heron_db_key", KEY_A).unwrap();
+            home
+        };
+        let (first, second) = (folder("first"), folder("second"));
+        {
+            let store = ChannelStore::open(&first.join("channels.db")).unwrap();
+            store.enqueue(&owner(), None, "for your eyes only", "secret", 100).unwrap();
+            assert!(raw_texts(&store, "channel_outbox").iter().all(|t| crate::fieldcrypt::is_sealed(t)));
+        }
+        for name in ["channels.db", "channels.db-wal"] {
+            if first.join(name).exists() {
+                std::fs::copy(first.join(name), second.join(name)).unwrap();
+            }
+        }
+        let path = second.join("channels.db");
+        test_vault::set_unreadable(&second, "heron_db_key", true);
+        assert!(ChannelStore::open(&path).is_err(), "no queue without its key");
+        test_vault::set_unreadable(&second, "heron_db_key", false);
+        let store = ChannelStore::open(&path).unwrap();
+        let due = store.due(ChannelKind::Telegram, "bot-1", 100, 5).unwrap();
+        assert_eq!(due.len(), 1, "the message is still there");
+        assert_eq!(due[0].text, "for your eyes only");
+        drop(store);
+
+        // Removing an account reads no text, so it works without the key and leaves the rest.
+        let third = folder("third");
+        std::fs::copy(&path, third.join("channels.db")).unwrap();
+        let path = third.join("channels.db");
+        {
+            let store = ChannelStore::open(&path).unwrap();
+            let mut other = owner();
+            other.account_id = "bot-1:epoch".into();
+            store.enqueue(&other, None, "under a pairing", "p", 100).unwrap();
+            other.account_id = "bot-2".into();
+            store.enqueue(&other, None, "someone else's", "q", 100).unwrap();
+        }
+        let fourth = folder("fourth");
+        std::fs::copy(&path, fourth.join("channels.db")).unwrap();
+        let path = fourth.join("channels.db");
+        test_vault::set_unreadable(&fourth, "heron_db_key", true);
+        ChannelStore::remove_account(&path, ChannelKind::Telegram, "bot-1").unwrap();
+        test_vault::set_unreadable(&fourth, "heron_db_key", false);
+        let store = ChannelStore::open(&path).unwrap();
+        assert_eq!(store.count_pending().unwrap(), 1, "only the other account's message is left");
+        assert_eq!(store.due(ChannelKind::Telegram, "bot-2", 100, 5).unwrap().len(), 1);
+        drop(store);
+        test_vault::set_unreadable(&fourth, "heron_db_key", true);
+        ChannelStore::remove_kind(&path, ChannelKind::Telegram).unwrap();
+        test_vault::set_unreadable(&fourth, "heron_db_key", false);
+        assert_eq!(ChannelStore::open(&path).unwrap().count_pending().unwrap(), 0, "nothing of that channel is left");
     }
 
     #[test]
