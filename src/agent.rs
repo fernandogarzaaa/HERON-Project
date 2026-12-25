@@ -581,7 +581,7 @@ impl PromptSource {
     /// The section headings this source writes into the prompt.
     pub fn headings(&self) -> &'static [&'static str] {
         match self {
-            PromptSource::BaseInstructions => &["# How to work", "# Safety", "# Memory", "# Code mode"],
+            PromptSource::BaseInstructions => &["# How to work", "# Safety", "# Yourself", "# Memory", "# Code mode"],
             PromptSource::TurnContext => &["# Current context", "# Environment"],
             PromptSource::Persona => &["# Your character"],
             PromptSource::CoreMemories => &["## About the user"],
@@ -779,10 +779,16 @@ impl Agent {
             _ => String::new(),
         };
         let mode_line = if shared_room { String::new() } else { format!("- Permission mode: {}\n", self.policy.mode_narrowed(crate::agents::narrowing_for_session(&self.store, &session.id).as_ref()).name()) };
+        let self_lines = if shared_room || self.depth > 0 {
+            String::new()
+        } else {
+            let from = crate::surroundings::speaking_from(&self.store, &session.id, self.policy.is_for_phone());
+            format!("- You answer with: {}.\n{}", crate::surroundings::model(&self.cfg, &self.store, Some(&session.id)), from.map(|f| format!("- The user is writing from: {f}.\n")).unwrap_or_default())
+        };
         // Said aloud, by voice in and voice out: a written answer would be painful to listen to.
         let speaking = crate::link::speaking(&self.store, session, input);
         let mut turn_context = Some(format!(
-            "{speaking}\n# Current context\n# Environment\n- Now: {} ({})\n- OS: {} (the shell tool runs {})\n{workspace_line}{copy_line}{mode_line}\n",
+            "{speaking}\n# Current context\n# Environment\n- Now: {} ({})\n- OS: {} (the shell tool runs {})\n{workspace_line}{copy_line}{mode_line}{self_lines}\n",
             now.format("%A, %Y-%m-%d %H:%M"),
             now.format("UTC%:z"),
             std::env::consts::OS,
@@ -822,6 +828,12 @@ impl Agent {
                     crate::persona::tone_block(&self.store)
                 ),
             });
+            if !shared_room {
+                blocks.push(PromptBlock {
+                    source: PromptSource::BaseInstructions,
+                    text: "# Yourself\nYou know what you are and can change how you are set up. `describe_self` says which model answers, what you run on, what is connected and what is off. `my_settings` reads every setting and changes it when the user asks. Look before you say you don't know or can't, and when something is switched off, say so and offer to switch it on.\n".into(),
+                });
+            }
             if let Ok(Some(agent)) = crate::agents::bound_agent(&self.store, &session.id) {
                 blocks.push(PromptBlock {
                     source: PromptSource::Persona,
@@ -1524,6 +1536,13 @@ impl Agent {
             if name == crate::link::look::TOOL {
                 if let Some(refusal) = crate::link::look::refusal(ctx, crate::link::clock::now_ms()) {
                     self.audit(&ctx.session_id, name, "", "refused", &refusal, ctx.tainted.load(std::sync::atomic::Ordering::SeqCst));
+                    return Done::clean(refusal, Settled::Refused);
+                }
+            }
+            // So is a change of Heron's own settings the owner did not ask for here.
+            if name == crate::own_settings::TOOL {
+                if let Some(refusal) = crate::own_settings::refusal(&args, ctx).await {
+                    self.audit(&ctx.session_id, name, &redact_secrets(&preview(&call.function.arguments, 600)), "refused", &refusal, ctx.tainted.load(std::sync::atomic::Ordering::SeqCst));
                     return Done::clean(refusal, Settled::Refused);
                 }
             }
@@ -2467,6 +2486,10 @@ pub(crate) mod tests {
             ("save_automation", json!({"name": "x"}), Privileged),
             ("update_persona", json!({"text": "x"}), Privileged),
             ("describe_self", json!({}), LocalRead),
+            ("my_settings", json!({}), LocalRead),
+            ("my_settings", json!({"about": "voice"}), LocalRead),
+            ("my_settings", json!({"change": {"quiet_hours": "22:00-07:00"}}), LocalStateWrite),
+            ("my_settings", json!({"change": {"mode": "yolo"}}), Privileged),
             ("save_skill", json!({"name": "x", "content": "y"}), Privileged),
             ("use_skill", json!({"name": "x"}), LocalRead),
             ("read_meeting", json!({"id": "m"}), LocalRead),
