@@ -7102,6 +7102,40 @@ use super::voice::MAX_SPEAK_CHARS;
         assert!(run["files"].as_array().unwrap().is_empty(), "{body}");
     }
 
+    #[tokio::test]
+    async fn the_recap_tells_what_ended_and_what_failed_until_it_was_read() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        assert_eq!(h.json("GET", "/recap", Value::Null).await["show"], false, "the first look only starts the clock");
+        let left = crate::util::now_ts() - 3 * 3600;
+        h.app.store.kv_set("recap:seen", &left.to_string()).unwrap();
+        let sid = h.app.store.create_session("Fix the menu", "user").unwrap();
+        let only_talk = h.app.store.create_session("A question", "user").unwrap();
+        let broken = h.app.store.create_session("⏰ Price list", "schedule").unwrap();
+        for (sid, run, used, outcome) in [(&sid, "r1", true, Ok("Done")), (&only_talk, "r2", false, Ok("At 9.")), (&broken, "r3", false, Err(anyhow::anyhow!("no answer")))] {
+            h.app.publish_run_start(sid, run);
+            if used {
+                h.app.events.publish(sid, run, json!({"type": "tool_end", "id": "c", "name": "shell", "ok": true, "preview": ""}));
+            }
+            h.app.publish_outcome(sid, run, outcome.as_ref().map(|t| *t));
+            h.app.publish_run_end(sid, run);
+        }
+        let recap = h.json("GET", "/recap", Value::Null).await;
+        assert_eq!(recap["show"], true);
+        let mut told: Vec<(&str, bool)> = recap["items"].as_array().unwrap().iter().map(|i| (i["title"].as_str().unwrap(), i["ok"].as_bool().unwrap())).collect();
+        told.sort();
+        assert_eq!(told, [("Fix the menu", true), ("Price list", false)], "an answer alone is not news");
+        assert_eq!(h.json("GET", "/recap/year", Value::Null).await["jobs"], 1, "only the finished one counts");
+
+        h.json("POST", "/recap/seen", json!({"until": recap["until"]})).await;
+        assert!(h.json("GET", "/recap", Value::Null).await["items"].as_array().unwrap().is_empty());
+        assert_eq!(h.json("POST", "/recap/estimates", json!({"agent": "heron", "minutes": 15})).await["minutes"], 15);
+        assert_eq!(h.json("GET", "/recap/year", Value::Null).await["saved_minutes"], 15);
+        assert_eq!(h.send("POST", "/recap/estimates", json!({"agent": "heron", "minutes": -5})).await.status, 400);
+        for path in ["/api/recap", "/api/recap/year"] {
+            assert!(!super::auth::another_device_may_call(&axum::http::Method::GET, path), "{path} stays on this computer");
+        }
+    }
+
     // ---- computer use: the Mac app's driver routes ----
 
     #[tokio::test]

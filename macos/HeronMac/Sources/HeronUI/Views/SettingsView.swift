@@ -96,6 +96,11 @@ private struct GeneralTab: View {
                     .help(model.keepWorking.isOn ? "Shown while “Keep working while I'm away” is on." : "")
                 Text("The menu bar item keeps Heron, and its schedules, running when you close the window.").font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
+            group("While you were away") {
+                Toggle("Open the recap when I come back", isOn: Bindable(model.preferences).opensRecap)
+                Text("After half an hour away, Heron shows what ended and what waits for you. Switched off, it is a line on Today instead.")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2)
+            }
             group("Conversations") {
                 Picker("Delete old conversations", selection: Binding(get: { model.settings.conversationExpiryDays },
                                                                      set: { days in Task { await model.settings.setConversationExpiry(days: days) } })) {
