@@ -118,7 +118,7 @@ final class CardKeeper {
         guard let work, let token, !isFollowed, !isTelling else { return }
         isTelling = true
         // The owner often locks the phone right after giving a job. iOS lets this be finished first.
-        let time = UIApplication.shared.beginBackgroundTask()
+        let time = UIApplication.running?.beginBackgroundTask() ?? .invalid
         Task {
             let done = await model.followCard(token: token, key: work.attributes.key, names: names)
             isTelling = false
@@ -126,7 +126,7 @@ final class CardKeeper {
                 isFollowed = done
                 if done, let card = work.attributes.card(work.content.state) { await work.update(content(card)) }
             }
-            UIApplication.shared.endBackgroundTask(time)
+            UIApplication.running?.endBackgroundTask(time)
             // Apple gave the card another address meanwhile.
             if self.token != token { tell(model) }
         }
