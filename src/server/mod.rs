@@ -15,6 +15,7 @@ mod look_after;
 mod memory;
 mod move_backup;
 mod approvals;
+mod phone_away;
 mod phone_card;
 mod phone_push;
 mod phones;
@@ -39,6 +40,7 @@ mod vm;
 
 #[cfg(test)]
 pub(crate) use settings::save_settings;
+pub(crate) use settings::save_own;
 use crate::agent::Session;
 /// Suggestion-card routes (docs/designs/heron-proactive-onboarding.md).
 mod cards;
@@ -46,7 +48,7 @@ use crate::app::{App, ConfigChange, Lift};
 use crate::config::Config;
 use crate::events::Item;
 use crate::permissions::{Approval, ApprovalRequest, Approver, Mode};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use async_trait::async_trait;
 use axum::extract::{ConnectInfo, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -107,6 +109,7 @@ pub struct ServerState {
 }
 impl ServerState {
     fn new(app: Arc<App>, token: String, loopback_only: bool, oauth_http: crate::oauth::ProviderHttp) -> Arc<ServerState> {
+        app.share();
         // Whatever a message was waiting for ended with the last core. The owner decides about it.
         if let Err(e) = app.store.hold_all_waiting() {
             eprintln!("could not hold the waiting messages: {e:#}");
@@ -303,10 +306,41 @@ pub async fn start_endpoint(app: Arc<App>, bind: &str, port: u16) -> Result<Star
         // The preferred port is taken (perhaps another Heron window): fall back to any free port.
         Err(_) => tokio::net::TcpListener::bind((bind, 0)).await?,
     };
+    start_on(app, listener, new_token()).await
+}
+/// A Heron on a server (`heron serve --server`): loopback only, always the same port, and a token kept
+/// in the Heron folder, so a link through ssh works again after a restart.
+pub async fn start_server(app: Arc<App>, port: u16) -> Result<Started> {
+    let token = kept_token(&app.cfg().home)?;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.with_context(|| format!("port {port} is in use on this computer"))?;
+    start_on(app, listener, token).await
+}
+/// The token of a Heron on a server. Made on first use; delete the file and restart for a new one.
+pub fn kept_token(home: &std::path::Path) -> Result<String> {
+    use std::io::Write;
+    crate::test_isolation::refuse_real_data_dir(home);
+    let path = home.join("server.token");
+    match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            let token = text.trim();
+            if token.len() < 32 || !token.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                anyhow::bail!("{} is damaged. Delete it and restart Heron for a new link.", path.display());
+            }
+            Ok(token.to_string())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(home)?;
+            let token = new_token();
+            crate::file_vault::private_file(&path, true)?.write_all(token.as_bytes())?;
+            Ok(token)
+        }
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
+}
+async fn start_on(app: Arc<App>, listener: tokio::net::TcpListener, token: String) -> Result<Started> {
     let addr = listener.local_addr()?;
     let tls = crate::server_tls::prepare(&app.cfg().server, &app.cfg().home, addr.ip())?;
     note_bound_port(addr.port());
-    let token = new_token();
     let host = if addr.ip().is_unspecified() || addr.ip().is_loopback() { "127.0.0.1".to_string() } else { addr.ip().to_string() };
     let scheme = if tls.is_some() { "https" } else { "http" };
     let url = format!("{scheme}://{host}:{}/?token={token}", addr.port());
@@ -317,6 +351,10 @@ pub async fn start_endpoint(app: Arc<App>, bind: &str, port: u16) -> Result<Star
         eprintln!("heron: upgrade health check could not finish: {err:#}");
     }
     let (router, state) = build(app.clone(), token.clone(), addr.ip().is_loopback(), crate::oauth::ProviderHttp::Live, crate::install::Installs::real());
+    // Only the Heron that owns background work: another one here may be running that team now.
+    if background_owner {
+        tokio::spawn(team::resume_cut_off(state.clone()));
+    }
     phones::resume(&state).await;
     phone_push::start(&state)?;
     tokio::spawn(inherit::watch(state));
