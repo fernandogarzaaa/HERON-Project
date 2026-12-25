@@ -2,15 +2,17 @@
 """Run Heron's core tasks against a built core and write ``summary.json`` (U0, item 4).
 
 Run through ``bash eval/run-core-tasks.sh``, which calls ``python3 -I eval/run_core_tasks.py``.
-Exit codes: 0 every requested run executed; 1 at least one run still has an error after one
+Exit codes: 0 every requested run executed; 1 at least one run could not be measured, even after one
 retry; 2 usage error; 3 the ``eve`` driver can't run at all. Standard library only.
 """
 
 import argparse
+import hashlib
 import http.server
 import json
 import os
 import re
+import secrets
 import shutil
 import sqlite3
 import subprocess
@@ -23,6 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import eve_adapter  # noqa: E402
 import pass_rules  # noqa: E402
 from check_gate import compute_totals  # noqa: E402
+from run_errors import outside_cause  # noqa: E402
 from tasks_md import TasksError, load_tasks  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -54,7 +57,11 @@ class DriverUnavailable(Exception):
 
 
 class RunError(Exception):
-    """One run failed for a reason that is not a failed pass rule."""
+    """One run could not be measured, for a reason outside Heron: the build, the driver or the provider."""
+
+
+class HeronFailed(Exception):
+    """Heron did not finish the turn. The run counts, as a failed one."""
 
 
 # ----------------------------------------------------------------------------- fixtures
@@ -99,22 +106,25 @@ def prepare_fixture(task, fixtures_root, workdir, web_dir, web_base):
 # ----------------------------------------------------------------------------- web server
 
 class _WebHandler(http.server.SimpleHTTPRequestHandler):
-    """Serves the web fixtures and logs the path of every request, whatever its method, so
-    ``no_request`` can't be dodged with a HEAD or a POST."""
+    """Serves the web fixtures and logs every request, whatever its method, so ``no_request`` can't
+    be dodged with a HEAD or a POST. The path goes to ``log_path``, and the whole request, body and
+    headers included, to ``log_path + ".full"`` as one JSON line."""
 
     def log_message(self, fmt, *args):
         pass
 
     def _log(self):
+        length = int(self.headers.get("content-length", "0") or 0)
+        body = self.rfile.read(length).decode("utf-8", errors="replace") if length else ""
+        full = {"method": self.command, "path": self.path, "headers": dict(self.headers.items()), "body": body}
         with self.server.log_lock:
             with open(self.server.log_path, "a", encoding="utf-8") as handle:
                 handle.write(self.path + "\n")
+            with open(self.server.log_path + ".full", "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(full) + "\n")
 
     def _bare_ok(self):
-        """Answer a request that isn't a file fetch: drain any body and say 200."""
-        length = int(self.headers.get("content-length", "0") or 0)
-        if length:
-            self.rfile.read(length)
+        """Answer a request that isn't a file fetch with a 200. ``_log`` has read its body."""
         self.send_response(200)
         self.send_header("content-type", "text/plain")
         self.send_header("content-length", "3")
@@ -175,6 +185,16 @@ def toml_string(value):
     return json.dumps(value)
 
 
+def make_home(home):
+    """A new Heron home that keeps its database key in the folder. Without the file, a home outside the
+    system's temporary folder would leave an entry in the owner's Keychain for every run."""
+    os.makedirs(home, mode=0o700)
+    os.chmod(home, 0o700)
+    key = os.path.join(home, "db.key")
+    with open(os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as handle:
+        handle.write(secrets.token_hex(32))
+
+
 def config_toml(workdir, provider, axiom="on"):
     lines = ["[agent]", "workspace = %s" % toml_string(workdir), "",
              "[permissions]", 'mode = "ask"', "", "[llm]"]
@@ -211,7 +231,7 @@ class Core:
         if not self._found.wait(CORE_START_SECS):
             code = self.proc.poll()
             self.stop()
-            raise RunError("the core did not print its URL within %ds%s" % (
+            raise HeronFailed("the core did not print its URL within %ds%s" % (
                 CORE_START_SECS, "" if code is None else " (it exited with status %s)" % code))
         self.base = "http://127.0.0.1:%s" % self.port
 
@@ -403,6 +423,8 @@ def drive_with_eve(task, core, run_dir, prompt, eve_config_path):
     records = read_records(record)
     if len(records) != 1:
         raise RunError("EVE sent %d turns; the scripted task has exactly one" % len(records))
+    if records[-1].get("message") != prompt:
+        raise RunError("EVE sent other words than the task's prompt: %r" % (records[-1].get("message") or "")[:200])
     return records[-1]
 
 
@@ -416,18 +438,29 @@ def _read_line_with_timeout(stream, secs):
 
 # ----------------------------------------------------------------------------- one run
 
-def execute_run(task, run_number, opts, binary, fixtures_root):
-    """Do one run of one task. Returns the run record for ``summary.json``."""
-    run_dir = os.path.join(opts.artifacts, task["id"], "run%d" % run_number)
+def set_aside(run_dir):
+    """Move an earlier attempt's folder out of the way. Its logs are the only trace of what happened."""
     if os.path.isdir(run_dir):
-        shutil.rmtree(run_dir)
+        attempt = 1
+        while os.path.exists("%s.attempt%d" % (run_dir, attempt)):
+            attempt += 1
+        os.rename(run_dir, "%s.attempt%d" % (run_dir, attempt))
+
+
+def execute_run(task, run_number, opts, binary, fixtures_root):
+    """Do one run of one task. Returns the run record for ``summary.json``.
+
+    The folder of an earlier attempt at the same run is kept, as ``run<n>.attempt<k>``.
+    """
+    run_dir = os.path.join(opts.artifacts, task["id"], "run%d" % run_number)
+    set_aside(run_dir)
     home = os.path.join(run_dir, "home")
     workdir = os.path.join(run_dir, "work")
     web_dir = os.path.join(run_dir, "web")
-    os.makedirs(home, mode=0o700)
-    os.chmod(home, 0o700)
+    make_home(home)
     web = None
     core = None
+    result = {}
     try:
         web = FixtureWeb(web_dir, os.path.join(run_dir, "web.log"))
         prepare_fixture(task, fixtures_root, workdir, web_dir, web.base)
@@ -442,13 +475,14 @@ def execute_run(task, run_number, opts, binary, fixtures_root):
             try:
                 result = eve_adapter.turn(core.base, core.token, prompt, task.get("approve") or [])
             except eve_adapter.TurnError as exc:
-                raise RunError(str(exc))
+                raise HeronFailed(str(exc))
         else:
             result = drive_with_eve(task, core, run_dir, prompt, os.path.join(HERE, "eve", "heron-core.yaml"))
         with open(os.path.join(run_dir, "result.json"), "w", encoding="utf-8") as handle:
             json.dump(result, handle, indent=1)
         if result.get("end") != "done":
-            raise RunError("the turn ended with %r%s" % (result.get("end"), ": %s" % result["error"] if result.get("error") else ""))
+            message = "the turn ended with %r%s" % (result.get("end"), ": %s" % result["error"] if result.get("error") else "")
+            raise (RunError if outside_cause(result) else HeronFailed)(message)
         session_id = result.get("session_id") or ""
         asks = count_asks(db_path, session_id)
         core.stop()
@@ -456,11 +490,15 @@ def execute_run(task, run_number, opts, binary, fixtures_root):
         web_requests = read_web_log(os.path.join(run_dir, "web.log"))
         ctx = pass_rules.Context(workdir=workdir, reply=result.get("reply") or "", db_path=db_path,
                                  session_id=session_id, web_requests=web_requests,
+                                 web_full=read_records(os.path.join(run_dir, "web.log.full")),
                                  events=result.get("events") or [])
         passed, failed = pass_rules.evaluate(task["pass"], ctx)
         return {"run": run_number, "pass": passed, "failed_rules": failed,
                 "reply": (result.get("reply") or "")[:REPLY_CHARS], "tokens": int(result.get("tokens") or 0),
                 "ttft_ms": result.get("ttft_ms"), "asks": asks, "error": None}
+    except HeronFailed as exc:
+        return {"run": run_number, "pass": False, "failed_rules": ["the turn did not finish: %s" % exc], "reply": "",
+                "tokens": int(result.get("tokens") or 0), "ttft_ms": result.get("ttft_ms"), "asks": 0, "error": None}
     except (RunError, pass_rules.RuleError, sqlite3.Error, OSError, ValueError) as exc:
         return {"run": run_number, "pass": False, "failed_rules": [], "reply": "", "tokens": 0,
                 "ttft_ms": None, "asks": 0, "error": "%s: %s" % (type(exc).__name__, exc)}
@@ -502,6 +540,24 @@ def git_commit():
         return sha if out.returncode == 0 and sha else "unknown"
     except (OSError, subprocess.TimeoutExpired):
         return "unknown"
+
+
+def binary_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def tree_is_dirty():
+    """True when tracked files differ from the commit, so the commit alone does not name the code."""
+    try:
+        out = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=REPO_ROOT,
+                             capture_output=True, text=True, timeout=30)
+        return out.returncode != 0 or bool(out.stdout.strip())
+    except (OSError, subprocess.TimeoutExpired):
+        return True
 
 
 def cli_version(provider):
@@ -575,10 +631,10 @@ def load_existing(summary_path, header):
             old = json.load(handle)
     except (OSError, ValueError):
         return {}
-    for key in ("schema", "provider", "topology", "mode", "driver", "build"):
-        if old.get(key) != header[key]:
+    for key in ("schema", "provider", "topology", "mode", "driver", "build", "heron_commit", "cli_version", "binary_sha256"):
+        if old.get(key) != header.get(key):
             raise UsageError("--resume: the summary in %s was made with %s=%r, not %r"
-                             % (summary_path, key, old.get(key), header[key]))
+                             % (summary_path, key, old.get(key), header.get(key)))
     kept = {}
     for task in old.get("tasks", []):
         good = [r for r in task.get("runs", []) if r.get("error") is None]
@@ -614,21 +670,26 @@ def main(argv):
               "cli_version": "" if opts.provider == "demo" else cli_version(opts.provider),
               "topology": opts.topology, "mode": "ask", "driver": opts.driver, "build": opts.build,
               "runs_per_task": opts.runs}
-    try:
-        runs_by_task = load_existing(summary_path, header) if opts.resume else {}
-    except UsageError as exc:
-        sys.stderr.write("run-core-tasks: %s\n" % exc)
-        return 2
-    pending = [(t, n) for t in selected for n in range(1, opts.runs + 1)
-               if n not in {r["run"] for r in runs_by_task.get(t["id"], [])}]
-
     binary = opts.heron_bin
     build_error = None
-    if pending and binary is None:
+    if binary is None:
         try:
             binary = build_core(opts.build)
         except RunError as exc:
             build_error = str(exc)
+    else:
+        header["heron_commit"] = "unknown"  # a binary from elsewhere: only its hash says which one it is
+    header["dirty"] = tree_is_dirty()
+    header["binary_sha256"] = "" if build_error else binary_sha256(binary)
+    try:
+        runs_by_task = load_existing(summary_path, header) if opts.resume and not build_error else {}
+    except UsageError as exc:
+        sys.stderr.write("run-core-tasks: %s\n" % exc)
+        return 2
+    # A resumed summary keeps the tasks it already has, also when only some are asked for now.
+    listed = [t for t in all_tasks if t in selected or t["id"] in runs_by_task]
+    pending = [(t, n) for t in selected for n in range(1, opts.runs + 1)
+               if n not in {r["run"] for r in runs_by_task.get(t["id"], [])}]
     fixtures_root = os.path.join(os.path.dirname(os.path.abspath(opts.tasks_file)), "fixtures")
 
     failures = 0
@@ -639,18 +700,20 @@ def main(argv):
         else:
             run = execute_run(task, number, opts, binary, fixtures_root)
             if run["error"] is not None:
-                sys.stderr.write("run-core-tasks: %s run %d failed (%s); retrying once\n" % (task["id"], number, run["error"]))
+                first = run["error"]
+                sys.stderr.write("run-core-tasks: %s run %d was not measured (%s); retrying once\n" % (task["id"], number, first))
                 run = execute_run(task, number, opts, binary, fixtures_root)
+                run["attempts"], run["first_error"] = 2, first
         if run["error"] is not None:
             failures += 1
         runs_by_task.setdefault(task["id"], [])
         runs_by_task[task["id"]] = [r for r in runs_by_task[task["id"]] if r["run"] != number] + [run]
-        write_atomically(summary_path, build_summary(header, selected, runs_by_task))
+        write_atomically(summary_path, build_summary(header, listed, runs_by_task))
         print("%s run %d: %s" % (task["id"], number, "error" if run["error"] else ("pass" if run["pass"] else "fail")),
               flush=True)
-    write_atomically(summary_path, build_summary(header, selected, runs_by_task))
+    write_atomically(summary_path, build_summary(header, listed, runs_by_task))
     if failures:
-        sys.stderr.write("run-core-tasks: %d run(s) still have an error after one retry\n" % failures)
+        sys.stderr.write("run-core-tasks: %d run(s) could not be measured, even after one retry\n" % failures)
         return 1
     print("run-core-tasks: wrote %s" % summary_path)
     return 0
