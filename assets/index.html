@@ -597,6 +597,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
   <header class="bar">
     <button class="menu" id="menu" aria-controls="rail" aria-expanded="false" aria-label="Menu"></button>
     <h1 id="title">New conversation</h1>
+    <button class="ghost" id="work" title="Who leads the work in this conversation, and when it counts as done">Work</button>
     <button class="ghost" id="undo" hidden title="Restore the last file Heron changed in this conversation">Undo<span class="long"> last file change</span></button>
     <div class="modes" id="modes" role="group" aria-label="How much Heron may do without asking">
       <button data-mode="readonly" title="Heron can look, search and read — never change anything">Read only</button>
@@ -1249,7 +1250,7 @@ $('#latest').onclick = () => scroll(true);
 function leave() { if (busy && !team) return false; if (busy) { abortCtl?.abort(); abortCtl = null; setBusy(false); } team = null; renderTeam(); waits = []; renderWaits(); copy = null; renderCopy(); return true; }
 async function openSession(id) {
   if (!leave()) return;
-  show('chat'); current = id;
+  show('chat'); current = id; workNext = null;
   try { const s = await api('/sessions/' + id); if (current !== id) return;
     if (s.team) { await loadTeam(id); setReadOnly(false); setTitle(s.title || 'Team'); $('#undo').hidden = false; renderHistory(s.messages); show('chat'); loadCopy(); if (s.busy) follow(id); refreshSessions(); document.body.classList.remove('nav-open'); return; }
     setTitle(s.title || 'Conversation'); $('#undo').hidden = false;
@@ -1263,15 +1264,15 @@ async function openSession(id) {
 }
 // A scheduled run's conversation can be read but not added to, as in the Mac app, so a message never mixes into the job's history.
 let readOnly = false;
-function setReadOnly(on) { readOnly = on; $('#send').hidden = on; $('#hint').hidden = on; $('#ro').hidden = !on; if (on) takeShares(); }
+function setReadOnly(on) { readOnly = on; $('#send').hidden = on; $('#hint').hidden = on; $('#ro').hidden = !on; offerWork(); if (on) takeShares(); }
 $('#ro-new').onclick = () => startNew();
-function startNew() { if (!leave()) return; current = null; setReadOnly(false); setTitle('New conversation'); takeShares(); $('#undo').hidden = true; show('chat'); showEmpty(); refreshSessions(); refreshState().catch(() => {}); document.body.classList.remove('nav-open'); input.focus(); }
+function startNew() { if (!leave()) return; current = null; workNext = null; setReadOnly(false); setTitle('New conversation'); takeShares(); $('#undo').hidden = true; show('chat'); showEmpty(); refreshSessions(); refreshState().catch(() => {}); document.body.classList.remove('nav-open'); input.focus(); }
 
 // ----- sending -----
 function setBusy(b) { busy = b; const go = $('#go'); go.textContent = b ? 'Stop' : 'Send'; go.classList.toggle('stop', b); $('#hint').textContent = b ? (team ? 'The team is working. Enter sends them a message. Press Esc or Stop to halt them.' : 'Heron is working. Enter adds to this reply. Press Esc or Stop to halt it.') : 'Enter to send, Shift+Enter for a new line'; if (!b) $('#latest').hidden = true; offerAdd(); renderCopy(); }
 function thinking(label) { const t = el('div', 'thinking'); t.setAttribute('role', 'status'); t.append(el('i'), el('i'), el('i'), el('span', '', label || 'Thinking…')); return t; }
 async function send(text, shared = []) {
-  if (!current && copyNext.on) try { await startCopy(text); } catch (e) { input.value = text; grow(); shares = shared; renderShares(); $('#hint').textContent = e.message; return; }
+  if (copyNext.on && !current || workNext) try { if (!current && copyNext.on) await startCopy(text); if (workNext) await startWork(); } catch (e) { input.value = text; grow(); shares = shared; renderShares(); $('#hint').textContent = e.message; return; }
   addUser([text, shared.map(s => `[Shared: ${s.name}]`).join('\n')].filter(Boolean).join('\n\n'));
   await watch(signal => fetch('/api/chat', { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-heron-token': token || '' }, body: JSON.stringify({ session_id: current, message: text, attachments: shared }) })
     .then(r => { if (!r.ok) { shares = shared; renderShares(); } return r; }));
@@ -1335,6 +1336,38 @@ function renderOwnCopy(box) {
     box.hidden = false;
   }, () => {});  // Copies are for this computer only: another device is not offered one.
 }
+// ----- who leads the work, and when it is done -----
+// `d` is what Heron answered. `bots`: what the conversation's bot does when the conversation has no choice of its own.
+function workFields(d, bots) {
+  const name = id => (d.harnesses.find(h => h.id === id) || d.harnesses[0]).name, lead = el('select'), command = el('input'), tries = el('input'), had = d.check || {};
+  if (bots) lead.append(option('', `Same as the bot (${name(d.agent_harness)})`, d.harness || ''));
+  for (const h of d.harnesses) { const o = option(h.id, h.name, d.harness || ''); o.disabled = !!h.blocked && h.id !== d.harness; lead.append(o); }
+  command.type = 'text'; command.maxLength = 500; command.value = had.command || ''; command.placeholder = d.agent_check ? `The bot’s: ${d.agent_check.command}` : 'e.g. npm test'; command.spellcheck = false; command.autocomplete = 'off';
+  tries.type = 'number'; tries.min = 1; tries.max = 10; tries.value = had.tries || 3;
+  const g = el('div', 'grid2'), left = field('Who leads the work', lead), right = field('Tries before it stops', tries), done = field('Done when this command passes', command);
+  for (const why of new Set(d.harnesses.map(h => h.blocked).filter(Boolean))) left.append(el('small', '', why));
+  done.append(el('small', '', 'Heron runs it after work that changed something, with your usual permissions. Leave it empty for no check.')); g.append(left, right);
+  const asked = () => JSON.stringify([lead.value, command.value.trim(), command.value.trim() ? Number(tries.value) : 0]), was = asked();
+  return { nodes: [g, done], changed: () => asked() !== was, body: () => ({ harness: lead.value || null, check: command.value.trim() ? { command: command.value.trim(), tries: Number(tries.value) } : null }) };
+}
+// What was chosen before a conversation has its first message.
+let workNext = null;
+// Each bot of a team has its own choice, and a scheduled run's conversation can only be read.
+function offerWork() { $('#work').hidden = $('#v-chat').hidden || !!team || readOnly; }
+const checked = r => ({ passed: `Checked: ${r.command} passed.`, failed: `Not done yet: ${r.command} failed.`, not_run: `Not checked: ${r.command} was not run.` })[r.outcome];
+$('#work').onclick = async () => {
+  const id = current, s = sheet('How this conversation works', 'Claude Code and Codex lead with their own way of working. They use Heron’s tools, so your permissions and approvals stay the same.');
+  let d; try { if (id) d = await api(`/sessions/${id}/work`); else { const a = await api('/agents/heron/work'); d = { harnesses: a.harnesses, agent_harness: a.harness, agent_check: a.check, harness: workNext?.harness, check: workNext?.check }; } } catch (e) { s.end(); s.fail(e.message); return; }
+  if (!s.live()) return; const w = workFields(d, true), f = el('form'), save = el('button', 'btn', 'Save'); save.id = 'work-save';
+  if (d.last_check) f.append(el('p', 'note', `${checked(d.last_check)} ${fmtTime(d.last_check.at)}`));
+  f.append(...w.nodes); s.add(f); f.id = 'work-form'; save.setAttribute('form', f.id); s.end(save);
+  f.onsubmit = async e => { e.preventDefault(); s.fail(''); save.disabled = true; try { if (id) await api(`/sessions/${id}/work`, { method: 'POST', body: w.body() }); else workNext = w.body(); if (s.live()) $('#sheet').close(); } catch (er) { s.fail(er.message); } save.disabled = false; };
+};
+// A first message's conversation is made before it is sent, so the choice holds from the first word.
+async function startWork() {
+  const made = current ? null : (await api('/sessions', { method: 'POST' })).id, id = current || made;
+  try { await api(`/sessions/${id}/work`, { method: 'POST', body: workNext }); } catch (e) { if (made) await api('/sessions/' + made, { method: 'DELETE' }).catch(() => {}); throw e; }
+  workNext = null; current = id; $('#undo').hidden = false; }
 async function startCopy(words) {
   const made = await api('/copies', { method: 'POST', body: { folder: copyNext.folder.trim() || null, name: words } }); copyNext.on = false; current = made.session_id; setTitle(made.title || 'Conversation'); $('#undo').hidden = false;
   await loadCopy(); if (copy && made.uncommitted) { copy.note = `${count(made.uncommitted, 'file in the project was', 'files in the project were')} not committed, so ${made.uncommitted === 1 ? 'it is' : 'they are'} not in this copy.`; renderCopy(); }
@@ -1532,7 +1565,7 @@ function show(name) {
   const order = [...document.querySelectorAll('nav button')], was = order.findIndex(b => b.getAttribute('aria-current')), to = order.findIndex(b => b.dataset.view === section);
   $('main').style.setProperty('--from', to < was ? '-8px' : '8px');
   order.forEach(b => b.dataset.view === section ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
-  $('#composer').hidden = name !== 'chat'; $('#modes').hidden = name !== 'chat'; $('#undo').hidden = name !== 'chat' || !current;
+  $('#composer').hidden = name !== 'chat'; $('#modes').hidden = name !== 'chat'; $('#undo').hidden = name !== 'chat' || !current; offerWork();
   $('#title').textContent = name === 'chat' ? curTitle : '';
   document.body.classList.remove('nav-open'); loaders[name]?.().catch(e => alert(e.message));
 }
@@ -1623,8 +1656,20 @@ $('#t-new').onsubmit = async e => { e.preventDefault(); const goal = $('#t-goal'
   try { const r = await api('/teams', { method: 'POST', body: { goal, members: chosen(), ...(ag.roles ? { roles: ag.roles } : {}), ...(teamCopy.on ? { copy: true, folder: teamCopy.folder.trim() || null } : {}) } }); $('#t-goal').value = ''; teamCopy.on = false; renderTeamCopy(); await openSession(r.session_id); }
   catch (er) { say(err, er.message === 'risk_notice_not_accepted' ? 'Accept Heron’s risk notice first.' : er.message); } finally { $('#t-go').disabled = false; } };
 const senses = a => a.senses && [{ yes: 'Sees pictures', no: 'Can’t see pictures', maybe: 'May see pictures' }[a.senses.see], a.senses.hear === 'yes' ? 'hears recordings' : 'reads what recordings say'].join(', ');
+// Who leads a bot's work and its check. They are read when its card opens, and again after a save: which harness fits depends on the provider.
+function agentWork(id, card) {
+  const box = el('div'); let w = null, asked = false;
+  const read = async () => { try { w = workFields(await api(`/agents/${id}/work`)); box.replaceChildren(...w.nodes); } catch (e) { w = null; box.replaceChildren(el('p', 'note', e.message)); } };
+  const once = () => { if (card.open && !asked) { asked = true; read(); } }; card.addEventListener('toggle', once); once();
+  return { box, save: async () => { if (w?.changed()) await api(`/agents/${id}/work`, { method: 'POST', body: w.body() }); await read(); } };
+}
+function heronRow(open) {
+  const card = el('details', 'src agent'), head = el('summary'), f = el('form'), save = el('button', 'btn', 'Save'), out = el('span', 'saved'), r = el('div', 'row'); card.dataset.id = 'heron'; card.open = open; out.setAttribute('role', 'status');
+  head.append(face('heron'), el('h4', '', 'Heron'), el('span', 'st', 'Who leads its work, and when it is done')); const lead = agentWork('heron', card); r.append(save, out); f.append(lead.box, r); card.append(head, f);
+  f.onsubmit = async e => { e.preventDefault(); out.textContent = ''; try { await lead.save(); out.textContent = 'Saved'; } catch (er) { out.textContent = er.message; } }; return card;
+}
 function renderAgentRows() {
-  const box = $('#a-list'), open = new Set([...box.querySelectorAll('details[open]')].map(d => d.dataset.id)); box.replaceChildren(); if (!ag.agents.length) box.append(el('p', 'note', 'No agents yet. An agent has its own character, skills, provider and model.'));
+  const box = $('#a-list'), open = new Set([...box.querySelectorAll('details[open]')].map(d => d.dataset.id)); box.replaceChildren(heronRow(open.has('heron'))); if (!ag.agents.length) box.append(el('p', 'note', 'No agents yet. An agent has its own character, skills, provider and model.'));
   for (const a of ag.agents) {
     const f = el('form'), card = el('details', 'src agent'); card.dataset.id = a.id; card.open = open.has(a.id) || !(a.identity && a.identity.title); const who = a.identity || {}, sub = el('span', 'st', who.title || ''), head = el('summary', '', ''); head.append(face(a.id), el('h4', '', a.name), sub); card.append(head, f); if (senses(a)) f.append(el('p', 'note', senses(a))); const g = el('div', 'grid2');
     const title = el('input'), skills = el('input'), nature = el('textarea'), from = el('select'); title.value = who.title || ''; title.maxLength = 80; title.placeholder = 'e.g. Careful code reviewer'; skills.value = (who.expertise || []).join(', '); skills.placeholder = 'e.g. code review, security'; nature.rows = 2; nature.maxLength = 1000; nature.value = who.personality || ''; nature.placeholder = 'e.g. Sceptical but kind. Praises what is good.';
@@ -1637,8 +1682,9 @@ function renderAgentRows() {
     g.append(field('AI provider', acc), field('Model', model), list); const words = el('textarea'); words.rows = 2; words.value = a.instructions; const out = el('span', 'saved'); out.setAttribute('role', 'status');
     const save = el('button', 'btn', 'Save'), no = el('button', 'btn quiet', 'Archive'); no.type = 'button';
     no.onclick = async () => { if (!confirm(`Archive ${a.name}? Conversations you already had stay.`)) return; try { await api('/agents/' + a.id, { method: 'DELETE' }); loadAgents(); } catch (e) { out.textContent = e.message; } };
-    f.onsubmit = async e => { e.preventDefault(); out.textContent = ''; try { Object.assign(a, await api('/agents/' + a.id, { method: 'POST', body: { instructions: words.value, identity: { title: title.value, personality: nature.value, expertise: skills.value.split(',') }, account: acc.value, model: model.value.trim() } })); sub.textContent = a.identity.title; out.textContent = 'Saved'; renderPicks(); } catch (er) { out.textContent = er.message; } };
-    const r = el('div', 'row'); r.append(save, no, out); f.append(id, field('Personality', nature), field('Good at', skills), field('How it works', words), g, r); box.append(card); }
+    const lead = agentWork(a.id, card);
+    f.onsubmit = async e => { e.preventDefault(); out.textContent = ''; try { Object.assign(a, await api('/agents/' + a.id, { method: 'POST', body: { instructions: words.value, identity: { title: title.value, personality: nature.value, expertise: skills.value.split(',') }, account: acc.value, model: model.value.trim() } })); await lead.save(); sub.textContent = a.identity.title; out.textContent = 'Saved'; renderPicks(); } catch (er) { out.textContent = er.message; } };
+    const r = el('div', 'row'); r.append(save, no, out); f.append(id, field('Personality', nature), field('Good at', skills), field('How it works', words), g, lead.box, r); box.append(card); }
 }
 $('#a-add').onsubmit = async e => { e.preventDefault(); const name = $('#a-name').value.trim(); if (!name) return; try { await api('/agents', { method: 'POST', body: { name } }); $('#a-name').value = ''; await loadAgents(); } catch (er) { alert(er.message); } };
 function renderAccounts() {

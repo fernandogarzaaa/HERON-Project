@@ -3628,6 +3628,40 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn how_a_bot_and_a_conversation_work_is_chosen_and_checked() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let refused = h.send("POST", "/agents/heron/work", json!({"harness": "claude-code"})).await;
+        assert_eq!(refused.status, 409, "the model in Settings is not a Claude sign-in");
+        assert_eq!(h.json("GET", "/agents/heron/work", Value::Null).await["harness"], "heron");
+
+        let account = crate::accounts::create(&h.app.cfg(), &h.app.store, &crate::accounts::Draft { name: "Claude".into(), provider: "claude-cli".into(), ..Default::default() }).unwrap();
+        let bot = h.json("POST", "/agents", json!({"name": "Ada", "account": account.id})).await["id"].as_str().unwrap().to_string();
+        let set = h.json("POST", &format!("/agents/{bot}/work"), json!({"harness": "claude-code", "check": {"command": "npm test"}})).await;
+        assert_eq!((set["harness"].as_str(), set["check"]["command"].as_str(), set["check"]["tries"].as_u64()), (Some("claude-code"), Some("npm test"), Some(3)), "{set}");
+
+        let s = Session::create(&h.app.store, "").unwrap();
+        h.app.store.kv_set(&format!("session_agent:{}", s.id), &bot).unwrap();
+        let path = format!("/sessions/{}/work", s.id);
+        let work = h.json("GET", &path, Value::Null).await;
+        assert_eq!((&work["harness"], work["agent_harness"].as_str(), work["agent_check"]["command"].as_str()), (&Value::Null, Some("claude-code"), Some("npm test")), "{work}");
+        let blocked: Vec<bool> = work["harnesses"].as_array().unwrap().iter().map(|x| !x["blocked"].is_null()).collect();
+        assert_eq!(blocked, [false, false, true]);
+        let work = h.json("POST", &path, json!({"harness": "heron"})).await;
+        assert_eq!((work["harness"].as_str(), &work["check"]), (Some("heron"), &Value::Null), "only what was sent changes: {work}");
+        assert_eq!(h.json("POST", &path, json!({"harness": null})).await["harness"], Value::Null);
+        assert_eq!(h.send("POST", &path, json!({"check": {"command": "a\nb"}})).await.status, 400);
+
+        // Before the first message the conversation has no bot yet, so the request names the one it is for.
+        let new = h.json("POST", "/sessions", Value::Null).await["id"].as_str().unwrap().to_string();
+        let path = format!("/sessions/{new}/work");
+        assert_eq!(h.send("POST", &path, json!({"harness": "claude-code"})).await.status, 409);
+        assert_eq!(h.json("POST", &path, json!({"harness": "claude-code", "agent": bot})).await["harness"], "claude-code");
+
+        h.json("DELETE", &format!("/agents/{bot}"), Value::Null).await;
+        assert_eq!(crate::done_check::of_agent(&h.app.store, &bot), None);
+    }
+
+    #[tokio::test]
     async fn a_conversation_at_its_limit_is_answered_by_another_account_and_goes_back() {
         let main = Arc::new(ScriptedLlm::new(vec![]));
         let h = harness(main.clone(), true, |c| c.inherit.enabled = true).await;

@@ -16,6 +16,7 @@ public protocol CoreClientProtocol: Sendable {
     func inherit(_ request: InheritRequest) async throws -> Data
     /// Conversations with their own copy of a project (`CopyRequest` names the routes). Throws `CopyRefusal` when the core refuses.
     func copies(_ request: CopyRequest) async throws -> Data
+    func work(_ request: WorkRequest) async throws -> Data
     func phones(_ request: PhoneRequest) async throws -> Data
     /// Connected apps and plugins (`/api/apps`, `/api/plugins`).
     func plugins(_ request: PluginsRequest) async throws -> Data
@@ -359,6 +360,10 @@ public extension CoreClientProtocol {
 
     func copies(_ request: CopyRequest) async throws -> Data {
         throw CoreError.failed("This client does not support project copies.")
+    }
+
+    func work(_ request: WorkRequest) async throws -> Data {
+        throw CoreError.failed("This client can't choose who leads the work.")
     }
 
     func moveBackup(_ request: MoveBackupRequest) async throws -> Data {

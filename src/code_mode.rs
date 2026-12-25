@@ -580,6 +580,7 @@ mod tests {
             token_limit: None,
             model_pin: None,
             takes_messages: false,
+            seat: None,
         };
         Rig { agent, llm, counted, outside, _ws: ws }
     }

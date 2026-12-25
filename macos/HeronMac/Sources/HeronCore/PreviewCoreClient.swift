@@ -97,6 +97,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var callsHook: (@Sendable (CallRequest) async throws -> Data?)?
     private var inheritHook: (@Sendable (InheritRequest) async throws -> Data?)?
     private var phonesHook: (@Sendable (PhoneRequest) async throws -> Data?)?
+    private var workHook: (@Sendable (WorkRequest) async throws -> Data?)?
     private var copiesHook: (@Sendable (CopyRequest) async throws -> Data?)?
     private var moveBackupHook: (@Sendable (MoveBackupRequest) async throws -> Data?)?
     private var crashReportsHook: (@Sendable (CrashReportRequest) async throws -> Data?)?
@@ -356,6 +357,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { phonesHook = hook }
     }
 
+    /// Tests: answers requests about who leads the work before the preview does.
+    public func interceptWork(_ hook: (@Sendable (WorkRequest) async throws -> Data?)?) {
+        lock.withLock { workHook = hook }
+    }
+
     /// Tests: answers project-copy requests before the preview does. Returning nil falls through to it.
     public func interceptCopies(_ hook: (@Sendable (CopyRequest) async throws -> Data?)?) {
         lock.withLock { copiesHook = hook }
@@ -458,6 +464,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         if let hook = lock.withLock({ phonesHook }), let data = try await hook(request) { return data }
         guard request == .list else { throw CoreError.failed("The preview can't pair a phone.") }
         return Data(#"{"on":false,"port":null,"fingerprint":null,"hosts":[],"pairing":false,"problem":null,"phones":[]}"#.utf8)
+    }
+
+    public func work(_ request: WorkRequest) async throws -> Data {
+        if let hook = lock.withLock({ workHook }), let data = try await hook(request) { return data }
+        return Data(#"{"harness":"heron","agent_harness":"heron","harnesses":[{"id":"heron","name":"Heron","blocked":null}],"check":null}"#.utf8)
     }
 
     public func copies(_ request: CopyRequest) async throws -> Data {

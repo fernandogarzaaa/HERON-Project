@@ -1316,6 +1316,7 @@ impl App {
             token_limit: None,
             model_pin: None,
             takes_messages: false,
+            seat: None,
         }
     }
 
@@ -5695,6 +5696,7 @@ mod tests {
             account: None,
             identity: Default::default(),
             look: None,
+            harness: None,
         };
         crate::agents::save(&app.store, &agent).unwrap();
         app.store.kv_set(&format!("session_agent:{}", session.id), "mango").unwrap();

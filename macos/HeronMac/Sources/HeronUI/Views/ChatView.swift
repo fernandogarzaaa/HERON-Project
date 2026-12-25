@@ -12,6 +12,7 @@ struct ChatView: View {
     @State private var picksFiles = false
     @State private var showsCopies = false
     @State private var reviewsCopy = false
+    @State private var showsWork = false
     @State private var isDropTarget = false
     @Environment(\.heronTheme) private var theme
     @Environment(\.heronTextScale) private var scale
@@ -29,6 +30,10 @@ struct ChatView: View {
                     }.disabled(chat.isRunning || !chat.messages.isEmpty)
                     Button("Projects…") { showsProjects = true }
                     if !model.copies.copies.isEmpty { Button("Copies (\(model.copies.copies.count))") { showsCopies = true } }
+                    // Each bot of a team has its own choice.
+                    if chat.team == nil && !chat.readOnlyTranscript {
+                        Button("Work…") { showsWork = true }.help("Who leads the work in this conversation, and when it counts as done")
+                    }
                     if !chat.messages.isEmpty { Button("New conversation") { chat.startNewConversation() } }
                 }
                 if let error = chat.openError { Text(error).font(.caption).foregroundStyle(theme.danger) }
@@ -66,6 +71,10 @@ struct ChatView: View {
             Task { await model.copies.refresh() }
         }
         .sheet(isPresented: $showsCopies) { CopiesView(model: model) }
+        .sheet(isPresented: $showsWork) {
+            WorkSheet(title: "How this conversation works", client: chat.client, target: chat.currentSessionID.map { .session($0) } ?? .new(agent: chat.selectedAgentID),
+                      chosen: chat.chosenWork) { chat.chosenWork = $0 }
+        }
         .sheet(isPresented: $reviewsCopy) { CopyReviewView(model: model) }
         .sheet(isPresented: $showsProjects, onDismiss: { Task { await model.intelligence.load() } }) {
             SheetStore(model: model) { IntelligenceProjectsView(store: $0) }

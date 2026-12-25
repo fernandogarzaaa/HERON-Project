@@ -386,6 +386,8 @@ pub struct Agent {
     /// Read messages the owner sends during the reply at its next step. Only a surface that lists
     /// what is waiting turns this on.
     pub takes_messages: bool,
+    /// The harness leading this turn, when it is not Heron's own agent. Set for the length of a turn.
+    pub seat: Option<crate::harness::Seat>,
 }
 
 pub(crate) const DELEGATE: &str = "delegate";
@@ -996,7 +998,8 @@ impl Agent {
     /// Run one user turn to completion. Returns the assistant's final text.
     pub async fn run_turn(&self, session: &mut Session, input: &str, sink: &EventSink) -> Result<String> {
         let bound = self.on_account(&session.id)?;
-        let agent = bound.as_ref().unwrap_or(self);
+        let led = self.on_harness(bound.as_ref().unwrap_or(self), &session.id, sink)?;
+        let agent = led.as_ref().or(bound.as_ref()).unwrap_or(self);
         let result = if self.depth == 0 {
             let bot = crate::spending::bot_of(&self.store, &session.id, &agent.cfg);
             crate::spending::as_bot(bot, crate::llm::standby::turn(agent.run_turn_here(session, input, sink))).await
@@ -1040,6 +1043,25 @@ impl Agent {
         let (own, cfg) = (crate::accounts::client(&cfg, &self.store)?, Arc::new(cfg));
         let llm = Arc::new(crate::llm::standby::OnAccount { own, cfg: cfg.clone(), settings: self.cfg.clone(), main: self.llm.clone(), store: self.store.clone() });
         Ok(Some(Agent { cfg, llm, ..self.clone() }))
+    }
+
+    /// `agent` with the harness the conversation or its agent chose in place of the plain model. None:
+    /// Heron's own agent leads, also when the chosen harness can't use the account the turn runs on.
+    fn on_harness(&self, agent: &Agent, session_id: &str, sink: &EventSink) -> Result<Option<Agent>> {
+        if self.depth > 0 {
+            return Ok(None);
+        }
+        let named = crate::agents::bound_agent(&self.store, session_id).ok().flatten();
+        let harness = crate::harness::chosen(&self.store, session_id, named.as_ref());
+        if harness == crate::harness::Harness::Heron {
+            return Ok(None);
+        }
+        if let Some(why) = harness.unfit(&agent.cfg.llm.provider) {
+            sink(Event::Notice(format!("{why} Until then Heron's own agent does the work.")));
+            return Ok(None);
+        }
+        let seat = crate::harness::Seat { harness, cfg: agent.cfg.clone(), settings: self.cfg.clone(), main: self.llm.clone(), store: self.store.clone() };
+        Ok(Some(Agent { llm: seat.open()?, seat: Some(seat), ..agent.clone() }))
     }
 
     async fn run_turn_here(&self, session: &mut Session, input: &str, sink: &EventSink) -> Result<String> {
@@ -1134,6 +1156,9 @@ impl Agent {
         let mut repeats = crate::repeat::RepeatGuard::default();
         let max_repeats = self.cfg.agent.max_repeats;
         let mut stopped: Option<String> = None;
+        // Only the turn itself answers to the owner's check; a helper's work is checked with it.
+        let check = if self.depth == 0 { crate::done_check::chosen(&self.store, &session.id) } else { None };
+        let (mut to_check, mut tries) = (false, 0);
 
         // How carefully to spend, and which model should take this request.
         let budget = crate::usage::Budget::now(&self.store, &self.cfg);
@@ -1235,6 +1260,10 @@ impl Agent {
             for warning in crate::spending::news(&self.store) {
                 sink(Event::Notice(warning));
             }
+            let mut resp = resp;
+            // The model is finished: then the owner's check follows, as a call on this last message.
+            let checking = check.as_ref().filter(|_| to_check && !cut && resp.message.tool_calls.is_empty());
+            resp.message.tool_calls.extend(checking.map(|c| c.call()));
             let calls = resp.message.tool_calls.clone();
             // A step spent only on loading tools is what AXIOM cost, not work the user asked for.
             let loading = !calls.is_empty() && self.cfg.axiom.tools_on() && calls.iter().all(|c| c.function.name == crate::axiom::tools::LOAD_TOOLS);
@@ -1252,6 +1281,13 @@ impl Agent {
                 }
                 return Ok(text);
             }
+            if let (Some(check), [call]) = (checking, &calls[..]) {
+                tries += 1;
+                let again = tries < check.tries && step + 1 < max_steps;
+                let Some(receipt) = self.run_check(session, check, call, tries, again, sink).await else { continue };
+                let said = if text.trim().is_empty() { receipt } else { format!("{}\n\n{receipt}", text.trim_end()) };
+                return Ok(said);
+            }
 
             // Read-only calls run concurrently; anything with side effects runs in order.
             let mut ctx = self.ctx(&session.id);
@@ -1267,6 +1303,8 @@ impl Agent {
                 }
                 out
             };
+
+            to_check |= check.is_some() && calls.iter().zip(&results).any(|(c, r)| self.leaves_work(c, r, &ctx));
 
             let mut stop = None;
             for (call, mut result) in calls.iter().zip(results) {
@@ -1335,6 +1373,57 @@ impl Agent {
         let text = resp.message.text().to_string();
         self.push(session, Message::assistant(text.clone()), sink);
         Ok(text)
+    }
+
+    /// Did this call do something the owner's check could find fault with?
+    fn leaves_work(&self, call: &ToolCall, result: &str, ctx: &ToolCtx) -> bool {
+        // A helper or a program may have changed anything.
+        let many = [DELEGATE, crate::code_mode::RUN_PROGRAM].contains(&call.function.name.as_str());
+        !result.starts_with("Permission denied") && (many || self.assess(call, ctx).is_some_and(crate::done_check::counts_as_work))
+    }
+
+    /// Run the owner's check as the call on the model's last message. None: it failed and the model goes
+    /// on. Otherwise the turn is over, with this at the end of the reply.
+    async fn run_check(&self, session: &mut Session, check: &crate::done_check::Check, call: &ToolCall, tries: u32, again: bool, sink: &EventSink) -> Option<String> {
+        use crate::done_check::Outcome;
+        let mut ctx = self.ctx(&session.id);
+        ctx.tainted = session.tainted.clone();
+        ctx.seen_urls = session.seen_urls.clone();
+        // The tool's own word on whether the command ended well. The text may be shortened.
+        let passed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (heard, on) = (passed.clone(), sink.clone());
+        let id = call.id.clone();
+        let listening: EventSink = Arc::new(move |e| {
+            if let Event::ToolEnd { id: ended, ok, .. } = &e {
+                if *ended == id {
+                    heard.store(*ok, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            on(e)
+        });
+        let done = self.execute_typed(call, &ctx, &listening).await;
+        let outcome = match done.settled {
+            Settled::Ran if passed.load(std::sync::atomic::Ordering::SeqCst) => Outcome::Passed,
+            Settled::Ran => Outcome::Failed,
+            _ => Outcome::NotRun,
+        };
+        let mut result = done.text;
+        let go_on = outcome == Outcome::Failed && again;
+        if go_on {
+            result.push_str(crate::done_check::AGAIN);
+        }
+        self.push(session, Message::tool(call.id.clone(), result), sink);
+        let receipt = crate::done_check::Receipt { outcome, command: check.command.clone(), tries, at: crate::util::now_ts() };
+        if session.persist {
+            crate::done_check::note(&self.store, &session.id, &receipt);
+        }
+        if go_on {
+            return None;
+        }
+        let text = receipt.text();
+        sink(Event::Text(format!("\n\n{text}")));
+        self.push(session, Message::assistant(text.clone()), sink);
+        Some(text)
     }
 
     /// Call one tool on behalf of an automation step, through exactly the same checks as a tool call the
@@ -1738,6 +1827,12 @@ impl Agent {
         sink(Event::ToolStart { id: call_id.into(), name: DELEGATE.into(), summary: preview(task, 160), risk: Effect::LocalRead });
         let mut child = self.clone();
         child.depth += 1;
+        if let Some(seat) = &self.seat {
+            match seat.open() {
+                Ok(llm) => child.llm = llm,
+                Err(e) => return format!("Error: sub-agent failed: {e:#}"),
+            }
+        }
         // A sub-agent gets a smaller allowance than its parent, so delegation cannot multiply the work without bound.
         let mut limits = (*child.cfg).clone();
         limits.agent.max_steps = (limits.agent.max_steps / 2).max(6);
@@ -1971,7 +2066,7 @@ pub(crate) mod tests {
     use crate::llm::{FunctionCall, ScriptedLlm};
     use crate::permissions::{AllowAll, DenyAll, Mode};
 
-    fn agent_with(llm: ScriptedLlm, mode: Mode, approver: Arc<dyn Approver>, ws: &std::path::Path) -> (Agent, Arc<ScriptedLlm>) {
+    pub(crate) fn agent_with(llm: ScriptedLlm, mode: Mode, approver: Arc<dyn Approver>, ws: &std::path::Path) -> (Agent, Arc<ScriptedLlm>) {
         let llm = Arc::new(llm);
         let store = Store::in_memory().unwrap();
         crate::risk_notice::accept_current(&store).unwrap();
@@ -1991,6 +2086,7 @@ pub(crate) mod tests {
             token_limit: None,
             model_pin: None,
             takes_messages: false,
+            seat: None,
         };
         (agent, llm)
     }
@@ -4021,6 +4117,7 @@ pub(crate) mod tests {
             account: None,
             identity: Default::default(),
             look: None,
+            harness: None,
         };
         crate::agents::save(store, &agent).unwrap();
         store.kv_set(&format!("session_agent:{}", session.id), "mango").unwrap();
