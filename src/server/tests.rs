@@ -1100,6 +1100,28 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.send("GET", &format!("/teams/{chat}"), Value::Null).await.status, 404);
     }
 
+    /// Undo in a team chat takes back the newest change any of its bots made.
+    #[tokio::test]
+    async fn undo_in_a_team_chat_restores_what_a_bot_changed_last() {
+        use crate::team::{Member, Status, Team};
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let member = |name: &str| Member { name: name.into(), agent: None, account: "settings".into(), roles: vec![], session: format!("{name}-own"), covering: None, seen: 0 };
+        crate::team::save(&h.app.store, &Team { session: "chat".into(), members: vec![member("a"), member("b")], tasks: vec![], status: Status::Done, answered: 0, turn: 0, turn_after: 0, began: 0 }).unwrap();
+        let (first, second) = (h.app.workspace.join("first.txt"), h.app.workspace.join("second.txt"));
+        std::fs::write(&first, "changed by a").unwrap();
+        std::fs::write(&second, "changed by b").unwrap();
+        h.app.store.save_checkpoint("a-own", &first.to_string_lossy(), Some(b"before a"), Some(&crate::util::sha256_hex(b"changed by a"))).unwrap();
+        h.app.store.save_checkpoint("b-own", &second.to_string_lossy(), Some(b"before b"), Some(&crate::util::sha256_hex(b"changed by b"))).unwrap();
+        let undone = h.json("POST", "/undo", json!({"session_id": "chat"})).await;
+        assert!(undone["undone"].is_string(), "{undone}");
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "before b");
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "changed by a");
+        let undone = h.json("POST", "/undo", json!({"session_id": "chat"})).await;
+        assert!(undone["undone"].is_string(), "{undone}");
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "before a");
+        assert!(h.json("POST", "/undo", json!({"session_id": "chat"})).await["undone"].is_null());
+    }
+
     #[tokio::test]
     async fn a_team_can_work_in_one_copy_that_its_chat_owns() {
         let copies = tempfile::tempdir().unwrap();
@@ -4068,6 +4090,78 @@ use super::voice::MAX_SPEAK_CHARS;
         use axum::http::Method;
         for (method, path) in [(Method::GET, "/api/logins"), (Method::POST, "/api/logins"), (Method::DELETE, "/api/logins/work-github")] {
             assert!(!super::auth::another_device_may_call(&method, path), "{method} {path}");
+        }
+    }
+
+    /// Every step of the vault, working and failing, with one password to look for afterwards: it is in
+    /// no answer, no audit row, no log line in the database and no file of Heron's.
+    #[tokio::test]
+    async fn the_password_vault_never_shows_a_password_again() {
+        const MARK: &str = "marker-Pw-7731-zq";
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        h.app.cfg().enroll_test_vault();
+        let mut said = String::new();
+        let mut call = async |method: &str, path: &str, body: Value| -> (u16, Value) {
+            let answer = h.send(method, path, body).await;
+            let status = answer.status;
+            let body = answer.json().await;
+            said.push_str(&body.to_string());
+            (status, body)
+        };
+        let (ok, added) = call("POST", "/passwords", json!({"label": "Shop", "site": "shop.example/login", "username": "ada", "password": MARK})).await;
+        assert_eq!(ok, 200, "{added}");
+        assert_eq!(added["logins"][0]["vault"], json!({"kind": "heron", "named": true, "username": "ada", "opens": true}));
+        assert_eq!(added["vault"], json!({"available": true, "problem": null}));
+        // Refusals: a twin, no password, no site, a site moved without the password, the wrong shape.
+        for (path, body) in [
+            ("/passwords", json!({"site": "https://shop.example", "username": "ada", "password": MARK})),
+            ("/passwords", json!({"site": "https://b.example", "username": MARK})),
+            ("/passwords", json!({"site": "http://b.example:8080", "username": "x", "password": MARK})),
+            ("/passwords", json!({"label": [MARK], "password": MARK})),
+            ("/passwords", json!({"site": "b.example", "password": format!("{MARK}\n")})),
+            ("/passwords/shop-example", json!({"site": "https://evil.example"})),
+            ("/passwords/none", json!({"password": MARK})),
+            ("/logins", json!({"id": "shop-example", "label": "x", "site": {"origin": "https://shop.example"}, "vault": {"kind": "keychain", "service": "x"}})),
+            ("/logins", json!({"id": "x", "label": "x", "site": {"origin": "https://x.example"}, "vault": {"kind": "heron", "password": MARK}})),
+            ("/password-imports", json!({"items": MARK})),
+            ("/password-imports", json!({"encrypted": true, "data": MARK})),
+            ("/password-imports/none", json!({"rows": [0]})),
+        ] {
+            let (status, answer) = call("POST", path, body).await;
+            assert_eq!(status, 400, "{path}: {answer}");
+        }
+        assert_eq!(call("POST", "/passwords/shop-example", json!({"password": format!("{MARK}-2")})).await.0, 200);
+        let export = json!({"items": [{"type": 1, "name": "News", "login": {"uris": [{"uri": "https://news.example"}], "username": "ada", "password": MARK}}, {"type": 1, "name": "Shop", "login": {"uris": [{"uri": "https://shop.example"}], "username": "ada", "password": MARK}}]});
+        let (_, preview) = call("POST", "/password-imports", export).await;
+        assert_eq!((&preview["rows"][0]["state"], &preview["rows"][1]["state"]), (&json!("new"), &json!("changed")));
+        let (_, saved) = call("POST", &format!("/password-imports/{}", preview["id"].as_str().unwrap()), json!({"rows": [0]})).await;
+        assert_eq!(saved["saved"], json!({"added": 1, "updated": 0}));
+        assert_eq!(saved["logins"].as_array().unwrap().len(), 2);
+        // A vault that no longer opens says so, still lists its logins, and can be cleared.
+        h.app.cfg().delete_vault_only_secret("login_vault_key").unwrap();
+        let (_, shut) = call("GET", "/logins", Value::Null).await;
+        assert!(shut["vault"]["problem"].as_str().unwrap().contains("Remove these logins") && shut["logins"][0]["vault"]["opens"] == false, "{shut}");
+        assert_eq!(call("POST", "/passwords", json!({"site": "c.example", "username": "ada", "password": MARK})).await.0, 400);
+        assert_eq!(call("DELETE", "/logins/shop-example", Value::Null).await.0, 200);
+        assert!(!said.contains("marker-Pw"), "{said}");
+        let audit = h.send("GET", "/audit", Value::Null).await.text().await;
+        assert!(audit.contains("logins_imported") && !audit.contains("marker-Pw"), "{audit}");
+        let mut folders = vec![h.dir.path().to_path_buf()];
+        let mut files = 0;
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap().flatten() {
+                if entry.file_type().unwrap().is_dir() {
+                    folders.push(entry.path());
+                } else {
+                    files += 1;
+                    let bytes = std::fs::read(entry.path()).unwrap_or_default();
+                    assert!(!bytes.windows(9).any(|w| w == b"marker-Pw"), "{}", entry.path().display());
+                }
+            }
+        }
+        assert!(files > 1);
+        for path in ["/passwords", "/passwords/x", "/password-imports", "/password-imports/x"] {
+            assert!(!super::auth::another_device_may_call(&axum::http::Method::POST, path), "{path}");
         }
     }
 
