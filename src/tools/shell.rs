@@ -318,7 +318,7 @@ pub(super) async fn start(command: &str, ctx: &ToolCtx, port: Option<u16>) -> Re
     } else {
         None
     };
-    let protect = if seatbelt { scan_workspace(&ctx.workspace).await } else { Default::default() };
+    let protect = if sandboxed { scan_workspace(&ctx.workspace).await } else { Default::default() };
     let scan_cut = protect.truncated;
     let egress = proxy.as_ref().map(|p| crate::sandbox::EgressRules { deny_ports: denied_ports(&ctx.cfg, p.port) });
     let sandbox = crate::sandbox::wrap(sandbox_cfg, &ctx.workspace, &crate::sandbox::Profile::Shell { grants, protect, egress, toolchain: toolchain.clone() });
@@ -367,7 +367,7 @@ pub(super) async fn start(command: &str, ctx: &ToolCtx, port: Option<u16>) -> Re
             cmd.env("PORT", port.to_string()).env("BROWSER", "none");
         }
         #[cfg(unix)]
-        cmd.process_group(0); // so a timeout kills the whole process tree, not just the shell
+        crate::util::own_session(cmd.as_std_mut()); // so a timeout kills the whole process tree, not just the shell
         match spawn_with_capability(&permit, &mut cmd) {
             Ok(child) => {
                 spawned = Some(child);
@@ -442,7 +442,7 @@ impl GroupGuard {
 impl Drop for GroupGuard {
     fn drop(&mut self) {
         if let Some(pgid) = self.0.filter(|p| *p > 1) {
-            // SAFETY: SIGKILL to the command's own process group, which `process_group(0)` made.
+            // SAFETY: SIGKILL to the command's own process group, which `own_session` made.
             unsafe {
                 libc::kill(-pgid, libc::SIGKILL);
             }
