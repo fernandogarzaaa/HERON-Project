@@ -90,7 +90,8 @@ public actor DemoLink: HeronLink {
         return voice
     }
 
-    public func cloning() -> Cloning { Cloning(available: false, ready: false, agentLink: false, download: .init(running: false, received: 0, bytes: 0), clones: []) }
+    public func voicePacks() -> VoicePacks { VoicePacks(available: false, packs: [], engines: []) }
+    public func cloning() -> Cloning { Cloning(available: false, ready: false, agentLink: false) }
 
     public func answer(_ need: Need, allow: Bool) {
         asks.removeAll { $0.id == need.id }

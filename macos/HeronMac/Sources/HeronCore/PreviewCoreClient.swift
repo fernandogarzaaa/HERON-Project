@@ -1435,6 +1435,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func setVoicePacks(_ answers: [VoicePackListing]) { with { $0.voicePacks = answers } }
     /// What was asked to be downloaded, and how often a download was cancelled (a test hook).
     public var voiceWants: [VoiceWant] { with { $0.voiceWants } }
+    public var voiceRemovals: [VoiceWant] { with { $0.voiceRemovals } }
     public var voiceCancels: Int { with { $0.voiceCancels } }
 
     public func voicePacks() async throws -> VoicePackListing {
@@ -1443,6 +1444,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func downloadVoices(_ want: VoiceWant) async throws -> VoicePackListing {
         with { $0.voiceWants.append(want) }
+        return try await voicePacks()
+    }
+
+    public func removeVoices(_ want: VoiceWant) async throws -> VoicePackListing {
+        with { $0.voiceRemovals.append(want) }
         return try await voicePacks()
     }
 

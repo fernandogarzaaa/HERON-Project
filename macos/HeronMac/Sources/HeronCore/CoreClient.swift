@@ -696,6 +696,9 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func downloadVoices(_ want: VoiceWant) async throws -> VoicePackListing {
         try CoreWire.voicePacks(try await send("POST", "/voices/packs", body: want.body))
     }
+    public func removeVoices(_ want: VoiceWant) async throws -> VoicePackListing {
+        try CoreWire.voicePacks(try await send("POST", "/voices/packs/remove", body: want.body))
+    }
     public func cancelVoiceDownload() async throws { try await send("DELETE", "/voices/packs") }
 
     /// Starts the request and returns once the headers are in, so a `503 {"reason"}` is thrown here as

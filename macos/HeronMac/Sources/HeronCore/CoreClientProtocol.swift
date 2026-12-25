@@ -204,6 +204,8 @@ public protocol CoreClientProtocol: Sendable {
     func voicePacks() async throws -> VoicePackListing
     /// `POST /api/voices/packs`: starts one. The core checks every file before it keeps it, and refuses a second download.
     func downloadVoices(_ want: VoiceWant) async throws -> VoicePackListing
+    /// `POST /api/voices/packs/remove`: a voice that an agent speaks with stays.
+    func removeVoices(_ want: VoiceWant) async throws -> VoicePackListing
     /// `DELETE /api/voices/packs`: voices that already arrived stay.
     func cancelVoiceDownload() async throws
     /// `GET /api/voice/speak?text=&agent_id=`: `text` (at most 2,000 characters) as 16-bit signed little-endian mono PCM at

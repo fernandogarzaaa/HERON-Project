@@ -30,8 +30,11 @@ public protocol HeronLink: Sendable {
     /// A few words in a voice, as `speak` gives them.
     func sample(_ voice: Voice) async throws -> Data?
     func cloning() async throws -> Cloning
-    /// Have the computer download what it needs to copy a voice.
-    func downloadCloning() async throws
+    func voicePacks() async throws -> VoicePacks
+    /// Have the computer download voices, or an engine that copies them. One at a time.
+    func download(_ want: VoicePacks.Want) async throws -> VoicePacks
+    func cancelDownload() async throws
+    func remove(_ want: VoicePacks.Want) async throws -> VoicePacks
     /// The texts to read aloud. `mine` says that it is the owner's own voice.
     func startClone(_ name: String, mine: Bool) async throws -> Reading
     /// One text as it was read. The last one gives the copy.

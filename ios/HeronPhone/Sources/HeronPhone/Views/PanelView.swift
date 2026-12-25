@@ -72,7 +72,7 @@ struct PanelView: View {
             Button { act(.call(id)) } label: { Label("Call", systemImage: "phone") }.buttonStyle(WideButton()).disabled(model.status != .awake)
             Button { act(.show(.outfits(id))) } label: { Label("Outfits", systemImage: "tshirt") }.buttonStyle(WideButton(quiet: true)).disabled(model.status != .awake)
         }
-        Button { act(.show(.voice(id))) } label: { Label(model.chosenVoices[id].map { "Voice: \($0.title)" } ?? "Voice", systemImage: "waveform") }.buttonStyle(WideButton(quiet: true)).disabled(model.status != .awake)
+        Button { act(.show(.voice(id))) } label: { Label(model.voice(of: id).map { "Voice: \($0.title)" } ?? "Voice", systemImage: "waveform") }.buttonStyle(WideButton(quiet: true)).disabled(model.status != .awake)
         if let job { Button("Read along") { act(.read(job)) }.fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 44) }
     }
 

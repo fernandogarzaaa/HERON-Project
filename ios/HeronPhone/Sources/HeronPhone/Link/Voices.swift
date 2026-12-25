@@ -15,12 +15,16 @@ public struct Voice: Decodable, Identifiable, Hashable, Sendable {
         (self.engine, self.id, self.name, self.cloned, self.installed) = (engine, id, name, cloned, installed)
     }
 
-    /// The computer's own voice never reaches the phone.
-    var isHere: Bool { installed == true && engine != "system" }
+    /// The owner's Personal Voice, which this phone keeps and speaks with by itself.
+    static let personal = "personal"
+    var isPersonal: Bool { engine == Self.personal }
+    var isHere: Bool { installed == true }
+    /// The computer's own voice never reaches the phone, and only Kokoro's voices are downloaded one by one.
+    var isOffered: Bool { engine != "system" && (isHere || engine == "kokoro") }
     var isClone: Bool { cloned == true }
     /// "Heart" and "American, female".
     var title: String { split.0 }
-    var more: String { isClone ? "Cloned" : split.1 }
+    var more: String { isPersonal ? "Your Personal Voice, on this phone" : isClone ? "Cloned" : split.1 }
 
     private var split: (String, String) {
         guard name.hasSuffix(")"), let open = name.range(of: " (", options: .backwards) else { return (name, "") }
@@ -28,31 +32,74 @@ public struct Voice: Decodable, Identifiable, Hashable, Sendable {
     }
 }
 
-/// Whether the computer can copy a voice, and the copies it holds.
+/// Whether the computer can copy a voice.
 public struct Cloning: Decodable, Equatable, Sendable {
-    public struct Download: Decodable, Equatable, Sendable {
-        public var running: Bool
-        public var received: Int64
-        public var bytes: Int64
-        public var error: String?
-    }
-
-    public struct Copy: Decodable, Identifiable, Equatable, Sendable {
-        public var id: String
-        public var name: String
-        public var title: String
-        /// The owner's own voice.
-        public var mine: Bool
-    }
-
     /// This computer can do it at all.
     public var available: Bool
     /// What it needs has been downloaded.
     public var ready: Bool
     /// The desk microphone tells people apart by voice, so copies are off.
     public var agentLink: Bool
-    public var download: Download
-    public var clones: [Copy]
+}
+
+/// What the computer can download to speak with, and how the one download goes.
+public struct VoicePacks: Decodable, Equatable, Sendable {
+    /// Voices that speak with one accent.
+    public struct Pack: Decodable, Identifiable, Equatable, Sendable {
+        public var id: String
+        public var title: String
+        public var voices: Int
+        public var missing: Int
+        /// How many can be removed again. Those in Heron itself can't.
+        public var removable: Int
+        public var bytes: Int64
+    }
+
+    /// What copies a person's voice.
+    public struct Engine: Decodable, Identifiable, Equatable, Sendable {
+        public var id: String
+        public var title: String
+        public var about: String
+        public var languages: String
+        public var bytes: Int64
+        /// Used while it speaks.
+        public var memory: Int64
+        public var credit: String
+        public var available: Bool
+        public var installed: Bool
+    }
+
+    public struct Job: Decodable, Equatable, Sendable {
+        public var pack: String?
+        public var voiceId: String?
+        public var engine: String?
+        public var received: Int64
+        public var bytes: Int64
+        public var state: String
+        public var error: String?
+
+        var want: Want { engine.map(Want.engine) ?? voiceId.map(Want.voice) ?? .pack(pack ?? "") }
+        var isRunning: Bool { state == "running" }
+        var part: Double { bytes > 0 ? min(1, Double(received) / Double(bytes)) : 0 }
+    }
+
+    /// What to download or remove.
+    public enum Want: Equatable, Hashable, Sendable {
+        case pack(String), voice(String), engine(String)
+
+        var body: [String: String] {
+            switch self {
+            case .pack(let id): ["pack": id]
+            case .voice(let id): ["voice_id": id]
+            case .engine(let id): ["engine": id]
+            }
+        }
+    }
+
+    public var available: Bool
+    public var packs: [Pack]
+    public var engines: [Engine]
+    public var job: Job?
 }
 
 /// The texts one person reads aloud. The first is their yes.
@@ -83,7 +130,10 @@ extension ComputerLink {
     }
 
     public func cloning() async throws -> Cloning { try await get(Cloning.self, "/voices/clones") }
-    public func downloadCloning() async throws { _ = try await call("/voices/clones/engine", body: Data("{}".utf8)) }
+    public func voicePacks() async throws -> VoicePacks { try await get(VoicePacks.self, "/voices/packs") }
+    public func download(_ want: VoicePacks.Want) async throws -> VoicePacks { try Wire.decode(VoicePacks.self, try await call("/voices/packs", body: JSONEncoder().encode(want.body))) }
+    public func cancelDownload() async throws { try await delete("/voices/packs") }
+    public func remove(_ want: VoicePacks.Want) async throws -> VoicePacks { try Wire.decode(VoicePacks.self, try await call("/voices/packs/remove", body: JSONEncoder().encode(want.body))) }
     public func startClone(_ name: String, mine: Bool) async throws -> Reading {
         try Wire.decode(Reading.self, try await call("/voices/clones/start", body: JSONEncoder().encode(Start(name: name, mine: mine))))
     }
@@ -103,7 +153,10 @@ public extension HeronLink {
     func choose(_ voice: Voice, agent: String) async throws -> Voice { throw LinkError.unreachable }
     func sample(_ voice: Voice) async throws -> Data? { throw LinkError.unreachable }
     func cloning() async throws -> Cloning { throw LinkError.unreachable }
-    func downloadCloning() async throws { throw LinkError.unreachable }
+    func voicePacks() async throws -> VoicePacks { throw LinkError.unreachable }
+    func download(_ want: VoicePacks.Want) async throws -> VoicePacks { throw LinkError.unreachable }
+    func cancelDownload() async throws { throw LinkError.unreachable }
+    func remove(_ want: VoicePacks.Want) async throws -> VoicePacks { throw LinkError.unreachable }
     func startClone(_ name: String, mine: Bool) async throws -> Reading { throw LinkError.unreachable }
     func read(_ reading: Reading, page: Int, heard: String, sound: Data) async throws -> Voice? { throw LinkError.unreachable }
     func stopClone() async throws {}

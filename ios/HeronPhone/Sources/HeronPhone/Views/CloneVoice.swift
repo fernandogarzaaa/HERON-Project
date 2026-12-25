@@ -32,10 +32,7 @@ struct CloneVoice: View {
         }
         .foregroundStyle(Look.ink)
         .modifier(Around(model: model))
-        .task {
-            // Follows a download that was begun before.
-            if model.cloning?.download.running == true { await model.downloadCloning() }
-        }
+        .task { await model.followDownload() }
         .onDisappear {
             recorder.stop()
             sample.stop()
@@ -67,7 +64,7 @@ struct CloneVoice: View {
         if model.isDemo {
             Text("Pair your own computer to clone a voice. The demo can't.").foregroundStyle(Look.ink2)
         } else if let cloning = model.cloning { ready(cloning) } else { ProgressView().frame(maxWidth: .infinity) }
-        Text("Made with Pocket TTS by Kyutai (CC BY 4.0).").font(.footnote).foregroundStyle(Look.ink2)
+        if let credits = model.packs?.engines.map(\.credit), !credits.isEmpty { Text(credits.formatted(.list(type: .and))).font(.footnote).foregroundStyle(Look.ink2) }
     }
 
     private func point(_ symbol: String, _ text: String) -> some View {
@@ -83,11 +80,9 @@ struct CloneVoice: View {
             Text("Your computer can't clone voices. It needs a Mac with Apple silicon.").foregroundStyle(Look.ink2)
         } else if cloning.agentLink {
             Text("Cloning is off while Agent Link is on: Heron's own microphone could take a copy for the person. Turn Agent Link off on your computer first.").foregroundStyle(Look.ink2)
-        } else if cloning.download.running {
-            ProgressView(value: Double(min(cloning.download.received, cloning.download.bytes)), total: Double(max(cloning.download.bytes, 1))) { Text("Your computer is getting ready") }.tint(Look.accent)
         } else if !cloning.ready {
-            if let error = cloning.download.error { Text(error).foregroundStyle(Look.danger) }
-            Button("Get ready (\(cloning.download.bytes.formatted(.byteCount(style: .file))) on your computer)") { Task { await model.downloadCloning() } }.buttonStyle(WideButton())
+            Text("First your computer downloads what copies a voice.").foregroundStyle(Look.ink2)
+            ForEach((model.packs?.engines ?? []).filter(\.available)) { EngineCard(model: model, engine: $0) }
         } else {
             Picker("Whose voice", selection: $mine) {
                 Text("My voice").tag(true)
