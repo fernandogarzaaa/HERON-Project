@@ -150,6 +150,12 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         return try await send(wire.method, wire.path, body: body, timeout: request.timeout)
     }
 
+    public func lake(_ request: LakeRequest) async throws -> LakeDay {
+        let wire = request.wire
+        let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
+        return try JSONDecoder().decode(LakeDay.self, from: try await send(wire.method, wire.path, body: body))
+    }
+
     public func evolution(_ request: EvolutionRequest) async throws -> Data {
         let wire = request.wire
         let body: [String: Any]?

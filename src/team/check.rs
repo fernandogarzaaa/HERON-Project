@@ -138,7 +138,7 @@ static QUESTIONS: [Question; 8] = [
 ];
 
 /// The last JSON object in a reply, so a model that explains itself first is still marked.
-fn json_in(reply: &str) -> Option<Value> {
+pub(crate) fn json_in(reply: &str) -> Option<Value> {
     let starts: Vec<usize> = reply.match_indices('{').map(|(i, _)| i).collect();
     let mut found = None;
     let mut after = 0;

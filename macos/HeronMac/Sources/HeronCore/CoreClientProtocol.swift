@@ -20,6 +20,8 @@ public protocol CoreClientProtocol: Sendable {
     func bills(_ request: BillRequest) async throws -> Data
     /// The agents' office and their looks.
     func office(_ request: OfficeRequest) async throws -> Data
+    /// The lake on Today: its season, weather and visitors, and Focus together.
+    func lake(_ request: LakeRequest) async throws -> LakeDay
     /// What happened while the owner was away, and the year in numbers.
     func recap(_ request: RecapRequest) async throws -> Data
     /// Sessions other AI tools keep on this Mac (`InheritRequest` names the routes).
@@ -362,6 +364,10 @@ public extension CoreClientProtocol {
 
     func office(_ request: OfficeRequest) async throws -> Data {
         throw CoreError.failed("This client does not have an office.")
+    }
+
+    func lake(_ request: LakeRequest) async throws -> LakeDay {
+        throw CoreError.failed("This client does not have a lake.")
     }
 
     func recap(_ request: RecapRequest) async throws -> Data {

@@ -186,6 +186,10 @@
 .o-tag span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}
 .o-tag span:empty{display:none}
 .o-tag b{font-weight:600}
+.o-tag i{position:absolute;bottom:calc(100% + 9px);left:50%;transform:translateX(-50%);width:max-content;max-width:190px;font-style:normal;font-size:14px;line-height:1.3;text-align:center;padding:8px 12px;border-radius:15px;background:var(--ink);color:var(--surface);z-index:2}
+.o-tag i[hidden]{display:none}
+.o-tag i:after{content:'';position:absolute;left:50%;top:calc(100% - 6px);width:10px;height:10px;margin-left:-5px;background:inherit;transform:rotate(45deg);border-radius:0 0 3px}
+.o-tag:has(i:not([hidden])){z-index:3}
 .o-tags.quiet .o-tag{pointer-events:none}
 .o-tags.quiet .o-tag:not([data-state=waiting]){opacity:0}
 .o-tag[data-state=waiting]{background:var(--talon-soft);border-color:var(--talon);color:var(--talon-ink)}
@@ -260,7 +264,7 @@
     }
 
     function person(a) {
-      const p = { id: a.id, spot: null, path: [], state: null, since: 0, x: 0, z: 0, yaw: 0, mood: null, look: null, tag: document.createElement('button') }; p.tag.type = 'button'; p.tag.className = 'o-tag'; p.name = document.createElement('b'); p.says = document.createElement('span'); p.tag.append(p.says, p.name); p.tag.onclick = () => onPick(p.id); tags.append(p.tag);
+      const p = { id: a.id, spot: null, path: [], state: null, since: 0, x: 0, z: 0, yaw: 0, mood: null, look: null, tag: document.createElement('button') }; p.tag.type = 'button'; p.tag.className = 'o-tag'; p.name = document.createElement('b'); p.says = document.createElement('span'); p.bubble = document.createElement('i'); p.bubble.hidden = true; p.tag.append(p.bubble, p.says, p.name); p.tag.onclick = () => onPick(p.id); tags.append(p.tag);
       p.halo = new T.Mesh(new T.RingGeometry(0.36, 0.43, 40), new T.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })); p.halo.rotation.x = -Math.PI / 2; p.halo.position.y = 0.055; scene.add(p.halo); people.set(a.id, p); return p;
     }
     function dress(p, look, desk) {
@@ -275,13 +279,17 @@
       const up = leave?.sit && !p.path.length, here = up ? leave.from : [p.x, p.z]; p.path = [...(up ? [here] : []), ...R.go(here, spot.from)]; if (spot.sit) p.path.push(spot.from); p.path.push([spot.x, spot.z]);
     }
     const free = (list, p) => { const taken = new Set([...people.values()].filter(q => q !== p).map(q => q.spot)); return list.filter(s => !taken.has(s)); };
-    function rest(p) { const open = free(R.idle, p); if (!open.length) return send(p, R.desks[p.desk]); send(p, open[p.spot || !open.length ? Math.floor(Math.random() * open.length) : hash(p.id) % open.length]); p.move = t + 22 + Math.random() * 40; }
+    // Where a pair chats: the place it was given, or another when the room has none like it. Everybody else keeps clear.
+    const pairOf = chat => { const all = R.chats || {}; return chat && (all[chat.place] || Object.values(all)[0]) || null; };
+    const crowds = (p, s) => [...people.values()].some(o => o !== p && o.chat && pairOf(o.chat)?.some(c => Math.hypot(c.x - s.x, c.z - s.z) < 1.05));
+    function rest(p) { const open = free(R.idle, p).filter(s => !crowds(p, s)); if (!open.length) return send(p, R.desks[p.desk]); send(p, open[p.spot || !open.length ? Math.floor(Math.random() * open.length) : hash(p.id) % open.length]); p.move = t + 22 + Math.random() * 40; }
     function place(p) {
       const st = p.state;
       if (st === 'waiting') { if (!R.waits.includes(p.spot)) send(p, free(R.waits, p)[0] || R.desks[p.desk]); }
       else if (p.voice && p.spot) { /* speaks or listens where it already is */ }
       else if (p.team && TEAM_WORK.has(st)) { if (!R.seats.includes(p.spot)) send(p, free(R.seats, p)[0] || R.desks[p.desk]); }
       else if (DESK_WORK.has(st)) send(p, R.desks[p.desk]);
+      else if (p.chat) { const s = pairOf(p.chat)[p.chat.side]; if (p.spot !== s) send(p, s); }
       else if (st === 'done' && p.spot) { p.move = t + 6; }
       else if (!p.spot || !R.idle.includes(p.spot)) rest(p);
     }
@@ -293,20 +301,22 @@
       const used = new Set([...people.values()].map(p => p.desk)); let speaker = null;
       for (const a of shown) {
         const p = people.get(a.id) || person(a); if (p.desk == null || p.desk >= R.desks.length) { p.desk = R.desks.findIndex((_, i) => !used.has(i)); used.add(p.desk); }
-        dress(p, { ...DEFAULT, ...a.look }, p.desk); p.team = a.team || null; p.outside = !!a.outside;
+        dress(p, { ...DEFAULT, ...a.look }, p.desk); p.team = a.team || null; p.chat = a.state === 'idle' && pairOf(a.chat) ? a.chat : null; p.outside = !!a.outside;
         if (p.state !== a.state) { const had = p.state; p.state = a.state; p.since = t; if (a.state === 'done' && had && had !== 'idle' && !p.voice) burst(p); } p.voice = a.voice || null;
         if (p.team && ['working', 'thinking', 'talking'].includes(a.state)) speaker = p;
-        place(p); p.name.textContent = a.name; const says = { working: a.doing || 'Working', thinking: 'Thinking…', talking: a.doing || 'Writing a reply', waiting: a.doing || 'Needs your OK', done: 'Done', listening: a.doing || '', error: a.doing || 'Stopped by a problem' }[a.state] || '';
+        place(p); p.name.textContent = a.name; const says = { working: a.doing || 'Working', thinking: 'Thinking…', talking: a.doing || 'Writing a reply', waiting: a.doing || 'Needs your OK', done: 'Done', listening: a.doing || '', error: a.doing || 'Stopped by a problem' }[a.state] || a.title || '';
         p.says.textContent = says; p.tag.dataset.state = a.state; p.tag.classList.toggle('outside', p.outside); p.tag.classList.toggle('on', p.id === picked); p.tag.setAttribute('aria-label', `${a.name}: ${says || (a.state === 'listening' ? 'With the team' : 'Free')}${p.outside ? '. Has read outside content' : ''}`);
       }
-      people.forEach(p => { p.watch = p.state === 'listening' ? speaker : null; }); drawBoard(R, next.board); dirty = true;
+      people.forEach(p => { if (p.state === 'idle' && !p.chat && R.idle.includes(p.spot) && crowds(p, p.spot)) rest(p); });
+      people.forEach(p => { p.watch = p.state === 'listening' ? speaker : p.chat ? people.get(p.chat.with) || null : null; p.bubble.hidden = !p.chat?.says; if (p.chat?.says && p.bubble.textContent !== p.chat.says) p.bubble.textContent = p.chat.says; }); drawBoard(R, next.board); dirty = true;
     }
 
     const mood = { working: 'type', thinking: 'think', talking: 'talk', listening: 'listen', waiting: 'wave', error: 'slump', done: 'cheer' };
     function live(p, dt) {
       let kind = mood[p.state] || p.spot?.how || (p.spot?.sit ? 'sit' : 'stand'), walking = false, target = p.spot.yaw;
       if (p.state === 'done' && t - p.since > 4) kind = 'stand';
-      if ((p.state === 'idle' || p.state === 'done') && !still && !p.path.length && t > p.move) rest(p);
+      if ((p.state === 'idle' || p.state === 'done') && !p.chat && !still && !p.path.length && t > p.move) rest(p);
+      if (p.chat && !p.path.length) kind = p.chat.says ? 'talk' : 'listen'; else if (p.cheer > t) kind = 'cheer';
       let left = dt * (p.state === 'waiting' ? 2.3 : 1.55);
       while (p.path.length && left > 0) { const [x, z] = p.path[0], dx = x - p.x, dz = z - p.z, d = Math.hypot(dx, dz); walking = true; if (d > 0.02) target = Math.atan2(dx, dz); if (d <= left) { p.x = x; p.z = z; left -= d; p.path.shift(); } else { p.x += dx / d * left; p.z += dz / d * left; left = 0; } }
       if (!walking && p.watch && p.watch !== p) target = Math.atan2(p.watch.x - p.x, p.watch.z - p.z);
@@ -325,6 +335,9 @@
       for (base = 12; base < 80; base += 0.5) { put(v, base); let ok = true; for (const x of [b.x0, b.x1]) for (const z of [b.z0, b.z1]) for (const y of [-0.3, x === b.x0 || z === b.z0 ? b.h : 0]) { if (x === b.x1 && z === b.z1 && y > 0) continue; corner.set(x, y, z).project(camera); if (Math.abs(corner.x) > 0.96 || corner.y > 0.93 || corner.y < -0.95) ok = false; } if (ok) break; }
       if (!picked) Object.assign(aim, home()); dirty = true;
     }
+    function cheer(id) { const p = people.get(id); if (p && !still) { p.cheer = t + 3.2; burst(p); } dirty = true; }
+    /** Both have arrived and can talk. */
+    const ready = (...ids) => ids.every(id => { const p = people.get(id); return p && p.chat && !p.path.length; });
     function choose(id) { picked = id && people.has(id) ? id : null; if (picked) aim.zoom = Math.max(aim.zoom, Math.min(2.1, base / 12)); else { Object.assign(aim, home()); aim.zoom = 1; } people.forEach(p => p.tag.classList.toggle('on', p.id === picked)); dirty = true; }
 
     const v3 = new T.Vector3(), one = new T.Vector3(1, 1, 1), m4 = new T.Matrix4(), q4 = new T.Quaternion(), e3 = new T.Euler();
@@ -394,7 +407,7 @@
     const size = new ResizeObserver(() => { if (R && host.clientWidth) fit(); wake(); }); size.observe(host); off.push(() => size.disconnect());
 
     figures.ready.then(() => { dirty = true; }); update({ agents: [], board: null }); Object.assign(view, aim, still ? {} : { zoom: 0.72, yaw: 0.95 }); wake();
-    return { update, select: choose, frame, resize: fit, edit, setPlan, pick, get plan() { return layoutOf; }, get layout() { return R.layout; }, get alive() { return !!raf; }, destroy() { alive = false; cancelAnimationFrame(raf); off.forEach(f => f()); [...people.values()].forEach(drop); dispose(scene); env.dispose(); renderer.dispose(); renderer.forceContextLoss(); canvas.remove(); tags.remove(); } };
+    return { update, select: choose, cheer, ready, frame, resize: fit, edit, setPlan, pick, get plan() { return layoutOf; }, get layout() { return R.layout; }, get alive() { return !!raf; }, destroy() { alive = false; cancelAnimationFrame(raf); off.forEach(f => f()); [...people.values()].forEach(drop); dispose(scene); env.dispose(); renderer.dispose(); renderer.forceContextLoss(); canvas.remove(); tags.remove(); } };
   }
 
   /** One character on a turntable, for choosing a look. Returns { set(look), destroy() }. */

@@ -1453,6 +1453,7 @@ dependencies = [
  "hmac 0.12.1",
  "html2text",
  "html5ever 0.31.0",
+ "iana-time-zone",
  "ignore",
  "keyring",
  "libc",
