@@ -15,7 +15,7 @@ final class PracticeTests: XCTestCase {
         super.tearDown()
     }
 
-    private static let room = #"{"kinds":[{"id":"interview","title":"Interview","ask":"What is the job?","example":"Designer."},{"id":"pitch","title":"Pitch","ask":"What are you pitching, and to whom?","example":"An app."},{"id":"hard_talk","title":"Hard talk","ask":"What do you need to say, and to whom?","example":"A raise."}],"people":[{"id":"maple","name":"Maple","manner":"Kind and patient. Good for a first try.","voice":{"engine":"kokoro","voice_id":"bf_emma"},"look":{"body":"bear","color":"clay","outfit":"cream","wear":"scarf"}},{"id":"quill","name":"Quill","manner":"Precise. Wants numbers and examples.","voice":{"engine":"kokoro","voice_id":"bm_george"},"look":{"body":"owl","outfit":"reed","glasses":"round","wear":"bowtie"}}],"practices":[{"id":"p0","kind":"pitch","person":"maple","about":"An app","minutes":5,"started_at":1798000000,"ended_at":1798000300,"has_feedback":true,"headline":"You got to the point quickly."}]}"#
+    nonisolated private static let room = #"{"kinds":[{"id":"interview","title":"Interview","ask":"What is the job?","example":"Designer."},{"id":"pitch","title":"Pitch","ask":"What are you pitching, and to whom?","example":"An app."},{"id":"hard_talk","title":"Hard talk","ask":"What do you need to say, and to whom?","example":"A raise."}],"people":[{"id":"maple","name":"Maple","manner":"Kind and patient. Good for a first try.","voice":{"engine":"kokoro","voice_id":"bf_emma"},"look":{"body":"bear","color":"clay","outfit":"cream","wear":"scarf"}},{"id":"quill","name":"Quill","manner":"Precise. Wants numbers and examples.","voice":{"engine":"kokoro","voice_id":"bm_george"},"look":{"body":"owl","outfit":"reed","glasses":"round","wear":"bowtie"}}],"practices":[{"id":"p0","kind":"pitch","person":"maple","about":"An app","minutes":5,"started_at":1798000000,"ended_at":1798000300,"has_feedback":true,"headline":"You got to the point quickly."}]}"#
 
     nonisolated private static func practice(_ lines: [(Bool, String)], startedAt: Int = 1_798_100_000, feedback: String = "null") -> Data {
         let said = lines.map { #"{"you":\#($0.0),"text":"\#($0.1)"}"# }.joined(separator: ",")
@@ -33,7 +33,7 @@ final class PracticeTests: XCTestCase {
         var said: [PracticeRequest] { all.filter { if case .say = $0 { true } else { false } } }
     }
 
-    private struct Room {
+    @MainActor private struct Room {
         var model: AppModel
         var preview: PreviewCoreClient
         var capture: FakeTalkCapture
