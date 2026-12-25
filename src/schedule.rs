@@ -124,6 +124,10 @@ impl Cron {
     }
 }
 
+#[path = "schedule_words.rs"]
+mod words;
+pub use words::due_date;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct When {
     /// Cron expression if recurring, empty if one-shot.
@@ -288,7 +292,9 @@ fn days_phrase(phrase: &str) -> Option<(&'static str, NaiveTime)> {
 }
 
 pub fn parse_when(expr: &str, now: DateTime<Local>) -> Result<When> {
-    let e = expr.trim();
+    // Everyday wording ("every morning", "at 5pm", "next monday") is put into a form read below.
+    let reworded = words::plain(expr, now);
+    let e = reworded.as_deref().unwrap_or(expr).trim();
     let lower = e.to_lowercase();
 
     if let Some(rest) = lower.strip_prefix("in ") {
@@ -305,7 +311,7 @@ pub fn parse_when(expr: &str, now: DateTime<Local>) -> Result<When> {
         let cron = if let Some(t) = rest.strip_prefix("day at ").or_else(|| rest.strip_prefix("day ")).and_then(parse_time) {
             format!("{} {} * * *", t.minute(), t.hour())
         } else {
-            let d = parse_duration(rest).or_else(|| parse_duration(&format!("1 {rest}"))).ok_or_else(|| anyhow!("could not parse interval '{rest}'"))?;
+            let d = parse_duration(rest).or_else(|| parse_duration(&format!("1 {rest}"))).ok_or_else(|| anyhow!(words::every_help(rest)))?;
             let mins = d.num_minutes();
             match mins {
                 1..=59 if 60 % mins == 0 => format!("*/{mins} * * * *"),

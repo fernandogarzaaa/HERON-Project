@@ -5,6 +5,8 @@ public enum TeamRequest: Sendable, Equatable {
     case teams, team(String)
     case plan([TeamPick])
     case start(goal: String, [TeamPick], TeamRoles?, copy: TeamCopy? = nil)
+    /// One step: a key makes a working account. An empty model lets Heron pick one.
+    case connectKey(String, provider: String, model: String)
     case accounts, addAccount(ModelAccountDraft), removeAccount(String), checkAccount(String)
     case signIn(String, method: String), signInStatus(String), signInCode(String, String), cancelSignIn(String)
     case startSkillCheck(String), skillCheck(String)
@@ -29,6 +31,8 @@ public enum TeamRequest: Sendable, Equatable {
             return ("POST", "/teams", .object(body))
         case .accounts: return ("GET", "/accounts", nil)
         case .addAccount(let draft): return ("POST", "/accounts", draft.json)
+        case let .connectKey(key, provider, model):
+            return ("POST", "/accounts/key", .object(["key": .string(key), "provider": .string(provider), "model": .string(model)]))
         case .removeAccount(let id): return ("DELETE", account(id), nil)
         case .checkAccount(let id): return ("POST", account(id, "/check"), nothing)
         case let .signIn(id, method): return ("POST", account(id, "/login"), .object(["method": .string(method)]))
@@ -234,6 +238,8 @@ public struct ModelAccount: Sendable, Equatable, Decodable, Identifiable {
     public var blocked: String?
     /// It has reached its limit until then, in seconds since 1970.
     public var limitedUntil: Int?
+    /// What keeps it from answering now, to follow its name: "did not accept its key". nil when nothing does.
+    public var trouble: String?
 }
 
 /// Everything the Agents screen needs to add an account.
@@ -245,6 +251,8 @@ public struct ModelAccounts: Sendable, Equatable, Decodable {
         public var baseUrl: String
         /// Where the owner makes a key. Empty when none is needed.
         public var keyPage: String
+        /// How this provider's keys begin, where that names it for certain. nil from an older core.
+        public var keyStarts: [String]?
     }
     public struct SignInMethod: Sendable, Equatable, Decodable, Identifiable {
         public var id: String
@@ -294,6 +302,15 @@ public struct ModelAccountDraft: Sendable, Equatable {
         if !key.isEmpty { fields["key"] = .string(key) }
         return .object(fields)
     }
+}
+
+/// What came of a key.
+public struct ConnectedKey: Sendable, Equatable, Decodable {
+    /// The account, which has answered once. nil when the owner has to choose one of `models` first.
+    public var account: ModelAccount?
+    public var models: [String]
+    /// Heron had no model before and uses this one now.
+    public var main: Bool
 }
 
 public struct ModelAccountCheck: Sendable, Equatable, Decodable {
@@ -356,6 +373,9 @@ public extension CoreClientProtocol {
         try await teams(.start(goal: goal, picks, roles, copy: copy), as: TeamStartAnswer.self).sessionId
     }
     func modelAccounts() async throws -> ModelAccounts { try await teams(.accounts, as: ModelAccounts.self) }
+    func connectModelKey(_ key: String, provider: String, model: String = "") async throws -> ConnectedKey {
+        try await teams(.connectKey(key, provider: provider, model: model), as: ConnectedKey.self)
+    }
     func checkModelAccount(id: String) async throws -> ModelAccountCheck { try await teams(.checkAccount(id), as: ModelAccountCheck.self) }
     func startModelSignIn(account: String, method: String) async throws -> ModelSignIn { try await teams(.signIn(account, method: method), as: ModelSignIn.self) }
     func modelSignIn(account: String) async throws -> ModelSignIn { try await teams(.signInStatus(account), as: ModelSignIn.self) }

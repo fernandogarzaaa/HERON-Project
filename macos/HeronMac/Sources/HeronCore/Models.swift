@@ -1382,6 +1382,10 @@ public struct CoreSettings: Sendable, Equatable {
     public var mode: PermissionMode
     public var ruleNotices: [RuleNotice]
     public var allowSubscriptionUnattended: Bool
+    /// What keeps the main model from answering now, to follow its provider's name. nil when nothing does.
+    public var modelTrouble: String?
+    /// Another connected account answers when the chosen one can't. nil from a core that can't do that.
+    public var switchAccounts: Bool?
     public var connections: [ConnectionInfo]
     public var awareness: Bool
     public var phoneConnected: Bool
@@ -1414,6 +1418,8 @@ public struct CoreSettings: Sendable, Equatable {
     public var keySource: String
     /// `conversations_expire_after_days`: 0 keeps every conversation, 7, 30 or 90 deletes the idle ones older than that.
     public var conversationsExpireAfterDays: Int
+    /// `keep_working`: a bot team that a restart cut off goes on by itself, and the app keeps the Mac awake. Off by default.
+    public var keepWorking: Bool
     /// `model_context_limit`: the context window used for handoff pressure. 0 uses the agent's token budget.
     public var modelContextLimit: Int
     /// `handoff_threshold`: fraction of that window that starts a session handoff.
@@ -1426,7 +1432,7 @@ public struct CoreSettings: Sendable, Equatable {
                 voiceEngine: String = AgentVoice.kokoro, voiceID: String = AgentVoice.defaultVoiceID, espeakPath: String = "", readRepliesAloud: Bool = false,
                 agentLink: Bool = false, urgentSenders: [String] = [],
                 provider: String = "", baseURL: String = "", model: String = "", keySource: String = "none",
-                conversationsExpireAfterDays: Int = 0,
+                conversationsExpireAfterDays: Int = 0, keepWorking: Bool = false,
                 modelContextLimit: Int = 0, handoffThreshold: Double = 0.82, organismMaxIterations: Int = 8) {
         self.agentLink = agentLink
         self.urgentSenders = urgentSenders
@@ -1435,6 +1441,7 @@ public struct CoreSettings: Sendable, Equatable {
         self.model = model
         self.keySource = keySource
         self.conversationsExpireAfterDays = conversationsExpireAfterDays
+        self.keepWorking = keepWorking
         self.modelContextLimit = modelContextLimit
         self.handoffThreshold = handoffThreshold
         self.organismMaxIterations = organismMaxIterations
@@ -1504,11 +1511,14 @@ public struct UsageReport: Sendable, Equatable {
     public var monthTokens: Int
     /// AXIOM, the built-in token saver. nil from a core that came before it.
     public var axiom: TokenSaver?
+    /// Money spent and its limits. nil from a core that came before them.
+    public var spending: Spending?
 
-    public init(days: [UsageDay], monthTokens: Int, axiom: TokenSaver? = nil) {
+    public init(days: [UsageDay], monthTokens: Int, axiom: TokenSaver? = nil, spending: Spending? = nil) {
         self.days = days
         self.monthTokens = monthTokens
         self.axiom = axiom
+        self.spending = spending
     }
 }
 

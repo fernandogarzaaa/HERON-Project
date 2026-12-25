@@ -1,4 +1,6 @@
 #if os(iOS)
+import HeronGlance
+import HeronPlaces
 import Metal
 import os
 import SceneKit
@@ -9,14 +11,23 @@ struct LakeStage: View {
     /// Nil until the characters are made, a moment after the screen shows.
     let world: LakeWorld?
     let sky: LakeSky
+    let place: HeronPlace
     let still: Bool
     let tapped: (String?) -> Void
 
     var body: some View {
         ZStack {
-            LakeBackdrop(sky: sky, still: still, pan: { world?.pan ?? 0 }, moves: { world?.pace.isMoving ?? false })
+            Group {
+                if place.isPlainLake { LakeBackdrop(sky: sky, still: still, pan: { world?.pan ?? 0 }, moves: { world?.pace.isMoving ?? false }) } else {
+                    PlaceBackdrop(place: place, sky: sky, still: still, pan: { world?.pan ?? 0 }, moves: { world?.pace.isMoving ?? false })
+                }
+            }
+            // The next place comes up through the last one.
+            .id(place).transition(.opacity)
             if let world { LakeCanvasHost(world: world, still: still, tapped: tapped).accessibilityHidden(true) }
+            PlaceAir(place.air, still: still)
         }
+        .animation(still ? nil : .easeInOut(duration: 0.45), value: place)
         .ignoresSafeArea()
         .ignoresSafeArea(.keyboard)
     }

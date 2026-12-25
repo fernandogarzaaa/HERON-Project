@@ -58,6 +58,19 @@ jobs:
       - name: Linux installer smoke test
         if: runner.os == 'Linux'
         run: bash tests/linux-install-smoke.sh
+      - name: Linux server smoke test
+        if: runner.os == 'Linux'
+        # Installs the service on this throwaway machine, checks it and removes it.
+        run: cargo build --locked --bin heron && sudo bash tests/linux-server-smoke.sh target/debug/heron
+      - name: Relay tests
+        if: runner.os == 'Linux'
+        # The relay runs here in Cloudflare's own runtime, and Heron connects to it. Nothing leaves this machine.
+        run: |
+          (cd packaging/relay && npm ci --ignore-scripts && node --test push.test.mjs connect.test.mjs)
+          node packaging/relay/local.mjs 8788 &
+          curl --silent --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:8788/healthz
+          HERON_TEST_RELAY=http://127.0.0.1:8788 cargo test --locked --lib through_the_relay
+          kill %1
       - name: Full history for the upgrade test
         if: runner.os == 'macOS' && github.event_name == 'pull_request'
         run: git fetch --unshallow
@@ -69,6 +82,7 @@ jobs:
         timeout-minutes: 20
         run: |
           swift test --package-path shared/HeronAvatar
+          swift test --package-path shared/HeronPlaces
           swift test --package-path macos/HeronMac
           swift test --package-path ios/HeronPhone
       - name: Build the iPhone app

@@ -1,11 +1,17 @@
 #if os(iOS)
+import AppIntents
 import SwiftUI
 
 /// The computers this phone knows, and how it behaves.
 struct SettingsView: View {
     let model: PhoneModel
+    let cards: CardKeeper
     let read: (String) -> Void
     @AppStorage(Buzz.key) private var buzzes = true
+    @AppStorage(CarRules.seen) private var carSeen = false
+    @AppStorage(CarRules.whileLocked) private var carWhileLocked = false
+    @AppStorage(CardChoice.work) private var showsWork = true
+    @AppStorage(CardChoice.names) private var showsNames = false
     @State private var approves = false
     @State private var forgets: Computer?
     @Environment(\.dismiss) private var dismiss
@@ -21,8 +27,34 @@ struct SettingsView: View {
                             LabeledContent { Text(approving) } label: { Label("Allow things from here", systemImage: "faceid").foregroundStyle(Look.ink) }
                         }
                     }
+                    if let id = model.chosen {
+                        NavigationLink { ReachView(model: model, computer: id) } label: { Label("What Heron can reach", systemImage: "iphone") }
+                    }
                     Toggle(isOn: $buzzes) { Label("Vibrations", systemImage: "hand.tap") }
                 }
+                Section {
+                    Text("Hold the Action button to call Heron: in the iPhone's Settings app, open Action Button, choose Shortcut, then Call Heron.")
+                    Text("Or say \u{201C}Hey Siri, talk to Heron\u{201D}. For a bot, say its name: \u{201C}Hey Siri, talk to \(example) in Heron\u{201D}.")
+                    ShortcutsLink()
+                } header: { Text("Call with one press") } footer: {
+                    Text("A locked iPhone asks for you first, so nobody else can start a call. The Action button is on iPhone 15 Pro and later models.")
+                }
+                if carSeen {
+                    Section {
+                        Toggle(isOn: $carWhileLocked) { Label("Calls while locked", systemImage: "car") }
+                    } header: { Text("In the car") } footer: {
+                        Text("Off, a call in the car starts only while this iPhone is unlocked. On, anyone in your car can talk to your agents while it is connected. Neither way can anything be allowed from the car.")
+                    }
+                }
+                Section {
+                    Toggle(isOn: $showsWork) { Label("Show work that is going on", systemImage: "lock.iphone") }
+                    Toggle(isOn: $showsNames) { Label("Show names and titles", systemImage: "text.below.photo") }
+                } header: { Text("Lock Screen") } footer: {
+                    Text(showsNames ? "Anyone who sees your phone can read who is working and what the conversation is called. What Heron asks is never shown there."
+                         : "The Lock Screen shows how many are working and whether something needs you. It names nobody.")
+                }
+                .onChange(of: showsWork) { cards.chose(model) }
+                .onChange(of: showsNames) { cards.chose(model) }
                 Section {
                     ForEach(model.computers) { computer in
                         row(computer.id, model.label(computer), computer.hosts.first ?? "")
@@ -57,6 +89,8 @@ struct SettingsView: View {
             Button("Forget \(model.label(computer))", role: .destructive) { model.forget(computer.id) }
         } message: { _ in Text("To use it from here again, pair it again.") }
     }
+
+    private var example: String { model.callable.first { $0.id != "heron" }?.name ?? "Willow" }
 
     private var approving: String {
         switch model.approving {
@@ -106,7 +140,7 @@ struct Around: ViewModifier {
                 }
             }
             .animation(.snappy, value: model.problem)
-            .overlay { if model.asksAI { question } }
+            .overlay { if model.asksAI { question } else { ReachCard(model: model) } }
     }
 
     private var names: String { model.aiToAllow.formatted(.list(type: .and)) }
@@ -117,7 +151,7 @@ struct Around: ViewModifier {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Who reads what you write").font(Look.panelTitle)
                 Text("What you write and say to your agents goes to your computer. Your computer sends it on to \(names), whose AI writes the answers.")
-                Text("What your agents read for you, such as files or mail, goes there too. You chose this AI on your computer, and you can change it there.").font(.subheadline).foregroundStyle(Look.ink2)
+                Text("What your agents read for you, such as files or mail, goes there too. You chose this AI on your computer, and you can change it there. AI use runs on your own provider account, and \(AppName.text) includes no AI credits.").font(.subheadline).foregroundStyle(Look.ink2)
                 Link("Privacy policy", destination: Web.privacy).font(.subheadline)
                 Button("Allow") { model.allowAI() }.buttonStyle(WideButton())
                 Button("Not now") { model.asksAI = false }.buttonStyle(WideButton(quiet: true))
