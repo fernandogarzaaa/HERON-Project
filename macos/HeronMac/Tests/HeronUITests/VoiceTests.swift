@@ -167,10 +167,12 @@ final class VoiceTests: XCTestCase {
         var opened = false
         let talk = await startOpening(capture) { await voice.toggle() }
         let call = await startOpening(capture) { opened = await voice.startCall() }
-        await voice.toggle()
+        let again = Task { await voice.toggle() }
+        for _ in 0..<50 { try? await Task.sleep(nanoseconds: 1_000_000) }
         capture.answer()
         await talk.value
         await call.value
+        await again.value
         XCTAssertTrue(opened)
         XCTAssertTrue(voice.microphoneIsOn)
         XCTAssertTrue(voice.isOnCall)
