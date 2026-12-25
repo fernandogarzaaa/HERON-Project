@@ -525,7 +525,7 @@ fn peek_permissions(path: &std::path::Path) -> Result<SavedPermissions> {
 /// the copy was made does not go back: present now, it is copied over; absent now, it is removed from
 /// the copy. The three in [`STRICTER_KV`] are the exception: the copy's own value counts as well, so a
 /// restore never loosens them (see [`write_current_into`]).
-const KEPT_KV: &str = "k GLOB 'grants:*' OR k GLOB 'mcp_pin:*' OR k IN ('deny_rules_damaged', 'paused', 'telegram_chat', 'telegram_code', 'telegram_code_expires', 'telegram_wrong', 'telegram_session', 'telegram_locked', 'telegram_ever_paired', 'telegram_rebind_chat', 'telegram_rebind_expires', 'telegram_rebind_announce', 'telegram_mute_until', 'telegram_catchup')";
+const KEPT_KV: &str = "k GLOB 'grants:*' OR k GLOB 'mcp_pin:*' OR k GLOB 'phones:*' OR k IN ('phones', 'deny_rules_damaged', 'paused', 'telegram_chat', 'telegram_code', 'telegram_code_expires', 'telegram_wrong', 'telegram_session', 'telegram_locked', 'telegram_ever_paired', 'telegram_rebind_chat', 'telegram_rebind_expires', 'telegram_rebind_announce', 'telegram_mute_until', 'telegram_catchup')";
 
 /// The entries of [`KEPT_KV`] that take the stricter of the current database's value and the copy's:
 /// the pause, the pairing lock and the record of damaged "never" rules.
@@ -4452,6 +4452,19 @@ mod tests {
         for k in ["telegram_chat", "telegram_code", "telegram_code_expires", "telegram_wrong", "telegram_session", "telegram_rebind_chat", "telegram_ever_paired"] {
             assert_eq!(store.kv_get(k), None, "{k} came back from the copy");
         }
+    }
+
+    /// The phones paired now stay paired, and one removed since the copy stays removed.
+    #[test]
+    fn restore_keeps_the_phones_paired_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        let copy = copy_with(dir.path(), "old", &[("phones", "[\"lost\", \"mine\"]"), ("phones:port", "1"), ("phones:code", "{}")]);
+        current_with(&cfg, &[("phones", "[\"mine\"]")]);
+        restore_keeping_nevers(&cfg, &copy).unwrap();
+        let store = Store::open(&cfg.db_path()).unwrap();
+        assert_eq!((store.kv_get("phones").as_deref(), store.kv_get("phones:port"), store.kv_get("phones:code")), (Some("[\"mine\"]"), None, None));
     }
 
     #[test]

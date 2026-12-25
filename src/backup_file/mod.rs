@@ -43,8 +43,8 @@ const FOLDERS: [&str; 2] = ["skills", "plugins"];
 /// file, and one found in a file is dropped: the computer that restores keeps its own.
 const THIS_COMPUTER: &str = "k GLOB 'grants:*' OR k GLOB 'mcp_pin:*' OR k GLOB 'mcp_off:*' OR k GLOB 'telegram_*' OR k GLOB 'channel_*' OR k GLOB 'bot:*' \
      OR k GLOB 'hook:*' OR k GLOB 'computer:*' OR k GLOB 'link:*' OR k GLOB 'copy:*' OR k GLOB 'copy_of:*' OR k GLOB 'pull:*' OR k GLOB 'runfiles:*' \
-     OR k GLOB 'toolchain:*' OR k GLOB 'cli_version_ok:*' OR k GLOB 'inherit:*' OR k GLOB 'backup:*' \
-     OR k IN ('allow_rules', 'calls:server', 'risk_notice_version', 'voice_owner_recorded', 'voice_clones', 'mail_local', 'calendar_local', 'wake_listening', 'browser_handoff_paused')";
+     OR k GLOB 'toolchain:*' OR k GLOB 'cli_version_ok:*' OR k GLOB 'inherit:*' OR k GLOB 'backup:*' OR k GLOB 'phones:*' \
+     OR k IN ('phones', 'allow_rules', 'calls:server', 'risk_notice_version', 'voice_owner_recorded', 'voice_clones', 'mail_local', 'calendar_local', 'wake_listening', 'browser_handoff_paused')";
 const PENDING: &str = ".restore-pending";
 const WORK_PREFIX: &str = ".moving-";
 const REPORT: &str = "restore-report.json";
@@ -475,9 +475,10 @@ fn put_back(home: &Path, pending: &Path) -> Result<()> {
 
 /// Take out of the copy `conn` what belongs to the computer it was made on. How to undo a change to its
 /// files (`change:*` and the checkpoints) is no use anywhere else, and this computer's own is not kept
-/// either: it goes by the number of a step, and the restored steps have other numbers.
+/// either: it goes by the number of a step, and the restored steps have other numbers. A request that waited
+/// for an answer there is over.
 fn drop_this_computers(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(&format!("PRAGMA secure_delete=ON; DELETE FROM kv WHERE {THIS_COMPUTER} OR k GLOB 'change:*'; DELETE FROM channel_settings; DELETE FROM checkpoints;"))
+    conn.execute_batch(&format!("PRAGMA secure_delete=ON; DELETE FROM kv WHERE {THIS_COMPUTER} OR k GLOB 'change:*'; DELETE FROM channel_settings; DELETE FROM checkpoints; UPDATE approvals SET status='dismissed' WHERE status='new';"))
 }
 
 /// Whether a voice was made from a recording of a person. The recording never moves, so neither does the
