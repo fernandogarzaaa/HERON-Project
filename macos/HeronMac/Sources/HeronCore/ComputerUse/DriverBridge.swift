@@ -358,6 +358,14 @@ public actor DriverBridge {
                 if let refusal = typingRefusal(desktop.pasteboardText() ?? "", into: focused, live) { return .refused(r.id, refusal) }
                 guard focused != nil else { return .refused(r.id, .staleElement) }
             }
+            // A card can stay open for long: afterwards the keys must still go where they were meant to, and
+            // the clipboard may hold something else. Nil when all is as it was.
+            func changedMeanwhile() -> DriverError? {
+                guard let after = desktop.observe(bundleID: bundle) else { return .targetMoved }
+                if let refusal = overlay?.refusal(forWindow: after.windowFrame, bundleID: bundle) { return refusal }
+                guard after.focused?.role == focused?.role, after.focused?.label == focused?.label, after.focused?.n == focused?.n else { return .targetMoved }
+                return KeyChords.pastes(chord) ? typingRefusal(desktop.pasteboardText() ?? "", into: after.focused, live) : nil
+            }
             let focusedClass = focused.map { Classifier.classify($0, extraWords: words) }
             if KeyChords.irreversible(chord, focusedClass: focusedClass, focusedRole: focused?.role) {
                 switch await card(seen, .irreversibleKey(chord.description), r) {
@@ -365,6 +373,7 @@ public actor DriverBridge {
                 case .skip: return .refused(r.id, .declined)
                 case .stop: return stopped(r)
                 }
+                if let refusal = changedMeanwhile() { return .refused(r.id, refusal) }
             }
             // Return and Escape have Accessibility actions; other keys need the keyboard.
             let axAction: AXAction? = chord == KeyChord(key: "return") || chord == KeyChord(key: "enter") ? .confirm : (chord == KeyChord(key: "escape") ? .cancel : nil)
@@ -379,6 +388,7 @@ public actor DriverBridge {
                 case .stop: return stopped(r)
                 }
                 if gone(r) { return stopped(r) }
+                if let refusal = changedMeanwhile() { return .refused(r.id, refusal) }
                 guard desktop.postKey(chord, bundleID: bundle) else { return .refused(r.id, .actionFailed) }
             }
         case .click, .rightClick:

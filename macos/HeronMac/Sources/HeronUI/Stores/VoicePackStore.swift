@@ -53,6 +53,13 @@ public final class VoicePackStore {
         }
     }
 
+    public func remove(_ want: VoiceWant) async {
+        guard !isBusy else { return }
+        error = nil
+        do { listing = try await client.removeVoices(want) } catch { self.error = describe(error) }
+        await onChange()
+    }
+
     public func cancel() async {
         do { try await client.cancelVoiceDownload() } catch CoreError.notFound {} catch { self.error = describe(error) }
         if let next = try? await client.voicePacks() { listing = next }

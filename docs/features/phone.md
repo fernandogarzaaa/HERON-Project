@@ -62,7 +62,8 @@ Moving a bot changes nothing about what it may do.
 ## Calls
 
 Open someone on the lake and choose Call. Speech is turned into words on the iPhone, the words go to your
-computer as any message does, and the answer is spoken in the voice that agent has at the Mac. When the computer
+computer as any message does, and the answer is spoken in the voice that agent has. Choose it under **Voice** on
+the agent's panel, where voices can also be downloaded and [cloned](voice-calls.md#clone-a-voice). When the computer
 has no voice to send, the iPhone's own is used. You can interrupt by talking, and read along. The call goes
 on when you lock the phone or open another app, as long as its card shows on the Lock Screen (see below). When Live
 Activities are off for the app, or you swipe the card away, it ends. It also ends after five quiet minutes, and when
@@ -297,4 +298,4 @@ Before an upload to Apple, go through [app-review.md](../app-review.md).
 
 The name people see is `APP_NAME` in `ios/Heron/Signing.xcconfig`.
 
-Not there yet: choosing a voice and writing in team chats from the phone.
+Not there yet: writing in team chats from the phone.

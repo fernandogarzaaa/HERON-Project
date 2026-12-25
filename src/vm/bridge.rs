@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{broadcast, oneshot, Notify};
 
 struct Waiter {
     request: VmRequest,
@@ -23,6 +23,8 @@ struct Inner {
     pending: Vec<Waiter>,
     statuses: Vec<VmStatus>,
     last_hello: Option<Instant>,
+    /// Hosts that wait for a request right now.
+    waiting: usize,
     mock: Option<Arc<dyn VmRuntime>>,
 }
 
@@ -32,6 +34,8 @@ pub struct VmBridge {
     user_home: Option<PathBuf>,
     events: EventBus,
     live: broadcast::Sender<String>,
+    /// Wakes a waiting host when a request comes in.
+    asked: Notify,
     inner: Mutex<Inner>,
 }
 
@@ -68,6 +72,24 @@ pub fn for_home(home: &Path) -> Option<Arc<VmBridge>> {
         .cloned()
 }
 
+/// Counts a host as there while it waits, also when its connection breaks off, and for a moment after.
+struct WaitingHost<'a>(&'a VmBridge);
+
+impl<'a> WaitingHost<'a> {
+    fn new(bridge: &'a VmBridge) -> Self {
+        bridge.inner.lock().unwrap_or_else(|e| e.into_inner()).waiting += 1;
+        Self(bridge)
+    }
+}
+
+impl Drop for WaitingHost<'_> {
+    fn drop(&mut self) {
+        let mut inner = self.0.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.waiting -= 1;
+        inner.last_hello = Some(Instant::now());
+    }
+}
+
 /// The app adds a few seconds of its own to a command's time, and its answer has to arrive.
 const GRACE_SECS: u64 = if cfg!(test) { 1 } else { 10 };
 
@@ -90,10 +112,12 @@ impl VmBridge {
             user_home,
             events,
             live,
+            asked: Notify::new(),
             inner: Mutex::new(Inner {
                 pending: Vec::new(),
                 statuses: Vec::new(),
                 last_hello: None,
+                waiting: 0,
                 mock: None,
             }),
         }
@@ -111,12 +135,23 @@ impl VmBridge {
     }
 
     pub fn host_live(&self) -> bool {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .last_hello
-            .is_some_and(|at| at.elapsed() < Duration::from_secs(3))
-            || self.busy()
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let near = inner.waiting > 0 || inner.last_hello.is_some_and(|at| at.elapsed() < Duration::from_secs(3));
+        drop(inner);
+        near || self.busy()
+    }
+
+    /// The next request for the host, waiting up to `wait` for one to come in.
+    pub async fn next_within(&self, wait: Duration) -> Vec<VmRequest> {
+        let _host = WaitingHost::new(self);
+        let until = tokio::time::Instant::now() + wait;
+        loop {
+            let asked = self.asked.notified();
+            let next = self.pending();
+            if !next.is_empty() || tokio::time::timeout_at(until, asked).await.is_err() {
+                return next;
+            }
+        }
     }
 
     /// Whether the host is at work on a request. It does one at a time and asks for the next when that is done.
@@ -197,6 +232,7 @@ impl VmBridge {
                 tx,
                 until: None,
             });
+        self.asked.notify_one();
         self.publish(&json!({"type": "vm_request", "id": id, "op": request.op}).to_string());
         // The time counts from when the host takes the request, not while it is at another one.
         let mut taken_by = Instant::now() + allowed(&request);
@@ -420,6 +456,46 @@ mod tests {
         answer(&taken);
         assert_eq!(second.await.unwrap().unwrap().stdout, "ls");
         assert!(bridge.pending().is_empty(), "what was called off is not run");
+        bridge.inner.lock().unwrap().last_hello = None;
+        assert!(!bridge.host_live());
+    }
+
+    #[tokio::test]
+    async fn a_waiting_host_is_there_and_gets_a_request_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, workspace) = (dir.path().join("home"), dir.path().join("ws"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&workspace).unwrap();
+        let bridge = attach(&home, &workspace, EventBus::new());
+        assert!(bridge.next_within(Duration::ZERO).await.is_empty(), "without a wait the answer is what there is");
+        let host = tokio::spawn({
+            let bridge = bridge.clone();
+            async move { bridge.next_within(Duration::from_secs(20)).await }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        bridge.inner.lock().unwrap().last_hello = None;
+        assert!(bridge.host_live());
+        let asked = Instant::now();
+        let answer = tokio::spawn({
+            let bridge = bridge.clone();
+            async move {
+                let mut request = VmRequest::named("exec", "linux");
+                request.command = "ls".into();
+                bridge.dispatch(request).await
+            }
+        });
+        let taken = host.await.unwrap().pop().unwrap();
+        assert!(asked.elapsed() < Duration::from_secs(5), "it does not wait to the end");
+        bridge.complete(serde_json::from_value(json!({"id": taken.id, "ok": true})).unwrap());
+        assert!(answer.await.unwrap().is_ok());
+        // A host whose connection broke off no longer counts.
+        let host = tokio::spawn({
+            let bridge = bridge.clone();
+            async move { bridge.next_within(Duration::from_secs(20)).await }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        host.abort();
+        let _ = host.await;
         bridge.inner.lock().unwrap().last_hello = None;
         assert!(!bridge.host_live());
     }
