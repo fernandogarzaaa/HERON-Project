@@ -137,7 +137,7 @@ pub(super) async fn run_turn(st: &Arc<ServerState>, agent: &Agent, session: &mut
 /// Ask the owner to let a conversation go to another account. Never parked: later it would move
 /// nothing. No answer is a no.
 async fn may_move(st: &Arc<ServerState>, session: &Session, run_id: &str, from: &str, to: &Next) -> bool {
-    let asks = WebApprover { state: st.clone(), session_id: session.id.clone(), run_id: run_id.into(), bot: None };
+    let asks = WebApprover { state: st.clone(), session_id: session.id.clone(), run_id: run_id.into(), bot: None, allowed_at: Default::default() };
     let id = uuid::Uuid::new_v4().simple().to_string();
     let request = ApprovalRequest {
         tool: "switch_account".into(),

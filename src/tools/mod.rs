@@ -33,11 +33,15 @@ pub struct ToolCtx {
     pub tainted: Arc<std::sync::atomic::AtomicBool>,
     /// Web addresses that were in the conversation before the model asked for them.
     pub seen_urls: SeenUrls,
+    /// The owner asked for this from a phone, so what was granted at the computer for the rest of a
+    /// conversation opens nothing here.
+    pub from_phone: bool,
 }
 
 impl ToolCtx {
     /// What the user granted for reading, for this call: the standing `read:` rules, and this
-    /// conversation's grants while no outside content is present, as for a read.
+    /// conversation's grants while no outside content is present, as for a read. A phone's turn has
+    /// the standing rules only.
     ///
     /// The standing rules are those in the settings and the saved "always" answers, kept only while
     /// the live permission policy of the app that owns the store still holds them. `cfg` is a
@@ -46,7 +50,7 @@ impl ToolCtx {
     /// turn that is not saved yet is not seen, so the command fails closed.
     pub fn read_grants(&self) -> Vec<crate::sandbox::ReadGrant> {
         let tainted = self.tainted.load(std::sync::atomic::Ordering::SeqCst);
-        let session = (!tainted).then_some(self.session_id.as_str());
+        let session = (!tainted && !self.from_phone).then_some(self.session_id.as_str());
         let mut standing = crate::sandbox::standing_rules(&self.cfg, &self.store);
         if let Some(policy) = self.store.live_policy() {
             let live = policy.allow_rules();

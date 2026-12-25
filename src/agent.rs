@@ -246,6 +246,8 @@ pub struct Session {
     pub owner_typed: bool,
     /// What the owner shared with the next message ([`crate::senses`]). The turn takes it.
     pub shared: Vec<crate::senses::Share>,
+    /// How a spoken turn was said. The next turn of the conversation starts without it.
+    pub manner: crate::link::Manner,
 }
 
 /// Where a conversation came from.
@@ -321,7 +323,7 @@ impl Session {
 
     pub fn create_with_origin(store: &Store, title: &str, origin: Origin) -> Result<Session> {
         let owner_typed = matches!(origin, Origin::User | Origin::Telegram | Origin::Phone);
-        Ok(Session { id: store.create_session(title, origin.as_str())?, messages: vec![], summary: None, persist: true, tainted: Default::default(), seen_urls: Default::default(), owner_typed, shared: vec![] })
+        Ok(Session { id: store.create_session(title, origin.as_str())?, messages: vec![], summary: None, persist: true, tainted: Default::default(), seen_urls: Default::default(), owner_typed, shared: vec![], manner: Default::default() })
     }
 
     pub fn load(store: &Store, id: &str) -> Result<Session> {
@@ -333,11 +335,11 @@ impl Session {
         for m in messages.iter().filter(|m| owner_typed && typed_by_owner(m)) {
             seen_urls.note(&crate::util::without_untrusted(m.text()));
         }
-        Ok(Session { messages, summary: store.session_summary(&id), id, persist: true, tainted, seen_urls, owner_typed, shared: vec![] })
+        Ok(Session { messages, summary: store.session_summary(&id), id, persist: true, tainted, seen_urls, owner_typed, shared: vec![], manner: Default::default() })
     }
 
     pub(crate) fn ephemeral(parent: &str, tainted: Arc<std::sync::atomic::AtomicBool>, seen_urls: crate::tools::SeenUrls) -> Session {
-        Session { id: parent.to_string(), messages: vec![], summary: None, persist: false, tainted, seen_urls, owner_typed: false, shared: vec![] }
+        Session { id: parent.to_string(), messages: vec![], summary: None, persist: false, tainted, seen_urls, owner_typed: false, shared: vec![], manner: Default::default() }
     }
 
     pub fn tokens(&self) -> usize {
@@ -376,6 +378,8 @@ pub(crate) const DELEGATE: &str = "delegate";
 pub const GATE_RUNNING: &str = "Not run: the same call is being run again from Approvals right now.";
 /// Why a call whose interrupted copy waits is not run when no person can answer now.
 pub const GATE_WAITING: &str = "Not run: an interrupted copy of this call is waiting for the user in Approvals.";
+/// Outside content came in between the moment the owner's phone showed a call and their yes.
+const CHANGED_SINCE_SHOWN: &str = "This changed after the user looked at it on their phone, so it was not done.";
 /// Why a call the owner allowed is not run after all.
 pub(crate) const CHANGED_WHILE_ASKED: &str = "the user allowed this, but what it would change is no longer what the question showed, so it was not done. Look at the current state and ask again if it is still needed";
 /// The start of the forced ask's detail.
@@ -640,7 +644,7 @@ fn seal_untrusted_preview(tool: &str, original: &str, preview: String, tainted: 
 
 impl Agent {
     fn ctx(&self, session_id: &str) -> ToolCtx {
-        ToolCtx { workspace: self.workspace.clone(), store: self.store.clone(), memory: self.memory.clone(), session_id: session_id.to_string(), cfg: self.cfg.clone(), tainted: Default::default(), seen_urls: Default::default() }
+        ToolCtx { workspace: self.workspace.clone(), store: self.store.clone(), memory: self.memory.clone(), session_id: session_id.to_string(), cfg: self.cfg.clone(), tainted: Default::default(), seen_urls: Default::default(), from_phone: self.policy.is_for_phone() }
     }
 
     pub fn tool_ctx(&self, session_id: &str) -> ToolCtx {
@@ -735,7 +739,7 @@ impl Agent {
         };
         let mode_line = if shared_room { String::new() } else { format!("- Permission mode: {}\n", self.policy.mode_narrowed(crate::agents::narrowing_for_session(&self.store, &session.id).as_ref()).name()) };
         // Said aloud, by voice in and voice out: a written answer would be painful to listen to.
-        let speaking = if crate::link::is_spoken(&self.store, &session.id, input) { crate::link::SPEAKING } else { "" };
+        let speaking = crate::link::speaking(&self.store, session, input);
         let mut turn_context = Some(format!(
             "{speaking}\n# Current context\n# Environment\n- Now: {} ({})\n- OS: {} (the shell tool runs {})\n{workspace_line}{copy_line}{mode_line}\n",
             now.format("%A, %Y-%m-%d %H:%M"),
@@ -1538,6 +1542,10 @@ impl Agent {
                 if let Some(surface) = self.approver.approval_surface() {
                     crate::capability_gate::note_approval_surface(&ctx.session_id, surface);
                 }
+                if crate::capability_gate::changed_since_signed(ctx) {
+                    deny(credential_decision(risk, "denied-by-policy"), CHANGED_SINCE_SHOWN, format!("blocked: {CHANGED_SINCE_SHOWN}"));
+                    return Done::clean(format!("Permission denied: {CHANGED_SINCE_SHOWN} Ask for it again if it is still needed."), Settled::Refused);
+                }
             }
             let capability = match crate::capability_gate::token_for_execution(self.policy.as_ref(), narrowing.as_ref(), &Call { tool: name, summary: &summary, effect: risk, read_target: target.as_deref() }, &args, ctx, decision, None) {
                 Ok(token) => token,
@@ -2171,6 +2179,7 @@ pub(crate) mod tests {
             cfg: agent.cfg.clone(),
             tainted: session.tainted.clone(),
             seen_urls: Default::default(),
+            from_phone: false,
         };
         let verdict = Policy::new(Mode::Auto, &["*".into()], &[]).decide(&Call { tool: "remember", summary: "save a fact", effect: Effect::LocalStateWrite, read_target: None }, &ctx);
         assert!(matches!(verdict, Verdict::Ask), "{verdict:?}");

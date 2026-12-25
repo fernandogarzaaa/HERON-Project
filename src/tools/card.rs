@@ -152,7 +152,7 @@ mod tests {
     fn a_long_edit_is_shown_to_its_last_line() {
         let dir = tempfile::tempdir().unwrap();
         let store = crate::store::Store::in_memory().unwrap();
-        let ctx = ToolCtx { workspace: dunce::canonicalize(dir.path()).unwrap(), memory: crate::memory::Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Default::default(), tainted: Default::default(), seen_urls: Default::default() };
+        let ctx = ToolCtx { workspace: dunce::canonicalize(dir.path()).unwrap(), memory: crate::memory::Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Default::default(), tainted: Default::default(), seen_urls: Default::default(), from_phone: false };
         let long = |word: &str| (0..400).map(|n| format!("{word} {n} {}\n", "x".repeat(200))).collect::<String>() + word + " END";
         std::fs::write(dir.path().join("a.txt"), long("old")).unwrap();
         let tools = crate::tools::ToolRegistry::builtin();
@@ -166,7 +166,7 @@ mod tests {
     fn a_script_in_the_folder_a_command_goes_to_is_followed() {
         let dir = tempfile::tempdir().unwrap();
         let store = crate::store::Store::in_memory().unwrap();
-        let ctx = ToolCtx { workspace: dunce::canonicalize(dir.path()).unwrap(), memory: crate::memory::Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Default::default(), tainted: Default::default(), seen_urls: Default::default() };
+        let ctx = ToolCtx { workspace: dunce::canonicalize(dir.path()).unwrap(), memory: crate::memory::Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Default::default(), tainted: Default::default(), seen_urls: Default::default(), from_phone: false };
         std::fs::create_dir_all(dir.path().join("sub")).unwrap();
         std::fs::write(dir.path().join("sub/run.sh"), "echo one").unwrap();
         let before = files_named("cd sub && ./run.sh", &ctx).unwrap();

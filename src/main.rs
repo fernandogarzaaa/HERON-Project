@@ -61,6 +61,11 @@ enum Cmd {
         #[command(subcommand)]
         action: Option<ComputerCmd>,
     },
+    /// Your iPhones: pair one with a code, list them, remove one
+    Phone {
+        #[command(subcommand)]
+        action: Option<PhoneCmd>,
+    },
     /// Start the app in your browser, with the scheduler running
     Serve {
         #[arg(long)]
@@ -214,6 +219,19 @@ enum ComputerCmd {
     },
     /// Take one away
     Remove { name: String },
+}
+
+#[derive(Subcommand)]
+enum PhoneCmd {
+    /// List them (default)
+    List,
+    /// Show a code to scan with Heron on the iPhone. Heron must be running
+    Pair,
+    /// Remove a phone, so it can no longer reach Heron
+    Remove {
+        /// Its name, or the id `heron phone list` shows
+        phone: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -681,6 +699,86 @@ async fn computers(app: &App, action: ComputerCmd) -> Result<()> {
         }
     }
     Ok(())
+}
+
+async fn phones(app: &App, action: PhoneCmd) -> Result<()> {
+    use heron::phones as ph;
+    match action {
+        PhoneCmd::List => {
+            let all = ph::list(&app.store)?;
+            if all.is_empty() {
+                println!("No phones. `heron phone pair` shows a code to scan.");
+            }
+            for p in all {
+                println!("{}  {}", &p.id[..8], p.name);
+            }
+        }
+        PhoneCmd::Pair => pair_phone(app).await?,
+        PhoneCmd::Remove { phone } => {
+            let all = ph::list(&app.store)?;
+            let found: Vec<_> = all.iter().filter(|p| p.name == phone || (phone.len() >= 4 && p.id.starts_with(&phone))).collect();
+            let [one] = found[..] else {
+                bail!("{} phones are called \"{phone}\". `heron phone list` shows their ids.", if found.is_empty() { "no".into() } else { found.len().to_string() });
+            };
+            ph::remove(&app.store, &one.id)?;
+            println!("Removed {}. It can no longer reach Heron.", one.name);
+        }
+    }
+    Ok(())
+}
+
+/// Make a code, wait for the running Heron to open its door for phones, and show the code until a phone has it.
+async fn pair_phone(app: &App) -> Result<()> {
+    use heron::phones as ph;
+    let before = ph::list(&app.store)?;
+    if before.len() >= ph::MAX_PHONES {
+        bail!("{} phones are already paired. Remove one first.", ph::MAX_PHONES);
+    }
+    let cfg = app.cfg();
+    let hosts = ph::hosts(cfg.server.phone_host.as_deref());
+    if hosts.is_empty() {
+        bail!("this computer is not on a network, so a phone can't reach it");
+    }
+    let (code, until) = ph::start_code(&app.store, heron::util::now_ts())?;
+    let shown = tokio::select! {
+        r = show_code(app, &cfg, &hosts, &code, until, &before) => r,
+        _ = tokio::signal::ctrl_c() => Err(anyhow::anyhow!("stopped; the code no longer works")),
+    };
+    if shown.is_err() {
+        ph::stop_code(&app.store)?;
+    }
+    shown
+}
+
+async fn show_code(app: &App, cfg: &Config, hosts: &[String], code: &str, until: i64, before: &[heron::phones::Phone]) -> Result<()> {
+    use heron::phones as ph;
+    let mut port = None;
+    for _ in 0..30 {
+        if let Some(p) = ph::port(&app.store) {
+            if tokio::net::TcpStream::connect(("127.0.0.1", p)).await.is_ok() {
+                port = Some(p);
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    let port = port.context("Heron isn't running here, or can't open its door for phones. Start it with `heron serve`, then pair again")?;
+    let link = ph::link(hosts, port, &heron::server_tls::phone_fingerprint(&cfg.server, &cfg.home)?, code);
+    let picture = qrcode::QrCode::with_error_correction_level(&link, qrcode::EcLevel::L)
+        .map_err(|e| anyhow::anyhow!("the code can't be drawn: {e}"))?
+        .render::<qrcode::render::unicode::Dense1x2>()
+        .dark_color(qrcode::render::unicode::Dense1x2::Light)
+        .light_color(qrcode::render::unicode::Dense1x2::Dark)
+        .build();
+    println!("{picture}\n\nOpen Heron on your iPhone and scan this, or copy this line to the phone and choose Paste:\n\n{link}\n\nIt works once, for five minutes. Show it to nobody else. The phone comes in on port {port}.\nWaiting for the phone. Press Ctrl-C to stop.");
+    while heron::util::now_ts() < until {
+        if let Some(new) = ph::list(&app.store)?.iter().find(|p| !before.iter().any(|b| b.id == p.id)) {
+            println!("{} is paired.", new.name);
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    bail!("the code ran out. Run `heron phone pair` again for a new one")
 }
 
 fn merge_method(how: &str) -> std::result::Result<heron::pull_request::Method, String> {
@@ -1493,6 +1591,7 @@ async fn real_main() -> Result<()> {
             turn(&app, &agent, &mut session, &text).await.map(|_| ())
         }
         Cmd::Computer { action } => computers(&app, action.unwrap_or(ComputerCmd::List)).await,
+        Cmd::Phone { action } => phones(&app, action.unwrap_or(PhoneCmd::List)).await,
         Cmd::Copy { action } => project_copies(&app, action.unwrap_or(CopyCmd::List)),
         Cmd::Serve { port, no_open, print_endpoint } => {
             let cfg = app.cfg();

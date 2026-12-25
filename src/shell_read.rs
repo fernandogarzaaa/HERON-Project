@@ -490,7 +490,7 @@ mod tests {
     fn ctx(ws: &Path) -> ToolCtx {
         let store = Store::in_memory().unwrap();
         let cfg = Arc::new(Config { home: ws.join(".heron-home"), ..Default::default() });
-        ToolCtx { workspace: dunce::canonicalize(ws).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "t".into(), cfg, tainted: Default::default(), seen_urls: Default::default() }
+        ToolCtx { workspace: dunce::canonicalize(ws).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "t".into(), cfg, tainted: Default::default(), seen_urls: Default::default(), from_phone: false }
     }
 
     #[cfg(unix)]

@@ -48,7 +48,7 @@ pub struct App {
     pub telegram_task: Mutex<Option<tokio::task::AbortHandle>>,
     /// Phone turns blocked on a high-risk or post-taint ask, keyed by the parked approval id.
     /// The desktop answers these. The phone has no button that can.
-    pub phone_waits: Mutex<std::collections::HashMap<i64, tokio::sync::oneshot::Sender<bool>>>,
+    pub phone_waits: Mutex<std::collections::HashMap<i64, tokio::sync::oneshot::Sender<Option<&'static str>>>>,
     /// Held while this is the one Heron on the computer that runs things in the background
     /// (see [`App::own_background_work`]). Released when the program ends, however it ends.
     background: Mutex<Option<BackgroundLock>>,
@@ -1308,6 +1308,17 @@ impl App {
     /// `room` carries spoken turns. It is held at ask whatever ceiling is stored, so an old row
     /// cannot loosen it, and it is a spoken policy: every change or send asks, once only.
     pub fn channel_policy(&self, channel: &str) -> Arc<Policy> {
+        Arc::new(self.policy_for_channel(channel))
+    }
+
+    /// The policy for a call held on a paired phone: a spoken turn's, held at the phone's ceiling too.
+    pub(crate) fn phone_call_policy(&self) -> Arc<Policy> {
+        let policy = self.policy_for_channel(crate::link::ROOM).for_phone();
+        policy.set_mode(crate::permissions::cap_mode(policy.mode(), self.policy_for_channel(crate::permissions::PHONE_CALL).mode()));
+        Arc::new(policy)
+    }
+
+    fn policy_for_channel(&self, channel: &str) -> Policy {
         debug_assert!(crate::permissions::CHANNELS.contains(&channel), "channel_policy for a channel Settings has no ceiling for: {channel}");
         let stored = self.store.channel_ceiling(channel).ok().flatten();
         let mut ceiling = channel_ceiling(channel, stored.as_deref());
@@ -1322,7 +1333,11 @@ impl App {
         let mut ask = self.policy.ask_rules();
         ask.extend(crate::agents::LATER_WORK.iter().chain(&["schedule_remove"]).map(|t| format!("{t}:*")));
         let policy = Policy::new(mode, &self.policy.allow_rules(), &self.policy.deny_rules()).with_ask(&ask).with_review(self.cfg().agent.local_reviewer);
-        Arc::new(if spoken { policy.spoken() } else { policy })
+        match channel {
+            crate::link::ROOM => policy.spoken(),
+            crate::permissions::PHONE_CALL => policy.for_phone(),
+            _ => policy,
+        }
     }
 
     /// The policy for work Heron starts by itself in a conversation: at most ask, only the standing
@@ -1344,6 +1359,13 @@ impl App {
     /// Publish how a run ended: `done {text, title}` or `error {message, code}`. `run_end` follows
     /// separately, after anything the run still reports (`learned`).
     pub fn publish_outcome(&self, session_id: &str, run_id: &str, outcome: std::result::Result<&str, &anyhow::Error>) {
+        // A job is work, not only an answer. Counted first, so whoever hears `done` finds it counted.
+        if outcome.is_ok() && self.events.did_work(run_id) {
+            let agent = crate::agents::session_agent(&self.store, session_id);
+            if let Err(e) = self.store.finish_job(run_id, session_id, &agent) {
+                eprintln!("heron: could not count a finished job: {e:#}");
+            }
+        }
         let json = match outcome {
             Ok(text) => serde_json::json!({"type": "done", "text": text, "title": self.store.session_title(session_id)}),
             Err(e) => crate::events::error_json(e),
@@ -1381,20 +1403,20 @@ impl App {
     }
 
     /// Best-effort desktop notification: `notify_command` if configured, else a `notification` event
-    /// on the bus when a native app is attached, else nothing beyond the Inbox entry. The event
+    /// on the bus when a native app shows it or a phone is paired, else nothing beyond the Inbox entry. The event
     /// carries what the notice is about and its priority ([`crate::alerts::priority_of`]); quiet
     /// hours are not checked here.
     pub(crate) fn notify(&self, cfg: &Config, title: &str, body: &str, kind: crate::brief::NoticeKind, priority: crate::alerts::Priority) {
         match self.delivery(cfg) {
             Delivery::Command => notify_with_command(&cfg.agent.notify_command, title, body),
-            Delivery::NativeApp => {
+            Delivery::InboxOnly if !crate::phones::list(&self.store).is_ok_and(|p| !p.is_empty()) => {}
+            Delivery::NativeApp | Delivery::InboxOnly => {
                 self.events.publish(
                     "",
                     "",
                     serde_json::json!({"type": "notification", "title": title, "body": notification_body(body), "kind": kind.as_str(), "priority": priority.as_str()}),
                 );
             }
-            Delivery::InboxOnly => {}
         }
     }
 
@@ -2080,17 +2102,18 @@ impl App {
 
     /// The user approved something that was parked while they were away: do exactly that one action now.
     pub async fn run_parked(&self, id: i64) -> Result<String> {
-        self.run_parked_as_shown(id, None).await
+        self.run_parked_as_shown(id, None, By::Mac).await
     }
 
-    /// [`App::run_parked`], when the request still has the card (`ParkedApproval::card`) that was allowed.
-    pub async fn run_parked_as_shown(&self, id: i64, card: Option<&str>) -> Result<String> {
+    /// [`App::run_parked`], when the request still has the card (`ParkedApproval::card`) that was allowed,
+    /// for a yes that may have come from another device.
+    pub async fn run_parked_as_shown(&self, id: i64, card: Option<&str>, by: By) -> Result<String> {
         let folder = self.store.get_approval(id).and_then(|a| self.folder_for(&a.session_id).ok()).unwrap_or_else(|| self.workspace.clone());
         let frame = crate::agent::RunFrame::new(crate::journal::parked_run_id(id), folder, self.store.clone(), crate::agent::null_sink());
-        crate::agent::in_run(frame, self.carry_out_parked(id, card)).await
+        crate::agent::in_run(frame, self.carry_out_parked(id, card, by)).await
     }
 
-    async fn carry_out_parked(&self, id: i64, card: Option<&str>) -> Result<String> {
+    async fn carry_out_parked(&self, id: i64, card: Option<&str>, by: By) -> Result<String> {
         // As for a turn (Q15): nothing is carried out before the risk notice is accepted, and the
         // request stays waiting.
         crate::risk_notice::check(&self.store)?;
@@ -2107,7 +2130,15 @@ impl App {
             return Err(ApprovalChanged.into());
         }
         self.reload_rules();
+        let changed = || -> Result<String> {
+            self.store.requeue_approval(id, "It changed after it was shown on the phone, so nothing ran.")?;
+            Err(NotAsShown.into())
+        };
         if let Some(handler) = crate::journal::resume_handler(&parked.tool) {
+            // What such an action does is not in its request, so a phone can't have shown it.
+            if by != By::Mac {
+                return changed();
+            }
             return self.resume_parked(&parked, handler).await;
         }
         // Run again on an interrupted call: a block is not final, so the user can fix its cause.
@@ -2154,13 +2185,25 @@ impl App {
         // (`search_files`, `find_files`) also sees outside content that reached the conversation after
         // it was parked: once the conversation is tainted, its grants must not reach the call's
         // sandbox or open the walk's files.
-        let tainted = parked.tainted || (sees_conversation_grants(&parked.tool) && self.session_tainted(&parked.session_id));
+        let tainted = self.taint_of_parked(&parked);
         ctx.tainted = Arc::new(std::sync::atomic::AtomicBool::new(tainted));
+        ctx.from_phone = by != By::Mac;
         // Re-check against today's rules: what was allowed to be asked then may be blocked now.
         let risk = tool.risk(&args, &ctx);
         let (summary, target) = (tool.summary(&args), tool.read_target(&args, &ctx));
         let call = crate::permissions::Call { tool: &parked.tool, summary: &summary, effect: risk, read_target: target.as_deref() };
         let narrowing = crate::agents::narrowing_for_session(&self.store, &parked.session_id);
+        // A yes from a phone is for the call as it was shown there. What it would do can have changed
+        // since: the folder, what a link points at, outside content.
+        let surface = match &by {
+            By::Mac => crate::capability_gate::DESKTOP,
+            By::Phone if crate::telegram::remote_approvable(&parked.tool, risk, tainted, &args) => crate::capability_gate::PHONE,
+            By::Signed(shown) if *shown == CallNow::of(tool.as_ref(), &args, &ctx) => crate::capability_gate::signed_on_phone(tainted),
+            By::Phone | By::Signed(_) => return changed(),
+        };
+        if by != By::Mac && matches!(self.channel_policy(crate::permissions::PHONE_CALL).decide_narrowed(&call, &ctx, narrowing.as_ref()), crate::permissions::Verdict::Deny(_)) {
+            return changed();
+        }
         if let crate::permissions::Verdict::Deny(reason) = self.policy.decide_narrowed(&call, &ctx, narrowing.as_ref()) {
             let reason = if risk == crate::permissions::Effect::Refused { crate::permissions::refused_text(&parked.tool, &args, &ctx, reason) } else { reason };
             return block(reason);
@@ -2179,7 +2222,7 @@ impl App {
             self.events.publish(&parked.session_id, "", serde_json::json!({"type": "approval_parked", "id": uuid::Uuid::new_v4().to_string(), "parked_id": id, "tool": parked.tool, "summary": summary, "risk": risk.label(), "detail": detail, "tainted": tainted}));
             return Err(ApprovalChanged.into());
         }
-        crate::capability_gate::note_approval_surface(&parked.session_id, "desktop");
+        crate::capability_gate::note_approval_surface(&parked.session_id, surface);
         let capability = match crate::capability_gate::token_for_execution(self.policy.as_ref(), narrowing.as_ref(), &call, &args, &ctx, "approved", Some(&id.to_string())) {
             Ok(token) => token,
             Err(err) => return block(err.to_string()),
@@ -2225,7 +2268,21 @@ impl App {
         Ok(text)
     }
 
-    fn session_tainted(&self, session_id: &str) -> bool {
+    /// Whether a parked call counts as made after outside content, as it stands now.
+    pub(crate) fn taint_of_parked(&self, parked: &crate::store::ParkedApproval) -> bool {
+        parked.tainted || (sees_conversation_grants(&parked.tool) && self.session_tainted(&parked.session_id))
+    }
+
+    /// What a call would do if it ran now, in its conversation's folder. None for a tool that is not here.
+    pub(crate) fn call_now(&self, session_id: &str, tool: &str, args: &serde_json::Value, tainted: bool) -> Result<Option<CallNow>> {
+        let Some(tool) = self.tools.get(tool) else { return Ok(None) };
+        let agent = Agent { workspace: self.folder_for(session_id)?, ..self.agent(Arc::new(DenyAll)) };
+        let mut ctx = agent.tool_ctx(session_id);
+        ctx.tainted = Arc::new(std::sync::atomic::AtomicBool::new(tainted));
+        Ok(Some(CallNow::of(tool.as_ref(), args, &ctx)))
+    }
+
+    pub(crate) fn session_tainted(&self, session_id: &str) -> bool {
         self.store.kv_get(&format!("tainted:{session_id}")).is_some()
     }
 
@@ -2861,6 +2918,56 @@ impl crate::link::triage::TriageModel for BackgroundTriage<'_> {
 
 /// Most steps a run Heron started on its own may take.
 const SELF_STARTED_STEPS: usize = 15;
+
+/// Who said yes to a parked call.
+#[derive(Clone, Debug, PartialEq)]
+pub enum By {
+    Mac,
+    /// Another device, which may allow only what `telegram::remote_approvable` names.
+    Phone,
+    /// A paired phone, with its owner's signature under the call as it was then.
+    Signed(CallNow),
+}
+
+/// What a call would do, worked out from its arguments and the computer as it is at that moment.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CallNow {
+    pub effect: crate::permissions::Effect,
+    pub tainted: bool,
+    pub args_hash: String,
+    pub folder: PathBuf,
+    /// The file or folder it is about, with links followed.
+    pub target: Option<PathBuf>,
+}
+
+impl CallNow {
+    fn of(tool: &dyn crate::tools::Tool, args: &serde_json::Value, ctx: &crate::tools::ToolCtx) -> CallNow {
+        use crate::capability_gate::ActionKind;
+        let written = || match ActionKind::for_tool(tool.name()) {
+            Some(ActionKind::FsWrite) => args.get("path").and_then(|p| p.as_str()).map(|p| crate::permissions::resolve_path(&ctx.workspace, p)),
+            _ => None,
+        };
+        CallNow {
+            effect: tool.risk(args, ctx),
+            tainted: ctx.tainted.load(std::sync::atomic::Ordering::SeqCst),
+            args_hash: crate::journal::args_hash(args),
+            folder: ctx.workspace.clone(),
+            target: tool.read_target(args, ctx).or_else(written),
+        }
+    }
+}
+
+/// A phone's yes was for a call that is not the same any more. Nothing ran, and it is still waiting.
+#[derive(Debug)]
+pub struct NotAsShown;
+
+impl std::fmt::Display for NotAsShown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("This changed. Look at it again.")
+    }
+}
+
+impl std::error::Error for NotAsShown {}
 
 /// Whether a parked call also counts outside content that reached its conversation after it was
 /// parked: a shell call, a folder walk, or a resumed action.
@@ -3648,6 +3755,9 @@ mod tests {
         app.notify_other(&app.cfg(), "Digest", "All done.");
         let published = drain(&mut bus).await;
         assert!(published.is_empty(), "nothing goes on the bus without an app to show it: {published:?}");
+        crate::phones::add(&app.store, "iPhone").unwrap();
+        app.notify_other(&app.cfg(), "Digest", "All done.");
+        assert_eq!(drain(&mut bus).await.len(), 1, "a paired phone is told");
         app.attach_native_app();
         assert_eq!(app.delivery(&app.cfg()), Delivery::NativeApp);
         set_notify_command(&app, "true");
