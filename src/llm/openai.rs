@@ -355,7 +355,7 @@ impl Llm for HttpLlm {
                         last_err = format!("[{model}] {}", e.msg);
                         // Auth errors will fail identically on every model: stop immediately.
                         if e.status == 401 || e.status == 403 {
-                            return Err(anyhow!("{last_err}\nCheck your API key (see `heron doctor`)."));
+                            return Err(anyhow!("{last_err}\nCheck your API key (see `heron doctor`).{}", super::explain::found_key_line(&self.cfg)));
                         }
                         if shown.load(std::sync::atomic::Ordering::Relaxed) {
                             return Err(anyhow!("{last_err}"));

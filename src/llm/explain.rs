@@ -115,7 +115,15 @@ fn sentence(problem: Problem, p: &Parts<'_>) -> String {
     let model = p.model;
     let place = p.address.or_else(|| url_in(p.rest)).map(host);
     match problem {
-        Problem::Key => "The model service did not accept your API key. Enter the key again in Settings (or run `heron doctor`), and check with the provider that it is still active.".to_string(),
+        Problem::Key => {
+            let service = service(p);
+            let refused = if has(p.rest, &["expired"]) { "has expired" } else { "was not accepted" };
+            match found_in(p.rest) {
+                // Nobody entered this key in Heron: say where it came from, or the advice to "enter it again" misleads.
+                Some(var) => format!("Heron used an API key it found on this computer (the variable {var}), not one you entered, and that key {refused} at {service}. Enter the key you want Heron to use in Settings, under Model; it is then used instead."),
+                None => format!("Your API key {refused} at {service}. Enter a working key in Settings, under Model (or run `heron doctor`), and check with the provider that it is still active."),
+            }
+        }
         Problem::Credit => "The account behind your API key is out of credit or over its quota. Add credit with the provider, or choose another model in Settings.".to_string(),
         Problem::Busy => format!("The model service is limiting how fast you can use it right now, and waiting did not clear it. Try again in a minute. {KEPT}"),
         Problem::NoSuchModel => format!("The model service does not know the model \"{model}\". Check the model's name in Settings."),
@@ -130,6 +138,52 @@ fn sentence(problem: Problem, p: &Parts<'_>) -> String {
         Problem::CutOff => format!("The connection to the model dropped in the middle of its reply, so the reply is incomplete. {KEPT}"),
         Problem::Empty => format!("The model answered with nothing, more than once. Try again, or choose another model in Settings. {KEPT}"),
     }
+}
+
+/// The company a failed call was going to, by name where Heron knows it.
+fn service(p: &Parts<'_>) -> String {
+    let host = p.address.or_else(|| url_in(p.rest)).map(host).unwrap_or_default().to_ascii_lowercase();
+    NEEDS_KEY.iter().find(|(h, _, _)| *h == host).map(|(_, name, _)| name.to_string()).unwrap_or_else(|| "the model service".to_string())
+}
+
+const FOUND_KEY: &str = "The key came from the environment variable ";
+
+/// The line a transport adds to a refused call when the key it sent was one Heron found in the
+/// environment. Empty when the owner entered the key in the app.
+pub fn found_key_line(cfg: &crate::config::Config) -> String {
+    match cfg.api_key_from() {
+        Some((_, crate::config::KeyFrom::Environment(var))) => format!("\n{FOUND_KEY}{var}, not from Heron's settings."),
+        _ => String::new(),
+    }
+}
+
+/// The variable named by [`found_key_line`], cleaned for showing.
+fn found_in(text: &str) -> Option<String> {
+    let after = text.split_once(FOUND_KEY)?.1;
+    let var: String = after.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').take(64).collect();
+    (!var.is_empty()).then_some(var)
+}
+
+/// For a call, where a reply is heard and the screen is small: one sentence to say aloud and one
+/// short line to show, with none of the provider's own text. `None` when the failure is not a
+/// model call's.
+pub fn for_call(raw: &str) -> Option<(String, String)> {
+    let p = parts(raw)?;
+    let service = service(&p);
+    let (why, then) = match classify(&p)? {
+        Problem::Key if has(p.rest, &["expired"]) => (format!("the API key for {service} has expired"), "Renew the key in Heron's settings on your Mac, under Model."),
+        Problem::Key => (format!("{service} did not accept the API key"), "Enter a working key in Heron's settings on your Mac, under Model."),
+        Problem::Credit => (format!("the account at {service} is out of credit"), "Add credit with the provider, or choose another model in Heron's settings on your Mac."),
+        Problem::Busy => ("the model service is limiting how fast I can use it".to_string(), "Try again in a minute."),
+        Problem::NoSuchModel => ("the model service does not know the model I am set to use".to_string(), "Check the model's name in Heron's settings on your Mac."),
+        Problem::TooLong => ("this conversation has grown longer than the model can read".to_string(), "Start a new conversation."),
+        Problem::Down => ("the model service is having problems of its own".to_string(), "Try again in a few minutes."),
+        Problem::Unreachable => ("I could not reach the model service".to_string(), "Check the internet connection of your Mac."),
+        Problem::Slow => ("the model took too long to answer".to_string(), "Try again."),
+        Problem::CutOff => ("the connection to the model dropped in the middle of my answer".to_string(), "Ask again."),
+        Problem::Empty => ("the model answered with nothing".to_string(), "Try again."),
+    };
+    Some((format!("I can't answer right now, because {why}."), then.to_string()))
 }
 
 /// The providers that answer nothing without a key, and the variable each key is read from.
@@ -190,6 +244,32 @@ mod tests {
         for (raw, want) in cases {
             assert_eq!(problem(raw), Some(*want), "{raw}");
         }
+    }
+
+    /// The answer OpenRouter gave to a key that had run out, as a phone call showed it.
+    const EXPIRED: &str = "[anthropic/claude-sonnet-5.5] 401 Unauthorized from https://openrouter.ai/api/v1: {\"error\":{\"message\":\"API key expired.\",\"code\":401,\"metadata\":{\"headers\":{\"WWW-Authenticate\":\"Bearer error=\\\"invalid_token\\\", error_description=\\\"API key expired\\\"\"}}}}\nCheck your API key (see `heron doctor`).";
+
+    #[test]
+    fn a_call_gets_one_sentence_to_say_and_one_line_to_show() {
+        let (say, show) = for_call(EXPIRED).unwrap();
+        assert_eq!(say, "I can't answer right now, because the API key for OpenRouter has expired.");
+        assert_eq!(show, "Renew the key in Heron's settings on your Mac, under Model.");
+        for text in [&say, &show] {
+            assert!(!text.contains('{') && !text.contains("401") && !text.contains("doctor") && !text.contains("http"), "{text}");
+        }
+        let (say, _) = for_call("all models failed; last error: [m] 500 Internal Server Error from https://api.anthropic.com: x").unwrap();
+        assert!(say.starts_with("I can't answer right now, because the model service is having problems"), "{say}");
+        assert_eq!(for_call("the file is not there"), None);
+    }
+
+    #[test]
+    fn a_refused_key_that_nobody_entered_is_named_as_found() {
+        let shown = for_user(&format!("{EXPIRED}\n{FOUND_KEY}OPENROUTER_API_KEY, not from Heron's settings."));
+        assert!(shown.starts_with("Heron used an API key it found on this computer (the variable OPENROUTER_API_KEY), not one you entered, and that key has expired at OpenRouter."), "{shown}");
+        let entered = for_user(EXPIRED);
+        assert!(entered.starts_with("Your API key has expired at OpenRouter."), "{entered}");
+        // Only a plain variable name is ever repeated.
+        assert_eq!(found_in(&format!("{FOUND_KEY}<b>x, not")), None);
     }
 
     #[test]
