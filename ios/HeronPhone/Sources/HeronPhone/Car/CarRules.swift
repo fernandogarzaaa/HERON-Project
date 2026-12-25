@@ -20,7 +20,7 @@ enum CarRules {
 
         @MainActor
         static func now(_ model: PhoneModel) -> State {
-            State(isPaired: model.chosen != nil, isLocked: !UIApplication.shared.isProtectedDataAvailable, mayWhileLocked: UserDefaults.standard.bool(forKey: whileLocked),
+            State(isPaired: model.chosen != nil, isLocked: UIApplication.running?.isProtectedDataAvailable != true, mayWhileLocked: UserDefaults.standard.bool(forKey: whileLocked),
                   mayListen: AVAudioApplication.shared.recordPermission == .granted && SFSpeechRecognizer.authorizationStatus() == .authorized)
         }
 

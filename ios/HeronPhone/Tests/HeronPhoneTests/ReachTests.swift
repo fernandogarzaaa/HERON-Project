@@ -293,7 +293,7 @@ private actor PlaceLink: HeronLink {
     func transcript(_ id: String) throws -> Transcript { throw LinkError.unreachable }
     func needs() throws -> [Need] { throw LinkError.unreachable }
     func answer(_ need: Need, allow: Bool) throws { throw LinkError.unreachable }
-    func send(_ text: String, session: String?, agent: String?) -> String { sent.append("\(agent ?? "heron"): \(text)"); return "s" }
+    func send(_ message: Outgoing) -> String { sent.append("\(message.agent ?? "heron"): \(message.text)"); return "s" }
     func start(_ job: PlaceJob) { sent.append("\(job.agent): \(job.words)\(job.outside ? " (outside)" : "")") }
     func stop(_ session: String) {}
     func notify(at address: PushAddress?) {}

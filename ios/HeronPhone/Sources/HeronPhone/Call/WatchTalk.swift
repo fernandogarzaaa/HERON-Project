@@ -307,12 +307,12 @@ final class WatchTalk {
     /// iOS gives an app that a message woke a moment to finish what it began. Each message brings a new one.
     private func stayAwake() {
         let old = time
-        time = UIApplication.shared.beginBackgroundTask { [weak self] in MainActor.assumeIsolated { self?.rest() } }
-        if old != .invalid { UIApplication.shared.endBackgroundTask(old) }
+        time = UIApplication.running?.beginBackgroundTask { [weak self] in MainActor.assumeIsolated { self?.rest() } } ?? .invalid
+        if old != .invalid { UIApplication.running?.endBackgroundTask(old) }
     }
 
     private func rest() {
-        if time != .invalid { UIApplication.shared.endBackgroundTask(time) }
+        if time != .invalid { UIApplication.running?.endBackgroundTask(time) }
         time = .invalid
     }
 

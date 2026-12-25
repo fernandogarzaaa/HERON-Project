@@ -14,12 +14,15 @@ public final class Notifier: NSObject, UIApplicationDelegate, UNUserNotification
     var tapped: PushTarget?
     /// The computer on screen. What it has to say shows there already.
     @ObservationIgnored var onScreen: String?
+    /// Not `UIApplication.shared`: the share sheet links this code, and may not use it.
+    @ObservationIgnored private weak var app: UIApplication?
     /// Whether the screen can show that an agent calls.
     @ObservationIgnored var ringsInApp = true
     /// A call came in while the app is open on that computer. The app rings by itself then.
     var rang: PushTarget?
 
     public func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        app = application
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         let answer = UNNotificationAction(identifier: RingingNote.answer, title: "Answer", options: .foreground, icon: UNNotificationActionIcon(systemImageName: "phone.fill"))
@@ -33,7 +36,7 @@ public final class Notifier: NSObject, UIApplicationDelegate, UNUserNotification
     /// Asks the owner once; later calls only renew the token.
     func turnOn() async {
         guard (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) == true else { return }
-        UIApplication.shared.registerForRemoteNotifications()
+        app?.registerForRemoteNotifications()
     }
 
     public func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {

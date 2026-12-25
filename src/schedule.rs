@@ -187,9 +187,14 @@ fn local_ts(dt: NaiveDateTime) -> Result<i64> {
 /// Recognise "when something happens" expressions. Returns the stored trigger:
 /// `@file:<glob>` (a file or folder changes in the working folder), `@email:<text>` (a new email),
 /// `@calendar:<text>` (a calendar event is added) or `@message:<text>` (an incoming message).
+/// A phrase that names a web address becomes a page watch, `@page:<json>` (see [`crate::page_watch`]).
 /// Empty text means any of that kind. Otherwise the sender, title or subject must contain it.
 pub fn parse_trigger(expr: &str) -> Option<String> {
     let e = expr.trim();
+    // A web address may hold "mail" or end in ".md": it is never one of the phrases below.
+    if crate::page_watch::names_a_page(e) {
+        return crate::page_watch::parse_phrase(e)?.trigger().ok();
+    }
     // ASCII lowercasing keeps every byte offset, so `lower`'s offsets index `e` too.
     let lower = e.to_ascii_lowercase();
     let rest = lower.strip_prefix("when ").or_else(|| lower.strip_prefix("whenever "))?;
@@ -296,6 +301,9 @@ pub fn describe_repeat(cron: &str) -> String {
 
 /// Plain description of a stored trigger, for display.
 pub fn describe_trigger(trigger: &str) -> String {
+    if let Some(watch) = crate::page_watch::Watch::of(trigger) {
+        return watch.describe();
+    }
     match trigger.split_once(':') {
         Some(("@file", "**")) => "When any file in your folder changes".into(),
         Some(("@file", glob)) => format!("When {glob} changes"),
@@ -473,6 +481,9 @@ mod tests {
         assert_eq!(parse_trigger("when a folder changes").as_deref(), Some("@file:**"));
         assert_eq!(parse_trigger("when I get an email from Maria").as_deref(), Some("@email:maria"));
         assert_eq!(parse_trigger("when a new email about invoices arrives").as_deref(), Some("@email:invoices"));
+        // A web address is a page to watch, whatever words it holds, and never a file or an email.
+        assert_eq!(parse_trigger("when https://mail.example/a.md changes").map(|t| describe_trigger(&t)).as_deref(), Some("When the page at mail.example changes"));
+        assert_eq!(parse_trigger("when https://mail.example/a.md is nice"), None);
         assert_eq!(parse_trigger("tomorrow 9:00"), None);
         assert_eq!(parse_trigger("when I feel like it"), None);
         assert_eq!(describe_trigger("@email:maria"), "When an email arrives from or about \"maria\"");

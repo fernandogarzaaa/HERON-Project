@@ -112,6 +112,9 @@ public protocol CoreClientProtocol: Sendable {
     /// `GET /api/schedules/{id}/runs?limit=`: the newest runs first, each with the conversation it wrote to (nil once deleted).
     func scheduleRuns(id: Int, limit: Int) async throws -> [ScheduleRun]
     func setScheduleEnabled(id: Int, enabled: Bool) async throws             // POST /api/schedules/{id}
+    func deleteSchedule(id: Int) async throws                                // DELETE /api/schedules/{id}
+    func lookAtPage(url: String) async throws -> PagePreview                 // POST /api/page-watches/look
+    func addPageWatch(_ draft: PageWatchDraft) async throws                  // POST /api/page-watches
     // Recipes: shareable automation templates. Import needs a dry run's `check` and saves the automation off,
     // with no permissions.
     func recipes() async throws -> [RecipeSummary]                           // GET /api/recipes
