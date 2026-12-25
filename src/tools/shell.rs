@@ -1674,14 +1674,16 @@ pub(crate) mod tests {
         let ws = tempfile::tempdir().unwrap();
         let ws = dunce::canonicalize(ws.path()).unwrap();
         let ctx = test_ctx(&cfg, &ws, "t");
-        let out = run(&json!({"command": "sleep 60 & echo $! > child.pid; wait", "timeout_secs": 1}), &ctx).await.unwrap();
+        // The child is known by what it writes: in a sandbox its number is the sandbox's own.
+        let out = run(&json!({"command": "(while :; do echo >> beats; sleep 0.05; done) & wait", "timeout_secs": 1}), &ctx).await.unwrap();
         assert!(out.starts_with("[timed out after 1s"), "{out}");
-        let pid: libc::pid_t = std::fs::read_to_string(ws.join("child.pid")).unwrap().trim().parse().unwrap();
-        let gone = (0..200).any(|_| {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            (unsafe { libc::kill(pid, 0) }) != 0
+        let beats = || std::fs::metadata(ws.join("beats")).unwrap().len();
+        let gone = (0..8).any(|_| {
+            let before = beats();
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            beats() == before
         });
-        assert!(gone, "the shell's background child {pid} outlived the timeout");
+        assert!(gone, "the shell's background child outlived the timeout");
     }
 
     #[tokio::test]

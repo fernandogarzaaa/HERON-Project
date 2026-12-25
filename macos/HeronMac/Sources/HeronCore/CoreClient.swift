@@ -763,6 +763,8 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         try await send("POST", "/settings", body: ["voice_engine": voice.engine, "voice_id": voice.voiceID])
     }
 
+    public func setKeepWorking(_ on: Bool) async throws { try await send("POST", "/settings", body: ["keep_working": on]) }
+
     public func setConversationsExpireAfterDays(_ days: Int) async throws {
         try await send("POST", "/settings", body: ["conversations_expire_after_days": days])
     }
