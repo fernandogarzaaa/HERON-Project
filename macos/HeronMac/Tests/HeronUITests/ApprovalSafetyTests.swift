@@ -2,7 +2,7 @@ import XCTest
 import HeronCore
 @testable import HeronUI
 
-/// The approval card says what the action really is, and Return allows only what is safe to allow by habit.
+/// The approval card says what the action really is, and no key allows it.
 final class ApprovalSafetyTests: XCTestCase {
     private func request(_ tool: String, _ risk: String, summary: String = "x", detail: String = "", tainted: Bool = false) -> ApprovalRequest {
         ApprovalRequest(id: "a", tool: tool, summary: summary, risk: risk, detail: detail, alwaysRule: nil, canAlways: false,
@@ -28,12 +28,35 @@ final class ApprovalSafetyTests: XCTestCase {
         XCTAssertTrue(ApprovalCopy.impact(request("schedule_add", "state"))[0].text.contains("again on its own"))
     }
 
-    func testReturnNeverAllowsACommandOrAnythingAfterOutsideContent() {
-        XCTAssertTrue(ApprovalCopy.returnAllows(request("write_file", "write")))
-        XCTAssertFalse(ApprovalCopy.returnAllows(request("shell", "exec")))
-        XCTAssertFalse(ApprovalCopy.returnAllows(request("write_file", "write", tainted: true)))
-        XCTAssertFalse(ApprovalCopy.returnAllows(request("send_email", "external")))
-        XCTAssertFalse(ApprovalCopy.returnAllows(request("write_file", "write", detail: "NOT ALL OF THIS IS SHOWN: it is 200000 characters long")))
+    @MainActor
+    func testReturnAnswersNothingAndEscapeIsDontAllowAfterAMoment() throws {
+        for (tool, risk) in [("write_file", "write"), ("shell", "exec"), ("remember", "state"), ("read_file", "outside"), ("send_email", "external")] {
+            var answers: [ApprovalDecision] = []
+            let hosted = Snapshot.makeHosted(ApprovalSheetView(request: request(tool, risk)) { answers.append($0) }, size: CGSize(width: 520, height: 600))
+            let press = { (key: String, code: UInt16) in
+                let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: hosted.window.windowNumber,
+                                                           context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
+                _ = hosted.window.performKeyEquivalent(with: event)
+                RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            try press("\r", 36)
+            try press("\u{1b}", 53)
+            XCTAssertEqual(answers, [], "\(tool): a key pressed as the sheet opens")
+            RunLoop.current.run(until: Date().addingTimeInterval(1.4))
+            try press("\r", 36)
+            XCTAssertEqual(answers, [], "\(tool): Return")
+            try press("\u{1b}", 53)
+            XCTAssertEqual(answers, [.deny], "\(tool): Escape")
+        }
+    }
+
+    func testALongActionSaysThereIsMoreAndRepeatsWhatTheCoreAdded() {
+        XCTAssertEqual(ApprovalCopy.moreBelow(request("shell", "exec", detail: "a\n\nb")), "There is more below. Scroll to read all 3 lines.")
+        XCTAssertEqual(ApprovalCopy.moreBelow(request("shell", "exec", detail: "a")), "There is more below. Scroll to read all of it.")
+        let command = "npm run dev\n\nThis keeps running after the reply, until it is stopped.\n\nInstalls left-pad (npm)."
+        XCTAssertEqual(ApprovalCopy.notes(request("shell", "DANGEROUS", detail: command)).count, 2)
+        XCTAssertEqual(ApprovalCopy.notes(request("shell", "exec", detail: "ls")), [])
     }
 
     func testOnlyWebPagesOpenAndTheRealSiteIsNamed() throws {
