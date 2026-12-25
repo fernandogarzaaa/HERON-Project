@@ -5,9 +5,12 @@ import SwiftUI
 /// Add someone to the team: say who is needed or start from a ready-made helper, change what isn't right, and add it.
 struct NewBot: View {
     let model: PhoneModel
-    let hire: (BotDraft) -> Void
+    let hire: (BotDraft, ModelPick) -> Void
     @State private var draft: BotDraft?
     @State private var starters: [Starter] = []
+    @State private var menu: ModelMenu?
+    @State private var pick = ModelPick()
+    @State private var isChoosing = false
 
     /// A name and a face for each ready-made helper. One this app doesn't know gets a face by chance.
     private static let faces: [String: (name: String, look: AgentLook)] = {
@@ -52,6 +55,7 @@ struct NewBot: View {
             }
         }
         .task { starters = await model.starters() }
+        .task { menu = await model.models(quietly: true) }
     }
 
     @ViewBuilder
@@ -71,13 +75,25 @@ struct NewBot: View {
             }
         }
         DescribeBox(hint: "Make it blue, call it Max", label: "Change this teammate", make: make)
+        if let menu, let words = menu.words(pick) {
+            Button { withAnimation { isChoosing.toggle() } } label: {
+                HStack {
+                    Text("Answers with \(words)").fontWeight(.semibold)
+                    Spacer(minLength: 0)
+                    Image(systemName: isChoosing ? "chevron.up" : "chevron.down").foregroundStyle(Look.ink2)
+                }
+                .frame(minHeight: 44).contentShape(.rect)
+            }
+            .buttonStyle(.plain).accessibilityHint("Choose another model")
+            if isChoosing { ModelChoices(model: model, menu: menu, pick: $pick) }
+        }
         Text("It asks you before anything risky, like the others. Only your computer can give it more freedom.").font(.footnote).foregroundStyle(Look.ink2)
         HStack(spacing: 10) {
             Button("Start over") { draft = nil }.buttonStyle(WideButton(quiet: true))
             Button("Add to the team") {
                 var bot = shown
                 bot.name = shown.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                hire(bot)
+                hire(bot, pick)
             }
             .buttonStyle(WideButton()).disabled(shown.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.status != .awake)
         }

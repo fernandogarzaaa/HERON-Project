@@ -17,8 +17,9 @@ what it is really doing: at work, waiting for you, or at rest. Tap one to see it
 
 - **Catches.** When a job finishes, the one who did it brings it out of the water and it goes into the catch book.
   Only jobs that ran to their end count, and jobs from before are in the book without a show.
-- **Outfits.** Hats are earned at counts of finished jobs. You can also describe a new look, see it, and then
-  choose it. A look is the same at the Mac.
+- **Looks.** Open anyone and choose Change look: pick a body, colours, clothes and glasses, roll the dice, or
+  describe a look in your own words. You see it before you keep it. Hats are earned at counts of finished jobs.
+  A look is the same at the Mac.
 - Allowing or refusing something earns nothing, and a day without jobs loses nothing.
 - Vibration can be switched off in Settings, and with Reduce Motion the lake is calm.
 
@@ -29,12 +30,33 @@ They come to lily pads around Heron, turn to whoever has the word, and what each
 above it. Tap one, or its name, to call it: your next message is for that bot, and it answers first. You can write
 while they work. "Read along" shows the whole chat with every bot's face. Teams you started at the Mac are there too.
 
-Heron gives out the roles, as described in [agent teams](agent-teams.md). The models, the folder and a separate copy
-of a project are chosen at the Mac.
+Heron gives out the roles, as described in [agent teams](agent-teams.md). Each one works
+with its own model. The folder and a separate copy of a project are chosen at the Mac.
 
 A team you start or write to from the phone is held to what a phone may do: every bot asks first, whatever the
 Mac's own mode and the phone ceiling are. When you write from the phone to a team that works on something from the
 Mac, this holds from the next bot's turn until that round of work ends.
+
+## Another place
+
+The mountain button moves everyone somewhere else: a beach, snow, a forest or a few more. Choose the time of day,
+the weather, the colours and up to three things to put there, or describe a place in your own words. A described
+place is put together from drawn parts, so once made it works without a connection. The place is kept at your
+computer. A model is asked only when you describe something.
+
+## Someone new on the team
+
+Choose Add someone, then say who you need or start from a ready-made helper. You can change everything about them
+before you add them. A bot added from the phone always asks before it changes anything, has no rules of its own, and
+can't be given more freedom from the phone. Only the Mac can do that, and only the Mac can remove a bot.
+
+## Which model answers
+
+Each bot's panel says which model it answers with. You can move a bot, or a new one, to any model that is already set
+up at your computer. Heron itself keeps the model in Settings there. The phone is sent a short name for each account,
+the names of its models and whether it is ready. It is never sent a key, an address or anything about a login, and
+it can't add an account, change one or sign in. Do that in Heron on your computer, and the phone shows it after that.
+Moving a bot changes nothing about what it may do.
 
 ## Calls
 

@@ -58,3 +58,41 @@ public struct DrawnBot: Decodable, Equatable, Sendable {
 
     public init(draft: BotDraft, note: String? = nil) { (self.draft, self.note) = (draft, note) }
 }
+
+/// The account and the model a bot answers with. The empty account is the one in Settings on the computer,
+/// and the empty model is the account's usual one.
+public struct ModelPick: Codable, Equatable, Sendable {
+    public var account: String
+    public var model: String
+
+    public init(account: String = "", model: String = "") { (self.account, self.model) = (account, model) }
+}
+
+/// The models set up on the computer, and what each bot answers with. Only names: how the computer signs in to them stays there.
+public struct ModelMenu: Decodable, Equatable, Sendable {
+    public struct Choice: Decodable, Equatable, Identifiable, Sendable {
+        public var id: String
+        public var name: String
+        /// The usual model. Empty when the account decides that itself.
+        public var model: String
+        public var models: [String]
+        /// The computer can ask for the whole list.
+        public var more: Bool
+        /// False until the owner finishes setting it up on the computer.
+        public var ready: Bool
+    }
+
+    public var choices: [Choice]
+    public var bots: [String: ModelPick]
+
+    public init(choices: [Choice] = [], bots: [String: ModelPick] = [:]) { (self.choices, self.bots) = (choices, bots) }
+
+    public func pick(of bot: String) -> ModelPick { bots[bot] ?? ModelPick() }
+
+    /// Such as "Claude, claude-opus-5-6".
+    public func words(_ pick: ModelPick) -> String? {
+        guard let choice = choices.first(where: { $0.id == pick.account }) else { return nil }
+        let model = pick.model.isEmpty ? choice.model : pick.model
+        return model.isEmpty ? choice.name : "\(choice.name), \(model)"
+    }
+}

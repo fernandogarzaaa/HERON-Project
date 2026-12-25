@@ -105,7 +105,7 @@ struct GatherPanel: View {
                 .background(Look.raised, in: .rect(cornerRadius: 22))
             Button(action: start) { if starts { ProgressView() } else { Text("Start") } }
                 .buttonStyle(WideButton()).disabled(starts || words.isEmpty || !Self.sizes.contains(picked.count) || model.status != .awake)
-            Text("They ask you before anything risky. The models they use are the ones chosen on your computer.").font(.footnote).foregroundStyle(Look.ink2)
+            Text("They ask you before anything risky. Each one works with its own model.").font(.footnote).foregroundStyle(Look.ink2)
             if let teams = model.teams, !teams.isEmpty {
                 Text("Earlier").font(.headline).accessibilityAddTraits(.isHeader)
                 ForEach(teams.prefix(4)) { team in

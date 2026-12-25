@@ -6,7 +6,7 @@ import SwiftUI
 /// The whole app after pairing: Heron and the bots on their lake, and what they are really doing. Everything else comes up over it.
 struct LakeHome: View {
     /// What the panel at the bottom shows.
-    enum Panel: Equatable { case bot(String), ask(String), outfits(String), caught(PhoneModel.Catch), hat(PhoneModel.Catch), book, everyone, place, newBot, team(String), gather }
+    enum Panel: Equatable { case bot(String), ask(String), outfits(String), caught(PhoneModel.Catch), hat(PhoneModel.Catch), book, everyone, place, newBot, mind(String), team(String), gather }
     /// What opens over the lake.
     enum Page: String, Identifiable {
         case conversation, settings
@@ -58,7 +58,7 @@ struct LakeHome: View {
     /// The panel has a box for words of its own.
     private var isMaking: Bool {
         switch panel {
-        case .outfits, .place, .newBot, .gather: true
+        case .outfits, .place, .newBot, .mind, .gather: true
         default: false
         }
     }
@@ -66,7 +66,7 @@ struct LakeHome: View {
     /// Whom the panel is about.
     private var focus: String? {
         switch panel {
-        case .bot(let id), .ask(let id), .outfits(let id): id
+        case .bot(let id), .ask(let id), .outfits(let id), .mind(let id): id
         case .caught(let done), .hat(let done): done.job.agent
         case .book, .everyone, .place, .newBot, .team, .gather, nil: nil
         }
@@ -642,9 +642,10 @@ struct LakeHome: View {
             }
         case .callOn(let name): called = name
         case .gather(let who): picked = who
-        case .hire(let bot):
+        case .hire(let bot, let pick):
             Task {
                 guard let id = await model.add(bot) else { return }
+                if pick != ModelPick() { await model.switchModel(of: id, to: pick) }
                 Buzz.joy()
                 if panel == .newBot { visit(id) }
             }

@@ -34,6 +34,7 @@ public actor DemoLink: HeronLink {
     private var home = HeronPlace()
     private var crews: [TeamChat] = []
     private var talks: [String: Task<Void, Never>] = [:]
+    private var minds: [String: ModelPick] = ["willow": ModelPick(account: "chatgpt")]
     private var listeners: [UUID: AsyncThrowingStream<HeronEvent, Error>.Continuation] = [:]
 
     public init() {
@@ -177,6 +178,17 @@ public actor DemoLink: HeronLink {
         let who = crew.members.firstIndex { text.lowercased().hasPrefix("@\($0.name.lowercased())") } ?? 0, other = (who + 1) % crew.members.count
         talk(crew.id, [Line(who, "Good point. I changed it. \(crew.members[other].name), does it still fit with yours?"), Line(other, "It does. This is the demo, so that was easy.")])
     }
+
+    public func models() -> ModelMenu {
+        ModelMenu(choices: [
+            .init(id: "", name: "Claude", model: "", models: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"], more: false, ready: true),
+            .init(id: "chatgpt", name: "ChatGPT", model: "", models: ["gpt-6.3-astra", "gpt-6-astra"], more: false, ready: true),
+            .init(id: "ollama", name: "Ollama", model: "small", models: ["small"], more: true, ready: true),
+        ], bots: minds)
+    }
+
+    public func models(of account: String) -> [String] { ["small", "medium", "large"] }
+    public func switchModel(of bot: String, to pick: ModelPick) { minds[bot] = pick }
 
     public func offer(_ key: SigningKey) {}
     public func card(for need: Need) throws -> ApprovalCard { throw LinkError.refused("The demo has nothing to sign.") }

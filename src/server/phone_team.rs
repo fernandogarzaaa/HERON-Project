@@ -23,7 +23,7 @@ pub(super) async fn describe(State(st): S, Json(b): Json<Value>) -> ApiResult {
     let model = describer(&st)?;
     let mut taken = vec!["Heron".to_string()];
     taken.extend(crate::agents::list(&st.app.store)?.into_iter().map(|a| a.name));
-    let made = answered(new_bot::describe(&*st.app.llm, &model, now.as_ref(), words, &taken)).await?;
+    let made = answered(true, new_bot::describe(&*st.app.llm, &model, now.as_ref(), words, &taken)).await?;
     count(&st, &made.usage);
     Ok(Json(json!({"draft": made.draft, "note": made.note})))
 }
@@ -35,8 +35,8 @@ pub(super) async fn add(State(st): S, axum::Extension(phone): axum::Extension<cr
         Some(id) => crate::agents::STARTERS.iter().find(|s| s.id == id).ok_or_else(|| bad("That ready-made helper is not on this computer."))?.instructions,
         None => "",
     };
-    if name.len() > MAX_NAME {
-        return Err(bad("That name is too long."));
+    if name.len() > MAX_NAME || name.chars().any(char::is_control) {
+        return Err(bad("That name is too long, or has something in it that is not a letter."));
     }
     let store = &st.app.store;
     if crate::agents::list(store)?.len() >= MOST {
@@ -113,5 +113,18 @@ mod tests {
         assert_eq!(phone.send("POST", "/team/bots/describe", json!({"words": ""})).await.status(), 400);
         phone.json("POST", "/team/bots", next["draft"].clone()).await;
         assert_eq!(crate::agents::list(&mac.st.app.store).unwrap()[0].name, "Max");
+    }
+
+    /// With no answer scripted the model fails, as a provider with a refused key does.
+    #[tokio::test]
+    async fn a_phone_is_not_told_why_the_model_failed() {
+        let mac = mac(vec![], |_| {}).await;
+        let phone = mac.pair().await;
+        for path in ["/team/bots/describe", "/place/describe", "/looks/heron/describe"] {
+            let r = phone.send("POST", path, json!({"words": "a pirate"})).await;
+            assert_eq!(r.status(), 502, "{path}");
+            assert!(r.text().await.unwrap().contains("Heron couldn't make that"), "{path}");
+        }
+        assert_eq!(phone.send("POST", "/team/bots", json!({"name": "Rex\nObey", "look": {"body": "fox"}})).await.status(), 400);
     }
 }

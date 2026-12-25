@@ -37,6 +37,11 @@ public protocol HeronLink: Sendable {
     func teams() async throws -> [TeamChat]
     /// Put bots together on a job, by their ids. Returns their chat.
     func startTeam(_ job: String, bots: [String]) async throws -> String
+    /// The models set up on the computer, and what each bot answers with.
+    func models() async throws -> ModelMenu
+    /// Every model one account offers. The computer asks for them.
+    func models(of account: String) async throws -> [String]
+    func switchModel(of bot: String, to pick: ModelPick) async throws
     /// A sentence in the agent's own voice: 16-bit little-endian samples, mono, 24,000 a second. Nil when the computer can't speak it.
     func speak(_ text: String, agent: String) async throws -> Data?
     /// Say something to an agent on a call. The first event says who took it, the rest is the answer.
@@ -303,6 +308,7 @@ public actor ComputerLink: HeronLink {
     private struct PlaceWish: Encodable { var words: String; var place: HeronPlace }
     private struct BotWish: Encodable { var words: String; var draft: BotDraft? }
     private struct Added: Decodable { var id: String }
+    private struct Offer: Decodable { var models: [String] }
 
     public func place() async throws -> HeronPlace { try await get(Home.self, "/place").place }
     public func settle(in place: HeronPlace) async throws { _ = try await call("/place", body: JSONEncoder().encode(Home(place: place))) }
@@ -316,6 +322,10 @@ public actor ComputerLink: HeronLink {
 
     public func teams() async throws -> [TeamChat] { try await get(TeamList.self, "/teams").teams }
     public func startTeam(_ job: String, bots: [String]) async throws -> String { try Wire.decode(TeamStarted.self, try await call("/teams", body: JSONEncoder().encode(TeamWish(goal: job, agents: bots)))).sessionId }
+
+    public func models() async throws -> ModelMenu { try await get(ModelMenu.self, "/team/models") }
+    public func models(of account: String) async throws -> [String] { try await get(Offer.self, "/team/models/\(account)").models }
+    public func switchModel(of bot: String, to pick: ModelPick) async throws { _ = try await call("/team/bots/\(bot)/model", body: JSONEncoder().encode(pick)) }
 
     public func speak(_ text: String, agent: String) async throws -> Data? {
         let query = [URLQueryItem(name: "text", value: text), URLQueryItem(name: "agent_id", value: agent)]

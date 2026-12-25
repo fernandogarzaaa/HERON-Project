@@ -45,6 +45,9 @@ extension HeronLink {
     func add(_ bot: BotDraft) async throws -> String { throw LinkError.unreachable }
     func teams() async throws -> [TeamChat] { throw LinkError.unreachable }
     func startTeam(_ job: String, bots: [String]) async throws -> String { throw LinkError.unreachable }
+    func models() async throws -> ModelMenu { throw LinkError.unreachable }
+    func models(of account: String) async throws -> [String] { throw LinkError.unreachable }
+    func switchModel(of bot: String, to pick: ModelPick) async throws { throw LinkError.unreachable }
     func speak(_ text: String, agent: String) async throws -> Data? { throw LinkError.unreachable }
     func say(_ said: Said) async throws -> AsyncThrowingStream<HeronEvent, Error> { throw LinkError.unreachable }
 }
@@ -253,6 +256,17 @@ final class PhoneModelTests: XCTestCase {
     func testAComputerWithoutTeamsOffersNone() async {
         let model = await signing(SigningLink(), OpenSigner())
         XCTAssertNil(model.teams)
+    }
+
+    func testABotMovesToAnotherModel() async {
+        let model = await demo(), pick = ModelPick(account: "chatgpt", model: "gpt-6-astra")
+        let kept = await model.switchModel(of: "reed", to: pick)
+        XCTAssertTrue(kept)
+        let menu = await model.models()
+        XCTAssertEqual(menu?.pick(of: "reed"), pick)
+        XCTAssertEqual(menu?.words(pick), "ChatGPT, gpt-6-astra")
+        XCTAssertEqual(menu.map { $0.pick(of: "heron") }, ModelPick())
+        XCTAssertNil(menu?.words(ModelPick(account: "gone")))
     }
 
     /// The computer decides what a bot may do, so nothing about that is sent.
