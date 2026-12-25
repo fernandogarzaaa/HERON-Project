@@ -95,7 +95,7 @@ private struct SceneThumb: View {
             let whole = CGSize(width: size.width, height: size.height * 1.6)
             PlacePainter(place, hour: "day", t: 7, horizon: 0.33).draw(ctx, whole)
             guard let rim = book.rim(place, "day") else { return }
-            for (color, w, h) in [(rim, 0.86, 0.23), (book.water(place, "day"), 0.77, 0.19)] {
+            for (color, w, h) in [(rim, CGFloat(0.86), CGFloat(0.23)), (book.water(place, "day"), CGFloat(0.77), CGFloat(0.19))] {
                 ctx.fill(Path(ellipseIn: CGRect(x: size.width * (1 - w) / 2, y: size.height * (0.82 - h / 2), width: size.width * w, height: size.height * h)), with: .color(color.color()))
             }
         }
