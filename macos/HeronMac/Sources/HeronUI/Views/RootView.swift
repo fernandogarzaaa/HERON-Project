@@ -176,6 +176,11 @@ struct MainView: View {
                            action: { Task { await model.browserHandoff.handBack() } })
                     .accessibilityIdentifier("browser-handoff-card")
             }
+            if model.asksAboutPractice {
+                BannerView(kind: .info, text: "Did this practice run do what you wanted?",
+                           actionTitle: "It worked, save it", action: { Task { await model.saveShown() } },
+                           secondaryTitle: "Change the steps", secondaryAction: { model.go(.shown) })
+            }
             if model.paused {
                 BannerView(kind: .warning,
                            text: "Heron is paused. It starts nothing on its own until you resume it. You can still ask it for things.",
@@ -305,6 +310,7 @@ struct DestinationView: View {
         case .agents: AgentsView(model: model)
         case .office: OfficeView(model: model)
         case .sessions: InheritView(model: model)
+        case .shown: ShowView(model: model)
         case .runs: RunsView(model: model)
         case .evolution: EvolutionView(model: model)
         case .calls: CallsView(model: model)

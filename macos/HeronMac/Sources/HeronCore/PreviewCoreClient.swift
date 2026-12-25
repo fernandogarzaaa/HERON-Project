@@ -101,6 +101,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var followUpsHook: (@Sendable (FollowUpRequest) async throws -> Data?)?
     private var billsHook: (@Sendable (BillRequest) async throws -> Data?)?
     private var inheritHook: (@Sendable (InheritRequest) async throws -> Data?)?
+    private var showHook: (@Sendable (ShowRequest) async throws -> Data?)?
     private var phonesHook: (@Sendable (PhoneRequest) async throws -> Data?)?
     private var incomingCallsHook: (@Sendable (IncomingCallRequest) async throws -> Data?)?
     private var workHook: (@Sendable (WorkRequest) async throws -> Data?)?
@@ -369,6 +370,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { callsHook = hook }
     }
 
+    /// Tests: answers requests about shown tasks before the preview does. Returning nil falls through to it.
+    public func interceptShow(_ hook: (@Sendable (ShowRequest) async throws -> Data?)?) {
+        lock.withLock { showHook = hook }
+    }
+
     /// Tests: answers follow-up requests before the preview does. Returning nil falls through to it.
     public func interceptFollowUps(_ hook: (@Sendable (FollowUpRequest) async throws -> Data?)?) {
         lock.withLock { followUpsHook = hook }
@@ -535,6 +541,12 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         if let hook = lock.withLock({ inheritHook }), let data = try await hook(request) { return data }
         guard case .sessions = request else { throw CoreError.failed("The preview has no sessions from other tools.") }
         return Data(#"{"enabled":false,"days":14,"on_limit":"auto","tools":[],"sessions":[]}"#.utf8)
+    }
+
+    public func show(_ request: ShowRequest) async throws -> Data {
+        if let hook = lock.withLock({ showHook }), let data = try await hook(request) { return data }
+        guard request == .state else { throw CoreError.failed("The preview can't be shown a task.") }
+        return Data(#"{"recording":null,"learned":[],"max_minutes":10}"#.utf8)
     }
 
     public func phones(_ request: PhoneRequest) async throws -> Data {

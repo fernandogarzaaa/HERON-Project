@@ -42,6 +42,8 @@ reading keys and passwords in files.
 - A web page, a file or an email that Heron reads could trick it into doing harm,
   and nothing would stop to ask you. In every other mode Heron asks once it has read
   such content. This is the biggest risk.
+- A task you [showed Heron once](show-once.md) runs without asking, its practice run
+  too. In every other mode it asks before commands, sends and anything hard to undo.
 - Undo covers files Heron changed with its own tools and in your working folder. It
   can't bring back everything a command changed, or anything that was sent.
 - Turning the mode off doesn't undo what was changed while it was on. A command could

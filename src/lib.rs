@@ -111,6 +111,7 @@ pub mod service;
 pub mod server;
 pub mod server_tls;
 pub mod session_search;
+pub mod show;
 pub mod skills;
 mod shell_read;
 pub mod slips;
