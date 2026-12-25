@@ -7,6 +7,7 @@ On the phone you can:
 - call Heron or an agent and talk,
 - see who is working on what, and open it,
 - give the computer a new job, which goes on after you close the app,
+- bring a few bots together in one chat and watch them work it out,
 - answer what is waiting for you,
 - let Heron use your calendar, reminders, contacts and location, each only if you switch it on.
 
@@ -22,6 +23,20 @@ what it is really doing: at work, waiting for you, or at rest. Tap one to see it
   A look is the same at the Mac.
 - Allowing or refusing something earns nothing, and a day without jobs loses nothing.
 - Vibration can be switched off in Settings, and with Reduce Motion the lake is calm.
+
+## Several bots in one chat
+
+Tap "Bring bots together" on the lake, pick two to four of Heron and your agents, and say what they should do.
+They come to lily pads around Heron, turn to whoever has the word, and what each one says to the others stands
+above it. Tap one, or its name, to call it: your next message is for that bot, and it answers first. You can write
+while they work. "Read along" shows the whole chat with every bot's face. Teams you started at the Mac are there too.
+
+Heron gives out the roles, as described in [agent teams](agent-teams.md). Each one works
+with its own model. The folder and a separate copy of a project are chosen at the Mac.
+
+A team you start or write to from the phone is held to what a phone may do: every bot asks first, whatever the
+Mac's own mode and the phone ceiling are. When you write from the phone to a team that works on something from the
+Mac, this holds from the next bot's turn until that round of work ends.
 
 ## Another place
 
@@ -71,19 +86,29 @@ be allowed from a card; tapping one that needs you opens the question.
 - Swipe it away and it stays away until new work starts. "Show work that is going on" turns it off.
 - On iOS 18 or later it also shows on the Apple Watch.
 
-## Widgets
+## Widgets and Apple Watch
 
 - **The lake** (small): who needs you, how many work, or Heron asleep when all is quiet.
 - **Your team** (medium): up to three agents, and whether each needs you, works or rests.
-- **What needs you**: numbers only, for the Lock Screen.
+- **What needs you**: numbers only, for the Lock Screen and the watch face.
+- **The Watch app**: the lake, your team, what kind of question waits, and a talk with any agent.
 
 They never hold job titles, commands or file names. "Your team" has your agents' names; whether iOS covers those
-while the phone is locked is up to Settings, Face ID & Passcode. Nothing can be allowed from a widget: it
-opens the question in the app.
+while the phone is locked is up to Settings, Face ID & Passcode. Nothing can be allowed from a widget or the Watch: a
+widget opens the question in the app, and "Answer on iPhone" has the app show that question first when you open it.
+
+**Talk to Heron on the Watch.** Tap the microphone, or an agent under "Your team", and speak when it says "Listening".
+You and the agent take turns: when you pause, your words are sent, and the answer is spoken in that agent's voice. The
+button in the middle sends at once or stops an answer, the red one hangs up. "Goodbye" hangs up too. The Watch records each phrase and
+gives it to the iPhone, which turns it into words by itself and sends your computer only the words, as on a call. Both
+delete the sound right after. With the wrist down it doesn't listen; leaving the Watch app, or a minute without a word,
+ends the talk. When something needs your yes, the Watch says so, and you answer it on the iPhone. It needs the iPhone
+nearby, one earlier call there (so iOS has asked about speech recognition), and your computer in reach. It doesn't work
+with the demo.
 
 They show what the app last heard, from its own talks with the computer, from the numbers in a notification, and from
 the short moments iOS gives the app out of sight. After an hour without news they say "Open to update" and show no
-old numbers. Forgetting a computer or choosing another removes what they had.
+old numbers. The Watch talks to the iPhone only. Forgetting a computer or choosing another removes what they had.
 
 ## Which AI gets your words
 
@@ -229,8 +254,10 @@ simulator. For a real phone, put your team in `ios/Heron/Signing.local.xcconfig`
 DEVELOPMENT_TEAM = ABCDE12345
 ```
 
-The widgets and the cards (`HeronWidgets`) are built with it. What they show is in the `HeronGlance` part of
-`ios/HeronPhone`. On a real device they need an app ID with the app group: `.widgets` after the app's own.
+The widgets (`HeronWidgets`), the Watch app (`HeronWatch`) and its watch face widget (`HeronWatchWidgets`) are built
+with it, so Xcode needs the watchOS platform (Settings, Components). What they show is in the `HeronGlance` part of
+`ios/HeronPhone`. On a real device each needs an app ID with the app group: `.widgets`, `.watch` and `.watch.widgets`
+after the app's own.
 
 Before an upload to Apple, go through [app-review.md](../app-review.md).
 

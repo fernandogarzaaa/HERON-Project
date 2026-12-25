@@ -252,14 +252,10 @@ pub(super) fn send_message(st: &Arc<super::ServerState>, body: ChatBody, turn: T
         return Err(super::ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
     }
     if let Some(id) = body.session_id.as_deref().filter(|id| crate::team::is_team(&st.app.store, id)) {
-        // A team's bots run at the desktop's settings, which a phone's message may not use.
-        if phone {
-            return Err(super::ApiError(StatusCode::FORBIDDEN, "Write to a team at the Mac for now. From the phone you can write to Heron or to one agent.".into()));
-        }
-        return super::team::message(st, id, &message, shared);
+        return super::team::message(st, id, &message, shared, phone);
     }
     if phone && body.session_id.as_deref().is_some_and(|id| crate::team::is_member(&st.app.store, id)) {
-        return Err(super::bad("This belongs to a team. Write to the team's chat at the Mac."));
+        return Err(super::bad("This belongs to a team. Write in the team's chat."));
     }
     let from = if phone { crate::agent::Origin::Phone } else { crate::agent::Origin::User };
     let route = crate::agents::route_chat(&st.app.store, body.session_id.as_deref(), &message, body.agent.as_deref(), from).map_err(|e| {
