@@ -282,10 +282,12 @@ async fn repeating_a_known_fact_is_not_a_change() {
     assert!(b.all().is_empty(), "{:?}", b.all());
 }
 
+// Heron does not write skills on Windows.
+#[cfg(unix)]
 #[tokio::test]
-async fn skills_character_and_meeting_notes_are_taken_back() {
+async fn skills_are_taken_back() {
     let b = bench();
-    let (cfg, s) = (&b.ctx.cfg, &b.ctx.store);
+    let cfg = &b.ctx.cfg;
     let skill = |body: &str| json!({"name": "weekly-report", "description": "Write it", "instructions": body});
     b.call("save_skill", skill("Collect the numbers, then write one page.")).await.unwrap();
     b.call("save_skill", skill("Collect the numbers, then write two pages.")).await.unwrap();
@@ -295,7 +297,12 @@ async fn skills_character_and_meeting_notes_are_taken_back() {
     assert!(crate::skills::find(&cfg.skills_dir(), "weekly-report").unwrap().body.contains("one page"));
     assert!(b.undo(list[1].row.id).undone);
     assert!(crate::skills::find(&cfg.skills_dir(), "weekly-report").is_none());
+}
 
+#[tokio::test]
+async fn character_and_meeting_notes_are_taken_back() {
+    let b = bench();
+    let (cfg, s) = (&b.ctx.cfg, &b.ctx.store);
     let was = crate::persona::load(cfg);
     b.call("update_persona", json!({"persona": "You are Heron, a calm helper who answers in one sentence and likes ferries.", "what_changed": "shorter"})).await.unwrap();
     assert_ne!(crate::persona::load(cfg), was);

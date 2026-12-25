@@ -12,6 +12,7 @@ use super::voice::MAX_SPEAK_CHARS;
     use std::collections::VecDeque;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream};
 
+    mod artifacts;
     mod plugins;
 
     #[test]
