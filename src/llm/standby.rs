@@ -95,6 +95,13 @@ pub fn acting() -> Option<Acting> {
     RUN.try_with(|r| r.acting.lock().unwrap_or_else(|e| e.into_inner()).clone()).ok().flatten()
 }
 
+/// Do `work` as if `account` were answering in place of the chosen one.
+#[cfg(test)]
+pub fn standing_in<T>(account: &str, model: &str, work: impl FnOnce() -> T) -> T {
+    let acting = Acting { account: account.into(), model: model.into(), why: String::new(), identity: Default::default() };
+    RUN.sync_scope(Run { rule: Rule::default(), acting: Mutex::new(Some(acting)), shared: Mutex::default() }, work)
+}
+
 /// The answering account's `(provider, cli_version)`, for the activity log.
 pub(super) fn identity() -> Option<(String, String)> {
     acting().map(|a| a.identity)

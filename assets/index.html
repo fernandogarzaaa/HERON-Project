@@ -768,7 +768,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 
   <section class="view page" id="v-awareness" hidden><div class="col">
     <h2>Awareness</h2>
-    <p>While Heron is open, it quietly watches your working folder so it already knows what you are in the middle of. It sees file names and times, never what is inside, and never passwords or key files. Everything it notices stays on this computer.</p>
+    <p>While Heron is open, it quietly watches your working folder so it already knows what you are in the middle of. It sees file names and times, never what is inside, and never passwords or key files. What it notices stays on this computer, unless you turn on an option below that says it uses your AI model.</p>
     <div class="choices">
       <label><input type="checkbox" id="aw-pause"><div><b>Pause everything Heron does on its own</b><span>Reminders, watches, suggestions and background checks all stop until you switch this off. From your phone, send /pause or /resume.</span></div></label>
       <label><input type="checkbox" id="aw-on"><div><b>Watch my folder in the background</b><span id="aw-ws"></span></div></label>
@@ -890,7 +890,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 
   <section class="view page" id="v-settings" hidden><div class="col">
     <h2>Settings</h2>
-    <p>Heron runs on this computer. The only thing that leaves it is what you send to the AI model you choose here.</p>
+    <p>Heron runs on this computer. What leaves it is what you send to the AI model you choose here and, when Heron looks something up on the web, the search words and the addresses of the pages it reads. Web lookups can be turned off under Abilities.</p>
     <div class="jump" id="set-jump" role="group" aria-label="Jump to a section"><button data-to="model">AI model</button><button data-to="persona">Personality</button><button data-to="mode">Permissions</button><button data-to="tools">Abilities</button><button data-to="apps">Apps</button><button data-to="phone">Phone</button><button data-to="memory">Memory and files</button></div>
     <form id="settings">
       <section class="sec" id="set-model">
@@ -1282,6 +1282,8 @@ async function openSession(id) {
     if (OWN_RUN[s.origin]) { const m = s.messages.find(m => m.role === 'user'), end = m && /^\[(Scheduled job|You are)/.test(m.content || '') ? m.content.indexOf(']\n\n') : -1; if (end > 0) m.content = m.content.slice(end + 3); }
     waits = s.waiting || []; renderWaits(); loadCopy();
     renderHistory(s.messages); setReadOnly(s.origin === 'schedule' || s.origin === 'automation');
+    // Heron is still replying here (the page was reloaded, or opened while a reply ran): show it, with Stop and anything it asks.
+    if (s.busy && !readOnly) { rejoin(id); refreshSessions(); document.body.classList.remove('nav-open'); return; }
     if (s.interrupted && !readOnly) { const t = newTurn(); t.note('This reply was cut short before Heron finished.'); const b = el('button', 'btn quiet', 'Continue from here'); b.onclick = () => { t.el.remove(); send('Continue from where you left off.'); }; t.el.append(b); scroll(true); } }
   catch (e) { current = null; setReadOnly(false); showEmpty(); }
   refreshSessions(); document.body.classList.remove('nav-open'); (readOnly ? $('#ro-new') : input).focus();
@@ -1475,18 +1477,34 @@ input.addEventListener('paste', e => { if (e.clipboardData.files.length) { e.pre
 const takeShares = () => { const taken = shares; shares = []; renderShares(); return taken; };
 // Joins the run a team is already on, from now on.
 const follow = id => watch(signal => fetch('/api/events', { signal, headers: { 'x-heron-token': token || '' } }), id);
+// The same for one ordinary conversation whose reply is already under way.
+let rejoins = 0;
+const rejoin = id => watch(signal => fetch('/api/events', { signal, headers: { 'x-heron-token': token || '' } }), null, id, true);
+// Heron runs nothing until its risk notice is accepted. Shown where the refused message was sent.
+async function showRiskNotice(turn) {
+  try {
+    const n = await api('/risk-notice'), box = el('div', 'ask'); box.setAttribute('role', 'alertdialog'); box.setAttribute('aria-label', 'Before Heron does anything');
+    const text = el('pre', '', n.text); text.style.cssText = 'white-space:pre-wrap;max-height:40vh;overflow:auto;font:inherit'; text.tabIndex = 0;
+    const row = el('div', 'row'), go = el('button', 'btn', 'I have read this and accept');
+    go.onclick = async () => { go.disabled = true; try { await api('/risk-notice', { method: 'POST', body: { version: n.version } }); box.remove(); turn.note('Accepted. Send your message again.'); refreshState(); input.focus(); } catch (e) { go.disabled = false; turn.fail(e.message); } };
+    row.append(go); box.append(el('h3', '', 'Before Heron does anything'), el('p', 'why', 'Heron can change files and run commands on this computer. Read what that means, then accept to go on.'), text, row); turn.el.append(box); scroll(true); text.focus();
+  } catch (e) { turn.fail('Heron’s risk notice has to be accepted first, and it could not be loaded: ' + e.message); }
+}
 // Shows one run as it streams. `only`: the stream carries every conversation, and this one is meant.
 // `next`: the same, for the reply to a message that waited in that conversation.
-async function watch(open, only, next) {
+async function watch(open, only, next, joined) {
   let turn = newTurn(); const waiting = thinking(); turn.el.append(waiting); scroll(true); setBusy(true);
-  const requestCtl = new AbortController(); abortCtl = requestCtl; let finished = false, answered = false, stopped = false, begun = !next, seq = 0; const asked = new Set();
+  const requestCtl = new AbortController(); abortCtl = requestCtl; let finished = false, answered = false, stopped = false, begun = !next || !!joined, seq = 0, dropped = false; const asked = new Set();
   try {
     const res = await open(requestCtl.signal);
     // It may have ended between reading the conversation and listening to it.
     if (only && !(await loadTeam(only, true))?.busy) { requestCtl.abort(); waiting.remove(); if (abortCtl === requestCtl) { abortCtl = null; setBusy(false); } renderHistory((await api('/sessions/' + only)).messages); return; }
     if (only) { const m = team.members[team.turn]; if (m) { m.state = 'working'; if (team.turn_text) turn.text(team.turn_text, true); $('span', waiting).textContent = `${m.name} is working…`; renderTeam(); }
       for (const a of (await api('/approvals/live')).filter(a => a.session_id === only)) { asked.add(a.id); waiting.remove(); turn.ask(a); teamWaits(a.bot, true); } }
-    if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.error || `Request failed (${res.status})`); }
+    if (!res.ok) { const d = await res.json().catch(() => ({})); if (d.error === 'risk_notice_not_accepted') { waiting.remove(); turn.done(); await showRiskNotice(turn); finished = true; throw Object.assign(new Error(''), { name: 'AbortError' }); } throw new Error(d.message || d.error || `Request failed (${res.status})`); }
+    // Joining a reply that is under way: it may have ended meanwhile, and what it asked before is shown again.
+    if (joined) { const s = await api('/sessions/' + next); if (!s.busy) { requestCtl.abort(); waiting.remove(); turn.el.remove(); if (abortCtl === requestCtl) { abortCtl = null; setBusy(false); } if (current === next) renderHistory(s.messages); return; }
+      for (const a of (await api('/approvals/live')).filter(a => a.session_id === next)) { asked.add(a.id); waiting.remove(); turn.ask(a); } }
     const reader = res.body.getReader(), dec = new TextDecoder(); let buf = '';
     const maxSseFrameChars = 4 * 1024 * 1024;
     for (;;) {
@@ -1498,7 +1516,10 @@ async function watch(open, only, next) {
         if (i > maxSseFrameChars) throw new Error('Heron sent an oversized chat event.');
         const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
         const data = chunk.split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5).trim()).join(''); if (!data) continue;
-        const ev = JSON.parse(data); if (only && (ev.session_id !== only || ev.seq <= team?.joined) || next && ev.session_id !== next) continue;
+        const ev = JSON.parse(data);
+        // The stream fell behind and was closed by Heron: pick the reply up again below.
+        if (ev.type === 'resync') { dropped = !only; requestCtl.abort(); break; }
+        if (only && (ev.session_id !== only || ev.seq <= team?.joined) || next && ev.session_id !== next) continue;
         if (ev.seq) seq = ev.seq;
         if (ev.type === 'waiting') { waits = ev.waiting; renderWaits(); if (!begun && !waits.some(w => !w.held)) { requestCtl.abort(); break; } continue; }
         waiting.remove(); begun = true;
@@ -1528,7 +1549,8 @@ async function watch(open, only, next) {
       }
       if (buf.length > maxSseFrameChars) throw new Error('Heron sent an oversized chat event.');
     }
-    if (!finished) { turn.done(); turn.note('The connection to Heron closed before the reply finished.'); }
+    if (!finished && !only && current && !team) dropped = true;
+    else if (!finished) { turn.done(); turn.note('The connection to Heron closed before the reply finished.'); }
   } catch (e) {
     // Also abort the underlying fetch on parse/size failures, so the
     // server's response-owned drop guard cancels the abandoned run.
@@ -1546,6 +1568,12 @@ async function watch(open, only, next) {
     abortCtl = null;
     setBusy(false); refreshState().catch(() => {}); input.focus();
     if (!turn.el.childElementCount) turn.el.remove();
+    // The stream ended but the reply may not have: listen again while Heron is still at it, otherwise show what it wrote.
+    if (dropped && current && !team) { const id = current, s = await api('/sessions/' + id).catch(() => null); turn.done();
+      if (s && current === id && s.busy && rejoins++ < 5) return rejoin(id);
+      if (s && current === id && !s.busy) { rejoins = 0; renderHistory(s.messages); await loadWaits(); await loadCopy(); return; }
+      newTurn().note('The connection to Heron closed before the reply finished.'); }
+    else if (finished) rejoins = 0;
     // Heron goes on by itself with the next message that waits, unless this reply was stopped or failed.
     if (!team && current && begun && !stopped && seq && waits.some(w => !w.held)) return watch(signal => listen(signal, seq), null, current);
     await loadWaits(); await loadCopy();

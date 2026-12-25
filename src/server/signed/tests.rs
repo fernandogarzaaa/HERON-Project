@@ -452,6 +452,27 @@ async fn a_card_names_what_is_lost_installed_or_sent() {
 
 /// From a conversation begun on the phone, where only the owner's own yes opens the riskiest work.
 #[tokio::test]
+async fn a_card_names_the_account_of_a_sign_in_or_says_it_is_not_known() {
+    let mac = mac(vec![], |_| {}).await;
+    let cfg = mac.st.app.cfg();
+    cfg.enroll_test_vault();
+    let site = crate::login_broker::Origin::parse("https://shop.example").unwrap();
+    let login = |username: &str| crate::login_vault::NewLogin { label: "Shop".into(), named: true, site: site.clone(), username: username.to_string().into(), password: "made-up-pass".to_string().into() };
+    let first = crate::login_vault::add(&cfg, login("ada.work@example.com")).unwrap();
+    let (phone, _) = trusted(&mac).await;
+    let ask = async |id: &str| {
+        let waiting = park(&mac, "browser_sign_in", json!({"login": id, "site": "https://shop.example"}), false);
+        let card = read(&card(&phone, waiting).await);
+        assert!(!serde_json::to_string(&card).unwrap().contains("made-up-pass"));
+        card.warnings.last().unwrap().clone()
+    };
+    assert_eq!(ask(first.as_str()).await, "The account is ada\u{2026}@example.com.");
+    crate::login_vault::add(&cfg, login("ada.home@example.com")).unwrap();
+    assert_eq!(ask(first.as_str()).await, "The account is ada.work@example.com.", "two there start alike");
+    assert_eq!(ask("gone").await, "Heron can't tell which account this login is for.");
+}
+
+#[tokio::test]
 async fn a_signature_also_allows_deletes_and_later_work_in_a_phones_conversation() {
     let later = ScriptedLlm::tool_call("schedule_add", json!({"when": "daily 09:00", "prompt": "say hello"}));
     let mac = mac(vec![shell(DELETE), later, Message::assistant("Done.")], |_| {}).await;
