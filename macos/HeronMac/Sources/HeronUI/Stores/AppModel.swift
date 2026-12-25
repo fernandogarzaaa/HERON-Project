@@ -163,6 +163,8 @@ public final class AppModel {
     /// "Find your way around" is open.
     public var showsWayAround = false { didSet { if showsWayAround { preferences.sawWayAround = true } } }
     public private(set) var hasBootstrapped = false
+    /// The core did not answer when the app opened, so whether setup is needed is not known yet.
+    private var startUnread = false
     /// "Run setup again" (Settings › General): the setup steps show over the main window for someone already onboarded.
     /// The core's `onboarded` flag is not touched, so quitting mid-way leaves nothing half-reset.
     public private(set) var isRerunningSetup = false
@@ -397,15 +399,22 @@ public final class AppModel {
         // due jobs as soon as it starts, and the stream carries only events after it opens.
         startEvents()
         async let loadedPersona: Void = persona.load()
-        do {
-            state = try await client.state()
-            needsFirstRun = !(state?.onboarded ?? false)
-            showsRiskNoticeSheet = !needsFirstRun && !(state?.riskNoticeAccepted ?? true)
-        } catch {
-            needsFirstRun = false
-        }
+        state = try? await client.state()
+        startUnread = state == nil
+        chooseFirstScreen()
         await loadedPersona
         hasBootstrapped = true
+        await loadFirstScreen()
+    }
+
+    /// Setup on a new computer, the risk notice after an update that changed it, or else the main window. The main window
+    /// too while the core has not answered: it shows what happened to the core.
+    private func chooseFirstScreen() {
+        needsFirstRun = !(state?.onboarded ?? true)
+        showsRiskNoticeSheet = !needsFirstRun && !(state?.riskNoticeAccepted ?? true)
+    }
+
+    private func loadFirstScreen() async {
         await keepWorking.load()
         if state != nil, !needsFirstRun, !showsRiskNoticeSheet, !preferences.sawWayAround { showsWayAround = true }
         if needsFirstRun {
@@ -515,7 +524,18 @@ public final class AppModel {
     }
 
     public func refreshState() async {
-        if let s = try? await client.state() { state = s }
+        guard let s = try? await client.state() else { return }
+        state = s
+        guard startUnread else { return }
+        // The first answer of a core that was not up when the app opened.
+        startUnread = false
+        chooseFirstScreen()
+        await loadFirstScreen()
+    }
+
+    /// The core runs, or runs again. An app that opened without it now shows what it would have shown.
+    public func coreAnswers() async {
+        if startUnread { await refreshState() }
     }
 
     public func startEvents() {

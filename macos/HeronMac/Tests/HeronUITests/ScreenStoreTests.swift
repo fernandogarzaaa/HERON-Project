@@ -1104,6 +1104,19 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertEqual(model.selection, .today)
     }
 
+    func testSetupStartsWhenTheCoreAnswersLate() async throws {
+        let client = PreviewCoreClient()
+        client.failNextStateRead(with: .coreStopped(details: "stopped while starting"))
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()),
+                             userFirstName: "Sam", now: { self.now })
+        await model.bootstrap()
+        model.stopEvents()
+        XCTAssertFalse(model.showsSetup, "nobody knows yet")
+        await model.coreAnswers()
+        XCTAssertTrue(model.showsSetup)
+        XCTAssertNotNil(model.state)
+    }
+
     func testClosingSetupAgainLeavesEverythingAsItWas() async throws {
         let client = try await makeClient()
         try await client.setOnboarded()
