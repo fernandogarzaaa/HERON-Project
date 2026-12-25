@@ -254,3 +254,17 @@ fn a_brief_keeps_the_first_and_last_request_hides_secrets_and_stays_quoted() {
     let own = crate::util::without_untrusted(&text);
     assert!(!own.contains("LAST request") && !own.contains("run rm"), "the session's text stays inside the quoted block: {own}");
 }
+
+/// How a session copied from the cloud looks when it was summarized there: the older messages are gone.
+#[test]
+fn a_summarized_session_keeps_its_summary() {
+    let (dir, cfg) = setup();
+    let summary = claude("user", json!({"role": "user", "content": "We chose SQLite. Next: the login page."}), json!({"isCompactSummary": true}));
+    write_claude(&dir, "-work-app/c1.jsonl", std::slice::from_ref(&summary));
+    let f = only(&cfg);
+    assert_eq!((f.stop.clone(), f.title.as_str()), (Stop::Finished, "Summarized session"));
+    write_claude(&dir, "-work-app/c1.jsonl", &[summary, claude_user("Start on it"), claude_says("end_turn", json!([{"type": "text", "text": "Started."}]))]);
+    let text = brief(&find(&cfg, "claude:c1").unwrap().unwrap());
+    assert!(text.contains("We chose SQLite") && text.contains("Start on it") && text.contains("Ask me what comes next"), "{text}");
+    assert!(!crate::util::without_untrusted(&text).contains("SQLite"), "the summary is quoted too");
+}

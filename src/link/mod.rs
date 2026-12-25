@@ -158,7 +158,8 @@ impl LinkState {
             }
         }
         if let Some(t) = talking.as_mut().filter(|t| t.chosen == chosen && now.saturating_sub(t.at_ms) <= IDLE_SECS * 1_000) {
-            let waited = std::mem::take(&mut t.called) && input.utterance.start.saturating_sub(t.at_ms) <= addressing::FOLLOW_UP_MS;
+            // While another app plays sound the next words may be a video's: the name is needed again.
+            let waited = !input.others_playing && std::mem::take(&mut t.called) && input.utterance.start.saturating_sub(t.at_ms) <= addressing::FOLLOW_UP_MS;
             // The agent may have been removed since.
             if let Ok(id) = resolve_agent(store, Some(&t.agent_id)) {
                 if waited && input.source == Source::Desk {
@@ -248,6 +249,10 @@ struct WireUtterance {
     last_playback_end_ms: Option<i64>,
     heron_speaking: bool,
     #[serde(default)]
+    overlaps_playback: bool,
+    #[serde(default)]
+    others_playing: bool,
+    #[serde(default)]
     evidence: Option<WireEvidence>,
     #[serde(default)]
     call: bool,
@@ -309,6 +314,8 @@ pub fn parse_utterance(body: &Value) -> std::result::Result<UtteranceInput, Stri
         utterance: Span { start: wire.utterance.start_ms, end: wire.utterance.end_ms },
         last_playback_end_ms: wire.last_playback_end_ms,
         heron_speaking: wire.heron_speaking,
+        overlaps_playback: wire.overlaps_playback,
+        others_playing: wire.others_playing,
         evidence,
         // Hands-free words are never a call.
         manner: if source == Source::Talk { Manner { call: wire.call, interrupted: wire.interrupted, screen } } else { Manner::default() },
@@ -992,6 +999,13 @@ mod tests {
         assert_eq!(hear("Mango?", 200_000).0, mango);
         assert_eq!(hear("what is the time", 210_001).1, Screened::Dropped(Dropped::Unaddressed), "too late");
         assert_eq!(hear("Mango, stop", 220_000).1, Screened::Stop(Stop::Stop));
+        // While a video plays, the words after the name alone may be its own. The owner says the name again, or waits for quiet.
+        assert_eq!(hear("Mango?", 300_000).0, mango);
+        let mut video = heard(Source::Desk, "open the door", 302_000);
+        video.others_playing = true;
+        let video = link.direct(&store, &cfg, video).unwrap();
+        assert_eq!(screen_utterance(&store, &cfg, &played, &video).unwrap(), Screened::Dropped(Dropped::Unaddressed));
+        assert_eq!(hear("what is the time", 304_000).1, Screened::Forward("what is the time".into()));
     }
 
     #[test]

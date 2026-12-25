@@ -388,18 +388,24 @@ impl Store {
     pub fn remove_schedule(&self, id: i64) -> Result<bool> {
         let mut db = self.db();
         let tx = db.transaction()?;
+        let removed = self.remove_schedule_in(&tx, id)?;
+        crate::changes::row_deleted(&tx, crate::store::RowTable::Schedules, id)?;
+        tx.commit()?;
+        Ok(removed)
+    }
+
+    /// Delete the job and everything that belongs to it, except what the undo list holds about it.
+    pub(super) fn remove_schedule_in(&self, tx: &rusqlite::Transaction, id: i64) -> Result<bool> {
         tx.execute("DELETE FROM runs WHERE schedule_id=?", [id])?;
         // The next job made may get this id.
         tx.execute("DELETE FROM kv WHERE k=?", [phone_paused(id)])?;
         let ready = tx.prepare("SELECT e.id FROM trigger_receipts r JOIN executions e ON e.id=r.execution_id WHERE r.trigger_id=? AND e.phase='ready'")?.query_map([id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        for execution in ready { self.cancel_execution_in(&tx, &execution)?; }
+        for execution in ready { self.cancel_execution_in(tx, &execution)?; }
         tx.execute("DELETE FROM trigger_receipts WHERE trigger_id=?", [id])?;
-        drop_hooks_of(&tx, id)?;
+        drop_hooks_of(tx, id)?;
         // A later job can get this number, and would show these runs as its own. They stay in the list of
         // what ran, but belong to no job.
         tx.execute("UPDATE job_runs SET schedule_id=-id WHERE schedule_id=?", [id])?;
-        let removed = tx.execute("DELETE FROM schedules WHERE id=?", [id])? > 0;
-        tx.commit()?;
-        Ok(removed)
+        Ok(tx.execute("DELETE FROM schedules WHERE id=?", [id])? > 0)
     }
 }

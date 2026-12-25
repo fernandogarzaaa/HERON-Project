@@ -126,10 +126,11 @@ async fn open(st: &Arc<super::ServerState>) -> Result<(u16, String)> {
     };
     let port = listener.local_addr()?.port();
     phones::set_port(&st.app.store, port)?;
-    super::note_bound_port(port);
+    let bound = super::BoundPort::note(port);
     let served = crate::server_tls::served(crate::server_tls::TlsListener::new(listener, tls.acceptor)?);
     let router = router(st.clone());
     let task = tokio::spawn(async move {
+        let _bound = bound;
         if let Err(e) = axum::serve(served, router.into_make_service()).await {
             eprintln!("heron: the door for phones closed: {e:#}");
         }
