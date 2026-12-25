@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: opening a bot connection now gives up after 20 seconds if the other side never finishes, including the first connect and the secure handshake. A silent peer used to be able to hold the connection with no end.
 - Ready-made jobs, and jobs and bots you can share. The new **Jobs** page (Mac app and browser) has nine jobs to start as they are, next to the tasks you showed Heron. **Share** saves a job or a bot as a file, without its account, permissions or memories; you see and change everything in it first, and Heron takes out what looks personal. A file from someone else shows every step before you add it, allows nothing, and is marked wherever it is used: Heron asks there before every change, command and message, and before it first looks in your memories, mail or other folders. See [docs/features/share.md](docs/features/share.md).
 - A command with a bare pattern such as `*.txt` asks first when the folder holds a file whose name begins with `-`. Patterns with a folder in front, such as `src/*.txt`, are unchanged.
 - Ask your files. Pick folders, and Heron answers from the PDF, Word, slide, spreadsheet and text files in them. Each thing it takes from a file has a number that opens the passage, with the file and page. The index stays on your computer, files that look like they hold passwords or keys are left out and listed, and the passages used in an answer go to your AI model (docs/features/ask-my-files.md).
