@@ -117,7 +117,7 @@ struct Around: ViewModifier {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Who reads what you write").font(Look.panelTitle)
                 Text("What you write and say to your agents goes to your computer. Your computer sends it on to \(names), whose AI writes the answers.")
-                Text("What your agents read for you, such as files or mail, goes there too. You chose this AI on your computer, and you can change it there.").font(.subheadline).foregroundStyle(Look.ink2)
+                Text("What your agents read for you, such as files or mail, goes there too. You chose this AI on your computer, and you can change it there. AI use runs on your own provider account, and \(AppName.text) includes no AI credits.").font(.subheadline).foregroundStyle(Look.ink2)
                 Link("Privacy policy", destination: Web.privacy).font(.subheadline)
                 Button("Allow") { model.allowAI() }.buttonStyle(WideButton())
                 Button("Not now") { model.asksAI = false }.buttonStyle(WideButton(quiet: true))
