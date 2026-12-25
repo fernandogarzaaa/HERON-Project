@@ -609,7 +609,7 @@ const MOVES: &[&str] = &[
     // What the owner made or chose.
     "deny_rules", "deny_rules_last_good", "deny_rules_damaged", "paused", "onboarded", "named_agents", "model_accounts", "heron_look", "place", "watch:", "spending_",
     // How far a job has read, and what was already said or counted.
-    "account_limit:", "alert:", "axiom:", "bg_tokens:", "daemon:", "evolution-memory:", "hermes_proposals", "observer_last", "proactive_", "reflect_last",
+    "account_limit:", "alert:", "axiom:", "bg_tokens:", "daemon:", "evolution-memory:", "gap:", "hermes_proposals", "observer_last", "proactive_", "reflect_last",
     "skill_check:", "sources_last", "trigger_cursor:", "trigger_cursor_v2:",
 ];
 /// Names that only tests use.

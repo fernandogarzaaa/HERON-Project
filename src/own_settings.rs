@@ -138,6 +138,17 @@ const KEPT: &[(&[&str], &str)] = &[
     (&["password", "passwords", "logins"], "Saved logins: Settings › Permissions."),
 ];
 
+/// The settings that only need switching on: their name here and what they do.
+pub(crate) fn switched_off(cfg: &Config, store: &Store) -> Vec<(&'static str, &'static str)> {
+    let now = Now { cfg, store, session: "", mode: String::new() };
+    let off = |s: &&Setting| match s.kind {
+        Kind::OnOff => (s.now)(&now) == json!(false),
+        Kind::Steps(steps) => s.key == "proactive" && (s.now)(&now).as_str() == steps.first().copied(),
+        _ => false,
+    };
+    SETTINGS.iter().filter(off).map(|s| (s.key, s.what)).collect()
+}
+
 fn on_cli(cfg: &Config) -> bool {
     crate::cli_llm::spec_for(&cfg.llm.provider).is_some()
 }

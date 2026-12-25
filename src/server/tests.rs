@@ -3639,6 +3639,40 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.send("POST", "/awareness", json!({"sources": ["bot"]})).await.status, 400, "a bot's offers are not a source to switch on");
     }
 
+    /// A change to Heron's own code is made in a copy of it, and the code itself stays as it is.
+    #[tokio::test]
+    async fn an_approved_change_to_herons_code_works_in_its_own_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("heron-code");
+        crate::proactive::code::tests::checkout(&repo, crate::util::now_ts());
+        let write = ScriptedLlm::tool_call("write_file", json!({"path": "ics.txt", "content": "new"}));
+        let h = harness(scripted(vec![write, Message::assistant("Done.")]), true, |c| {
+            c.evolution.repo_path = repo.display().to_string();
+            c.agent.copies_dir = dir.path().join("copies").display().to_string();
+        })
+        .await;
+        let mut events = h.app.events.subscribe(None);
+        let id = crate::proactive::offer::save_own_code(&h.app.store, "s1", "Teach Heron to export a calendar", "No ics writer.", "Add an ics writer.", crate::util::now_ts()).unwrap();
+        let approved = h.json("POST", &format!("/suggestions/{id}"), json!({"action": "approve"})).await;
+        let sid = approved["session_id"].as_str().unwrap();
+        let copy = crate::project_copy::of(&h.app.store, sid).unwrap().expect("its own copy");
+        let ask = next_of(&mut events, "approval").await;
+        assert_eq!(ask["tool"], "write_file", "work there still asks");
+        h.json("POST", "/approve", json!({"id": ask["id"], "decision": "once"})).await;
+        next_of(&mut events, "done").await;
+        assert!(copy.path.join("ics.txt").exists() && !repo.join("ics.txt").exists());
+        let first = h.app.store.load_messages(sid).unwrap().into_iter().find(|m| m.role == "user").unwrap();
+        assert!(first.text().starts_with("[The working folder is your own copy of Heron's source code."));
+    }
+
+    #[tokio::test]
+    async fn a_missing_code_folder_leaves_the_offer_open() {
+        let h = harness(scripted(vec![]), true, |c| c.evolution.repo_path = "/nowhere/heron".into()).await;
+        let id = crate::proactive::offer::save_own_code(&h.app.store, "s1", "Teach Heron to export a calendar", "No ics writer.", "Add an ics writer.", crate::util::now_ts()).unwrap();
+        assert_eq!(h.send("POST", &format!("/suggestions/{id}"), json!({"action": "approve"})).await.status, 400);
+        assert_eq!(h.app.store.get_card(id).unwrap().status, "new");
+    }
+
     #[tokio::test]
     async fn card_answers_accept_snooze_dismiss_and_expiry() {
         let h = harness(scripted(vec![]), true, |_| {}).await;

@@ -791,7 +791,7 @@ impl Agent {
             if !shared_room {
                 blocks.push(PromptBlock {
                     source: PromptSource::BaseInstructions,
-                    text: "# Yourself\nYou know what you are and can change how you are set up. `describe_self` says which model answers, what you run on, what is connected and what is off. `my_settings` reads every setting and changes it when the user asks. Look before you say you don't know or can't, and when something is switched off, say so and offer to switch it on.\n".into(),
+                    text: "# Yourself\nYou know what you are and can change how you are set up. `describe_self` says which model answers, what you run on, what is connected and what is off. `my_settings` reads every setting and changes it when the user asks. Look before you say you don't know or can't, and when something is switched off, say so and offer to switch it on. When you can't do what the user wants because something is missing, call `request_evolution` before you say no: it remembers the gap and tells you what would close it. Then say what is missing and offer that one step.\n".into(),
                 });
             }
             if let Ok(Some(agent)) = crate::agents::bound_agent(&self.store, &session.id) {
@@ -1627,6 +1627,7 @@ impl Agent {
                     || fetched
                     || (name == crate::browser::page_check::TOOL && crate::browser::page_check::shows_outside_content(&args))
                     || crate::vm::shell_output_is_untrusted(name, ctx.cfg.agent.shell_target())
+                    || (name == "request_evolution" && crate::evolution::tool::shows_research(&raw))
                     || (name == "upcoming_events" && crate::sources::upcoming_listing_is_untrusted(&raw))
                     || (name == "task_list" && crate::tools::personal::lists_outside_tasks(&raw))
                     || (name == "use_skill" && crate::plugins::is_outside_method(&raw))

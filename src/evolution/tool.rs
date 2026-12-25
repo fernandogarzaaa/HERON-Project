@@ -4,6 +4,7 @@
 
 use crate::evolution::engine::GapSpec;
 use crate::evolution::research::{self, EvolutionResearcher, ResearchReference};
+use crate::evolution::ways::{self, Ways};
 use crate::evolution::worktree;
 use crate::evolution::{engine, signals, EvolutionPaths};
 use crate::permissions::Effect;
@@ -15,11 +16,12 @@ use serde_json::{json, Value};
 pub fn tool() -> FnTool {
     FnTool {
         name: "request_evolution",
-        description: "Ask to grow a capability Heron does not have. Records the gap, researches references as outside content, and drafts an evolution the owner accepts on this Mac. Does not edit Heron's code or loosen its rules.",
+        description: "Call this when you cannot do what the user wants because something is missing. It remembers the gap and answers with what would close it: a setting that is off, a plugin, an app to connect, a skill to write. When none of those fits and the user wants it, call it again with `code_change` to offer a change to Heron's own code, which they approve and review. It changes nothing by itself.",
         parameters: crate::tools::schema(
             json!({
                 "capability": {"type": "string", "description": "What Heron cannot do yet"},
                 "why": {"type": "string", "description": "What was tried and what is missing"},
+                "code_change": {"type": "string", "description": "Only after nothing else fits: what to change in Heron's own code, complete enough for another agent to do it. The user reads it on the card."},
                 "references": {"type": "array", "description": "Sources already found. Each is stored as outside content.", "items": {"type": "object", "properties": {"title": {"type": "string"}, "url": {"type": "string"}, "summary": {"type": "string"}}, "required": ["title", "url"]}},
                 "patch": {"type": "string", "description": "Optional unified diff. The security fence still judges it."}
             }),
@@ -27,6 +29,9 @@ pub fn tool() -> FnTool {
         ),
         summary: |args| args.get("capability").and_then(|v| v.as_str()).unwrap_or("capability").to_string(),
         risk: |args, ctx| {
+            if !drafts(args) {
+                return Effect::LocalStateWrite;
+            }
             let has_refs = args.get("references").and_then(|v| v.as_array()).is_some_and(|rows| !rows.is_empty());
             if executes_model_patch(ctx) {
                 Effect::Privileged
@@ -36,11 +41,62 @@ pub fn tool() -> FnTool {
                 Effect::LocalStateWrite
             }
         },
-        detail: Some(|args, _| format!("Draft an evolution for \"{}\". Heron will not change its code until you accept it on this Mac.", args.get("capability").and_then(|v| v.as_str()).unwrap_or(""))),
-        untrusted: true,
+        detail: Some(|args, _| format!("Look for a way to \"{}\". Heron will not change its code until you approve and review it.", args.get("capability").and_then(|v| v.as_str()).unwrap_or(""))),
+        // Only a draft's research is outside content: `shows_research` tells.
+        untrusted: false,
         target: None,
         run: |args, ctx| Box::pin(run(args, ctx)),
     }
+}
+
+/// A call with a patch or sources goes to the drafting pipeline. Any other looks for a way.
+fn drafts(args: &Value) -> bool {
+    args.get("patch").and_then(|v| v.as_str()).is_some_and(|p| !p.trim().is_empty()) || parse_references(args).is_some()
+}
+
+/// Whether the answer holds sources from outside.
+pub fn shows_research(text: &str) -> bool {
+    text.contains("<untrusted_content")
+}
+
+/// What would close the gap, for the model to tell the user.
+fn answer(ctx: &ToolCtx, capability: &str, ways: &Ways, times: i64) -> String {
+    let mut text = format!("Remembered that you can't yet: {capability}.");
+    if times > 1 {
+        text.push_str(&format!(" It has come up {times} times."));
+    }
+    if !ways.ready.is_empty() {
+        text.push_str(&format!("\n\nAlready here and may do it, so try first: {}.", ways.ready.join(", ")));
+    }
+    if !ways.steps.is_empty() {
+        text.push_str(&format!("\n\nWhat might add it:\n- {}", ways.steps.join("\n- ")));
+    }
+    text.push_str("\n\nThese are matched by words, so leave out what does not fit. If your own tools can do it in steps, do it, then offer to keep the steps with `save_skill`. ");
+    text.push_str(match checkout(ctx) {
+        Some(_) => "If nothing fits and the user wants it, call this again with `code_change`. ",
+        None => "Otherwise it needs a change to Heron's own code, which can't be offered: no copy of that code is set on this computer ([evolution] repo_path in config.toml). ",
+    });
+    text.push_str("Tell the user in plain words what is missing and the one step you would take.");
+    text
+}
+
+/// The copy of Heron's code changes are offered against.
+fn checkout(ctx: &ToolCtx) -> Option<&str> {
+    let repo = ctx.cfg.evolution.repo_path.trim();
+    (!repo.is_empty() && std::path::Path::new(repo).join(".git").exists()).then_some(repo)
+}
+
+fn offer_change(ctx: &ToolCtx, args: &Value, capability: &str, why: &str, change: &str) -> Result<String> {
+    if !owner_requested(ctx, args) || ctx.store.kv_get(&format!("tainted:{}", ctx.session_id)).is_some() {
+        return Err(anyhow!("a change to Heron's own code is offered only when the user asks for it in their own conversation, with nothing from outside in it"));
+    }
+    if checkout(ctx).is_none() {
+        return Err(anyhow!("no copy of Heron's code is set on this computer ([evolution] repo_path in config.toml), so a change can't be offered"));
+    }
+    let brief = format!("Heron can't do this yet: {capability}\nWhy: {why}\n\n{}", change.trim());
+    let title = format!("Teach Heron to {}", crate::util::preview(capability, 60));
+    let id = crate::proactive::offer::save_own_code(&ctx.store, &ctx.session_id, &title, &crate::util::preview(why, 180), &brief, crate::util::now_ts())?;
+    Ok(format!("Offered as suggestion #{id}. Nothing starts until the user approves it on the card. The work is then done in a separate copy of Heron's code, and they review it before it goes anywhere. The Heron that is running does not change."))
 }
 
 fn run<'a>(args: &'a Value, ctx: &'a ToolCtx) -> BoxFuture<'a, Result<String>> {
@@ -49,7 +105,7 @@ fn run<'a>(args: &'a Value, ctx: &'a ToolCtx) -> BoxFuture<'a, Result<String>> {
     Box::pin(async move {
         let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::SelfEvolution, &crate::capability_gate::target_of("request_evolution", &args), &ctx)?;
         permit.ensure(crate::capability_gate::ActionKind::SelfEvolution)?;
-        let capability = arg_str(&args, "capability")?.trim().to_string();
+        let capability = arg_str(&args, "capability")?.split_whitespace().collect::<Vec<_>>().join(" ");
         let why = arg_str(&args, "why")?.trim().to_string();
         if capability.is_empty() || why.is_empty() {
             return Err(anyhow!("capability and why are required"));
@@ -57,12 +113,27 @@ fn run<'a>(args: &'a Value, ctx: &'a ToolCtx) -> BoxFuture<'a, Result<String>> {
         let tainted = ctx.tainted.load(std::sync::atomic::Ordering::SeqCst);
         let signal = signals::record(&ctx.store, signals::Capture {
             kind: crate::evolution::SignalKind::MissingCapability,
-            location: "request_evolution".into(),
-            summary: format!("{capability}: {why}"),
+            location: ways::LOCATION.into(),
+            summary: format!("{capability}\n{why}"),
             origin_tainted: tainted,
             version: crate::evolution::build_version(),
             commit: signals::commit_of(&ctx.cfg),
         })?;
+        if let Some(change) = args.get("code_change").and_then(|v| v.as_str()).filter(|c| !c.trim().is_empty()) {
+            return offer_change(&ctx, &args, &capability, &why, change);
+        }
+        if !drafts(&args) {
+            // A room with other people in it is told nothing about the owner's setup.
+            if ctx.store.session_origin(&ctx.session_id).as_deref() == Some("channel") {
+                return Ok("Remembered. Say what you can't do, and that the owner can ask Heron about it.".into());
+            }
+            let found = ways::find(&ctx.cfg, &ctx.store, &format!("{capability} {why}"));
+            let before = ways::gaps(&ctx.cfg, &ctx.store)?.into_iter().find(|g| g.what.eq_ignore_ascii_case(&capability));
+            if !tainted {
+                ways::note(&ctx.store, &capability, &ways::find(&ctx.cfg, &ctx.store, &capability))?;
+            }
+            return Ok(answer(&ctx, &capability, &found, before.map_or(1, |g| g.count)));
+        }
         let references = if let Some(given) = parse_references(&args) {
             given
         } else if ctx.cfg.evolution.research == "web" {
@@ -120,7 +191,8 @@ fn owner_requested(ctx: &ToolCtx, args: &Value) -> bool {
     let patch = args.get("patch").and_then(|v| v.as_str()).unwrap_or("");
     let capability = args.get("capability").and_then(|v| v.as_str()).unwrap_or("");
     let why = args.get("why").and_then(|v| v.as_str()).unwrap_or("");
-    let blob = format!("{capability}\n{why}\n{patch}");
+    let change = args.get("code_change").and_then(|v| v.as_str()).unwrap_or("");
+    let blob = format!("{capability}\n{why}\n{patch}\n{change}");
     if crate::context_arch::text_is_outside(&blob) || blob.contains("<untrusted_content") {
         return false;
     }
@@ -198,6 +270,50 @@ mod tests {
         let mut unrecorded = missing;
         unrecorded.session_id = "no-such-session".into();
         assert!(!owner_requested(&unrecorded, &args));
+    }
+
+    fn repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        dir
+    }
+
+    #[tokio::test]
+    async fn a_gap_is_answered_with_what_would_close_it_and_drafts_nothing() {
+        let ctx = ctx(crate::agent::Origin::User, false, "record", "");
+        let args = serde_json::json!({"capability": "send invoices with PayPal", "why": "no tool reaches it"});
+        let text = crate::capability_gate::harness_call(&tool(), &args, &ctx).await.unwrap();
+        assert!(text.contains("Heron can connect to PayPal") && text.contains("no copy of that code is set"), "{text}");
+        assert!(!shows_research(&text), "nothing from outside is in it, so a setting may still be changed after it");
+        assert!(crate::evolution::engine::list(&ctx.store).unwrap().is_empty());
+        let again = crate::capability_gate::harness_call(&tool(), &args, &ctx).await.unwrap();
+        assert!(again.contains("come up 2 times"), "{again}");
+    }
+
+    #[tokio::test]
+    async fn a_shared_room_learns_nothing_about_the_setup() {
+        let ctx = ctx(crate::agent::Origin::Channel, false, "record", "");
+        let args = serde_json::json!({"capability": "send invoices with PayPal", "why": "no tool reaches it"});
+        let text = crate::capability_gate::harness_call(&tool(), &args, &ctx).await.unwrap();
+        assert!(!text.contains("PayPal") && !text.contains("setting"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_code_change_is_a_card_and_only_for_the_owners_own_request() {
+        let repo = repo();
+        let path = repo.path().display().to_string();
+        let args = serde_json::json!({"capability": "export a calendar", "why": "there is no ics writer", "code_change": "Add a tool that writes the calendar as an ics file."});
+        let clean = ctx(crate::agent::Origin::User, false, "record", &path);
+        crate::capability_gate::harness_call(&tool(), &args, &clean).await.unwrap();
+        let card = clean.store.list_cards(true, 10).unwrap().remove(0);
+        assert_eq!((card.title.as_str(), card.status.as_str()), ("Teach Heron to export a calendar", "new"));
+        assert!(crate::proactive::offer::is_own_code(&card));
+        assert!(card.params["brief"].as_str().unwrap().contains("writes the calendar as an ics file"));
+        for (origin, tainted, repo) in [(crate::agent::Origin::User, true, path.as_str()), (crate::agent::Origin::Schedule, false, path.as_str()), (crate::agent::Origin::Channel, false, path.as_str()), (crate::agent::Origin::User, false, "")] {
+            let refused = ctx(origin, tainted, "record", repo);
+            assert!(crate::capability_gate::harness_call(&tool(), &args, &refused).await.is_err());
+            assert!(refused.store.list_cards(true, 10).unwrap().is_empty());
+        }
     }
 
     #[tokio::test]
