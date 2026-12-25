@@ -43,6 +43,8 @@ extension HeronLink {
     func starters() async throws -> [Starter] { throw LinkError.unreachable }
     func drawUp(_ words: String, from draft: BotDraft?) async throws -> DrawnBot { throw LinkError.unreachable }
     func add(_ bot: BotDraft) async throws -> String { throw LinkError.unreachable }
+    func teams() async throws -> [TeamChat] { throw LinkError.unreachable }
+    func startTeam(_ job: String, bots: [String]) async throws -> String { throw LinkError.unreachable }
     func models() async throws -> ModelMenu { throw LinkError.unreachable }
     func models(of account: String) async throws -> [String] { throw LinkError.unreachable }
     func switchModel(of bot: String, to pick: ModelPick) async throws { throw LinkError.unreachable }
@@ -225,6 +227,35 @@ final class PhoneModelTests: XCTestCase {
         let twice = await model.add(draft)
         XCTAssertNil(twice)
         XCTAssertNotNil(model.problem)
+    }
+
+    func testBotsBroughtTogetherTalkInOneChatAndTheOneCalledAnswers() async throws {
+        let model = await demo()
+        XCTAssertEqual(model.teams, [])
+        let alone = await model.startTeam("Write the news", bots: ["willow"])
+        XCTAssertNil(alone)
+        XCTAssertNotNil(model.problem)
+        let made = await model.startTeam("Write the news", bots: ["willow", "reed"])
+        let id = try XCTUnwrap(made)
+        await until("the first one has the word") { model.team(id)?.speaker?.name == "Willow" }
+        await until("the others hear it") { model.teamSaid?.session == id }
+        XCTAssertEqual(model.teamSaid?.character, "willow")
+        await until("the next one answers") { model.team(id)?.speaker?.name == "Reed" }
+
+        // Written while they work, and only for one of them.
+        let sent = await model.write("make it shorter", in: id, to: "Reed")
+        XCTAssertTrue(sent)
+        XCTAssertEqual(model.openID, id)
+        XCTAssertEqual(model.transcript?.lines.last?.text, "@Reed make it shorter")
+        await until("the called one answers") { model.transcript?.lines.last.flatMap { model.team(id)?.post($0.text) }?.name == "Reed" }
+        await model.stop(id)
+        await until("they stopped") { model.team(id)?.busy == false }
+        XCTAssertEqual(model.team(id)?.status, .stopped)
+    }
+
+    func testAComputerWithoutTeamsOffersNone() async {
+        let model = await signing(SigningLink(), OpenSigner())
+        XCTAssertNil(model.teams)
     }
 
     func testABotMovesToAnotherModel() async {
