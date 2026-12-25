@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- See and undo what Heron changed. The Activity page's Changes list shows everything Heron changed in the last 30 days, by day and by job. Files, tasks, reminders, memories it added or reworded, skills, its character and meeting notes have an Undo button, which first shows what would happen. A change you have edited since is left alone. What can't be undone, such as a sent email or a command, says why. Also `heron changes` in Terminal (docs/features/undo.md).
 - Fixed: ⌘V in the Mac app's message box did nothing for a screenshot, a copied photo or files copied in Finder. They are now added to the message.
 - Develop a project, Heron included, inside Heron. A copy of a project can start from any branch ("Start from", or `heron run --copy --from <branch>`), its conversation follows the project's `AGENTS.md` or `CLAUDE.md`, and the Mac app has the switches for looking after its pull request.
 - Split a job up from one conversation. Heron proposes the pieces, you approve them, and each works in its own conversation and copy of the project. The first conversation hears how they ended and tells you where the whole job stands ([docs/features/project-copies.md](docs/features/project-copies.md)).
