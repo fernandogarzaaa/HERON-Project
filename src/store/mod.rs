@@ -257,8 +257,15 @@ fn message_id(reference: &str) -> Option<String> {
 /// transaction, so another Heron process on the same database cannot chain from the same row in
 /// between.
 fn append_audit(db: &mut Connection, row: &AuditRow) -> Result<()> {
-    let args = seal_on(db, row.args);
-    let result = seal_on(db, row.result);
+    // When the text cannot be sealed, the entry is still written, so the log keeps its record that
+    // the action happened. What it did and returned is replaced by a note, never stored as plain
+    // text, and the hash covers the entry as stored, so the chain still checks.
+    let sealed = seal_on(db, row.args).and_then(|args| Ok((args, seal_on(db, row.result)?)));
+    let unsaved = AuditRow { args: AUDIT_TEXT_NOT_SAVED, result: AUDIT_TEXT_NOT_SAVED, ..*row };
+    let (row, args, result) = match sealed {
+        Ok((args, result)) => (row, args, result),
+        Err(_) => (&unsaved, AUDIT_TEXT_NOT_SAVED.to_string(), AUDIT_TEXT_NOT_SAVED.to_string()),
+    };
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let ts = now_ts();
     let prev: String = tx.query_row("SELECT COALESCE(hash,'') FROM audit ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).unwrap_or_default();
@@ -270,6 +277,9 @@ fn append_audit(db: &mut Connection, row: &AuditRow) -> Result<()> {
     tx.commit()?;
     Ok(())
 }
+
+/// Stands in an activity log entry for text that could not be encrypted when it was written.
+pub const AUDIT_TEXT_NOT_SAVED: &str = "(not saved: the database key could not be read when this was logged)";
 
 fn row_to_memory(r: &rusqlite::Row) -> rusqlite::Result<MemoryItem> {
     let source: String = r.get(8)?;
@@ -1708,6 +1718,17 @@ mod upgrade_tests {
         let plain: i64 = s.db().query_row("SELECT (SELECT COUNT(*) FROM messages WHERE json LIKE '%secret plan%') + (SELECT COUNT(*) FROM approvals WHERE args LIKE '%secret plan%')", [], |r| r.get(0)).unwrap();
         assert_eq!(plain, 0, "no plain text reached the file");
         assert!(!second.join("db.key").exists(), "and no second key was made");
+        // The activity log keeps the entry and says its text was not saved; the chain still checks.
+        s.audit(&id, "shell", "echo a secret plan", "allowed", "a secret plan");
+        let (tool, args, result): (String, String, String) = s.db().query_row("SELECT tool, args, result FROM audit ORDER BY id DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+        assert_eq!((tool.as_str(), args.as_str(), result.as_str()), ("shell", AUDIT_TEXT_NOT_SAVED, AUDIT_TEXT_NOT_SAVED));
+        assert_eq!(s.verify_audit().unwrap().1, None);
+        // Once the key answers again, entries are sealed as before and the chain goes on.
+        test_vault::set_unreadable(&canonical, "heron_db_key", false);
+        s.audit(&id, "shell", "echo done", "allowed", "done");
+        let stored: String = s.db().query_row("SELECT args FROM audit ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).unwrap();
+        assert!(stored.starts_with("enc1:"), "{stored}");
+        assert_eq!(s.verify_audit().unwrap(), (2, None));
     }
 
     #[test]
