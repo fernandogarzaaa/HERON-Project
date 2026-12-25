@@ -18,6 +18,11 @@ pub fn speak(model_dir: &Path, voice_id: &str, text: &str, session: &mut LiveVoi
         }
         bail!("that Pocket voice is missing or failed its checksum");
     }
+    // A closer copy, when the owner downloaded what makes it.
+    if let Some(samples) = crate::qwen::speak(&clip, text) {
+        session.play(&samples);
+        return Ok(());
+    }
     synthesize(model_dir, &clip, text, session)
 }
 
