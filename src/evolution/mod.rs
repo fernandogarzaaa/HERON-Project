@@ -5,6 +5,7 @@
 //! ([`fence`]), the same rule as `docs/designs/heron-harness2.md` §3.
 
 pub mod apply;
+pub mod command;
 pub mod engine;
 pub mod persist;
 pub mod fence;

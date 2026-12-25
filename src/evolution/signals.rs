@@ -27,6 +27,7 @@ pub fn list(store: &Store) -> Result<Vec<LimitationSignal>> {
 /// Best-effort hook for the agent loop. A tainted capability gap is remembered and is not drafted.
 /// A clean one drafts only when `[evolution] repo_path` is set and `auto_draft` is on. Drafting
 /// never reaches the network; web research stays inside `request_evolution` after the permission gate.
+/// With `verify = "execute"` a draft runs the tests, so it waits until the owner asks for one.
 pub fn sense(store: &Store, cfg: &Config, kind: SignalKind, location: &str, summary: &str, origin_tainted: bool) {
     let signal = record(store, Capture {
         kind,
@@ -37,12 +38,19 @@ pub fn sense(store: &Store, cfg: &Config, kind: SignalKind, location: &str, summ
         commit: commit_of(cfg),
     });
     let Ok(signal) = signal else { return };
-    if kind != SignalKind::MissingCapability || origin_tainted || !cfg.evolution.auto_draft || cfg.evolution.repo_path.trim().is_empty() {
+    if kind != SignalKind::MissingCapability || origin_tainted || !drafts_alone(cfg) || cfg.evolution.repo_path.trim().is_empty() {
         return;
     }
-    if !super::engine::drafted(store, cfg, &signal).unwrap_or(false) {
-        let _ = super::engine::draft_gap(store, cfg, &signal);
-    }
+    // The turn goes on meanwhile: a draft makes a checkout, which takes seconds.
+    let (store, cfg) = (store.clone(), cfg.clone());
+    std::thread::spawn(move || {
+        let _ = super::engine::draft_once(&store, &cfg, &signal);
+    });
+}
+
+/// Whether a sensed gap may be drafted with nobody asking.
+fn drafts_alone(cfg: &Config) -> bool {
+    cfg.evolution.auto_draft && cfg.evolution.verify != "execute"
 }
 
 pub fn commit_of(cfg: &Config) -> String {
@@ -91,7 +99,30 @@ mod tests {
     }
 
     #[test]
-    fn a_tainted_gap_is_not_drafted() {
+    fn a_sensed_gap_is_drafted_beside_the_turn_and_never_starts_the_tests() {
+        let (dir, mut cfg) = checkout();
+        let store = Store::in_memory().unwrap();
+        cfg.evolution.verify = "execute".into();
+        assert!(!drafts_alone(&cfg));
+        sense(&store, &cfg, SignalKind::MissingCapability, "tools", "cannot export ics", false);
+        assert!(!cfg.home.join("evolution").exists() && crate::evolution::engine::list(&store).unwrap().is_empty());
+        cfg.evolution.verify = "record".into();
+        sense(&store, &cfg, SignalKind::MissingCapability, "tools", "cannot export ics", false);
+        sense(&store, &cfg, SignalKind::MissingCapability, "tools", "cannot export ics", false);
+        for _ in 0..500 {
+            if !crate::evolution::engine::list(&store).unwrap().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // Waits for the second one, which finds the first.
+        let signal = list(&store).unwrap().remove(0);
+        assert!(crate::evolution::engine::draft_once(&store, &cfg, &signal).unwrap().is_none());
+        assert_eq!(crate::evolution::engine::list(&store).unwrap().len(), 1);
+        drop(dir);
+    }
+
+    fn checkout() -> (tempfile::TempDir, Config) {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
@@ -101,6 +132,12 @@ mod tests {
         crate::evolution::worktree::run_git(&repo, &["commit".into(), "-m".into(), "init".into()]).unwrap();
         let mut cfg = Config { home: dir.path().join("home"), ..Config::default() };
         cfg.evolution.repo_path = repo.display().to_string();
+        (dir, cfg)
+    }
+
+    #[test]
+    fn a_tainted_gap_is_not_drafted() {
+        let (_dir, cfg) = checkout();
         let store = Store::in_memory().unwrap();
         sense(&store, &cfg, SignalKind::MissingCapability, "tools", "cannot export ics", true);
         let candidates = crate::evolution::engine::list(&store).unwrap();

@@ -889,6 +889,14 @@ async fn evolution_cannot_apply_itself_or_accept_a_remote_or_stale_approval() {
     let body = serde_json::json!({ "approval_id": "cand", "diff_hash": candidate.approval_diff_hash, "surface": "Telegram", "nonce": nonce, "timestamp": now, "approval_tainted": false });
     let (status, text) = post(body).await;
     assert!(status == 403 && text.contains("from the Heron window"), "{status} {text}");
+    // A web page on this computer is not the Heron window, whatever its request says about itself.
+    let page = serde_json::json!({ "approval_id": "cand", "diff_hash": candidate.approval_diff_hash, "surface": "Desktop", "nonce": nonce, "timestamp": now, "peer_loopback": true });
+    let resp = client.post(format!("http://{addr}/api/evolution/candidates/cand/accept")).header("x-heron-token", "invariants-token").header("origin", format!("http://{addr}")).json(&page).send().await.unwrap();
+    let (status, text) = (resp.status().as_u16(), resp.text().await.unwrap());
+    assert!(status == 403 && text.contains("from the Heron window"), "{status} {text}");
+    // This one has expired, so the list no longer hands out its one-time value.
+    let list = client.get(format!("http://{addr}/api/evolution/candidates")).header("x-heron-token", "invariants-token").send().await.unwrap().json::<serde_json::Value>().await.unwrap();
+    assert!(list["candidates"][0]["id"] == "cand" && list["candidates"][0]["approval_nonce"] == "", "{list}");
     let mismatch = serde_json::json!({ "approval_id": "cand", "diff_hash": "abc", "surface": "Desktop", "nonce": nonce, "timestamp": now });
     let (status, text) = post(mismatch).await;
     assert!(status == 403 && text.contains("diff hash"), "{status} {text}");
@@ -902,7 +910,7 @@ async fn evolution_cannot_apply_itself_or_accept_a_remote_or_stale_approval() {
     std::fs::write(paths.known_good().join("marker"), b"good").unwrap();
     std::fs::create_dir_all(&paths.bundle).unwrap();
     std::fs::write(paths.bundle.join("marker"), b"bad").unwrap();
-    let pending = health::PendingUpgrade { candidate_id: candidate.id.clone(), previous_bundle: paths.bundle.display().to_string(), known_good: paths.known_good().display().to_string(), new_bundle: paths.staging().display().to_string(), new_commit: "abc".into(), boot_attempted: false };
+    let pending = health::PendingUpgrade { candidate_id: candidate.id.clone(), previous_bundle: paths.bundle.display().to_string(), known_good: paths.known_good().display().to_string(), new_bundle: paths.staging().display().to_string(), new_commit: "abc".into(), ..Default::default() };
     health::write_sentinel(&paths.sentinel(), &pending).unwrap();
     let probe = ScriptedProbe { report: HealthReport { daemon_boot: true, store_ok: false, core_api: false, invariants_ok: false, reason: "invariants failed".into() } };
     let outcome = health::reconcile(&paths, &app.store, &probe, now).unwrap();

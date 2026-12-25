@@ -158,7 +158,17 @@ pub fn drafted(store: &Store, cfg: &crate::config::Config, signal: &LimitationSi
     Ok(list(store)?.iter().any(|c| c.signal_ids.contains(&signal.id) && c.status != CandidateStatus::Failed && !(checkout && c.diff_patch.is_empty())))
 }
 
-pub fn draft_gap(store: &Store, cfg: &crate::config::Config, signal: &LimitationSignal) -> Result<EvolutionCandidate> {
+/// Draft this signal unless it has a candidate already. One at a time, so that two askers make one.
+pub fn draft_once(store: &Store, cfg: &crate::config::Config, signal: &LimitationSignal) -> Result<Option<EvolutionCandidate>> {
+    static DRAFTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = DRAFTING.lock().unwrap_or_else(|e| e.into_inner());
+    if drafted(store, cfg, signal)? {
+        return Ok(None);
+    }
+    draft_gap(store, cfg, signal).map(Some)
+}
+
+fn draft_gap(store: &Store, cfg: &crate::config::Config, signal: &LimitationSignal) -> Result<EvolutionCandidate> {
     let paths = EvolutionPaths::from_config(cfg);
     let spec = GapSpec {
         capability: signal.summary.clone(),
@@ -325,7 +335,7 @@ mod tests {
         let store = Store::in_memory().unwrap();
         let candidate = draft(&store, &paths, spec(true, false), vec![], &worktree::ScriptedRunner { passed: true }).unwrap();
         persist::set_status(&store, &candidate.id, CandidateStatus::Verifying, "", None).unwrap();
-        let pending = super::super::health::PendingUpgrade { candidate_id: candidate.id.clone(), previous_bundle: String::new(), known_good: String::new(), new_bundle: String::new(), new_commit: String::new(), boot_attempted: false };
+        let pending = super::super::health::PendingUpgrade { candidate_id: candidate.id.clone(), previous_bundle: String::new(), known_good: String::new(), new_bundle: String::new(), new_commit: String::new(), ..Default::default() };
         super::super::health::write_sentinel(&paths.sentinel(), &pending).unwrap();
         assert!(reject(&store, &paths, &candidate.id).is_err(), "its new version is waiting for a start");
         std::fs::remove_file(paths.sentinel()).unwrap();

@@ -4,7 +4,7 @@
 
 use super::persist;
 use super::worktree::{self, CommandRunner};
-use super::{fence, CandidateStatus, EvolutionCandidate, EvolutionPaths, ProgressEvent};
+use super::{command, fence, CandidateStatus, EvolutionCandidate, EvolutionPaths, ProgressEvent};
 use crate::store::Store;
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
@@ -20,8 +20,8 @@ pub struct AcceptRequest {
     pub timestamp: i64,
     #[serde(default)]
     pub approval_tainted: bool,
-    /// Filled by the route from the socket. Not part of the JSON body.
-    #[serde(default)]
+    /// This computer and not a web page: filled by the route from the connection, never from the body.
+    #[serde(skip)]
     pub peer_loopback: bool,
 }
 
@@ -52,9 +52,6 @@ pub fn gate(candidate: &EvolutionCandidate, request: &AcceptRequest, now: i64) -
     }
     if candidate.origin_tainted && !candidate.owner_requested {
         return Err(fail(403, "A tainted session cannot apply an evolution.".into()));
-    }
-    if candidate.research_tainted && fence::may_auto_apply(candidate) {
-        return Err(fail(403, "Research cannot apply itself.".into()));
     }
     if !candidate.verification_receipt.allows_accept() {
         return Err(fail(409, "Verification has not passed, so this cannot be accepted.".into()));
@@ -108,17 +105,32 @@ impl UpgradeDriver for MacDriver {
     fn build(&self, worktree: &Path, staging: &Path) -> Result<()> {
         let script = worktree.join("packaging/macos/build-app.sh");
         let args = build_script_args(&self.signing)?;
-        let status = Command::new("bash").arg(&script).args(&args).current_dir(worktree).status().context("build-app.sh")?;
-        if !status.success() {
-            bail!("the macOS build failed");
+        let built = command::output_within(Command::new("bash").arg(&script).args(&args).current_dir(worktree), command::BUILD).context("build-app.sh")?;
+        if !built.status.success() {
+            bail!("the macOS build failed: {}", last_line(&built.stderr));
         }
-        copy_dir(&worktree.join("dist/Heron.app"), staging)?;
-        Ok(())
+        let app = worktree.join("dist/Heron.app");
+        opens(&app.join("Contents/MacOS/heron-cli"), command::OPENS)?;
+        copy_dir(&app, staging)
     }
 
     fn builds_an_app(&self) -> bool {
         true
     }
+}
+
+/// Start the new core once, only to say its version, so that one that can't start is never put in place.
+fn opens(core: &Path, limit: std::time::Duration) -> Result<()> {
+    let said = command::output_within(Command::new(core).arg("--version"), limit).context("the new version does not start")?;
+    if !said.status.success() || said.stdout.is_empty() {
+        bail!("the new version does not start: {}", last_line(&said.stderr));
+    }
+    Ok(())
+}
+
+fn last_line(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    crate::util::preview(text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("it gave no reason"), 300)
 }
 
 /// Ad-hoc (`--unsigned`) or a free self-signed identity (`--self-signed`). Never `--sign`.
@@ -194,7 +206,7 @@ fn apply_accepted(store: &Store, paths: &EvolutionPaths, candidate: &EvolutionCa
         known_good: paths.known_good().display().to_string(),
         new_bundle: paths.staging().display().to_string(),
         new_commit: sha,
-        boot_attempted: false,
+        ..Default::default()
     };
     super::health::write_sentinel(&paths.sentinel(), &pending).map_err(internal)?;
     if let Err(e) = snapshot_and_swap(&paths.bundle, &paths.staging()) {
@@ -204,7 +216,7 @@ fn apply_accepted(store: &Store, paths: &EvolutionPaths, candidate: &EvolutionCa
     }
     persist::add_event(store, &ProgressEvent { candidate_id: candidate.id.clone(), ts: crate::util::now_ts(), kind: "restarting".into(), message: "the new version is in place and starts when Heron is quit and opened again".into() }).ok();
     if driver.builds_an_app() {
-        let _ = store.add_inbox("Heron was rebuilt", &format!("\"{}\" is in place. Quit Heron and open it again to start the new version. If it does not start well, the version before comes back.", candidate.title));
+        let _ = store.add_inbox("Heron was rebuilt", &format!("\"{}\" is in place. Quit Heron and open it again to start the new version. If its start does not finish, the version before is put back when Heron starts the next time. If Heron does not open at all, the version before is kept at {}.", candidate.title, paths.known_good().display()));
     }
     persist::get_candidate(store, &candidate.id).map_err(internal)?.ok_or_else(|| GateFailure { status: 500, message: "candidate disappeared".into() })
 }
@@ -296,7 +308,8 @@ fn remove_path(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Used by the route to attach the peer bit after JSON decoding.
+/// What the window sends. `surface` and `approval_tainted` can only refuse: a body that says all is
+/// well proves nothing, and the route and the stored candidate decide.
 #[derive(Debug, Deserialize)]
 pub struct AcceptBody {
     pub approval_id: String,
@@ -324,6 +337,25 @@ mod tests {
         assert_eq!(build_script_args("self-signed").unwrap(), vec!["--self-signed".to_string()]);
         assert!(build_script_args("sign").is_err());
         assert!(build_script_args("notarize").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_build_that_does_not_start_is_not_put_in_place() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let worktree = dir.path().join("work");
+        let staging = dir.path().join("staging/Heron.app");
+        std::fs::create_dir_all(worktree.join("packaging/macos")).unwrap();
+        let build = |core: &str| {
+            let script = format!("mkdir -p dist/Heron.app/Contents/MacOS\nprintf '#!/bin/sh\\n{core}\\n' > dist/Heron.app/Contents/MacOS/heron-cli\nchmod 755 dist/Heron.app/Contents/MacOS/heron-cli\n");
+            std::fs::write(worktree.join("packaging/macos/build-app.sh"), script).unwrap();
+            MacDriver { signing: "unsigned".into() }.build(&worktree, &staging)
+        };
+        let err = build("echo broken >&2; exit 1").unwrap_err();
+        assert!(format!("{err:#}").contains("does not start: broken") && !staging.exists(), "{err:#}");
+        build("echo heron 1.0").unwrap();
+        assert!(staging.join("Contents/MacOS/heron-cli").metadata().unwrap().permissions().mode() & 0o100 != 0);
     }
 
     #[cfg(unix)]

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- When Heron rebuilds itself from a change you accepted, it first checks that the new version starts, and puts the version before back at the next start if the new one did not finish starting. Heron keeps answering while the tests and the build run, each has a time limit, and noticing a gap never starts the tests by itself. A change is accepted only from the Heron window on your Mac.
 - A command with a bare pattern such as `*.txt` asks first when the folder holds a file whose name begins with `-`. Patterns with a folder in front, such as `src/*.txt`, are unchanged.
 - Ask your files. Pick folders, and Heron answers from the PDF, Word, slide, spreadsheet and text files in them. Each thing it takes from a file has a number that opens the passage, with the file and page. The index stays on your computer, files that look like they hold passwords or keys are left out and listed, and the passages used in an answer go to your AI model (docs/features/ask-my-files.md).
 - Your jobs, quiet hours and rules on the iPhone. One list shows what is being worked on, what waits for you and what comes next; pause a repeating job or run it now with Face ID. Drag the ends of a bar to set your quiet hours. Add an "ask me first" rule, such as before any connected app sends something, and Heron can offer one after you refuse something. A phone only makes rules stricter: taking one away stays at the computer ([docs/features/phone.md](docs/features/phone.md)).
