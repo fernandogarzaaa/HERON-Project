@@ -7,8 +7,11 @@ import XCTest
 final class MemoryVault: ComputerVault, @unchecked Sendable {
     private let lock = NSLock()
     private var kept: [Computer]
-    init(_ kept: [Computer] = []) { self.kept = kept }
-    func load() -> [Computer] { lock.withLock { kept } }
+    /// As right after the phone starts, before its first unlock.
+    private var locked: Bool
+    init(_ kept: [Computer] = [], locked: Bool = false) { (self.kept, self.locked) = (kept, locked) }
+    func unlock() { lock.withLock { locked = false } }
+    func load() throws -> [Computer] { try lock.withLock { if locked { throw KeychainVault.Failed(status: errSecInteractionNotAllowed) } else { kept } } }
     func save(_ computers: [Computer]) { lock.withLock { kept = computers } }
 }
 
@@ -16,16 +19,24 @@ final class MemoryVault: ComputerVault, @unchecked Sendable {
 final class OpenSigner: Signer, @unchecked Sendable {
     private let lock = NSLock()
     private var keys: [String: P256.Signing.PrivateKey] = [:]
+    private var new: [String: P256.Signing.PrivateKey] = [:]
     let isAvailable = true
     var stops = false
-    func publicKey(for computer: String) -> Data? { lock.withLock { keys[computer]?.publicKey.x963Representation } }
+    func inUse(_ computer: String) -> Data? { lock.withLock { keys[computer]?.publicKey.x963Representation } }
+    func has(_ key: Data, for computer: String) -> Bool { lock.withLock { [keys, new].contains { $0[computer]?.publicKey.x963Representation == key } } }
     func make(for computer: Computer) throws -> SigningKey? {
         let key = P256.Signing.PrivateKey(), open = key.publicKey.x963Representation
-        lock.withLock { keys[computer.id] = key }
+        lock.withLock { new[computer.id] = key }
         return SigningKey(publicKey: open, proof: try key.signature(for: SigningKey.message(publicKey: open, computer: computer)).derRepresentation)
     }
+    func use(_ key: Data, for computer: String) -> Bool {
+        lock.withLock {
+            if new[computer]?.publicKey.x963Representation == key { keys[computer] = new.removeValue(forKey: computer) }
+            return keys[computer]?.publicKey.x963Representation == key
+        }
+    }
     func sign(_ message: Data, for computer: String, why: String) throws -> Data? { stops ? nil : try lock.withLock { keys[computer] }?.signature(for: message).derRepresentation }
-    func forget(_ computer: String) { lock.withLock { keys[computer] = nil } }
+    func forget(_ computer: String) { lock.withLock { (keys[computer], new[computer]) = (nil, nil) } }
 }
 
 /// What a test's computer doesn't say, nobody answers.
@@ -83,13 +94,13 @@ final class PhoneModelTests: XCTestCase {
         try model.keep(computer("one"))
         try model.keep(computer("two", "B"))
         try model.keep(computer("one-again"))
-        XCTAssertEqual(vault.load().map(\.id), ["one-again", "two"])
+        XCTAssertEqual(try vault.load().map(\.id), ["one-again", "two"])
         XCTAssertEqual(model.chosen, "one-again")
         model.forget("one-again")
         XCTAssertEqual(model.chosen, "two")
         model.forget("two")
         XCTAssertNil(model.chosen)
-        XCTAssertTrue(vault.load().isEmpty)
+        XCTAssertTrue(try vault.load().isEmpty)
     }
 
     func testTheAppOpensTheComputerChosenLast() throws {
@@ -99,7 +110,30 @@ final class PhoneModelTests: XCTestCase {
         model.choose("three")
         XCTAssertEqual(PhoneModel(vault: vault).chosen, "three")
         model.choose(PhoneModel.demoID)
-        XCTAssertEqual(vault.load().map(\.id), ["three", "one", "two"], "looking at the demo changes nothing")
+        XCTAssertEqual(try vault.load().map(\.id), ["three", "one", "two"], "looking at the demo changes nothing")
+    }
+
+    func testComputersThatCantBeReadYetAreNotLost() async throws {
+        let vault = MemoryVault([computer("one"), computer("two", "B")], locked: true)
+        let model = PhoneModel(vault: vault)
+        XCTAssertNil(model.chosen)
+        XCTAssertNotNil(model.unread, "this is not a phone without a computer")
+        XCTAssertThrowsError(try model.keep(computer("three", "C")))
+        model.forget("one")
+        model.resume()
+        XCTAssertNotNil(model.unread)
+        vault.unlock()
+        XCTAssertEqual(try vault.load().map(\.id), ["one", "two"], "nothing was written over them")
+        model.resume()
+        XCTAssertNil(model.unread)
+        XCTAssertEqual(model.chosen, "one")
+        try model.keep(computer("three", "C"))
+        XCTAssertEqual(try vault.load().map(\.id), ["three", "one", "two"])
+    }
+
+    func testOneUnreadableComputerDoesNotHideTheOthers() throws {
+        let good = try JSONEncoder().encode(computer("one"))
+        XCTAssertEqual(KeychainVault.computers(in: Data("[{\"id\":4},".utf8) + good + Data("]".utf8)), [computer("one")])
     }
 
     func testAMessageStartsAConversationAndTheReplyArrives() async {
@@ -122,6 +156,45 @@ final class PhoneModelTests: XCTestCase {
         XCTAssertEqual(model.needs.count, 1, "not confirmed, so nothing was sent")
         await model.answer(need, allow: false) { XCTFail("no needs no face"); return false }
         XCTAssertTrue(model.needs.isEmpty)
+    }
+
+    func testANewKeyReplacesTheOldOneOnlyWhenTheComputerTurnsItOn() async throws {
+        let link = SigningLink(), signer = OpenSigner()
+        let model = await signing(link, signer)
+        await model.startApproving()
+        await link.type()
+        await again(model)
+        await until("on") { model.approving == .on }
+        let old = try XCTUnwrap(signer.inUse("one"))
+
+        await link.lose()
+        await model.startApproving()
+        XCTAssertNil(model.digits)
+        XCTAssertNotNil(model.problem)
+        await again(model)
+        XCTAssertEqual(model.approving, .on)
+        XCTAssertEqual(signer.inUse("one"), old, "the computer never got the new one")
+
+        await link.find()
+        await model.startApproving()
+        XCTAssertNotNil(model.digits)
+        XCTAssertEqual(signer.inUse("one"), old, "its numbers were not typed yet")
+        await link.type()
+        await again(model)
+        await until("the new key") { signer.inUse("one") != old }
+        XCTAssertEqual(model.approving, .on)
+
+        signer.forget("one")
+        await again(model)
+        await until("off") { model.approving == .off }
+    }
+
+    /// Asks the computer anew, as when the app comes back.
+    private func again(_ model: PhoneModel) async {
+        let heard = model.heardAt
+        model.pause()
+        model.resume()
+        await until("connected") { model.heardAt != heard }
     }
 
     private func signing(_ link: SigningLink, _ signer: OpenSigner) async -> PhoneModel {
@@ -152,6 +225,9 @@ final class PhoneModelTests: XCTestCase {
         XCTAssertEqual(model.approving, .waiting)
         let digits = await link.digits
         XCTAssertEqual(model.digits, digits, "both sides show the same six numbers")
+        await link.type()
+        await again(model)
+        await until("on") { model.approving == .on }
         let need = try XCTUnwrap(model.needs.first)
         await model.answer(need, allow: true) { XCTFail("a passcode is not enough for this"); return true }
         XCTAssertEqual(model.needs.count, 1)
@@ -387,11 +463,17 @@ private actor SigningLink: HeronLink {
     private var key: Data?
     private var waits = true
     private(set) var digits: String?
+    private var isLost = false
+    func lose() { isLost = true }
+    func find() { isLost = false }
+    /// The key that is on, once the owner typed the digits of the one that waits.
+    private var on: Data?
+    func type() { (on, salt) = (key, nil) }
     private let me = Computer(id: "one", name: "one", hosts: ["one.local"], port: 7879, fingerprint: String(repeating: "AB", count: 32), key: "k")
 
     func hello() -> Hello {
         var hello = Hello(computer: "one", hosts: [], ready: true, ai: ["Anthropic"])
-        if let salt { (hello.approving, hello.approveSalt) = (.waiting, salt) }
+        if let salt { (hello.approving, hello.approveSalt, hello.approveKey) = (.waiting, salt, key) } else if let key = on { (hello.approving, hello.approveKey) = (.on, key) }
         return hello
     }
     func today() -> Today { Today() }
@@ -409,6 +491,7 @@ private actor SigningLink: HeronLink {
     private var isOff = false
 
     func offer(_ key: SigningKey) throws -> Data {
+        if isLost { throw LinkError.unreachable }
         let salt = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
         (self.key, self.salt, digits) = (key.publicKey, salt, SigningKey.digits(publicKey: key.publicKey, computer: me, salt: salt))
         if isOff { throw LinkError.unreachable }

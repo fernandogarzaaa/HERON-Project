@@ -115,6 +115,15 @@ impl Phone {
         self.waiting_key.as_ref().filter(|_| self.approving(now) == Approving::Waiting).map(|w| w.salt.as_str())
     }
 
+    /// The public key that is on, or that waits for its numbers, so the phone knows which of its keys is meant.
+    pub fn key_now(&self, now: i64) -> Option<&str> {
+        match self.approving(now) {
+            Approving::Off => None,
+            Approving::Waiting => self.waiting_key.as_ref().map(|w| w.key.public.as_str()),
+            Approving::On => self.approve_key.as_ref().map(|k| k.public.as_str()),
+        }
+    }
+
     /// The key whose signature counts as the owner's yes. None unless the phone is on.
     pub fn signing_key(&self, now: i64) -> Option<&str> {
         self.approve_key.as_ref().filter(|_| self.approving(now) == Approving::On).map(|k| k.public.as_str())
@@ -490,6 +499,8 @@ mod tests {
         let offer = |digits: &str, at| wait_for_digits(&store, &phone.id, "three".into(), digits.into(), digits.into(), at).unwrap();
         assert_eq!([1, 2, 3, 4, 5, 6].map(|n| offer(&n.to_string(), later)), [true, true, true, true, true, false]);
         assert_eq!(list(&store).unwrap()[0].salt(later), Some("5"));
+        assert_eq!(list(&store).unwrap()[0].key_now(later), Some("three"));
+        assert_eq!(list(&store).unwrap()[0].key_now(later + KEY_WAITS_SECS), Some("one"), "the old one is on again");
         assert!(offer("7", later + KEY_WAITS_SECS));
         assert_eq!(list(&store).unwrap()[0].salt(later + 2 * KEY_WAITS_SECS), None);
 

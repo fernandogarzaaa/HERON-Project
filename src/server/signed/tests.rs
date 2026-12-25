@@ -24,6 +24,7 @@ impl Hand {
         let said = phone.json("POST", "/phone/approve-key", json!({"public": BASE64.encode(public), "proof": self.sign(ENROL, &message), "salted": true})).await;
         assert_eq!(said["approving"], "waiting");
         assert_eq!(phone.json("GET", "/phone", Value::Null).await["approve_salt"], said["salt"], "for a phone that did not hear this answer");
+        assert_eq!(phone.json("GET", "/phone", Value::Null).await["approve_key"], BASE64.encode(public), "so it knows which of its keys is meant");
         digits(&message, &BASE64.decode(said["salt"].as_str().unwrap()).unwrap())
     }
 
@@ -49,6 +50,7 @@ async fn trusted(mac: &Mac) -> (Paired<'_>, Hand) {
     let (phone, hand) = (mac.pair().await, Hand::new());
     let digits = hand.enrol(&phone).await;
     assert_eq!(at_the_mac(mac, &phone.id, json!({"digits": digits})).await.unwrap(), json!({"approving": "on"}));
+    assert_eq!(phone.json("GET", "/phone", Value::Null).await["approve_key"], BASE64.encode(hand.0.public_key().as_ref()));
     (phone, hand)
 }
 

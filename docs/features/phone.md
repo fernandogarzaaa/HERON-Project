@@ -307,6 +307,7 @@ are taken from that key, this computer's certificate, the phone's id and a rando
 key, so typing them at the Mac says that this key is yours. They wait five minutes and take three tries, and a phone
 can offer five keys in that time. A phone or a Mac from before this
 says that it needs an update. A phone that is already set up stays so.
+When you make new numbers, the key before goes on counting until the new one is on. The iPhone keeps both until then.
 
 For each question Heron draws up a card with the whole call: what Heron says it does, every argument, the folder, the file it would touch,
 who asked, and a plain sentence for what came from outside and for what it deletes, installs or sends. The
@@ -341,7 +342,7 @@ certificate changes, pair again. `[server] bind` is not needed and stays as it i
 
 | Route, at the phone's door | What it does |
 |---|---|
-| `POST /api/phone/approve-key` | The phone's public key (`public`) and a signature made with it (`proof`), with `"salted": true`. It then waits for its six numbers, which are made with the `salt` in the answer. `GET /api/phone` has it too while the key waits (`approve_salt`). |
+| `POST /api/phone/approve-key` | The phone's public key (`public`) and a signature made with it (`proof`), with `"salted": true`. It then waits for its six numbers, which are made with the `salt` in the answer. `GET /api/phone` has it too while the key waits (`approve_salt`), and says which public key is on or waits (`approve_key`). |
 | `GET /api/artifacts`, `GET /api/artifacts/{id}` | The pages, each with how much of it is ticked off, and one of them to read. |
 | `POST /api/artifacts/{id}` | `{"base", "content"}`: a tracker or document as the owner changed it. 409 when `base` is no longer the current version. |
 | `POST /api/artifacts/{id}/pin` | `{"pinned"}`: keep it on the lake or not. |

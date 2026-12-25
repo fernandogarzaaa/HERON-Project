@@ -374,7 +374,7 @@ async fn pair(State(st): super::S, Json(b): Json<PairBody>) -> super::ApiResult 
 
 /// Who the phone reached, and every address it may use next time.
 async fn hello(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>) -> super::ApiResult {
-    Ok(Json(json!({"computer": phones::computer_name(), "version": env!("CARGO_PKG_VERSION"), "hosts": hosts(&st), "phone": phone_json(&phone), "approving": phone.approving(crate::util::now_ts()), "approve_salt": phone.salt(crate::util::now_ts()), "marks_outside": true, "ready": !crate::risk_notice::blocks(&st.app.store), "push_relay": super::phone_push::relay(&st.app.cfg()).map(String::from), "relay": super::phone_away::way(&st, &phone.id),
+    Ok(Json(json!({"computer": phones::computer_name(), "version": env!("CARGO_PKG_VERSION"), "hosts": hosts(&st), "phone": phone_json(&phone), "approving": phone.approving(crate::util::now_ts()), "approve_salt": phone.salt(crate::util::now_ts()), "approve_key": phone.key_now(crate::util::now_ts()), "marks_outside": true, "ready": !crate::risk_notice::blocks(&st.app.store), "push_relay": super::phone_push::relay(&st.app.cfg()).map(String::from), "relay": super::phone_away::way(&st, &phone.id),
         "ai": crate::accounts::companies(&st.app.store, &st.app.cfg())?})))
 }
 

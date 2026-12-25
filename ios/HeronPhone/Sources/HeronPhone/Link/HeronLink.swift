@@ -438,7 +438,13 @@ public actor ComputerLink: HeronLink {
 
     func sound(_ query: [URLQueryItem]) async throws -> Data? {
         let request = Self.request(try await address(), "/voice/speak", query: query, key: computer.key)
-        let (data, response) = try await session.data(for: request)
+        let (data, response): (Data, URLResponse)
+        do { (data, response) = try await session.data(for: request) } catch let e as URLError {
+            if e.code == .cancelled { throw CancellationError() }
+            good = nil
+            throw LinkError.unreachable
+        }
+        if (response as? HTTPURLResponse)?.statusCode == 401 { try Self.check(response, data) }
         // 503: no voice is installed there, or the chosen one is the Mac's own.
         return (response as? HTTPURLResponse)?.statusCode == 200 ? data : nil
     }

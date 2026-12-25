@@ -1,6 +1,7 @@
 #if os(iOS)
 import HeronGlance
 import Observation
+import UIKit
 
 /// What all screens of the app share: the computers, and the one call there can be. The car can start the app with nothing
 /// on the phone, so neither belongs to the phone's screens.
@@ -24,6 +25,7 @@ public final class Stage {
     /// The owner talks to an agent on the Watch, which needs the computer too.
     var isTalkingOnWatch = false { didSet { if !isTalkingOnWatch { rest() } } }
     private var wasAsking = false
+    @ObservationIgnored private var unlocks: (any NSObjectProtocol)?
 
     init(model: PhoneModel) {
         (self.model, call) = (model, PhoneCall(model))
@@ -32,6 +34,10 @@ public final class Stage {
         cards.onCallHidden = { [weak self] in
             guard let self, self.screens.isEmpty else { return }
             self.call.end("Your call ended because its card on the Lock Screen was taken away.")
+        }
+        // The car can show the app before the phone was unlocked for the first time.
+        unlocks = NotificationCenter.default.addObserver(forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { if let self, self.model.unread != nil, !self.screens.isEmpty { self.model.resume() } }
         }
         cards.onToken = { [weak self] in self.map { $0.cards.tell($0.model) } }
         watch()
