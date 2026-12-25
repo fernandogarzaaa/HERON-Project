@@ -884,14 +884,15 @@ mod tests {
     #[test]
     fn a_borrowed_conversation_asks_before_private_reads_and_sets_up_nothing_for_later() {
         use crate::permissions::{test_ctx, Mode, Policy};
-        let policy = Policy::new(Mode::Yolo, &["*".to_string(), "read:/srv/open/**".into()], &[]);
+        let root = if cfg!(windows) { "C:/srv" } else { "/srv" };
+        let policy = Policy::new(Mode::Yolo, &["*".to_string(), format!("read:{root}/open/**")], &[]);
         let own = test_ctx(true);
         let ctx = test_ctx(true);
         show::mark_borrowed(&ctx.store, "t").unwrap();
         // The weaker mark never takes the place of this one.
         show::ask_first(&ctx.store, "t").unwrap();
-        let place = std::path::Path::new("/srv/open/a.txt");
-        let call = |tool: &'static str, effect| Call { tool, summary: "x", effect, read_target: (effect == Effect::OutsideRead).then_some(place) };
+        let place = std::path::PathBuf::from(format!("{root}/open/a.txt"));
+        let call = |tool: &'static str, effect| Call { tool, summary: "x", effect, read_target: (effect == Effect::OutsideRead).then_some(place.as_path()) };
         for (tool, effect) in [("recall", Effect::LocalRead), ("session_search", Effect::LocalRead), ("search_knowledge", Effect::LocalRead), ("read_my_file", Effect::LocalRead), ("list_bills", Effect::LocalRead), ("list_follow_ups", Effect::LocalRead), ("read_artifact", Effect::LocalRead), ("phone_look", Effect::LocalRead), ("read_file", Effect::OutsideRead), ("shell", Effect::LocalRead), ("task_add", Effect::LocalStateWrite)] {
             assert_eq!(policy.decide(&call(tool, effect), &own), Verdict::Allow, "{tool} elsewhere");
             assert_eq!(policy.decide(&call(tool, effect), &ctx), Verdict::Ask, "{tool}");
@@ -903,7 +904,7 @@ mod tests {
         }
         assert_eq!(policy.decide(&call("recall_unconfirmed", Effect::LocalRead), &ctx), Verdict::Allow, "once for this kind");
         assert_eq!(policy.decide(&call("list_dir", Effect::OutsideRead), &ctx), Verdict::Allow);
-        assert_eq!(policy.decide(&Call { read_target: Some(std::path::Path::new("/srv/other/b")), ..call("read_file", Effect::OutsideRead) }, &ctx), Verdict::Ask, "another folder");
+        assert_eq!(policy.decide(&Call { read_target: Some(&std::path::PathBuf::from(format!("{root}/other/b"))), ..call("read_file", Effect::OutsideRead) }, &ctx), Verdict::Ask, "another folder");
         assert_eq!(policy.decide(&call("session_search", Effect::LocalRead), &ctx), Verdict::Ask, "another kind");
         assert_eq!(policy.decide(&call("phone_look", Effect::LocalRead), &ctx), Verdict::Ask, "the phone is a kind of its own");
         assert!(card_note(&call("phone_look", Effect::LocalRead), &ctx).contains("your iPhone's calendar"));

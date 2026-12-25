@@ -41,6 +41,7 @@ mod connectors;
 mod channels;
 mod organism;
 mod evolution;
+mod files;
 mod followups;
 mod inherit;
 mod money;
@@ -224,6 +225,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(crash_reports::routes())
         .merge(chat::routes())
         .merge(copies::routes())
+        .merge(files::routes())
         .merge(artifacts::routes())
         .merge(move_backup::routes())
         .merge(computers::routes())

@@ -40,6 +40,8 @@ public protocol CoreClientProtocol: Sendable {
     func incomingCalls(_ request: IncomingCallRequest) async throws -> Data
     /// Connected apps and plugins (`/api/apps`, `/api/plugins`).
     func plugins(_ request: PluginsRequest) async throws -> Data
+    /// The folders Heron answers from (`/api/files`).
+    func files(_ request: FilesRequest) async throws -> Data
     /// One encrypted file that carries Heron to another Mac (`MoveBackupRequest` names the routes).
     func moveBackup(_ request: MoveBackupRequest) async throws -> Data
     /// Reports of Heron's own crashes, kept on this Mac (`CrashReportRequest` names the routes).

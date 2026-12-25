@@ -375,20 +375,10 @@ pub(super) async fn connect_source(State(st): super::S, Path(name): Path<String>
         "computer" => json!({"learned": crate::sources::scan_computer(app).await?}),
         "documents" => {
             let raw = text("path").ok_or_else(|| super::bad("Enter the folder that holds your notes or documents."))?;
-            let folder = crate::permissions::resolve_path(&app.workspace, raw);
-            if !folder.is_dir() {
-                return Err(super::bad("Heron could not find that folder. Check the path and try again."));
-            }
-            if matches!(crate::permissions::classify_path(&folder, &app.workspace, &app.cfg(), false), crate::permissions::Effect::Refused | crate::permissions::Effect::SensitiveRead) {
-                return Err(super::bad("That folder holds keys, passwords or Heron's own data, so Heron will not index it."));
-            }
-            let folder = folder.to_string_lossy().to_string();
-            app.update_config(ConfigChange::edit(|c| {
-                if !c.sources.folders.contains(&folder) {
-                    c.sources.folders.push(folder.clone());
-                }
-            }))?;
-            json!({"indexed": crate::sources::sync_documents(app).await?})
+            super::files::add_folder(app, raw)?;
+            // A small folder is read before the answer. A large one goes on after it.
+            let reading = super::files::read_folders(app);
+            json!({"indexed": tokio::time::timeout(std::time::Duration::from_secs(5), reading).await.ok().and_then(|r| r.ok()).transpose()?.unwrap_or(0)})
         }
         "calendar" => {
             let link = text("url").ok_or_else(|| super::bad("Paste your calendar's private ICS link."))?;
@@ -489,6 +479,10 @@ pub(super) async fn disconnect_source(State(st): super::S, Path(name): Path<Stri
     crate::followups::forget_origin(&st.app.store, &name)?;
     crate::money::forget_origin(&st.app.store, &name)?;
     let items = st.app.store.clear_knowledge(&name)?;
+    if name == crate::my_files::SOURCE {
+        // With no folders left, this empties the index and what conversations quoted from it.
+        super::files::read_folders(&st.app).await??;
+    }
     let memories = st.app.store.delete_memories_by_source(&name)?;
     Ok(Json(json!({"removed_items": items, "removed_memories": memories})))
 }

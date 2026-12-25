@@ -151,6 +151,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func removeWaiting(sessionID: String, id: String) async throws -> String { try await current().removeWaiting(sessionID: sessionID, id: id) }
 
     public func plugins(_ request: PluginsRequest) async throws -> Data { try await current().plugins(request) }
+    public func files(_ request: FilesRequest) async throws -> Data { try await current().files(request) }
 
     public func state() async throws -> CoreState { try await current().state() }
     public func sessions(includeScheduled: Bool) async throws -> [SessionSummary] { try await current().sessions(includeScheduled: includeScheduled) }

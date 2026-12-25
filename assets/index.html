@@ -584,6 +584,25 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 .prose.live>:last-child::after{content:"";display:inline-block;width:.5em;height:1.05em;margin-left:2px;vertical-align:-.18em;background:var(--slate);border-radius:1px;animation:blink 1s steps(2,start) infinite}
 @keyframes blink{to{visibility:hidden}}
 /* what you can do with a finished reply */
+/* the passages a reply took from the owner's files */
+.cite{display:inline-block;min-width:17px;height:17px;margin:0 1px 0 0;padding:0 4px;border:0;border-radius:5px;background:var(--slate-soft);color:var(--slate);font:600 11.5px/17px var(--sans);font-variant-numeric:tabular-nums;vertical-align:.18em}
+.cite:hover{background:var(--slate);color:var(--slate-ink)}
+.cited{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:2px 0 12px;padding:0;list-style:none}
+.cited li{min-width:0;max-width:100%}
+.cited li:first-child{font-size:13px;color:var(--muted);margin-right:2px}
+.cited button{display:block;max-width:100%;padding:4px 10px 4px 5px;border:1px solid var(--line);border-radius:8px;background:var(--surface);font-size:13px;color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cited button:hover{border-color:var(--muted);color:var(--ink)}
+.cited button b{display:inline-block;min-width:17px;margin-right:6px;border-radius:5px;background:var(--slate-soft);color:var(--slate);font:600 11.5px/17px var(--sans);text-align:center}
+.sheet .passage{margin:0 0 6px;padding:2px 0 2px 14px;border-left:3px solid var(--outside);white-space:pre-wrap;overflow-wrap:anywhere;max-height:46vh;overflow:auto;overscroll-behavior:contain}
+.sheet .where{font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+.folders{list-style:none;margin:0 0 12px;padding:0;border:1px solid var(--line);border-radius:10px}
+.folders li{display:flex;gap:12px;align-items:center;padding:10px 14px}
+.folders li+li{border-top:1px solid var(--line)}
+.folders div{flex:1;min-width:0}
+.folders b{display:block;font-weight:600;overflow-wrap:anywhere}
+.folders small{display:block;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+.folders progress,.reading progress{width:100%;height:6px;accent-color:var(--slate)}
+.reading{margin:0 0 12px;font-size:13.5px;color:var(--ink2)}
 .acts{display:flex;gap:6px;margin:-2px 0 14px}
 .acts button{border:1px solid transparent;background:none;color:var(--muted);border-radius:7px;padding:5px 10px;font-size:13px;min-height:32px;transition:background-color .15s ease,color .15s ease,border-color .15s ease}
 #thread.ro .second{display:none}
@@ -1158,6 +1177,35 @@ function settle(src) {
   if ((last.match(/\*\*/g) || []).length % 2) last = /\*\*\s*$/.test(last) ? last.replace(/\*\*\s*$/, '') : last + '**';
   return src.slice(0, cut) + last;
 }
+// Heron marks what it takes from the owner's files. The marks become numbered sources once the reply
+// is complete; until then they are left out, a half-written one too.
+const MARKS = /[ \t]*\[f\d{1,6}(?:\s*[,;]\s*f?\d{1,6})*\]/gi;
+const unmark = t => t.replace(MARKS, '');
+const unmarkLive = t => unmark(t).replace(/[ \t]*\[(f[\df,; ]*)?$/i, '');
+const sourceName = s => s.name + (s.place ? ', ' + s.place : s.heading ? `, “${s.heading}”` : '');
+// Turn the [1] of a finished reply into buttons, and list its sources below it.
+function cite(prose, sources) {
+  const session = current, open = s => () => showSource(s, session);
+  const walk = document.createTreeWalker(prose, NodeFilter.SHOW_TEXT), nodes = [];
+  while (walk.nextNode()) if (!walk.currentNode.parentElement.closest('code,pre,a')) nodes.push(walk.currentNode);
+  for (const node of nodes) {
+    const parts = node.data.split(/\[(\d{1,4})\]/); if (parts.length < 2) continue;
+    node.replaceWith(...parts.map((t, i) => {
+      if (i % 2 === 0) return document.createTextNode(t);
+      const s = sources.find(s => s.number === +t); if (!s) return document.createTextNode(`[${t}]`);
+      const b = el('button', 'cite', t); b.type = 'button'; b.title = sourceName(s); b.setAttribute('aria-label', `Source ${t}: ${sourceName(s)}`); b.onclick = open(s); return b; }));
+  }
+  const list = el('ul', 'cited'); list.append(el('li', '', 'From your files'));
+  for (const s of sources) { const li = el('li'), b = el('button'); b.type = 'button'; b.append(el('b', '', s.number), sourceName(s)); b.title = sourceName(s); b.onclick = open(s); li.append(b); list.append(li); }
+  prose.after(list); return list;
+}
+function showSource(s, session) {
+  const d = sheet(s.name.split('/').pop(), [s.place && s.place[0].toUpperCase() + s.place.slice(1), s.heading && (/^(sheet|row)/.test(s.place) ? `Columns: ${s.heading}` : `Under “${s.heading}”`)].filter(Boolean).join('. '));
+  if (s.quote) d.add(el('blockquote', 'passage', s.quote)); else d.add(el('p', '', 'Heron no longer keeps this passage, because its folder was removed or the file is now left out.'));
+  d.add(el('p', 'where', s.path));
+  const go = button('Show in folder', false, () => working(d, go, 'Opening…', () => api('/files/reveal', { method: 'POST', body: { session_id: session, mark: s.mark } })));
+  d.end(...(s.quote ? [go] : []));
+}
 async function copyText(text) {
   try { await navigator.clipboard.writeText(text); return true; } catch (e) {}
   const t = el('textarea'); t.value = text; t.style.cssText = 'position:fixed;opacity:0'; document.body.append(t); t.select();
@@ -1191,7 +1239,7 @@ let state = {}, team = null, current = null, busy = false, abortCtl = null, curT
 const setTitle = t => { curTitle = t; $('#title').textContent = t; };
 const thread = $('#thread'), input = $('#input');
 const fmtTime = ts => new Date(ts * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-const toolLabel = { shell: 'Ran', read_file: 'Read', write_file: 'Wrote', edit_file: 'Edited', list_dir: 'Listed', search_files: 'Searched files for', find_files: 'Looked for files', web_fetch: 'Opened', browser_open: 'Opened in the browser', browser_read: 'Looked at the page', browser_click: 'In the browser:', browser_type: 'In the browser:', web_search: 'Searched the web for', remember: 'Remembered', recall: 'Checked memory for', forget: 'Forgot memory', task_add: 'Added task', task_list: 'Checked tasks', task_update: 'Updated task', schedule_add: 'Scheduled', schedule_list: 'Checked reminders', schedule_remove: 'Cancelled reminder', use_skill: 'Loaded skill', delegate: 'Handed off', save_automation: 'Set up automation', update_persona: 'Changed personality', save_skill: 'Saved skill', search_knowledge: 'Searched your email, calendar and documents for', if: 'Checked a condition', notify: 'Told you', ask: 'Asked the AI model', agent: 'Worked on it', for_each: 'Repeated for each item', set: 'Worked out a value', stop: 'Stopped' };
+const toolLabel = { shell: 'Ran', read_file: 'Read', write_file: 'Wrote', edit_file: 'Edited', list_dir: 'Listed', search_files: 'Searched files for', find_files: 'Looked for files', web_fetch: 'Opened', browser_open: 'Opened in the browser', browser_read: 'Looked at the page', browser_click: 'In the browser:', browser_type: 'In the browser:', web_search: 'Searched the web for', remember: 'Remembered', recall: 'Checked memory for', forget: 'Forgot memory', task_add: 'Added task', task_list: 'Checked tasks', task_update: 'Updated task', schedule_add: 'Scheduled', schedule_list: 'Checked reminders', schedule_remove: 'Cancelled reminder', use_skill: 'Loaded skill', delegate: 'Handed off', save_automation: 'Set up automation', update_persona: 'Changed personality', save_skill: 'Saved skill', search_knowledge: 'Searched your email, calendar and files for', read_my_file: 'Read on in', if: 'Checked a condition', notify: 'Told you', ask: 'Asked the AI model', agent: 'Worked on it', for_each: 'Repeated for each item', set: 'Worked out a value', stop: 'Stopped' };
 const askTitleOf = t => ({ shell: 'Heron wants to run a command', write_file: 'Heron wants to write a file', edit_file: 'Heron wants to edit a file', read_file: 'Heron wants to read a sensitive file', list_dir: 'Heron wants to open a sensitive folder', search_files: 'Heron wants to search a sensitive folder', save_automation: 'Heron wants to set up an automation', update_persona: 'Heron wants to change its personality', save_skill: 'Heron wants to save a skill for next time' }[t] || `Heron wants to use ${t.replace(/^mcp__/, '').replace(/__/g, ' → ')}`);
 const label = n => toolLabel[n] || n.replace(/^mcp__/, '').replace(/__/g, ' → ');
 
@@ -1387,16 +1435,20 @@ function newTurn(into = thread) {
   const track = () => { const last = turn.lastElementChild; if (last?.classList.contains('track')) return last; const t = el('ol', 'track'); turn.append(t); prose = null; return t; };
   const T = {
     el: turn,
-    text(t, live) { if (!prose) { prose = el('div', 'prose'); raw = ''; turn.append(prose); } raw += t; prose.classList.toggle('live', !!live); prose.innerHTML = md(live ? settle(raw) : raw); },
+    text(t, live) { if (!prose) { prose = el('div', 'prose'); raw = ''; turn.append(prose); } raw += t; prose.classList.toggle('live', !!live); prose.innerHTML = md(live ? settle(unmarkLive(raw)) : raw); },
+    // What the text so far took from the owner's files.
+    cite(sources) { if (prose && sources?.length) { cite(prose, sources); prose = null; } },
     // The reply is complete: stop the writing cursor and offer what can be done with it.
-    done() {
+    done(ev) {
+      const sources = ev?.sources || [];
       turn.querySelectorAll('.prose.live').forEach(p => p.classList.remove('live'));
       // A step still marked running never got its result (Stop, an error, or a dropped connection):
       // stop its moving dot so the page does not claim work is still under way.
       turn.querySelectorAll('.step.run').forEach(li => { li.classList.remove('run'); li.classList.add('stopped'); });
-      if (prose && raw.trim()) { prose.innerHTML = md(raw); const text = raw, acts = el('div', 'acts'), b = el('button', '', 'Copy'); b.setAttribute('aria-label', 'Copy this reply');
+      if (prose && raw.trim()) { const last = sources.length ? ev.text : unmark(raw); prose.innerHTML = md(last); const list = sources.length ? cite(prose, sources) : prose;
+        const text = last + (sources.length ? '\n\nFrom your files:\n' + sources.map(s => `[${s.number}] ${sourceName(s)}`).join('\n') : ''), acts = el('div', 'acts'), b = el('button', '', 'Copy'); b.setAttribute('aria-label', 'Copy this reply');
         b.onclick = async () => { b.textContent = (await copyText(text)) ? 'Copied' : 'Could not copy'; setTimeout(() => { b.textContent = 'Copy'; }, 1600); };
-        acts.append(b); prose.after(acts);
+        acts.append(b); list.after(acts);
         // Only the newest answer can be judged, and a team's bots already check each other.
         if (into === thread && !team && !text.startsWith('**Second opinion**')) { thread.querySelectorAll('.second').forEach(o => o.remove()); const o = el('button', 'second', 'Second opinion'); o.title = 'Ask other AIs the same question and see where they disagree'; o.onclick = () => askOpinion(current); acts.append(o); } }
       prose = null;
@@ -1437,12 +1489,12 @@ function newTurn(into = thread) {
   };
   return T;
 }
-const argSummary = a => { try { const o = JSON.parse(a); return String(o.command ?? o.path ?? o.url ?? o.query ?? o.pattern ?? o.glob ?? o.task ?? o.title ?? o.content ?? o.name ?? (o.when ? `${o.when} — ${o.prompt}` : null) ?? (o.id != null ? '#' + o.id : '')).slice(0, 160); } catch (e) { return ''; } };
+const argSummary = a => { try { const o = JSON.parse(a); return String(o.command ?? o.path ?? (o.file && /^\[?f\d+\]?$/i.test(o.file) ? 'the passage it found' : o.file) ?? o.url ?? o.query ?? o.pattern ?? o.glob ?? o.task ?? o.title ?? o.content ?? o.name ?? (o.when ? `${o.when} — ${o.prompt}` : null) ?? (o.id != null ? '#' + o.id : '')).slice(0, 160); } catch (e) { return ''; } };
 function renderHistory(messages) {
   thread.replaceChildren(); let turn = null; const pending = {};
   for (const m of messages) {
     if (m.role === 'user') { if (m.content?.startsWith('[system notice]')) continue; addUser(m.content || ''); turn = null; }
-    else if (m.role === 'assistant') { turn = turn || newTurn(); if (m.content) turn.text(m.content); for (const c of m.tool_calls || []) { turn.step(c.id, c.function.name, argSummary(c.function.arguments), 'ok'); pending[c.id] = [turn, c.function.name]; } if (m.content && !(m.tool_calls || []).length) { turn.done(); turn = null; } }
+    else if (m.role === 'assistant') { turn = turn || newTurn(); const calls = (m.tool_calls || []).length; if (m.content) turn.text(m.content); if (calls) turn.cite(m.sources); for (const c of m.tool_calls || []) { turn.step(c.id, c.function.name, argSummary(c.function.arguments), 'ok'); pending[c.id] = [turn, c.function.name]; } if (m.content && !calls) { turn.done({ text: m.content, sources: m.sources }); turn = null; } }
     else if (m.role === 'tool' && pending[m.tool_call_id]) { const [t, name] = pending[m.tool_call_id]; const txt = m.content || ''; t.end(m.tool_call_id, name, !/^(Error:|Permission denied)/.test(txt), txt.slice(0, 1500)); }
   }
   if (!messages.length) showEmpty();
@@ -1730,7 +1782,7 @@ async function watch(open, only, next, joined) {
         else if (ev.type === 'learned') turn.note('Saved to memory: ' + ev.items.join(' / '));
         else if (ev.type === 'error') { turn.done(); turn.fail(ev.message); mood('error'); finished = stopped = true; if (abortCtl === requestCtl) setBusy(false); }
         else if (ev.type === 'cancelled') { turn.done(); turn.note('Stopped.'); finished = stopped = true; if (abortCtl === requestCtl) setBusy(false); }
-        else if (ev.type === 'done') { turn.done(); mood('done'); finished = answered = true; if (abortCtl === requestCtl) { setBusy(false); if (ev.title) setTitle(ev.title); refreshSessions(); refreshState(); } }
+        else if (ev.type === 'done') { turn.done(ev); mood('done'); finished = answered = true; if (abortCtl === requestCtl) { setBusy(false); if (ev.title) setTitle(ev.title); refreshSessions(); refreshState(); } }
         if (ev.type !== 'text' && !finished) mood();
         if (between && !finished) { $('span', waiting).textContent = between; turn.el.append(waiting); }
         scroll();
@@ -2359,7 +2411,7 @@ $('#bl-forget').onclick = () => { if (confirm('Remove all bills and subscription
 // ----- onboarding -----
 const SOURCES = {
   computer: { title: 'This computer', off: 'Heron looks at your system, time zone, installed tools and the names of your folders. Nothing is opened.', action: 'Look around', fields: [] },
-  documents: { title: 'Notes and documents', off: 'A folder of notes or documents (Markdown and text files). Heron can then find things in them.', action: 'Add folder', fields: [['path', 'Folder', 'e.g. ~/Documents/Notes', 'text']] },
+  documents: { title: 'Your files', off: 'Pick a folder and ask about what is in it: PDF, Word, slides, spreadsheets and notes. Heron answers from your files and shows the passage behind each answer. Files that look like they hold passwords or keys are left out.', action: 'Add folder', fields: [['path', 'Folder', 'e.g. ~/Documents/Contracts', 'text']] },
   calendar: { title: 'Calendar', off: 'Paste the private ICS link of your calendar. Google Calendar: Settings → your calendar → “Secret address in iCal format”. iCloud and Outlook offer a similar link when you share or publish a calendar.', action: 'Connect calendar', fields: [['url', 'Private calendar link', 'https://… .ics', 'url']] },
   email: { title: 'Email', off: 'Heron reads your recent inbox so it knows who you are talking to and what is pending. It can never send, delete or mark anything. Use an app password, not your normal password: Gmail, iCloud, Fastmail and Yahoo create one under their security settings. Outlook.com and Microsoft 365 no longer allow this kind of sign-in, so they cannot be connected yet.', action: 'Connect email', fields: [['host', 'Mail server', 'imap.gmail.com', 'text'], ['username', 'Email address', 'you@example.com', 'email'], ['password', 'App password', '', 'password']] },
 };
@@ -2372,22 +2424,50 @@ function sourceCard(name, st, info) {
   else status.textContent = def.off;
   c.append(status);
   const form = el('form'); const inputs = {};
-  if (!on || name === 'documents' || name === 'calendar') {
+  if (!on || name === 'calendar') {
     for (const [key, labelText, ph, type] of def.fields) { const l = el('label', 'field'); l.append(el('span', '', labelText)); const i = el('input'); i.type = type; i.placeholder = ph; if (type === 'password') i.autocomplete = 'off'; inputs[key] = i; l.append(i); form.append(l); }
     if (inputs.username) inputs.username.onchange = () => { const d = inputs.username.value.split('@')[1]?.toLowerCase(); if (d && MAIL_HOSTS[d] && !inputs.host.value) inputs.host.value = MAIL_HOSTS[d]; };
   }
   const row = el('div', 'row');
-  if (!on || def.fields.length && name !== 'email') { const go = el('button', 'btn' + (on ? ' quiet' : ''), on && name === 'documents' ? 'Add another folder' : on ? 'Add another calendar' : def.action); row.append(go); }
+  if (!on || name === 'calendar') { const go = el('button', 'btn' + (on ? ' quiet' : ''), on ? 'Add another calendar' : def.action); row.append(go); }
+  if (on && name === 'documents') { const see = el('button', 'btn', 'Folders and files'); see.type = 'button'; see.onclick = () => myFiles(); row.append(see); }
   const busy = async (btn, text, fn) => { const old = btn.textContent; btn.disabled = true; btn.textContent = text; delete obMessages[name]; try { obMessages[name] = { ok: await fn() }; } catch (e) { obMessages[name] = { err: e.message }; } btn.textContent = old; btn.disabled = false; loadOnboarding(); refreshState(); };
   form.onsubmit = e => { e.preventDefault(); const body = {}; for (const k in inputs) body[k] = inputs[k].value; busy(form.querySelector('button'), 'Connecting…', async () => { const r = await api('/sources/' + name, { method: 'POST', body }); return r.learned?.length ? r.learned : null; }); };
-  if (on && name !== 'computer') { const learn = el('button', 'btn', 'Learn from it'); learn.type = 'button'; learn.disabled = info.demo || !info.has_model && !info.demo; learn.title = learn.disabled ? 'Connect an AI model first' : ''; learn.onclick = () => busy(learn, 'Reading…', async () => { const r = await api(`/sources/${name}/learn`, { method: 'POST' }); return r.learned.length ? r.learned : ['Nothing new worth remembering.']; }); row.append(learn); }
+  if (on && name !== 'computer') { const learn = el('button', 'btn' + (name === 'documents' ? ' quiet' : ''), 'Learn from it'); learn.type = 'button'; learn.disabled = info.demo || !info.has_model && !info.demo; learn.title = learn.disabled ? 'Connect an AI model first' : ''; learn.onclick = () => busy(learn, 'Reading…', async () => { const r = await api(`/sources/${name}/learn`, { method: 'POST' }); return r.learned.length ? r.learned : ['Nothing new worth remembering.']; }); row.append(learn); }
   if (on) { const off = el('button', 'btn quiet', 'Disconnect and forget'); off.type = 'button'; off.onclick = () => { if (confirm(`Disconnect ${def.title.toLowerCase()} and forget everything Heron indexed and learned from it?`)) busy(off, 'Removing…', async () => { await api('/sources/' + name, { method: 'DELETE' }); return null; }); }; row.append(off); }
   form.append(row); c.append(form);
+  if (name === 'documents' && !on) c.append(el('small', '', 'Adding a folder sends nothing anywhere. When you ask about your files, the passages Heron uses go to your AI model.'));
   if (on && name !== 'computer') c.append(el('small', '', 'Learning sends excerpts to your AI model, which picks out lasting facts about people, projects and commitments. Without it, Heron still looks things up here when a request needs it, and what it finds goes to your AI model.'));
   const m = obMessages[name];
   if (m?.err) c.append(el('div', 'fail', m.err));
   if (m?.ok) { const ul = el('ul'); for (const item of m.ok) ul.append(el('li', '', item)); c.append(ul); }
   return c;
+}
+// The folders Heron answers from, and what it left out of them.
+async function myFiles() {
+  const s = sheet('Your files', 'Heron answers from these folders and shows the passage behind each answer.');
+  const list = el('ul', 'folders'), reading = el('div', 'reading'), left = el('details'), privacy = el('p', 'where'), form = el('form'), [path, field] = labelled('Add a folder', 'Paste its path, such as ~/Documents/Contracts', 'text'), go = el('button', 'btn', 'Add folder');
+  reading.setAttribute('role', 'status'); path.append(field); form.append(path, go); s.add(reading, list, left, form, privacy);
+  let next;
+  const many = (n, one) => `${n.toLocaleString()} ${one}${n === 1 ? '' : 's'}`;
+  const draw = v => {
+    list.hidden = !v.folders.length;
+    list.replaceChildren(...v.folders.map(f => {
+      const li = el('li'), what = el('div'); what.append(el('b', '', f.name), el('small', '', f.path), el('small', '', !f.found ? 'Heron can’t open this folder right now. It may be on a disk that isn’t connected.' : many(f.files, 'file') + ' ready' + (f.left_out ? `, ${f.left_out.toLocaleString()} left out` : '')));
+      const off = button('Remove', true, () => { if (confirm(`Stop using ${f.name}? Heron forgets what it read there. Your files stay where they are.`)) working(s, off, 'Removing…', async () => draw(await api('/files/folders/remove', { method: 'POST', body: { path: f.path } }))); });
+      off.setAttribute('aria-label', `Remove ${f.name}`); li.append(what, off); return li; }));
+    reading.hidden = !v.reading;
+    if (v.reading) { const bar = el('progress'); if (v.reading.total) { bar.max = v.reading.total; bar.value = v.reading.done; } bar.setAttribute('aria-label', 'Reading your files'); reading.replaceChildren(v.reading.total ? `Reading ${v.reading.done.toLocaleString()} of ${v.reading.total.toLocaleString()} files. You can ask about the ones already read.` : 'Looking through your folders.', bar); }
+    left.hidden = !v.left_out;
+    if (v.left_out) { const open = el('ul', 'folders'); open.style.marginTop = '10px'; for (const f of v.left_out_files) { const li = el('li'), d = el('div'); d.append(el('b', '', f.name), el('small', '', f.why)); li.append(d); open.append(li); }
+      left.replaceChildren(el('summary', '', `${many(v.left_out, 'file')} left out`), open); if (v.left_out > v.left_out_files.length) left.append(el('p', 'where', `The first ${v.left_out_files.length} are listed.`)); }
+    privacy.textContent = 'The index stays on this computer. ' + (v.model_is_local ? 'Heron’s AI model runs on this computer too, so the passages it uses stay here. An agent with a model of its own sends them to that one.' : `When you ask about your files, the passages Heron uses go to your AI model (${v.model}). An agent with a model of its own sends them to that one.`);
+    clearTimeout(next); if (v.reading) next = setTimeout(() => { if (s.live()) load(); }, 1000);
+  };
+  const load = async () => { try { const v = await api('/files'); if (s.live()) draw(v); } catch (e) { if (s.live()) s.fail(e.message); } };
+  form.onsubmit = e => { e.preventDefault(); working(s, go, 'Adding…', async () => { const v = await api('/files/folders', { method: 'POST', body: { path: field.value.trim() } }); field.value = ''; draw(v); }); };
+  const again = button('Look for changes', true, () => working(s, again, 'Looking…', async () => draw(await api('/files/refresh', { method: 'POST', body: {} }))));
+  s.end(again); await load();
 }
 async function loadOnboarding() {
   const [info, aw] = await Promise.all([api('/sources'), api('/awareness')]);
@@ -2697,7 +2777,7 @@ function sheet(title, lead) {
     fail: m => { fail.textContent = m; fail.hidden = !m; if (m) fail.scrollIntoView({ block: 'nearest' }); } };
 }
 // A key that was typed does not stay behind in a closed dialog.
-$('#sheet').onclose = () => { if ($('#sheet').open) return; sheetTurn++; $('#sheet-in').replaceChildren(); refreshPlugins(); };
+$('#sheet').onclose = () => { if ($('#sheet').open) return; sheetTurn++; $('#sheet-in').replaceChildren(); refreshPlugins(); if (!$('#v-onboarding').hidden) loadOnboarding().catch(() => {}); };
 function refreshPlugins() { if (!$('#v-plugins').hidden && !$('#sheet').open) loadPlugins().catch(() => {}); }
 // A sign-in finished in another tab after its dialog here was closed shows up on coming back.
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshPlugins(); });
