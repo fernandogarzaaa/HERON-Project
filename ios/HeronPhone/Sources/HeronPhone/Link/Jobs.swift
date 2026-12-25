@@ -102,20 +102,21 @@ struct QuietDay: Equatable, Sendable {
         Date(timeIntervalSinceReferenceDate: Double((place + begins) % whole * 60)).formatted(Date.FormatStyle(date: .omitted, time: .shortened, timeZone: .gmt))
     }
 
-    private static func snapped(_ place: Int, _ range: ClosedRange<Int>) -> Int {
-        let near = Int((Double(place) / Double(step)).rounded()) * step
-        return min(max(near, range.lowerBound), range.upperBound)
+    /// Nil when hours written at the computer leave no room to move.
+    private static func snapped(_ place: Int, _ least: Int, _ most: Int) -> Int? {
+        guard least <= most else { return nil }
+        return min(max(Int((Double(place) / Double(step)).rounded()) * step, least), most)
     }
 
     /// The two ends never pass each other.
     mutating func moveWake(to place: Int) {
-        wake = wake < sleep ? Self.snapped(place, max(0, sleep - Self.whole + Self.least)...(sleep - Self.least))
-            : Self.snapped(place, (sleep + Self.least)...min(Self.whole - Self.step, sleep + Self.whole - Self.least))
+        wake = (wake < sleep ? Self.snapped(place, max(0, sleep - Self.whole + Self.least), sleep - Self.least)
+            : Self.snapped(place, sleep + Self.least, min(Self.whole - Self.step, sleep + Self.whole - Self.least))) ?? wake
     }
 
     mutating func moveSleep(to place: Int) {
-        sleep = wake < sleep ? Self.snapped(place, (wake + Self.least)...min(Self.whole, wake + Self.whole - Self.least))
-            : Self.snapped(place, max(Self.step, wake - Self.whole + Self.least)...max(Self.step, wake - Self.least))
+        sleep = (wake < sleep ? Self.snapped(place, wake + Self.least, min(Self.whole, wake + Self.whole - Self.least))
+            : Self.snapped(place, max(Self.step, wake - Self.whole + Self.least), wake - Self.least)) ?? sleep
     }
 }
 

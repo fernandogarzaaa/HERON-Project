@@ -391,6 +391,11 @@ public final class PhoneModel {
             await loadNeeds()
             await loadWorkers()
             await loadJobs()
+            // The computer writes down what a job said just after its run ended.
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(2))
+                await self?.loadJobs()
+            }
         case "resync":
             // The phone missed something, so what it was following is read again.
             live = [:]

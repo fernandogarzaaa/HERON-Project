@@ -43,7 +43,7 @@ final class JobsTests: XCTestCase {
         XCTAssertEqual(night.to, "07:00")
         night.moveWake(to: 188)
         XCTAssertEqual(night.to, "07:15")
-        for start in [("22:00", "07:00"), ("13:00", "14:00"), ("04:00", "05:00"), ("22:00", "04:00"), ("03:50", "04:10")] {
+        for start in [("22:00", "07:00"), ("13:00", "14:00"), ("04:00", "05:00"), ("22:00", "04:00"), ("03:50", "04:10"), ("04:05", "04:00"), ("04:00", "03:40"), ("03:35", "03:55")] {
             for place in stride(from: -200, through: 1700, by: 50) {
                 var one = try day(start.0, start.1), two = one
                 one.moveWake(to: place)

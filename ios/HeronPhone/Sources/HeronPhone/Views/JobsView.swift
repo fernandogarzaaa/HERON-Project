@@ -148,7 +148,12 @@ private struct JobView: View {
     private func run(_ job: Jobs.Job) {
         working = true
         Task {
-            if await model.run(job, confirm: { [isDemo = model.isDemo] in isDemo ? true : await Owner.confirm("Run \u{201C}\(job.name)\u{201D} on your computer") }) { Buzz.tap() }
+            let isDemo = model.isDemo
+            let began = await model.run(job) {
+                if isDemo { return true }
+                return await Owner.confirm("Run \u{201C}\(job.name)\u{201D} on your computer")
+            }
+            if began { Buzz.tap() }
             working = false
         }
     }

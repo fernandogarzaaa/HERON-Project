@@ -25,7 +25,7 @@ struct RulesView: View {
             if rules.rules.isEmpty { Text("No rules yet.").foregroundStyle(Look.ink2) }
             ForEach(Array(rules.rules.enumerated()), id: \.offset) { _, rule in Label(rule, systemImage: "hand.raised").foregroundStyle(Look.ink) }
         } header: { Text("Heron always asks") } footer: {
-            Text("Each time, whatever else you allowed. Only your computer can take a rule away: Settings, then Permissions. So nobody can loosen them with this phone.")
+            Text("Each time, whatever else you allowed. Rules are taken away at your computer: Activity, then Always ask. So nobody can loosen them with this phone.")
         }
         if !rules.offers.isEmpty {
             Section("Add a rule") {

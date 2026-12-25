@@ -40,8 +40,8 @@ public actor DemoLink: HeronLink {
             (look.body, look.color, look.outfit, look.hat, look.glasses, look.wear) = (body, color, outfit, hat, glasses, "none")
             return look
         }
-        asks[0].askRule = .init(id: "files", words: "Before changing a file")
         clothes = ["heron": AgentLook(), "willow": look("fox", "clay", "lagoon", "headphones"), "mango": look("robot", "sky", "clay"), "reed": look("frog", "reed", "rose", "none", "round")]
+        asks[0].askRule = .init(id: "files", words: "Before changing a file")
     }
 
     public func hello() -> Hello { Hello(computer: "Demo computer", hosts: [], ready: true) }
@@ -106,11 +106,14 @@ public actor DemoLink: HeronLink {
     public func add(_ rule: NewRule) -> AskRules {
         switch rule {
         case .offer(let id):
-            if let i = rules.offers.firstIndex(where: { $0.id == id }) { rules.rules.append(rules.offers.remove(at: i).words) }
+            guard let i = rules.offers.firstIndex(where: { $0.id == id }) else { break }
+            let added = rules.offers.remove(at: i)
+            rules.rules.append(added.words)
         case .mentions(let word): rules.rules.append("When it mentions \u{201C}\(word)\u{201D}")
         }
         return rules
     }
+
     public func looks() -> [String: AgentLook] { clothes }
     public func wear(_ look: AgentLook, agent: String) { clothes[agent] = look }
 

@@ -163,21 +163,21 @@ struct PanelView: View {
         .padding(.vertical, 8)
     }
 
-    /// A place that opens over the lake.
+    /// The way to a place with a page of its own.
     private func placeRow(_ title: String, _ detail: String, _ symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                Image(systemName: symbol).foregroundStyle(Look.accent).frame(width: 28)
-                VStack(alignment: .leading, spacing: 1) {
+                Image(systemName: symbol).font(.title3).foregroundStyle(Look.accent).frame(width: 44, height: 44).background(Look.raised, in: .rect(cornerRadius: 12))
+                VStack(alignment: .leading) {
                     Text(title).fontWeight(.semibold)
                     Text(detail).font(.subheadline).foregroundStyle(Look.ink2).lineLimit(1)
                 }
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Look.ink2)
             }
-            .padding(.horizontal, 14).frame(minHeight: 60).background(Look.raised, in: .rect(cornerRadius: 16)).contentShape(.rect)
+            .contentShape(.rect)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.plain).accessibilityElement(children: .combine)
     }
 
     @ViewBuilder
