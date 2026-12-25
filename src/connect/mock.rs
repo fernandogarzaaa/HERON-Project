@@ -190,7 +190,13 @@ async fn token(State(mock): State<Mock>, body: Bytes) -> Response {
 }
 
 pub async fn start(options: Options) -> Mock {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    // The system may hand out a port that a Heron server of an earlier test had. Heron still calls that its own.
+    let listener = loop {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        if !crate::server::bound_ports().contains(&listener.local_addr().unwrap().port()) {
+            break listener;
+        }
+    };
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let seen = Seen { tokens: vec!["mock-key".into()], search_about: "Search the pages.".into(), ..Default::default() };
     let mock = Mock { origin, options, seen: Arc::new(Mutex::new(seen)) };
