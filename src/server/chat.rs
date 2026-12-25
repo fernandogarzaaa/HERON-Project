@@ -120,6 +120,9 @@ pub(super) async fn delete_session(State(st): super::S, Path(id): Path<String>) 
     if st.running.lock().unwrap().contains_key(&id) {
         return Err(super::ApiError(StatusCode::CONFLICT, "Stop the running reply before deleting this conversation.".into()));
     }
+    if st.app.unattended.contains(&id) {
+        return Err(super::ApiError(StatusCode::CONFLICT, "Heron is still working in this conversation. Delete it when the work is done.".into()));
+    }
     if crate::project_copy::of(&st.app.store, &id)?.is_some_and(|c| c.state == crate::project_copy::State::Open) {
         return Err(super::ApiError(StatusCode::CONFLICT, "This conversation has its own copy of a project. Throw the copy away first, then delete the conversation.".into()));
     }
@@ -288,7 +291,7 @@ pub(super) fn send_message(st: &Arc<super::ServerState>, body: ChatBody, turn: T
             return Ok(kept);
         }
     }
-    if st.running.lock().unwrap().contains_key(&route.session_id) {
+    if st.running.lock().unwrap().contains_key(&route.session_id) || st.app.unattended.contains(&route.session_id) {
         return Ok(session_busy());
     }
     let mut session = Session::load(&st.app.store, &route.session_id).map_err(|e| super::ApiError(StatusCode::NOT_FOUND, e.to_string()))?;
@@ -567,7 +570,7 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     // The frame ends before the outcome is published, so a protected-file notice reaches the stream.
     let sink = st.app.sink_for(&sid, &run_id);
     let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.folder_for(&sid).unwrap_or_else(|_| st.app.workspace.clone()), st.app.store.clone(), sink.clone());
-    st.app.snapshot_run(&run_id);
+    st.app.snapshot_run(&run_id).await;
     let turned = super::inherit::run_turn(&st, &agent, &mut session, &message, &sink, &run_id, matches!(turn, Turn::Typed | Turn::Phone | Turn::Spoken | Turn::PhoneCall));
     let outcome = crate::agent::in_run(frame, turned).await;
     drop(asked);
@@ -629,6 +632,7 @@ pub(super) async fn ask(State(st): super::S, peer: Option<axum::Extension<Connec
     let title = crate::util::preview(&message, 60);
     let mut session = crate::agent::Session::create_with_origin(&st.app.store, &title, if remote { crate::agent::Origin::Phone } else { crate::agent::Origin::User })?;
     let sid = session.id.clone();
+    let _held = (st.app.runs.hold(&sid), st.app.unattended.hold(&sid));
     let run_id = crate::events::new_run_id();
     st.app.publish_run_start(&sid, &run_id);
     let origin = if remote { "Phone" } else { "Shortcuts" };
@@ -640,7 +644,7 @@ pub(super) async fn ask(State(st): super::S, peer: Option<axum::Extension<Connec
     }
     let sink = st.app.sink_for(&sid, &run_id);
     let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.workspace.clone(), st.app.store.clone(), sink.clone());
-    st.app.snapshot_run(&run_id);
+    st.app.snapshot_run(&run_id).await;
     let outcome = crate::agent::in_run(frame, crate::llm::standby::run(crate::llm::standby::Rule { attended: true, ..Default::default() }, agent.run_turn(&mut session, &message, &sink))).await;
     st.app.publish_outcome(&sid, &run_id, outcome.as_deref());
     st.app.publish_run_end(&sid, &run_id);

@@ -34,10 +34,40 @@ pub fn record_signal(store: &Store, kind: SignalKind, location: &str, summary: &
             )?;
             Ok(())
         })?;
+        drop_old_signals(store, MAX_SIGNALS)?;
         LimitationSignal { id, kind, location, summary, context_hash, count: 1, first_seen: now, last_seen: now, version: version.to_string(), commit: commit.to_string(), origin_tainted }
     };
     let _ = write_memory(store, &signal);
     Ok(signal)
+}
+
+/// How many signals are kept. Every failure with a new text makes one.
+const MAX_SIGNALS: usize = 500;
+
+/// Forget the signals seen longest ago, with their memories.
+fn drop_old_signals(store: &Store, keep: usize) -> Result<()> {
+    let old: Vec<String> = store.with_conn(|conn| {
+        let mut st = conn.prepare("SELECT id FROM evolution_signals ORDER BY last_seen DESC, rowid DESC LIMIT -1 OFFSET ?")?;
+        let rows = st.query_map([keep as i64], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    })?;
+    for id in old {
+        let key = memory_key(&id);
+        if let Some(memory) = store.kv_get(&key).and_then(|m| m.parse().ok()) {
+            store.delete_memory(memory)?;
+        }
+        store.with_conn(|conn| {
+            conn.execute("DELETE FROM kv WHERE k=?", [&key])?;
+            conn.execute("DELETE FROM evolution_signals WHERE id=?", [&id])?;
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+/// Where the memory of a signal is noted.
+fn memory_key(signal: &str) -> String {
+    format!("evolution-memory:{signal}")
 }
 
 pub fn list_signals(store: &Store) -> Result<Vec<LimitationSignal>> {
@@ -81,7 +111,7 @@ fn write_memory(store: &Store, signal: &LimitationSignal) -> Result<()> {
     let source = if signal.origin_tainted { "outside" } else { "evolution" };
     let vector = crate::memory::local_embed(&content);
     let bytes: Vec<u8> = vector.iter().flat_map(|n| n.to_le_bytes()).collect();
-    let key = format!("evolution-memory:{}", signal.id);
+    let key = memory_key(&signal.id);
     let tags = if signal.origin_tainted { "evolution,tainted" } else { "evolution" };
     if let Some(id) = store.kv_get(&key).and_then(|s| s.parse::<i64>().ok()) {
         store.update_memory(id, &content, tags, 0.4, Some(&bytes), false, crate::embed::HASH_TAG)?;
@@ -268,4 +298,22 @@ pub fn remember_rollback(store: &Store, candidate: &EvolutionCandidate, reason: 
     let summary = format!("Rolled back evolution {}: {reason}", candidate.title);
     record_signal(store, SignalKind::Error, "evolution/rollback", &summary, &super::build_version(), &candidate.commit_sha, true).context("rollback memory")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_oldest_signals_go_with_their_memories() {
+        let store = Store::in_memory().unwrap();
+        for i in 0..4 {
+            record_signal(&store, SignalKind::Error, "tools", &format!("failure {i}"), "1", "abc", false).unwrap();
+        }
+        drop_old_signals(&store, 2).unwrap();
+        let mut left: Vec<String> = list_signals(&store).unwrap().into_iter().map(|s| s.summary).collect();
+        left.sort();
+        assert_eq!(left, ["failure 2", "failure 3"]);
+        assert_eq!((store.list_memories(None, 20).unwrap().len(), store.kv_with_prefix("evolution-memory:").unwrap().len()), (2, 2));
+    }
 }

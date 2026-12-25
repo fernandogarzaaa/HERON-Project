@@ -10,8 +10,8 @@
 //! command they saw, not a package a model invented. An install always asks (see
 //! `tools::shell::risk`), and a risky package is named in the result. Every verdict is audited.
 //!
-//! It catches a model's mistakes. It is not a sandbox: a command that hides an install (a script, a
-//! variable, `bash -c`) is not seen, and the shell sandbox and permissions still apply to it.
+//! It catches a model's mistakes. It is not a sandbox: a command that hides an install (a script
+//! file, a variable) is not seen, and the shell sandbox and permissions still apply to it.
 //!
 //! A verdict always comes from a live registry response or the bundled list of popular names. A
 //! registry that cannot be reached fails closed. A name that may be private (another registry on the
@@ -135,7 +135,8 @@ impl CheckResult {
 // ---------------------------------------------------------------- parsing
 
 /// Words and separators of a command line. Quotes and backslashes are honoured; `#` comments,
-/// redirections and their targets are dropped, so none of them is taken for a package name.
+/// redirections and their targets are dropped, so none of them is taken for a package name. The text of a
+/// here-document is dropped too, unless its line runs a shell, which then runs that text.
 /// Each inner list is one simple command.
 fn simple_commands(command: &str) -> Vec<Vec<String>> {
     split_commands(command, cfg!(windows))
@@ -146,6 +147,9 @@ fn split_commands(command: &str, powershell: bool) -> Vec<Vec<String>> {
     let mut word = String::new();
     let mut in_word = false;
     let mut skip_next = false;
+    // The end words of the here-documents that start after this line, and the first command of the line.
+    let mut documents: Vec<(String, bool)> = Vec::new();
+    let mut line_from = 0;
     let mut chars = command.chars().peekable();
     // Windows paths use backslashes, and PowerShell's escape is the backtick.
     let backslash_escapes = !powershell;
@@ -192,13 +196,35 @@ fn split_commands(command: &str, powershell: bool) -> Vec<Vec<String>> {
                     in_word = false;
                 }
                 end_word(&mut word, &mut in_word, &mut skip_next, &mut commands);
-                while chars.next_if(|n| matches!(n, '>' | '<' | '&' | '|')).is_some() {}
+                let mut operator = String::from(c);
+                while let Some(n) = chars.next_if(|n| matches!(n, '>' | '<' | '&' | '|')) {
+                    operator.push(n);
+                }
                 skip_next = true;
+                if operator == "<<" && !powershell {
+                    let indented = chars.next_if_eq(&'-').is_some();
+                    if let Some(end) = document_end(&mut chars) {
+                        documents.push((end, indented));
+                        skip_next = false;
+                    }
+                }
             }
             '&' if chars.peek() == Some(&'>') => end_word(&mut word, &mut in_word, &mut skip_next, &mut commands),
             ';' | '\n' | '|' | '&' | '(' | ')' | '`' => {
                 end_word(&mut word, &mut in_word, &mut skip_next, &mut commands);
                 skip_next = false;
+                if c == '\n' {
+                    let run_by_a_shell = commands[line_from..].iter().any(|words| {
+                        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+                        words.get(program_at(&words).0).is_some_and(|program| is_shell(program))
+                    });
+                    for (end, indented) in documents.drain(..) {
+                        if !run_by_a_shell {
+                            skip_document(&mut chars, &end, indented);
+                        }
+                    }
+                    line_from = commands.len();
+                }
                 commands.push(Vec::new());
             }
             c if c.is_whitespace() => end_word(&mut word, &mut in_word, &mut skip_next, &mut commands),
@@ -211,6 +237,33 @@ fn split_commands(command: &str, powershell: bool) -> Vec<Vec<String>> {
     end_word(&mut word, &mut in_word, &mut skip_next, &mut commands);
     commands.retain(|c| !c.is_empty());
     commands
+}
+
+/// The word that ends a here-document, without its quotes.
+fn document_end(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<String> {
+    while chars.next_if(|c| matches!(c, ' ' | '\t')).is_some() {}
+    let mut end = String::new();
+    while let Some(c) = chars.next_if(|c| !c.is_whitespace() && !matches!(c, ';' | '|' | '&' | '(' | ')' | '<' | '>')) {
+        if !matches!(c, '\'' | '"' | '\\') {
+            end.push(c);
+        }
+    }
+    (!end.is_empty()).then_some(end)
+}
+
+/// Goes past the lines of a here-document and the line that ends it.
+fn skip_document(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, end: &str, indented: bool) {
+    while chars.peek().is_some() {
+        let line: String = chars.by_ref().take_while(|c| *c != '\n').collect();
+        let line = line.trim_end_matches('\r');
+        if (if indented { line.trim_start_matches('\t') } else { line }) == end {
+            return;
+        }
+    }
+}
+
+fn is_shell(program: &str) -> bool {
+    matches!(program.rsplit('/').next(), Some("sh" | "bash" | "zsh" | "dash" | "ksh" | "fish"))
 }
 
 /// How a command names what it installs.
@@ -228,13 +281,15 @@ fn install_verb(program: &str, args: &[&str]) -> Option<Verb> {
     let second = args.get(1).copied().unwrap_or("");
     let verb = |registry, skip, runs_one| Some(Verb { registry, skip, runs_one });
     match (program, sub) {
-        ("npm", "install" | "i" | "add") => verb(Registry::Npm, 1, false),
+        ("npm", "install" | "i" | "add" | "in" | "ins" | "inst" | "insta" | "instal" | "isnt" | "isnta" | "isntal" | "isntall" | "install-test" | "it") => verb(Registry::Npm, 1, false),
         ("npm", "exec" | "x") => verb(Registry::Npm, 1, true),
         ("npx" | "bunx", _) => verb(Registry::Npm, 0, true),
         ("pnpm", "add" | "install" | "i") => verb(Registry::Npm, 1, false),
         ("pnpm" | "yarn", "dlx") | ("bun", "x") => verb(Registry::Npm, 1, true),
+        ("yarn", "global") if second == "add" => verb(Registry::Npm, 2, false),
         ("yarn", "add") | ("bun", "add" | "install" | "i") => verb(Registry::Npm, 1, false),
-        ("pip" | "pip3", "install") => verb(Registry::PyPi, 1, false),
+        // `pip`, `pip3` and `pip3.12`.
+        (pip, "install") if pip.strip_prefix("pip").is_some_and(|version| version.chars().all(|c| c.is_ascii_digit() || c == '.')) => verb(Registry::PyPi, 1, false),
         ("pipx", "install") => verb(Registry::PyPi, 1, false),
         ("pipx", "run") => verb(Registry::PyPi, 1, true),
         ("uvx", _) => verb(Registry::PyPi, 0, true),
@@ -360,13 +415,22 @@ impl Local<'_> {
 
 /// Every package an install command in `command` would fetch from a public registry. Handles chained
 /// commands (`cd x && npm i foo`), leading assignments, `sudo` and `env`, and `python -m pip`.
+/// It also reads the command that a shell or `eval` is given as text.
 pub fn install_targets(command: &str, local: &Local) -> Vec<InstallTarget> {
     let mut targets: Vec<InstallTarget> = Vec::new();
-    let mut dir = local.workspace.to_path_buf();
+    add_targets(command, local.workspace.to_path_buf(), local, 0, &mut targets);
+    targets
+}
+
+fn add_targets(command: &str, mut dir: PathBuf, local: &Local, depth: usize, targets: &mut Vec<InstallTarget>) {
     for words in simple_commands(command) {
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
         if let ["cd", to] = words[..] {
             dir.push(to);
+            continue;
+        }
+        if let Some(inner) = command_in_text(&words).filter(|_| depth < 5) {
+            add_targets(&inner, dir.clone(), local, depth + 1, targets);
             continue;
         }
         for target in command_targets(&words, &dir, local) {
@@ -375,7 +439,54 @@ pub fn install_targets(command: &str, local: &Local) -> Vec<InstallTarget> {
             }
         }
     }
-    targets
+}
+
+/// The command in `bash -c '...'` or `eval ...`.
+fn command_in_text(words: &[&str]) -> Option<String> {
+    let at = program_at(words).0;
+    let args = words.get(at + 1..)?;
+    match words[at].rsplit('/').next()? {
+        "eval" => Some(args.join(" ")),
+        program if is_shell(program) => {
+            // `-c` may stand with other options, as in `-lc`. The command is the first word after them all.
+            let runs_text = args.iter().take_while(|a| a.starts_with(['-', '+'])).any(|a| !a.starts_with("--") && a.contains('c'));
+            args.iter().find(|a| !a.starts_with(['-', '+'])).filter(|_| runs_text).map(|a| a.to_string())
+        }
+        _ => None,
+    }
+}
+
+/// Where the program's name is, past assignments and commands that run another one (`sudo -u ada npm`), and
+/// whether an assignment names another registry.
+fn program_at(words: &[&str]) -> (usize, bool) {
+    let mut own_source = false;
+    let mut runner = "";
+    let mut at = 0;
+    while let Some(word) = words.get(at) {
+        if is_assignment(word) {
+            let key = word.to_ascii_lowercase();
+            own_source |= ["registry=", "index_url=", "uv_index=", "uv_default_index=", "find_links="].iter().any(|k| key.contains(k));
+        } else if !runner.is_empty() && word.starts_with('-') {
+            let with_value: &[&str] = match runner {
+                "sudo" => &["-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "-T", "-U", "-D", "--chdir", "-R", "-r", "-t"],
+                "env" => &["-u", "--unset", "-C", "--chdir"],
+                "nice" => &["-n"],
+                "timeout" => &["-s", "--signal", "-k", "--kill-after"],
+                "time" => &["-f", "-o"],
+                "exec" => &["-a"],
+                _ => &[],
+            };
+            at += with_value.contains(word) as usize;
+        } else if runner == "timeout" && word.starts_with(|c: char| c.is_ascii_digit()) {
+            // How long it may take.
+        } else if matches!(*word, "sudo" | "env" | "time" | "nohup" | "exec" | "command" | "nice" | "timeout") {
+            runner = word;
+        } else {
+            break;
+        }
+        at += 1;
+    }
+    (at, own_source)
 }
 
 fn is_assignment(word: &str) -> bool {
@@ -383,25 +494,32 @@ fn is_assignment(word: &str) -> bool {
 }
 
 fn command_targets(words: &[&str], dir: &Path, local: &Local) -> Vec<InstallTarget> {
-    let mut at = 0;
-    let mut own_source = false;
-    while let Some(word) = words.get(at) {
-        if is_assignment(word) {
-            let key = word.to_ascii_lowercase();
-            own_source |= ["registry=", "index_url=", "uv_index=", "uv_default_index=", "find_links="].iter().any(|k| key.contains(k));
-        } else if matches!(*word, "python" | "python3" | "py") || word.rsplit('/').next().is_some_and(|p| p.starts_with("python")) {
-            if words.get(at + 1) != Some(&"-m") {
-                return Vec::new();
-            }
-            at += 1;
-        } else if !matches!(*word, "sudo" | "env" | "time" | "nohup" | "exec" | "command") && !(at > 0 && word.starts_with('-')) {
-            break;
+    let (mut at, mut own_source) = program_at(words);
+    let Some(mut program) = words.get(at) else { return Vec::new() };
+    if matches!(*program, "py") || program.rsplit('/').next().is_some_and(|p| p.starts_with("python")) {
+        if words.get(at + 1) != Some(&"-m") {
+            return Vec::new();
         }
-        at += 1;
+        at += 2;
+        let Some(module) = words.get(at) else { return Vec::new() };
+        program = module;
     }
-    let Some(program) = words.get(at) else { return Vec::new() };
     let program = program.rsplit(['/', '\\']).next().unwrap_or(program).trim_end_matches(".exe").trim_end_matches(".cmd");
-    let args = &words[at + 1..];
+    let mut args = &words[at + 1..];
+    // Options may stand before the subcommand: `npm -g install x`, `cargo +nightly add x`.
+    let registry = match program {
+        "npm" | "pnpm" | "yarn" | "bun" => Some(Registry::Npm),
+        "cargo" => Some(Registry::Crates),
+        "uv" => Some(Registry::PyPi),
+        pip if pip.starts_with("pip") => Some(Registry::PyPi),
+        _ => None,
+    };
+    while let Some((registry, option)) = registry.zip(args.first().filter(|a| a.starts_with(['-', '+']))) {
+        let (flag, value) = option.split_once('=').map_or((*option, None), |(f, v)| (f, Some(v)));
+        own_source |= flag_changes_source(registry, flag);
+        let takes_next = value.is_none() && (flag_takes_value(registry, flag) || flag_changes_source(registry, flag) && flag != "--no-index");
+        args = args.get(1 + takes_next as usize..).unwrap_or_default();
+    }
     let Some(verb) = install_verb(program, args) else { return Vec::new() };
     let registry = verb.registry;
     let mut names: Vec<&str> = Vec::new();
@@ -539,7 +657,8 @@ pub fn find_typosquat(name: &str, candidates: &[String]) -> Option<TyposquatMatc
         } else {
             match levenshtein(&lower, &target) {
                 1 => Some((1, "edit-distance-1")),
-                2 => Some((2, "edit-distance-2")),
+                // Two letters are half of a short name: `tox` is no misspelling of `six`.
+                2 if lower.chars().count() >= 5 => Some((2, "edit-distance-2")),
                 _ => None,
             }
         };
@@ -556,6 +675,10 @@ const SUSPICIOUS_SCORE: u32 = 50;
 
 /// Weekly downloads at which a package is established, whatever its name resembles.
 const ESTABLISHED_DOWNLOADS: u64 = 100_000;
+
+/// The age and number of releases that say the same where the registry has no download count.
+const ESTABLISHED_DAYS: i64 = 3 * 365;
+const ESTABLISHED_VERSIONS: usize = 10;
 
 /// Score live registry metadata, with the signals and weights of the standalone slopguard engine
 /// (github.com/fernandogarzaaa/slopguard).
@@ -644,7 +767,9 @@ pub fn score_package(
             reasons.push(format!("version {version} is not published"));
         }
     }
-    if let Some(m) = find_typosquat(name, top_names(registry)) {
+    // PyPI gives no download count. A package that has been there for years with many releases is known too.
+    let long_known = metadata.downloads_last_week.is_none() && metadata.first_published_days_ago.is_some_and(|age| age >= ESTABLISHED_DAYS) && metadata.version_count >= ESTABLISHED_VERSIONS;
+    if let Some(m) = find_typosquat(name, top_names(registry)).filter(|_| !long_known) {
         if m.distance <= 1 {
             score += 50;
             reasons.push(format!(
@@ -950,6 +1075,35 @@ mod tests {
     }
 
     #[test]
+    fn an_install_is_seen_through_what_wraps_it() {
+        for command in [
+            "bash -c 'npm install ghost'",
+            "zsh -lc \"cd app && npm i ghost\"",
+            "sudo sh -e -c 'npm i ghost'",
+            "bash -c \"sh -c 'npm i ghost'\"",
+            "eval \"npm install ghost\"",
+            "eval npm install ghost",
+            "sudo -u ada npm i ghost",
+            "env -u CI A=b npm i ghost",
+            "timeout -k 5 30s npm i ghost",
+            "nice -n 10 npm i ghost",
+            "npm isntall ghost",
+            "npm in ghost",
+            "npm -g install ghost",
+            "npm --prefix app install ghost",
+            "yarn global add ghost",
+            "pip3.12 install ghost",
+            "python3.12 -m pip --no-cache-dir install ghost",
+            "cargo +nightly add ghost",
+        ] {
+            assert_eq!(names(command), ["ghost"], "{command}");
+        }
+        for command in ["npm --registry https://npm.corp install ghost", "bash run.sh npm install ghost", "bash --login -c", "echo -c 'npm i ghost'", "npm -g", "sudo -u"] {
+            assert!(names(command).is_empty(), "{command}");
+        }
+    }
+
+    #[test]
     fn what_is_not_a_package_name_is_never_looked_up() {
         for command in [
             "npm test",
@@ -1025,6 +1179,19 @@ mod tests {
     }
 
     #[test]
+    fn the_text_of_a_here_document_is_no_command() {
+        let split = |text: &str| split_commands(text, false).into_iter().map(|c| c.join(" ")).collect::<Vec<_>>();
+        assert_eq!(split("cat > README.md <<EOF\nnpm install our-lib\nEOF\nnpm test"), ["cat", "npm test"]);
+        assert_eq!(split("cat <<-'END' | tee a\n\tpip install x\n\tEND\nls"), ["cat", "tee a", "ls"]);
+        assert_eq!(split("cat <<A <<\"B\"\none\nA\ntwo\nB\nls"), ["cat", "ls"]);
+        assert_eq!(split("cat <<EOF\nnpm install x"), ["cat"], "a document with no end takes the rest");
+        assert_eq!(split("grep x <<< word\nnpm install y"), ["grep x", "npm install y"], "a here-string is one word");
+        for run in ["bash <<EOF\nnpm install y\nEOF", "cat <<EOF | sudo sh\nnpm install y\nEOF"] {
+            assert!(split(run).contains(&"npm install y".to_string()), "a shell runs it: {run}");
+        }
+    }
+
+    #[test]
     fn scoring() {
         let score = |name: &str, m: &PackageMetadata, version: Option<&str>| score_package(name, Registry::Npm, m, version);
         assert_eq!(score("quiet-lib", &healthy(), None).0, Verdict::Safe);
@@ -1032,6 +1199,12 @@ mod tests {
         assert_eq!((verdict, points), (Verdict::Hallucinated, 100), "a missing name is refused even when it resembles a real one");
         assert!(reasons.iter().any(|r| r.contains("express")), "and the real one is named: {reasons:?}");
         assert_eq!(score("expres", &healthy(), None).0, Verdict::Suspicious);
+        // PyPI has no download count, so years of releases speak for a package there.
+        let on_pypi = PackageMetadata { downloads_last_week: None, ..healthy() };
+        assert_eq!(score_package("pipx", Registry::PyPi, &on_pypi, None).0, Verdict::Safe);
+        assert_eq!(score_package("pipx", Registry::PyPi, &PackageMetadata { first_published_days_ago: Some(200), ..on_pypi.clone() }, None).0, Verdict::Suspicious);
+        assert_eq!(score_package("pipx", Registry::PyPi, &PackageMetadata { version_count: 2, ..on_pypi }, None).0, Verdict::Suspicious);
+        assert!(find_typosquat("tox", top_names(Registry::PyPi)).is_none_or(|m| m.distance == 1), "two letters of three are another name");
         assert_eq!(score("expres", &PackageMetadata { downloads_last_week: Some(ESTABLISHED_DOWNLOADS), ..healthy() }, None).0, Verdict::Safe);
         let young = PackageMetadata { first_published_days_ago: Some(2), downloads_last_week: Some(12), has_repository: false, version_count: 1, ..healthy() };
         assert_eq!(score("brand-new-thing", &young, None).1, 35 + 20 + 15 + 10);

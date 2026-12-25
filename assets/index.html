@@ -23,6 +23,8 @@
   --mono:ui-monospace,"SF Mono","Cascadia Code",Consolas,"Liberation Mono",monospace;
   /* Motion, from the design doc: fast for hover and presses, std for things arriving and leaving, slow for a change of scene. */
   --ease:cubic-bezier(.2,.8,.2,1); --fast:.12s; --std:.22s; --slow:.36s;
+  /* A spring (3.1 swings a second, damping .52) for what arrives, moves or is counted: it goes a little past and settles. Motion.spring in the Mac app. */
+  --spring:linear(0,.007,.087,.268,.441,.656,.807,.957,1.043,1.109,1.134,1.138,1.126,1.1,1.076,1.046,1.025,1.008,.993,.986,.981,.981,.983,.985,.99,.993,.997,.999,1.001,1); --spring-time:.52s;
   color-scheme:light dark;
 }
 @media (prefers-color-scheme:dark){:root{
@@ -75,7 +77,7 @@ nav button::before,.new::before,.menu::before{content:"";width:17px;height:17px;
 .new:hover{border-color:var(--muted)}
 nav{position:relative;display:flex;flex-direction:column;gap:1px;margin:0 0 4px}
 /* the marker for the open page glides to the one you pick */
-nav::after{content:"";position:absolute;z-index:0;inset:0 0 auto;height:var(--h,0);transform:translateY(var(--y,0));background:var(--press);border-radius:6px;pointer-events:none;transition:transform var(--std) var(--ease),height var(--std) var(--ease)}
+nav::after{content:"";position:absolute;z-index:0;inset:0 0 auto;height:var(--h,0);transform:translateY(var(--y,0));background:var(--press);border-radius:6px;pointer-events:none;transition:transform var(--spring-time) var(--spring),height var(--std) var(--ease)}
 nav button{position:relative;z-index:1;display:flex;gap:10px;align-items:center;padding:6px 10px;border:0;background:none;border-radius:6px;text-align:left}
 nav button:hover{background:var(--hover)}
 nav button[aria-current="page"]{font-weight:600}
@@ -515,10 +517,10 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 .btn{position:relative;overflow:hidden}
 .drop{position:absolute;width:10px;height:10px;margin:-5px 0 0 -5px;border-radius:50%;box-shadow:0 0 0 1.5px currentColor;pointer-events:none;animation:drop .6s ease-out both}
 @keyframes drop{from{transform:scale(0);opacity:.7}to{transform:scale(16);opacity:0}}
-.page>.col{animation:arrive var(--std) var(--ease)}
+.page>.col{animation:arrive var(--spring-time) var(--spring)}
 @keyframes arrive{from{opacity:0;transform:translateY(var(--from,8px))}}
-.count.bump{animation:bump .42s var(--ease)}
-@keyframes bump{40%{transform:scale(1.35)}}
+.count.bump{animation:bump var(--spring-time) var(--spring)}
+@keyframes bump{from{transform:scale(1.4)}}
 .check:checked{animation:tick .28s var(--ease)}
 @keyframes tick{0%{transform:scale(.7)}60%{transform:scale(1.15)}}
 .btn:active:not(:disabled),.ghost:active,.starters button:active{transform:scale(.97)}
@@ -2003,7 +2005,7 @@ async function loadMemory() {
   const names = { profile: 'About me', preference: 'Preference', workflow: 'How I like things done', project: 'Project', person: 'Person', fact: 'Fact' };
   if (!items.length) blank(list, q ? `Nothing in memory matches “${q}”.` : 'Nothing remembered yet. Tell Heron about yourself, or add something above.');
   const from = { email: 'your email', calendar: 'your calendar', documents: 'your documents', observed: 'watching your folder', computer: 'looking around this computer' };
-  for (const m of items) { const li = row([el('span', 'kind', names[m.kind] || m.kind), document.createTextNode(m.content)], m.confirmed ? `${({ user: 'You added this', onboarding: 'You told Heron while getting set up', agent: 'Heron saved this during a conversation', auto: 'Heron picked this up from a conversation' })[m.source] || 'Saved'}, ${fmtTime(m.updated_at)}${m.uses === 0 && Date.now() / 1000 - m.updated_at > 30 * 86400 ? '. Not used in over a month' : ''}` : `Picked up from ${from[m.source] || 'outside'}, not confirmed by you. Heron treats it as possibly wrong.`, async () => { await api('/memories/' + m.id, { method: 'DELETE' }); loadMemory(); refreshState(); }, 'Forget');
+  for (const m of items) { const li = row([el('span', 'kind', names[m.kind] || m.kind), document.createTextNode(m.content)], m.confirmed ? `${({ user: 'You added this', onboarding: 'You told Heron while getting set up', agent: 'Heron saved this during a conversation', auto: 'Heron picked this up from a conversation' })[m.source] || 'Saved'}, ${fmtTime(m.updated_at)}${m.uses === 0 && Date.now() / 1000 - m.updated_at > 30 * 86400 ? '. Not used in over a month' : ''}` : `Picked up from ${from[m.source] || 'outside'}, not confirmed by you. Heron treats it as possibly wrong.${m.corrects ? ` Confirming it replaces “${m.corrects}”.` : ''}`, async () => { await api('/memories/' + m.id, { method: 'DELETE' }); loadMemory(); refreshState(); }, 'Forget');
     if (!m.confirmed) { const ok = el('button', 'x', 'Confirm'); ok.style.color = 'var(--ok)'; ok.onclick = async () => { await api(`/memories/${m.id}/confirm`, { method: 'POST' }); loadMemory(); }; li.insertBefore(ok, li.lastChild); }
     list.append(li); }
 }
@@ -2378,7 +2380,7 @@ $('#settings').onsubmit = async e => { e.preventDefault(); const err = $('#s-err
 // The room is drawn by assets/office/office.js. It is fetched the first time it is opened, and put
 // away again when the page changes, so it costs nothing the rest of the time.
 let office = null, oData = { agents: [], board: null }, oPicked = null, oTurn = null, oEdit = null, oStream = null, oTimer = null, oLast = 0, oLoading = null, oAsked = '', oVoice = {}, oSave = null, oWant = null, oTry = null, oAsk = 0;
-const oVerb = { shell: 'Running a command', read_file: 'Reading', write_file: 'Writing', edit_file: 'Editing', create_document: 'Writing', create_slides: 'Making slides', list_dir: 'Looking in', search_files: 'Searching files', find_files: 'Looking for files', web_fetch: 'Reading a web page', web_search: 'Searching the web', remember: 'Making a note', recall: 'Checking memory', delegate: 'Working with a helper', schedule_add: 'Setting a reminder', use_skill: 'Using a skill' };
+const oVerb = { shell: 'Running a command', read_file: 'Reading', write_file: 'Writing', edit_file: 'Editing', create_document: 'Writing', create_slides: 'Making slides', create_artifact: 'Making something for you', update_artifact: 'Changing an artifact', read_artifact: 'Looking at the artifacts', list_artifacts: 'Looking at the artifacts', list_dir: 'Looking in', search_files: 'Searching files', find_files: 'Looking for files', web_fetch: 'Reading a web page', web_search: 'Searching the web', remember: 'Making a note', recall: 'Checking memory', delegate: 'Working with a helper', schedule_add: 'Setting a reminder', use_skill: 'Using a skill' };
 const heardAs = { speaking: 'Speaking', listening: 'Listening to you' };
 function officeDoing(a) {
   if (a.state === 'waiting') return a.tool ? askTitleOf(a.tool).replace(/^Heron wants/, 'Wants') : 'Has a question for you';

@@ -3,7 +3,7 @@
 use super::*;
 
 fn papers(h: &Harness) -> String {
-    let folder = h.dir.path().canonicalize().unwrap().join("Papers");
+    let folder = dunce::canonicalize(h.dir.path()).unwrap().join("Papers");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("lease.md"), "# Deposit\nThe deposit is 1,800 euros.\n").unwrap();
     std::fs::write(folder.join("passwords.txt"), "hunter").unwrap();
