@@ -7,8 +7,7 @@ import SwiftUI
 
 /// The whole app: pairing until there is a computer, then the lake.
 public struct RootView: View {
-    @State private var model: PhoneModel
-    @State private var call: PhoneCall
+    private let stage: Stage
     private let notifier: Notifier
     private let keeper: GlanceKeeper
     @State private var page: LakeHome.Page?
@@ -18,11 +17,10 @@ public struct RootView: View {
     @State private var offersFace = false
     @Environment(\.scenePhase) private var phase
 
-    public init(model: PhoneModel, notifier: Notifier, keeper: GlanceKeeper) {
-        _model = State(initialValue: model)
-        _call = State(initialValue: PhoneCall(model))
-        (self.notifier, self.keeper) = (notifier, keeper)
-    }
+    public init(stage: Stage, notifier: Notifier, keeper: GlanceKeeper) { (self.stage, self.notifier, self.keeper) = (stage, notifier, keeper) }
+
+    private var model: PhoneModel { stage.model }
+    private var call: PhoneCall { stage.call }
 
     public var body: some View {
         Group {
@@ -30,10 +28,8 @@ public struct RootView: View {
         }
         .tint(Look.accent)
         .onChange(of: phase, initial: true) { _, now in
-            if now == .active { model.resume() } else if now == .background {
-                // Nobody should be listened to who isn't looking.
-                call.end("Your call ended when you left \(AppName.text).")
-                model.pause()
+            if now == .active { stage.show(.phone) } else if now == .background {
+                stage.hide(.phone)
                 keeper.plan(model)
             }
             notifier.onScreen = now == .active ? model.chosen : nil
@@ -56,10 +52,8 @@ public struct RootView: View {
             }
         }
         .onChange(of: model.chosen) {
-            call.end(nil)
-            guard phase == .active else { return }
-            model.resume()
-            notifier.onScreen = model.chosen
+            stage.switched()
+            if phase == .active { notifier.onScreen = model.chosen }
         }
         .onChange(of: "\(model.status == .awake) \(model.asksAI) \(page == nil)") { offerFace() }
         // The computers first, so nothing is kept about one that is gone.
