@@ -51,12 +51,12 @@ struct ModelChoices: View {
         let isOn = choice.id == pick.account
         return Button { if !isOn { pick = ModelPick(account: choice.id) } } label: {
             HStack(spacing: 12) {
+                Image(systemName: isOn ? "checkmark.circle.fill" : "circle").foregroundStyle(isOn ? Look.accent : Look.ink2)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(choice.id.isEmpty ? "Same as Heron" : choice.name).fontWeight(.semibold)
                     Text(!choice.ready ? "Finish setting it up on your computer" : choice.id.isEmpty ? choice.name : "On your computer").font(.subheadline).foregroundStyle(Look.ink2)
                 }
                 Spacer(minLength: 0)
-                Image(systemName: isOn ? "checkmark.circle.fill" : "circle").foregroundStyle(isOn ? Look.accent : Look.ink2)
             }
             .padding(.horizontal, 16).padding(.vertical, 10).frame(minHeight: 56).background(Look.raised, in: .rect(cornerRadius: 18)).contentShape(.rect)
         }

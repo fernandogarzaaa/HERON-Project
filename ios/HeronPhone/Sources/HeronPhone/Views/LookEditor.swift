@@ -5,14 +5,14 @@ import SwiftUI
 /// The title of a panel, with a line under it.
 struct PanelHead: View {
     let title: String
-    let more: String
+    let more: String?
 
-    init(_ title: String, _ more: String) { (self.title, self.more) = (title, more) }
+    init(_ title: String, _ more: String?) { (self.title, self.more) = (title, more) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title).font(Look.panelTitle).accessibilityAddTraits(.isHeader)
-            Text(more).foregroundStyle(Look.ink2)
+            if let more { Text(more).foregroundStyle(Look.ink2) }
         }
         .padding(.trailing, 48)
     }
