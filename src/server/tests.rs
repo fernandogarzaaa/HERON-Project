@@ -7059,7 +7059,7 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!((seen["title"].as_str(), seen["prices"][0]["shown"].as_str(), seen["prices"][1]["amount"].as_f64()), (Some("Desk lamp"), Some("$60.00"), Some(35.0)), "{seen}");
         let made = h.json("POST", "/page-watches", json!({"url": url, "when": {"kind": "price_at_most", "amount": "50.00", "currency": "$"}, "price": seen["prices"][0]["pick"], "every": 360})).await;
         let id = made["id"].as_i64().unwrap_or_else(|| panic!("{made}"));
-        h.app.check_page_now(id).await.unwrap();
+        h.app.check_page_now(id, true).await.unwrap();
         let list = h.json("GET", "/schedules", Value::Null).await;
         let row = list.as_array().unwrap().iter().find(|r| r["id"] == id).unwrap();
         assert_eq!(row["trigger"], "When the price at api-shop.example is $50.00 or less");
