@@ -82,6 +82,8 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
                 let immediate: Result<CoreClient, Error>? = lock.withLock {
                     if let client { return .success(client) }
                     if let down { return .failure(CoreError.coreStopped(details: down)) }
+                    // Cancelled before this: `onCancel` has run already and found nothing to wake.
+                    if Task.isCancelled { return .failure(CancellationError()) }
                     waiting[id] = continuation
                     return nil
                 }
@@ -128,6 +130,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func inherit(_ request: InheritRequest) async throws -> Data { try await current().inherit(request) }
     public func show(_ request: ShowRequest) async throws -> Data { try await current().show(request) }
     public func phones(_ request: PhoneRequest) async throws -> Data { try await current().phones(request) }
+    public func work(_ request: WorkRequest) async throws -> Data { try await current().work(request) }
     public func copies(_ request: CopyRequest) async throws -> Data { try await current().copies(request) }
     public func changes(_ request: ChangeRequest) async throws -> Data { try await current().changes(request) }
     public func moveBackup(_ request: MoveBackupRequest) async throws -> Data { try await current().moveBackup(request) }
@@ -273,6 +276,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func voices() async throws -> VoiceListing { try await current().voices() }
     public func voicePacks() async throws -> VoicePackListing { try await current().voicePacks() }
     public func downloadVoices(_ want: VoiceWant) async throws -> VoicePackListing { try await current().downloadVoices(want) }
+    public func removeVoices(_ want: VoiceWant) async throws -> VoicePackListing { try await current().removeVoices(want) }
     public func cancelVoiceDownload() async throws { try await current().cancelVoiceDownload() }
     public func speak(text: String, agent: String?, voice: AgentVoice?) async throws -> AsyncThrowingStream<Data, Error> {
         try await current().speak(text: text, agent: agent, voice: voice)

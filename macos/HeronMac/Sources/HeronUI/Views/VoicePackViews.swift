@@ -7,6 +7,7 @@ struct VoicePackList: View {
     @Environment(\.heronTheme) private var theme
 
     var body: some View {
+        if let listing = store.listing, !listing.engines.filter(\.available).isEmpty { CloningEngines(store: store, engines: listing.engines.filter(\.available)) }
         if let listing = store.listing, listing.available {
             VStack(alignment: .leading, spacing: Spacing.s3) {
                 HStack(spacing: Spacing.s2) {
@@ -49,6 +50,7 @@ struct VoicePackList: View {
             if let line = failure(want) { VoiceDownloadError(line: line) }
         }
         .padding(.vertical, Spacing.s2)
+        .contextMenu { if pack.removable > 0 { Button("Remove \(pack.title)") { Task { await store.remove(want) } } } }
     }
 
     private func failure(_ want: VoiceWant) -> String? {
@@ -60,6 +62,37 @@ struct VoicePackList: View {
         let voices = pack.voices == 1 ? "1 voice" : "\(pack.voices) voices"
         guard pack.missing > 0, pack.missing < pack.voices else { return voices }
         return "\(voices), \(pack.voices - pack.missing) on this Mac"
+    }
+}
+
+/// What copies a person's voice. The copying itself is done on the iPhone, where the person reads aloud.
+private struct CloningEngines: View {
+    let store: VoicePackStore
+    let engines: [CloningEngine]
+    @Environment(\.heronTheme) private var theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.s2) {
+            Text("To clone a voice").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
+            ForEach(engines) { engine in
+                let want = VoiceWant.engine(engine.id)
+                VStack(alignment: .leading, spacing: Spacing.s1) {
+                    HStack(spacing: Spacing.s3) {
+                        Text(engine.title).font(HeronFont.body).foregroundStyle(theme.ink)
+                        Spacer(minLength: Spacing.s2)
+                        if engine.installed {
+                            Button("Remove") { Task { await store.remove(want) } }
+                                .buttonStyle(HButtonStyle(.secondary)).disabled(store.isBusy).accessibilityLabel("Remove \(engine.title)")
+                        } else { VoiceDownloadControl(store: store, want: want, title: "Download", name: engine.title, bytes: engine.bytes) }
+                    }
+                    Text("\(engine.about) \(engine.languages). Uses about \(engine.memory.formatted(.byteCount(style: .memory))) of memory while it speaks. \(engine.credit).")
+                        .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                    if let download = store.download(of: want), download.state == .failed, let line = download.error { VoiceDownloadError(line: line) }
+                }
+            }
+            Text("Clone a voice in the iPhone app: open a bot, then Voice. The person reads three short texts aloud, and the first is their yes.")
+                .font(HeronFont.callout).foregroundStyle(theme.ink3).fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 
