@@ -145,7 +145,7 @@ heron usage               tokens used, what is left, and where the month is head
 heron egress              recent outbound network destinations
 heron crash-reports       reports of Heron's own crashes: list, show, on, off, delete; off until you turn it on, never sent
 heron meeting save | list | show     keep a meeting transcript and read it back
-heron channel pair | status          pair Slack, Discord, iMessage or WhatsApp with this Mac
+heron channel pair | status          pair Slack, Discord or Teams with this computer
 heron service install | uninstall | status   keep the scheduler running after you quit (macOS login item)
 heron mcp-serve           expose memory and tasks to other apps over MCP
 ```
