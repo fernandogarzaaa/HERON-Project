@@ -658,6 +658,9 @@ struct SchedulesView: View {
             VStack(alignment: .leading, spacing: Spacing.s5) {
                 Text("Things Heron does at a set time or when something happens, while Heron is running. Scheduled runs can read and search, and change nothing unless you allow more.")
                     .foregroundStyle(theme.ink2)
+                if let error = schedules.changeError {
+                    Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                }
                 group("Active", schedules.active)
                 group("Held", schedules.held)
             }

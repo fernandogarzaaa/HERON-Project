@@ -1,4 +1,5 @@
     #[cfg(unix)]
+    mod hooks;
     mod look_after;
     mod move_backup;
     use super::*;
@@ -788,6 +789,20 @@ use super::voice::MAX_SPEAK_CHARS;
         // Removing and saving in one body leaves the new key.
         h.json("POST", "/settings", json!({"remove_api_key": true, "api_key": "sk-openai-new"})).await;
         assert_eq!(h.app.cfg().stored_api_key().as_deref(), Some("sk-openai-new"));
+    }
+
+    #[tokio::test]
+    async fn another_endpoint_needs_its_own_key() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        h.json("POST", "/settings", json!({"api_key": "sk-one", "base_url": "https://one.example/v1"})).await;
+        let moved = h.json("POST", "/settings", json!({"base_url": "https://two.example/v1"})).await;
+        assert_eq!((&moved["key_source"], h.app.cfg().api_key()), (&json!("none"), None));
+        assert_eq!(h.json("POST", "/settings", json!({"base_url": "https://one.example/v1"})).await["key_source"], "saved");
+        h.json("POST", "/settings", json!({"api_key": "sk-two", "base_url": "https://two.example/v1"})).await;
+        assert_eq!(h.app.cfg().api_key().as_deref(), Some("sk-two"));
+        // In the clear over the internet: refused, and nothing changes.
+        assert_eq!(h.send("POST", "/settings", json!({"api_key": "sk-three", "base_url": "http://three.example/v1"})).await.status, 400);
+        assert_eq!(h.app.cfg().api_key().as_deref(), Some("sk-two"));
     }
 
     #[tokio::test]
@@ -1866,7 +1881,8 @@ use super::voice::MAX_SPEAK_CHARS;
     async fn desk_chatter_and_echo_are_dropped_by_the_route() {
         let h = harness(scripted(vec![Message::assistant("never")]), true, |cfg| cfg.agent.agent_link = true).await;
         let before = session_count(&h);
-        h.json("POST", "/voice/played", json!({"text": "You have an urgent email from Dana.", "start_ms": 1, "end_ms": 2})).await;
+        let now = crate::link::clock::now_ms();
+        h.json("POST", "/voice/played", json!({"text": "You have an urgent email from Dana.", "start_ms": now - 3_000, "end_ms": now - 500})).await;
         for text in ["what's on my calendar", "...", "Heron", "you have an urgent email from dana", "Heron, you have an urgent email from Dana"] {
             let reply = h.json("POST", "/voice/utterance", utterance("desk", text, None)).await;
             assert_eq!(reply, json!({"dropped": true}), "{text:?}");

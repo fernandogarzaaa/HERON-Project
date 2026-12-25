@@ -39,13 +39,7 @@ pub(super) fn is_local(base_url: &str) -> bool {
 
 pub(super) async fn get_settings(State(st): super::S) -> super::ApiResult {
     let cfg = st.app.cfg();
-    let key_source = if std::env::var("HERON_API_KEY").is_ok() || std::env::var(&cfg.llm.api_key_env).map(|k| !k.is_empty()).unwrap_or(false) {
-        "environment"
-    } else if cfg.stored_api_key().is_some() {
-        "saved"
-    } else {
-        "none"
-    };
+    let key_source = cfg.key_with_source().map_or("none", |(_, source)| source);
     let providers: Vec<Value> = crate::cli_llm::providers().iter().map(|s| json!({"id": s.id, "name": s.display_name, "auth": s.auth_kind, "cost": s.cost_note, "login": s.login_command, "experimental": s.experimental})).collect();
     let mut settings = json!({
         "name": cfg.agent.name, "base_url": cfg.llm.base_url, "model": cfg.llm.model, "fast_model": cfg.llm.fast_model,
@@ -171,14 +165,19 @@ pub(super) fn apply_settings(body: &Value, cfg: &mut Config) -> std::result::Res
         cfg.agent.name = v;
     }
     if let Some(v) = text("base_url").filter(|v| v.eq_ignore_ascii_case("demo")) {
-        cfg.llm.base_url = v;
+        cfg.llm.move_to(v);
     } else if let Some(v) = text("base_url").filter(|v| !v.is_empty()) {
         let u = url::Url::parse(&v).map_err(|_| super::bad("The endpoint URL is not valid. It should look like https://openrouter.ai/api/v1"))?;
         if !matches!(u.scheme(), "http" | "https") {
             return Err(super::bad("The endpoint URL must start with http:// or https://"));
         }
-        cfg.llm.base_url = v;
-        cfg.llm.align_key_env();
+        cfg.llm.move_to(v);
+    }
+    if text("api_key").is_some_and(|k| !k.is_empty()) {
+        if !cfg.llm.endpoint_takes_a_key() {
+            return Err(super::bad("This address starts with http://, so the key would travel unprotected. Use an https:// address."));
+        }
+        cfg.llm.key_for = crate::accounts::origin(&cfg.llm.base_url).unwrap_or_default();
     }
     if let Some(v) = text("model").filter(|v| !v.is_empty()) {
         cfg.llm.model = v;

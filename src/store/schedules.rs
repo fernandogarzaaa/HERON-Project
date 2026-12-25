@@ -24,6 +24,23 @@ pub struct Schedule {
 }
 
 
+/// The id of the job just added. SQLite may give it the number of a job that was deleted, so a hook left
+/// from that one goes.
+fn new_schedule_id(db: &rusqlite::Connection) -> Result<i64> {
+    let id = db.last_insert_rowid();
+    drop_hooks_of(db, id)?;
+    Ok(id)
+}
+
+/// Delete the webhooks that start this job.
+fn drop_hooks_of(db: &rusqlite::Connection, job: i64) -> rusqlite::Result<()> {
+    let names = db.prepare("SELECT k FROM kv WHERE k GLOB 'hook:*:job' AND v=?")?.query_map([job.to_string()], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    for name in names.iter().filter_map(|k| k.strip_suffix("job")) {
+        db.execute("DELETE FROM kv WHERE substr(k, 1, length(?1))=?1", [name])?;
+    }
+    Ok(())
+}
+
 impl Store {
 
     // ---------- schedules ----------
@@ -32,7 +49,7 @@ impl Store {
     pub fn add_trigger(&self, name: &str, trigger: &str, prompt: &str, allow: &str) -> Result<i64> {
         let db = self.db();
         db.execute("INSERT INTO schedules(name, cron, prompt, next_run, created_at, allow) VALUES (?,?,?,NULL,?,?)", params![name, trigger, prompt, now_ts(), allow])?;
-        Ok(db.last_insert_rowid())
+        new_schedule_id(&db)
     }
 
 
@@ -40,7 +57,7 @@ impl Store {
     pub fn add_trigger_off(&self, name: &str, trigger: &str, prompt: &str, workflow_json: &str, allow: &str) -> Result<i64> {
         let db = self.db();
         db.execute("INSERT INTO schedules(name, cron, prompt, next_run, created_at, allow, workflow, enabled) VALUES (?,?,?,NULL,?,?,?,0)", params![name, trigger, prompt, now_ts(), allow, workflow_json])?;
-        Ok(db.last_insert_rowid())
+        new_schedule_id(&db)
     }
 
 
@@ -60,7 +77,7 @@ impl Store {
             "INSERT INTO schedules(name, cron, prompt, next_run, created_at, allow, workflow, enabled) VALUES (?,?,'automation',?,?,?,?,0)",
             params![name, cron, next_run, now_ts(), allow, workflow_json],
         )?;
-        Ok(db.last_insert_rowid())
+        new_schedule_id(&db)
     }
 
 
@@ -135,7 +152,7 @@ impl Store {
     pub fn add_schedule(&self, name: &str, cron: &str, prompt: &str, next_run: i64, allow: &str) -> Result<i64> {
         let db = self.db();
         db.execute("INSERT INTO schedules(name, cron, prompt, next_run, created_at, allow) VALUES (?,?,?,?,?,?)", params![name, cron, prompt, next_run, now_ts(), allow])?;
-        Ok(db.last_insert_rowid())
+        new_schedule_id(&db)
     }
 
 
@@ -278,6 +295,19 @@ impl Store {
     }
 
 
+    /// The webhooks, as `(name, job)`.
+    pub fn hooks(&self) -> Result<Vec<(String, i64)>> {
+        let all = self.kv_with_prefix("hook:")?;
+        Ok(all.iter().filter_map(|(k, v)| Some((k.strip_prefix("hook:")?.strip_suffix(":job")?.to_string(), v.parse().ok()?))).collect())
+    }
+
+
+    /// False when there is no such hook.
+    pub fn remove_hook(&self, name: &str) -> Result<bool> {
+        Ok(self.db().execute("DELETE FROM kv WHERE k GLOB 'hook:*' AND substr(k, 1, length(?1))=?1", [format!("hook:{name}:")])? > 0)
+    }
+
+
     pub fn remove_schedule(&self, id: i64) -> Result<bool> {
         let mut db = self.db();
         let tx = db.transaction()?;
@@ -285,6 +315,10 @@ impl Store {
         let ready = tx.prepare("SELECT e.id FROM trigger_receipts r JOIN executions e ON e.id=r.execution_id WHERE r.trigger_id=? AND e.phase='ready'")?.query_map([id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         for execution in ready { self.cancel_execution_in(&tx, &execution)?; }
         tx.execute("DELETE FROM trigger_receipts WHERE trigger_id=?", [id])?;
+        drop_hooks_of(&tx, id)?;
+        // A later job can get this number, and would show these runs as its own. They stay in the list of
+        // what ran, but belong to no job.
+        tx.execute("UPDATE job_runs SET schedule_id=-id WHERE schedule_id=?", [id])?;
         let removed = tx.execute("DELETE FROM schedules WHERE id=?", [id])? > 0;
         tx.commit()?;
         Ok(removed)

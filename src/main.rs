@@ -1187,6 +1187,9 @@ fn restore(cfg: &Config, file: &std::path::Path) -> Result<()> {
     if let Some(previous) = previous {
         println!("What was there before is kept at {}", previous.display());
     }
+    if !heron::store::Store::open(&cfg.db_path())?.conversations_open() {
+        println!("The conversations in this copy cannot be read here: their text was encrypted with the key of another computer or another Heron folder. Everything else in it works. To bring conversations along, make the copy there with: heron backup --move");
+    }
     println!("If Heron was running during this, close and reopen it.");
     Ok(())
 }
@@ -1603,6 +1606,7 @@ fn backup(cfg: &Config, to: Option<&std::path::Path>) -> Result<()> {
     let saved = store.backup(to)?;
     println!("Saved a copy of Heron's data to {}", saved.display());
     println!("It holds everything in the database. Settings and saved keys are separate files and are not in it.");
+    println!("The text of conversations in it can only be read on this computer, in this Heron folder. To take Heron to another computer, use: heron backup --move");
     println!("To go back to it later: heron restore \"{}\"", saved.display());
     Ok(())
 }

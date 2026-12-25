@@ -704,7 +704,7 @@ impl Organism {
         self.store
             .with_conn(|conn| {
                 Ok(conn.query_row(
-                    "SELECT COUNT(*) FROM session_handoffs WHERE run_id=?",
+                    "SELECT COALESCE(MAX(generation), 0) FROM session_handoffs WHERE run_id=?",
                     [id],
                     |row| row.get::<_, i64>(0),
                 )?)

@@ -10,8 +10,8 @@
 //! command they saw, not a package a model invented. An install always asks (see
 //! `tools::shell::risk`), and a risky package is named in the result. Every verdict is audited.
 //!
-//! It catches a model's mistakes. It is not a sandbox: a command that hides an install (a script, a
-//! variable, `bash -c`) is not seen, and the shell sandbox and permissions still apply to it.
+//! It catches a model's mistakes. It is not a sandbox: a command that hides an install (a script
+//! file, a variable) is not seen, and the shell sandbox and permissions still apply to it.
 //!
 //! A verdict always comes from a live registry response or the bundled list of popular names. A
 //! registry that cannot be reached fails closed. A name that may be private (another registry on the
@@ -228,13 +228,15 @@ fn install_verb(program: &str, args: &[&str]) -> Option<Verb> {
     let second = args.get(1).copied().unwrap_or("");
     let verb = |registry, skip, runs_one| Some(Verb { registry, skip, runs_one });
     match (program, sub) {
-        ("npm", "install" | "i" | "add") => verb(Registry::Npm, 1, false),
+        ("npm", "install" | "i" | "add" | "in" | "ins" | "inst" | "insta" | "instal" | "isnt" | "isnta" | "isntal" | "isntall" | "install-test" | "it") => verb(Registry::Npm, 1, false),
         ("npm", "exec" | "x") => verb(Registry::Npm, 1, true),
         ("npx" | "bunx", _) => verb(Registry::Npm, 0, true),
         ("pnpm", "add" | "install" | "i") => verb(Registry::Npm, 1, false),
         ("pnpm" | "yarn", "dlx") | ("bun", "x") => verb(Registry::Npm, 1, true),
+        ("yarn", "global") if second == "add" => verb(Registry::Npm, 2, false),
         ("yarn", "add") | ("bun", "add" | "install" | "i") => verb(Registry::Npm, 1, false),
-        ("pip" | "pip3", "install") => verb(Registry::PyPi, 1, false),
+        // `pip`, `pip3` and `pip3.12`.
+        (pip, "install") if pip.strip_prefix("pip").is_some_and(|version| version.chars().all(|c| c.is_ascii_digit() || c == '.')) => verb(Registry::PyPi, 1, false),
         ("pipx", "install") => verb(Registry::PyPi, 1, false),
         ("pipx", "run") => verb(Registry::PyPi, 1, true),
         ("uvx", _) => verb(Registry::PyPi, 0, true),
@@ -360,13 +362,22 @@ impl Local<'_> {
 
 /// Every package an install command in `command` would fetch from a public registry. Handles chained
 /// commands (`cd x && npm i foo`), leading assignments, `sudo` and `env`, and `python -m pip`.
+/// It also reads the command that a shell or `eval` is given as text.
 pub fn install_targets(command: &str, local: &Local) -> Vec<InstallTarget> {
     let mut targets: Vec<InstallTarget> = Vec::new();
-    let mut dir = local.workspace.to_path_buf();
+    add_targets(command, local.workspace.to_path_buf(), local, 0, &mut targets);
+    targets
+}
+
+fn add_targets(command: &str, mut dir: PathBuf, local: &Local, depth: usize, targets: &mut Vec<InstallTarget>) {
     for words in simple_commands(command) {
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
         if let ["cd", to] = words[..] {
             dir.push(to);
+            continue;
+        }
+        if let Some(inner) = command_in_text(&words).filter(|_| depth < 5) {
+            add_targets(&inner, dir.clone(), local, depth + 1, targets);
             continue;
         }
         for target in command_targets(&words, &dir, local) {
@@ -375,7 +386,54 @@ pub fn install_targets(command: &str, local: &Local) -> Vec<InstallTarget> {
             }
         }
     }
-    targets
+}
+
+/// The command in `bash -c '...'` or `eval ...`.
+fn command_in_text(words: &[&str]) -> Option<String> {
+    let at = program_at(words).0;
+    let args = words.get(at + 1..)?;
+    match words[at].rsplit('/').next()? {
+        "eval" => Some(args.join(" ")),
+        "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" => {
+            // `-c` may stand with other options, as in `-lc`. The command is the first word after them all.
+            let runs_text = args.iter().take_while(|a| a.starts_with(['-', '+'])).any(|a| !a.starts_with("--") && a.contains('c'));
+            args.iter().find(|a| !a.starts_with(['-', '+'])).filter(|_| runs_text).map(|a| a.to_string())
+        }
+        _ => None,
+    }
+}
+
+/// Where the program's name is, past assignments and commands that run another one (`sudo -u ada npm`), and
+/// whether an assignment names another registry.
+fn program_at(words: &[&str]) -> (usize, bool) {
+    let mut own_source = false;
+    let mut runner = "";
+    let mut at = 0;
+    while let Some(word) = words.get(at) {
+        if is_assignment(word) {
+            let key = word.to_ascii_lowercase();
+            own_source |= ["registry=", "index_url=", "uv_index=", "uv_default_index=", "find_links="].iter().any(|k| key.contains(k));
+        } else if !runner.is_empty() && word.starts_with('-') {
+            let with_value: &[&str] = match runner {
+                "sudo" => &["-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "-T", "-U", "-D", "--chdir", "-R", "-r", "-t"],
+                "env" => &["-u", "--unset", "-C", "--chdir"],
+                "nice" => &["-n"],
+                "timeout" => &["-s", "--signal", "-k", "--kill-after"],
+                "time" => &["-f", "-o"],
+                "exec" => &["-a"],
+                _ => &[],
+            };
+            at += with_value.contains(word) as usize;
+        } else if runner == "timeout" && word.starts_with(|c: char| c.is_ascii_digit()) {
+            // How long it may take.
+        } else if matches!(*word, "sudo" | "env" | "time" | "nohup" | "exec" | "command" | "nice" | "timeout") {
+            runner = word;
+        } else {
+            break;
+        }
+        at += 1;
+    }
+    (at, own_source)
 }
 
 fn is_assignment(word: &str) -> bool {
@@ -383,25 +441,32 @@ fn is_assignment(word: &str) -> bool {
 }
 
 fn command_targets(words: &[&str], dir: &Path, local: &Local) -> Vec<InstallTarget> {
-    let mut at = 0;
-    let mut own_source = false;
-    while let Some(word) = words.get(at) {
-        if is_assignment(word) {
-            let key = word.to_ascii_lowercase();
-            own_source |= ["registry=", "index_url=", "uv_index=", "uv_default_index=", "find_links="].iter().any(|k| key.contains(k));
-        } else if matches!(*word, "python" | "python3" | "py") || word.rsplit('/').next().is_some_and(|p| p.starts_with("python")) {
-            if words.get(at + 1) != Some(&"-m") {
-                return Vec::new();
-            }
-            at += 1;
-        } else if !matches!(*word, "sudo" | "env" | "time" | "nohup" | "exec" | "command") && !(at > 0 && word.starts_with('-')) {
-            break;
+    let (mut at, mut own_source) = program_at(words);
+    let Some(mut program) = words.get(at) else { return Vec::new() };
+    if matches!(*program, "py") || program.rsplit('/').next().is_some_and(|p| p.starts_with("python")) {
+        if words.get(at + 1) != Some(&"-m") {
+            return Vec::new();
         }
-        at += 1;
+        at += 2;
+        let Some(module) = words.get(at) else { return Vec::new() };
+        program = module;
     }
-    let Some(program) = words.get(at) else { return Vec::new() };
     let program = program.rsplit(['/', '\\']).next().unwrap_or(program).trim_end_matches(".exe").trim_end_matches(".cmd");
-    let args = &words[at + 1..];
+    let mut args = &words[at + 1..];
+    // Options may stand before the subcommand: `npm -g install x`, `cargo +nightly add x`.
+    let registry = match program {
+        "npm" | "pnpm" | "yarn" | "bun" => Some(Registry::Npm),
+        "cargo" => Some(Registry::Crates),
+        "uv" => Some(Registry::PyPi),
+        pip if pip.starts_with("pip") => Some(Registry::PyPi),
+        _ => None,
+    };
+    while let Some((registry, option)) = registry.zip(args.first().filter(|a| a.starts_with(['-', '+']))) {
+        let (flag, value) = option.split_once('=').map_or((*option, None), |(f, v)| (f, Some(v)));
+        own_source |= flag_changes_source(registry, flag);
+        let takes_next = value.is_none() && (flag_takes_value(registry, flag) || flag_changes_source(registry, flag) && flag != "--no-index");
+        args = args.get(1 + takes_next as usize..).unwrap_or_default();
+    }
     let Some(verb) = install_verb(program, args) else { return Vec::new() };
     let registry = verb.registry;
     let mut names: Vec<&str> = Vec::new();
@@ -947,6 +1012,35 @@ mod tests {
         assert_eq!(split_commands("npm i a `\n  b", true), whole);
         assert_eq!(split_commands("npm i a `\r\n  b", true), whole);
         assert_eq!(split_commands(r"cd C:\app; npm i a", true), [vec!["cd", r"C:\app"], vec!["npm", "i", "a"]]);
+    }
+
+    #[test]
+    fn an_install_is_seen_through_what_wraps_it() {
+        for command in [
+            "bash -c 'npm install ghost'",
+            "zsh -lc \"cd app && npm i ghost\"",
+            "sudo sh -e -c 'npm i ghost'",
+            "bash -c \"sh -c 'npm i ghost'\"",
+            "eval \"npm install ghost\"",
+            "eval npm install ghost",
+            "sudo -u ada npm i ghost",
+            "env -u CI A=b npm i ghost",
+            "timeout -k 5 30s npm i ghost",
+            "nice -n 10 npm i ghost",
+            "npm isntall ghost",
+            "npm in ghost",
+            "npm -g install ghost",
+            "npm --prefix app install ghost",
+            "yarn global add ghost",
+            "pip3.12 install ghost",
+            "python3.12 -m pip --no-cache-dir install ghost",
+            "cargo +nightly add ghost",
+        ] {
+            assert_eq!(names(command), ["ghost"], "{command}");
+        }
+        for command in ["npm --registry https://npm.corp install ghost", "bash run.sh npm install ghost", "bash --login -c", "echo -c 'npm i ghost'", "npm -g", "sudo -u"] {
+            assert!(names(command).is_empty(), "{command}");
+        }
     }
 
     #[test]

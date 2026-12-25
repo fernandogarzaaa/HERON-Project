@@ -237,6 +237,9 @@ async fn schedule_add(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let quiet = crate::tools::opt_bool(args, "only_if_needed");
     // Jobs created by the agent never carry extra permissions: only the user can grant those (in the app).
     if let Some(trigger) = crate::schedule::parse_trigger(when_text) {
+        if let Some(why) = crate::sources::trigger_problem(&ctx.cfg, &ctx.store, &trigger) {
+            anyhow::bail!("this job would never start. {why}");
+        }
         let id = ctx.store.add_trigger(&name, &trigger, prompt, "")?;
         ctx.store.set_schedule_quiet(id, quiet)?;
         return Ok(format!("set up #{id} '{name}': {}. It is checked while Heron is running (files within a minute, email about every half hour).", crate::schedule::describe_trigger(&trigger)));

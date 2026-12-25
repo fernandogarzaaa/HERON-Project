@@ -439,7 +439,7 @@ pub fn trigger_task(job: &crate::store::Schedule) -> Option<i64> {
     serde_json::from_str::<Value>(&job.workflow).ok()?.get("execution_task")?.as_i64()
 }
 
-const MESSAGE_SOURCES: [&str; 6] = ["message", "telegram", "imessage", "slack", "discord", "whatsapp"];
+pub(crate) const MESSAGE_SOURCES: [&str; 6] = ["message", "telegram", "imessage", "slack", "discord", "whatsapp"];
 
 /// Look for new events for one execution trigger, admit each new one atomically with the cursor,
 /// then run what was admitted and not yet started (also after a restart). Returns runs started.

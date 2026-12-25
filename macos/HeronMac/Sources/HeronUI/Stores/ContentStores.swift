@@ -394,8 +394,20 @@ public final class SchedulesStore {
         return parts.joined(separator: " ")
     }
 
-    public func runNow(_ s: ScheduleItem) async { try? await client.runSchedule(id: s.id); await load() }
-    public func setEnabled(_ s: ScheduleItem, _ enabled: Bool) async { try? await client.setScheduleEnabled(id: s.id, enabled: enabled); await load() }
+    /// Why the last Run now, Pause or Turn on didn't work.
+    public private(set) var changeError: String?
+
+    public func runNow(_ s: ScheduleItem) async {
+        changeError = nil
+        do { try await client.runSchedule(id: s.id) } catch { changeError = describe(error) }
+        await load()
+    }
+
+    public func setEnabled(_ s: ScheduleItem, _ enabled: Bool) async {
+        changeError = nil
+        do { try await client.setScheduleEnabled(id: s.id, enabled: enabled) } catch { changeError = describe(error) }
+        await load()
+    }
 }
 
 // MARK: Runs

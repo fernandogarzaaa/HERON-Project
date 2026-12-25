@@ -144,14 +144,24 @@ fn inv37_deleting_a_conversation_leaves_nothing_behind() {
     store.db().execute("INSERT INTO checkpoints(ts,session_id,path,existed,prev) VALUES (0,?,'/w/a.txt',1,x'73656372657421')", [&id]).unwrap();
     store.db().execute("INSERT INTO suggestions(ts,title,prompt,session_id) VALUES (0,'t','p',?)", [&id]).unwrap();
     store.db().execute("INSERT INTO egress_log(ts,host,surface,session_id,decision) VALUES (0,'example.com','web',?,'allow')", [&id]).unwrap();
+    store.db().execute("INSERT INTO persistent_runs(id,status,session_id,updated_at,body) VALUES ('r','completed',?,0,'secret')", [&id]).unwrap();
+    // A run that has gone on in another conversation keeps going, without what came from this one.
+    store.db().execute("INSERT INTO persistent_runs(id,status,session_id,updated_at,body) VALUES ('on','active','next',0,'{}')", []).unwrap();
+    store.db().execute("INSERT INTO session_handoffs(run_id,from_session_id,to_session_id,generation,reason,capsule,tainted,taint_sources,created_at) VALUES ('on',?,'next',1,'full','secret',0,'[]',0)", [&id]).unwrap();
+    for run in ["r", "on"] {
+        store.db().execute("INSERT INTO feedback_iterations(run_id,session_id,n,action,observation,verdict,created_at) VALUES (?,?,1,'secret','secret','ok',0)", [run, &id]).unwrap();
+    }
     store.delete_session(&id).unwrap();
     let mut left: Vec<String> = store.db().prepare("SELECT k FROM kv WHERE k LIKE ?").unwrap().query_map([format!("%{id}%")], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
-    for table in ["messages", "approvals", "checkpoints", "suggestions", "session_projects"] {
+    for table in ["messages", "approvals", "checkpoints", "suggestions", "session_projects", "persistent_runs", "feedback_iterations"] {
         let n: i64 = store.db().query_row(&format!("SELECT COUNT(*) FROM {table} WHERE session_id=?"), [&id], |r| r.get(0)).unwrap();
         if n > 0 {
             left.push(format!("{table}: {n} row(s)"));
         }
     }
+    let handoffs: i64 = store.db().query_row("SELECT COUNT(*) FROM session_handoffs", [], |r| r.get(0)).unwrap();
+    let runs: i64 = store.db().query_row("SELECT COUNT(*) FROM persistent_runs", [], |r| r.get(0)).unwrap();
+    assert_eq!((handoffs, runs), (0, 1));
     if store.session_grants().unwrap().iter().any(|(s, _)| *s == id) {
         left.push("session_grants() still lists its grant".into());
     }

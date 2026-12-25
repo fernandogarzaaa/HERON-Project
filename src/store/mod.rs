@@ -517,7 +517,9 @@ impl Store {
     /// Housekeeping for a long-running process: fold the write-ahead log back into the main file so it
     /// cannot grow without limit, and let SQLite refresh its query statistics.
     pub fn maintain(&self) -> Result<()> {
-        self.with_conn(|c| crate::journal::sql::prune(c, now_ts() - crate::journal::RETAIN_SECS))?;
+        let old = now_ts() - crate::journal::RETAIN_SECS;
+        self.with_conn(|c| crate::journal::sql::prune(c, old))?;
+        self.with_conn(|c| organism::prune(c, old))?;
         let db = self.db();
         // Statistics first (that is itself a write), then the fold, so the log ends up empty.
         db.execute_batch("PRAGMA optimize;")?;
@@ -597,7 +599,7 @@ impl Store {
         for table in ["approvals", "checkpoints", "suggestions"] {
             tx.execute(&format!("DELETE FROM {table} WHERE session_id=?"), [id])?;
         }
-        Ok(())
+        organism::forget_session(tx, id)
     }
 
     /// Little-endian `f32`s, the same layout `memory::to_blob` writes.
@@ -749,6 +751,13 @@ impl Store {
         }
         let key = self.text_key()?.ok_or_else(|| anyhow::anyhow!("this text is encrypted and the database has no key"))?;
         crate::fieldcrypt::try_open(&key, text).map_err(|()| anyhow::anyhow!("this text was encrypted with a different database key"))
+    }
+
+    /// Whether this computer holds the key that conversation text in the database was encrypted with.
+    /// True when there is none to read.
+    pub fn conversations_open(&self) -> bool {
+        let sealed = self.read().query_row("SELECT json FROM messages WHERE json LIKE 'enc1:%' LIMIT 1", [], |r| r.get::<_, String>(0));
+        sealed.map_or(true, |text| self.try_open_text(&text).is_ok())
     }
 
     /// Every stored mail row from `sender`, for telling copies of one mail apart.
@@ -2155,6 +2164,35 @@ pub(crate) mod upgrade_tests {
         let fresh = dir.path().join("new-computer").join("heron.db");
         assert_eq!(Store::restore(&fresh, &elsewhere).unwrap(), None);
         assert_eq!(Store::open(&fresh).unwrap().list_tasks(None).unwrap()[0].title, "Keep me");
+    }
+
+    #[test]
+    fn a_copy_from_another_computer_says_its_conversations_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(&dir.path().join("here/heron.db")).unwrap();
+        assert!(s.conversations_open(), "nothing to read");
+        let id = s.create_session("notes", "user").unwrap();
+        s.append_message(&id, &Message::user("book the ferry")).unwrap();
+        assert!(s.conversations_open());
+        let copy = s.backup(None).unwrap();
+        let there = dir.path().join("there/heron.db");
+        Store::restore(&there, &copy).unwrap();
+        assert!(!Store::open(&there).unwrap().conversations_open());
+    }
+
+    #[test]
+    fn long_runs_that_ended_a_month_ago_are_removed() {
+        let s = Store::in_memory().unwrap();
+        let old = now_ts() - crate::journal::RETAIN_SECS - 60;
+        for (id, status, at) in [("done", "completed", old), ("recent", "completed", now_ts()), ("open", "active", old)] {
+            s.db().execute("INSERT INTO persistent_runs(id,status,session_id,updated_at,body) VALUES (?,?,'s',?,'{}')", params![id, status, at]).unwrap();
+            s.db().execute("INSERT INTO feedback_iterations(run_id,session_id,n,action,observation,verdict,created_at) VALUES (?,'s',1,'','','ok',?)", params![id, old]).unwrap();
+        }
+        s.maintain().unwrap();
+        for (table, column) in [("persistent_runs", "id"), ("feedback_iterations", "run_id")] {
+            let left: Vec<String> = s.db().prepare(&format!("SELECT {column} FROM {table} ORDER BY 1")).unwrap().query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+            assert_eq!(left, ["open", "recent"], "{table}");
+        }
     }
 
     #[test]
