@@ -41,8 +41,9 @@ Do this after the version bump is merged, before pushing the tag. The bump chang
 2. Try `dist/Heron-macos-universal.dmg`. Check the microphone, camera, screen reading, Calendar, Mail, a saved
    login and the virtual machine, because the hardened runtime can block any of them. To keep your own data out
    of it, copy the app to the Desktop and run
-   `open -n --env HERON_HOME="$HOME/HeronTest" ~/Desktop/Heron.app`. Without that it uses `~/.heron` and runs your
-   scheduled jobs. A copy with its own `HERON_HOME` has its own Keychain entries and preferences, leaves the
+   `env -u OPENROUTER_API_KEY -u HERON_API_KEY open -n --env HERON_HOME="$HOME/HeronTest" ~/Desktop/Heron.app`.
+   Without `HERON_HOME` it uses `~/.heron` and runs your scheduled jobs. `open` also passes on the Terminal's own
+   variables, so `env -u` keeps a model key from your shell out of the test. A copy with its own `HERON_HOME` has its own Keychain entries and preferences, leaves the
    installed Heron's core running and can't change the login item. It still shares macOS's privacy permissions, and
    the work folders `~/Heron` and `~/HeronCopies` unless `config.toml` in the new folder names others.
 3. Run `packaging/macos/developer-id.sh upload`. It puts the files in a draft release, which only people who can
