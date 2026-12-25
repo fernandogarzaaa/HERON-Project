@@ -1087,7 +1087,7 @@ use super::voice::MAX_SPEAK_CHARS;
         use crate::team::{Member, Status, Team};
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let member = |name: &str| Member { name: name.into(), agent: None, account: "settings".into(), roles: vec![], session: format!("{name}-own"), covering: None, seen: 0 };
-        crate::team::save(&h.app.store, &Team { session: "chat".into(), members: vec![member("a"), member("b")], tasks: vec![], status: Status::Done, answered: 0, turn: 0, turn_after: 0 }).unwrap();
+        crate::team::save(&h.app.store, &Team { session: "chat".into(), members: vec![member("a"), member("b")], tasks: vec![], status: Status::Done, answered: 0, turn: 0, turn_after: 0, began: 0 }).unwrap();
         let (first, second) = (h.app.workspace.join("first.txt"), h.app.workspace.join("second.txt"));
         std::fs::write(&first, "changed by a").unwrap();
         std::fs::write(&second, "changed by b").unwrap();
