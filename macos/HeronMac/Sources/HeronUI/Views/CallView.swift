@@ -156,7 +156,7 @@ struct CallView: View {
 
     /// The 3D character, unless the owner gave Heron another kind of picture or this Mac can't draw one.
     @ViewBuilder private var agent: some View {
-        if style == .figure, let look = model.callLook, AvatarPicture.image(look: look, pixels: 64) != nil {
+        if style == .figure, let look = model.callLook, AvatarPicture.canDraw {
             CallFigure(look: look, mood: mood, framing: .call, voice: call)
         } else {
             AvatarView(style: style == .figure ? .ripple : style, state: call.phase.avatar, name: model.callName, size: 220,
@@ -285,7 +285,7 @@ struct CallBar: View {
 
     var body: some View {
         HStack(spacing: Spacing.s3) {
-            if let look = model.callLook, AvatarPicture.image(look: look, pixels: 64) != nil {
+            if let look = model.callLook, AvatarPicture.canDraw {
                 CallFigure(look: look, mood: call.phase.mood, framing: .portrait, voice: call)
                     .frame(width: 40, height: 40).background(theme.surface).clipShape(Circle())
             } else {

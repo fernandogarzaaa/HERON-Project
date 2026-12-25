@@ -26,7 +26,7 @@
   };
   const DEFAULT = { body: 'heron', color: 'slate', outfit: 'clay', skin: 's2', hair: 'short', hat: 'none', glasses: 'none', face: 'none', wear: 'none', mark: 'none', build: 'regular', desk: 'plant' };
   /** A colour is a name from the list, or any `#rrggbb` the owner asked for. */
-  const paintOf = (c, other) => COLORS[c] || (/^#[0-9a-f]{6}$/i.test(c) ? c : other);
+  const paintOf = (c, other) => (Object.hasOwn(COLORS, c) && COLORS[c]) || (/^#[0-9a-f]{6}$/i.test(c) ? c : other);
   const INK = '#1E2731', WHITE = '#F7F5F0', BEAK = '#D9743A', GOLD = '#E3A81C', VIOLET = '#8E78C8', RED = '#C8473B', GREEN = '#3FA277';
 
   // ---------- building ----------

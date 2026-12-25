@@ -158,7 +158,7 @@ const HeronRoom = (() => {
 
   /** A saved plan, with only what this version knows. Works on anything, also on nothing. */
   function clean(raw) {
-    const from = raw && typeof raw === 'object' ? raw : {}, base = styled(STYLES[from.style] ? from.style : 'lakeside'), out = { ...base, big: from.big === true };
+    const from = raw && typeof raw === 'object' ? raw : {}, base = styled(Object.hasOwn(STYLES, from.style || '') ? from.style : 'lakeside'), out = { ...base, big: from.big === true };
     for (const [k, list] of [['wall', WALLS], ['floor', FLOORS], ['view', VIEWS]]) if (Object.hasOwn(list, from[k])) out[k] = from[k]; for (const k of PAINTS) out[k] = color(from[k]) || base[k];
     if (from.moved && typeof from.moved === 'object') for (const [id, t] of Object.entries(from.moved)) if (/^(desk([0-9]|1[01])|table|mat)$/.test(id) && t && place(t)) out.moved[id] = place(t);
     if (Array.isArray(from.things)) out.things = tidy(from.things);

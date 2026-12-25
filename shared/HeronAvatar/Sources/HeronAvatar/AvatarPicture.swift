@@ -32,8 +32,8 @@ public enum AvatarPicture {
         if let known = ready(look: look, mood: mood, framing: framing, pixels: pixels) { return known }
         guard canDraw else { return nil }
         let light = isLight(side(pixels))
-        _ = await Task.detached(priority: .userInitiated) { CharacterWorkshop.shared.model(look, light: light) }.value
-        return Task.isCancelled ? nil : image(look: look, mood: mood, framing: framing, pixels: pixels)
+        guard let model = await CharacterWorkshop.shared.made(look, light: light), !Task.isCancelled else { return nil }
+        return draw(look: look, mood: mood, framing: framing, pixels: pixels, model: model)
     }
 
     private static func shrunk(_ picture: CGImage, to side: Int) -> CGImage? {
@@ -59,10 +59,15 @@ public enum AvatarPicture {
     /// A square picture with a clear background, `pixels` wide. nil on a computer that can't draw in 3D. A new look can take
     /// half a second: use `load` or `AvatarStill` where that would hold up the screen.
     public static func image(look: AgentLook, mood: AvatarMood = .idle, framing: AvatarFraming = .portrait, pixels: Int) -> CGImage? {
+        draw(look: look, mood: mood, framing: framing, pixels: pixels, model: nil)
+    }
+
+    /// Without a `model`, it is built here and now.
+    private static func draw(look: AgentLook, mood: AvatarMood, framing: AvatarFraming, pixels: Int, model: CharacterModel?) -> CGImage? {
         if let known = ready(look: look, mood: mood, framing: framing, pixels: pixels) { return known }
         guard canDraw else { return nil }
         let side = side(pixels), size = CGSize(width: side, height: side)
-        let stage = AvatarStage(look: look, mood: mood, framing: framing, light: isLight(side), now: true)
+        let stage = AvatarStage(look: look, mood: mood, framing: framing, light: isLight(side), now: true, model: model)
         stage.fit(size)
         stage.step(1, still: true)
         renderer.scene = stage.scene

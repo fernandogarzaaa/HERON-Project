@@ -106,7 +106,7 @@ const HeronCharacters = (() => {
 
   // ---------- shared parts ----------
   const COLORS = { slate: '#3F7CAC', sky: '#8FC1E3', lagoon: '#2F9A93', reed: '#74A552', rose: '#D66F94', clay: '#CC7650', cream: '#EFE4D2', night: '#3A4656' }, SKINS = { s1: '#F6D7C0', s2: '#E6B48F', s3: '#C68B62', s4: '#96613F', s5: '#5F3B28' };
-  const paint = (name, first) => COLORS[name] || (/^#[0-9a-f]{6}$/i.test(name) ? name : first);
+  const paint = (name, first) => (Object.hasOwn(COLORS, name) && COLORS[name]) || (/^#[0-9a-f]{6}$/i.test(name) ? name : first);
   const PALE = rgb('#FFFAF1'), GREY = rgb('#D9CFC4');
   /** The colours a coat of feathers or fur is made of. */
   const tonesOf = (hex) => { const main = rgb(hex); return { main, dark: blend(tint(main, .30), rgb('#141A24'), .35), pale: blend(main, WHITE, .24), light: PALE, shade: GREY }; };
@@ -531,14 +531,15 @@ const HeronCharacters = (() => {
     };
   }
 
+  const SIZES = { regular: [1, 1, 1], small: [.86, .84, .86], tall: [.96, 1.13, .96], round: [1.15, .97, 1.13] };
   /** The look as one model. `light` has fewer, larger, simpler feathers, for when several characters move at once. */
   function build(look, { light = false } = {}) {
-    const L = { body: 'heron', color: 'slate', outfit: 'clay', skin: 's2', hair: 'short', hat: 'none', glasses: 'none', face: 'none', wear: look && look.body && look.body !== 'heron' ? 'none' : 'scarf', mark: 'none', build: 'regular', ...look }, M = new Model(light), r = dice(7); if (!BUILD[L.body]) L.body = 'heron';
+    const L = { body: 'heron', color: 'slate', outfit: 'clay', skin: 's2', hair: 'short', hat: 'none', glasses: 'none', face: 'none', wear: look && look.body && look.body !== 'heron' ? 'none' : 'scarf', mark: 'none', build: 'regular', ...look }, M = new Model(light), r = dice(7); // A look from a newer app may name something this one can't draw.
+    if (!Object.hasOwn(BUILD, L.body)) L.body = 'heron'; if (!Object.hasOwn(MARK, L.mark)) L.mark = 'none'; if (!Object.hasOwn(SKINS, L.skin)) L.skin = 's2'; if (!Object.hasOwn(SIZES, L.build)) L.build = 'regular';
     M.spine = (points, low, high) => { const c = V(0, low - .02 + (high - .06 - (low - .02)) * .35, 0); M.rig = { low: low - .02, high: high - .06, chest: mix(points[0][0], low, .62), points }; M.bone('body', 'root'); M.bone('head', 'root', c); };
     const P = BUILD[L.body](M, L, r); accessories(M, L, r, P); 
     const rig = { key: JSON.stringify(L), low: M.rig.low, high: M.rig.high, chest: M.rig.chest, lids: M.lidTurn || [], mouthTilt: M.mouthTilt || 0, arms: 'wing', gape: 1, drop: 0, lips: false, steps: true, oneLeg: true, wag: false, sit: .13, wide: 0, fixed: [], ...P.rig };
-    const S = { regular: [1, 1, 1], small: [.86, .84, .86], tall: [.96, 1.13, .96], round: [1.15, .97, 1.13] }[L.build] || [1, 1, 1];
-    return M.done({ rig, look: L, stretch: S, hand: P.hand, eye: P.face.eye[0][1] });
+    return M.done({ rig, look: L, stretch: SIZES[L.build], hand: P.hand, eye: P.face.eye[0][1] });
   }
 
   /** Where a camera looks for a portrait (head and shoulders), a call (waist up) or the whole of a model: the middle, and the size to fit. */
