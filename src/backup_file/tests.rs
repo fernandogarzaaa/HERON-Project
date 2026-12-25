@@ -615,7 +615,7 @@ fn saved_passwords_stay_on_the_computer_they_were_saved_on() {
 const MOVES: &[&str] = &[
     // About conversations and the work in them.
     "archived:", "pinned:", "tainted:", "words_outside:", "script_only:", "egress-gate:", "session_account:", "session_agent:", "session_covering:", "session_from:",
-    "team:", "team_member:", "waiting:", "run:", "runs:", "call:", "calls:", "meeting:", "meetings:", "conversations_expired_at",
+    "team:", "team_member:", "team_phone:", "waiting:", "run:", "runs:", "call:", "calls:", "meeting:", "meetings:", "conversations_expired_at",
     // What the owner made or chose.
     "deny_rules", "deny_rules_last_good", "deny_rules_damaged", "paused", "onboarded", "named_agents", "model_accounts", "heron_look", "place", "watch:", "spending_",
     // How far a job has read, and what was already said or counted.
