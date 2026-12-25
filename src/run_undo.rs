@@ -400,6 +400,7 @@ mod tests {
             cfg: Arc::new(Config::default()),
             tainted: Default::default(),
             seen_urls: Default::default(),
+            from_phone: false,
         }
     }
 

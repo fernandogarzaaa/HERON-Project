@@ -164,9 +164,52 @@ struct TeamsSection: View {
     }
 }
 
+/// One field for an API key: Heron checks it, picks a model and says when it works. On Agents and in the guide.
+struct KeyConnectForm: View {
+    @Bindable var store: TeamsStore
+    /// Heron had no model, and uses the account just connected.
+    let mainModelChanged: () async -> Void
+    /// Off where the page around it already says what the form is for.
+    var titled = true
+    @Environment(\.heronTheme) private var theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.s2) {
+            if titled {
+                Text("Connect with an API key").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
+                Text("Paste a key. Heron checks it, picks a good model and tells you when it works. You pay that company for what Heron uses.")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: Spacing.s3) {
+                Picker("Provider", selection: $store.keyProvider) {
+                    ForEach(store.keyPresets) { Text($0.name).tag($0.id) }
+                }
+                .fixedSize()
+                if let page = store.keyPresets.first(where: { $0.id == store.keyProvider }).flatMap({ URL(string: $0.keyPage) }) { Link("Get a key", destination: page) }
+            }
+            SecureField("API key", text: $store.key).textFieldStyle(.roundedBorder).accessibilityLabel("API key to connect")
+            if !store.keyModels.isEmpty {
+                Picker("Model", selection: $store.keyModel) { ForEach(store.keyModels, id: \.self) { Text($0).tag($0) } }.fixedSize()
+            }
+            if let error = store.keyError {
+                Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+            }
+            if let note = store.keyNote { Text(note).font(HeronFont.callout).foregroundStyle(theme.ink2) }
+            Button(store.isConnectingKey ? "Checking the key…" : "Connect") {
+                Task { if await store.connectKey() { await mainModelChanged() } }
+            }
+            .buttonStyle(HButtonStyle(.primary)).disabled(store.key.isEmpty || store.isConnectingKey)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .heronCard()
+    }
+}
+
 /// The subscription logins and API keys that agents and teams run on.
 struct ModelAccountsSection: View {
     @Bindable var store: TeamsStore
+    /// Heron had no model, and uses the account just connected.
+    let mainModelChanged: () async -> Void
     @State private var pendingRemoval: ModelAccount?
     @Environment(\.heronTheme) private var theme
 
@@ -183,6 +226,7 @@ struct ModelAccountsSection: View {
                     }
                 }
             }
+            if !store.keyPresets.isEmpty { KeyConnectForm(store: store, mainModelChanged: mainModelChanged) }
             if !store.accounts.clis.isEmpty || !store.accounts.presets.isEmpty { addForm }
         }
         .confirmationDialog("Remove \(pendingRemoval?.name ?? "this account")?",

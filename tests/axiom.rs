@@ -110,11 +110,14 @@ fn parts(req: &ChatRequest) -> Vec<(String, bool)> {
     for m in body["messages"].as_array().unwrap() {
         blocks.extend(m["content"].as_array().unwrap().iter().cloned());
     }
+    let clock = regex::Regex::new(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}").unwrap();
     blocks
         .into_iter()
         .map(|mut b| {
             let mark = b.as_object_mut().unwrap().remove("cache_control").is_some();
-            (b.to_string(), mark)
+            // The prompt says the time to the minute. A minute that starts in the middle of a run would
+            // count as a cache miss for whichever of the two runs it falls in.
+            (clock.replace_all(&b.to_string(), "2026-01-01 09:00").into_owned(), mark)
         })
         .collect()
 }

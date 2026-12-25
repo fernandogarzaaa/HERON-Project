@@ -104,11 +104,14 @@ public struct VoiceChoice: Sendable, Equatable, Hashable {
     public var engine: String
     public var id: String
     public var name: String
+    /// False when its files are not on this Mac, so the Mac's own voice would speak instead.
+    public var installed: Bool
 
-    public init(engine: String, id: String, name: String) {
+    public init(engine: String, id: String, name: String, installed: Bool = true) {
         self.engine = engine
         self.id = id
         self.name = name
+        self.installed = installed
     }
 
     public var voice: AgentVoice { AgentVoice(engine: engine, voiceID: id) }
@@ -406,6 +409,10 @@ public struct SpokenUtterance: Sendable, Equatable {
     public var evidence: UtteranceEvidence?
     /// What was in the message box when Talk heard this. Hands-free phrases carry nothing.
     public var attachments: [SharedItem] = []
+    /// Said on a voice call: the agent answers in a few spoken sentences, and a new question ends its last answer.
+    public var isCall = false
+    /// The owner talked over the last answer, so they may not have heard its end.
+    public var interrupted = false
 
     public init(text: String, source: UtteranceSource, startMs: Int64, endMs: Int64, heronSpeaking: Bool = false, lastPlaybackEndMs: Int64? = nil,
                 evidence: UtteranceEvidence? = nil) {
@@ -578,12 +585,14 @@ public struct ParkedApproval: Sendable, Equatable, Identifiable {
     /// What Heron was doing at the time (the job or suggestion title).
     public var origin: String
     public var status: String
+    /// The core's name for what this card says. A yes sends it back, so it counts for this card only.
+    public var card: String
 
     public var isHighRisk: Bool {
         ["sensitive", "sensitive-write", "DANGEROUS", "refused", "forbidden", "external", "egress"].contains(risk)
     }
 
-    public init(id: Int, timestamp: Date, sessionID: String, tool: String, summary: String, detail: String, risk: String, tainted: Bool, origin: String, status: String) {
+    public init(id: Int, timestamp: Date, sessionID: String, tool: String, summary: String, detail: String, risk: String, tainted: Bool, origin: String, status: String, card: String = "") {
         self.id = id
         self.timestamp = timestamp
         self.sessionID = sessionID
@@ -594,6 +603,7 @@ public struct ParkedApproval: Sendable, Equatable, Identifiable {
         self.tainted = tainted
         self.origin = origin
         self.status = status
+        self.card = card
     }
 }
 
@@ -1497,11 +1507,14 @@ public struct UsageReport: Sendable, Equatable {
     public var monthTokens: Int
     /// AXIOM, the built-in token saver. nil from a core that came before it.
     public var axiom: TokenSaver?
+    /// Money spent and its limits. nil from a core that came before them.
+    public var spending: Spending?
 
-    public init(days: [UsageDay], monthTokens: Int, axiom: TokenSaver? = nil) {
+    public init(days: [UsageDay], monthTokens: Int, axiom: TokenSaver? = nil, spending: Spending? = nil) {
         self.days = days
         self.monthTokens = monthTokens
         self.axiom = axiom
+        self.spending = spending
     }
 }
 

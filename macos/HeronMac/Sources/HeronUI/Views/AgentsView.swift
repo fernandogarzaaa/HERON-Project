@@ -38,7 +38,7 @@ struct AgentsView: View {
                         row(agent)
                     }
                 }
-                ModelAccountsSection(store: model.teams)
+                ModelAccountsSection(store: model.teams, mainModelChanged: { await model.refreshState() })
             }
         }
         // An agent that was just added has a look of its own.
@@ -80,12 +80,9 @@ struct AgentsView: View {
     /// The agent being edited, as it is saved.
     private var editedAgent: NamedAgent? { store.agents.first { $0.id == store.editingID } }
 
-    /// The core speaks an agent's saved voice only, so a choice that isn't saved yet can't be previewed.
-    private var draftIsSaved: Bool { editedAgent?.voice == store.draftVoice }
-
-    private var previewAction: (() -> Void)? {
+    private var previewAction: ((AgentVoice) -> Void)? {
         guard let agent = editedAgent else { return nil }
-        return { Task { await model.audio.preview(agentName: agent.name, agent: agent.id) } }
+        return { voice in Task { await model.audio.preview(agentName: agent.name, agent: agent.id, voice: voice) } }
     }
 
     private var modelNote: String {
@@ -170,8 +167,8 @@ struct AgentsView: View {
             VoicePickers(voice: Bindable(store).draftVoice,
                          options: VoiceOptions(listing: model.settings.voiceListing),
                          onPreview: previewAction,
-                         canPreview: draftIsSaved,
-                         isSpeaking: model.audio.isSpeaking)
+                         isSpeaking: model.audio.isSpeaking,
+                         packs: model.settings.voicePacks)
             HStack(spacing: Spacing.s2) {
                 Button("Save") { Task { await store.saveEdit(desktop: desktop) } }.buttonStyle(HButtonStyle(.primary))
                 Button("Cancel") { store.cancelEdit() }.buttonStyle(HButtonStyle(.secondary))
@@ -209,6 +206,11 @@ struct AgentsView: View {
                 }
             }
             Spacer(minLength: Spacing.s2)
+            Button { Task { await model.startCall(with: agent) } } label: { Label("Call", systemImage: "phone") }
+                .buttonStyle(HButtonStyle(.secondary))
+                .disabled(model.call.isOn || model.call.isConnecting)
+                .help("Talk with \(agent.name) out loud")
+                .accessibilityLabel("Call \(agent.name)")
             if !agent.isDefault {
                 VStack(alignment: .trailing, spacing: Spacing.s2) {
                     Button("Edit") { store.beginEdit(agent, desktop: desktop) }.buttonStyle(HButtonStyle(.secondary))

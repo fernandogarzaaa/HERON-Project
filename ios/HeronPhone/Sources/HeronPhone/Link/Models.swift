@@ -1,0 +1,307 @@
+import Foundation
+import HeronAvatar
+
+// What the computer sends. Every type reads only what the phone shows and forgives anything new.
+
+public struct Hello: Decodable, Equatable, Sendable {
+    public var computer: String
+    public var hosts: [String]
+    /// False until the owner has read Heron's risk notice on the computer.
+    public var ready: Bool
+    /// Where notifications go through. Nil when the computer sends none.
+    public var pushRelay: URL?
+    /// Whether this phone's signed yes counts at the computer.
+    public var approving: Approving?
+    /// The companies whose AI reads what is written here. Nil from a computer too old to say.
+    public var ai: [String]?
+    /// The way in when none of the addresses answers.
+    public var relay: Relay?
+    /// Whether the computer can mark a job whose words may come from outside.
+    public var marksOutside: Bool?
+}
+
+/// How far the owner is with letting this phone allow things. `waiting` is for six digits to be typed at the computer.
+public enum Approving: String, Decodable, Sendable {
+    case off, waiting, on
+    public init(from decoder: Decoder) throws { self = Approving(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .off }
+}
+
+/// A server that carries the phone's sealed connection to the computer. It can't read it.
+public struct Relay: Codable, Equatable, Sendable {
+    /// `https://host`, or the host alone, as a pairing code has it.
+    public var url: String
+    public var room: String
+    public var key: String
+
+    public init(url: String, room: String, key: String) { (self.url, self.room, self.key) = (url, room, key) }
+
+    /// Nil when the address is more than a host.
+    var host: String? {
+        let name = url.hasPrefix("https://") ? String(url.dropFirst(8)) : url
+        return PairLink.isHost(name) ? name : nil
+    }
+
+    var isUsable: Bool { host != nil && !room.isEmpty && !key.isEmpty && room.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") } }
+}
+
+/// How many jobs were really finished, and the last of them. The computer counts.
+public struct Finished: Decodable, Equatable, Sendable {
+    public struct Job: Decodable, Equatable, Sendable, Hashable {
+        /// Nil when its conversation was deleted.
+        public var sessionId: String?
+        public var title: String
+        public var agent: String
+        public var at: Double
+
+        public init(sessionId: String?, title: String, agent: String, at: Double) { (self.sessionId, self.title, self.agent, self.at) = (sessionId, title, agent, at) }
+    }
+    public var total = 0
+    public var byAgent: [String: Int] = [:]
+    public var latest: [Job] = []
+
+    public init(total: Int = 0, byAgent: [String: Int] = [:], latest: [Job] = []) { (self.total, self.byAgent, self.latest) = (total, byAgent, latest) }
+
+    enum CodingKeys: String, CodingKey { case total, byAgent, latest }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        total = try c.decode(Int.self, forKey: .total)
+        byAgent = try c.decode([String: Int].self, forKey: .byAgent)
+        latest = try c.decode([Job].self, forKey: .latest)
+    }
+}
+
+/// One agent and how it looks.
+struct Dressed: Decodable { var id: String; var look: AgentLook }
+struct Wardrobe: Decodable { var looks: [Dressed] }
+
+/// A look made from the owner's words, to try on.
+public struct Fitting: Decodable, Equatable, Sendable {
+    public var look: AgentLook
+    /// What the model could not do, in its words.
+    public var note: String?
+
+    public init(look: AgentLook, note: String? = nil) { (self.look, self.note) = (look, note) }
+}
+
+extension AgentLook {
+    /// As the computer reads it.
+    var fields: [String: String] {
+        ["body": body, "color": color, "outfit": outfit, "skin": skin, "hair": hair, "hat": hat, "glasses": glasses, "face": face, "wear": wear, "mark": mark, "build": build, "desk": desk]
+    }
+}
+
+/// Something said on a call.
+public struct Said: Equatable, Sendable {
+    public var text: String
+    public var agent: String
+    public var session: String?
+    /// When it was said, in milliseconds.
+    public var start: Int64
+    public var end: Int64
+    /// It cut off the last answer.
+    public var interrupted: Bool
+}
+
+public struct Today: Decodable, Equatable, Sendable {
+    public struct Event: Decodable, Equatable, Sendable {
+        public var title: String
+        public var start: Double?
+
+        public init(title: String, start: Double? = nil) { (self.title, self.start) = (title, start) }
+
+        /// The computer sends a line, such as "(invite) [Google Calendar] Design review — Thu 14:00".
+        public init(from decoder: Decoder) throws {
+            var line = Substring(try decoder.singleValueContainer().decode(String.self))
+            if line.hasPrefix("(invite) ") { line = line.dropFirst(9) }
+            if line.hasPrefix("["), let end = line.range(of: "Calendar] ") { line = line[end.upperBound...] }
+            if let dash = line.range(of: " — ", options: .backwards) { line = line[..<dash.lowerBound] }
+            self.init(title: String(line))
+        }
+    }
+    public struct Due: Decodable, Equatable, Sendable { public var id: Int; public var title: String; public var overdue: Bool }
+    public var events: [Event]
+    public var dueTasks: [Due]
+    public var newMail: Int
+    public var paused: Bool
+
+    public init(events: [Event] = [], dueTasks: [Due] = [], newMail: Int = 0, paused: Bool = false) {
+        (self.events, self.dueTasks, self.newMail, self.paused) = (events, dueTasks, newMail, paused)
+    }
+}
+
+/// One of the owner's agents, and what it is doing now.
+public struct Worker: Decodable, Equatable, Identifiable, Sendable {
+    public enum State: String, Decodable, Sendable {
+        case waiting, working, talking, thinking, listening, error, done, idle
+        public init(from decoder: Decoder) throws { self = State(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .idle }
+    }
+    public var id: String
+    public var name: String
+    public var state: State
+    /// False for a bot that is only a guest in a team chat, so it can't be written to by itself.
+    public var saved: Bool
+    public var sessionId: String?
+    public var tool: String?
+    public var detail: String?
+
+    public var isBusy: Bool { state != .idle && state != .done }
+}
+
+struct Office: Decodable { var agents: [Worker] }
+
+public struct Conversation: Decodable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var title: String
+    public var updatedAt: Double
+}
+
+public struct Transcript: Decodable, Equatable, Sendable {
+    public struct Message: Decodable, Equatable, Sendable {
+        public struct Call: Decodable, Equatable, Sendable {
+            public struct Function: Decodable, Equatable, Sendable { public var name: String }
+            public var function: Function
+        }
+        public var role: String
+        public var content: String?
+        public var toolCalls: [Call]?
+
+        public init(role: String, content: String?, toolCalls: [Call]? = nil) { (self.role, self.content, self.toolCalls) = (role, content, toolCalls) }
+    }
+    public var id: String
+    public var title: String
+    public var messages: [Message]
+    public var busy: Bool
+    public var team: Bool
+
+    /// The conversation as the phone shows it: what was said, with the steps in between counted.
+    public var lines: [ChatLine] {
+        var out: [ChatLine] = []
+        var steps = 0
+        for (i, m) in messages.enumerated() {
+            steps += m.toolCalls?.count ?? 0
+            guard m.role == "user" || m.role == "assistant", let text = m.content?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { continue }
+            let mine = m.role == "user"
+            out.append(ChatLine(id: "\(i)", mine: mine, text: text, steps: mine ? 0 : steps))
+            steps = 0
+        }
+        return out
+    }
+}
+
+public struct ChatLine: Equatable, Identifiable, Sendable {
+    public var id: String
+    public var mine: Bool
+    public var text: String
+    /// How many things Heron did before saying this.
+    public var steps = 0
+}
+
+/// Something Heron may not do without the owner.
+public struct Need: Decodable, Equatable, Identifiable, Sendable {
+    /// `live`: a reply is stopped at it right now. `parked`: put aside, and done when allowed.
+    public enum Kind: Equatable, Sendable { case live(String), parked(Int) }
+    public var kind: Kind
+    public var tool: String
+    public var summary: String
+    public var detail: String
+    /// Heron read something from outside before asking.
+    public var tainted: Bool
+    public var sessionId: String
+    /// A small thing the computer lets a phone allow as it is.
+    public var phoneMayAllow: Bool
+    /// The computer takes a yes that the owner signed with their face.
+    public var phoneMaySign = false
+    /// The computer's name for what a parked question says now. A yes sends it back, so it counts for no other.
+    public var card = ""
+
+    public var id: String {
+        switch kind {
+        case .live(let id): "live-\(id)"
+        case .parked(let id): "parked-\(id)"
+        }
+    }
+
+    enum CodingKeys: String, CodingKey { case id, tool, summary, detail, tainted, sessionId, phoneMayAllow, phoneMaySign, card }
+
+    public init(kind: Kind, tool: String, summary: String, detail: String = "", tainted: Bool = false, sessionId: String = "", phoneMayAllow: Bool, phoneMaySign: Bool = false) {
+        (self.kind, self.tool, self.summary, self.detail) = (kind, tool, summary, detail)
+        (self.tainted, self.sessionId, self.phoneMayAllow, self.phoneMaySign) = (tainted, sessionId, phoneMayAllow, phoneMaySign)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = if let id = try? c.decode(Int.self, forKey: .id) { .parked(id) } else { .live(try c.decode(String.self, forKey: .id)) }
+        tool = try c.decode(String.self, forKey: .tool)
+        summary = try c.decode(String.self, forKey: .summary)
+        detail = try c.decodeIfPresent(String.self, forKey: .detail) ?? ""
+        tainted = try c.decode(Bool.self, forKey: .tainted)
+        sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId) ?? ""
+        phoneMayAllow = try c.decodeIfPresent(Bool.self, forKey: .phoneMayAllow) ?? false
+        phoneMaySign = try c.decodeIfPresent(Bool.self, forKey: .phoneMaySign) ?? false
+        card = try c.decodeIfPresent(String.self, forKey: .card) ?? ""
+    }
+
+    /// What is asked, in plain words. `who` is the agent that asks.
+    public func title(who: String) -> String {
+        switch tool {
+        case "shell": "\(who) wants to run a command"
+        case "phone_add": "\(who) wants to add something on this iPhone"
+        case "write_file", "edit_file": "\(who) wants to change a file"
+        case "schedule_add", "save_automation": "\(who) wants to do this later by itself"
+        case "web_fetch", "web_search", "browser": "\(who) wants to open a web page"
+        case let t where t.contains("email") || t.contains("mail"): "\(who) wants to use your email"
+        case let t where t.contains("calendar"): "\(who) wants to use your calendar"
+        default: "\(who) wants to go ahead with this"
+        }
+    }
+}
+
+/// One event from the computer. Only the fields its `type` has are set.
+public struct HeronEvent: Decodable, Equatable, Sendable {
+    public struct Agent: Decodable, Equatable, Sendable { public var id: String; public var name: String }
+    public var type: String
+    public var seq: Int?
+    public var sessionId: String?
+    public var text: String?
+    public var message: String?
+    public var name: String?
+    public var summary: String?
+    public var title: String?
+    public var agent: Agent?
+    /// On a call, who took what was said.
+    public var agentId: String?
+    public var ok: Bool?
+    public var approving: Approving?
+    /// What an agent asks of this phone.
+    public var ask: PhoneAsk?
+
+    public init(_ type: String, seq: Int? = nil, session: String? = nil, text: String? = nil, name: String? = nil, summary: String? = nil) {
+        (self.type, self.seq, sessionId, self.text, self.name, self.summary) = (type, seq, session, text, name, summary)
+    }
+}
+
+enum Wire {
+    static func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(type, from: data)
+    }
+}
+
+/// Splits an event stream into its `data:` lines. It works on bytes, because `AsyncBytes.lines` also
+/// splits on line separators that may stand inside a message.
+struct EventLines {
+    private var line: [UInt8] = []
+
+    /// The event this byte completes, if any. A line that isn't an event the phone can read is skipped.
+    mutating func feed(_ byte: UInt8) -> HeronEvent? {
+        guard byte == 0x0A else {
+            line.append(byte)
+            return nil
+        }
+        defer { line.removeAll(keepingCapacity: true) }
+        guard line.starts(with: Array("data:".utf8)) else { return nil }
+        return try? Wire.decode(HeronEvent.self, Data(line.dropFirst(5)))
+    }
+}

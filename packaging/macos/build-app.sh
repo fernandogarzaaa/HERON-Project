@@ -78,11 +78,11 @@ else
 fi
 TARGETS="aarch64-apple-darwin x86_64-apple-darwin"
 
-# 0. Kokoro's model and default voice, fetched once and checked against packaging/macos/kokoro.sha256.
-# The pins must equal KOKORO_SHA256 and KOKORO_HEART_SHA256 in src/speech.rs, which the core checks at
-# startup. Failing here, before the long build, beats shipping files the core would refuse.
+# 0. Kokoro's model and voices, fetched once and checked against packaging/macos/kokoro.sha256, the
+# list the core checks them against too. Two of its pins must also equal KOKORO_SHA256 and
+# KOKORO_HEART_SHA256 in src/speech.rs, which the core uses by name. Failing here, before the long build, beats shipping files the core would refuse.
 KOKORO_REPO=onnx-community/Kokoro-82M-v1.0-ONNX
-# The commit of that repo whose model_q8f16.onnx and voices/af_heart.bin match the pins. Override it
+# The commit of that repo whose files match the pins. Override it
 # only to try another revision; the SHA-256 check below holds either way.
 KOKORO_REVISION=${KOKORO_REVISION:-1939ad2a8e416c0acfeecc08a694d14ef25f2231}
 KOKORO_CACHE=target/kokoro-cache
@@ -104,26 +104,39 @@ file_sha() {
 [ "$(pin_sha af_heart.bin)" = "$(const_sha KOKORO_HEART_SHA256)" ] \
   || { echo "$KOKORO_PINS and KOKORO_HEART_SHA256 in src/speech.rs differ" >&2; exit 1; }
 
-# fetch_kokoro REMOTE_PATH FILE: download into the cache unless a copy there already matches its pin.
-fetch_kokoro() {
-  local want
-  want=$(pin_sha "$2")
-  mkdir -p "$KOKORO_CACHE"
-  if [ -f "$KOKORO_CACHE/$2" ] && [ "$(file_sha "$KOKORO_CACHE/$2")" = "$want" ]; then
-    return 0
+# The app comes with the model and a starter set of voices; people download the rest in Settings
+# (src/voice_packs.rs, which reads the same list). Download, in one go, every one of these files the
+# cache has no good copy of. A .bin is a voice, the .onnx the model.
+KOKORO_FILES=$(cat packaging/macos/kokoro-starter.txt)
+[ -n "$KOKORO_FILES" ] || { echo "packaging/macos/kokoro-starter.txt is empty" >&2; exit 1; }
+mkdir -p "$KOKORO_CACHE"
+KOKORO_WANTED=""
+for file in $KOKORO_FILES; do
+  if [ ! -f "$KOKORO_CACHE/$file" ] || [ "$(file_sha "$KOKORO_CACHE/$file")" != "$(pin_sha "$file")" ]; then
+    KOKORO_WANTED="$KOKORO_WANTED $file"
   fi
-  curl --fail --location --silent --show-error --retry 3 \
-    --output "$KOKORO_CACHE/$2.part" \
-    "https://huggingface.co/$KOKORO_REPO/resolve/$KOKORO_REVISION/$1"
-  if [ "$(file_sha "$KOKORO_CACHE/$2.part")" != "$want" ]; then
-    rm -f "$KOKORO_CACHE/$2.part"
-    echo "$2 from $KOKORO_REPO@$KOKORO_REVISION does not match its pin in $KOKORO_PINS" >&2
-    exit 1
-  fi
-  mv "$KOKORO_CACHE/$2.part" "$KOKORO_CACHE/$2"
-}
-fetch_kokoro onnx/model_q8f16.onnx model_q8f16.onnx
-fetch_kokoro voices/af_heart.bin af_heart.bin
+done
+if [ -n "$KOKORO_WANTED" ]; then
+  for file in $KOKORO_WANTED; do
+    case "$file" in
+      *.bin) folder=voices ;;
+      *) folder=onnx ;;
+    esac
+    printf 'url = "https://huggingface.co/%s/resolve/%s/%s/%s"\noutput = "%s/%s.part"\n' \
+      "$KOKORO_REPO" "$KOKORO_REVISION" "$folder" "$file" "$KOKORO_CACHE" "$file"
+  done > "$KOKORO_CACHE/downloads"
+  curl --parallel --parallel-max 6 --fail --fail-early --location --silent --show-error --retry 3 \
+    --config "$KOKORO_CACHE/downloads"
+  rm -f "$KOKORO_CACHE/downloads"
+  for file in $KOKORO_WANTED; do
+    if [ "$(file_sha "$KOKORO_CACHE/$file.part")" != "$(pin_sha "$file")" ]; then
+      rm -f "$KOKORO_CACHE/$file.part"
+      echo "$file from $KOKORO_REPO@$KOKORO_REVISION does not match its pin in $KOKORO_PINS" >&2
+      exit 1
+    fi
+    mv "$KOKORO_CACHE/$file.part" "$KOKORO_CACHE/$file"
+  done
+fi
 
 # 1. The core: the heron CLI and daemon. The Mac window is the SwiftUI app below.
 installed=$(rustup target list --installed)
@@ -255,7 +268,10 @@ echo "App Intents constants: $INTENT_OBJECTS"
 packaging/macos/extract-appintents.sh "$APP" "$INTENT_OBJECTS" 14.0
 # Kokoro's files, already checked against the pins. CoreProcess.swift passes this folder to the core as HERON_KOKORO_DIR.
 mkdir -p "$APP/Contents/Resources/kokoro"
-cp "$KOKORO_CACHE/model_q8f16.onnx" "$KOKORO_CACHE/af_heart.bin" "$APP/Contents/Resources/kokoro/"
+for file in $KOKORO_FILES; do
+  cp "$KOKORO_CACHE/$file" "$APP/Contents/Resources/kokoro/"
+done
+cp packaging/macos/kokoro-NOTICE.txt "$APP/Contents/Resources/kokoro/NOTICE.txt"
 # Agent Link identity models (U10p), compiled and committed by convert-identity-models.sh. CoreMLIdentity.swift
 # looks in Contents/Resources/identity and reports identity.sha256's folder hashes to the core with the templates,
 # so a changed model makes the enrollment stale.

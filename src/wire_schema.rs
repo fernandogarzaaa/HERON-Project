@@ -45,6 +45,8 @@ pub struct VoiceChoiceWire {
     pub engine: String,
     pub id: String,
     pub name: String,
+    /// False when its files are not on this Mac.
+    pub installed: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -176,6 +178,7 @@ pub struct ParkedApprovalWire {
     pub tainted: bool,
     pub origin: String,
     pub status: String,
+    pub card: String,
 }
 
 #[derive(Serialize, JsonSchema)]

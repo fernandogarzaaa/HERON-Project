@@ -1,0 +1,743 @@
+import Foundation
+import OSLog
+import HeronAvatar
+import HeronPlaces
+import HeronPush
+import Observation
+
+/// What the screens show: the paired computers, and what is going on at the chosen one.
+@MainActor
+@Observable
+public final class PhoneModel {
+    public enum Status: Equatable, Sendable { case connecting, awake, away(String), notPaired(String) }
+
+    /// A reply as it comes in, before the computer has saved it.
+    public struct Live: Equatable, Sendable { public var text = ""; public var doing: String? }
+
+    /// One thing an agent did or is doing in a job, as the computer told it.
+    public struct Step: Equatable, Sendable {
+        public enum State: Equatable, Sendable { case doing, done, failed }
+        public var text: String
+        public var state = State.doing
+    }
+
+    /// A job that has just really finished.
+    public struct Catch: Equatable, Sendable {
+        public var job: Finished.Job
+        /// The hat its agent earned with it.
+        public var hat: Hat?
+    }
+
+    /// An answer to something given from the lake that was no job: a plain reply.
+    public struct Reply: Equatable, Sendable { public var agent: String; public var session: String; public var text: String }
+
+    /// The id of the made-up computer.
+    public nonisolated static let demoID = "demo"
+
+    public private(set) var computers: [Computer] = []
+    /// The chosen computer's id. Nil before anything is paired.
+    public private(set) var chosen: String?
+    public private(set) var status = Status.connecting
+
+    public private(set) var today = Today()
+    public private(set) var workers: [Worker] = []
+    public private(set) var conversations: [Conversation] = []
+    public private(set) var needs: [Need] = []
+    /// Jobs that really finished, counted by the computer.
+    public private(set) var finished = Finished()
+    /// How each agent looks, by id.
+    public private(set) var looks: [String: AgentLook] = [:]
+    /// Where everyone lives.
+    public private(set) var place = HeronPlace()
+    /// What each running conversation has done since the phone listens.
+    public private(set) var steps: [String: [Step]] = [:]
+    /// Jobs that finished while the owner could see it, for the lake to show, the oldest first.
+    public private(set) var catches: [Catch] = []
+    public var reply: Reply?
+    /// The needs being answered right now.
+    public private(set) var answering: Set<String> = []
+
+    /// The open conversation. Nil is a new one.
+    public private(set) var openID: String?
+    public private(set) var transcript: Transcript?
+    /// What was just typed, until the computer has it.
+    public private(set) var sending: String?
+    public private(set) var live: [String: Live] = [:]
+    /// What went wrong last, for the screen to say.
+    public var problem: String?
+
+    /// Whether this phone's signed yes counts at the chosen computer.
+    public private(set) var approving = Approving.off
+    /// The six digits to type at the computer, while it waits for them.
+    public private(set) var digits: String?
+    /// The companies whose AI reads along at the chosen computer. Nil until it said so.
+    private var ai: [String]?
+    private var allowedAI: Set<String> = []
+    /// The question whether that is all right is on screen.
+    public var asksAI = false
+
+    @ObservationIgnored private let vault: any ComputerVault
+    @ObservationIgnored private let signer: any Signer
+    @ObservationIgnored private let settings: UserDefaults
+    @ObservationIgnored private var knowsFinished = false
+    /// Conversations started from the lake, and who works in them.
+    @ObservationIgnored private var given: [String: String] = [:]
+    @ObservationIgnored private let connect: @Sendable (Computer) -> any HeronLink
+    @ObservationIgnored private var link: (any HeronLink)?
+    @ObservationIgnored private var listening: Task<Void, Never>?
+    @ObservationIgnored private var fading: Task<Void, Never>?
+    @ObservationIgnored private var lastSeq: Int?
+
+    /// Where the chosen computer's notifications go through. Nil when it sends none.
+    public private(set) var pushRelay: URL?
+    /// This phone's push token, once the owner allowed notifications.
+    public var pushToken: String? { didSet { Task { await enrol() } } }
+    @ObservationIgnored private let pushKeys: any PushKeys
+    @ObservationIgnored private let register: @Sendable (URL, String) async throws -> String
+    /// The computers that know how to notify this phone, since the app started.
+    @ObservationIgnored private var enrolled: Set<String> = []
+
+    /// What agents may ask of this phone.
+    public let reach: PhoneReach
+
+    public init(vault: any ComputerVault = KeychainVault(), pushKeys: any PushKeys = KeychainPushKeys(), signer: any Signer = EnclaveSigner(), settings: UserDefaults = .standard, reach: PhoneReach? = nil,
+                register: @escaping @Sendable (URL, String) async throws -> String = PushRelay.register, connect: @escaping @Sendable (Computer) -> any HeronLink = { ComputerLink($0) }) {
+        (self.vault, self.pushKeys, self.signer, self.settings) = (vault, pushKeys, signer, settings)
+        (self.register, self.connect) = (register, connect)
+        self.reach = reach ?? .live(settings)
+        do { computers = try vault.load() } catch { problem = Self.describe(error) }
+        if let first = computers.first { choose(first.id) }
+    }
+
+    public var isDemo: Bool { chosen == Self.demoID }
+    public var computerName: String { isDemo ? "Demo computer" : computers.first { $0.id == chosen }.map(label) ?? "" }
+    public var busy: Bool { workers.contains(where: \.isBusy) }
+
+    /// What went wrong, in words for the owner.
+    static func describe(_ error: Error) -> String {
+        if let words = (error as? LocalizedError)?.errorDescription { return words }
+        let what = error as NSError
+        Logger(subsystem: "app.heron.phone", category: "problem").error("\(what.domain, privacy: .public) \(what.code)")
+        return "Something went wrong. Try again."
+    }
+
+    // MARK: Computers
+
+    public func pair(_ code: PairLink, phoneName: String) async throws {
+        try keep(try await ComputerLink.pair(code, phoneName: phoneName))
+    }
+
+    /// Save a newly paired computer and switch to it. One paired again replaces its old self.
+    func keep(_ made: Computer) throws {
+        for old in computers where old.fingerprint == made.fingerprint && old.id != made.id { signer.forget(old.id) }
+        let list = [made] + computers.filter { $0.fingerprint != made.fingerprint }
+        try vault.save(list)
+        computers = list
+        choose(made.id)
+    }
+
+    public func choose(_ id: String) {
+        pause()
+        // The chosen computer goes first, because the app opens the first one next time.
+        if let i = computers.firstIndex(where: { $0.id == id }), i > 0 {
+            computers.insert(computers.remove(at: i), at: 0)
+            try? vault.save(computers)
+        }
+        chosen = id
+        link = id == Self.demoID ? DemoLink() : computers.first { $0.id == id }.map(connect)
+        (status, today, workers, conversations, needs, answering) = (.connecting, Today(), [], [], [], [])
+        (openID, transcript, sending, live, lastSeq, pushRelay) = (nil, nil, nil, [:], nil, nil)
+        (finished, knowsFinished, looks, steps, catches, reply, given) = (Finished(), false, [:], [:], [], nil, [:])
+        (approving, digits) = (.off, nil)
+        // Kept here too, so the place is right before the computer answers.
+        place = settings.data(forKey: Self.placeKey(id)).flatMap { try? JSONDecoder().decode(HeronPlace.self, from: $0) } ?? HeronPlace()
+        (ai, asksAI, allowedAI) = (nil, false, Set(settings.stringArray(forKey: Self.aiKey(id)) ?? []))
+    }
+
+    /// Forget a computer here. The computer still lists this phone until it is removed there too.
+    public func forget(_ id: String) {
+        let left = computers.filter { $0.id != id }
+        let old = computers.first { $0.id == id }.map(connect)
+        if id != Self.demoID {
+            do { try vault.save(left) } catch {
+                problem = Self.describe(error)
+                return
+            }
+            computers = left
+            pushKeys.forget(id)
+            signer.forget(id)
+            settings.removeObject(forKey: Self.aiKey(id))
+            reach.forget(id)
+            settings.removeObject(forKey: Self.placeKey(id))
+            enrolled.remove(id)
+            // Without this it would go on sending what this phone can no longer read.
+            Task { try? await old?.notify(at: nil) }
+        }
+        guard chosen == id else { return }
+        if let next = left.first { choose(next.id); resume() } else {
+            pause()
+            (chosen, link) = (nil, nil)
+        }
+    }
+
+    // MARK: Staying in touch
+
+    /// Follow the computer while the app is open.
+    public func resume() {
+        reach.places.reread()
+        guard listening == nil, let link else { return }
+        listening = Task { [weak self] in
+            var wait = 1.0
+            while !Task.isCancelled {
+                guard let self else { return }
+                if await self.follow(link) { wait = 1 }
+                if case .notPaired = self.status { return }
+                try? await Task.sleep(for: .seconds(wait))
+                wait = min(wait * 2, 30)
+            }
+        }
+    }
+
+    /// The app is out of sight: hang up. The computer goes on working.
+    public func pause() {
+        fading?.cancel()
+        listening?.cancel()
+        listening = nil
+        reach.hangUp()
+        // The relay's addresses end after some weeks, so each time the app opens a new one is sent.
+        if let chosen { enrolled.remove(chosen) }
+        if let link { Task { await link.rest() } }
+    }
+
+    public func retry() {
+        pause()
+        status = .connecting
+        resume()
+    }
+
+    /// One connection, from hello to its end. True when the computer answered.
+    private func follow(_ link: any HeronLink) async -> Bool {
+        var reached = false
+        do {
+            let hello = try await link.hello()
+            guard !Task.isCancelled else { return true }
+            reached = true
+            note(hello)
+            // Listening first, so nothing that happens while the rest loads is missed.
+            let events = link.events(since: lastSeq)
+            await refresh()
+            fading?.cancel()
+            status = .awake
+            pushRelay = hello.pushRelay
+            follow(hello.approving ?? .off)
+            ai = hello.ai ?? [Self.unnamedAI]
+            if !aiToAllow.isEmpty { asksAI = true }
+            Task { await enrol() }
+            for try await event in events { await take(event) }
+        } catch {
+            if Task.isCancelled { return reached }
+            if case LinkError.notPaired(let why) = error { status = .notPaired(why) } else { fade(Self.describe(error)) }
+        }
+        return reached
+    }
+
+    /// A line that breaks for a moment is mostly back in the next. Only after that the lake shows that nobody answers.
+    private func fade(_ why: String) {
+        guard status == .awake else { return status = .away(why) }
+        fading?.cancel()
+        fading = Task { [weak self, chosen] in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled, let self, self.chosen == chosen, self.status == .awake else { return }
+            self.status = .away(why)
+        }
+    }
+
+    /// The computer's name and addresses may have changed.
+    private func note(_ hello: Hello) {
+        guard let i = computers.firstIndex(where: { $0.id == chosen }) else { return }
+        var list = computers
+        list[i].name = hello.computer
+        let hosts = hello.hosts.filter(PairLink.isHost)
+        // Old addresses stay behind the new ones: one of them may be the way in from another network.
+        list[i].hosts = Array((hosts + list[i].hosts.filter { !hosts.contains($0) }).prefix(12))
+        if let relay = hello.relay, relay.isUsable { list[i].relay = relay }
+        guard list != computers else { return }
+        do { try vault.save(list); computers = list } catch { problem = Self.describe(error) }
+    }
+
+    /// Tell the chosen computer how to notify this phone. When it fails, the next connection tries again.
+    private func enrol() async {
+        guard let id = chosen, let link, let relay = pushRelay, let token = pushToken, enrolled.insert(id).inserted else { return }
+        do {
+            let key = try pushKeys.key(for: id)
+            try await link.notify(at: PushAddress(address: try await register(relay, token), key: key))
+        } catch { enrolled.remove(id) }
+    }
+
+    /// Go to what a tapped notification is about. False when its computer is no longer paired.
+    public func open(_ target: PushTarget) async -> Bool {
+        guard computers.contains(where: { $0.id == target.computer }) else { return false }
+        if chosen != target.computer { choose(target.computer) }
+        resume()
+        if let session = target.session { await open(session) }
+        return true
+    }
+
+    public func refresh() async {
+        guard let link else { return }
+        async let today = try? link.today()
+        async let workers = try? link.workers()
+        async let conversations = try? link.conversations()
+        async let needs = try? link.needs()
+        async let looks = try? link.looks()
+        async let place = try? link.place()
+        let got = await (today, workers, conversations, needs, looks, place)
+        guard isCurrent(link) else { return }
+        if let v = got.0 { self.today = v }
+        if let v = got.1 { self.workers = v }
+        if let v = got.2 { self.conversations = v }
+        if let v = got.3 { self.needs = v }
+        if let v = got.4 { self.looks = v }
+        if let v = got.5 { live(in: v) }
+        await loadFinished()
+        if let openID { await load(openID) }
+    }
+
+    /// The answer to a question is dropped when another computer was chosen meanwhile.
+    private func isCurrent(_ asked: any HeronLink) -> Bool { link.map { ObjectIdentifier($0 as AnyObject) } == ObjectIdentifier(asked as AnyObject) }
+
+    private func load(_ id: String) async {
+        guard let link else { return }
+        do {
+            let read = try await link.transcript(id)
+            guard isCurrent(link), openID == id else { return }
+            transcript = read
+            if !read.busy { live[id] = nil }
+        } catch { if openID == id, isCurrent(link) { problem = Self.describe(error) } }
+    }
+
+    private func loadNeeds() async {
+        guard let link, let now = try? await link.needs(), isCurrent(link) else { return }
+        needs = now
+    }
+
+    private func loadWorkers() async {
+        guard let link, let now = try? await link.workers(), isCurrent(link) else { return }
+        workers = now
+    }
+
+    /// Reads the count again. What was added since the last time are jobs that just finished.
+    private func loadFinished() async {
+        guard let link, let now = try? await link.finished(), isCurrent(link) else { return }
+        let before = finished, knew = knowsFinished
+        (finished, knowsFinished) = (now, true)
+        guard knew, now.total > before.total else { return }
+        // After a long time away only the last one is shown. All of them are in the book.
+        let new = now.latest.prefix(now.total - before.total)
+        for job in (new.count > 3 ? new.prefix(1) : new).reversed() {
+            let hat = Hats.of(job.agent).last { $0.jobs > before.byAgent[job.agent] ?? 0 && $0.jobs <= now.byAgent[job.agent] ?? 0 }
+            catches.append(Catch(job: job, hat: hat))
+        }
+    }
+
+    /// The lake has shown it.
+    public func shown(_ done: Catch) { catches.removeAll { $0 == done } }
+
+    /// The run in a conversation from the lake is over. When it was no job, its answer is said there.
+    private func ended(_ id: String) async {
+        steps[id] = nil
+        let total = finished.total
+        await loadFinished()
+        guard let agent = given.removeValue(forKey: id), let link else { return }
+        if finished.total > total, finished.latest.contains(where: { $0.sessionId == id }) { return }
+        guard let read = try? await link.transcript(id), isCurrent(link), let last = read.lines.last, !last.mine else { return }
+        reply = Reply(agent: agent, session: id, text: last.text)
+    }
+
+    func take(_ event: HeronEvent) async {
+        if let seq = event.seq { lastSeq = seq }
+        let id = event.sessionId ?? ""
+        switch event.type {
+        case "session":
+            live[id] = Live()
+            steps[id] = []
+            if transcript?.id == id { transcript?.busy = true }
+            await loadWorkers()
+        case "text":
+            live[id, default: Live()].text += event.text ?? ""
+            live[id]?.doing = nil
+        case "tool_start":
+            let what = event.summary.flatMap { $0.isEmpty ? nil : $0 } ?? event.name
+            live[id, default: Live()].doing = what
+            if let what { steps[id, default: []].append(Step(text: what)) }
+            await loadWorkers()
+        case "tool_end":
+            live[id]?.doing = nil
+            if let i = steps[id]?.firstIndex(where: { $0.state == .doing }) { steps[id]?[i].state = event.ok == false ? .failed : .done }
+        case "approval", "approval_resolved", "approval_parked":
+            await loadNeeds()
+            await loadWorkers()
+        case "phone_ask":
+            guard let ask = event.ask, let link, let chosen else { return }
+            reach.take(ask, from: chosen, readers: readers, mayTalk: aiToAllow.isEmpty) { _ = try? await link.report($0) }
+        case "phone_ask_over":
+            if let ask = event.ask { reach.takeBack(ask.id) }
+        case "phone_approving":
+            follow(event.approving ?? .off)
+            await loadNeeds()
+        case "error":
+            if id == openID { problem = event.message ?? "Heron could not finish this reply." }
+        case "run_end":
+            if id == openID { await load(id) }
+            live[id] = nil
+            await ended(id)
+            if let link, let list = try? await link.conversations(), isCurrent(link) { conversations = list }
+            await loadNeeds()
+            await loadWorkers()
+        case "resync":
+            // The phone missed something, so what it was following is read again.
+            live = [:]
+            lastSeq = nil
+            await refresh()
+        default: break
+        }
+    }
+
+    // MARK: Talking
+
+    public func open(_ id: String?) async {
+        (openID, transcript, sending) = (id, nil, nil)
+        if let id { await load(id) }
+    }
+
+    /// Send what was typed to the open conversation, or start a new one with it. False when it did not go out.
+    @discardableResult
+    public func send(_ words: String) async -> Bool {
+        let asked = chosen
+        do { return try await deliver(words, to: nil) != nil } catch {
+            if chosen == asked { problem = Self.describe(error) }
+            return false
+        }
+    }
+
+    /// The conversation it went to, or nil when it did not go out.
+    private func deliver(_ words: String, to agent: String?) async throws -> String? {
+        let text = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, sending == nil, let link, mayTalk() else { return nil }
+        let from = openID
+        sending = text
+        defer { sending = nil }
+        let id = try await link.send(text, session: from, agent: agent)
+        if isCurrent(link), openID == from {
+            openID = id
+            await load(id)
+        }
+        return id
+    }
+
+    /// Give an agent something to do in a conversation of its own. The lake shows how it goes.
+    @discardableResult
+    public func give(_ job: String, to agent: String) async -> Bool {
+        let asked = chosen
+        reply = nil
+        await open(nil)
+        do {
+            guard let id = try await deliver(job, to: agent == "heron" ? nil : agent) else { return false }
+            if chosen == asked {
+                given[id] = agent
+                // A quick answer may be over already.
+                if openID == id, transcript?.busy == false { await ended(id) }
+            }
+            return true
+        } catch {
+            if chosen == asked { problem = Self.describe(error) }
+            return false
+        }
+    }
+
+    /// Jobs of the chosen computer that should have started at a place while it didn't answer.
+    public var missedJob: PlaceJob? { status == .awake ? chosen.flatMap { reach.places.missed(for: $0).first } : nil }
+
+    /// Start one now, because the owner tapped it.
+    public func start(_ job: PlaceJob) async {
+        guard let link, chosen == job.computer, mayTalk() else { return }
+        // Taken off first, so a second tap doesn't start it twice.
+        reach.places.settle(job.id)
+        do { try await link.start(job) } catch {
+            reach.places.miss(job)
+            if isCurrent(link) { problem = Self.describe(error) }
+        }
+    }
+
+    public func stop() async {
+        guard let link, let openID else { return }
+        do { try await link.stop(openID) } catch { problem = Self.describe(error) }
+    }
+
+    // MARK: Whose AI reads along
+
+    private nonisolated static func aiKey(_ computer: String) -> String { "ai-allowed-\(computer)" }
+    /// For a computer too old to name its AI.
+    nonisolated static let unnamedAI = "the AI your computer uses"
+
+    /// Whether the owner agreed to every one of these, also while the app is closed.
+    nonisolated static func agreed(to readers: [String], computer: String, settings: UserDefaults) -> Bool {
+        computer == demoID || Set(readers).isSubset(of: settings.stringArray(forKey: aiKey(computer)) ?? [])
+    }
+
+    /// Who reads what goes to the chosen computer. Nobody in the demo.
+    var readers: [String] { isDemo ? [] : ai ?? [Self.unnamedAI] }
+
+    /// The companies the owner has not been asked about, or has not said yes to.
+    public var aiToAllow: [String] { isDemo ? [] : (ai ?? []).filter { !allowedAI.contains($0) } }
+
+    /// Those the owner has said yes to.
+    public var aiAllowed: [String] { (ai ?? []).filter(allowedAI.contains) }
+
+    public func allowAI() {
+        guard let chosen else { return }
+        allowedAI.formUnion(ai ?? [])
+        settings.set(allowedAI.sorted(), forKey: Self.aiKey(chosen))
+        asksAI = false
+    }
+
+    /// Take the yes back. The next words ask again before they go anywhere.
+    public func stopAI() {
+        guard let chosen else { return }
+        allowedAI = []
+        settings.removeObject(forKey: Self.aiKey(chosen))
+    }
+
+    /// Whether words may go to the computer's AI. Asks when the owner has not said so.
+    func mayTalk() -> Bool {
+        if aiToAllow.isEmpty { return true }
+        asksAI = true
+        return false
+    }
+
+    // MARK: Looks and calls
+
+    public func look(of agent: String) -> AgentLook { looks[agent] ?? AgentLook() }
+
+    /// True when the computer kept it.
+    @discardableResult
+    public func wear(_ look: AgentLook, agent: String) async -> Bool {
+        guard let link else { return false }
+        do {
+            try await link.wear(look, agent: agent)
+            if isCurrent(link) { looks[agent] = look }
+            return true
+        } catch {
+            if isCurrent(link) { problem = Self.describe(error) }
+            return false
+        }
+    }
+
+    /// `look` is the one being tried on, when it isn't the saved one.
+    public func describe(_ words: String, agent: String, from look: AgentLook? = nil) async -> Fitting? {
+        guard let link, mayTalk() else { return nil }
+        do { return try await link.describe(words, agent: agent, from: look ?? self.look(of: agent)) } catch {
+            if isCurrent(link) { problem = Self.describe(error) }
+            return nil
+        }
+    }
+
+    // MARK: The place and the team
+
+    private static func placeKey(_ computer: String) -> String { "place-\(computer)" }
+
+    private func live(in new: HeronPlace) {
+        guard new != place else { return }
+        place = new
+        if let chosen, !isDemo { settings.set(try? JSONEncoder().encode(new), forKey: Self.placeKey(chosen)) }
+    }
+
+    /// Move everyone to another place. True when the computer kept it.
+    @discardableResult
+    public func settle(in place: HeronPlace) async -> Bool {
+        guard let link else { return false }
+        do {
+            try await link.settle(in: place)
+            if isCurrent(link) { live(in: place) }
+            return true
+        } catch {
+            if isCurrent(link) { problem = Self.describe(error) }
+            return false
+        }
+    }
+
+    public func imagine(_ words: String, from place: HeronPlace) async -> ImaginedPlace? {
+        guard let link, mayTalk() else { return nil }
+        do { return try await link.imagine(words, from: place) } catch {
+            if isCurrent(link) { problem = Self.describe(error) }
+            return nil
+        }
+    }
+
+    public func starters() async -> [Starter] {
+        guard let link else { return [] }
+        return (try? await link.starters()) ?? []
+    }
+
+    public func drawUp(_ words: String, from draft: BotDraft?) async -> DrawnBot? {
+        guard let link, mayTalk() else { return nil }
+        do { return try await link.drawUp(words, from: draft) } catch {
+            if isCurrent(link) { problem = Self.describe(error) }
+            return nil
+        }
+    }
+
+    /// Add a bot to the team. Its id, or nil when the computer did not take it.
+    public func add(_ bot: BotDraft) async -> String? {
+        guard let link else { return nil }
+        do {
+            let id = try await link.add(bot)
+            guard isCurrent(link) else { return nil }
+            looks[id] = bot.look
+            await loadWorkers()
+            return id
+        } catch {
+            if isCurrent(link) { problem = Self.describe(error) }
+            return nil
+        }
+    }
+
+    /// The models set up on the computer. An older Heron there has no such list, which `quietly` keeps to itself.
+    public func models(quietly: Bool = false) async -> ModelMenu? {
+        guard let link else { return nil }
+        do { return try await link.models() } catch {
+            if !quietly, isCurrent(link) { problem = Self.describe(error) }
+            return nil
+        }
+    }
+
+    /// Every model one account offers, or nil when it could not be asked.
+    public func models(of account: String) async -> [String]? {
+        guard let link else { return nil }
+        do { return try await link.models(of: account) } catch {
+            if isCurrent(link), !(error is CancellationError) { problem = Self.describe(error) }
+            return nil
+        }
+    }
+
+    /// Let a bot answer with another model. True when the computer changed it.
+    @discardableResult
+    public func switchModel(of bot: String, to pick: ModelPick) async -> Bool {
+        guard let link else { return false }
+        do {
+            try await link.switchModel(of: bot, to: pick)
+            return true
+        } catch {
+            if isCurrent(link) { problem = Self.describe(error) }
+            return false
+        }
+    }
+
+    /// What a call talks to.
+    var line: (any HeronLink)? { link }
+
+    /// The last thing an agent wrote in a conversation.
+    public func lastWords(in session: String) async -> String? {
+        guard let link, let read = try? await link.transcript(session) else { return nil }
+        return read.lines.last { !$0.mine }?.text
+    }
+
+    // MARK: Answering
+
+    private func follow(_ now: Approving) {
+        approving = now
+        if now != .waiting { digits = nil }
+        guard now == .waiting, digits == nil, let computer = computers.first(where: { $0.id == chosen }) else { return }
+        digits = signer.publicKey(for: computer.id).map { SigningKey.digits(publicKey: $0, computer: computer) }
+    }
+
+    /// Whether this phone can sign with a face or a finger at all.
+    public var canSign: Bool { !isDemo && signer.isAvailable }
+
+    /// Make a key that only the owner's face can use, and offer it to the computer. The owner then types `digits` there.
+    public func startApproving() async {
+        guard let link, let computer = computers.first(where: { $0.id == chosen }) else { return }
+        do {
+            guard let key = try await signer.make(for: computer) else { return }
+            try await link.offer(key)
+            guard isCurrent(link) else { return }
+            (approving, digits) = (.waiting, SigningKey.digits(publicKey: key.publicKey, computer: computer))
+        } catch { if isCurrent(link) { problem = Self.describe(error) } }
+    }
+
+    /// The exact action behind a need, as the computer will run it. What is shown before a signed yes is this and nothing else.
+    public func card(for need: Need) async -> ApprovalCard? {
+        guard let link else { return nil }
+        do { return try await link.card(for: need) } catch {
+            if isCurrent(link) { problem = Self.describe(error) }
+            await loadNeeds()
+            return nil
+        }
+    }
+
+    /// Say yes to exactly what a card shows. The signature itself brings up Face ID. True when the computer took it.
+    public func allow(_ need: Need, _ card: ApprovalCard) async -> Bool {
+        guard let link, let chosen, !answering.contains(need.id) else { return false }
+        answering.insert(need.id)
+        defer { answering.remove(need.id) }
+        var taken = false
+        do {
+            guard let signature = try await signer.sign(card.message, for: chosen, why: card.reason) else { return false }
+            try await link.allow(card, signature: signature)
+            taken = true
+            if isCurrent(link) { needs.removeAll { $0.id == need.id } }
+        } catch { if isCurrent(link) { problem = Self.describe(error) } }
+        await loadNeeds()
+        return taken
+    }
+
+    /// Say no, or yes to a small thing the computer lets a phone allow as it is. A yes asks for the owner first; `confirm` does that.
+    public func answer(_ need: Need, allow: Bool, confirm: () async -> Bool = { true }) async {
+        guard let link, !answering.contains(need.id), !allow || need.phoneMayAllow else { return }
+        answering.insert(need.id)
+        defer { answering.remove(need.id) }
+        if allow {
+            guard await confirm() else { return }
+        }
+        do {
+            try await link.answer(need, allow: allow)
+            if isCurrent(link) { needs.removeAll { $0.id == need.id } }
+        } catch { if isCurrent(link) { problem = Self.describe(error) } }
+        await loadNeeds()
+    }
+
+    public func name(of agent: String) -> String { workers.first { $0.id == agent }?.name ?? "Heron" }
+
+    /// Two computers with one name are told apart by where they are.
+    public func label(_ computer: Computer) -> String {
+        let twins = computers.filter { $0.name == computer.name }
+        guard twins.count > 1 else { return computer.name }
+        let host = computer.hosts.first { host in twins.allSatisfy { $0.id == computer.id || !$0.hosts.contains(host) } } ?? computer.hosts.first
+        return host.map { "\(computer.name) (\($0))" } ?? computer.name
+    }
+
+    /// The agent behind a need, by name.
+    public func who(_ need: Need) -> String { asker(need)?.name ?? "Heron" }
+
+    func asker(_ need: Need) -> Worker? { workers.first { $0.sessionId == need.sessionId } }
+
+    /// What an agent waits for. Anything whose agent is not known is Heron's.
+    public func needs(of agent: String) -> [Need] { needs.filter { (asker($0)?.id ?? "heron") == agent } }
+
+    /// The part of the reply coming in that isn't in the open conversation yet. The computer saves a
+    /// reply step by step, so a conversation opened halfway already holds the first of it.
+    public var incoming: String? {
+        guard let openID, var text = live[openID]?.text else { return nil }
+        let saved = transcript?.messages ?? []
+        let since = saved.lastIndex { $0.role == "user" }.map { $0 + 1 } ?? 0
+        for message in saved[since...] where message.role == "assistant" {
+            if let said = message.content, !said.isEmpty, let there = text.range(of: said) { text.removeSubrange(there) }
+        }
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
+    }
+
+    public func title(of session: String?) -> String? {
+        conversations.first { $0.id == session }.map(\.title).flatMap { $0.isEmpty ? nil : $0 }
+    }
+}

@@ -300,6 +300,8 @@ td select{padding:4px 8px;border:1px solid var(--line);border-radius:6px;backgro
 .agent form{margin-top:12px}
 .page #t-new{margin-top:20px}
 .src h4+.grid2{margin-top:10px}
+#u-bots td{vertical-align:middle;overflow-wrap:normal}
+#u-bots input{font:inherit;width:100%;max-width:120px;padding:5px 9px;border:1px solid var(--line);border-radius:8px;background:var(--paper);color:var(--ink)}
 .page h3.part{font-size:17px;margin:34px 0 8px}
 .page h3.part+p{color:var(--ink2);margin:0 0 12px;max-width:68ch}
 .empty .offer:last-child{margin-bottom:34px}
@@ -437,7 +439,7 @@ td.m{font:12.5px/1.5 var(--mono)}
   .composer form:has(#add:not([hidden])) textarea{flex-basis:100%}
   .composer form:has(#add:not([hidden])) #attach{display:none}
   .waits .link{min-height:32px}
-  .composer textarea,.field input,.field select,.field textarea,.inline input,.inline select{font-size:16px}
+  .composer textarea,#u-bots input,.field input,.field select,.field textarea,.inline input,.inline select{font-size:16px}
   .col{padding:20px 16px 32px}
   .empty h2{font-size:28px}
   .lake{height:140px;margin-bottom:16px}
@@ -656,6 +658,18 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     <h3 class="part">Model accounts</h3>
     <p>A subscription you sign in to, or an API key. Heron keeps keys in this computer’s password store and never shows them again.</p>
     <div id="m-list"></div>
+    <form class="src" id="k-add">
+      <h4>Connect with an API key</h4>
+      <p class="st">Paste a key. Heron checks it, picks a good model and tells you when it works. You pay that company for what Heron uses.</p>
+      <div class="grid2">
+        <label class="field"><span>Provider</span><select id="k-provider"></select><small id="k-page"></small></label>
+        <label class="field"><span>API key</span><input id="k-key" type="password" autocomplete="off" required></label>
+        <label class="field" id="k-model-row" hidden><span>Model</span><select id="k-model"></select><small>Choose the model to use.</small></label>
+      </div>
+      <button class="btn" id="k-go">Connect</button>
+      <div class="st" id="k-note" role="status"></div>
+      <div class="fail" id="k-err" role="alert" hidden></div>
+    </form>
     <form class="src" id="m-add">
       <h4>Add an account</h4>
       <div class="grid2">
@@ -835,8 +849,21 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     <p class="note" id="u-pace"></p>
     <h3>This month by model</h3>
     <div id="u-models"></div>
-    <h3>Your limits</h3>
-    <p class="note">Set a limit and Heron paces itself. With a quarter left it takes fewer steps and keeps answers short. Near the end it uses its cheapest model and stops everything it does on its own. It never refuses to answer you.</p>
+    <h3 id="u-money-title">Spending limits</h3>
+    <p class="note">In US dollars, for models you pay for by use. Heron tells you when 80% of a limit is spent. When all of it is spent, Heron stops and says so, until the next day or month begins or you raise the limit. Subscriptions and models on this computer are not counted and not stopped.</p>
+    <form id="u-money" aria-labelledby="u-money-title">
+      <div class="grid2">
+        <label class="field"><span>Everything, per day</span><input id="u-usd-day" inputmode="decimal" autocomplete="off" placeholder="No limit"></label>
+        <label class="field"><span>Everything, per month</span><input id="u-usd-month" inputmode="decimal" autocomplete="off" placeholder="No limit"></label>
+      </div>
+      <table id="u-bots"><thead><tr><th>Bot</th><th>Spent this month</th><th>Limit per month</th></tr></thead><tbody></tbody></table>
+      <div id="u-prices"></div>
+      <p class="note" id="u-money-note"></p>
+      <button class="btn">Save spending limits</button><span class="saved" id="u-money-saved" role="status"></span>
+      <div class="fail" id="u-money-err" role="alert" hidden></div>
+    </form>
+    <h3>Token limits</h3>
+    <p class="note">Set a limit and Heron paces itself. With a quarter left it takes fewer steps and keeps answers short. Near the end it uses its cheapest model and stops everything it does on its own. A token limit never stops Heron from answering you.</p>
     <div class="grid2">
       <label class="field"><span>Per day</span><input id="u-day" inputmode="numeric" autocomplete="off" placeholder="No limit"><small>Tokens. Leave empty for no limit.</small></label>
       <label class="field"><span>Per month</span><input id="u-month" inputmode="numeric" autocomplete="off" placeholder="No limit"><small>Tokens. Leave empty for no limit.</small></label>
@@ -868,7 +895,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     <form id="settings">
       <section class="sec" id="set-model">
       <h3>AI model</h3>
-      <label class="field"><span>How Heron reaches a model</span><select id="s-provider"><option value="http">API key, or a model on this computer</option></select><small>Or run on a subscription you already pay for, through that CLI. Heron never reads the CLI's login; sign in in the CLI itself first. Run <code>heron providers</code> to check install and login status.</small></label>
+      <label class="field"><span>How Heron reaches a model</span><select id="s-provider"><option value="http">API key, or a model on this computer</option></select><small>Heron includes no AI credits. Or run on a subscription you already pay for, through that CLI. Heron never reads the CLI's login; sign in in the CLI itself first. Run <code>heron providers</code> to check install and login status.</small></label>
       <label class="field" data-for="http"><span>Service address</span><input id="s-base" inputmode="url"></label>
       <div class="presets" id="presets" data-for="http">
         <button type="button" class="ghost" data-url="https://openrouter.ai/api/v1" data-model="anthropic/claude-sonnet-5.5">OpenRouter</button>
@@ -897,7 +924,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
         <label><input type="radio" name="mode" value="auto"><div><b>Auto</b><span>Edits files and runs commands in your folder. Asks before anything risky.</span></div></label>
         <label><input type="radio" name="mode" value="yolo"><div><b>Unrestricted</b><span>Never asks. Only catastrophic commands stay blocked.</span></div></label>
       </div>
-      <label class="field"><span>During scheduled reminders</span><select id="s-daemon"><option value="readonly">Read only</option><option value="auto">Auto (risky actions are refused)</option></select><small>Nobody is there to approve things, so anything that would need your OK is refused.</small></label>
+      <label class="field"><span>During scheduled reminders</span><select id="s-daemon"><option value="ask">Ask for approval</option><option value="readonly">Read only</option><option value="auto">Auto (files and commands without asking)</option></select><small>Nobody is there to answer, so anything that needs your OK is not done. It waits for you in Approvals.</small></label>
       <p class="note" id="s-sandbox"></p>
       <label class="field" id="s-browser-row" style="display:flex;gap:10px;align-items:flex-start"><input id="s-browser" type="checkbox" style="width:18px;height:18px;margin-top:3px;accent-color:var(--slate)"><div><span style="margin:0">Show the browser while Heron uses it</span><small id="s-browser-note"></small></div></label>
       </section>
@@ -1196,7 +1223,7 @@ function newTurn(into = thread) {
     ask(ev) {
       const askTitle = t => ev.bot ? askTitleOf(t).replace('Heron', ev.bot) : askTitleOf(t);
       const box = el('div', 'ask' + (['DANGEROUS', 'sensitive'].includes(ev.risk) && !['save_automation', 'update_persona', 'save_skill'].includes(ev.tool) ? ' danger' : '')); box.setAttribute('role', 'alertdialog'); box.setAttribute('aria-label', askTitle(ev.tool));
-      box.append(el('h3', '', askTitle(ev.tool)));
+      const h = el('h3', '', askTitle(ev.tool)); box.append(h);
       const standing = ['save_automation', 'update_persona', 'save_skill'].includes(ev.tool);
       if (standing) box.append(el('p', 'why', 'This changes what Heron does from now on, so it always needs your OK. Read it through before allowing.'));
       else if (ev.risk === 'DANGEROUS') box.append(el('p', 'warn', 'This could delete data, reach outside your folder, or be hard to undo.'));
@@ -1213,7 +1240,9 @@ function newTurn(into = thread) {
       if (ev.can_session ?? ev.can_always) { const here = el('button', 'link', ev.tool === 'web_search' ? 'Allow searches for this conversation' : 'Allow for this conversation'); here.onclick = () => answer('session', ev.tool === 'shell' ? 'You allowed this, and the same command for the rest of this conversation.' : 'You allowed this, and the same kind of action for the rest of this conversation.'); wider.append(here); }
       if (ev.can_always) { const al = el('button', 'link', ev.tool === 'shell' ? `Always allow “${ev.always_rule.replace(/^shell:/, '').replace(/ \*$/, '')}” commands` : 'Always allow this kind of action'); al.onclick = () => answer('always', 'You allowed this, and similar actions from now on.'); wider.append(al); }
       const no = el('button', 'btn quiet', "Don't allow"); no.onclick = () => answer('deny', "You didn't allow this.");
-      row.append(no); box.append(row); if (wider.childElementCount) box.append(wider); track().append(box); yes.focus();
+      row.append(no); box.append(row); if (wider.childElementCount) box.append(wider); track().append(box);
+      // The keyboard never lands on a button, and stays where someone is writing. The question is read out there instead.
+      const at = document.activeElement; if (at?.matches('input, textarea, select, [contenteditable]')) h.setAttribute('role', 'alert'); else { box.tabIndex = -1; box.focus(); }
     },
     fail(msg) { const f = el('div', 'fail'); f.append(el('b', '', 'Heron could not finish. '), document.createTextNode(msg)); if (/key|401|403/i.test(msg)) { const b = el('button', 'btn quiet', 'Open settings'); b.style.marginLeft = '10px'; b.onclick = () => show('settings'); f.append(b); } turn.append(f); },
   };
@@ -1667,7 +1696,7 @@ async function loadAgents() {
   for (const t of teams.teams) { const open = el('button', 'btn quiet', 'Open'); open.onclick = () => openSession(t.session_id);
     const li = row([el('b', '', t.title || 'Team')], `${{ working: 'Working', waiting: 'Waiting for you', done: 'Finished', stopped: 'Stopped' }[t.status]} · ${t.members.map(m => m.name).join(', ')}`); if (t.status === 'waiting') li.querySelector('.meta').classList.add('due'); li.append(open); list.append(li); }
   if (!teams.teams.length) blank(list, 'No team chats yet. Start one below.');
-  renderAgentRows(); renderAccounts(); renderKinds(); renderPicks(); renderTeamCopy(); loadLooks();
+  renderAgentRows(); renderAccounts(); renderKinds(); renderKeyProviders(); renderPicks(); renderTeamCopy(); loadLooks();
 }
 const candidates = () => [...ag.agents.map(a => ({ key: 'agent:' + a.id, pick: { agent: a.id }, name: a.name, note: `${a.model || ag.accounts.find(x => x.id === a.account)?.model || 'its default model'} · ${ag.accounts.find(x => x.id === a.account)?.name || 'Heron’s provider'}` })),
   { key: 'account:' + HERON_MODEL, pick: { account: HERON_MODEL }, name: 'Heron’s model', note: state.model || '' },
@@ -1764,6 +1793,20 @@ function kindChanged() {
   const page = $('#m-key-page'); page.replaceChildren(); if (p?.key_page) { const a = el('a', '', 'Get a key'); a.href = p.key_page; a.target = '_blank'; a.rel = 'noopener noreferrer'; page.append(a); }
 }
 $('#m-kind').onchange = kindChanged;
+// One step: the key alone. A key that names its provider picks it in the list.
+function keyChanged() {
+  const p = ag.presets.find(x => x.id === $('#k-provider').value), page = $('#k-page'); page.replaceChildren(); $('#k-model-row').hidden = true; $('#k-model').replaceChildren(); say($('#k-err'), '');
+  if (p) { const a = el('a', '', 'Get a key'); a.href = p.key_page; a.target = '_blank'; a.rel = 'noopener noreferrer'; page.append(a); }
+}
+function renderKeyProviders() { const sel = $('#k-provider'), was = sel.value; sel.replaceChildren(...ag.presets.filter(p => p.key_page).map(p => option(p.id, p.name, was))); if (sel.value !== was) keyChanged(); }
+$('#k-provider').onchange = keyChanged;
+$('#k-key').oninput = () => { const key = $('#k-key').value.trim(), p = ag.presets.find(x => x.key_starts.some(s => key.startsWith(s))); if (p) $('#k-provider').value = p.id; keyChanged(); };
+$('#k-add').onsubmit = async e => { e.preventDefault(); const go = $('#k-go'), note = $('#k-note'), err = $('#k-err'); say(err, ''); go.disabled = true; note.textContent = 'Checking the key…';
+  try {
+    const r = await api('/accounts/key', { method: 'POST', body: { provider: $('#k-provider').value, key: $('#k-key').value, model: $('#k-model').value } }); note.textContent = '';
+    if (!r.account) { if (!r.models.length) throw new Error('This key opens no models.'); $('#k-model').replaceChildren(...r.models.map(m => option(m, m))); $('#k-model-row').hidden = false; $('#k-model').focus(); }
+    else { $('#k-key').value = ''; keyChanged(); await loadAgents(); note.textContent = `${r.account.name} works, with ${r.account.model}.` + (r.main ? ' Heron uses it from now on.' : ''); if (r.main) refreshState().catch(() => {}); }
+  } catch (er) { note.textContent = ''; say(err, er.message); } go.disabled = false; };
 $('#m-add').onsubmit = async e => { e.preventDefault(); const err = $('#m-err'); say(err, ''); const [kind, id] = $('#m-kind').value.split(':'), p = ag.presets.find(x => x.id === id) || { provider: 'http' };
   const body = { name: $('#m-name').value.trim() || $('#m-kind').selectedOptions[0].textContent.replace(/ \(.*/, ''), provider: kind === 'cli' ? id : p.provider, model: $('#m-model').value.trim(), base_url: kind === 'cli' ? '' : $('#m-url').value.trim(), separate_login: $('#m-separate').checked, ...(kind === 'key' && $('#m-key').value ? { key: $('#m-key').value } : {}) };
   try { await api('/accounts', { method: 'POST', body }); for (const f of ['name', 'model', 'key']) $('#m-' + f).value = ''; ag.picked = null; await loadAgents(); } catch (er) { say(err, er.message); } };
@@ -1897,7 +1940,7 @@ async function renderWaiting(box) {
     c.append(el('p', 'why', `While working on “${a.origin}”, ${fmtTime(a.ts)}. It has not been done.${a.tainted ? ' Heron had read outside content (such as an email) at the time, so check this is something you want.' : ''}`));
     c.append(el('pre', '', a.detail || a.summary));
     const row = el('div', 'row'); const msg = el('p', 'why');
-    const yes = el('button', 'btn', 'Do it now'); yes.onclick = async () => { yes.disabled = true; yes.textContent = 'Working…'; try { await api('/approvals/' + a.id, { method: 'POST', body: { action: 'approve' } }); renderWaiting(box); refreshState(); } catch (e) { msg.textContent = e.message; yes.remove(); } };
+    const yes = el('button', 'btn', 'Do it now'); yes.onclick = async () => { yes.disabled = true; yes.textContent = 'Working…'; try { await api('/approvals/' + a.id, { method: 'POST', body: { action: 'approve', card: a.card } }); renderWaiting(box); refreshState(); } catch (e) { await renderWaiting(box); box.prepend(el('p', 'fail', e.message)); } };
     const no = el('button', 'btn quiet', "Don't do it"); no.onclick = async () => { await api('/approvals/' + a.id, { method: 'POST', body: { action: 'dismiss' } }); renderWaiting(box); refreshState(); };
     row.append(yes, no); c.append(row, msg); box.append(c);
   }
@@ -2043,6 +2086,26 @@ $('#rem-watch').onclick = () => { $('#rem-what').value = 'Look at the new email.
 const mayText = a => !a ? 'Read only' : a.includes('shell') ? 'May edit files and run commands' : 'May edit files';
 
 const tok = n => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1).replace(/\.0$/, '') + 'M' : n >= 1e4 ? Math.round(n / 1e3) + 'k' : Number(n).toLocaleString();
+const usd = n => n > 0 && n < .01 ? 'under $0.01' : '$' + n.toFixed(2);
+function renderSpending(m) {
+  const show = n => n === null ? '' : String(n), rows = $('#u-bots tbody'); rows.replaceChildren(); $('#u-usd-day').value = show(m.day_limit); $('#u-usd-month').value = show(m.month_limit);
+  const box = (label, value, data) => { const i = el('input'); i.inputMode = 'decimal'; i.autocomplete = 'off'; i.placeholder = 'No limit'; i.value = value; i.setAttribute('aria-label', label); Object.assign(i.dataset, data); return i; };
+  for (const b of m.bots) { const tr = el('tr'), td = el('td'); td.append(box(`Limit per month for ${b.name}, in dollars`, show(b.limit), { bot: b.id })); tr.append(el('td', '', b.name), el('td', 'n', usd(b.month)), td); rows.append(tr); }
+  const prices = $('#u-prices'), known = Object.fromEntries(m.own_prices.map(p => [p.model, p])), names = [...m.unpriced, ...Object.keys(known)]; prices.replaceChildren();
+  if (names.length) { prices.append(el('p', 'note', 'Heron does not know these models’ prices. Enter what your provider charges for a million tokens. With a limit set, a model without a price does not run.'));
+    for (const name of names) { const g = el('div', 'grid2'); for (const [side, text] of [['input', 'sent to it'], ['output', 'written by it']]) { const f = el('label', 'field'), i = box('', show(known[name]?.[side] ?? null), { model: name, side }); i.removeAttribute('aria-label'); i.placeholder = 'Dollars'; f.append(el('span', '', `${name}, ${text}`), i); g.append(f); } prices.append(g); } }
+  $('#u-money-note').textContent = `Amounts are estimates from the providers’ prices as published on ${new Date(m.prices_read + 'T12:00').toLocaleDateString([], { year: 'numeric', month: 'long', day: 'numeric' })}. Your provider’s bill is what counts, and a reply already being written is finished.` + (m.unpriced_calls ? ` ${m.unpriced_calls} ${m.unpriced_calls === 1 ? 'call' : 'calls'} this month had no known price and ${m.unpriced_calls === 1 ? 'is' : 'are'} left out.` : '');
+}
+// Empty is no limit. A comma counts as the decimal point: many people write amounts that way.
+function dollars(input) { const v = input.value.trim().replace(/^\$/, '').replace(',', '.'); if (!v) return null; if (!/^\d+(\.\d+)?$/.test(v)) { input.focus(); throw new Error('Enter an amount in dollars, such as 20 or 4.50, or leave it empty.'); } return Number(v); }
+$('#u-money').onsubmit = async e => { e.preventDefault(); const err = $('#u-money-err'), saved = $('#u-money-saved'); say(err, ''); saved.textContent = '';
+  try {
+    const body = { day: dollars($('#u-usd-day')), month: dollars($('#u-usd-month')), bots: {}, prices: {} }, typed = {};
+    for (const i of document.querySelectorAll('#u-bots input')) body.bots[i.dataset.bot] = dollars(i);
+    for (const i of document.querySelectorAll('#u-prices input')) (typed[i.dataset.model] ||= {})[i.dataset.side] = dollars(i);
+    for (const [name, p] of Object.entries(typed)) { if ((p.input === null) !== (p.output === null)) throw new Error(`Enter both prices for ${name}, or neither.`); body.prices[name] = p.input === null ? null : p; }
+    await api('/usage/spending', { method: 'POST', body }); await loadUsage(); saved.textContent = 'Saved'; setTimeout(() => { saved.textContent = ''; }, 1800);
+  } catch (er) { say(err, er.message); } };
 // ----- plugins and connected apps -----
 let apps = [], pluginList = null, sheetTurn = 0;
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + 's'}`;
@@ -2231,9 +2294,11 @@ async function loadUsage() {
     if (w && w.limit) { const m = el('div', 'meter' + (w.left === 0 ? ' out' : w.left / w.limit <= .25 ? ' low' : '')), bar = el('i'); bar.style.width = Math.min(100, Math.round(w.used / w.limit * 100)) + '%'; m.append(bar); m.setAttribute('role', 'progressbar'); m.setAttribute('aria-valuenow', Math.round(w.used / w.limit * 100)); m.setAttribute('aria-label', title + ' used'); t.append(m); }
     tiles.append(t); };
   const win = w => w.limit ? `${tok(w.left)} left of ${tok(w.limit)}` : 'No limit set';
-  tile('Today', tok(b.today.used), win(b.today), b.today);
+  tile('Today', tok(b.today.used), win(b.today), b.today); const m = u.spending;
   tile('This month', tok(b.month.used), win(b.month), b.month);
   tile('Heading for', tok(b.projected_month), b.month.limit ? (b.limit_reached_on ? `Limit reached around ${new Date(b.limit_reached_on + 'T12:00').toLocaleDateString([], { month: 'short', day: 'numeric' })}` : 'Within your monthly limit') : 'by the end of this month, at the recent pace');
+  const paid = (used, limit) => [usd(used), limit === null ? 'estimate' : `of ${usd(limit)} (estimate)`, limit === null ? null : { used, limit: limit || 1, left: Math.max(0, limit - used) }];
+  tile('Spent today', ...paid(m.today, m.day_limit)); tile('Spent this month', ...paid(m.month, m.month_limit)); renderSpending(m);
   if (u.provider && u.provider.credits_bought > 0) tile(u.provider.name + ' credit', '$' + u.provider.credits_left.toFixed(2), `left of $${u.provider.credits_bought.toFixed(2)} bought`, { used: u.provider.credits_used, limit: u.provider.credits_bought, left: u.provider.credits_left });
   else if (u.provider) tile(u.provider.name + ' credit', 'None', 'No credit bought on this account, so only free models will answer.');
   if (u.axiom) { $('#u-axiom').checked = u.axiom.enabled; if (u.axiom.enabled || u.axiom.saved_month > 0) tile('Saved by AXIOM', tok(Math.max(0, u.axiom.saved_month)), `this month, about ${tok(Math.max(0, u.axiom.saved_today))} today (estimate)`); }
@@ -2295,7 +2360,7 @@ async function loadSettings() {
   $('#s-key').placeholder = s.key_source === 'none' ? 'Paste your key' : 'Leave empty to keep the current key';
   const where = s.secret_storage;
   $('#s-keynote').textContent = s.base_url === 'demo' ? 'Demo mode needs no key.' : { environment: 'A key is already set through an environment variable on this computer.', saved: `A key is saved in ${where}. It is never shown again or sent anywhere except to the service above.`, none: `Kept in ${where}. Not needed for models running locally, like Ollama.` }[s.key_source];
-  document.querySelectorAll('#s-mode input').forEach(r => r.checked = r.value === s.mode); $('#s-daemon').value = s.daemon_mode === 'readonly' ? 'readonly' : 'auto';
+  document.querySelectorAll('#s-mode input').forEach(r => r.checked = r.value === s.mode); daemonMode(s.daemon_mode);
   $('#s-sandbox').textContent = state.sandbox && state.sandbox !== 'none' ? 'Commands run inside a sandbox on this computer: they can change files only in your working folder, and cannot read Heron\'s own data or your key folders, whatever the command says.' : (state.os === 'windows' ? 'Commands are not sandboxed on Windows yet, so the approval settings above are the safeguard.' : 'No sandbox is available on this computer (on Linux, install bubblewrap), so the approval settings above are the safeguard.');
   loadPhone().catch(() => {});
   api('/persona').then(p => { $('#s-name').value = p.name; $('#s-persona').value = p.text; $('#s-persona-reset').hidden = p.is_default; }).catch(() => {});
@@ -2329,8 +2394,13 @@ $('#s-backup').onclick = async () => { const b = $('#s-backup'), out = $('#s-bac
   try { const r = await api('/backup', { method: 'POST' }); out.textContent = 'Saved in the backups folder as ' + r.path.split(/[\\/]/).pop(); out.title = r.path; } catch (e) { out.textContent = 'Could not save a copy: ' + e.message; } finally { b.disabled = false; } };
 $('#s-persona-reset').onclick = async () => { if (!confirm('Put Heron back to its original personality?')) return; const p = await api('/persona', { method: 'DELETE' }); $('#s-persona').value = p.text; $('#s-persona-reset').hidden = true; $('#s-persona-saved').textContent = 'Back to the original'; };
 $('#presets').onclick = e => { const b = e.target.closest('button'); if (!b) return; $('#s-base').value = b.dataset.url; $('#s-model').value = b.dataset.model; };
+// The saved mode is shown as it is, and sent back only when the owner chose another one.
+function daemonMode(saved) { const pick = $('#s-daemon'); pick.querySelector('[data-saved]')?.remove();
+  if (![...pick.options].some(o => o.value === saved)) { const o = el('option', '', saved === 'yolo' ? 'Unrestricted' : saved); o.value = saved; o.dataset.saved = ''; pick.append(o); }
+  pick.value = saved; pick.dataset.was = saved; }
+const chosenDaemonMode = () => { const pick = $('#s-daemon'); return pick.value === pick.dataset.was ? undefined : pick.value; };
 $('#settings').onsubmit = async e => { e.preventDefault(); const err = $('#s-err'); err.hidden = true; $('#s-saved').textContent = '';
-  try { await api('/settings', { method: 'POST', body: { base_url: $('#s-base').value, model: $('#s-model').value, fallback_models: $('#s-fallback').value, fast_model: $('#s-fast').value, provider: $('#s-provider').value, cli_command: $('#s-cli-command').value, cli_model: $('#s-cli-model').value, api_key: $('#s-key').value, mode: $('#s-mode input:checked')?.value, daemon_mode: $('#s-daemon').value, auto_memory: $('#s-auto').checked, neural_memory: $('#s-neural').checked, browser_visible: $('#s-browser').checked, workspace: $('#s-ws').value } });
+  try { await api('/settings', { method: 'POST', body: { base_url: $('#s-base').value, model: $('#s-model').value, fallback_models: $('#s-fallback').value, fast_model: $('#s-fast').value, provider: $('#s-provider').value, cli_command: $('#s-cli-command').value, cli_model: $('#s-cli-model').value, api_key: $('#s-key').value, mode: $('#s-mode input:checked')?.value, daemon_mode: chosenDaemonMode(), auto_memory: $('#s-auto').checked, neural_memory: $('#s-neural').checked, browser_visible: $('#s-browser').checked, workspace: $('#s-ws').value } });
     $('#s-saved').textContent = 'Settings saved'; await refreshState(); loadSettings(); }
   catch (er) { err.textContent = er.message; err.hidden = false; } };
 

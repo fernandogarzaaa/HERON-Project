@@ -253,6 +253,9 @@ struct PreviewData {
     var readRepliesAloud = false
     /// `GET /api/voices`: what each engine can do on this Mac, and the voices to pick from.
     var voiceListing = PreviewData.sampleVoices
+    var voicePacks = [PreviewData.sampleVoicePacks]
+    var voiceWants: [VoiceWant] = []
+    var voiceCancels = 0
     /// What `GET /api/voice/speak` answers (a test hook), and every request and played report it took.
     var speech = PreviewSpeech.pcm([Data(count: 4_800)])
     var speakRequests: [PreviewSpeakRequest] = []
@@ -288,6 +291,14 @@ struct PreviewData {
             + VoiceCatalog.kokoroVoices.map { VoiceChoice(engine: AgentVoice.kokoro, id: $0, name: $0) }
             + VoiceCatalog.pocketVoices.map { VoiceChoice(engine: AgentVoice.pocket, id: $0, name: $0) }
     )
+
+    /// The voices that come with the app are here, the others are not.
+    static let sampleVoicePacks: VoicePackListing = {
+        let packs = [("american", "American English", 20, 12), ("british", "British English", 8, 3), ("spanish", "Spanish", 3, 3), ("french", "French", 1, 1),
+                     ("hindi", "Hindi", 4, 4), ("italian", "Italian", 2, 2), ("japanese", "Japanese", 5, 5), ("portuguese", "Portuguese", 3, 3),
+                     ("chinese", "Chinese", 8, 8)].map { VoicePack(id: $0.0, title: $0.1, voices: $0.2, missing: $0.3, bytes: Int64($0.3) * 522_240) }
+        return VoicePackListing(available: true, packs: packs, missing: packs.reduce(0) { $0 + $1.missing }, bytes: packs.reduce(0) { $0 + $1.bytes })
+    }()
 
     /// Stands in for `docs/ACCEPTED_RISKS.md`. The real text comes from `GET /api/risk-notice` and is never rewritten.
     static let riskText = """
@@ -400,7 +411,11 @@ struct PreviewData {
         d.usage = UsageReport(days: [
             UsageDay(day: "2026-11-18", model: "Claude Code", promptTokens: 18_400, completionTokens: 3_100),
             UsageDay(day: "2026-11-17", model: "Claude Code", promptTokens: 22_900, completionTokens: 4_800),
-        ], monthTokens: 412_000, axiom: TokenSaver(enabled: true, savedToday: 9_600, savedMonth: 143_000))
+        ], monthTokens: 412_000, axiom: TokenSaver(enabled: true, savedToday: 9_600, savedMonth: 143_000),
+           spending: Spending(today: 0.42, month: 7.9, monthLimit: 20, bots: [
+               Spending.Bot(id: "heron", name: "Heron", month: 6.1),
+               Spending.Bot(id: "account:openai", name: "ChatGPT", month: 1.8, limit: 5),
+           ], unpriced: ["my-own-model"], pricesRead: "2026-12-24"))
         var s = PreviewSession(id: "s-friday", title: "Friday summary", now: h(-5))
         s.append(role: "user", content: "Summarise the week for the team.", now: h(-5))
         s.append(role: "assistant", content: "Three things shipped and one is blocked on review.", now: h(-5))
