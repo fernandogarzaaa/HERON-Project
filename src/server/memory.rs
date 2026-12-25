@@ -59,7 +59,31 @@ pub(super) async fn edit_memory(State(st): super::S, Path(id): Path<i64>, Json(b
 }
 
 pub(super) async fn delete_memory(State(st): super::S, Path(id): Path<i64>) -> super::ApiResult {
-    Ok(Json(json!({"deleted": st.app.store.delete_memory(id)?})))
+    let gone = st.app.store.forget_memory(id)?;
+    let deleted = gone.is_some();
+    if let Some(gone) = gone {
+        *st.forgotten.lock().unwrap() = Some((id, gone));
+        tokio::spawn(async move {
+            tokio::time::sleep(UNDO_FOR).await;
+            st.forgotten.lock().unwrap().take_if(|(kept, _)| *kept == id);
+        });
+    }
+    Ok(Json(json!({"deleted": deleted})))
+}
+
+/// How long the last deleted memory can be put back. Only in the process, never on disk.
+const UNDO_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Undo the last delete: the same memory comes back, with its dates, uses, standing and earlier wordings.
+pub(super) async fn restore_memory(State(st): super::S, Path(id): Path<i64>) -> super::ApiResult {
+    let mut kept = st.forgotten.lock().unwrap();
+    let gone = || super::ApiError(StatusCode::NOT_FOUND, "That memory can no longer be brought back.".into());
+    let (_, memory) = kept.as_ref().filter(|(last, _)| *last == id).ok_or_else(gone)?;
+    if !st.app.store.restore_memory(memory)? {
+        return Err(gone());
+    }
+    *kept = None;
+    Ok(Json(json!({"id": id})))
 }
 
 pub(super) fn routes() -> Router<Arc<super::ServerState>> {
@@ -67,6 +91,7 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
         .route("/memories", get(list_memories).post(add_memory))
         .route("/memories/{id}", post(edit_memory).delete(delete_memory))
         .route("/memories/{id}/confirm", post(confirm_memory))
+        .route("/memories/{id}/restore", post(restore_memory))
         .route("/memories/{id}/history", get(super::memory_review_api::memory_history))
         .route("/memories/{id}/revise", post(super::memory_review_api::revise_memory))
 }

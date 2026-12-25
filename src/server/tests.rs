@@ -915,6 +915,47 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn a_key_entered_in_settings_is_the_one_used_and_stays_with_its_service() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        std::env::set_var("HERON_TEST_STRAY_KEY", "sk-stray");
+        h.app.update_config(ConfigChange::edit(|c| c.llm.api_key_env = "HERON_TEST_STRAY_KEY".into())).unwrap();
+        assert_eq!(h.json("GET", "/settings", Value::Null).await["key_source"], "environment");
+        // The first key entered takes the place of one that was only found.
+        assert!(crate::server::accounts::has_no_model(&h.app.cfg()));
+
+        h.json("POST", "/settings", json!({"provider": "http", "base_url": "https://api.anthropic.com/v1", "model": "claude-sonnet-5-6", "api_key": "sk-entered"})).await;
+        h.app.update_config(ConfigChange::edit(|c| c.llm.api_key_env = "HERON_TEST_STRAY_KEY".into())).unwrap();
+        let cfg = h.app.cfg();
+        assert_eq!((cfg.llm.key_saved_for.as_str(), cfg.api_key().as_deref()), ("https://api.anthropic.com", Some("sk-entered")));
+        assert_eq!(Config::read_saved(&cfg.home).unwrap().llm.key_saved_for, "https://api.anthropic.com", "and it is saved");
+        assert_eq!(h.json("GET", "/settings", Value::Null).await["key_source"], "saved");
+        assert!(!crate::server::accounts::has_no_model(&cfg));
+
+        // Moving to another service does not take the key along.
+        h.json("POST", "/settings", json!({"base_url": "https://api.openai.com/v1"})).await;
+        h.app.update_config(ConfigChange::edit(|c| c.llm.api_key_env = "HERON_TEST_STRAY_KEY".into())).unwrap();
+        assert_ne!(h.app.cfg().api_key().as_deref(), Some("sk-entered"));
+        h.json("POST", "/settings", json!({"base_url": "https://api.anthropic.com/v1"})).await;
+        assert_eq!(h.app.cfg().api_key().as_deref(), Some("sk-entered"));
+
+        h.json("POST", "/settings", json!({"remove_api_key": true})).await;
+        assert_eq!(h.app.cfg().llm.key_saved_for, "");
+
+        // A key saved by an older Heron is the owner's choice too, also beside a key in the
+        // environment: a new account does not take the place of their model.
+        h.app.cfg().store_api_key("sk-saved-long-ago").unwrap();
+        assert!(matches!(h.app.cfg().api_key_from(), Some((_, crate::config::KeyFrom::Environment(_)))));
+        assert!(!crate::server::accounts::has_no_model(&h.app.cfg()));
+
+        // Settings that are refused leave the key as it was.
+        assert_eq!(h.send("POST", "/settings", json!({"api_key": "sk-not-kept", "base_url": "not an address"})).await.status, 400);
+        assert_eq!(h.app.cfg().stored_api_key().as_deref(), Some("sk-saved-long-ago"));
+        assert_eq!(h.send("POST", "/settings", json!({"api_key": "sk-not-kept", "mode": "no such mode"})).await.status, 400);
+        assert_eq!(h.app.cfg().stored_api_key().as_deref(), Some("sk-saved-long-ago"));
+        std::env::remove_var("HERON_TEST_STRAY_KEY");
+    }
+
+    #[tokio::test]
     async fn a_key_for_another_provider_is_refused_before_it_is_sent() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let r = h.send("POST", "/accounts/key", json!({"provider": "openai", "key": "sk-ant-api03-never-shown"})).await;
@@ -4118,6 +4159,23 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(titles, vec!["Buy green tea"]);
         assert_eq!(h.send("POST", &format!("/tasks/{id}"), json!({"title": "   "})).await.status, 400);
         assert_eq!(h.send("POST", "/tasks/99999", json!({"title": "Gone"})).await.status, 404);
+    }
+
+    #[tokio::test]
+    async fn undoing_a_forget_brings_back_the_same_memory() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let id = h.json("POST", "/memories", json!({"content": "I drink tea", "kind": "fact"})).await["id"].as_i64().unwrap();
+        let id = h.json("POST", &format!("/memories/{id}"), json!({"content": "I drink green tea"})).await["id"].as_i64().unwrap();
+        let before = h.json("GET", "/memories", Value::Null).await;
+        let history = h.json("GET", &format!("/memories/{id}/history"), Value::Null).await;
+        assert_eq!(h.json("DELETE", &format!("/memories/{id}"), Value::Null).await["deleted"], true);
+        assert_eq!(h.json("GET", "/memories", Value::Null).await, json!([]));
+        assert_eq!(h.json("POST", &format!("/memories/{id}/restore"), json!({})).await["id"], id);
+        assert_eq!(h.json("GET", "/memories", Value::Null).await, before);
+        assert_eq!(h.json("GET", &format!("/memories/{id}/history"), Value::Null).await, history);
+        // Search finds it again, and a second Undo has nothing to do.
+        assert_eq!(h.json("GET", "/memories?q=green%20tea", Value::Null).await[0]["id"], id);
+        assert_eq!(h.send("POST", &format!("/memories/{id}/restore"), json!({})).await.status, 404);
     }
 
     #[tokio::test]

@@ -1069,6 +1069,11 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
         }
         _ => {}
     }
+    // A mistyped command is answered here. Sent on, the model would take it for a request.
+    if let Some(said) = crate::slips::unknown_command(&lower, &["/new", "/resume", "/start", "/help", "/stop", "/pause", "/status", "/pending", "/mute", "/catchup"]) {
+        bot.answer(chat, &said, &accepted).await;
+        return;
+    }
     let failed = {
         // The entry is written while the lock is held, so even a reply that finishes instantly finds
         // its own entry to clear instead of leaving a stale one behind.
@@ -1086,7 +1091,7 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
         }
     };
     if let Some(e) = failed {
-        bot.answer(chat, &format!("Heron could not finish: {e:#}"), &accepted).await;
+        bot.answer(chat, &format!("Heron could not finish: {}", crate::llm::explain::for_user(&format!("{e:#}"))), &accepted).await;
         return;
     }
     bot.answer(chat, "Still working on your last message. Send /stop to halt it.", &accepted).await;
@@ -1131,7 +1136,7 @@ fn start_reply(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, mut s
             Ok(t) if t.trim().is_empty() => "(done)".to_string(),
             Ok(t) => t,
             Err(e) if e.chain().any(|c| c.downcast_ref::<crate::risk_notice::RiskNoticeNotAccepted>().is_some()) => RISK_NOTICE_REPLY.to_string(),
-            Err(e) => format!("Heron could not finish: {e:#}"),
+            Err(e) => format!("Heron could not finish: {}", crate::llm::explain::for_user(&format!("{e:#}"))),
         };
         bot.answer(chat, &reply, &answers).await;
     });

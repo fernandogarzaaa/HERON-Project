@@ -35,6 +35,9 @@ struct SettingsTabContent: View {
     var body: some View {
         HScroll {
             VStack(alignment: .leading, spacing: Spacing.s5) {
+                if let problem = model.settings.error {
+                    Text(problem).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                }
                 switch tab {
                 case .general: GeneralTab(model: model)
                 case .heron: PersonaTab(model: model)
@@ -186,6 +189,9 @@ private struct PersonaTab: View {
             HStack {
                 Button("Save") { Task { await persona.save() } }.buttonStyle(HButtonStyle(.primary)).disabled(!persona.canSave)
                 if persona.saved && !persona.isDirty { Label("Saved", systemImage: "checkmark").foregroundStyle(theme.ok) }
+            }
+            if let problem = persona.loadState.failureText {
+                Text(problem).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
             }
             Divider().overlay(theme.hairline)
             VStack(alignment: .leading, spacing: Spacing.s2) {

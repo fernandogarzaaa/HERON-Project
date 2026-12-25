@@ -7,6 +7,7 @@ struct CallView: View {
     /// How many questions the agent has on this phone's screen.
     let needs: Int
     let answer: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var still
 
     var body: some View {
         VStack(spacing: 0) {
@@ -18,6 +19,12 @@ struct CallView: View {
             .padding(.top, 8)
             .accessibilityElement(children: .combine)
             Spacer()
+            if let card = call.card {
+                CallCardView(card: card, look: .call) { withAnimation(.snappy) { call.card = nil } }
+                    .id(card)
+                    .transition(still ? .opacity : .asymmetric(insertion: .move(edge: .trailing).combined(with: .opacity), removal: .opacity))
+                    .padding(.bottom, 14)
+            }
             words.padding(.bottom, 16)
             if needs > 0 {
                 Button { answer() } label: { Label("\(call.name) needs your answer", systemImage: "exclamationmark") }
@@ -34,6 +41,10 @@ struct CallView: View {
         .padding(.horizontal, 22).padding(.bottom, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundStyle(.white)
+        .animation(.snappy, value: call.card)
+        .onChange(of: call.card) { _, card in
+            if let card { UIAccessibility.post(notification: .announcement, argument: "\(call.name) shows \(card.title)") }
+        }
         .background {
             let dark = Color(hex: 0x0B1830)
             LinearGradient(stops: [.init(color: dark.opacity(0.65), location: 0), .init(color: .clear, location: 0.22), .init(color: .clear, location: 0.55), .init(color: dark.opacity(0.88), location: 1)], startPoint: .top, endPoint: .bottom)
