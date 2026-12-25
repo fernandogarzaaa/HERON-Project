@@ -16,6 +16,7 @@ public protocol CoreClientProtocol: Sendable {
     func inherit(_ request: InheritRequest) async throws -> Data
     /// Conversations with their own copy of a project (`CopyRequest` names the routes). Throws `CopyRefusal` when the core refuses.
     func copies(_ request: CopyRequest) async throws -> Data
+    func phones(_ request: PhoneRequest) async throws -> Data
     /// Connected apps and plugins (`/api/apps`, `/api/plugins`).
     func plugins(_ request: PluginsRequest) async throws -> Data
     /// What the endpoint line said. `backgroundOwner == false` shows the "another Heron" banner.
@@ -56,7 +57,7 @@ public protocol CoreClientProtocol: Sendable {
     func approve(id: String, decision: ApprovalDecision) async throws        // POST /api/approve
     func approvals() async throws -> [ParkedApproval]                        // GET /api/approvals
     func liveApprovals() async throws -> [ApprovalRequest]                   // GET /api/approvals/live
-    func answerParked(id: Int, action: ParkedAction) async throws            // POST /api/approvals/{id}
+    func answerParked(id: Int, card: String, action: ParkedAction) async throws            // POST /api/approvals/{id}
 
     // Mode and pause
     func setMode(_ mode: PermissionMode) async throws                        // POST /api/mode
@@ -201,11 +202,18 @@ public protocol CoreClientProtocol: Sendable {
     // Speech
     /// `GET /api/voices`: the engines (with whether each can speak and why not) and the voices to pick from.
     func voices() async throws -> VoiceListing
+    /// `GET /api/voices/packs`: what can be downloaded, by accent, and how the download is going.
+    func voicePacks() async throws -> VoicePackListing
+    /// `POST /api/voices/packs`: starts one. The core checks every file before it keeps it, and refuses a second download.
+    func downloadVoices(_ want: VoiceWant) async throws -> VoicePackListing
+    /// `DELETE /api/voices/packs`: voices that already arrived stay.
+    func cancelVoiceDownload() async throws
     /// `GET /api/voice/speak?text=&agent_id=`: `text` (at most 2,000 characters) as 16-bit signed little-endian mono PCM at
     /// 24 kHz, in chunks of whatever size the network gave. Throws `SpeechUnavailable` (503, with the core's reason) when the
     /// agent's engine can't speak, so the caller uses the Mac's voice. Ending the stream early closes the connection, and the
-    /// core stops making sound. `agent` is a named agent's id; nil is Heron's own voice.
-    func speak(text: String, agent: String?) async throws -> AsyncThrowingStream<Data, Error>
+    /// core stops making sound. `agent` is a named agent's id; nil is Heron's own voice. `voice` speaks instead of the saved
+    /// one, so a voice can be heard before it is chosen.
+    func speak(text: String, agent: String?, voice: AgentVoice?) async throws -> AsyncThrowingStream<Data, Error>
     /// `POST /api/voice/played`: one sentence the app said, on the host clock (`HostClock`), whatever engine said it.
     func reportPlayed(text: String, startMs: Int64, endMs: Int64) async throws
     /// `POST /api/voice/activity`: `agent` started or stopped talking or listening here. Every client hears of it.
@@ -343,5 +351,15 @@ public extension CoreClientProtocol {
 
     func copies(_ request: CopyRequest) async throws -> Data {
         throw CoreError.failed("This client does not support project copies.")
+    }
+
+    func phones(_ request: PhoneRequest) async throws -> Data {
+        throw CoreError.failed("This client can't pair phones.")
+    }
+}
+
+public extension CoreClientProtocol {
+    func speak(text: String, agent: String?) async throws -> AsyncThrowingStream<Data, Error> {
+        try await speak(text: text, agent: agent, voice: nil)
     }
 }

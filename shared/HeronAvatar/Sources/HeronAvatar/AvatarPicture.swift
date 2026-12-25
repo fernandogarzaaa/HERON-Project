@@ -16,6 +16,8 @@ public enum AvatarPicture {
         return cache
     }()
     private static let device = MTLCreateSystemDefaultDevice()
+    /// One for all pictures, so its shaders are made only once.
+    private static let renderer = SCNRenderer(device: device, options: nil)
 
     /// False on a computer that can't draw in 3D.
     public static var canDraw: Bool { device != nil }
@@ -58,18 +60,18 @@ public enum AvatarPicture {
     /// half a second: use `load` or `AvatarStill` where that would hold up the screen.
     public static func image(look: AgentLook, mood: AvatarMood = .idle, framing: AvatarFraming = .portrait, pixels: Int) -> CGImage? {
         if let known = ready(look: look, mood: mood, framing: framing, pixels: pixels) { return known }
-        guard let device else { return nil }
+        guard canDraw else { return nil }
         let side = side(pixels), size = CGSize(width: side, height: side)
         let stage = AvatarStage(look: look, mood: mood, framing: framing, light: isLight(side), now: true)
         stage.fit(size)
         stage.step(1, still: true)
-        let renderer = SCNRenderer(device: device, options: nil)
         renderer.scene = stage.scene
         renderer.pointOfView = stage.camera
         renderer.autoenablesDefaultLighting = false
         // A small picture is drawn larger and then shrunk, so fur and feathers stay smooth.
         let large = isLight(side) ? CGSize(width: side * 2, height: side * 2) : size
         let drawn = renderer.snapshot(atTime: 0, with: large, antialiasingMode: .multisampling4X)
+        (renderer.scene, renderer.pointOfView) = (nil, nil)
         #if canImport(AppKit)
         let whole = drawn.cgImage(forProposedRect: nil, context: nil, hints: nil)
         #else

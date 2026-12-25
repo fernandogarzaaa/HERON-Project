@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 import HeronCore
 
-/// The standard Settings scene: the settings tabs, 720 pt wide.
+/// The standard Settings scene: the settings tabs, 780 pt wide.
 public struct SettingsView: View {
     @Bindable var model: AppModel
 
@@ -17,7 +17,7 @@ public struct SettingsView: View {
                         .tag(tab)
                 }
             }
-            .frame(width: 720, height: 560)
+            .frame(width: 780, height: 560)
             .task { await model.settings.load(); await model.persona.load() }
         }
         .environment(\.heronURLOpener, model.urlOpener)
@@ -41,6 +41,7 @@ struct SettingsTabContent: View {
                 case .model: ModelTab(model: model)
                 case .permissions: PermissionsTab(model: model)
                 case .connections: ConnectionsTab(model: model)
+                case .phone: PhoneTab(store: model.phones)
                 case .usage: UsageTab(model: model)
                 case .voice: VoiceTab(model: model)
                 case .agentLink: AgentLinkTab(model: model)
@@ -93,7 +94,7 @@ private struct GeneralTab: View {
                     Task { await model.runSetupAgain() }
                     NSApp.windows.first { $0.identifier?.rawValue.contains("main") == true }?.makeKeyAndOrderFront(nil)
                 }.buttonStyle(HButtonStyle(.secondary))
-                Text("Goes through the risk notice, your model, your sources and your name again. Nothing is reset: what Heron already knows stays.")
+                Text("Goes through your name, the risk notice, your AI and a first job again. Nothing is reset: what Heron already knows stays.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
             group("Phone connection") {

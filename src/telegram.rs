@@ -442,7 +442,7 @@ impl Approver for TelegramApprover {
         });
         let prompt = format!(
             "Heron wants permission ({}):\n\n{}\n\nAllow once or Deny. Or Reply yes {challenge} or no {challenge}.",
-            req.tool, crate::util::truncate_middle(&req.detail, 900)
+            req.tool, req.detail
         );
         let markup = json!({"inline_keyboard": [[
             {"text": "Allow once", "callback_data": allow_data},
@@ -471,7 +471,8 @@ impl Approver for TelegramApprover {
 
 /// Take the phone turn that is waiting on this parked approval, if one is. The desktop
 /// approval handler calls this so the phone cannot answer the same request.
-pub fn take_phone_turn(app: &App, id: i64) -> Option<oneshot::Sender<bool>> {
+/// It takes where the owner said yes, or none for a no.
+pub fn take_phone_turn(app: &App, id: i64) -> Option<oneshot::Sender<Option<&'static str>>> {
     app.phone_waits.lock().unwrap_or_else(|e| e.into_inner()).remove(&id)
 }
 
@@ -493,13 +494,12 @@ impl TelegramApprover {
         }
         let wait = Duration::from_secs(self.bot.app.cfg().server.approval_timeout_secs);
         match tokio::time::timeout(wait, rx).await {
-            Ok(Ok(true)) => {
-                self.bot.app.store.audit(&req.session_id, &req.tool, "", "approved-at-mac", "once");
-                let _ = self.bot.app.store.resolve_approval(id, "approved", Some("Approved at the Mac; ran in the bot's turn"));
-                crate::capability_gate::note_approval_surface(&req.session_id, "desktop");
+            Ok(Ok(Some(surface))) => {
+                close_approved(&self.bot.app, id, req, surface);
+                crate::capability_gate::note_approval_surface(&req.session_id, surface);
                 Approval::Once
             }
-            Ok(Ok(false)) => Approval::Deny(Some("denied at the Mac".into())),
+            Ok(Ok(None)) => Approval::Deny(Some("denied at the Mac".into())),
             _ => {
                 take_phone_turn(&self.bot.app, id);
                 Approval::Deny(Some(crate::permissions::PARKED_FOR_LATER.into()))
@@ -508,25 +508,30 @@ impl TelegramApprover {
     }
 }
 
-const PHONE_APPROVAL_SECS: i64 = 600;
-
-/// Local notes and files inside the working folder can be allowed from the phone.
-/// Anything high-risk, or a turn that already read outside content, stays on the Mac.
-fn phone_approvable(req: &ApprovalRequest) -> bool {
-    remote_approvable(req.risk, req.tainted, &req.args)
+/// Note where the owner allowed a call that a bot's turn waited for, and close its request.
+pub(crate) fn close_approved(app: &App, id: i64, req: &ApprovalRequest, surface: &str) {
+    let (decision, said) = if surface == crate::capability_gate::DESKTOP { ("approved-at-mac", "Approved at the Mac; ran in the bot's turn") } else { ("approved-on-phone", "Approved on the owner's phone; ran in the bot's turn") };
+    app.store.audit(&req.session_id, &req.tool, "", decision, "once");
+    let _ = app.store.resolve_approval(id, "approved", Some(said));
 }
 
-/// What another device may allow once: a local note, or a file inside the working folder, from a
-/// run that read no outside content. Everything else is approved at the Mac.
-pub fn remote_approvable(risk: Effect, tainted: bool, args: &serde_json::Value) -> bool {
-    if tainted || risk.high() {
-        return false;
-    }
-    match risk {
-        Effect::LocalStateWrite => true,
-        Effect::WorkspaceWrite => args.get("path").and_then(|v| v.as_str()).is_none_or(|path| !path.split(['/', '\\']).any(|part| part == "..")),
-        _ => false,
-    }
+const PHONE_APPROVAL_SECS: i64 = 600;
+
+/// The longest card a chat message carries whole. Telegram takes 4,096 characters, and the question
+/// around the card needs some of them.
+const PHONE_CARD_CHARS: usize = 3_500;
+
+/// Local notes and files inside the working folder can be allowed from the phone, when the message
+/// can show all of the change. Anything high-risk, or a turn that already read outside content,
+/// stays on the Mac.
+fn phone_approvable(req: &ApprovalRequest) -> bool {
+    // Telegram counts UTF-16 units.
+    req.detail.encode_utf16().count() <= PHONE_CARD_CHARS && remote_approvable(&req.tool, req.risk, req.tainted, &req.args)
+}
+
+/// [`crate::capability_gate::remote_may_approve`]: the one rule for every other device.
+pub fn remote_approvable(tool: &str, risk: Effect, tainted: bool, args: &serde_json::Value) -> bool {
+    crate::capability_gate::remote_may_approve(tool, risk, tainted, args)
 }
 
 fn approval_id() -> String {
@@ -1750,7 +1755,7 @@ mod tests {
         let id = parked[0].id;
         let tx = take_phone_turn(&app, id).expect("the phone turn is waiting on the Mac");
         assert!(app.store.claim_approval(id).unwrap());
-        tx.send(true).unwrap();
+        tx.send(Some("desktop")).unwrap();
         assert!(matches!(task.await.unwrap(), Approval::Once));
         assert!(app.store.pending_approvals().unwrap().is_empty());
         assert!(app.store.audit_log(5).unwrap().iter().any(|row| row.decision == "approved-at-mac"));
@@ -1812,7 +1817,7 @@ mod tests {
         assert_eq!(event["parked_id"], id);
         let tx = take_phone_turn(&app, id).unwrap();
         assert!(app.store.claim_approval(id).unwrap());
-        tx.send(true).unwrap();
+        tx.send(Some("desktop")).unwrap();
         assert!(matches!(task.await.unwrap(), Approval::Once));
         let row = app.store.get_approval(id).unwrap();
         assert_eq!(row.status, "approved", "an approved ask is not left running");
@@ -1861,7 +1866,7 @@ mod tests {
         let id = app.store.pending_approvals().unwrap()[0].id;
         let tx = take_phone_turn(&app, id).unwrap();
         assert!(app.store.dismiss_approval(id).unwrap());
-        tx.send(false).unwrap();
+        tx.send(None).unwrap();
         assert!(matches!(task.await.unwrap(), Approval::Deny(Some(reason)) if reason == "denied at the Mac"));
         assert!(app.store.pending_approvals().unwrap().is_empty());
     }
