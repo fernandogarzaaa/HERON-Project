@@ -42,7 +42,8 @@ October 16, 2026. Read them again when that date on Apple's page changes.
 > The app uses only HTTPS, and accepts only the certificate whose fingerprint was in the scanned code.
 >
 > Permissions: the camera scans the pairing code. The microphone and speech recognition are used on calls, and
-> speech is recognized on the phone. Face ID confirms approvals. Notifications are optional.
+> speech is recognized on the phone. The microphone also records three short texts when someone clones a voice: that person is
+> there, reads their yes aloud first, and the recording goes only to the user's own computer. Face ID confirms approvals. Notifications are optional.
 
 ## Answers for App Store Connect
 

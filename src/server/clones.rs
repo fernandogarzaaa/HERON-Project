@@ -110,7 +110,7 @@ async fn take(State(st): S, Json(b): Json<Take>) -> ApiResult {
     if sound.len() > voice_clones::MAX_BYTES {
         return Err(bad("That recording is too long."));
     }
-    let samples = sound.chunks_exact(2).map(|s| f32::from(i16::from_le_bytes([s[0], s[1]])) / 32_768.0).collect();
+    let samples = sound.as_chunks::<2>().0.iter().map(|s| f32::from(i16::from_le_bytes(*s)) / 32_768.0).collect();
     let work = st.clone();
     let made = tokio::task::spawn_blocking(move || work.studio.take(&work.app.store, &work.app.cfg().home, &b.id, b.page, &b.heard, samples)).await.map_err(off)?.map_err(refused)?;
     if let Some(made) = &made {

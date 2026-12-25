@@ -95,5 +95,5 @@ with it on that iPhone only, and the character's mouth stays still, because iOS 
 - Another engine joins as an entry in `ENGINES` (`src/voice_packs.rs`) and a speaker in `src/speech.rs`. The copy
   is the recording itself, so it carries over.
 - Licences: Pocket TTS by Kyutai is CC BY 4.0, which asks for the credit shown beside its Download button.
-  sherpa-onnx and WeSpeaker are Apache-2.0. Kokoro's weights and misaki's dictionaries are Apache-2.0, misaki-rs is MIT. The notice
+  sherpa-onnx is Apache-2.0. Kokoro's weights and misaki's dictionaries are Apache-2.0, misaki-rs is MIT. The notice
   ships in the app beside the voices. espeak-ng is GPL-3.0 and is not included.
