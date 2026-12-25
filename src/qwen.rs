@@ -43,31 +43,15 @@ pub fn folder(home: &Path) -> PathBuf {
     home.join("voices").join(QWEN)
 }
 
-/// The engine beside this program. Macs from the M2 on have instructions that make it about twice as fast,
-/// and the first ones would stop at them, so there are two.
+/// The engine beside this program.
 pub fn program() -> Option<&'static Path> {
     static PROGRAM: OnceLock<Option<PathBuf>> = OnceLock::new();
     PROGRAM
         .get_or_init(|| {
             let beside = std::env::current_exe().ok()?.canonicalize().ok()?.parent()?.to_path_buf();
-            let name = if has("hw.optional.arm.FEAT_I8MM") && has("hw.optional.arm.FEAT_BF16") { "qwen-tts-m2" } else { "qwen-tts" };
-            Some(beside.join(name)).filter(|p| p.is_file())
+            Some(beside.join("qwen-tts")).filter(|p| p.is_file())
         })
         .as_deref()
-}
-
-#[cfg(target_os = "macos")]
-fn has(feature: &str) -> bool {
-    let Ok(name) = std::ffi::CString::new(feature) else { return false };
-    let (mut value, mut size) = (0i32, std::mem::size_of::<i32>());
-    // SAFETY: `value` is as large as `size` says, and nothing is written to the system.
-    let asked = unsafe { libc::sysctlbyname(name.as_ptr(), (&raw mut value).cast(), &mut size, std::ptr::null_mut(), 0) };
-    asked == 0 && value == 1
-}
-
-#[cfg(not(target_os = "macos"))]
-fn has(_feature: &str) -> bool {
-    false
 }
 
 /// This computer's memory in bytes, when it says.

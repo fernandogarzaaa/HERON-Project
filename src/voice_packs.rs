@@ -61,7 +61,7 @@ const ENGINES: &[Engine] = &[
         title: "Qwen3-TTS",
         about: "Makes copies sound much closer to the person, though still not the same. The copies you have get closer too.",
         languages: "English, Spanish, French, German, Italian, Portuguese, Russian, Chinese, Japanese and Korean",
-        memory: 6_000_000_000,
+        memory: 4_000_000_000,
         credit: "Qwen3-TTS by Alibaba's Qwen team, Apache 2.0",
         files: qwen::FILES,
     },
