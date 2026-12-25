@@ -570,7 +570,7 @@ final class CoreClientTests: XCTestCase {
         let client = makeClient { _ in .init(200, json: #"{"updated":true,"started":true,"id":5}"#) }
         try await client.setTaskDone(id: 3, done: true)
         try await client.runSchedule(id: 8)
-        try await client.answerParked(id: 2, action: .dismiss)
+        try await client.answerParked(id: 2, card: "c1", action: .dismiss)
         try await client.answerSuggestion(id: 4, answer: .accept)
         let id = try await client.addTask(title: "File taxes", due: "2026-11-30")
         XCTAssertEqual(id, 5)
@@ -677,9 +677,10 @@ final class CoreClientTests: XCTestCase {
 
     func testApprovingAParkedActionWaitsAsLongAsTheActionMayRun() async throws {
         let client = makeClient { _ in .init(200, json: #"{"result":"ok"}"#) }
-        try await client.answerParked(id: 2, action: .approve)
+        try await client.answerParked(id: 2, card: "c1", action: .approve)
         try await client.setTaskDone(id: 3, done: true)
         let seen = StubProtocol.seen
+        XCTAssertEqual(try body(seen[0])["card"] as? String, "c1", "the yes names the card it was given to")
         XCTAssertGreaterThanOrEqual(seen[0].timeout, 30 * 60, "an approved build or test run is not cut off after a minute")
         XCTAssertLessThan(seen[1].timeout, 30 * 60, "other requests keep the short timeout")
     }

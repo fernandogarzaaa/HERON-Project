@@ -16,8 +16,14 @@ public struct PreviewSandboxRequest: Sendable, Equatable {
 public struct PreviewSpeakRequest: Sendable, Equatable {
     public var text: String
     public var agent: String?
+    /// The voice asked for instead of the saved one.
+    public var voice: AgentVoice?
 
-    public init(text: String, agent: String?) { self.text = text; self.agent = agent }
+    public init(text: String, agent: String?, voice: AgentVoice? = nil) {
+        self.text = text
+        self.agent = agent
+        self.voice = voice
+    }
 }
 
 /// One `POST /api/voice/played` the preview client took (a test hook).
@@ -85,6 +91,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var teamsHook: (@Sendable (TeamRequest) async throws -> Data?)?
     private var callsHook: (@Sendable (CallRequest) async throws -> Data?)?
     private var inheritHook: (@Sendable (InheritRequest) async throws -> Data?)?
+    private var phonesHook: (@Sendable (PhoneRequest) async throws -> Data?)?
     private var copiesHook: (@Sendable (CopyRequest) async throws -> Data?)?
     private var slowProposal = false
     private var slowDrafts: [Int: IntelligenceExecution] = [:]
@@ -330,6 +337,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { inheritHook = hook }
     }
 
+    /// Tests: answers paired-phone requests before the preview does. Returning nil falls through to it.
+    public func interceptPhones(_ hook: (@Sendable (PhoneRequest) async throws -> Data?)?) {
+        lock.withLock { phonesHook = hook }
+    }
+
     /// Tests: answers project-copy requests before the preview does. Returning nil falls through to it.
     public func interceptCopies(_ hook: (@Sendable (CopyRequest) async throws -> Data?)?) {
         lock.withLock { copiesHook = hook }
@@ -416,6 +428,12 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         if let hook = lock.withLock({ inheritHook }), let data = try await hook(request) { return data }
         guard request == .sessions else { throw CoreError.failed("The preview has no sessions from other tools.") }
         return Data(#"{"enabled":false,"days":14,"on_limit":"auto","tools":[],"sessions":[]}"#.utf8)
+    }
+
+    public func phones(_ request: PhoneRequest) async throws -> Data {
+        if let hook = lock.withLock({ phonesHook }), let data = try await hook(request) { return data }
+        guard request == .list else { throw CoreError.failed("The preview can't pair a phone.") }
+        return Data(#"{"on":false,"port":null,"fingerprint":null,"hosts":[],"pairing":false,"problem":null,"phones":[]}"#.utf8)
     }
 
     public func copies(_ request: CopyRequest) async throws -> Data {
@@ -657,7 +675,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { liveRequests.values.sorted { $0.id < $1.id } }
     }
 
-    public func answerParked(id: Int, action: ParkedAction) async throws {
+    public func answerParked(id: Int, card: String, action: ParkedAction) async throws {
         try with { d in
             guard let i = d.parked.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
             d.parked[i].status = action == .approve ? "approved" : "dismissed"
@@ -1413,9 +1431,26 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func voices() async throws -> VoiceListing { with { $0.voiceListing } }
 
-    public func speak(text: String, agent: String?) async throws -> AsyncThrowingStream<Data, Error> {
+    /// Sets what `GET /api/voices/packs` answers, one after the other; the last one stays (a test hook).
+    public func setVoicePacks(_ answers: [VoicePackListing]) { with { $0.voicePacks = answers } }
+    /// What was asked to be downloaded, and how often a download was cancelled (a test hook).
+    public var voiceWants: [VoiceWant] { with { $0.voiceWants } }
+    public var voiceCancels: Int { with { $0.voiceCancels } }
+
+    public func voicePacks() async throws -> VoicePackListing {
+        with { d in d.voicePacks.count > 1 ? d.voicePacks.removeFirst() : d.voicePacks[0] }
+    }
+
+    public func downloadVoices(_ want: VoiceWant) async throws -> VoicePackListing {
+        with { $0.voiceWants.append(want) }
+        return try await voicePacks()
+    }
+
+    public func cancelVoiceDownload() async throws { with { $0.voiceCancels += 1 } }
+
+    public func speak(text: String, agent: String?, voice: AgentVoice?) async throws -> AsyncThrowingStream<Data, Error> {
         let speech = with { d -> PreviewSpeech in
-            d.speakRequests.append(PreviewSpeakRequest(text: text, agent: agent))
+            d.speakRequests.append(PreviewSpeakRequest(text: text, agent: agent, voice: voice))
             return d.speech
         }
         switch speech {

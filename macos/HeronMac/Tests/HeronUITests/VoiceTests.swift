@@ -155,12 +155,31 @@ final class FakeTalkCapture: TalkCapture, @unchecked Sendable {
     private let lock = NSLock()
     private var running = false
     private var heard: (@Sendable (HeardPhrase) -> Void)?
+    private var words: (@Sendable (String) -> Void)?
+    private var mutes: [Bool] = []
+    var muteChanges: [Bool] { lock.withLock { mutes } }
     var started: Bool { lock.withLock { running } }
 
     /// What the recognizer would deliver while Talk is open.
     func hear(_ phrase: HeardPhrase) {
         lock.withLock { heard }?(phrase)
     }
+
+    /// What the recognizer has made of a phrase that goes on, during a call.
+    func hearSoFar(_ text: String) {
+        lock.withLock { words }?(text)
+    }
+
+    func startCall(onWords: @escaping @Sendable (String) -> Void, onUtterance: @escaping @Sendable (HeardPhrase) -> Void,
+                   onProblem: @escaping @Sendable (String) -> Void) throws {
+        lock.withLock {
+            running = true
+            heard = onUtterance
+            words = onWords
+        }
+    }
+
+    func setMuted(_ on: Bool) { lock.withLock { mutes.append(on) } }
 
     func prepare() async -> TalkReadiness { readiness }
 
