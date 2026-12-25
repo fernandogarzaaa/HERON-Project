@@ -832,11 +832,31 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     <details class="sec" id="rem-new"><summary>New reminder</summary>
     <form id="rem-add">
       <label class="field"><span>What should Heron do?</span><input id="rem-what" placeholder="e.g. Summarize today's top technology news in five bullet points"></label>
-      <label class="field"><span>When?</span><input id="rem-when" placeholder="tomorrow 9:00"><small>A time: “in 30m”, “tomorrow 9:00”, “daily 08:00”, “every 2h”. Or an event: “when notes/*.md changes”, “when a file changes in Drafts”, “when an email arrives from Maria”.</small></label>
+      <label class="field"><span>When?</span><input id="rem-when" placeholder="tomorrow 9:00"><small>A time: “in 30m”, “tomorrow 9:00”, “daily 08:00”, “every 2h”. Or an event: “when notes/*.md changes”, “when a file changes in Drafts”, “when an email arrives from Maria”. To follow a web page, use “Watch a page” below.</small></label>
       <label class="field"><span>While it runs, Heron may</span><select id="rem-may"><option value="read">Only read, search and look things up</option><option value="write">Also create and edit files in my folder</option><option value="commands">Also run commands in my folder</option></select><small>Nobody is there to approve things during a scheduled run, so it gets exactly this much and nothing more. Risky actions are always refused.</small></label>
       <label class="field" style="display:flex;gap:10px;align-items:flex-start"><input id="rem-quiet" type="checkbox" style="width:18px;height:18px;margin-top:3px;accent-color:var(--slate)"><div><span style="margin:0">Only tell me when something needs my attention</span><small>For things Heron should keep an eye on. It checks, and stays silent if all is well.</small></div></label>
       <button class="btn">Schedule it</button> <button type="button" class="btn quiet" id="rem-brief">Fill in a daily briefing</button> <button type="button" class="btn quiet" id="rem-watch">Fill in an inbox watch</button>
       <div class="fail" id="rem-err" hidden></div>
+    </form>
+    </details>
+    <h3>Web pages</h3>
+    <ul class="list" id="pw-list"></ul>
+    <details class="sec" id="pw-new"><summary>Watch a page</summary>
+    <form id="pw-add">
+      <label class="field"><span>Link to the page</span><input id="pw-url" type="url" placeholder="https://"><small>A public page, one you can read without signing in. Heron looks at it while the app is open, and looking never uses the AI model.</small></label>
+      <button class="btn" type="button" id="pw-look">Look at the page</button>
+      <div id="pw-rest" hidden>
+        <p class="note" id="pw-seen"></p>
+        <label class="field"><span>Act when</span><select id="pw-when"><option value="changes">anything on the page changes</option><option value="about">a line about certain words changes</option><option value="says">the page says certain words</option><option value="stops_saying">the page stops saying certain words</option><option value="price_at_most">the price is at or under an amount</option><option value="price_drops">the price drops</option><option value="price_changes">the price changes</option></select></label>
+        <label class="field" id="pw-text-row"><span>Which words?</span><input id="pw-text" maxlength="200" placeholder="e.g. in stock"></label>
+        <label class="field" id="pw-price-row"><span>Which price?</span><select id="pw-price"></select></label>
+        <label class="field" id="pw-amount-row"><span>At or under</span><input id="pw-amount" inputmode="decimal" placeholder="50"><small id="pw-currency"></small></label>
+        <label class="field"><span>Check</span><select id="pw-every"><option value="15">every 15 minutes</option><option value="60" selected>every hour</option><option value="360">every 6 hours</option><option value="1440">every day</option></select></label>
+        <label class="field"><span>Then do this (optional)</span><textarea id="pw-do" rows="2" placeholder="e.g. Draft a message to my partner that the lamp is on sale"></textarea><small>Leave it empty and Heron just tells you. If you fill it in, Heron does it with the AI model. A web page can’t be trusted, so any step that changes or sends something waits for your approval.</small></label>
+        <label class="field" style="display:flex;gap:10px;align-items:flex-start"><input id="pw-once" type="checkbox" style="width:18px;height:18px;margin-top:3px;accent-color:var(--slate)"><div><span style="margin:0">Stop after the first time</span></div></label>
+        <button class="btn">Watch this page</button>
+      </div>
+      <div class="fail" id="pw-err" role="alert" hidden></div>
     </form>
     </details>
     <h3>Delivered</h3>
@@ -2122,7 +2142,7 @@ $('#task-add').onsubmit = async e => { e.preventDefault(); const v = $('#task-ne
 
 async function loadReminders() {
   const [items, inbox] = await Promise.all([api('/schedules'), api('/inbox')]); const list = $('#rem-list'); list.replaceChildren();
-  const live = items.filter(s => s.enabled); if (!live.length) $('#rem-new').open = true;
+  renderWatches(items.filter(s => s.page)); const live = items.filter(s => s.enabled && !s.page); if (!live.length) $('#rem-new').open = true;
   if (!live.length) blank(list, 'Nothing scheduled.');
   for (const s of live) { const li = row(s.outline ? s.name : s.prompt, `${s.trigger ? s.trigger : (s.cron ? cronText(s.cron) + '. Next: ' : 'Once, ') + fmtTime(s.next_run)}. ${mayText(s.allow)}${s.quiet ? ', speaks up only when needed' : ''}${s.last_run ? `. Last ran ${fmtTime(s.last_run)}${s.last_tokens ? ', used ' + s.last_tokens.toLocaleString() + ' tokens' : ''}${s.quiet && s.last_result ? ': ' + s.last_result.replace(/```\w*/g, ' ').replace(/\s+/g, ' ').trim() : ''}` : ''}`, async () => { await api('/schedules/' + s.id, { method: 'DELETE' }); loadReminders(); }, 'Cancel');
     const body = $('.body', li);
@@ -2153,6 +2173,54 @@ $('#rem-add').onsubmit = async e => { e.preventDefault(); const err = $('#rem-er
 
 $('#rem-brief').onclick = () => { $('#rem-what').value = 'Give me a short morning briefing: my open tasks by priority, anything due today, and what I was working on most recently in my folder.'; $('#rem-when').value = 'daily 08:00'; $('#rem-what').focus(); };
 $('#rem-watch').onclick = () => { $('#rem-what').value = 'Look at the new email. If it needs a reply from me today, tell me who it is from, what they need and a suggested reply. Do not reply yourself.'; $('#rem-when').value = 'when an email arrives'; $('#rem-quiet').checked = true; $('#rem-what').focus(); };
+// ----- pages Heron watches -----
+// The prices seen so far, as a small line. The numbers are also in its label.
+function priceLine(history, shown) {
+  const w = 120, h = 28, v = history.map(p => p[1]), lo = Math.min(...v), hi = Math.max(...v), t0 = history[0][0], span = Math.max(1, history.at(-1)[0] - t0), y = n => hi === lo ? h / 2 : h - 4 - (n - lo) / (hi - lo) * (h - 8);
+  let d = `M2 ${y(v[0]).toFixed(1)}`; history.slice(1).forEach(([t, n]) => { d += ` H${(2 + (t - t0) / span * (w - 8)).toFixed(1)} V${y(n).toFixed(1)}`; });
+  const box = el('span'); box.setAttribute('role', 'img'); box.setAttribute('aria-label', `Prices so far, lowest ${lo}, highest ${hi}, now ${shown}`); box.style.cssText = 'display:block;color:var(--slate);margin-top:6px';
+  box.innerHTML = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" fill="none" aria-hidden="true"><path d="${d}" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="${w - 6}" cy="${y(v.at(-1)).toFixed(1)}" r="3" fill="currentColor"/></svg>`; return box;
+}
+function renderWatches(items) {
+  const list = $('#pw-list'); list.replaceChildren();
+  if (!items.length) blank(list, 'No pages watched. Heron can tell you when a price drops, tickets go on sale or a page changes.');
+  for (const s of items) { const p = s.page;
+    const state = p.finished ? `It happened ${fmtTime(p.hit_at)}, and this watch is done` : !s.enabled ? 'Paused' : p.looking_again ? 'Something changed. Heron is looking again to be sure' : p.checked_at ? `Checked ${fmtTime(p.checked_at)}, ${p.how_often}` : `Not checked yet, ${p.how_often}`;
+    const li = row(s.name, `${s.name === s.trigger ? '' : s.trigger + '. '}${p.tells_only ? 'Heron tells you' : 'Then: ' + (s.outline || s.prompt)}${p.once && !p.finished ? ', one time only' : ''}. ${state}${p.shows ? `. Now ${p.shows}` : ''}${p.hit_at && !p.finished ? `. Last happened ${fmtTime(p.hit_at)}` : ''}.`, async () => { await api('/schedules/' + s.id, { method: 'DELETE' }); loadReminders(); });
+    const body = $('.body', li); if (p.history.length > 1) body.append(priceLine(p.history, p.shows));
+    if (p.problem && s.enabled) { const bad = el('span', 'meta', `Heron could not check it: ${p.problem}. It tries again by itself.`); bad.style.color = 'var(--danger)'; body.append(bad); }
+    const tools = el('div', 'row'); tools.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px';
+    const small = (text, does) => { const b = el('button', 'btn quiet', text); b.style.cssText = 'padding:3px 10px;font-size:13px'; b.onclick = () => does(b); tools.append(b); };
+    const out = el('span', 'meta'); out.style.margin = '0';
+    const enable = on => api('/schedules/' + s.id, { method: 'POST', body: { enabled: on } }).then(loadReminders).catch(er => { out.textContent = er.message; });
+    if (s.enabled || p.owed) small(p.owed ? 'Run it now' : 'Check now', async b => { b.disabled = true; out.textContent = p.owed ? 'Running…' : 'Looking…'; await api(`/schedules/${s.id}/run`, { method: 'POST' }); const before = [p.checked_at, p.owed, s.last_run].join();
+      for (let i = 0; i < 60; i++) { await new Promise(r => setTimeout(r, 1500)); const now = (await api('/schedules')).find(x => x.id === s.id); if (!now || ([now.page.checked_at, now.page.owed, now.last_run].join() !== before && !now.page.looking_again)) break; }
+      loadReminders(); refreshState(); });
+    small(s.enabled ? 'Pause' : p.finished ? 'Watch again' : 'Resume', () => enable(!s.enabled));
+    const link = el('a', '', 'Open the page'); link.href = p.url; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.style.cssText = 'font-size:13px;color:var(--slate)'; tools.append(link, out); body.append(tools); list.append(li); }
+}
+let pwPrices = [];
+function pwForm() { const w = $('#pw-when').value, price = w.startsWith('price');
+  $('#pw-text-row').hidden = !['about', 'says', 'stops_saying'].includes(w); $('#pw-price-row').hidden = !price || pwPrices.length < 2; $('#pw-amount-row').hidden = w !== 'price_at_most';
+  const p = pwPrices[$('#pw-price').value || 0]; $('#pw-currency').textContent = p ? `It is ${p.shown} now.` : ''; }
+function pwReset() { pwPrices = []; $('#pw-rest').hidden = true; $('#pw-look').hidden = false; $('#pw-err').hidden = true; }
+$('#pw-url').oninput = pwReset; $('#pw-price').onchange = pwForm;
+$('#pw-when').onchange = () => { $('#pw-once').checked = ['says', 'stops_saying', 'price_at_most'].includes($('#pw-when').value); pwForm(); };
+async function pwLook() { const b = $('#pw-look'), err = $('#pw-err'), url = $('#pw-url').value.trim(); err.hidden = true; b.disabled = true; b.textContent = 'Looking…';
+  try { const seen = await api('/page-watches/look', { method: 'POST', body: { url } }); if ($('#pw-url').value.trim() !== url) return; pwPrices = seen.prices;
+    $('#pw-price').replaceChildren(...pwPrices.map((p, i) => { const o = el('option', '', `${p.shown}, ${p.pick.from === 'tag' ? 'the page’s own price' : p.pick.label ? `after “${p.pick.label}”` : 'on the page'}`); o.value = i; return o; }));
+    for (const o of $('#pw-when').options) o.disabled = o.value.startsWith('price') && !pwPrices.length;
+    $('#pw-when').value = pwPrices.length ? 'price_drops' : 'changes'; $('#pw-when').onchange();
+    $('#pw-seen').textContent = `Heron can read “${seen.title || seen.text}”${pwPrices.length ? '' : ', but found no price on it'}.${seen.cut ? ' It is long, so only the first part is watched.' : ''}`;
+    $('#pw-rest').hidden = false; b.hidden = true; $('#pw-when').focus(); }
+  catch (er) { err.textContent = er.message; err.hidden = false; } finally { b.disabled = false; b.textContent = 'Look at the page'; } }
+$('#pw-look').onclick = pwLook;
+$('#pw-add').onsubmit = async e => { e.preventDefault(); if ($('#pw-rest').hidden) return pwLook(); const err = $('#pw-err'); err.hidden = true;
+  const w = $('#pw-when').value, text = $('#pw-text').value.trim(), p = pwPrices[$('#pw-price').value || 0], amount = $('#pw-amount').value.trim();
+  try { const when = w === 'about' ? { kind: 'changes', about: text } : w === 'price_at_most' ? { kind: w, amount, currency: p.currency } : ['says', 'stops_saying'].includes(w) ? { kind: w, text } : { kind: w };
+    await api('/page-watches', { method: 'POST', body: { url: $('#pw-url').value.trim(), when, price: w.startsWith('price') ? p.pick : null, every: +$('#pw-every').value, once: $('#pw-once').checked, prompt: $('#pw-do').value } });
+    $('#pw-add').reset(); pwReset(); $('#pw-new').open = false; await loadReminders(); setTimeout(() => { if (!$('#v-reminders').hidden) loadReminders(); }, 9000); }
+  catch (er) { err.textContent = er.message; err.hidden = false; } };
 const mayText = a => !a ? 'Read only' : a.includes('shell') ? 'May edit files and run commands' : 'May edit files';
 
 const tok = n => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1).replace(/\.0$/, '') + 'M' : n >= 1e4 ? Math.round(n / 1e3) + 'k' : Number(n).toLocaleString();
