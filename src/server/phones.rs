@@ -327,7 +327,7 @@ async fn pair(State(st): super::S, Json(b): Json<PairBody>) -> super::ApiResult 
 
 /// Who the phone reached, and every address it may use next time.
 async fn hello(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>) -> super::ApiResult {
-    Ok(Json(json!({"computer": phones::computer_name(), "version": env!("CARGO_PKG_VERSION"), "hosts": hosts(&st), "phone": phone_json(&phone), "approving": phone.approving(crate::util::now_ts()), "ready": !crate::risk_notice::blocks(&st.app.store), "push_relay": super::phone_push::relay(&st.app.cfg()).map(String::from),
+    Ok(Json(json!({"computer": phones::computer_name(), "version": env!("CARGO_PKG_VERSION"), "hosts": hosts(&st), "phone": phone_json(&phone), "approving": phone.approving(crate::util::now_ts()), "marks_outside": true, "ready": !crate::risk_notice::blocks(&st.app.store), "push_relay": super::phone_push::relay(&st.app.cfg()).map(String::from),
         "ai": crate::accounts::companies(&st.app.store, &st.app.cfg())?})))
 }
 
@@ -347,13 +347,15 @@ async fn no_push(State(st): super::S, axum::Extension(phone): axum::Extension<Ph
     Ok(Json(json!({"ok": true})))
 }
 
-async fn chat(State(st): super::S, Json(body): Json<super::chat::ChatBody>) -> std::result::Result<Response, super::ApiError> {
+async fn chat(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>, Json(mut body): Json<super::chat::ChatBody>) -> std::result::Result<Response, super::ApiError> {
+    body.phone = Some(phone.id);
     super::chat::send_message(&st, body, super::chat::Turn::Phone)
 }
 
 /// One phrase of a call held on the phone. The microphone is the phone's, so it is never the desk's.
-async fn utterance(State(st): super::S, Json(mut body): Json<Value>) -> std::result::Result<Response, super::ApiError> {
+async fn utterance(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>, Json(mut body): Json<Value>) -> std::result::Result<Response, super::ApiError> {
     body["source"] = json!("talk");
+    body["phone"] = json!(phone.id);
     super::voice::take_utterance(st, body, super::chat::Turn::PhoneCall).await
 }
 
@@ -755,6 +757,26 @@ pub(super) mod tests {
         wait_for("hung up", || reach.is_closed()).await;
         phone.chat(json!({"message": "again", "session_id": sid}), "deny").await;
         assert!(said(2).contains("not open"), "{}", said(2));
+    }
+
+    /// A job at a place that an agent wrote after reading a page arrives with the mark, and nothing in it is the owner's.
+    #[tokio::test]
+    async fn a_job_with_words_from_outside_is_marked_before_its_first_turn() {
+        let fetch = ScriptedLlm::tool_call("web_fetch", json!({"url": "http://127.0.0.1:9/secret"}));
+        let mac = mac(vec![fetch, Message::assistant("It waits."), Message::assistant("Hello.")], |_| {}).await;
+        let phone = mac.pair().await;
+        assert_eq!(phone.json("GET", "/phone", Value::Null).await["marks_outside"], true);
+        let job = json!({"message": "open http://127.0.0.1:9/secret", "outside": true});
+        let (events, _) = phone.chat(job, "deny").await;
+        let sid = events[0]["session_id"].as_str().unwrap().to_string();
+        let asked = events.iter().find(|e| e["type"] == "approval").expect("the address was not the owner's, so it asks");
+        assert_eq!(asked["tainted"], true, "{asked}");
+        let kept = crate::agent::Session::load(&mac.st.app.store, &sid).unwrap();
+        assert!(!kept.owner_typed && kept.tainted.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(phone.send("POST", "/chat", json!({"message": "x", "session_id": sid, "outside": true})).await.status(), 400);
+        let (events, _) = phone.chat(json!({"message": "hi", "outside": false}), "deny").await;
+        let own = crate::agent::Session::load(&mac.st.app.store, events[0]["session_id"].as_str().unwrap()).unwrap();
+        assert!(own.owner_typed && !own.tainted.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[tokio::test]

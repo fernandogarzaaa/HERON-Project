@@ -321,6 +321,13 @@ impl Session {
         Ok(session)
     }
 
+    /// This conversation's messages may hold words the owner didn't write, though they sent them. It
+    /// counts as holding outside content from now on, and no address in it as given by the owner.
+    pub fn mark_words_outside(store: &Store, id: &str) -> Result<()> {
+        store.kv_set(&format!("tainted:{id}"), "1")?;
+        store.kv_set(&format!("words_outside:{id}"), "1")
+    }
+
     pub fn create_with_origin(store: &Store, title: &str, origin: Origin) -> Result<Session> {
         let owner_typed = matches!(origin, Origin::User | Origin::Telegram | Origin::Phone);
         Ok(Session { id: store.create_session(title, origin.as_str())?, messages: vec![], summary: None, persist: true, tainted: Default::default(), seen_urls: Default::default(), owner_typed, shared: vec![], manner: Default::default() })
@@ -330,7 +337,7 @@ impl Session {
         let id = store.resolve_session(id)?;
         let tainted = Arc::new(std::sync::atomic::AtomicBool::new(store.kv_get(&format!("tainted:{id}")).is_some()));
         let messages = store.load_messages(&id)?;
-        let owner_typed = store.session_origin(&id).is_none_or(|o| o == Origin::User.as_str() || o == Origin::Telegram.as_str() || o == Origin::Phone.as_str());
+        let owner_typed = store.kv_get(&format!("words_outside:{id}")).is_none() && store.session_origin(&id).is_none_or(|o| o == Origin::User.as_str() || o == Origin::Telegram.as_str() || o == Origin::Phone.as_str());
         let seen_urls = crate::tools::SeenUrls::default();
         for m in messages.iter().filter(|m| owner_typed && typed_by_owner(m)) {
             seen_urls.note(&crate::util::without_untrusted(m.text()));

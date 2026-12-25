@@ -86,16 +86,14 @@ struct ReachView: View {
 struct PlaceJobForm: View {
     let reach: PhoneReach
     @State var draft: PlaceJob
-    /// Said when the words came from an agent that had read something from outside.
-    var warning: String?
     /// With nil when the owner doesn't save.
     let done: (PlaceJob?) -> Void
     @State private var search = ""
     @State private var found: [Spot]?
     @State private var searching = false
 
-    init(reach: PhoneReach, draft: PlaceJob, warning: String? = nil, done: @escaping (PlaceJob?) -> Void) {
-        (self.reach, self.warning, self.done) = (reach, warning, done)
+    init(reach: PhoneReach, draft: PlaceJob, done: @escaping (PlaceJob?) -> Void) {
+        (self.reach, self.done) = (reach, done)
         _draft = State(initialValue: draft)
         _search = State(initialValue: draft.spot.latitude == 0 && draft.spot.longitude == 0 ? draft.spot.name : "")
     }
@@ -104,7 +102,7 @@ struct PlaceJobForm: View {
 
     var body: some View {
         Form {
-            if let warning { Section { Text(warning).font(.subheadline).foregroundStyle(Look.outside) }.listRowBackground(Look.outsideSoft) }
+            if draft.outside { Section { Text("Heron read something from outside before it wrote this. Check that these are your words. Each time it starts, Heron treats them as coming from outside and asks before it changes or sends anything.").font(.subheadline).foregroundStyle(Look.outside) }.listRowBackground(Look.outsideSoft) }
             Section("Place") {
                 if hasPlace {
                     TextField("Name", text: $draft.spot.name)
@@ -187,9 +185,9 @@ struct ReachCard: View {
                 Button("Choose a contact") { reach.answer(.yes) }.buttonStyle(WideButton())
                 Button("Nobody") { reach.answer(.no) }.buttonStyle(WideButton(quiet: true))
             }
-        case .job(let draft, let outside):
+        case .job(let draft):
             NavigationStack {
-                PlaceJobForm(reach: reach, draft: draft, warning: outside ? "Heron read something from outside before it wrote this. Check that these are your words." : nil) { saved in
+                PlaceJobForm(reach: reach, draft: draft) { saved in
                     reach.answer(saved.map { PhoneReach.Reply.save($0) } ?? .no)
                 }
                 .navigationTitle("Save this job?").navigationBarTitleDisplayMode(.inline)

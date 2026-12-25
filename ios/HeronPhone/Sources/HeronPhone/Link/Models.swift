@@ -16,6 +16,8 @@ public struct Hello: Decodable, Equatable, Sendable {
     public var ai: [String]?
     /// The way in when none of the addresses answers.
     public var relay: Relay?
+    /// Whether the computer can mark a job whose words may come from outside.
+    public var marksOutside: Bool?
 }
 
 /// How far the owner is with letting this phone allow things. `waiting` is for six digits to be typed at the computer.

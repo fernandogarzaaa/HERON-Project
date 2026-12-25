@@ -105,6 +105,22 @@ final class ReachTests: XCTestCase {
         XCTAssertEqual(later, .done("2", "There are no open reminders."), "it is offered again")
     }
 
+    func testAQuestionThatIsTakenBackAddsNothing() async {
+        let reach = made()
+        await flip(reach, .reminders)
+        await flip(reach, .people)
+        // The first one holds the screen while the second one waits behind it.
+        reach.take(PhoneAsk(id: "1", what: "person", name: "Anna"), from: "one", readers: ["Acme"], mayTalk: true) { self.answers.append($0) }
+        reach.take(PhoneAsk(id: "2", what: "add_reminder", title: "Buy oat milk"), from: "one", readers: ["Acme"], mayTalk: true) { self.answers.append($0) }
+        await until("a question") { reach.question != nil }
+        reach.takeBack("2")
+        reach.takeBack("1")
+        XCTAssertNil(reach.question)
+        let next = await ask(reach, PhoneAsk(id: "3", what: "add_reminder", title: "Buy tea"))
+        XCTAssertEqual(next?.state, "done")
+        XCTAssertEqual(phone.added.map(\.title), ["Buy tea"])
+    }
+
     func testOnlyThePartOfTownLeavesThePhone() async {
         let reach = made()
         let said = await ask(reach, PhoneAsk(id: "1", what: "place"), .yes)
@@ -143,13 +159,13 @@ final class ReachTests: XCTestCase {
 
     private func draft(_ reach: PhoneReach) async -> PlaceJob? {
         await until("the job") { if case .job = reach.question { true } else { false } }
-        if case .job(let job, _) = reach.question { return job }
+        if case .job(let job) = reach.question { return job }
         return nil
     }
 
     func testAJobAtAPlaceIsTheOwnersToSave() async throws {
         let reach = made()
-        var office = PhoneAsk(id: "1", what: "place_job", title: "Tell me what is open", place: "Office", when: "leaving")
+        var office = PhoneAsk(id: "1", what: "place_job", title: "Tell me what is open", place: "Office", when: "leaving", outside: true)
         reach.take(office, from: "one", readers: ["Acme"], mayTalk: true) { self.answers.append($0) }
         await until("a question") { reach.question != nil }
         reach.answer(.yes)
@@ -160,6 +176,7 @@ final class ReachTests: XCTestCase {
         reach.answer(.save(job))
         await until("saved") { self.answers.last?.state == "done" }
         XCTAssertEqual(watcher.watched, [job])
+        XCTAssertTrue(reach.places.all[0].outside, "the mark is kept with the job")
 
         office.id = "2"
         let no = await ask(reach, office, .no)
@@ -198,14 +215,14 @@ final class ReachTests: XCTestCase {
     func testAJobAtAPlaceStartsOnlyForAnAITheOwnerAgreedTo() async {
         let one = Computer(id: "one", name: "one", hosts: ["one.local"], port: 7879, fingerprint: "A", key: "k")
         let link = PlaceLink(), vault = MemoryVault([one])
-        let job = PlaceJob(computer: "one", agent: "willow", spot: phone.spots[0], leaving: true, words: "Tell me what is open")
+        let job = PlaceJob(computer: "one", agent: "willow", spot: phone.spots[0], leaving: true, words: "Tell me what is open", outside: true)
         let early = await PlaceStart.start(job, vault: vault, settings: settings) { _ in link }
         XCTAssertFalse(early)
         settings.set(["Acme"], forKey: "ai-allowed-one")
         let taken = await PlaceStart.start(job, vault: vault, settings: settings) { _ in link }
         XCTAssertTrue(taken)
         let sent = await link.sent
-        XCTAssertEqual(sent, ["willow: Tell me what is open"])
+        XCTAssertEqual(sent, ["willow: Tell me what is open (outside)"])
         let gone = await PlaceStart.start(job, vault: MemoryVault(), settings: settings) { _ in link }
         XCTAssertFalse(gone)
     }
@@ -274,6 +291,7 @@ private actor PlaceLink: HeronLink {
     func needs() throws -> [Need] { throw LinkError.unreachable }
     func answer(_ need: Need, allow: Bool) throws { throw LinkError.unreachable }
     func send(_ text: String, session: String?, agent: String?) -> String { sent.append("\(agent ?? "heron"): \(text)"); return "s" }
+    func start(_ job: PlaceJob) { sent.append("\(job.agent): \(job.words)\(job.outside ? " (outside)" : "")") }
     func stop(_ session: String) {}
     func notify(at address: PushAddress?) {}
     nonisolated func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error> { AsyncThrowingStream { $0.finish() } }

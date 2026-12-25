@@ -66,6 +66,8 @@ while the app is closed. It is asked for nothing else.
 - The place's coordinates stay on the phone, and in no backup. If you ask for a job or reminder in a chat, the place
   you name is part of that chat. The app keeps only when each job last started. Your computer keeps the conversation
   each job starts, until you delete it.
+- When Heron had read something from outside before it proposed the job, the phone says so, and keeps that with the job.
+  Each time it starts, the computer treats the words as coming from outside: it asks before it changes or sends anything.
 - iOS can't watch places while Precise Location is off for the app, so a job can't be saved then.
 - iOS watches at most 20 places, 150 metres around each, and may take a few minutes to notice. If you close the app by
   swiping it away, iOS may stop telling it until you open it again.

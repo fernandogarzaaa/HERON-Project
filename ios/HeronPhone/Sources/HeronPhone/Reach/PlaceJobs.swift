@@ -11,11 +11,13 @@ public struct PlaceJob: Codable, Equatable, Identifiable, Sendable {
     public var leaving: Bool
     /// Sent as the owner's own message.
     public var words: String
+    /// An agent wrote it after reading something from outside. Stays through every edit, and goes with the words.
+    public var outside: Bool
     /// When it last started.
     public var last: Date?
 
-    public init(computer: String, agent: String = "heron", spot: Spot, leaving: Bool, words: String) {
-        (self.computer, self.agent, self.spot, self.leaving, self.words) = (computer, agent, spot, leaving, words)
+    public init(computer: String, agent: String = "heron", spot: Spot, leaving: Bool, words: String, outside: Bool = false) {
+        (self.computer, self.agent, self.spot, self.leaving, self.words, self.outside) = (computer, agent, spot, leaving, words, outside)
     }
 
     var isReady: Bool { !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !spot.name.isEmpty && (spot.latitude != 0 || spot.longitude != 0) }
@@ -158,7 +160,7 @@ enum PlaceStart {
                 do {
                     let readers = try await link.hello().ai ?? [PhoneModel.unnamedAI]
                     guard PhoneModel.agreed(to: readers, computer: job.computer, settings: settings) else { return false }
-                    _ = try await link.send(job.words, session: nil, agent: job.agent == "heron" ? nil : job.agent)
+                    try await link.start(job)
                     return true
                 } catch { return false }
             }

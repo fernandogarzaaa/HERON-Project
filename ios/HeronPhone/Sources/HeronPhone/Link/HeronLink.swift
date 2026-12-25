@@ -27,6 +27,8 @@ public protocol HeronLink: Sendable {
     func say(_ said: Said) async throws -> AsyncThrowingStream<HeronEvent, Error>
     /// Send a message and return the conversation it went to. Without `session` a new one starts.
     func send(_ text: String, session: String?, agent: String?) async throws -> String
+    /// Start a job at a place, as a conversation of its own.
+    func start(_ job: PlaceJob) async throws
     func stop(_ session: String) async throws
     /// Say how to notify this phone, or with nil that it takes no notifications.
     func notify(at address: PushAddress?) async throws
@@ -42,6 +44,7 @@ public protocol HeronLink: Sendable {
 public extension HeronLink {
     func rest() async {}
     func report(_ answer: PhoneAnswer) async throws {}
+    func start(_ job: PlaceJob) async throws { _ = try await send(job.words, session: nil, agent: job.agent == "heron" ? nil : job.agent) }
 }
 
 public enum LinkError: LocalizedError, Equatable {
@@ -208,7 +211,7 @@ public actor ComputerLink: HeronLink {
 
     private func get<T: Decodable>(_ type: T.Type, _ path: String) async throws -> T { try Wire.decode(type, try await call(path)) }
 
-    private struct Message: Encodable { var message: String; var session_id: String?; var agent: String? }
+    private struct Message: Encodable { var message: String; var session_id: String?; var agent: String?; var outside: Bool? }
 
     // MARK: HeronLink
 
@@ -231,8 +234,16 @@ public actor ComputerLink: HeronLink {
         }
     }
 
-    public func send(_ text: String, session sid: String?, agent: String?) async throws -> String {
-        let body = try JSONEncoder().encode(Message(message: text, session_id: sid, agent: agent))
+    public func start(_ job: PlaceJob) async throws {
+        // A computer that doesn't know the mark would take these words for the owner's own.
+        if job.outside, try await hello().marksOutside != true { throw LinkError.refused("Update Heron on your computer to start this job. It was written after Heron read something from outside, and this version can't mark that.") }
+        _ = try await send(Message(message: job.words, agent: job.agent == "heron" ? nil : job.agent, outside: job.outside ? true : nil))
+    }
+
+    public func send(_ text: String, session sid: String?, agent: String?) async throws -> String { try await send(Message(message: text, session_id: sid, agent: agent)) }
+
+    private func send(_ message: Message) async throws -> String {
+        let body = try JSONEncoder().encode(message)
         let request = Self.request(try await address(), "/chat", key: computer.key, body: body)
         // The answer is a stream of the reply. Its first event names the conversation; the rest comes
         // through `events`, and the reply goes on when this connection ends.

@@ -135,14 +135,15 @@ final class LivePhoneData: PhoneData {
             if !start.wholeDay { reminder.addAlarm(EKAlarm(absoluteDate: start.date)) }
         }
         if let ring = new.ring {
-            let place = EKStructuredLocation(title: ring.spot.line)
+            // The name alone, because it is read back when Heron looks at the reminders.
+            let place = EKStructuredLocation(title: ring.spot.name)
             place.geoLocation = CLLocation(latitude: ring.spot.latitude, longitude: ring.spot.longitude)
             place.radius = PlaceJobs.radius
             let alarm = EKAlarm()
             alarm.structuredLocation = place
             alarm.proximity = ring.leaving ? .leave : .enter
             reminder.addAlarm(alarm)
-            when = ". It rings on \(ring.leaving ? "leaving" : "arriving at") \(ring.spot.name). The address that was found is in the reminder on the iPhone. Ask the owner to check that it is the right one"
+            when = ". It rings on \(ring.leaving ? "leaving" : "arriving at") \(ring.spot.name). Ask the owner to check the place on the map in that reminder"
         }
         try store.save(reminder, commit: true)
         let saved = Entry(title: new.title, start: new.start?.date, allDay: new.start?.wholeDay ?? false, list: list.title)

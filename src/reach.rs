@@ -27,9 +27,12 @@ pub const TOOLS: [&str; 3] = [LOOK, ADD, PLACE_JOB];
 const ANSWER_IN: Duration = Duration::from_secs(15);
 /// How long the owner has then.
 const OWNER_IN: Duration = Duration::from_secs(180);
+/// Said when the phone's answer is not known.
+const MAYBE_ADDED: &str = "If you asked it to add something, it may have been added: have the owner look before you try again.";
 /// The most text one answer may hold.
 pub const MAX_ANSWER_CHARS: usize = 20_000;
 const MAX_TEXT_CHARS: usize = 2_000;
+const MAX_NAME_CHARS: usize = 80;
 
 /// What a phone sends back.
 #[derive(Debug, Deserialize)]
@@ -84,6 +87,8 @@ pub struct Reach {
     /// The newest last.
     lines: Mutex<Vec<Line>>,
     waiting: Mutex<HashMap<String, Waiting>>,
+    /// The phone each conversation is held on, while its last message came from one.
+    held_on: Mutex<HashMap<String, String>>,
     count: std::sync::atomic::AtomicU64,
 }
 
@@ -118,12 +123,20 @@ impl Drop for Open {
     }
 }
 
-/// Takes the question back when the turn that asked is stopped.
-struct Asked<'a>(&'a Reach, String);
+/// Takes the question back when nobody waits for its answer any more, and tells the phone, so that it
+/// doesn't ask its owner or add something late.
+struct Asked<'a> {
+    reach: &'a Reach,
+    id: String,
+    what: Value,
+    phone: mpsc::UnboundedSender<Value>,
+}
 
 impl Drop for Asked<'_> {
     fn drop(&mut self) {
-        held(&self.0.waiting).remove(&self.1);
+        if held(&self.reach.waiting).remove(&self.id).is_some() {
+            let _ = self.phone.send(json!({"type": "phone_ask_over", "ask": {"id": self.id, "what": self.what}}));
+        }
     }
 }
 
@@ -149,23 +162,35 @@ impl Reach {
         waiting.remove(id).is_some_and(|w| w.answer.send(answer).is_ok())
     }
 
+    /// A message came in for `session`, from a phone or from somewhere else.
+    pub fn message_from(&self, session: &str, phone: Option<&str>) {
+        let mut on = held(&self.held_on);
+        match phone {
+            Some(phone) => on.insert(session.into(), phone.into()),
+            None => on.remove(session),
+        };
+    }
+
     #[cfg(test)]
     pub fn is_closed(&self) -> bool {
         held(&self.lines).is_empty()
     }
 
-    async fn ask(&self, mut ask: Value) -> Result<String> {
+    /// Ask the phone `session` is held on, or the one whose app was opened last.
+    async fn ask(&self, session: &str, mut ask: Value) -> Result<String> {
         let id = uuid::Uuid::new_v4().simple().to_string();
         ask["id"] = json!(id);
         let (tx, mut rx) = mpsc::unbounded_channel();
         let _asked = {
+            let phone = held(&self.held_on).get(session).cloned();
             let lines = held(&self.lines);
-            let Some(line) = lines.last() else {
+            let Some(line) = lines.iter().rev().find(|l| phone.as_ref().is_none_or(|p| *p == l.phone)) else {
                 bail!("The Heron app is not open on the owner's iPhone, so it can't be asked. Nothing was read or added. The owner can open the app and ask again.");
             };
             held(&self.waiting).insert(id.clone(), Waiting { number: line.number, answer: tx });
+            let what = ask["what"].clone();
             let _ = line.out.send(json!({"type": "phone_ask", "ask": ask}));
-            Asked(self, id)
+            Asked { reach: self, id, what, phone: line.out.clone() }
         };
         let mut patience = ANSWER_IN;
         loop {
@@ -173,8 +198,8 @@ impl Reach {
                 Ok(Some(Answer::Asking)) => patience = OWNER_IN,
                 Ok(Some(Answer::Done { text })) => return Ok(text.chars().take(MAX_ANSWER_CHARS).collect()),
                 Ok(Some(Answer::No { why })) => bail!("{}", why.words()),
-                Ok(None) => bail!("The app on the iPhone was closed before it answered. The owner can open it and ask again."),
-                Err(_) => bail!("The iPhone did not answer in time. The owner can open the app and ask again."),
+                Ok(None) => bail!("The app on the iPhone was closed before it answered. {MAYBE_ADDED}"),
+                Err(_) => bail!("The iPhone did not answer in time. {MAYBE_ADDED}"),
             }
         }
     }
@@ -193,7 +218,7 @@ fn owners(ctx: &ToolCtx) -> Result<()> {
 async fn ask(ctx: &ToolCtx, ask: Value) -> Result<String> {
     owners(ctx)?;
     let what = ask["what"].as_str().unwrap_or_default().to_string();
-    let said = for_home(&ctx.cfg.home).ask(ask).await;
+    let said = for_home(&ctx.cfg.home).ask(&ctx.session_id, ask).await;
     // What was asked and how it went, never what the phone said.
     ctx.store.audit(&ctx.session_id, "phone.ask", &what, if said.is_ok() { "answered" } else { "nothing" }, "");
     said
@@ -208,10 +233,15 @@ fn time<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>> {
     Ok(Some(t))
 }
 
-fn short<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
-    let text = opt_str(args, key).unwrap_or_default().trim();
-    if text.chars().count() > MAX_TEXT_CHARS {
-        bail!("Keep '{key}' under {MAX_TEXT_CHARS} characters.");
+/// Words the owner decides on, without the characters nobody can see.
+fn seen(args: &Value, key: &str) -> String {
+    crate::hidden_text::strip(opt_str(args, key).unwrap_or_default()).0.trim().to_string()
+}
+
+fn short(args: &Value, key: &str) -> Result<String> {
+    let (text, most) = (seen(args, key), if key == "name" { MAX_NAME_CHARS } else { MAX_TEXT_CHARS });
+    if text.chars().count() > most {
+        bail!("Keep '{key}' under {most} characters.");
     }
     Ok(text)
 }
@@ -264,7 +294,8 @@ fn addition_card(args: &Value, _: &ToolCtx) -> String {
     let kind = if opt_str(args, "kind") == Some("event") { "event to the calendar" } else { "reminder" };
     let mut out = format!("Add this {kind} on your iPhone.");
     for key in ["title", "start", "end", "when", "place", "notes"] {
-        if let Some(v) = opt_str(args, key) {
+        let v = seen(args, key);
+        if !v.is_empty() {
             out.push_str(&format!("\n{}", card::field(key, &json!(v))));
         }
     }
@@ -359,10 +390,10 @@ mod tests {
     #[tokio::test]
     async fn only_the_phone_that_was_asked_answers_and_once() {
         let reach = Arc::new(Reach::default());
-        assert!(reach.ask(json!({"what": "place"})).await.unwrap_err().to_string().contains("not open"));
+        assert!(reach.ask("s", json!({"what": "place"})).await.unwrap_err().to_string().contains("not open"));
         let _old = reach.open("one");
         let mut open = reach.open("two");
-        let (said, ()) = tokio::join!(reach.ask(json!({"what": "place"})), async {
+        let (said, ()) = tokio::join!(reach.ask("s", json!({"what": "place"})), async {
             let (id, _) = asked(&mut open).await;
             assert!(!reach.answer("one", &id, Answer::Done { text: "x".into() }), "another phone");
             assert!(!reach.answer("two", "nope", Answer::Done { text: "x".into() }));
@@ -378,14 +409,45 @@ mod tests {
     async fn a_phone_that_closes_ends_the_wait_and_a_stopped_turn_takes_its_question_back() {
         let reach = Arc::new(Reach::default());
         let mut open = reach.open("one");
-        let (said, ()) = tokio::join!(reach.ask(json!({"what": "place"})), async {
+        let (said, ()) = tokio::join!(reach.ask("s", json!({"what": "place"})), async {
             asked(&mut open).await;
             drop(open);
         });
         assert!(said.unwrap_err().to_string().contains("closed"));
-        let _open = reach.open("one");
-        assert!(tokio::time::timeout(Duration::from_millis(20), reach.ask(json!({"what": "place"}))).await.is_err());
+        let mut open = reach.open("one");
+        assert!(tokio::time::timeout(Duration::from_millis(20), reach.ask("s", json!({"what": "place"}))).await.is_err());
         assert!(held(&reach.waiting).is_empty());
+        let (id, _) = asked(&mut open).await;
+        let over = open.next().await.unwrap();
+        assert_eq!((over["type"].as_str(), over["ask"]["id"].as_str()), (Some("phone_ask_over"), Some(id.as_str())), "the phone hears of it");
+    }
+
+    #[tokio::test]
+    async fn a_conversation_held_on_a_phone_asks_that_phone() {
+        let reach = Arc::new(Reach::default());
+        let mut first = reach.open("one");
+        let mut newest = reach.open("two");
+        reach.message_from("s", Some("one"));
+        let (said, ()) = tokio::join!(reach.ask("s", json!({"what": "place"})), async {
+            let (id, _) = asked(&mut first).await;
+            assert!(reach.answer("one", &id, Answer::Done { text: "Harbour".into() }));
+        });
+        assert_eq!(said.unwrap(), "Harbour");
+        drop(first);
+        assert!(reach.ask("s", json!({"what": "place"})).await.unwrap_err().to_string().contains("not open"), "never the other one");
+        // Gone on with at the Mac.
+        reach.message_from("s", None);
+        let (_, ()) = tokio::join!(reach.ask("s", json!({"what": "place"})), async {
+            let (id, _) = asked(&mut newest).await;
+            assert!(reach.answer("two", &id, Answer::No { why: Why::Off }));
+        });
+    }
+
+    #[test]
+    fn what_nobody_can_see_is_neither_shown_nor_sent() {
+        let args = json!({"kind": "reminder", "title": "Buy\u{200B} milk\u{E0041}"});
+        assert_eq!(addition(&args).unwrap()["title"], "Buy milk");
+        assert!(short(&json!({"name": "x".repeat(81)}), "name").is_err());
     }
 
     #[test]

@@ -372,6 +372,8 @@ public final class PhoneModel {
         case "phone_ask":
             guard let ask = event.ask, let link, let chosen else { return }
             reach.take(ask, from: chosen, readers: readers, mayTalk: aiToAllow.isEmpty) { _ = try? await link.report($0) }
+        case "phone_ask_over":
+            if let ask = event.ask { reach.takeBack(ask.id) }
         case "phone_approving":
             follow(event.approving ?? .off)
             await loadNeeds()
@@ -453,7 +455,7 @@ public final class PhoneModel {
         guard let link, chosen == job.computer, mayTalk() else { return }
         // Taken off first, so a second tap doesn't start it twice.
         reach.places.settle(job.id)
-        do { _ = try await link.send(job.words, session: nil, agent: job.agent == "heron" ? nil : job.agent) } catch {
+        do { try await link.start(job) } catch {
             reach.places.miss(job)
             if isCurrent(link) { problem = Self.describe(error) }
         }

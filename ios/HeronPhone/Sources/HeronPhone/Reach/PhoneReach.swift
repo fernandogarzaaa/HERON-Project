@@ -35,7 +35,7 @@ public final class PhoneReach {
         /// Who somebody is.
         case person(String)
         /// A job at a place, to check and save.
-        case job(PlaceJob, outside: Bool)
+        case job(PlaceJob)
     }
     public enum Reply: Sendable {
         case yes, no, save(PlaceJob)
@@ -53,8 +53,9 @@ public final class PhoneReach {
     @ObservationIgnored private var reply: CheckedContinuation<Reply, Never>?
     /// Questions wait for each other, so none replaces one the owner is reading.
     @ObservationIgnored private var last: Task<Void, Never>?
-    @ObservationIgnored private var waiting = 0
-    @ObservationIgnored private var computer: String?
+    /// The questions somebody still waits for, and the one being answered.
+    @ObservationIgnored private var pending: Set<String> = []
+    @ObservationIgnored private var now: String?
 
     public init(data: any PhoneData, places: PlaceJobs, settings: UserDefaults = .standard) { (self.data, self.places, self.settings) = (data, places, settings) }
 
@@ -134,7 +135,13 @@ public final class PhoneReach {
 
     /// The app goes out of sight or to another computer: whatever is on screen counts as no answer.
     func hangUp() {
-        computer = nil
+        pending = []
+        answer(.gone)
+    }
+
+    /// Nobody waits for this answer any more: nothing is asked, read or added for it.
+    func takeBack(_ id: String) {
+        guard pending.remove(id) != nil, now == id else { return }
         answer(.gone)
     }
 
@@ -142,20 +149,21 @@ public final class PhoneReach {
 
     /// Answer a question from `computer`. Nothing is read before the switch, and iOS, say yes.
     func take(_ asked: PhoneAsk, from computer: String, readers: [String], mayTalk: Bool, say: @escaping (PhoneAnswer) async -> Void) {
-        self.computer = computer
-        let before = last, queued = waiting > 0
-        waiting += 1
+        let before = last, queued = !pending.isEmpty
+        pending.insert(asked.id)
         last = Task { [weak self] in
             if queued { await say(.asking(asked.id)) }
             await before?.value
-            guard let self else { return }
-            defer { self.waiting -= 1 }
+            guard let self, self.pending.contains(asked.id) else { return }
+            self.now = asked.id
+            defer {
+                self.now = nil
+                self.pending.remove(asked.id)
+            }
             do {
-                // What came for a computer that is not on screen any more is not answered.
-                guard self.computer == computer else { throw PhoneAnswer.Why.off }
                 let text = try await self.look(asked, computer, readers, mayTalk) { await say(.asking(asked.id)) }
-                // Switched off meanwhile: it stays here.
-                guard let kind = asked.kind, self.isOn(kind, for: computer) else { throw PhoneAnswer.Why.off }
+                // Taken back or switched off meanwhile: it stays here.
+                guard self.pending.contains(asked.id), let kind = asked.kind, self.isOn(kind, for: computer) else { throw PhoneAnswer.Why.off }
                 await say(.done(asked.id, text))
             } catch { await say(.no(asked.id, error as? PhoneAnswer.Why ?? .failed)) }
         }
@@ -174,6 +182,7 @@ public final class PhoneReach {
             await wait()
             guard await data.allow(kind) else { throw PhoneAnswer.Why.blocked }
         }
+        guard pending.contains(asked.id) else { throw PhoneAnswer.Why.off }
         switch asked.what {
         case "calendar": return try await events(asked)
         case "reminders": return ReachWords.list(try await data.reminders(), none: "There are no open reminders.")
@@ -188,6 +197,8 @@ public final class PhoneReach {
         case "add_reminder":
             var new = Addition(title: asked.title ?? "", notes: asked.notes, start: PhoneTime(asked.from))
             if let when = asked.when { new.ring = .init(spot: try await spot(asked.place ?? "", computer), leaving: when == "leaving") }
+            // Finding the place took a moment.
+            guard pending.contains(asked.id) else { throw PhoneAnswer.Why.off }
             return try data.add(reminder: new)
         case "place_job": return try await propose(asked, computer, wait: wait)
         default: throw PhoneAnswer.Why.failed
@@ -212,9 +223,10 @@ public final class PhoneReach {
     private func propose(_ asked: PhoneAsk, _ computer: String, wait: () async -> Void) async throws -> String {
         // A place that isn't found opens too: the owner can look for it there.
         let found = try? await spot(asked.place ?? "", computer)
-        let draft = PlaceJob(computer: computer, agent: asked.agent ?? "heron", spot: found ?? Spot(name: asked.place ?? "", address: "", latitude: 0, longitude: 0), leaving: asked.when == "leaving", words: asked.title ?? "")
+        let draft = PlaceJob(computer: computer, agent: asked.agent ?? "heron", spot: found ?? Spot(name: asked.place ?? "", address: "", latitude: 0, longitude: 0), leaving: asked.when == "leaving", words: asked.title ?? "", outside: asked.outside ?? false)
         await wait()
-        guard case .save(let job) = await ask(.job(draft, outside: asked.outside ?? false)) else { return "The owner looked at it and did not save it. Nothing will start." }
+        guard pending.contains(asked.id) else { throw PhoneAnswer.Why.off }
+        guard case .save(let job) = await ask(.job(draft)) else { return "The owner looked at it and did not save it. Nothing will start." }
         guard await places.save(job) else { throw PhoneAnswer.Why.blocked }
         return "The owner saved it. It starts on \(job.leaving ? "leaving" : "arriving at") the place, with the words the owner saved."
     }
