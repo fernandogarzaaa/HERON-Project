@@ -58,6 +58,9 @@ mod invariants;
 pub mod kokoro;
 #[cfg(feature = "pronounce")]
 mod pronounce;
+pub mod focus;
+pub mod lake;
+pub mod levels;
 pub mod link;
 pub mod llm;
 pub mod login_broker;
@@ -117,6 +120,7 @@ mod shell_read;
 pub mod slips;
 pub mod slopguard;
 pub mod slack_bot;
+pub mod small_talk;
 pub mod snapshot;
 pub mod sources;
 pub mod sources_health;

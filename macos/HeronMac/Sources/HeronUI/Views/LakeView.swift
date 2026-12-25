@@ -1,34 +1,33 @@
 import SwiftUI
+import HeronCore
 
-/// The sky over the lake on Today. It follows the hour.
-enum LakeSky: String, CaseIterable, Sendable {
-    case dawn, day, dusk, night
-
-    static func at(hour: Int) -> LakeSky {
-        switch hour {
-        case 5..<9: .dawn
-        case 9..<17: .day
-        case 17..<21: .dusk
-        default: .night
-        }
-    }
-
-    /// The scene's colours. They stay clear of gold and violet, which mean "waiting for you" and "outside content".
+extension LakeSky {
+    /// The scene's colours: the water and the land, which the season and the weather change, and the heron.
     struct Palette: Sendable {
-        let skyTop, skyLow, sun, far, near, waterTop, waterLow, reed, bird, wing, pale, dark: Color
+        let land: LakeColors
+        let bird, wing, pale, dark: Color
+
+        var skyTop: Color { land.top }
+        var skyLow: Color { land.low }
+        var sun: Color { land.sun }
+        var far: Color { land.far }
+        var near: Color { land.near }
+        var waterTop: Color { land.waterTop }
+        var waterLow: Color { land.waterLow }
+        var reed: Color { land.reed }
     }
 
-    var palette: Palette {
-        func p(_ h: [UInt32]) -> Palette {
-            Palette(skyTop: Color(hex: h[0]), skyLow: Color(hex: h[1]), sun: Color(hex: h[2]), far: Color(hex: h[3]),
-                    near: Color(hex: h[4]), waterTop: Color(hex: h[5]), waterLow: Color(hex: h[6]), reed: Color(hex: h[7]),
-                    bird: Color(hex: h[8]), wing: Color(hex: h[9]), pale: Color(hex: h[10]), dark: Color(hex: h[11]))
+    var palette: Palette { palette(on: nil) }
+
+    func palette(on day: LakeDay?) -> Palette {
+        func p(_ bird: UInt32, _ wing: UInt32, _ pale: UInt32, _ dark: UInt32) -> Palette {
+            Palette(land: LakeColors(sky: self, day: day), bird: Color(hex: bird), wing: Color(hex: wing), pale: Color(hex: pale), dark: Color(hex: dark))
         }
         return switch self {
-        case .dawn: p([0x8FB2D6, 0xF8D5C6, 0xFFF3EC, 0xB9A6A8, 0x7B828F, 0xDDB9B0, 0x6C8CA8, 0x4A5F55, 0x5B6B7D, 0x435264, 0xEEF3F6, 0x22303C])
-        case .day: p([0xA9CDEB, 0xE6F1F8, 0xFFFFFF, 0x9DB9C6, 0x6E93A0, 0x8FBAD0, 0x4F86A6, 0x3F6650, 0x5E7486, 0x465B6D, 0xEEF3F6, 0x22303C])
-        case .dusk: p([0x2F4A73, 0xE79A84, 0xFFDCCB, 0x6F6478, 0x3E4A60, 0xC08078, 0x2C4468, 0x22362F, 0x33445A, 0x243347, 0xC9D2DC, 0x131D29])
-        case .night: p([0x0B1830, 0x24466B, 0xE9F1F8, 0x1D3550, 0x132740, 0x234768, 0x0C1C34, 0x0B1A22, 0x6E88A0, 0x4F6A84, 0xC5D4E1, 0x0A1420])
+        case .dawn: p(0x5B6B7D, 0x435264, 0xEEF3F6, 0x22303C)
+        case .day: p(0x5E7486, 0x465B6D, 0xEEF3F6, 0x22303C)
+        case .dusk: p(0x33445A, 0x243347, 0xC9D2DC, 0x131D29)
+        case .night: p(0x6E88A0, 0x4F6A84, 0xC5D4E1, 0x0A1420)
         }
     }
 
@@ -141,13 +140,16 @@ enum LakeGeometry {
     static func isWater(_ p: CGPoint) -> Bool { p.y > waterline }
 }
 
-/// The lake at the top of Today: a heron in the water under a sky that follows the hour. It is decoration, so it is
+/// The lake at the top of Today: a heron in the water under a sky that follows the hour, with the season, the weather and
+/// the visitors of the owner's day once the core has told them. It is decoration, so it is
 /// hidden from VoiceOver; everything it hints at is said in words below it. Reduce Motion draws it still.
 struct LakeView: View {
     let scene: LakeScene
     let hour: Int
     /// Something waits for the owner: the rings at the heron's legs are gold.
     let waiting: Bool
+    /// nil: the plain lake of the hour.
+    var day: LakeDay?
     @Environment(\.heronTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.heronSnapshotMode) private var snapshotMode
@@ -156,10 +158,20 @@ struct LakeView: View {
     private var still: Bool { reduceMotion || snapshotMode }
 
     var body: some View {
+        // A wide window gives it more height, so filling the width doesn't cut off the heron's head.
+        Color.clear
+            .aspectRatio(4.4, contentMode: .fit)
+            .frame(maxWidth: .infinity, minHeight: 180, maxHeight: 300)
+            .overlay { picture }
+            .clipShape(RoundedRectangle(cornerRadius: Radius.sheet, style: .continuous))
+            .accessibilityHidden(true)
+    }
+
+    private var picture: some View {
         GeometryReader { geo in
             // Paused behind other windows, so it costs nothing while nobody looks.
             TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: still || controlActive == .inactive)) { context in
-                let painter = LakePainter(palette: LakeSky.at(hour: hour).palette, hour: hour, now: context.date, still: still,
+                let painter = TodayLakePainter(palette: LakeSky.at(hour: hour).palette(on: day), day: day, hour: hour, now: context.date, still: still,
                                           rings: still ? [] : scene.rings, lookedAt: scene.lookedAt, caughtAt: scene.caughtAt,
                                           legRing: waiting ? theme.waitingMark : Color.white)
                 Canvas { ctx, size in painter.draw(ctx, size) }
@@ -172,15 +184,13 @@ struct LakeView: View {
                 if !still { scene.tap(at: LakeGeometry.scenePoint(p, in: geo.size)) }
             }
         }
-        .frame(height: 180)
-        .clipShape(RoundedRectangle(cornerRadius: Radius.sheet, style: .continuous))
-        .accessibilityHidden(true)
     }
 }
 
 /// Draws one frame. Everything is a function of the time, so a frame can be drawn for any moment.
-struct LakePainter {
+struct TodayLakePainter {
     let palette: LakeSky.Palette
+    var day: LakeDay?
     let hour: Int
     let now: Date
     let still: Bool
@@ -195,6 +205,7 @@ struct LakePainter {
 
     private var t: Double { still ? 0 : now.timeIntervalSinceReferenceDate }
     private var sky: LakeSky { LakeSky.at(hour: hour) }
+    private var life: LakeLife? { day.map { LakeLife(sky: sky, day: $0, t: still ? 0 : t.truncatingRemainder(dividingBy: 100_000)) } }
 
     /// Back and forth between -1 and 1 over `period` seconds.
     private func wave(_ period: Double, _ offset: Double = 0) -> Double { sin(2 * .pi * (t + offset) / period) }
@@ -204,15 +215,22 @@ struct LakePainter {
         let s = LakeGeometry.scale(for: size), o = LakeGeometry.origin(for: size)
         ctx.translateBy(x: o.x, y: o.y)
         ctx.scaleBy(x: s, y: s)
+        let life = self.life, above = CGSize(width: LakeGeometry.size.width, height: LakeGeometry.waterline)
         // Drawn large, the lake grows but its stars stay small.
-        drawSky(ctx, starScale: min(1, 1.4 / s))
+        drawSky(ctx, life, starScale: min(1, 1.4 / s))
+        life?.drawSky(ctx, in: above, places: .wide)
         drawHills(ctx)
+        life?.drawSnowOnHills(ctx)
         drawWater(ctx)
+        life?.drawWater(ctx, places: .wide)
         drawRings(ctx)
+        life?.drawRod(ctx, at: LakeGeometry.feet)
         if showsHeron { drawHeron(ctx) }
-        guard showsReeds else { return }
-        drawReeds(ctx, x: 812, count: 9, offset: 0)
-        drawReeds(ctx, x: 20, count: 6, offset: 3)
+        if showsReeds {
+            drawReeds(ctx, x: 812, count: 9, offset: 0)
+            drawReeds(ctx, x: 20, count: 6, offset: 3)
+        }
+        life?.drawAir(ctx, in: LakeGeometry.size, line: LakeGeometry.waterline, scale: 1)
     }
 
     private func gradient(_ a: Color, _ b: Color, from: Double, to: Double) -> GraphicsContext.Shading {
@@ -221,7 +239,7 @@ struct LakePainter {
 
     private func disc(_ c: CGPoint, _ r: Double) -> Path { Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)) }
 
-    private func drawSky(_ ctx: GraphicsContext, starScale: Double) {
+    private func drawSky(_ ctx: GraphicsContext, _ life: LakeLife?, starScale: Double) {
         ctx.fill(Path(CGRect(x: 0, y: 0, width: 900, height: 150)), with: gradient(palette.skyTop, palette.skyLow, from: 0, to: 150))
         if sky == .night {
             let stars: [(Double, Double)] = [(60, 30), (130, 62), (190, 34), (340, 40), (402, 74), (470, 30), (548, 52), (720, 34), (792, 60), (860, 38)]
@@ -231,9 +249,11 @@ struct LakePainter {
             }
         }
         let sun = LakeSky.sunPosition(hour: hour)
-        ctx.fill(disc(sun, 34), with: .color(palette.sun.opacity(0.22)))
-        ctx.fill(disc(sun, 19), with: .color(palette.sun))
-        if sky != .night {
+        let shine = life?.sunshine ?? 1
+        ctx.fill(disc(sun, 34), with: .color(palette.sun.opacity(0.22 * shine)))
+        ctx.fill(disc(sun, 19), with: .color(palette.sun.opacity(shine)))
+        // A day brings its own clouds.
+        if sky != .night, life == nil {
             let drift = 35 * wave(180)
             cloud(ctx, x: 300 + drift, y: 62, scale: 1, opacity: 0.55)
             cloud(ctx, x: 96 + drift, y: 88, scale: 0.72, opacity: 0.4)

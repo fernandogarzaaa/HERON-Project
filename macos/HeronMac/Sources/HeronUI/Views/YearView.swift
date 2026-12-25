@@ -209,7 +209,7 @@ struct YearPoster: View {
     var body: some View {
         ZStack(alignment: .top) {
             Canvas { ctx, size in
-                LakePainter(palette: LakeSky.night.palette, hour: 23, now: Date(timeIntervalSinceReferenceDate: 0), still: true, rings: [],
+                TodayLakePainter(palette: LakeSky.night.palette, hour: 23, now: Date(timeIntervalSinceReferenceDate: 0), still: true, rings: [],
                             lookedAt: nil, caughtAt: nil, legRing: .white, showsHeron: false, showsReeds: false).draw(ctx, size)
                 for star in Self.stars {
                     ctx.fill(Path(ellipseIn: CGRect(x: star.x - star.r, y: star.y - star.r, width: star.r * 2, height: star.r * 2)),
