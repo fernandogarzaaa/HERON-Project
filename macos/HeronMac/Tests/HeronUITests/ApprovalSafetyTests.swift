@@ -2,7 +2,7 @@ import XCTest
 import HeronCore
 @testable import HeronUI
 
-/// The approval card says what the action really is, and no key allows it.
+/// The approval card says what the action really is, and Return allows nothing.
 final class ApprovalSafetyTests: XCTestCase {
     private func request(_ tool: String, _ risk: String, summary: String = "x", detail: String = "", tainted: Bool = false) -> ApprovalRequest {
         ApprovalRequest(id: "a", tool: tool, summary: summary, risk: risk, detail: detail, alwaysRule: nil, canAlways: false,
