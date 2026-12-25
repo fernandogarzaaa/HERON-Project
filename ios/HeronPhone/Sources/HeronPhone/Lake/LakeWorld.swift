@@ -84,6 +84,7 @@ final class LakeWorld {
     private var props: [Prop] = []
     let heron: LakeCharacter
     private var mates: [Mate] = []
+    private let boats: LakeBoats
     private var heronMood = LakeMood.idle
     private(set) var time: Float = 0
 
@@ -129,6 +130,7 @@ final class LakeWorld {
         AvatarCharacter.light(scene)
         shine = scene.lightingEnvironment.intensity
         gold = Self.ringNode(OfficeColor(0xEDB92B), inner: 0.94)
+        boats = LakeBoats(in: scene)
         scene.background.contents = UIColor.clear
         key.castsShadow = true
         key.shadowMode = .forward
@@ -327,6 +329,15 @@ final class LakeWorld {
         }
     }
 
+    /// The pages the owner keeps, as paper boats.
+    func float(_ pages: [LakeBoat]) {
+        for at in boats.show(pages, night: sky == .night) { ring(at.x, at.y, 0.7, life: 1.6) }
+        isStale = true
+    }
+
+    /// The boats on the water, by name.
+    var afloat: [String] { boats.here.map(\.name) }
+
     private func home(_ slot: Int, night: Bool) -> SCNNode {
         let spot = slots[slot], home = LakeProps.home(spot.home, in: place.scene, night: night)
         home.simdPosition = SIMD3(spot.at.x, Self.water, spot.at.y)
@@ -473,12 +484,17 @@ final class LakeWorld {
 
     /// Where someone is on the screen, `up` above their feet.
     func spot(_ id: String, up: Float) -> CGPoint {
+        if let boat = boats.place(id, water: Self.water) { return project(boat + SIMD3(0, up, 0)) }
         guard let mate = mates.first(where: { $0.bot.id == id }) else { return project(SIMD3(0, up, 0)) }
         return project(feet(mate) + SIMD3(0, up, 0))
     }
 
-    /// Who is under a finger.
+    /// Who is under a finger, or which boat.
     func who(at point: CGPoint) -> String? {
+        for name in afloat {
+            let boat = spot(name, up: 0.16)
+            if hypot(boat.x - point.x, boat.y - point.y) < max(30, abs(spot(name, up: 0.42).y - boat.y)) { return name }
+        }
         let everyone = mates.map(\.bot.id) + ["heron"]
         let near = everyone.map { id -> (String, CGFloat) in
             let middle = spot(id, up: id == "heron" ? 1 : 0.8), top = spot(id, up: 1.4)
@@ -549,6 +565,7 @@ final class LakeWorld {
         for one in due { one.what() }
         moveCamera(dt)
         moveCharacters(dt, clock)
+        boats.step(dt, time: time, water: Self.water, still: still)
         moveProps()
         if !still {
             moveWater(dt)

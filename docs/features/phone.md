@@ -26,6 +26,18 @@ what it is really doing: at work, waiting for you, or at rest. Tap one to see it
 - Allowing or refusing something earns nothing, and a day without jobs loses nothing.
 - Vibration can be switched off in Settings, and with Reduce Motion the lake is calm.
 
+## Little pages
+
+Say "a checklist for the trip" under Your pages (in the catch book) and Heron makes it: a list to tick off, a plan,
+or a designed page. The ones you keep float on the lake as paper boats, the newest two of them, and a tap opens one.
+
+- Tick lines, change them, or add your own. What you do is kept on the computer, and shows at the Mac too. If Heron
+  changed the page meanwhile, both changes stay. Without a connection your ticks wait on the open app.
+- "Tell Heron what to change" and "Keep it up to date" are ordinary messages to Heron, in the words you can read in
+  the conversation. A repeating job asks for your yes before it starts.
+- A designed page runs no code and loads nothing. Its links show where they go and ask first.
+- Renaming, earlier versions, exporting and deleting are done at the Mac. See [artifacts.md](artifacts.md).
+
 ## Several bots in one chat
 
 Tap "Bring bots together" on the lake, pick two to four of Heron and your agents, and say what they should do.
@@ -291,8 +303,11 @@ such an answer given there doesn't answer a question from a phone's own conversa
 ### Allowing with Face ID
 
 The iPhone makes a key in its Secure Enclave that works only after Face ID and never leaves it. The six numbers
-are taken from that key, this computer's certificate and the phone's id, so typing them at the Mac says that this
-key is yours. They wait five minutes and take three tries.
+are taken from that key, this computer's certificate, the phone's id and a random value Heron draws once it has the
+key, so typing them at the Mac says that this key is yours. They wait five minutes and take three tries, and a phone
+can offer five keys in that time. A phone or a Mac from before this
+says that it needs an update. A phone that is already set up stays so.
+When you make new numbers, the key before goes on counting until the new one is on. The iPhone keeps both until then.
 
 For each question Heron draws up a card with the whole call: what Heron says it does, every argument, the folder, the file it would touch,
 who asked, and a plain sentence for what came from outside and for what it deletes, installs or sends. The
@@ -327,8 +342,11 @@ certificate changes, pair again. `[server] bind` is not needed and stays as it i
 
 | Route, at the phone's door | What it does |
 |---|---|
-| `POST /api/phone/approve-key` | The phone's public key (`public`) and a signature made with it (`proof`). It then waits for its six numbers. |
-| `POST /api/chat` | A message, as at the Mac. With the header `idempotency-key`, a message that is sent again is done once. Heron remembers it for eight days, also over a restart. In a team's chat the name is not kept. |
+| `POST /api/phone/approve-key` | The phone's public key (`public`) and a signature made with it (`proof`), with `"salted": true`. It then waits for its six numbers, which are made with the `salt` in the answer. `GET /api/phone` has it too while the key waits (`approve_salt`), and says which public key is on or waits (`approve_key`). |
+| `GET /api/artifacts`, `GET /api/artifacts/{id}` | The pages, each with how much of it is ticked off, and one of them to read. |
+| `POST /api/artifacts/{id}` | `{"base", "content"}`: a tracker or document as the owner changed it. 409 when `base` is no longer the current version. |
+| `POST /api/artifacts/{id}/pin` | `{"pinned"}`: keep it on the lake or not. |
+| `POST /api/chat` | A message, as at the Mac. With the header `idempotency-key`, a message that is sent again is done once. Heron remembers it for eight days, also over a restart. |
 | `POST /api/approvals/ask-yes` | `{"kind": "live", "parked" or "job", "id"}` gives the card to sign, as base64 of its JSON bytes. |
 | `POST /api/phone/answer` | `{"id", "state"}` answers a `phone_ask` event: `asking` while the owner decides, `done` with `text`, or `no` with `why` (`off`, `blocked`, `unknown`, `failed`). |
 | `POST /api/approvals/yes` | `{"nonce", "signature"}`, over `heron-approve-v1`, a zero byte and the card's bytes. |

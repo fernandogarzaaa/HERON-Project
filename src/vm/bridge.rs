@@ -261,11 +261,12 @@ impl VmBridge {
     }
 
     /// The next request for the host. Only one, because it does them one after the other, and the ones
-    /// behind it may be called off in the meantime. A request that nobody waits for any more is dropped.
+    /// behind it may be called off in the meantime. A request that nobody waits for any more is dropped,
+    /// and one that a host has taken is not given out again: it may have been done.
     pub fn pending(&self) -> Vec<VmRequest> {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.pending.retain(|waiter| !waiter.tx.is_closed());
-        let next = inner.pending.first_mut();
+        let next = inner.pending.iter_mut().find(|waiter| waiter.until.is_none());
         next.map(|waiter| {
             waiter.until = Some(Instant::now() + allowed(&waiter.request));
             waiter.request.clone()
@@ -458,6 +459,35 @@ mod tests {
         assert!(bridge.pending().is_empty(), "what was called off is not run");
         bridge.inner.lock().unwrap().last_hello = None;
         assert!(!bridge.host_live());
+    }
+
+    #[tokio::test]
+    async fn a_request_the_host_took_is_not_given_out_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, workspace) = (dir.path().join("home"), dir.path().join("ws"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&workspace).unwrap();
+        let bridge = attach(&home, &workspace, EventBus::new());
+        bridge.hello();
+        let ask = |command: &str| {
+            let (bridge, command) = (bridge.clone(), command.to_string());
+            tokio::spawn(async move {
+                let mut request = VmRequest::named("exec", "linux");
+                (request.command, request.timeout_secs) = (command, 1);
+                bridge.dispatch(request).await
+            })
+        };
+        let first = ask("make release");
+        assert_eq!(bridge.next_within(Duration::from_secs(5)).await[0].command, "make release");
+        // Its result got lost, and the host asks for more.
+        assert!(bridge.pending().is_empty());
+        let second = ask("ls");
+        let next = bridge.next_within(Duration::from_secs(5)).await.pop().unwrap();
+        assert_eq!(next.command, "ls");
+        bridge.complete(serde_json::from_value(json!({"id": next.id, "ok": true})).unwrap());
+        assert!(second.await.unwrap().is_ok());
+        let gone = tokio::time::timeout(Duration::from_secs(10), first).await.expect("asking again gives it no more time");
+        assert!(gone.unwrap().unwrap_err().to_string().contains("did not answer"));
     }
 
     #[tokio::test]

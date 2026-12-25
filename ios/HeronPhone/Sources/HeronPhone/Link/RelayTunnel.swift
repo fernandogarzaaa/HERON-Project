@@ -26,6 +26,9 @@ final class RelayTunnel: @unchecked Sendable {
     convenience init(_ relay: Relay) { self.init(way: Self.request(relay)) }
     init(way: URLRequest) { self.way = way }
 
+    /// A session stays in memory until it is told to end.
+    deinit { session.invalidateAndCancel() }
+
     /// When the relay carries something again, if it said that it is full for today.
     var fullUntil: Date? { queue.sync { full.flatMap { $0 > .now ? $0 : nil } } }
 
@@ -55,8 +58,9 @@ final class RelayTunnel: @unchecked Sendable {
                         guard let self, self.listener === door else { return }
                         switch state {
                         case .ready: self.tell(.success(Int(door.port?.rawValue ?? 0)))
-                        case .failed(let why):
+                        case .failed(let why), .waiting(let why):
                             // iOS closes it while the app sleeps. The next request opens a new one.
+                            door.cancel()
                             self.listener = nil
                             self.tell(.failure(why))
                         default: break

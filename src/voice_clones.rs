@@ -434,7 +434,9 @@ pub(crate) mod tests {
             assert!(was_read(page, "Ana", &page.text.replace(page.words[0], "something")));
             assert!(!was_read(page, "Ana", &page.text.replace(page.words[0], "something").replace(page.words[1], "else")));
         }
-        assert!(!was_read(&a[0], "Ana", &b[0].text), "yesterday's recording");
+        // By chance two texts share three of their four words once in 500 times, so this looks for two that don't.
+        let other = std::iter::repeat_with(|| pages("Ana", true).remove(0)).find(|p| a[0].words.iter().filter(|w| p.words.contains(w)).count() < 3).unwrap();
+        assert!(!was_read(&a[0], "Ana", &other.text), "yesterday's recording");
         let all: std::collections::HashSet<_> = WORDS.iter().collect();
         assert_eq!(all.len(), WORDS.len());
         // A name that is spelled another way does not stand in the way.

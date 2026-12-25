@@ -587,6 +587,7 @@ public final class AppModel {
             if let run = event.runID { call.ended(run: run) }
         case .toolEnd(_, let name, true, _) where ["create_artifact", "update_artifact"].contains(name):
             Task { await artifacts.refresh() }
+        case .artifactChanged: Task { await artifacts.refresh() }
         case .teamSaid(_, let speaker, let text):
             if settings.readRepliesAloud, !link.isLocked, event.sessionID == chat.currentSessionID { audio.enqueue(text, agent: speaker) }
         case .done(let text, _, _): replyFinished(event, text: text)

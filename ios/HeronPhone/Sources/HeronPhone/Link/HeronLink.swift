@@ -12,7 +12,8 @@ public protocol HeronLink: Sendable {
     func needs() async throws -> [Need]
     func answer(_ need: Need, allow: Bool) async throws
     /// Offer the computer the key this phone will sign with. It counts once the six digits are typed there.
-    func offer(_ key: SigningKey) async throws
+    /// Returns the salt for those digits.
+    func offer(_ key: SigningKey) async throws -> Data
     /// The exact action behind a need, to show and to sign.
     func card(for need: Need) async throws -> ApprovalCard
     /// Send the signed yes. It works once.
@@ -69,6 +70,13 @@ public protocol HeronLink: Sendable {
     /// Start a job at a place, as a conversation of its own.
     func start(_ job: PlaceJob) async throws
     func stop(_ session: String) async throws
+    /// What Heron made and keeps, the last changed first.
+    func pages() async throws -> [LittlePage]
+    func page(_ id: Int) async throws -> PageReading
+    /// Save the owner's change over the version it was made on, and get the new one's number.
+    func change(page id: Int, base: Int, content: String) async throws -> Int
+    /// Keep a page on the lake, or take it off.
+    func keep(page id: Int, _ kept: Bool) async throws
     /// The call from an agent that rings now.
     func ringing() async throws -> Ringing?
     /// Take a call or put it away. Only the first device that does so gets through.
@@ -119,6 +127,8 @@ public enum LinkError: LocalizedError, Equatable {
     /// The computer removed this phone.
     case notPaired(String)
     case busy
+    /// A page was changed by Heron or on another device since it was read.
+    case changed
     case refused(String)
 
     static let tooOld = LinkError.refused("Update Heron on your computer to do this from here.")
@@ -129,6 +139,7 @@ public enum LinkError: LocalizedError, Equatable {
         case .relayFull(let until): "Heron's free connection is full for today. It works again at \(until.formatted(date: .omitted, time: .shortened)). On the same Wi-Fi as your computer, Heron still works."
         case .notPaired(let why), .refused(let why): why
         case .busy: "Heron is still replying in this conversation. Stop it first, or wait."
+        case .changed: "This page changed while you wrote on it. Look at it again."
         }
     }
 }
@@ -256,6 +267,7 @@ public actor ComputerLink: HeronLink {
         let why = (try? Wire.decode(Refusal.self, body))?.error
         switch status {
         case 401: throw LinkError.notPaired(why ?? "This phone is not paired with this computer.")
+        case 409 where response.url?.path.hasPrefix("/api/artifacts/") == true: throw LinkError.changed
         case 409: throw response.url?.path == "/api/chat" ? LinkError.busy : LinkError.refused(why ?? "This changed. Look at it again.")
         case 428: throw LinkError.refused("Open Heron on your computer and read its notice first.")
         default: throw LinkError.refused(why ?? "Your computer answered with an error (\(status)).")
@@ -345,8 +357,13 @@ public actor ComputerLink: HeronLink {
         throw LinkError.unreachable
     }
 
-    public func offer(_ key: SigningKey) async throws {
-        _ = try await call("/phone/approve-key", body: JSONEncoder().encode(["public": key.publicKey.base64EncodedString(), "proof": key.proof.base64EncodedString()]))
+    private struct NewKey: Encodable { var `public`: Data; var proof: Data; var salted = true }
+    private struct Offered: Decodable { var salt: Data? }
+
+    public func offer(_ key: SigningKey) async throws -> Data {
+        let answer = try await call("/phone/approve-key", body: JSONEncoder().encode(NewKey(public: key.publicKey, proof: key.proof)))
+        guard let salt = try Wire.decode(Offered.self, answer).salt else { throw LinkError.refused("Update Heron on your computer first, then set this up.") }
+        return salt
     }
 
     private struct LiveAsk: Encodable { var kind = "live"; var id: String }
@@ -421,7 +438,13 @@ public actor ComputerLink: HeronLink {
 
     func sound(_ query: [URLQueryItem]) async throws -> Data? {
         let request = Self.request(try await address(), "/voice/speak", query: query, key: computer.key)
-        let (data, response) = try await session.data(for: request)
+        let (data, response): (Data, URLResponse)
+        do { (data, response) = try await session.data(for: request) } catch let e as URLError {
+            if e.code == .cancelled { throw CancellationError() }
+            good = nil
+            throw LinkError.unreachable
+        }
+        if (response as? HTTPURLResponse)?.statusCode == 401 { try Self.check(response, data) }
         // 503: no voice is installed there, or the chosen one is the Mac's own.
         return (response as? HTTPURLResponse)?.statusCode == 200 ? data : nil
     }
@@ -441,6 +464,19 @@ public actor ComputerLink: HeronLink {
     }
 
     public func stop(_ session: String) async throws { _ = try await call("/cancel", body: JSONEncoder().encode(["session_id": session])) }
+
+    private struct Shelf: Decodable { var artifacts: [LittlePage] }
+    private struct Change: Encodable { var base: Int; var content: String }
+    private struct Changed: Decodable { var version: Int }
+
+    public func pages() async throws -> [LittlePage] { try await get(Shelf.self, "/artifacts").artifacts }
+    public func page(_ id: Int) async throws -> PageReading { try await get(PageReading.self, "/artifacts/\(id)") }
+
+    public func change(page id: Int, base: Int, content: String) async throws -> Int {
+        try Wire.decode(Changed.self, try await call("/artifacts/\(id)", body: JSONEncoder().encode(Change(base: base, content: content)))).version
+    }
+
+    public func keep(page id: Int, _ kept: Bool) async throws { _ = try await call("/artifacts/\(id)/pin", body: JSONEncoder().encode(["pinned": kept])) }
 
     public func ringing() async throws -> Ringing? { try await get(Ringing?.self, "/ring") }
 

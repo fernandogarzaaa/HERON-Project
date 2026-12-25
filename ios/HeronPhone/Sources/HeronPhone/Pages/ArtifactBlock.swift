@@ -1,0 +1,1 @@
+../../../../../macos/HeronMac/Sources/HeronUI/Support/ArtifactBlock.swift

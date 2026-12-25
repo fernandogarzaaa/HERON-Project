@@ -14,7 +14,7 @@ const FIRST_PORT: u16 = if cfg!(test) { 0 } else { 7879 };
 /// app's own work orders (computer use, virtual machines, speech) are not among them.
 const PHONE_EVENTS: &[&str] = &[
     "text", "tool_start", "tool_end", "call_card", "notice", "message_taken", "model", "usage", "session", "run_end", "done", "error", "cancelled", "waiting", "approval", "approval_resolved", "approval_parked", "learned", "notification", "team_message",
-    "team_said", "team_tasks", "team_turn", "agent_voice", "phone_paired", "phone_removed", "phone_approving", "ring", "ring_end",
+    "team_said", "team_tasks", "team_turn", "agent_voice", "artifact_changed", "phone_paired", "phone_removed", "phone_approving", "ring", "ring_end",
 ];
 
 struct Open {
@@ -320,6 +320,7 @@ fn router(st: Arc<super::ServerState>) -> Router {
         .route("/approvals/ask-yes", post(super::signed::ask_yes))
         .route("/approvals/yes", post(super::signed::yes))
         .route("/approve", post(approve))
+        .merge(super::artifacts::phone_routes())
         .layer(middleware::from_fn_with_state(st.clone(), only_paired));
     let pairing = Router::new().route("/pair", post(pair)).layer(axum::extract::DefaultBodyLimit::max(4096));
     Router::new().nest("/api", paired.merge(pairing)).layer(middleware::from_fn(no_web_pages)).with_state(st)
@@ -373,7 +374,7 @@ async fn pair(State(st): super::S, Json(b): Json<PairBody>) -> super::ApiResult 
 
 /// Who the phone reached, and every address it may use next time.
 async fn hello(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>) -> super::ApiResult {
-    Ok(Json(json!({"computer": phones::computer_name(), "version": env!("CARGO_PKG_VERSION"), "hosts": hosts(&st), "phone": phone_json(&phone), "approving": phone.approving(crate::util::now_ts()), "marks_outside": true, "ready": !crate::risk_notice::blocks(&st.app.store), "push_relay": super::phone_push::relay(&st.app.cfg()).map(String::from), "relay": super::phone_away::way(&st, &phone.id),
+    Ok(Json(json!({"computer": phones::computer_name(), "version": env!("CARGO_PKG_VERSION"), "hosts": hosts(&st), "phone": phone_json(&phone), "approving": phone.approving(crate::util::now_ts()), "approve_salt": phone.salt(crate::util::now_ts()), "approve_key": phone.key_now(crate::util::now_ts()), "marks_outside": true, "ready": !crate::risk_notice::blocks(&st.app.store), "push_relay": super::phone_push::relay(&st.app.cfg()).map(String::from), "relay": super::phone_away::way(&st, &phone.id),
         "ai": crate::accounts::companies(&st.app.store, &st.app.cfg())?})))
 }
 
@@ -690,13 +691,13 @@ pub(super) mod tests {
     async fn the_door_serves_a_paired_phone_and_only_what_is_meant_for_one() {
         let mac = mac(vec![], |_| {}).await;
         let phone = mac.pair().await;
-        for path in ["/phone", "/teams", "/today", "/office", "/jobs/finished", "/jobs", "/quiet-hours", "/ask-rules", "/looks", "/place", "/team/starters", "/team/models", "/voices", "/voices/packs", "/voices/chosen", "/voices/clones", "/sessions", "/approvals", "/approvals/live"] {
+        for path in ["/phone", "/teams", "/today", "/office", "/jobs/finished", "/jobs", "/quiet-hours", "/ask-rules", "/looks", "/place", "/team/starters", "/team/models", "/voices", "/voices/packs", "/voices/chosen", "/voices/clones", "/sessions", "/approvals", "/approvals/live", "/artifacts"] {
             assert_eq!(phone.send("GET", path, Value::Null).await.status(), 200, "{path}");
             for key in ["", "mac-token", "x"] {
                 assert_eq!(mac.call("GET", path, key, Value::Null).await.status(), 401, "{path} with {key:?}");
             }
         }
-        for (method, path) in [("GET", "/settings"), ("POST", "/settings"), ("POST", "/mode"), ("GET", "/grants"), ("GET", "/phones"), ("POST", "/phones/pair"), ("DELETE", "/phones/x"), ("GET", "/agents"), ("POST", "/agents"), ("POST", "/agents/x"), ("DELETE", "/agents/x"), ("DELETE", "/team/bots/x"), ("POST", "/team/bots/x"), ("POST", "/team/models"), ("POST", "/team/models/x"), ("DELETE", "/team/models/x"), ("GET", "/accounts"), ("POST", "/accounts"), ("POST", "/accounts/x"), ("POST", "/accounts/x/login"), ("POST", "/tasks"), ("POST", "/schedules"), ("GET", "/logins"), ("POST", "/sessions/x"), ("DELETE", "/sessions/x"), ("POST", "/undo"), ("GET", "/audit"), ("DELETE", "/ask-rules"), ("DELETE", "/jobs/1"), ("GET", "/jobs/1"), ("GET", "/nevers"), ("POST", "/unrestricted")] {
+        for (method, path) in [("GET", "/settings"), ("POST", "/settings"), ("POST", "/mode"), ("GET", "/grants"), ("GET", "/phones"), ("POST", "/phones/pair"), ("DELETE", "/phones/x"), ("GET", "/agents"), ("POST", "/agents"), ("POST", "/agents/x"), ("DELETE", "/agents/x"), ("DELETE", "/team/bots/x"), ("POST", "/team/bots/x"), ("POST", "/team/models"), ("POST", "/team/models/x"), ("DELETE", "/team/models/x"), ("GET", "/accounts"), ("POST", "/accounts"), ("POST", "/accounts/x"), ("POST", "/accounts/x/login"), ("POST", "/tasks"), ("POST", "/schedules"), ("GET", "/logins"), ("POST", "/sessions/x"), ("DELETE", "/sessions/x"), ("POST", "/undo"), ("GET", "/audit"), ("DELETE", "/ask-rules"), ("DELETE", "/jobs/1"), ("GET", "/jobs/1"), ("GET", "/nevers"), ("POST", "/unrestricted"), ("DELETE", "/artifacts/1"), ("POST", "/artifacts/1/restore"), ("GET", "/artifacts/1/export")] {
             let status = phone.send(method, path, if method == "GET" { Value::Null } else { json!({}) }).await.status().as_u16();
             assert!(status == 404 || status == 405, "{method} {path} answered {status}");
         }
@@ -755,6 +756,25 @@ pub(super) mod tests {
         assert!(sent_to(store, &name).unwrap().is_some());
         note_sent(store, "phone-sent:x:later", "s", later + 60).unwrap();
         assert_eq!(store.kv_with_prefix(SENT).unwrap().len(), 1);
+    }
+
+    /// The same in a team's chat, where the message is written into a conversation that is there already.
+    #[tokio::test]
+    async fn a_message_to_a_team_sent_again_is_not_done_twice() {
+        let mac = team_mac(vec![Message::assistant(FINISH), Message::assistant(FINISH), Message::assistant(FINISH), Message::assistant(FINISH)]).await;
+        let phone = mac.pair().await;
+        let made = phone.json("POST", "/teams", json!({"goal": "Go", "agents": ["willow", "pip"]})).await;
+        let chat = made["session_id"].as_str().unwrap();
+        stopped(&phone, chat).await;
+        for _ in 0..2 {
+            let answer = mac.web.post(format!("{}/chat", mac.base)).header("x-heron-token", &phone.key).header(MESSAGE_NAME, "m1").json(&json!({"message": "and the tests", "session_id": chat})).send().await.unwrap();
+            assert_eq!(answer.status(), 200);
+            let text = answer.text().await.unwrap();
+            assert!(text.contains(chat), "it says where the message went: {text}");
+            stopped(&phone, chat).await;
+        }
+        let said = mac.st.app.store.load_messages(chat).unwrap();
+        assert_eq!(said.iter().filter(|m| m.role == "user" && m.content.as_deref().is_some_and(|c| c.contains("and the tests"))).count(), 1);
     }
 
     /// The same address and the same key work after Heron restarts.
@@ -1328,6 +1348,33 @@ pub(super) mod tests {
         phone.json("POST", &format!("/approvals/{file}"), json!({"action": "approve", "card": card})).await;
         assert!(mac.st.app.workspace.join("later.txt").exists());
         assert_eq!(phone.json("POST", &format!("/approvals/{command}"), json!({"action": "dismiss"})).await["dismissed"], true);
+    }
+
+    #[tokio::test]
+    async fn a_phone_ticks_off_and_keeps_what_heron_made_and_nothing_more() {
+        let mac = mac(vec![], |_| {}).await;
+        let phone = mac.pair().await;
+        let make = |kind: &str, content: &str| {
+            let draft = crate::store::artifacts::Draft { title: "Trip", content, preview: "p", outside: true, secret: false, by_owner: false, run_id: "" };
+            mac.st.app.store.create_artifact(kind, "s", None, &draft).unwrap()
+        };
+        let (plan, page) = (make("document", "- [ ] Castle\n- [x] Tram"), make("page", "<a href=\"https://example.com\">x</a>"));
+        let mut stream = phone.send("GET", "/events", Value::Null).await;
+        let listed = phone.json("GET", "/artifacts", Value::Null).await;
+        let first = listed["artifacts"].as_array().unwrap().iter().find(|a| a["id"] == plan).unwrap();
+        assert_eq!((&first["ticks"], &first["outside"]), (&json!({"done": 1, "of": 2}), &json!(true)));
+        let path = format!("/artifacts/{plan}");
+        assert_eq!(phone.json("POST", &path, json!({"base": 1, "content": "- [x] Castle\n- [x] Tram"})).await["version"], 2);
+        let told = String::from_utf8(stream.chunk().await.unwrap().unwrap().to_vec()).unwrap();
+        assert!(told.contains("artifact_changed") && !told.contains("Castle"), "{told}");
+        assert_eq!(phone.json("GET", &path, Value::Null).await["content"], "- [x] Castle\n- [x] Tram");
+        assert_eq!(phone.send("POST", &path, json!({"base": 1, "content": "x"})).await.status(), 409);
+        assert_eq!(phone.send("POST", &path, json!({"base": 2, "content": "x", "title": "Mine"})).await.status(), 422, "the title is changed at the Mac");
+        assert_eq!(phone.json("POST", &format!("{path}/pin"), json!({"pinned": true})).await["pinned"], true);
+        let shown = phone.json("GET", &format!("/artifacts/{page}"), Value::Null).await;
+        assert!(shown["content"].as_str().unwrap().contains("heron-page-link:0") && shown["links"][0] == "https://example.com/", "a page comes made safe: {shown}");
+        assert_eq!(phone.send("POST", &format!("/artifacts/{page}"), json!({"base": 1, "content": "<p>y</p>"})).await.status(), 400);
+        assert_eq!(phone.send("GET", "/artifacts/99", Value::Null).await.status(), 404);
     }
 
     #[tokio::test]
