@@ -436,6 +436,8 @@ fn proactive_deny_rules(existing: &[String]) -> Vec<String> {
     deny.push("mcp__*:*".to_string());
     // Opening a connected app already contacts the service with the owner's sign-in.
     deny.push(format!("{}:*", crate::connect::tool::NAME));
+    // The owner's iPhone answers to the owner's own questions only.
+    deny.extend(crate::reach::TOOLS.iter().map(|tool| format!("{tool}:*")));
     deny
 }
 

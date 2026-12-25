@@ -44,6 +44,8 @@ public protocol HeronLink: Sendable {
     func say(_ said: Said) async throws -> AsyncThrowingStream<HeronEvent, Error>
     /// Send a message and return the conversation it went to. Without `session` a new one starts.
     func send(_ text: String, session: String?, agent: String?) async throws -> String
+    /// Start a job at a place, as a conversation of its own.
+    func start(_ job: PlaceJob) async throws
     func stop(_ session: String) async throws
     /// The call from an agent that rings now.
     func ringing() async throws -> Ringing?
@@ -53,6 +55,8 @@ public protocol HeronLink: Sendable {
     func notify(at address: PushAddress?) async throws
     /// The app goes out of sight: let go of what costs something to keep.
     func rest() async
+    /// Answer what an agent asked of this phone.
+    func report(_ answer: PhoneAnswer) async throws
     /// Everything that happens on the computer from now on, or after `since`. It ends with an error
     /// when the computer can't be reached any more.
     func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error>
@@ -62,6 +66,8 @@ public extension HeronLink {
     func rest() async {}
     func ringing() async throws -> Ringing? { nil }
     func endRing(_ id: String, _ how: Ringing.End) async throws -> Opening { throw LinkError.refused("This call is already over.") }
+    func report(_ answer: PhoneAnswer) async throws {}
+    func start(_ job: PlaceJob) async throws { _ = try await send(job.words, session: nil, agent: job.agent == "heron" ? nil : job.agent) }
 }
 
 public enum LinkError: LocalizedError, Equatable {
@@ -228,7 +234,7 @@ public actor ComputerLink: HeronLink {
 
     private func get<T: Decodable>(_ type: T.Type, _ path: String) async throws -> T { try Wire.decode(type, try await call(path)) }
 
-    private struct Message: Encodable { var message: String; var session_id: String?; var agent: String? }
+    private struct Message: Encodable { var message: String; var session_id: String?; var agent: String?; var outside: Bool? }
 
     // MARK: HeronLink
 
@@ -251,8 +257,16 @@ public actor ComputerLink: HeronLink {
         }
     }
 
-    public func send(_ text: String, session sid: String?, agent: String?) async throws -> String {
-        let body = try JSONEncoder().encode(Message(message: text, session_id: sid, agent: agent))
+    public func start(_ job: PlaceJob) async throws {
+        // A computer that doesn't know the mark would take these words for the owner's own.
+        if job.outside, try await hello().marksOutside != true { throw LinkError.refused("Update Heron on your computer to start this job. It was written after Heron read something from outside, and this version can't mark that.") }
+        _ = try await send(Message(message: job.words, agent: job.agent == "heron" ? nil : job.agent, outside: job.outside ? true : nil))
+    }
+
+    public func send(_ text: String, session sid: String?, agent: String?) async throws -> String { try await send(Message(message: text, session_id: sid, agent: agent)) }
+
+    private func send(_ message: Message) async throws -> String {
+        let body = try JSONEncoder().encode(message)
         let request = Self.request(try await address(), "/chat", key: computer.key, body: body)
         // The answer is a stream of the reply. Its first event names the conversation; the rest comes
         // through `events`, and the reply goes on when this connection ends.
@@ -282,6 +296,8 @@ public actor ComputerLink: HeronLink {
     public func allow(_ card: ApprovalCard, signature: Data) async throws {
         _ = try await call("/approvals/yes", body: JSONEncoder().encode(["nonce": card.nonce, "signature": signature.base64EncodedString()]))
     }
+
+    public func report(_ answer: PhoneAnswer) async throws { _ = try await call("/phone/answer", body: JSONEncoder().encode(answer)) }
 
     public func finished() async throws -> Finished { try await get(Finished.self, "/jobs/finished") }
 

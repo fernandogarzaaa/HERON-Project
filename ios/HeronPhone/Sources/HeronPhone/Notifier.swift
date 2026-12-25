@@ -25,6 +25,8 @@ public final class Notifier: NSObject, UIApplicationDelegate, UNUserNotification
         let answer = UNNotificationAction(identifier: RingingNote.answer, title: "Answer", options: .foreground, icon: UNNotificationActionIcon(systemImageName: "phone.fill"))
         let later = UNNotificationAction(identifier: RingingNote.later, title: "In 10 minutes", icon: UNNotificationActionIcon(systemImageName: "clock"))
         center.setNotificationCategories([UNNotificationCategory(identifier: RingingNote.category, actions: [answer, later], intentIdentifiers: [])])
+        // iOS may have started the app because a place was reached.
+        PlaceWatch.shared.start()
         return true
     }
 

@@ -137,8 +137,45 @@ public actor DemoLink: HeronLink {
         if !chats.contains(where: { $0.id == id }) { chats.insert(Transcript(id: id, title: text, messages: [], busy: true, team: false), at: 0) }
         change(id) { $0.messages.append(.init(role: "user", content: text)); $0.busy = true }
         working[id] = (agent ?? "heron", "Getting ready")
+        if let ask = Self.ask(text) {
+            Task { await look(id, ask) }
+            return id
+        }
         Task { await work(id, ["Reading your notes", "Writing it down"], "This is the demo, so I made this page up. With your own computer paired, I would really do it, and bring you what I made.") }
         return id
+    }
+
+    /// What the words would have an agent ask of this phone, so each of these can be tried without a computer.
+    private static func ask(_ text: String) -> PhoneAsk? {
+        let words = Set(text.lowercased().split { !$0.isLetter }.map(String.init))
+        var ask = PhoneAsk(id: UUID().uuidString, what: "")
+        if !words.isDisjoint(with: ["arrive", "leave"]) {
+            (ask.what, ask.title, ask.place, ask.when) = ("place_job", job(in: text), "", words.contains("leave") ? "leaving" : "arriving")
+        } else if words.contains("calendar") { ask.what = "calendar" } else if !words.isDisjoint(with: ["reminder", "reminders"]) { ask.what = "reminders" } else if !words.isDisjoint(with: ["near", "nearby", "where"]) { ask.what = "place" } else if words.contains("who") {
+            (ask.what, ask.name) = ("person", text)
+        } else { return nil }
+        return ask
+    }
+
+    /// "When I arrive at the office, tell me what is open" is a job to tell what is open.
+    private static func job(in text: String) -> String {
+        let after = text.split(separator: ",", maxSplits: 1).dropFirst().first?.trimmingCharacters(in: .whitespaces) ?? ""
+        return after.isEmpty ? text : after
+    }
+
+    private var looking: [String: String] = [:]
+
+    private func look(_ id: String, _ ask: PhoneAsk) {
+        tell(HeronEvent("session", session: id))
+        looking[ask.id] = id
+        var event = HeronEvent("phone_ask")
+        event.ask = ask
+        tell(event)
+    }
+
+    public func report(_ answer: PhoneAnswer) {
+        guard answer.state != "asking", let id = looking.removeValue(forKey: answer.id) else { return }
+        say(id, answer.text.map { "This is all your computer would have got. In the demo it stays on this phone.\n\n\($0)" } ?? "All right, I'll go on without it.")
     }
 
     /// Goes through the steps, then says the answer and counts the job.
