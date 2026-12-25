@@ -33,6 +33,8 @@ final class WatchTalk {
     private var letGo: Task<Void, Never>?
     private var asking: Task<Void, Never>?
     private var isAsking = false
+    /// The app shows a question of an agent.
+    private var wasAsking = false
     /// What is being made into sound, one after another.
     private var voice: Task<Void, Never>?
     private var reply = ReplyStream()
@@ -71,6 +73,13 @@ final class WatchTalk {
         if isOnCall() { end("You are on a call on your iPhone.") }
         answerNow()
         tells.removeAll { $0.number <= after }
+        // An agent may ask for something of the phone, which only the open app can show.
+        let asks = model.reach.question != nil
+        if asks, !wasAsking {
+            say("I need to ask you something. Open \(AppName.text) on your iPhone to answer.")
+            tell(.needsYou)
+        }
+        wasAsking = asks
         waiting = (after, reply)
         guard tells.isEmpty else { return answerNow() }
         letGo = Task { [weak self] in

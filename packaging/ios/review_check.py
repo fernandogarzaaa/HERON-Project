@@ -35,7 +35,9 @@ PURPOSES = {
     "NSFaceIDUsageDescription": r"\bLAContext\b",
     "NSLocationWhenInUseUsageDescription": r"\bCLLocationManager\b",
     "NSContactsUsageDescription": r"\bCNContactStore\b",
-    "NSCalendarsFullAccessUsageDescription": r"\bEKEventStore\b",
+    "NSCalendarsFullAccessUsageDescription": r"\brequestFullAccessToEvents\b",
+    "NSRemindersFullAccessUsageDescription": r"\brequestFullAccessToReminders\b",
+    "NSLocationAlwaysAndWhenInUseUsageDescription": r"\brequestAlwaysAuthorization\b",
     "NSPhotoLibraryUsageDescription": r"\bPHPhotoLibrary\b",
     "NSUserTrackingUsageDescription": r"\bATTrackingManager\b",
 }
