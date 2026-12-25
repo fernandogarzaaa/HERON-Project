@@ -30,7 +30,7 @@ pub(super) async fn describe(State(st): S, Json(b): Json<Value>) -> ApiResult {
     let words = words(&b)?;
     let now = place_field(&b)?.flatten().unwrap_or_else(|| places::saved(&st.app.store));
     let model = describer(&st)?;
-    let made = answered(places::describe(&*st.app.llm, &model, &now, words)).await?;
+    let made = answered(true, places::describe(&*st.app.llm, &model, &now, words)).await?;
     count(&st, &made.usage);
     Ok(Json(json!({"place": made.place, "note": made.note})))
 }

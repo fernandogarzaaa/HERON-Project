@@ -23,7 +23,7 @@ fn maker(provider: &str, base_url: &str) -> String {
         return name.strip_suffix(" models").unwrap_or(name).into();
     }
     match url::Url::parse(base_url.trim()).is_ok_and(|u| accounts::is_loopback(&u)) {
-        true => "A model on this computer".into(),
+        true => "Your own model".into(),
         false => "Another AI".into(),
     }
 }
@@ -97,7 +97,7 @@ fn account(st: &ServerState, id: &str) -> std::result::Result<Account, ApiError>
 /// Ask an account's provider for its models. What went wrong can name the account or its server, so it stays here.
 async fn offered(st: &ServerState, account: &Account) -> std::result::Result<Vec<String>, ApiError> {
     accounts::models(&st.app.cfg(), account).await.map_err(|e| {
-        eprintln!("an account's models could not be listed for the phone: {e:#}");
+        eprintln!("heron: an account's models could not be listed for the phone: {e:#}");
         ApiError(StatusCode::BAD_GATEWAY, "Your computer couldn't get the list of models. Check the account there.".into())
     })
 }
