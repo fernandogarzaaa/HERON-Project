@@ -56,7 +56,10 @@ struct AgentLinkTab: View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             Label(link.statusText, systemImage: link.status == .listening ? "ear" : link.status == .speaking ? "speaker.wave.2" : "eye")
                 .foregroundStyle(theme.ink)
-            if let seen = link.deskPresence {
+            if link.status == .steppingAside {
+                Text(AgentLinkStore.steppingAsideLine).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if let seen = link.deskPresence {
                 Text(seen.faces == 0 ? "Nobody is at the desk." : seen.faces == 1 ? "Someone is at the desk." : "\(seen.faces) people are at the desk.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
             }

@@ -24,8 +24,11 @@ say approves anything.
 
 ## Share pictures, recordings and documents
 
-In the Mac app use the paperclip, drop files on the message box, or paste with Shift-Command-V. In
-the browser use Attach, drop, or paste. Up to six things go with one message, typed or spoken.
+In the Mac app use the paperclip, drop files on the message box, or paste with Command-V. In the
+browser use Attach, drop, or paste. Up to six things go with one message, typed or spoken.
+
+When you copy cells or text from an office app, Command-V pastes the words. Shift-Command-V shares the
+picture that came with them.
 
 | | Mac app | Browser |
 |---|---|---|

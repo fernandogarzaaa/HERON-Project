@@ -59,7 +59,7 @@ pub fn typing_block(kind: &str, auto: &str) -> Option<&'static str> {
         return Some("Card fields are never filled. Heron stops before payment and the owner pays.");
     }
     if kind == "password field" || auto.eq_ignore_ascii_case("current-password") || auto.eq_ignore_ascii_case("new-password") {
-        return Some("A password is not typed from the conversation. Use browser_fill_login so the secret stays out of the chat.");
+        return Some("A password is not typed from the conversation. Use browser_sign_in so the secret stays out of the chat.");
     }
     None
 }
@@ -78,8 +78,11 @@ pub fn fill_allowed(kind: &str, auto: &str, field: LoginField) -> Result<(), &'s
     if auto.trim().to_ascii_lowercase().starts_with("cc-") {
         return Err("Card fields are never filled. Heron stops before payment and the owner pays.");
     }
+    if auto.split_whitespace().any(|t| t.eq_ignore_ascii_case("new-password")) {
+        return Err("That field is for choosing a new password, not for signing in.");
+    }
     match field {
-        LoginField::Password if kind == "password field" || auto.eq_ignore_ascii_case("current-password") || auto.eq_ignore_ascii_case("new-password") => Ok(()),
+        LoginField::Password if kind == "password field" || auto.eq_ignore_ascii_case("current-password") => Ok(()),
         LoginField::Password => Err("That item is not a password field."),
         LoginField::Username if kind == "field" && typing_block(kind, auto).is_none() => Ok(()),
         LoginField::Username => Err("That item is not a username field."),
@@ -105,6 +108,7 @@ pub fn vault_command(item: &VaultItem) -> Result<VaultCommand, &'static str> {
             args.extend(["--format".to_string(), "json".into()]);
             Ok(VaultCommand { program: "op", args })
         }
+        VaultItem::Heron { .. } => Err("Heron's own vault is not read with a command."),
     }
 }
 

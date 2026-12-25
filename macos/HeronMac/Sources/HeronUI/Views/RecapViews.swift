@@ -22,7 +22,9 @@ struct RecapPresence: ViewModifier {
     private func beat() async {
         guard model.hasBootstrapped else { return }
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
-        await model.recap.beat(active: NSApplication.shared.isActive, idle: idle, mayOpen: model.recapMayOpen)
+        // On a call, or with the camera on, others may see this screen: the recap then waits as a row on Today.
+        let mayOpen = model.recapMayOpen && model.recap.recap == nil && !model.link.othersMaySeeTheScreen()
+        await model.recap.beat(active: NSApplication.shared.isActive, idle: idle, mayOpen: mayOpen)
         if model.recap.isOpen { await model.approvals.load() }
     }
 }
@@ -160,7 +162,7 @@ struct RecapView: View {
     @ViewBuilder private func whole(_ card: WaitingCard) -> some View {
         switch card {
         case .live(let request):
-            ApprovalSheetView(request: request, avatarStyle: model.preferences.avatarStyle, agentName: model.agentName, answersKeys: false) { decision in
+            ApprovalSheetView(request: request, avatarStyle: model.preferences.avatarStyle, agentName: model.agentName, answersKeys: false, passwords: model.passwords) { decision in
                 Task { await store.answer(live: decision, in: model.approvals) }
             }
             // A new request starts with its own choices, never with the last one's.

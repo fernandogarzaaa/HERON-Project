@@ -10,6 +10,8 @@ public protocol CoreClientProtocol: Sendable {
     func teams(_ request: TeamRequest) async throws -> Data
     /// Agents in video calls (`CallRequest` names the routes).
     func calls(_ request: CallRequest) async throws -> Data
+    /// The Passwords page (`PasswordRequest` names the routes).
+    func passwords(_ request: PasswordRequest) async throws -> Data
     /// What the bots made and keep (`ArtifactRequest` names the routes).
     func artifacts(_ request: ArtifactRequest) async throws -> Data
     /// The agents' office and their looks.
@@ -20,6 +22,8 @@ public protocol CoreClientProtocol: Sendable {
     func inherit(_ request: InheritRequest) async throws -> Data
     /// Conversations with their own copy of a project (`CopyRequest` names the routes). Throws `CopyRefusal` when the core refuses.
     func copies(_ request: CopyRequest) async throws -> Data
+    /// What Heron changed, and taking it back (`ChangeRequest` names the routes).
+    func changes(_ request: ChangeRequest) async throws -> Data
     func phones(_ request: PhoneRequest) async throws -> Data
     /// Connected apps and plugins (`/api/apps`, `/api/plugins`).
     func plugins(_ request: PluginsRequest) async throws -> Data
@@ -357,6 +361,10 @@ public extension CoreClientProtocol {
     func releaseWaiting(sessionID: String, id: String, when: WaitingMessage.When) async throws { throw CoreError.notFound }
     func removeWaiting(sessionID: String, id: String) async throws -> String { throw CoreError.notFound }
 
+    func passwords(_ request: PasswordRequest) async throws -> Data {
+        throw CoreError.failed("This client does not support saved passwords.")
+    }
+
     func calls(_ request: CallRequest) async throws -> Data {
         throw CoreError.failed("This client does not support video calls.")
     }
@@ -371,6 +379,10 @@ public extension CoreClientProtocol {
 
     func copies(_ request: CopyRequest) async throws -> Data {
         throw CoreError.failed("This client does not support project copies.")
+    }
+
+    func changes(_ request: ChangeRequest) async throws -> Data {
+        throw CoreError.failed("This client can't list what Heron changed.")
     }
 
     func moveBackup(_ request: MoveBackupRequest) async throws -> Data {

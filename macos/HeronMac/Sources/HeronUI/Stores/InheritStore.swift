@@ -14,6 +14,8 @@ public final class InheritStore {
     public private(set) var error: String?
     /// The consent sheet is open. Nothing is turned on until it is answered.
     public var isAsking = false
+    /// Sessions that ended normally are listed too.
+    public private(set) var showsFinished = false
     /// The session being continued. One at a time.
     public private(set) var continuing: String?
 
@@ -29,12 +31,17 @@ public final class InheritStore {
     public func load() async {
         if found == nil { loadState = .loading }
         do {
-            found = try await client.inheritedSessions()
+            found = try await client.inheritedSessions(all: showsFinished)
             loadState = .loaded
         } catch {
             // What was read before stays on the page, with the reason it isn't newer.
             if found == nil { loadState = .failed(describe(error)) } else { self.error = describe(error) }
         }
+    }
+
+    public func setShowsFinished(_ shows: Bool) async {
+        showsFinished = shows
+        await load()
     }
 
     /// Turning it on asks first. Turning it off does not.
@@ -56,12 +63,12 @@ public final class InheritStore {
     }
 
     /// The conversation that goes on with the session. Nil when it could not start, with the reason in `error`.
-    public func resume(_ session: InheritedSession, account: String? = nil) async -> String? {
+    public func resume(_ session: InheritedSession, account: String? = nil, copy: Bool = false) async -> String? {
         guard continuing == nil else { return nil }
         continuing = session.key
         defer { continuing = nil }
         error = nil
-        do { return try await client.continueInherited(key: session.key, account: account).sessionId } catch {
+        do { return try await client.continueInherited(key: session.key, account: account, copy: copy).sessionId } catch {
             self.error = describe(error)
             return nil
         }
@@ -78,6 +85,9 @@ public final class InheritStore {
         case "failed":
             let detail = (session.stop.detail ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return detail.isEmpty ? "Stopped on an error" : "Stopped on an error: \(detail)"
+        case "finished": return "Finished its last request"
+        case "running": return "Still working"
+        case "refused": return "The provider declined its last request"
         default: return "Stopped in the middle"
         }
     }
@@ -87,6 +97,15 @@ public final class InheritStore {
         let folder = (session.folder as NSString).lastPathComponent
         return [folder, session.branch].filter { !$0.isEmpty }.joined(separator: ", ")
     }
+
+    /// The official way to a session that runs in the cloud. It works from a folder of the same project.
+    public static let cloudCommand = "claude --teleport"
+    public static let cloudSteps = [
+        "In Terminal, go to the project's folder. Save or commit what you changed there first.",
+        "Run the command below and pick the session. Claude Code copies it to this Mac, with its branch.",
+        "Send it one short message, then close it. Come back here, show finished sessions, and continue it in its own copy."
+    ]
+    public static let cloudNote = "You need Claude Code, signed in to the same Claude account. Of a long session you get a summary and the newest messages. The cloud session stays as it is."
 
     public static let consent = [
         "Heron reads the sessions that Codex and Claude Code keep on this Mac. It looks only in those tools' own folders, not in the rest of your files.",
