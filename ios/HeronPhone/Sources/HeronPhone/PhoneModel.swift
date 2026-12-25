@@ -79,6 +79,9 @@ public final class PhoneModel {
     /// What was just typed, until the computer has it.
     public private(set) var sending: String?
     public private(set) var live: [String: Live] = [:]
+    /// The call that rings on this screen.
+    public private(set) var ringing: Ringing?
+    @ObservationIgnored private var ringsUntil: Task<Void, Never>?
     /// What went wrong last, for the screen to say.
     public var problem: String?
 
@@ -183,6 +186,7 @@ public final class PhoneModel {
         (finished, knowsFinished, looks, steps, catches, reply, given) = (Finished(), false, [:], [:], [], nil, [:])
         (teams, teamSaid) = (nil, nil)
         (approving, digits) = (.off, nil)
+        ring(nil)
         (voices, chosenVoices, cloning, packs) = ([], [:], nil, nil)
         (heardAt, askedFor, address) = (nil, nil, nil)
         // Kept here too, so the place is right before the computer answers.
@@ -367,6 +371,7 @@ public final class PhoneModel {
         if let v = got.4 { self.looks = v }
         if let v = got.5 { live(in: v) }
         if let v = got.6 { self.chosenVoices = v }
+        await loadRinging()
         await loadFinished()
         if got.1 != nil, got.3 != nil, isCurrent(link) { heardAt = .now }
         await loadTeams()
@@ -464,6 +469,7 @@ public final class PhoneModel {
         case "approval", "approval_resolved", "approval_parked":
             await loadNeeds()
             await loadWorkers()
+        case "ring", "ring_end": await loadRinging()
         case "phone_ask":
             guard let ask = event.ask, let link, let chosen else { return }
             reach.take(ask, from: chosen, readers: readers, mayTalk: aiToAllow.isEmpty) { _ = try? await link.report($0) }
@@ -506,6 +512,60 @@ public final class PhoneModel {
             lastSeq = nil
             await refresh()
         default: break
+        }
+    }
+
+    // MARK: Calls from an agent
+
+    /// Looks whether it rings, or still rings, at the computer.
+    func loadRinging() async {
+        guard let link, let now = try? await link.ringing(), isCurrent(link) else { return ring(nil) }
+        ring(now)
+    }
+
+    private func ring(_ call: Ringing?) {
+        guard call?.id != ringing?.id else { return }
+        ringsUntil?.cancel()
+        ringing = call
+        // The computer says when it is over. This is for one that went away meanwhile.
+        ringsUntil = call.map { call in
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(call.secs + 5))
+                if !Task.isCancelled, self?.ringing?.id == call.id { self?.ringing = nil }
+            }
+        }
+    }
+
+    /// Takes the call that rings. Nil when another device was faster, or the owner has to agree to something first.
+    func answerRing() async -> Opening? {
+        guard let call = ringing, mayTalk() else { return nil }
+        return await take(call.id)
+    }
+
+    /// Declines the call that rings, or puts it off.
+    func endRing(_ how: Ringing.End) async {
+        guard let link, let call = ringing else { return }
+        ring(nil)
+        do { _ = try await link.endRing(call.id, how) } catch { if isCurrent(link) { problem = Self.describe(error) } }
+    }
+
+    /// Takes the call of a tapped notification. A missed one is called back, also when it is too late for what it was about.
+    func answer(_ target: PushTarget) async -> Opening? {
+        guard let id = target.ring, mayTalk() else { return nil }
+        guard target.kind == .missed else { return await take(id) }
+        guard let link else { return nil }
+        do { return try await link.endRing(id, .answered) } catch LinkError.refused { return Opening(agent: "heron", text: "") } catch {
+            if isCurrent(link) { problem = Self.describe(error) }
+            return nil
+        }
+    }
+
+    private func take(_ id: String) async -> Opening? {
+        guard let link else { return nil }
+        ring(nil)
+        do { return try await link.endRing(id, .answered) } catch {
+            if isCurrent(link) { problem = Self.describe(error) }
+            return nil
         }
     }
 

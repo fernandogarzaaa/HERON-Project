@@ -565,16 +565,19 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 #o-room{flex:1;min-width:0;position:relative;overflow:hidden}
 .o-note{position:absolute;left:0;right:0;top:45%;margin:0;padding:0 24px;text-align:center;color:var(--muted)}
 .o-note:empty{display:none}
-#o-side{width:340px;flex:none;overflow:auto;border-left:1px solid var(--line);background:var(--surface);padding:16px 18px 28px}
-#o-side h2{font-size:22px;flex:1;min-width:0;overflow-wrap:anywhere}
+#o-edit{position:absolute;top:12px;right:14px;z-index:1}
+#o-bar{position:absolute;left:14px;right:14px;bottom:14px;max-width:460px;margin:0 auto;z-index:1}
+#o-decor .row{align-items:center}
+#o-side,#o-decor{width:340px;flex:none;overflow:auto;border-left:1px solid var(--line);background:var(--surface);padding:16px 18px 28px}
+#o-side h2,#o-decor h2{font-size:22px;flex:1;min-width:0;overflow-wrap:anywhere}
 #o-side h2 small{display:block;font:400 14px/1.4 var(--sans);color:var(--muted)}#o-side h2 small:empty{display:none}
 #o-side h3{font:600 15px/1.3 var(--sans);margin:18px 0 0}
-#o-side .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+#o-side .row,#o-decor>.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
 #o-side .why{color:var(--muted);margin:0 0 12px;overflow-wrap:anywhere}
 #o-side .track{border-left:0;margin-left:0}#o-side .ask{margin-left:0}
 #o-say{display:grid;gap:8px;margin:0 0 14px}#o-say textarea{width:100%;padding:8px 11px;border:1px solid var(--line);border-radius:8px;background:var(--surface);resize:vertical}#o-say .row{margin:0}#o-note2{margin:0}#o-note2:empty{display:none}
 #o-turn{height:230px;margin:8px -18px 12px;background:var(--paper)}
-@media (max-width:760px){#v-office:not([hidden]){flex-direction:column}#o-side{width:auto;height:55%;border-left:0;border-top:1px solid var(--line)}}
+@media (max-width:760px){#v-office:not([hidden]){flex-direction:column}#o-side,#o-decor{width:auto;height:55%;border-left:0;border-top:1px solid var(--line)}}
 /* back to the newest message */
 #latest{position:sticky;bottom:12px;left:50%;transform:translateX(-50%);width:max-content;display:block;margin:0 0 -44px;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:999px;padding:7px 14px;font-size:13.5px;box-shadow:0 1px 2px rgba(0,0,0,.06),0 6px 16px rgba(0,0,0,.10);z-index:2}
 #latest:hover{border-color:var(--slate)}
@@ -621,9 +624,10 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
       <button data-mode="readonly" title="Heron can look, search and read — never change anything">Read only</button>
       <button data-mode="ask" title="Heron asks before changing files or running commands">Ask first</button>
       <button data-mode="auto" title="Heron edits files and runs commands in your folder, and asks only before risky actions">Auto</button>
-      <button data-mode="yolo" title="Heron never asks. Only catastrophic commands are blocked.">Unrestricted</button>
+      <button data-mode="yolo" title="Heron rarely asks: for secrets, and after it has read outside content">Don't ask</button>
     </div>
   </header>
+  <div class="paused" id="unrestricted" role="status" hidden><p><b>Unrestricted mode is on.</b> In conversations typed on this computer Heron asks only before paying, signing in with a saved login and a few other things, and its commands run without the sandbox.</p><button type="button" class="btn quiet" id="unrestricted-off">Turn off</button></div>
 
   <section class="view" id="v-chat">
     <div class="col" id="team" hidden></div>
@@ -714,7 +718,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     </form>
   </div></section>
   <section class="view" id="v-office" hidden>
-    <div id="o-room"><p class="o-note" id="o-note" role="status"></p></div>
+    <div id="o-room"><p class="o-note" id="o-note" role="status"></p><button class="btn quiet" id="o-edit" aria-expanded="false" aria-controls="o-decor" hidden>Change the room</button><div id="o-bar"></div></div>
     <aside id="o-side" aria-label="The chosen agent" hidden>
       <div class="row"><h2><span id="o-name"></span><small id="o-title"></small></h2><button class="btn quiet" id="o-close">Close</button></div>
       <p class="why" id="o-doing"></p>
@@ -726,6 +730,10 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
         <div class="row"><button class="btn quiet" id="o-mix">Surprise me</button><button class="btn quiet" id="o-first">Back to the first look</button></div>
         <div id="o-choices"></div><p class="note" id="o-err" role="alert"></p></div>
       <p class="note" id="o-guest" hidden>This is a model account on its own. Make it an agent on the Agents page to give it a look.</p>
+    </aside>
+    <aside id="o-decor" aria-label="Change the room" hidden>
+      <div class="row"><h2>Your office</h2><button class="btn quiet" id="o-decorated">Done</button></div>
+      <p class="note" id="o-saved" role="alert"></p><div id="o-panel"></div>
     </aside>
   </section>
 
@@ -924,7 +932,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
         <label><input type="radio" name="mode" value="readonly"><div><b>Read only</b><span>Look, search and read. Never change anything.</span></div></label>
         <label><input type="radio" name="mode" value="ask"><div><b>Ask first</b><span>Asks before changing files or running commands.</span></div></label>
         <label><input type="radio" name="mode" value="auto"><div><b>Auto</b><span>Edits files and runs commands in your folder. Asks before anything risky.</span></div></label>
-        <label><input type="radio" name="mode" value="yolo"><div><b>Unrestricted</b><span>Never asks. Only catastrophic commands stay blocked.</span></div></label>
+        <label><input type="radio" name="mode" value="yolo"><div><b>Don't ask</b><span>Rarely asks: for secrets, and after it has read outside content. Commands stay in the sandbox.</span></div></label>
       </div>
       <label class="field"><span>During scheduled reminders</span><select id="s-daemon"><option value="ask">Ask for approval</option><option value="readonly">Read only</option><option value="auto">Auto (files and commands without asking)</option></select><small>Nobody is there to answer, so anything that needs your OK is not done. It waits for you in Approvals.</small></label>
       <p class="note" id="s-sandbox"></p>
@@ -1069,7 +1077,7 @@ const label = n => toolLabel[n] || n.replace(/^mcp__/, '').replace(/__/g, ' → 
 
 async function refreshState() {
   state = await api('/state');
-  document.querySelectorAll('#modes button').forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === state.mode));
+  document.querySelectorAll('#modes button').forEach(b => b.setAttribute('aria-pressed', !state.unrestricted && b.dataset.mode === state.mode)); $('#unrestricted').hidden = !state.unrestricted;
   const u = $('#unread'); u.hidden = !state.unread; u.textContent = state.unread || '';
   const o = $('#offers-n'); o.hidden = !state.suggestions; o.textContent = state.suggestions || '';
   const w = $('#wait-n'); w.hidden = !state.waiting; w.textContent = state.waiting || '';
@@ -1606,7 +1614,9 @@ async function undoLast(confirmed) {
   scroll(true);
 }
 $('#undo').onclick = () => undoLast(false);
-$('#modes').onclick = async e => { const m = e.target.dataset.mode; if (!m) return; if (m === 'yolo' && !confirm('Unrestricted means Heron changes files and runs commands without asking. Continue?')) return; await api('/mode', { method: 'POST', body: { mode: m } }); refreshState(); };
+// It is turned on in the Mac app only, or in config.toml.
+$('#unrestricted-off').onclick = async () => { await api('/unrestricted', { method: 'POST', body: { on: false } }); refreshState(); };
+$('#modes').onclick = async e => { const m = e.target.dataset.mode; if (!m) return; if (m === 'yolo' && !confirm('Heron will change files and run commands without asking. Continue?')) return; await api('/mode', { method: 'POST', body: { mode: m } }); refreshState(); };
 
 // ----- views -----
 const loaders = { agents: loadAgents, office: loadOffice, calls: loadCalls, onboarding: loadOnboarding, awareness: loadAwareness, memory: loadMemory, tasks: loadTasks, reminders: loadReminders, activity: loadActivity, settings: loadSettings, plugins: loadPlugins, usage: loadUsage };
@@ -2413,7 +2423,7 @@ async function loadSettings() {
   const where = s.secret_storage;
   $('#s-keynote').textContent = s.base_url === 'demo' ? 'Demo mode needs no key.' : { environment: 'Heron is using a key it found in an environment variable on this computer, not one entered here. Paste a key to use yours instead.', saved: `A key is saved in ${where}. It is never shown again or sent anywhere except to the service above.`, none: `Kept in ${where}. Not needed for models running locally, like Ollama.` }[s.key_source];
   document.querySelectorAll('#s-mode input').forEach(r => r.checked = r.value === s.mode); daemonMode(s.daemon_mode);
-  $('#s-sandbox').textContent = state.sandbox && state.sandbox !== 'none' ? 'Commands run inside a sandbox on this computer: they can change files only in your working folder, and cannot read Heron\'s own data or your key folders, whatever the command says.' : (state.os === 'windows' ? 'Commands are not sandboxed on Windows yet, so the approval settings above are the safeguard.' : 'No sandbox is available on this computer (on Linux, install bubblewrap), so the approval settings above are the safeguard.');
+  $('#s-sandbox').textContent = state.unrestricted ? 'Unrestricted mode is on: commands in conversations you type on this computer run without the sandbox. Choosing one of the modes above ends it.' : state.sandbox && state.sandbox !== 'none' ? 'Commands run inside a sandbox on this computer: they can change files only in your working folder, and cannot read Heron\'s own data or your key folders, whatever the command says.' : (state.os === 'windows' ? 'Commands are not sandboxed on Windows yet, so the approval settings above are the safeguard.' : 'No sandbox is available on this computer (on Linux, install bubblewrap), so the approval settings above are the safeguard.');
   loadPhone().catch(() => {});
   api('/persona').then(p => { $('#s-name').value = p.name; $('#s-persona').value = p.text; $('#s-persona-reset').hidden = p.is_default; }).catch(() => {});
   api('/tools').then(tools => { const box = $('#s-tools'); box.replaceChildren(); const t = el('table'); const tb = el('tbody');
@@ -2448,7 +2458,7 @@ $('#s-persona-reset').onclick = async () => { if (!confirm('Put Heron back to it
 $('#presets').onclick = e => { const b = e.target.closest('button'); if (!b) return; $('#s-base').value = b.dataset.url; $('#s-model').value = b.dataset.model; };
 // The saved mode is shown as it is, and sent back only when the owner chose another one.
 function daemonMode(saved) { const pick = $('#s-daemon'); pick.querySelector('[data-saved]')?.remove();
-  if (![...pick.options].some(o => o.value === saved)) { const o = el('option', '', saved === 'yolo' ? 'Unrestricted' : saved); o.value = saved; o.dataset.saved = ''; pick.append(o); }
+  if (![...pick.options].some(o => o.value === saved)) { const o = el('option', '', saved === 'yolo' ? 'Don’t ask' : saved); o.value = saved; o.dataset.saved = ''; pick.append(o); }
   pick.value = saved; pick.dataset.was = saved; }
 const chosenDaemonMode = () => { const pick = $('#s-daemon'); return pick.value === pick.dataset.was ? undefined : pick.value; };
 $('#settings').onsubmit = async e => { e.preventDefault(); const err = $('#s-err'); err.hidden = true; $('#s-saved').textContent = '';
@@ -2476,12 +2486,12 @@ async function loadScene() {
 }
 async function loadOffice() {
   if (office || oLoading) return; const mine = oLoading = {}; const note = $('#o-note'); note.textContent = 'Opening the office…';
-  try { await loadScene(); if (oLoading !== mine) return; office = HeronOffice.mount($('#o-room'), { onPick: pickAgent }); note.textContent = ''; }
+  try { const [room] = await Promise.all([api('/office/room'), loadScene()]); if (oLoading !== mine) return; office = HeronOffice.mount($('#o-room'), { onPick: pickAgent, plan: HeronRoom.clean(room.plan) }); $('#o-edit').hidden = false; note.textContent = ''; }
   catch (e) { if (oLoading === mine) note.textContent = /WebGL/i.test(e.message) ? 'This browser cannot draw in 3D, so the office stays closed. Everything else works as usual.' : e.message; return; }
   finally { if (oLoading === mine) oLoading = null; }
   await refreshOffice(); listenOffice();
 }
-function closeOffice() { oLoading = null; if (!office) return; pickAgent(null); oStream?.abort(); oStream = null; clearTimeout(oTimer); oTimer = null; office.destroy(); office = null; oVoice = {}; }
+function closeOffice() { oLoading = null; if (!office) return; pickAgent(null); decorate(false); $('#o-edit').hidden = true; oStream?.abort(); oStream = null; clearTimeout(oTimer); oTimer = null; office.destroy(); office = null; oVoice = {}; }
 async function refreshOffice() {
   oLast = Date.now(); clearTimeout(oTimer); oTimer = null;
   try { const d = await api('/office'); if (!office) return; oData = d; $('#o-note').textContent = ''; if (oTry && oAgent()) oAgent().look = oTry.look; drawOffice(); if (oWant) { pickAgent(oWant); oWant = null; } } catch (e) { if (office) $('#o-note').textContent = 'Heron is not answering. The office will catch up when it does.'; }
@@ -2511,7 +2521,7 @@ const oAgent = () => oData.agents.find(a => a.id === oPicked);
 function drawOffice() {
   if (!office) return;
   office.update({ agents: oData.agents.map(a => { const v = oVoice[a.id], heard = v === 'speaking' ? 'talking' : v === 'listening' ? 'listening' : null; return { ...a, voice: a.state === 'waiting' ? null : heard && v, doing: a.state === 'waiting' || !heard ? officeDoing(a) : heardAs[v], state: a.state === 'waiting' ? 'waiting' : heard || a.state, team: a.team ? a.session_id : null }; }), board: oData.board });
-  if (oPicked && !oAgent()) pickAgent(null); else if (oPicked) drawPicked();
+  if (oDecor && office.layout.rows !== oRows) oDecor.refresh(); oRows = office.layout.rows; if (oPicked && !oAgent()) pickAgent(null); else if (oPicked) drawPicked();
 }
 function drawPicked() {
   const a = oAgent(), v = a.state !== 'waiting' && heardAs[oVoice[a.id]], said = { idle: 'Free right now.', listening: 'With the team, waiting for their turn.', thinking: 'Thinking.', talking: 'Writing a reply.', done: 'Just finished.', error: 'Stopped by a problem. The chat says what happened.' };
@@ -2526,7 +2536,7 @@ async function drawAsk(a) {
   if (ask) newTurn(box).ask(ask); else if (a.tool) box.append(el('p', 'note', 'It is waiting on the Conversation page, under “Waiting for you”.'));
 }
 function pickAgent(id) {
-  untry();
+  if (id) decorate(false); untry();
   oPicked = id && oData.agents.some(a => a.id === id) ? id : null; oAsked = ''; $('#o-ask').replaceChildren(); $('#o-side').hidden = !oPicked; office?.select(oPicked);
   oTurn?.destroy(); oTurn = oEdit = null; $('#o-choices').replaceChildren(); $('#o-err').textContent = ''; $('#o-words').value = ''; if (!oPicked) return;
   const a = oAgent(); $('#o-name').textContent = a.name; $('#o-title').textContent = a.title || ''; $('#o-dress').hidden = !a.saved; $('#o-guest').hidden = a.saved; $('#o-talk').hidden = !a.saved; $('#o-talk').textContent = `Talk to ${a.name}`;
@@ -2551,6 +2561,19 @@ function wearLook(look) {
   // One save at a time, in order, so the last choice is the one that stays.
   oSave = (oSave || Promise.resolve()).then(() => api('/looks/' + encodeURIComponent(a.id), { method: 'POST', body: { look } })).then(r => { if (!look || (JSON.stringify(a.look) === JSON.stringify(look) && JSON.stringify(r.look) !== JSON.stringify(look))) { a.look = r.look; if (oPicked === a.id) { oEdit.set(r.look); oTurn.set(r.look); } drawOffice(); } loadLooks(); }, e => { if (oPicked === a.id) $('#o-err').textContent = 'The look was not saved. ' + e.message; });
 }
+// ----- changing the room -----
+let oDecor = null, oPlan = null, oKeep = null, oRows = 0;
+function decorate(on) {
+  if (on === !!oDecor) return; $('#o-decor').hidden = !on; $('#o-edit').hidden = on; $('#o-edit').setAttribute('aria-expanded', on); $('#o-saved').textContent = '';
+  if (!on) { oDecor.destroy(); oDecor = null; keepRoom(); return; } pickAgent(null);
+  oDecor = HeronOffice.decorator($('#o-panel'), $('#o-bar'), office, { onChange: plan => { oPlan = plan; clearTimeout(oKeep); oKeep = setTimeout(keepRoom, 600); }, describe: async (words, plan) => { try { return await api('/office/room/describe', { method: 'POST', body: { words, plan } }); } catch (e) { throw new Error('That did not work. ' + e.message); } },
+    examples: 'e.g. Blue walls and a red sofa', tip: 'Or click it in the room and drag it. Arrow keys move it, R turns it, Delete takes it out.' });
+}
+// One save at a time, in order, so the last room is the one that stays.
+function keepRoom() { clearTimeout(oKeep); if (!oPlan) return; const plan = HeronRoom.brief(oPlan); oPlan = null; oSave = (oSave || Promise.resolve()).then(() => api('/office/room', { method: 'POST', body: { plan } })).then(() => { $('#o-saved').textContent = ''; }, e => { $('#o-saved').textContent = 'Your office was not saved. ' + e.message; }); }
+addEventListener('pagehide', keepRoom);
+$('#o-edit').onclick = () => { decorate(true); $('#o-decorated').focus(); };
+$('#o-decorated').onclick = () => { decorate(false); $('#o-edit').focus(); };
 $('#o-close').onclick = () => pickAgent(null);
 $('#o-mix').onclick = () => { const l = HeronOffice.shuffle(); oEdit.set(l); wearLook(l); };
 $('#o-first').onclick = () => wearLook(null);

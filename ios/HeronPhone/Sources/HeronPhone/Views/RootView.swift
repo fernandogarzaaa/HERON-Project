@@ -26,6 +26,7 @@ public struct RootView: View {
         Group {
             if model.chosen == nil { PairView(model: model) } else { LakeHome(model: model, call: call, cards: stage.cards, page: $page, showsNeeds: $showsNeeds).modifier(Around(model: model)) }
         }
+        .modifier(Rings(model: model, notifier: notifier, isClear: isClear, shows: showsRinging, pickUp: pickUp))
         .tint(Look.accent)
         .onChange(of: phase, initial: true) { _, now in
             if now == .active { stage.show(.phone) } else if now == .background {
@@ -48,6 +49,8 @@ public struct RootView: View {
                 if target.kind == .needs {
                     await model.refresh()
                     showsNeeds = true
+                } else if target.kind == .call || target.kind == .missed {
+                    pickUp(await model.answer(target))
                 } else if target.session != nil { page = .conversation }
             }
         }
@@ -80,6 +83,21 @@ public struct RootView: View {
         .sheet(isPresented: $offersFace) { ApproveSetup(model: model) }
     }
 
+    /// Nothing covers the lake.
+    private var isClear: Bool { page == nil && !showsNeeds && !offersFace && offered == nil }
+
+    /// Under a sheet the ringing could not be seen, so the notification does it there. Without notifications it waits behind.
+    private var showsRinging: Bool { !call.isOn && !call.isConnecting && !stage.isRinging && !model.asksAI && (isClear || notifier.token == nil) }
+
+    /// The owner took a call: whoever called speaks first.
+    private func pickUp(_ opening: Opening?) {
+        guard let opening else { return }
+        (page, showsNeeds, offersFace) = (nil, false, false)
+        // A tapped notification can be faster than the screen, and a call that nobody sees is ended.
+        stage.show(.phone)
+        Task { await call.start(opening.agent, opening: opening.text) }
+    }
+
     private struct Paired: Equatable {
         let chosen: String?, ids: [String]
         @MainActor init(_ model: PhoneModel) { (chosen, ids) = (model.chosen, model.computers.map(\.id)) }
@@ -107,6 +125,26 @@ public struct RootView: View {
         guard !UserDefaults.standard.bool(forKey: asked) else { return }
         UserDefaults.standard.set(true, forKey: asked)
         offersFace = true
+    }
+}
+
+/// An agent that calls, over whatever is on screen.
+private struct Rings: ViewModifier {
+    let model: PhoneModel
+    let notifier: Notifier
+    let isClear: Bool
+    let shows: Bool
+    let pickUp: (Opening?) -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .overlay { if let ringing = model.ringing, shows { RingingView(model: model, ringing: ringing) { pickUp(await model.answerRing()) } } }
+            .onChange(of: isClear, initial: true) { _, clear in notifier.ringsInApp = clear }
+            .onChange(of: notifier.rang) { _, target in
+                guard target != nil else { return }
+                notifier.rang = nil
+                Task { await model.loadRinging() }
+            }
     }
 }
 
