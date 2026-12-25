@@ -372,6 +372,9 @@ fn warnings(call: &AskedCall, now: &CallNow, again: bool) -> Vec<String> {
     if crate::permissions::runs_commands(tool) {
         let command = call.args["command"].as_str().unwrap_or_default();
         command_warnings(command, &now.folder, &mut out);
+        if call.args["read_folders"].as_array().is_some_and(|f| !f.is_empty()) {
+            out.push("This command may read everything in the folders named here, this once.".into());
+        }
     }
     match tool {
         "write_file" if now.target.as_deref().is_some_and(|t| t.is_file()) => out.push("This replaces everything that is in the file now.".into()),

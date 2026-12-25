@@ -186,6 +186,9 @@ pub fn describe(cfg: &Config, store: &Store, ask: Ask<'_>) -> Vec<Line> {
         };
         out.push(line("session", text.into(), "session", key, None));
     }
+    if let Ok(gaps) = crate::evolution::ways::gaps(cfg, store) {
+        out.push(line("gaps", crate::evolution::ways::line_of(&gaps, ask.private), "evolution_signals", "missing", gaps.first().map(|g| g.last_seen)));
+    }
     if let Ok(rows) = store.audit_log(RECORDS) {
         let when = Window::of(rows.last().map(|a| a.ts), rows.len(), now, WEEK, "last 7 days");
         let refused: Vec<_> = rows.iter().filter(|a| a.ts >= now - WEEK && (a.decision.starts_with("denied") || a.decision == "blocked")).collect();

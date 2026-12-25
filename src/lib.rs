@@ -60,6 +60,7 @@ pub mod login_broker;
 pub mod login_fill;
 pub mod looks;
 pub mod new_bot;
+pub mod mac_folders;
 pub mod mail;
 pub mod mcp;
 pub mod meeting;
