@@ -39,12 +39,12 @@ pub(super) fn is_local(base_url: &str) -> bool {
 
 pub(super) async fn get_settings(State(st): super::S) -> super::ApiResult {
     let cfg = st.app.cfg();
-    let key_source = if std::env::var("HERON_API_KEY").is_ok() || std::env::var(&cfg.llm.api_key_env).map(|k| !k.is_empty()).unwrap_or(false) {
-        "environment"
-    } else if cfg.stored_api_key().is_some() {
-        "saved"
-    } else {
-        "none"
+    // Which key a call would really use: one entered here comes ahead of one found in the environment.
+    let key_source = match cfg.api_key_from() {
+        Some((_, crate::config::KeyFrom::Environment(_))) => "environment",
+        Some(_) => "saved",
+        None if cfg.llm.account.is_empty() && cfg.stored_api_key().is_some() => "saved",
+        None => "none",
     };
     let providers: Vec<Value> = crate::cli_llm::providers().iter().map(|s| json!({"id": s.id, "name": s.display_name, "auth": s.auth_kind, "cost": s.cost_note, "login": s.login_command, "experimental": s.experimental})).collect();
     let mut settings = json!({
@@ -108,6 +108,8 @@ pub(crate) fn save_settings(app: &App, body: &Value) -> std::result::Result<bool
     }
     if let Some(key) = text("api_key").filter(|k| !k.is_empty()) {
         app.cfg().store_api_key(&key)?;
+        // A new key starts with a clean record: whatever the last one was refused for is over.
+        let _ = crate::accounts::clear_limit(&app.store, crate::accounts::SETTINGS);
     }
     // Applied to the settings as they are when they are saved, never to a copy held across an await.
     // A mode chosen here is made live under the save's lock, so it ends as the file says, and it is
@@ -122,6 +124,13 @@ pub(crate) fn save_settings(app: &App, body: &Value) -> std::result::Result<bool
         restart_browser = body.get("browser_visible").and_then(|v| v.as_bool()).is_some_and(|v| v != cfg.agent.browser_visible)
             || body.get("browser_minimized").and_then(|v| v.as_bool()).is_some_and(|v| v != cfg.agent.browser_minimized);
         apply_settings(body, cfg).map_err(|e| anyhow::anyhow!(e.1))?;
+        // A key entered here belongs to the service it was entered for, and from now on comes ahead
+        // of any key in the environment. Removing it forgets that too.
+        if body.get("api_key").and_then(Value::as_str).is_some_and(|k| !k.trim().is_empty()) {
+            cfg.llm.key_saved_for = crate::accounts::origin(&cfg.llm.base_url).unwrap_or_default();
+        } else if body.get("remove_api_key").and_then(Value::as_bool) == Some(true) {
+            cfg.llm.key_saved_for.clear();
+        }
         // Checked again under the config lock, against the settings as they are now: two requests
         // that each passed on their own copy (one picking the cloned voice, one turning Agent Link
         // on) cannot both be saved.

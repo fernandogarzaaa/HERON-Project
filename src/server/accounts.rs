@@ -53,9 +53,11 @@ async fn add(State(st): super::S, headers: HeaderMap, Json(d): Json<Draft>) -> s
     Ok(Json(account_json(&st, &a)))
 }
 
-/// Demo mode, or a provider in Settings that was never given its key.
-fn has_no_model(cfg: &Config) -> bool {
-    crate::llm::is_demo(cfg) || (!crate::cli_llm::is_cli_provider(cfg.llm.provider.trim()) && !crate::llm::endpoint_is_local(&cfg.llm.base_url) && cfg.api_key().is_none())
+/// Demo mode, or a provider in Settings that the owner never gave a key. A key Heron only found in
+/// the environment is not one the owner chose here, so the first key they enter takes its place.
+pub(super) fn has_no_model(cfg: &Config) -> bool {
+    let chosen = matches!(cfg.api_key_from(), Some((_, crate::config::KeyFrom::Account | crate::config::KeyFrom::Saved)));
+    crate::llm::is_demo(cfg) || (!crate::cli_llm::is_cli_provider(cfg.llm.provider.trim()) && !crate::llm::endpoint_is_local(&cfg.llm.base_url) && !chosen)
 }
 
 #[derive(Deserialize)]
