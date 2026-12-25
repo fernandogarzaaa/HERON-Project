@@ -13,7 +13,7 @@ final class RelayTunnel: @unchecked Sendable {
     /// And never has more than this on its way.
     static let mostUnderway = 1024 * 1024
 
-    private let relay: Relay
+    private let way: URLRequest
     private let queue = DispatchQueue(label: "app.heron.phone.relay")
     private let session = URLSession(configuration: .ephemeral)
     /// Only touched on `queue`.
@@ -21,8 +21,22 @@ final class RelayTunnel: @unchecked Sendable {
     /// Who asked for the port before it was there.
     private var waiting: [CheckedContinuation<Int, Error>] = []
     private var pipes: [ObjectIdentifier: Pipe] = [:]
+    private var full: Date?
 
-    init(_ relay: Relay) { self.relay = relay }
+    convenience init(_ relay: Relay) { self.init(way: Self.request(relay)) }
+    init(way: URLRequest) { self.way = way }
+
+    /// When the relay carries something again, if it said that it is full for today.
+    var fullUntil: Date? { queue.sync { full.flatMap { $0 > .now ? $0 : nil } } }
+
+    /// The relay's day begins at midnight UTC. When it is full it says so itself; when Cloudflare has stopped it for
+    /// the day, Cloudflare answers 429. The relay's own 429 is over in a minute and says when to try again.
+    static func fullUntil(_ answer: HTTPURLResponse?, now: Date = .now) -> Date? {
+        guard let answer else { return nil }
+        guard answer.value(forHTTPHeaderField: "x-heron-relay") == "full" || (answer.statusCode == 429 && answer.value(forHTTPHeaderField: "retry-after") == nil) else { return nil }
+        let day = 86_400.0
+        return Date(timeIntervalSince1970: ((now.timeIntervalSince1970 / day).rounded(.down) + 1) * day)
+    }
 
     /// The port on 127.0.0.1 to connect to.
     func open() async throws -> Int {
@@ -82,11 +96,12 @@ final class RelayTunnel: @unchecked Sendable {
     }
 
     private func take(_ local: NWConnection) {
-        let socket = session.webSocketTask(with: Self.request(relay))
+        let socket = session.webSocketTask(with: way)
         socket.maximumMessageSize = 4 * Self.largestPiece
         let pipe = Pipe(local: local, socket: socket, queue: queue)
         pipes[ObjectIdentifier(pipe)] = pipe
         pipe.ended = { [weak self, weak pipe] in if let pipe { self?.pipes[ObjectIdentifier(pipe)] = nil } }
+        pipe.answered = { [weak self] in self?.full = Self.fullUntil($0) }
         pipe.start()
     }
 }
@@ -103,6 +118,8 @@ private final class Pipe: @unchecked Sendable {
     private var isOver = false
     private var pulse: DispatchSourceTimer?
     var ended: (() -> Void)?
+    /// What the relay answered: nil when it took this phone in, or was not reached.
+    var answered: ((HTTPURLResponse?) -> Void)?
 
     init(local: NWConnection, socket: URLSessionWebSocketTask, queue: DispatchQueue) { (self.local, self.socket, self.queue) = (local, socket, queue) }
 
@@ -139,7 +156,9 @@ private final class Pipe: @unchecked Sendable {
             self?.queue.async {
                 guard let self, !self.isOver else { return }
                 switch result {
-                case .failure: self.end()
+                case .failure:
+                    if !self.flow.isReady { self.answered?(self.socket.response as? HTTPURLResponse) }
+                    self.end()
                 case .success(.data(let data)):
                     self.local.send(content: data, completion: .contentProcessed { [weak self] problem in
                         guard let self, !self.isOver else { return }
@@ -150,7 +169,10 @@ private final class Pipe: @unchecked Sendable {
                     })
                 case .success(.string(let text)):
                     if let word = try? JSONDecoder().decode(Word.self, from: Data(text.utf8)) {
-                        if word.type == "ready" { self.flow.isReady = true }
+                        if word.type == "ready" {
+                            self.flow.isReady = true
+                            self.answered?(nil)
+                        }
                         if word.type == "got", let bytes = word.bytes { self.flow.arrived(bytes) }
                     }
                     self.read()

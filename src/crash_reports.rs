@@ -207,14 +207,14 @@ fn functions(trace: &str) -> Option<Vec<String>> {
 }
 
 #[cfg(target_os = "macos")]
-fn os_version() -> String {
+pub(crate) fn os_version() -> String {
     let text = std::fs::read_to_string("/System/Library/CoreServices/SystemVersion.plist").unwrap_or_default();
     let version = text.split_once("<key>ProductVersion</key>").and_then(|(_, rest)| rest.split_once("<string>")).and_then(|(_, rest)| rest.split_once("</string>"));
     plain(version.map_or("", |(v, _)| v))
 }
 
 #[cfg(windows)]
-fn os_version() -> String {
+pub(crate) fn os_version() -> String {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let out = std::process::Command::new("cmd").args(["/C", "ver"]).creation_flags(CREATE_NO_WINDOW).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
@@ -223,7 +223,7 @@ fn os_version() -> String {
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-fn os_version() -> String {
+pub(crate) fn os_version() -> String {
     let text = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
     let field = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)).unwrap_or("").trim_matches('"').to_string();
     plain(format!("{} {}", field("ID="), field("VERSION_ID=")).trim())

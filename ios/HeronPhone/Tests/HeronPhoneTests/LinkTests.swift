@@ -1,4 +1,5 @@
 import CryptoKit
+import Network
 import XCTest
 @testable import HeronPhone
 
@@ -35,6 +36,43 @@ final class LinkTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(PairLink(base + "&h=evil.example&r=relay.example&m=r&j=k")).farHosts, ["evil.example", "relay.example"])
         for far in ["8.8.8.8", "172.32.0.1", "100.128.0.1", "134744072", "0x08080808", "local.evil.example", "10.0.0.1.evil.example", "010.0.0.256"] { XCTAssertFalse(PairLink.isNear(far), far) }
         for near in ["10.0.0.1", "172.16.0.1", "MAC.local", "mac"] { XCTAssertTrue(PairLink.isNear(near), near) }
+    }
+
+    func testARelayThatIsFullForTodayIsToldFromOneThatIsOnlyBusy() throws {
+        let noon = Date(timeIntervalSince1970: 1_798_200_000), midnight = Date(timeIntervalSince1970: 1_798_243_200)
+        func until(_ status: Int, _ headers: [String: String] = [:]) throws -> Date? {
+            RelayTunnel.fullUntil(HTTPURLResponse(url: try XCTUnwrap(URL(string: "https://relay.example")), statusCode: status, httpVersion: nil, headerFields: headers), now: noon)
+        }
+        XCTAssertEqual(try until(503, ["x-heron-relay": "full"]), midnight)
+        XCTAssertEqual(try until(429), midnight)
+        XCTAssertNil(try until(429, ["retry-after": "60"]))
+        XCTAssertNil(try until(503))
+        XCTAssertNil(try until(404))
+        XCTAssertNil(RelayTunnel.fullUntil(nil))
+        XCTAssertTrue(try XCTUnwrap(LinkError.relayFull(until: midnight).errorDescription).contains(midnight.formatted(date: .omitted, time: .shortened)))
+    }
+
+    func testTheTunnelRemembersThatTheRelaySaidItIsFull() async throws {
+        let queue = DispatchQueue(label: "relay"), door = try NWListener(using: .tcp, on: .any)
+        defer { door.cancel() }
+        door.newConnectionHandler = { came in
+            came.start(queue: queue)
+            came.receive(minimumIncompleteLength: 1, maximumLength: 4096) { _, _, _, _ in
+                came.send(content: Data("HTTP/1.1 503 Service Unavailable\r\nx-heron-relay: full\r\ncontent-length: 0\r\n\r\n".utf8), completion: .idempotent)
+            }
+        }
+        door.start(queue: queue)
+        for _ in 0..<500 where door.state != .ready { try await Task.sleep(for: .milliseconds(10)) }
+        let there = try XCTUnwrap(door.port)
+        let tunnel = RelayTunnel(way: URLRequest(url: try XCTUnwrap(URL(string: "ws://127.0.0.1:\(there.rawValue)/"))))
+        defer { tunnel.close() }
+        XCTAssertNil(tunnel.fullUntil)
+        let port = try await tunnel.open()
+        let app = NWConnection(host: "127.0.0.1", port: try XCTUnwrap(NWEndpoint.Port(rawValue: UInt16(port))), using: .tcp)
+        app.start(queue: queue)
+        defer { app.cancel() }
+        for _ in 0..<500 where tunnel.fullUntil == nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNotNil(tunnel.fullUntil)
     }
 
     func testTheKeyIsAHeaderAndNeverPartOfTheAddress() {

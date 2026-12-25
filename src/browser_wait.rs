@@ -120,6 +120,12 @@ pub struct Signals {
     /// The start of the page's visible text, lower case, for a few fixed phrases.
     #[serde(default)]
     pub text: String,
+    /// A field for a user name or email address, as the first step of many sign-ins has.
+    #[serde(default)]
+    pub name_field: bool,
+    /// The address Heron had opened before the page asked for the owner. Not from the page.
+    #[serde(skip)]
+    pub asked: String,
 }
 
 /// Gather [`Signals`]. It reads no field's value.
@@ -135,6 +141,7 @@ pub const DETECT: &str = r#"(() => {
     captcha_widget: !!document.querySelector('.g-recaptcha, .h-captcha, .cf-turnstile, [data-sitekey], #challenge-form, #cf-challenge-running'),
     password: inputs.some(el => el.type === 'password'),
     code_field: code,
+    name_field: inputs.some(el => /\b(username|email)\b/.test((el.getAttribute('autocomplete') || '').toLowerCase()) || /\b(user[-_ ]?name|user[-_ ]?id|login|identifier|email|account)\b/.test(named(el))),
     webauthn_field: inputs.some(el => (el.getAttribute('autocomplete') || '').toLowerCase().includes('webauthn')),
     text: ((document.body && document.body.innerText) || '').slice(0, 3000).toLowerCase(),
   });
@@ -172,9 +179,33 @@ fn without_fragment(url: &str) -> &str {
     url.split('#').next().unwrap_or(url)
 }
 
-/// The page has moved on past the challenge: a new address, a web page, no challenge, no password field.
+/// The page has moved on past the challenge: a new address on the site Heron was asked to open, with no
+/// challenge and no step of a sign-in on it. Anywhere else the owner may still be busy, and hands back.
 pub fn moved_on(start: &Signals, now: &Signals) -> bool {
-    without_fragment(&now.url) != without_fragment(&start.url) && (now.url.starts_with("https://") || now.url.starts_with("http://")) && classify(now).is_none()
+    let home = if start.asked.is_empty() { &start.url } else { &start.asked };
+    without_fragment(&now.url) != without_fragment(&start.url)
+        && (now.url.starts_with("https://") || now.url.starts_with("http://"))
+        && site(&now.url).is_some_and(|now| site(home).as_ref() == Some(&now))
+        && classify(now).is_none()
+        && !(now.name_field && signing_in(&now.url))
+}
+
+/// The site an address belongs to: the last two parts of its host name, or an IP address as it is.
+fn site(url: &str) -> Option<String> {
+    let url = url::Url::parse(url).ok()?;
+    match url.host()? {
+        url::Host::Domain(host) => {
+            let parts: Vec<&str> = host.rsplitn(3, '.').take(2).collect();
+            Some(parts.join("."))
+        }
+        ip => Some(ip.to_string()),
+    }
+}
+
+/// Whether the address reads like a sign-in page's.
+fn signing_in(url: &str) -> bool {
+    let url = url.to_ascii_lowercase();
+    ["login", "log-in", "signin", "sign-in", "sign_in", "logon", "auth", "sso", "session", "account", "identif"].iter().any(|word| url.contains(word))
 }
 
 /// How a wait ended.
@@ -190,7 +221,7 @@ pub enum Resume {
 
 /// Polls in a row the page must have moved on for before the run resumes, so a page that passes
 /// through on its way to another step does not end the wait.
-pub const STEADY_POLLS: u32 = 3;
+pub const STEADY_POLLS: u32 = 5;
 
 /// Wait until the owner hands back, the page moves on, or `limit` passes. `owner_has` says whether
 /// the owner still holds the window; `peek` reads the page's signals without driving it.
@@ -258,7 +289,12 @@ mod tests {
         assert!(!moved_on(&start, &Signals { password: true, ..page("https://github.com/login") }));
         assert!(!moved_on(&start, &page("about:blank")));
         assert!(moved_on(&start, &page("https://github.com/")));
-        assert!(moved_on(&start, &page("https://app.example/callback?code=1")), "a sign-in may finish on another site");
+        assert!(!moved_on(&start, &page("https://app.example/callback?code=1")), "another site: the owner may still be busy");
+        assert!(!moved_on(&start, &Signals { name_field: true, ..page("https://github.com/login/other") }), "the first step of a sign-in");
+        assert!(moved_on(&start, &Signals { name_field: true, ..page("https://github.com/settings") }));
+        // A sign-in on another site ends back where Heron was asked to go.
+        let sso = Signals { password: true, asked: "https://shop.example.com/cart".into(), ..page("https://accounts.id.example/step") };
+        assert!(!moved_on(&sso, &page("https://accounts.id.example/welcome")) && moved_on(&sso, &page("https://www.example.com/cart")));
     }
 
     #[tokio::test]
@@ -280,7 +316,7 @@ mod tests {
         }, tick, Duration::from_secs(5)).await;
         assert_eq!(got, Resume::HandedBack);
         // The page passes through a new address once, then settles on one.
-        let seq = Arc::new(std::sync::Mutex::new(vec!["https://a.example/dash", "https://a.example/login", "https://a.example/dash", "https://a.example/dash", "https://a.example/dash"]));
+        let seq = Arc::new(std::sync::Mutex::new(vec!["https://a.example/dash", "https://a.example/login", "https://a.example/dash"]));
         let got = wait(&start, || true, move || {
             let seq = seq.clone();
             async move {

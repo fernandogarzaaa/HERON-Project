@@ -95,7 +95,7 @@ async fn diagnose<S: EvolutionAccess>(State(st): State<S>) -> Response {
     };
     // The HTTP route never searches the web. That egress belongs to request_evolution, after the gate.
     let mut drafted = Vec::new();
-    for signal in signals.into_iter().filter(|s| s.kind == SignalKind::MissingCapability || s.kind == SignalKind::UserReported).take(8) {
+    for signal in signals.into_iter().filter(|s| s.kind == SignalKind::MissingCapability || s.kind == SignalKind::UserReported).filter(|s| !engine::drafted(&store, &cfg, s).unwrap_or(false)).take(8) {
         match engine::draft_gap(&store, &cfg, &signal) {
             Ok(candidate) => drafted.push(candidate),
             Err(err) => return bad(StatusCode::BAD_REQUEST, &format!("{err:#}")),
@@ -153,7 +153,7 @@ async fn accept<S: EvolutionAccess>(State(st): State<S>, Path(id): Path<String>,
 }
 
 async fn reject<S: EvolutionAccess>(State(st): State<S>, Path(id): Path<String>) -> Response {
-    match engine::reject(&st.store(), &id) {
+    match engine::reject(&st.store(), &EvolutionPaths::from_config(&config_of(&st)), &id) {
         Ok(candidate) => Json(json!({ "candidate": candidate })).into_response(),
         Err(err) => bad(StatusCode::BAD_REQUEST, &format!("{err:#}")),
     }

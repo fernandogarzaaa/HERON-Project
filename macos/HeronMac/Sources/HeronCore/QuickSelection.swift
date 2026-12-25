@@ -57,13 +57,8 @@ public protocol QuickSource: Sendable {
 
 /// Apps whose selection Heron doesn't touch, and what it may put in the others.
 public enum QuickRules {
-    /// Text put into a command line could run. Code editors are here for the terminal inside them, which can't be told
-    /// from the rest of the window.
-    private static let commandLines: Set<String> = [
-        "com.apple.terminal", "com.googlecode.iterm2", "dev.warp.warp-stable", "net.kovidgoyal.kitty", "org.alacritty",
-        "com.mitchellh.ghostty", "com.github.wez.wezterm", "co.zeit.hyper",
-        "com.microsoft.vscode", "com.todesktop.230313mzl4w4u92", "dev.zed.zed",
-    ]
+    /// Text put into a command line could run. These are for the ones `WatchExclusions.silentBundles` doesn't have. Code
+    /// editors count for the terminal inside them, which can't be told from the rest of the window.
     private static let commandLineNames = ["tabby", "rio", "hyper", "warp", "vscodium", "windsurf", "cursor", "zed"]
     private static let commandLinePrefixes = ["com.jetbrains.", "com.microsoft.vscode", "dev.zed.", "dev.warp."]
 
@@ -73,7 +68,7 @@ public enum QuickRules {
 
     public static func mayReplace(app: String, bundle: String) -> Bool {
         let app = app.lowercased(), bundle = bundle.lowercased()
-        return !commandLines.contains(bundle) && !commandLineNames.contains(app) && !commandLinePrefixes.contains { bundle.hasPrefix($0) }
+        return !WatchExclusions.silentBundles.contains(bundle) && !commandLineNames.contains(app) && !commandLinePrefixes.contains { bundle.hasPrefix($0) }
     }
 
     /// New text with line breaks doesn't take the place of a single line: in a command line, a line break runs it.

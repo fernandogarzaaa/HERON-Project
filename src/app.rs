@@ -70,6 +70,9 @@ pub struct App {
     config_seen: Mutex<ConfigSeen>,
     /// Conversations with a run in progress, which the idle archiver leaves open.
     pub runs: crate::link::RunsInProgress,
+    /// The same for work that is no chat run, so the chat's own list does not have it: jobs, and what was
+    /// asked through Shortcuts or a phone. A message or a delete there waits for it.
+    pub unattended: crate::link::RunsInProgress,
     #[cfg(test)]
     pub(crate) test_hooks: TestHooks,
 }
@@ -556,6 +559,9 @@ struct CurrentState {
     permissions: SavedPermissions,
     /// The kv entries matching [`KEPT_KV`].
     kept_kv: Vec<(String, String)>,
+    /// The MCP servers disconnected now, as their kv entries, and each channel's ceiling.
+    servers_off: Vec<(String, String)>,
+    ceilings: Vec<(String, String)>,
     /// The schedules enabled now.
     enabled_jobs: Vec<JobKey>,
 }
@@ -565,8 +571,13 @@ struct CurrentState {
 fn peek_current(path: &std::path::Path) -> Result<CurrentState> {
     let permissions = peek_permissions(path)?;
     let kept_kv = Store::peek(path, |c| c.prepare(&format!("SELECT k, v FROM kv WHERE {KEPT_KV}"))?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<(String, String)>>>())?.unwrap_or_default();
+    let pairs = |sql: &str| Store::peek(path, |c| c.prepare(sql)?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<(String, String)>>>());
+    let servers_off = pairs("SELECT k, v FROM kv WHERE k GLOB 'mcp_off:*'")?.unwrap_or_default();
+    // A database from before channels had ceilings has no such table.
+    let has_ceilings = Store::peek(path, |c| c.prepare("SELECT 1 FROM sqlite_master WHERE name='channel_settings'")?.exists([]))?.unwrap_or(false);
+    let ceilings = if has_ceilings { pairs("SELECT channel, ceiling FROM channel_settings")?.unwrap_or_default() } else { vec![] };
     let enabled_jobs = Store::peek(path, |c| job_keys(c, true))?.unwrap_or_default().into_iter().map(|(_, key)| key).collect();
-    Ok(CurrentState { permissions, kept_kv, enabled_jobs })
+    Ok(CurrentState { permissions, kept_kv, servers_off, ceilings, enabled_jobs })
 }
 
 /// What a test runs on a restore's working copy (see [`RestoreHooks::after_write`]).
@@ -737,6 +748,20 @@ fn write_current_into(work: &std::path::Path, current: &CurrentState, allow: &st
             set(k, &v)?;
         }
     }
+    // A server disconnected now or in the copy stays off.
+    for (k, v) in &current.servers_off {
+        set(k, v)?;
+    }
+    // Each channel gets the lower ceiling of the two. One that was never set counts as the usual one.
+    for channel in crate::permissions::CHANNELS {
+        use crate::permissions::channel_ceiling_or_default as ceiling;
+        let theirs: Option<String> = tx.query_row("SELECT ceiling FROM channel_settings WHERE channel=?", [channel], |r| r.get(0)).optional()?;
+        let now = current.ceilings.iter().find(|(name, _)| name == channel).map(|(_, c)| c.as_str());
+        if now.is_some() || theirs.is_some() {
+            let lower = std::cmp::min_by_key(ceiling(now), ceiling(theirs.as_deref()), |mode| mode.rank());
+            tx.execute("INSERT INTO channel_settings(channel, ceiling) VALUES (?1, ?2) ON CONFLICT(channel) DO UPDATE SET ceiling=excluded.ceiling", [channel, lower.name()])?;
+        }
+    }
     for (id, key) in job_keys(&tx, true)? {
         if !current.enabled_jobs.contains(&key) {
             tx.execute("UPDATE schedules SET enabled=0 WHERE id=?", [id])?;
@@ -753,6 +778,16 @@ pub(crate) fn channel_ceiling(channel: &str, stored: Option<&str>) -> Mode {
         crate::permissions::channel_ceiling_or_default(stored)
     } else {
         Mode::ReadOnly
+    }
+}
+
+/// The connected sources an event job looks at, by family: every account of a service counts.
+fn trigger_sources(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "@email" => crate::sources::EMAIL_BASES,
+        "@calendar" => crate::sources::CALENDAR_BASES,
+        "@message" => &crate::intelligence::runner::MESSAGE_SOURCES,
+        _ => &[],
     }
 }
 
@@ -858,7 +893,7 @@ impl App {
         let home = cfg.home.clone();
         let live = Arc::new(RwLock::new(Arc::new(cfg)));
         llm.stand_by(live.clone());
-        let app = App { cfg: live, store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::for_process(), native_app: AtomicBool::new(false), played: Default::default(), link: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), #[cfg(test)] test_hooks: Default::default() };
+        let app = App { cfg: live, store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::for_process(), native_app: AtomicBool::new(false), played: Default::default(), link: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), unattended: Default::default(), #[cfg(test)] test_hooks: Default::default() };
         // "Look at this": the look broker asks the Mac app for a frame through this core's event bus.
         let bus = app.events.clone();
         crate::link::look::broker(&home).set_publisher(move |event| {
@@ -880,13 +915,19 @@ impl App {
 
     /// When the owner has asked for it, snapshot this Mac at the start of a run.
     /// A computer that is not a Mac records that no snapshot was taken and the run continues.
-    pub fn snapshot_run(&self, run_id: &str) {
-        if !self.cfg().agent.run_snapshots {
+    /// One taken in the last few minutes covers this run too, and one that takes long is not waited for.
+    pub async fn snapshot_run(&self, run_id: &str) {
+        if !self.cfg().agent.run_snapshots || !crate::snapshot::due(std::time::Instant::now()) {
             return;
         }
-        match crate::snapshot::take(run_id, &crate::snapshot::run_tmutil) {
-            Ok(note) => {
-                let _ = self.store.kv_set(&format!("snapshot:{run_id}"), &note);
+        let run = run_id.to_string();
+        let taking = tokio::task::spawn_blocking(move || crate::snapshot::take(&run, &crate::snapshot::run_tmutil));
+        let taken = match tokio::time::timeout(crate::snapshot::PATIENCE, taking).await {
+            Ok(done) => done.unwrap_or_else(|_| Err(anyhow::anyhow!("the snapshot stopped"))),
+            Err(_) => Err(anyhow::anyhow!("tmutil did not answer in time")),
+        };
+        match taken {
+            Ok(_) => {
                 self.store.audit("", "run_snapshot", "", "allowed", "took an APFS snapshot");
             }
             Err(err) => {
@@ -1289,16 +1330,14 @@ impl App {
         Ok(lift)
     }
 
-    /// Re-read the API key (after it was changed) without touching other settings.
-    pub fn reload_llm(&self) -> Result<()> {
-        let _ = crate::accounts::clear_limit(&self.store, crate::accounts::SETTINGS);
-        self.llm.swap(crate::llm::build_with_store(&self.cfg(), Some(&self.store))?);
-        Ok(())
-    }
-
     /// The folder a conversation's work happens in: its own copy of a project, or Heron's folder.
     pub fn folder_for(&self, session_id: &str) -> Result<PathBuf> {
         Ok(crate::project_copy::folder(&self.store, session_id)?.unwrap_or_else(|| self.workspace.clone()))
+    }
+
+    /// Let Heron's own tools reach the settings of this running app ([`crate::own_settings`]).
+    pub fn share(self: &Arc<Self>) {
+        self.store.set_live_app(self);
     }
 
     pub fn agent(&self, approver: Arc<dyn Approver>) -> Agent {
@@ -1798,7 +1837,8 @@ impl App {
         } else if crate::cli_llm::is_cli_provider(provider) {
             format!("Waiting for you: {} is set to {provider}, so it was not sent to the HTTP endpoint. Use \"Run now\" to run it.", job.name)
         } else {
-            format!("Waiting for you: {} needs an API key for {}. Nothing was sent.", job.name, cfg.llm.base_url)
+            let why = cfg.unused_key_note().map(|why| format!(" ({why})")).unwrap_or_default();
+            format!("Waiting for you: {} needs an API key for {}{why}. Nothing was sent.", job.name, cfg.llm.base_url)
         };
         let _ = self.store.add_inbox(&job.name, &msg);
         msg
@@ -1828,8 +1868,10 @@ impl App {
         // A run nobody claimed gets its own row, so its conversation has something to link to. Before
         // the risk notice is accepted nothing is written.
         let own_row = if run.is_none() && !crate::risk_notice::blocks(&self.store) { self.store.start_job_run(job.id).ok() } else { None };
+        // Held until this process ends, so another Heron can tell that the job is still being done.
+        let _ = crate::journal::Lease::acquire(&self.cfg().home);
         let frame = crate::agent::RunFrame::new(run_id.clone(), self.workspace.clone(), self.store.clone(), crate::agent::null_sink());
-        self.snapshot_run(&run_id);
+        self.snapshot_run(&run_id).await;
         let status = crate::agent::in_run(frame, self.job_work(job, run.or(own_row), event, attended)).await;
         if let Some(id) = own_row {
             let _ = self.store.finish_job_run(id, status.as_str(), "");
@@ -1894,7 +1936,7 @@ impl App {
         let outcome = async {
             let mut session = Session::create_with_origin(&self.store, &format!("⏰ {}", job.name), crate::agent::Origin::Schedule)?;
             sid = session.id.clone();
-            let _held = self.runs.hold(&sid);
+            let _held = (self.runs.hold(&sid), self.unattended.hold(&sid));
             if let Some(run) = run {
                 let _ = self.store.link_job_run(run, &sid);
             }
@@ -1964,7 +2006,7 @@ impl App {
             opts.ensure_script_only(&workflow)?;
             let session = Session::create_with_origin(&self.store, &format!("⚙ {}", job.name), crate::agent::Origin::Automation)?;
             *session_id.lock().unwrap() = session.id.clone();
-            let _held = self.runs.hold(&session.id);
+            let _held = (self.runs.hold(&session.id), self.unattended.hold(&session.id));
             if let Some(run) = run {
                 let _ = self.store.link_job_run(run, &session.id);
             }
@@ -2050,6 +2092,7 @@ impl App {
     }
 
     /// Start a job because a loopback hook asked. The body is outside content, and nobody is attending.
+    /// The caller has checked that the job is on and that Heron isn't paused.
     pub async fn run_hook(&self, id: i64, body: String) -> Result<()> {
         self.start_job(id, Some(body), false).await
     }
@@ -2066,12 +2109,20 @@ impl App {
     /// Each trigger fires at most once every five minutes and only for things newer than its last look.
     /// New knowledge of one kind, told to the job as outside content. The cursor moves past what was seen.
     fn knowledge_trigger(&self, key: &str, cursor: i64, sources: &[&str], pattern: &str, heading: &str, label: &str) -> Option<String> {
+        const PAGE: usize = 50;
         let mut new = Vec::new();
+        // A source that filled its page may have more behind it: nothing past its last row is taken this
+        // time, or the cursor would move beyond rows that were never read.
+        let mut horizon = i64::MAX;
         for source in sources {
-            if let Ok(rows) = self.store.knowledge_after(source, cursor, 50) {
+            if let Ok(rows) = self.store.knowledge_after_family(source, cursor, PAGE) {
+                if rows.len() == PAGE {
+                    horizon = horizon.min(rows[PAGE - 1].id);
+                }
                 new.extend(rows);
             }
         }
+        new.retain(|item| item.id <= horizon);
         new.sort_by_key(|item| item.id);
         if let Some(last) = new.last() {
             let _ = self.store.kv_set(key, &last.id.to_string());
@@ -2097,16 +2148,14 @@ impl App {
                 fired += crate::intelligence::runner::run_trigger(self, &job).await;
                 continue;
             }
-            let key = format!("trigger_cursor:{}", job.id);
             let Some((kind, pattern)) = job.cron.split_once(':') else { continue };
+            let sources = trigger_sources(kind);
+            // Mail and calendars have a cursor of their own since every connected account counts, so what
+            // those accounts already held is not taken for new.
+            let key = format!("trigger_cursor:{}{}", job.id, if matches!(kind, "@email" | "@calendar") { ":all" } else { "" });
             // First sight of a trigger: start from now, so it never fires for things that happened before it existed.
             let Some(cursor) = self.store.kv_get(&key).and_then(|v| v.parse::<i64>().ok()) else {
-                let start = match kind {
-                "@email" => self.store.max_knowledge_id("email"),
-                "@calendar" => ["calendar", "google_calendar", "microsoft_calendar"].into_iter().map(|s| self.store.max_knowledge_id(s)).max().unwrap_or(0),
-                "@message" => ["message", "telegram", "imessage", "slack", "discord", "whatsapp"].into_iter().map(|s| self.store.max_knowledge_id(s)).max().unwrap_or(0),
-                _ => now,
-            };
+                let start = if sources.is_empty() { now } else { sources.iter().map(|s| self.store.max_knowledge_id_family(s)).max().unwrap_or(0) };
                 let _ = self.store.kv_set(&key, &start.to_string());
                 continue;
             };
@@ -2122,9 +2171,9 @@ impl App {
                     let _ = self.store.kv_set(&key, &now.to_string());
                     if changed.is_empty() { None } else { Some(format!("These files changed: {}", changed.iter().take(20).cloned().collect::<Vec<_>>().join(", "))) }
                 }
-                "@email" => self.knowledge_trigger(&key, cursor, &["email"], pattern, "New email", "Subject"),
-                "@calendar" => self.knowledge_trigger(&key, cursor, &["calendar", "google_calendar", "microsoft_calendar"], pattern, "New calendar event", "Title"),
-                "@message" => self.knowledge_trigger(&key, cursor, &["message", "telegram", "imessage", "slack", "discord", "whatsapp"], pattern, "New message", "From"),
+                "@email" => self.knowledge_trigger(&key, cursor, sources, pattern, "New email", "Subject"),
+                "@calendar" => self.knowledge_trigger(&key, cursor, sources, pattern, "New calendar event", "Title"),
+                "@message" => self.knowledge_trigger(&key, cursor, sources, pattern, "New message", "From"),
                 _ => None,
             };
             if let Some(event) = event {
@@ -2404,15 +2453,19 @@ impl App {
         let _ = tokio::task::spawn_blocking(move || crate::observe::Log::existing(&home).map(|l| l.prune(crate::util::now_ts()))).await;
         // Another Heron on this home (the app and a terminal `heron serve`) does this work; doing it
         // here too would run every trigger and proactive message twice.
-        // Suggestion cards read mail and calendar, which sync here too, so they run with Awareness off.
-        let cards = self.cards_enabled();
-        if (!self.cfg().agent.ambient_context && !cards) || self.paused() || !self.own_background_work() {
+        if self.paused() || !self.own_background_work() {
             return;
         }
+        // Mail and calendars sync, and jobs that wait for something run, with Awareness off too: the
+        // switch is about what Heron notices on this computer.
+        let cards = self.cards_enabled();
         if !self.cfg().agent.ambient_context {
             crate::sources::sync_due(self).await;
-            let _ = self.card_tick().await;
-            let _ = self.announce_cards();
+            self.run_triggers().await;
+            if cards {
+                let _ = self.card_tick().await;
+                let _ = self.announce_cards();
+            }
             return;
         }
         let (store, ws, cfg) = (self.store.clone(), self.workspace.clone(), self.cfg());
@@ -2503,8 +2556,9 @@ impl App {
     }
 
     fn spend_background(&self, usage: &Usage) {
-        let (used, _) = self.background_budget();
-        let _ = self.store.kv_set(&Self::budget_key(), &(used + usage.prompt_tokens + usage.completion_tokens).to_string());
+        // One step, because the scheduler and the observer both spend from it.
+        let spent = usage.prompt_tokens + usage.completion_tokens;
+        let _ = self.store.kv_update(&Self::budget_key(), |used| (used.and_then(|v| v.parse::<u64>().ok()).unwrap_or(0) + spent).to_string());
         let mut total = self.usage.lock().unwrap();
         total.prompt_tokens += usage.prompt_tokens;
         total.completion_tokens += usage.completion_tokens;
@@ -2728,7 +2782,7 @@ impl App {
             eprintln!("heron: the journal could not recover interrupted calls: {e:#}");
         }
         let _ = self.store.recover_interrupted_approvals(&crate::journal::live_parked_approvals(&self.store, &cfg.home));
-        let _ = self.store.recover_interrupted_jobs(INTERRUPTED_JOB_NOTICE);
+        let _ = self.store.recover_interrupted_jobs(INTERRUPTED_JOB_NOTICE, |proc| !crate::journal::Lease::is_dead(&cfg.home, proc));
         // Account migration reads the Keychain. It runs in `run_server`, after the endpoint
         // line is printed, so a Keychain prompt cannot hold up the Mac app's launch.
         *held = Some(BackgroundLock(file));
@@ -2907,13 +2961,18 @@ impl App {
         for alert in crate::brief::spoken_meetings(&self.store, &cfg.agent, clock) {
             self.speak_first_at(&alert, &presence, clock);
         }
+        use crate::link::triage::TriageModel as _;
         let model = BackgroundTriage { app: self };
         let mut undecided = 0;
         for item in crate::brief::mail_to_triage(&self.store, &cfg.agent, clock) {
             let fingerprint = crate::brief::mail_fingerprint(&item);
+            if crate::link::triage::resting(&self.store, &fingerprint, clock.now) {
+                continue;
+            }
             // A slow model must not hold up the scheduler: one new mail a tick, the rest on later ticks.
+            // While the model may not be asked nothing is slow, so every mail is looked at.
             if !crate::link::triage::decided(&self.store, &fingerprint) {
-                if undecided >= TRIAGE_PER_TICK {
+                if undecided >= TRIAGE_PER_TICK && model.available() {
                     continue;
                 }
                 undecided += 1;
@@ -2921,14 +2980,14 @@ impl App {
             let (sender, dmarc_pass) = self.store.mail_auth(item.id);
             let (known, urgent_sender) = crate::link::triage::sender_standing(&self.store, sender.as_deref(), &cfg.agent.urgent_senders, item.id, item.ts);
             let mail = crate::link::triage::Mail { fingerprint, sender, subject: item.title.clone(), body: crate::brief::mail_text(&item.body).to_string(), dmarc_pass, known, urgent_sender };
-            if crate::link::triage::triage(&self.store, &model, &mail, Some(cfg.fast_model().to_string())).await {
+            if crate::link::triage::triage(&self.store, &model, &mail, Some(cfg.fast_model().to_string()), clock.now).await {
                 self.speak_first_at(&crate::brief::urgent_alert(&item), &presence, clock);
             }
         }
     }
 }
 
-/// How long one triage label may take before it counts as not urgent.
+/// How long one triage label may take before it counts as a failed call.
 const TRIAGE_TIMEOUT_SECS: u64 = 30;
 /// Most mails triaged for the first time in one scheduler tick: one label, so a slow model holds
 /// the tick up for at most [`TRIAGE_TIMEOUT_SECS`].
@@ -3640,7 +3699,11 @@ mod tests {
         app.store.kv_set(&App::budget_key(), "100").unwrap();
         app.speak_first_tick(&clock).await;
         assert_eq!(llm.requests.lock().unwrap().len(), 0, "over budget: the model is not asked");
-        assert!(mail_decided(&app), "the fallback still decided the mail, once");
+        assert!(!mail_decided(&app), "it waits for the model");
+        app.store.kv_set(&App::budget_key(), "0").unwrap();
+        app.speak_first_tick(&clock).await;
+        assert_eq!(llm.requests.lock().unwrap().len(), 1, "and is asked about once the model is free");
+        assert!(mail_decided(&app));
         // A subscription login is held for work nobody asked for.
         let dir = tempfile::tempdir().unwrap();
         let (app, llm, clock) = triage_ready(dir.path(), true).await;
@@ -3648,7 +3711,7 @@ mod tests {
         assert!(app.blocks_unattended_model(false));
         app.speak_first_tick(&clock).await;
         assert_eq!(llm.requests.lock().unwrap().len(), 0, "held: the model is not asked");
-        assert!(mail_decided(&app));
+        assert!(!mail_decided(&app));
     }
 
     #[tokio::test]
@@ -4491,6 +4554,30 @@ mod tests {
         for k in ["telegram_chat", "telegram_code", "telegram_code_expires", "telegram_wrong", "telegram_session", "telegram_rebind_chat", "telegram_ever_paired"] {
             assert_eq!(store.kv_get(k), None, "{k} came back from the copy");
         }
+    }
+
+    /// Each channel gets the lower ceiling, and a server disconnected now or in the copy stays off.
+    #[test]
+    fn restore_never_raises_a_channel_or_connects_a_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        let old = Store::open(&dir.path().join("old.db")).unwrap();
+        old.kv_set("mcp_off:mail", "1").unwrap();
+        for (channel, ceiling) in [("telegram", "auto"), ("room", "auto"), (crate::permissions::PHONE_CALL, "readonly")] {
+            old.set_channel_ceiling(channel, ceiling).unwrap();
+        }
+        let copy = old.backup(Some(&dir.path().join("copy.db"))).unwrap();
+        let live = Store::open(&cfg.db_path()).unwrap();
+        live.kv_set("mcp_off:notes", "1").unwrap();
+        live.set_channel_ceiling("telegram", "readonly").unwrap();
+        live.set_channel_ceiling(crate::permissions::PHONE_CALL, "auto").unwrap();
+        drop(live);
+        restore_keeping_nevers(&cfg, &copy).unwrap();
+        let store = Store::open(&cfg.db_path()).unwrap();
+        let ceiling = |c: &str| store.channel_ceiling(c).unwrap().unwrap();
+        assert_eq!((ceiling("telegram").as_str(), ceiling("room").as_str(), ceiling(crate::permissions::PHONE_CALL).as_str()), ("readonly", "ask", "readonly"));
+        assert!(store.kv_get("mcp_off:mail").is_some() && store.kv_get("mcp_off:notes").is_some());
     }
 
     /// The phones paired now stay paired, and one removed since the copy stays removed. What Heron may watch
@@ -5912,6 +5999,33 @@ mod tests {
         assert!(app.store.inbox(true, 10).unwrap().iter().any(|m| m.body.contains("waiting for your approval")));
     }
 
+    /// Mail of any connected account starts a job, with Awareness off too, and a full page leaves nothing out.
+    #[tokio::test]
+    async fn an_email_job_sees_every_account_also_with_awareness_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.agent.auto_memory = false;
+        cfg.agent.ambient_context = false;
+        let llm = Arc::new(ScriptedLlm::new(vec![Message::assistant("One."), Message::assistant("Two.")]));
+        let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), llm.clone()).await.unwrap();
+        crate::risk_notice::accept_current(&app.store).unwrap();
+        app.store.upsert_knowledge("google_email:home", "old", "Maria, last week", "From: Maria", 1).unwrap();
+        let job = app.store.add_trigger("maria", "@email:maria", "tell me", "").unwrap();
+        app.observer_tick().await;
+        assert_eq!(llm.requests.lock().unwrap().len(), 0, "what was there before does not count");
+        for i in 0..60 {
+            app.store.upsert_knowledge("microsoft_email:work", &format!("m{i}"), if i == 55 { "Maria: tickets" } else { "Newsletter" }, "text", 2).unwrap();
+        }
+        app.store.upsert_knowledge("mail_local", "l1", "Maria: lunch", "text", 3).unwrap();
+        for expected in [0, 1] {
+            app.observer_tick().await;
+            assert_eq!(llm.requests.lock().unwrap().len(), expected);
+        }
+        let sent = llm.requests.lock().unwrap()[0].messages.iter().map(|m| m.text().to_string()).collect::<String>();
+        assert!(sent.contains("Maria: tickets") && sent.contains("Maria: lunch") && !sent.contains("last week"), "{sent}");
+        assert!(app.store.get_schedule(job).unwrap().last_run.is_some());
+    }
+
     #[tokio::test]
     async fn calendar_and_message_triggers_fire_once_and_a_tainted_write_waits() {
         let dir = tempfile::tempdir().unwrap();
@@ -5927,7 +6041,7 @@ mod tests {
         app.store.upsert_knowledge("calendar", "old", "Standup", "When: yesterday", 1).unwrap();
         app.store.add_trigger("dentist watch", "@calendar:dentist", "note the appointment", "write_file:*").unwrap();
         assert_eq!(app.run_triggers().await, 0, "events from before the trigger do not fire it");
-        app.store.upsert_knowledge("google_calendar", "new", "Dentist", "When: Friday", 2).unwrap();
+        app.store.upsert_knowledge("google_calendar:work", "new", "Dentist", "When: Friday", 2).unwrap();
         app.store.upsert_knowledge("calendar", "lunch", "Lunch", "When: noon", 3).unwrap();
         assert_eq!(app.run_triggers().await, 1);
         let texts: Vec<String> = llm.requests.lock().unwrap().iter().flat_map(|r| r.messages.iter().map(|m| m.text().to_string())).collect();
