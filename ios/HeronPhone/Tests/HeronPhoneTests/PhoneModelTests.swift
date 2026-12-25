@@ -157,14 +157,9 @@ final class PhoneModelTests: XCTestCase {
     func testANewKeyReplacesTheOldOneOnlyWhenTheComputerTurnsItOn() async throws {
         let link = SigningLink(), signer = OpenSigner()
         let model = await signing(link, signer)
-        func again() async {
-            model.pause()
-            model.resume()
-            await until("connected") { model.status == .awake }
-        }
         await model.startApproving()
         await link.type()
-        await again()
+        await again(model)
         await until("on") { model.approving == .on }
         let old = try XCTUnwrap(signer.inUse("one"))
 
@@ -172,7 +167,7 @@ final class PhoneModelTests: XCTestCase {
         await model.startApproving()
         XCTAssertNil(model.digits)
         XCTAssertNotNil(model.problem)
-        await again()
+        await again(model)
         XCTAssertEqual(model.approving, .on)
         XCTAssertEqual(signer.inUse("one"), old, "the computer never got the new one")
 
@@ -181,13 +176,21 @@ final class PhoneModelTests: XCTestCase {
         XCTAssertNotNil(model.digits)
         XCTAssertEqual(signer.inUse("one"), old, "its numbers were not typed yet")
         await link.type()
-        await again()
+        await again(model)
         await until("the new key") { signer.inUse("one") != old }
         XCTAssertEqual(model.approving, .on)
 
         signer.forget("one")
-        await again()
+        await again(model)
         await until("off") { model.approving == .off }
+    }
+
+    /// Asks the computer anew, as when the app comes back.
+    private func again(_ model: PhoneModel) async {
+        let heard = model.heardAt
+        model.pause()
+        model.resume()
+        await until("connected") { model.heardAt != heard }
     }
 
     private func signing(_ link: SigningLink, _ signer: OpenSigner) async -> PhoneModel {
@@ -218,6 +221,9 @@ final class PhoneModelTests: XCTestCase {
         XCTAssertEqual(model.approving, .waiting)
         let digits = await link.digits
         XCTAssertEqual(model.digits, digits, "both sides show the same six numbers")
+        await link.type()
+        await again(model)
+        XCTAssertEqual(model.approving, .on)
         let need = try XCTUnwrap(model.needs.first)
         await model.answer(need, allow: true) { XCTFail("a passcode is not enough for this"); return true }
         XCTAssertEqual(model.needs.count, 1)
