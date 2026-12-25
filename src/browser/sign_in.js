@@ -17,10 +17,30 @@ async function heronSignIn(step, site, username, password) {
     return r.width > 0 && r.height > 0 && el.checkVisibility({ opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true });
   };
   const words = el => (el.tagName === 'INPUT' ? el.value : el.innerText || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.title || '');
-  const REFUSED = /\b(sign ?up|regist|creat|join|delet|remov|clos|cancel|deactivat|reset|forgot|recover|chang|updat|transfer|send|buy|pay|purchase|checkout|subscrib|order|donat|authori[sz]e|allow|grant)/i;
+  const REFUSED = /\b(sign ?up|regist|creat|join|delet|remov|clos|cancel|deactivat|reset|forgot|recover|chang|updat|transfer|send|buy|pay|purchase|checkout|subscrib|order|donat|authori[sz]e|allow|grant|confirm|verif|disabl|turn off|switch off|re-?auth)/i;
   const EXPECTED = /\b(sign ?in|log ?in|log ?on|next|continue|submit|enter)\b|^\s*(weiter|anmelden|einloggen|suivant|se connecter|connexion|siguiente|iniciar sesi|entrar|acceder|avanti|accedi|próxim|volgende|inloggen|logga in|nästa|次へ|ログイン|サインイン|登录|登入|下一步|다음|로그인)/i;
+  // Words of a sign-in itself, which "Continue" and "Next" are not.
+  const SIGNS_IN = /\b(sign[ -]?in|log[ -]?in|log[ -]?on)\b|anmelden|einloggen|se connecter|connexion|iniciar sesi|entrar|acceder|accedi|inloggen|logga in|ログイン|サインイン|登录|登入|로그인/i;
+  // A site that asks for the password again before it does something for an account that is signed in.
+  const CONFIRMS = /\b(confirm|verify|re-?enter|re-?type|enter again)\b[^.!?]{0,40}\b(password|passcode|identity|access|it['’]?s (really )?you)\b|\bpassword again\b|\bre-?authenticat|\bsudo\b/i;
+  const ACTS = /\b(disable|turn off|switch off|recovery codes?|(delete|change|update) your)\b/i;
   const stop = why => ({ state: 'refused', why });
   const typedInto = el => el.tagName === 'INPUT' && ['text', 'email', 'tel', ''].includes((el.getAttribute('type') || '').toLowerCase());
+
+  // What the page says it is for: its title and headings, and the words of the form itself.
+  const headings = () => [document.title, ...[...document.querySelectorAll('h1, h2, h3, legend, [role=heading]')].filter(shown).map(el => el.innerText)].join('\n');
+  const wording = (form, secret) => [...[...(secret.labels || [])].map(el => el.innerText), secret.placeholder, secret.getAttribute('aria-label') || '',
+    form ? (form.getAttribute('aria-label') || '') + '\n' + form.innerText.slice(0, 2000) : ''].join('\n');
+  // A way to sign out means that somebody is signed in, also when it is in a closed menu.
+  const signedIn = () => {
+    const OUT = /\b(sign|log)[ -]?out\b|\blog[ -]?off\b|abmelden|ausloggen|se déconnecter|déconnexion|cerrar sesi|uitloggen|ログアウト|サインアウト|退出登录|로그아웃/i;
+    const leads = (el, name) => { try { return /(sign|log)[-_]?(out|off)\b/i.test(new URL(el.getAttribute(name), document.baseURI).pathname); } catch { return false; } };
+    return [...document.querySelectorAll('a[href]')].some(el => leads(el, 'href') || (shown(el) && OUT.test(words(el))))
+      || [...document.querySelectorAll('form[action]')].some(el => leads(el, 'action'))
+      || [...document.querySelectorAll('button, [role=button], [role=menuitem]')].some(el => shown(el) && OUT.test(words(el)));
+  };
+  // The password page that follows the name in the same sign-in need not say again that it is one.
+  const second = step === 'next' || step === 'second';
 
   // What this page is: a sign-in form, the first page of one, or neither.
   const inspect = () => {
@@ -53,6 +73,12 @@ async function heronSignIn(step, site, username, password) {
     }
     if ([user, secret].some(el => el && auto(el).split(/\s+/).some(t => t.startsWith('cc-') || t === 'one-time-code'))) return stop('not_sign_in');
     const form = (secret || user).form;
+    if (secret) {
+      const says = headings() + '\n' + wording(form, secret);
+      if (CONFIRMS.test(says) || ACTS.test(headings()) || signedIn()) return stop('confirms');
+      const presses = [...document.querySelectorAll('button, input[type=submit]')].filter(el => el.form === form && shown(el)).map(words).join('\n');
+      if (!user && !second && !SIGNS_IN.test(says + '\n' + presses) && !/(sign|log)[-_]?(in|on)\b/i.test(location.pathname)) return stop('confirms');
+    }
     let button = null;
     if (form) {
       const presses = [...document.querySelectorAll('button, input')].filter(el => el.form === form && (el.type === 'submit' || el.type === 'image'));
@@ -79,8 +105,8 @@ async function heronSignIn(step, site, username, password) {
   const same = (a, b) => a.state === b.state && a.user === b.user && a.secret === b.secret && a.form === b.form;
 
   const page = inspect();
-  if (step === 'look' || page.state === 'refused' || page.state === 'none') return { state: page.state, why: page.why || '', has_user: !!page.user };
-  if (page.state !== step) return stop('changed');
+  if (step === 'look' || step === 'next' || page.state === 'refused' || page.state === 'none') return { state: page.state, why: page.why || '', has_user: !!page.user };
+  if (page.state !== (step === 'second' ? 'password' : step)) return stop('changed');
   if (page.user && username) setValue(page.user, username);
   // Typing can make a page change its form, so all of it is looked at again before the password.
   let now = inspect();
