@@ -475,15 +475,15 @@ struct LakeHome: View {
         .ignoresSafeArea(.keyboard)
     }
 
-    /// The names of the kept pages, under their boats.
+    /// The names of the kept pages, above their sails.
     private var sails: some View {
         LakePaced(world: world, still: still) {
             ZStack {
                 ForEach(model.pages.floating.filter { world?.afloat.contains("page-\($0.id)") == true }) { one in
-                    let at = world?.spot("page-\(one.id)", up: 0) ?? .zero
+                    let at = world?.spot("page-\(one.id)", up: 0.42) ?? .zero
                     Button { tapped("page-\(one.id)") } label: {
                         HStack(spacing: 5) {
-                            Text(one.title).lineLimit(1).frame(maxWidth: 104).fixedSize(horizontal: true, vertical: false)
+                            Text(one.title).lineLimit(1).frame(maxWidth: 84).fixedSize(horizontal: true, vertical: false)
                             if let ticks = one.ticks { Text("\(ticks.done)/\(ticks.of)").monospacedDigit().foregroundStyle(ticks.done == ticks.of ? Look.ok : Look.ink2) }
                         }
                         .font(.caption.weight(.semibold))
@@ -492,7 +492,7 @@ struct LakeHome: View {
                         .frame(minHeight: 44).contentShape(.rect)
                     }
                     .accessibilityLabel(one.ticks.map { "\(one.title), \($0.done) of \($0.of) done" } ?? one.title).accessibilityHint("Opens this page")
-                    .position(x: min(max(at.x, 78), max(78, size.width - 78)), y: at.y + 18)
+                    .position(x: min(max(at.x, 72), max(72, size.width - 72)), y: at.y - 12)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

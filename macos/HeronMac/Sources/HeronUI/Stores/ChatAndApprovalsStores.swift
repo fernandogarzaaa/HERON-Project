@@ -584,6 +584,12 @@ public final class ChatStore {
         }
     }
 
+    /// Puts `items` with the next message, in place of what was there.
+    func share(_ items: [SharedItem]) {
+        attachments = items
+        attachmentError = nil
+    }
+
     public func removeAttachment(_ id: UUID) {
         attachments.removeAll { $0.id == id }
         attachmentError = nil
@@ -1062,7 +1068,7 @@ public final class ChatStore {
             if let sent = sentToTeam.firstIndex(of: words) { sentToTeam.remove(at: sent) } else { beginTurn(after: words) }
         case .teamTasks:
             Task { await loadTeam() }
-        case .usage, .model, .notice, .notification, .presence, .speak, .lookRequest, .agentVoice, .teamSaid, .learned, .verdict, .resync, .feedbackTick, .contextPressure, .sessionHandoff, .artifactChanged, .browserWaiting:
+        case .usage, .model, .notice, .notification, .presence, .speak, .ringAsk, .ring, .ringEnd, .lookRequest, .agentVoice, .teamSaid, .learned, .verdict, .resync, .feedbackTick, .contextPressure, .sessionHandoff, .artifactChanged, .browserWaiting:
             break
         }
     }

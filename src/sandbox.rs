@@ -850,7 +850,9 @@ pub fn seatbelt_profile(cfg: &Config, home: &Path, workdir: &Path, profile: &Pro
     let launch = format!("{JOB_CREATION}\n{LAUNCH_SERVICES}\n");
     match profile {
         Profile::Shell { grants, protect, egress, toolchain } => {
+            let folders = cfg.work_folders(workdir);
             let mut readable = vec![workdir.to_path_buf()];
+            readable.extend(folders.iter().cloned());
             readable.extend(grants.iter().filter_map(|g| match g {
                 ReadGrant::Folder(f) => Some(f.clone()),
                 ReadGrant::Exact(_) => None,
@@ -868,9 +870,14 @@ pub fn seatbelt_profile(cfg: &Config, home: &Path, workdir: &Path, profile: &Pro
             p.push_str("(deny file-write*)\n");
             let mut writable = vec![PathBuf::from("/private/tmp"), PathBuf::from("/private/var/folders"), PathBuf::from("/dev"), workdir.to_path_buf()];
             writable.extend(writable_extras(home));
+            writable.extend(folders.iter().cloned());
             p.push_str(&format!("(allow file-write*{})\n", subpaths(&writable)));
-            let (protect_rules, protected) = crate::protect::seatbelt_rules(workdir, home, &crate::permissions::heron_homes(cfg), protect, &writable);
-            p.push_str(&protect_rules);
+            let mut protected = vec![];
+            for folder in std::iter::once(workdir).chain(folders.iter().map(PathBuf::as_path)) {
+                let (protect_rules, paths) = crate::protect::seatbelt_rules(folder, home, &crate::permissions::heron_homes(cfg), protect, &writable);
+                p.push_str(&protect_rules);
+                protected.extend(paths.into_iter().filter(|p| !protected.contains(p)).collect::<Vec<_>>());
+            }
             p.push_str(&format!("(deny file-read* file-write*{})\n", subpaths(roots.refused_paths())));
             p.push_str(&ancestors(roots.refused_paths(), &writable));
             p.push_str(&secrets());
@@ -934,7 +941,8 @@ pub fn wrap(cfg: &Config, workdir: &Path, profile: &Profile) -> Option<(String, 
         (Kind::None, _) | (Kind::Bubblewrap, Profile::Cli { .. }) => None,
         (Kind::Bubblewrap, Profile::Shell { protect, .. }) => {
             let mut a = bwrap_base();
-            for dir in writable_extras(&home).iter().chain([&workdir.to_path_buf()]) {
+            let folders = cfg.work_folders(workdir);
+            for dir in writable_extras(&home).iter().chain(&folders).chain([&workdir.to_path_buf()]) {
                 a.extend(["--bind".to_string(), s(dir), s(dir)]);
             }
             let concealed = mcp_concealed(cfg, &home, workdir);
@@ -944,6 +952,9 @@ pub fn wrap(cfg: &Config, workdir: &Path, profile: &Profile) -> Option<(String, 
                 a.extend(["--bind".to_string(), s(workdir), s(workdir)]);
             }
             hold_repositories(&mut a, workdir, &protect.repos);
+            for folder in &folders {
+                hold_repositories(&mut a, folder, &protect.repos);
+            }
             let blank = unreadable_file(cfg);
             for path in crate::protect::secrets_to_hide(&protect.secrets, &protect.repos) {
                 a.extend(["--ro-bind".to_string(), s(&blank), s(&path)]);

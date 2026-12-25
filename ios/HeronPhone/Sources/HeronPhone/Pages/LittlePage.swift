@@ -177,6 +177,15 @@ public enum PageWish {
 
     static func change(_ id: Int, _ words: String) -> String { "Change artifact #\(id): \(words)\n\nKeep what I ticked and wrote there." }
 
+    /// A conversation or a job is named after its first message. Of Heron's own words around a wish only the wish is shown.
+    static func short(_ title: String) -> String {
+        if title.hasPrefix("Keep artifact #") { return "Keep a page up to date" }
+        let line = String(title.prefix { !$0.isNewline })
+        if line.hasPrefix(start) { return String(line.dropFirst(start.count)) }
+        if line.hasPrefix("Change artifact #"), let colon = line.range(of: ": ") { return "Change a page: " + line[colon.upperBound...] }
+        return title
+    }
+
     public enum Often: String, CaseIterable, Identifiable, Sendable {
         case mornings = "Every morning at 8", evenings = "Every evening at 6", mondays = "Every Monday at 8"
         public var id: String { rawValue }

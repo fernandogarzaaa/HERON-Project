@@ -213,6 +213,14 @@ final class PagesTests: XCTestCase {
         XCTAssertEqual(try Wire.decode(LittlePage.self, Data(#"{"id":3,"kind":"song","title":"","preview":"","version":1,"outside":false,"secret":false,"pinned":false,"session_id":"","created_at":0,"updated_at":0}"#.utf8)).shape, .other)
     }
 
+    func testOnlyTheWishIsShownOfAnAsk() {
+        XCTAssertEqual(PageWish.short(PageWish.make("a trip")), "a trip")
+        XCTAssertEqual(PageWish.short("Make me a little page: a trip"), "a trip")
+        XCTAssertEqual(PageWish.short(PageWish.change(4, "add milk: two")), "Change a page: add milk: two")
+        XCTAssertEqual(PageWish.short(PageWish.keepUp(4, .mondays)), "Keep a page up to date")
+        XCTAssertEqual(PageWish.short("Plan my week\nand the next"), "Plan my week\nand the next")
+    }
+
     func testAPagesTitleNeverGetsIntoTheOwnersWords() {
         XCTAssertEqual(PageWish.make("a trip").prefix(29), "Make me a little page: a trip")
         XCTAssertTrue(PageWish.change(4, "add milk").hasPrefix("Change artifact #4: add milk"))

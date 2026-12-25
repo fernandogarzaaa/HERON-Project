@@ -17,8 +17,8 @@ struct LakeBoat: Equatable, Identifiable {
 /// The paper boats. They are made once, before the lake shows, and only moved and shown after that.
 @MainActor
 final class LakeBoats {
-    /// Left and right in front of Heron, and one farther out.
-    private static let slots: [(at: SIMD2<Float>, turn: Float)] = [(SIMD2(-0.98, -0.55), 0.35), (SIMD2(1.0, -0.6), -0.5), (SIMD2(0.66, -5.4), 0.25)]
+    /// Left and right in front of Heron. Anywhere else someone would stand before them.
+    private static let slots: [(at: SIMD2<Float>, turn: Float)] = [(SIMD2(-0.98, -0.55), 0.35), (SIMD2(1.0, -0.6), -0.5)]
     static var most: Int { slots.count }
 
     private struct Hull { let node: SCNNode, sail: SCNMaterial, paper: SCNMaterial; var boat: LakeBoat?; var shown: Float = 0 }
@@ -61,15 +61,14 @@ final class LakeBoats {
         return new
     }
 
-    /// Where the place has only a pool, the boat outside it lies on the ground and does not rock.
-    func step(_ dt: Float, time: Float, water: Float, still: Bool, dry: Bool) {
+    func step(_ dt: Float, time: Float, water: Float, still: Bool) {
         for i in hulls.indices {
             let isHere = hulls[i].boat != nil, node = hulls[i].node
             hulls[i].shown = still ? (isHere ? 1 : 0) : min(1, max(0, hulls[i].shown + (isHere ? dt : -dt) * 1.8))
             let shown = hulls[i].shown
             if node.isHidden != (shown == 0) { node.isHidden = shown == 0 }
             guard shown > 0 else { continue }
-            let place = Self.slots[i], t = still || (dry && place.at.y < -2) ? 0 : time + Float(i) * 2.1
+            let place = Self.slots[i], t = still ? 0 : time + Float(i) * 2.1
             // It comes up a little too far and settles.
             let size = shown * (1 + 0.35 * sin(shown * .pi))
             node.simdScale = SIMD3(repeating: size)

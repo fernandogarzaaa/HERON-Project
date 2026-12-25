@@ -114,7 +114,7 @@ public final class PagesModel {
     @ObservationIgnored var first: Int?
 
     /// How many float on the lake.
-    static let afloat = 3
+    static let afloat = 2
 
     @ObservationIgnored private var link: (any HeronLink)?
     @ObservationIgnored private var opened: [Int: OpenPage] = [:]

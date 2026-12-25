@@ -331,7 +331,7 @@ final class LakeWorld {
 
     /// The pages the owner keeps, as paper boats.
     func float(_ pages: [LakeBoat]) {
-        for at in boats.show(pages, night: sky == .night) where isLake || at.y > -Self.shore.y { ring(at.x, at.y, 0.7, life: 1.6) }
+        for at in boats.show(pages, night: sky == .night) { ring(at.x, at.y, 0.7, life: 1.6) }
         isStale = true
     }
 
@@ -565,7 +565,7 @@ final class LakeWorld {
         for one in due { one.what() }
         moveCamera(dt)
         moveCharacters(dt, clock)
-        boats.step(dt, time: time, water: Self.water, still: still, dry: !isLake)
+        boats.step(dt, time: time, water: Self.water, still: still)
         moveProps()
         if !still {
             moveWater(dt)

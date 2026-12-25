@@ -27,7 +27,7 @@ what it is really doing: at work, waiting for you, or at rest. Tap one to see it
 ## Little pages
 
 Say "a checklist for the trip" under Your pages (in the catch book) and Heron makes it: a list to tick off, a plan,
-or a designed page. The ones you keep float on the lake as paper boats, the newest three of them, and a tap opens one.
+or a designed page. The ones you keep float on the lake as paper boats, the newest two of them, and a tap opens one.
 
 - Tick lines, change them, or add your own. What you do is kept on the computer, and shows at the Mac too. If Heron
   changed the page meanwhile, both changes stay. Without a connection your ticks wait on the open app.
@@ -148,6 +148,10 @@ old numbers. The Watch talks to the iPhone only. Forgetting a computer or choosi
 What you write or say goes to your computer and from there to the AI service you set up. Before the first
 message the app names that service and asks. Nothing is sent before you agree, and it asks again when a new
 service is added. "Stop sending" in the app's Settings takes your yes back.
+
+An agent can call you too, for a morning call or when something can't wait. You turn that on at the Mac
+([heron-calls-you.md](heron-calls-you.md)). It comes as a notification that rings for up to 28 seconds: hold it
+for Answer and In 10 minutes, or tap it to answer. It is not a phone call, so Focus and the silent switch count as they do for any other app.
 
 ## What Heron can reach on the phone
 

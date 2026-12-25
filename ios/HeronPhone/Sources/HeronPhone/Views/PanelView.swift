@@ -124,7 +124,7 @@ struct PanelView: View {
         HStack(spacing: 16) {
             Image(systemName: "book.pages").font(.system(size: 40)).foregroundStyle(Look.ok)
                 .frame(width: 72, height: 88).background(Look.paper, in: .rect(cornerRadius: 6)).shadow(color: .black.opacity(0.18), radius: 5, y: 3).rotationEffect(.degrees(-4))
-            Text(done.job.title).font(.headline)
+            Text(PageWish.short(done.job.title)).font(.headline)
         }
         .padding(.vertical, 6)
         HStack(spacing: 10) {
@@ -163,7 +163,7 @@ struct PanelView: View {
             ForEach(Array(model.finished.latest.enumerated()), id: \.element) { i, job in
                 Button { if let session = job.sessionId { act(.read(session)) } } label: {
                     VStack(alignment: .leading) {
-                        Text(job.title).font(.caption.weight(.semibold)).multilineTextAlignment(.leading).lineLimit(5)
+                        Text(PageWish.short(job.title)).font(.caption.weight(.semibold)).multilineTextAlignment(.leading).lineLimit(5)
                         Spacer(minLength: 6)
                         Face(look: model.look(of: job.agent), size: 28).frame(maxWidth: .infinity, alignment: .trailing)
                     }
@@ -175,7 +175,7 @@ struct PanelView: View {
                     .rotationEffect(.degrees([-2, 1.5, -1, 2, -1.5, 1][i % 6]))
                 }
                 .buttonStyle(.plain).disabled(job.sessionId == nil)
-                .accessibilityLabel("\(job.title), by \(model.name(of: job.agent))")
+                .accessibilityLabel("\(PageWish.short(job.title)), by \(model.name(of: job.agent))")
             }
         }
         .padding(.vertical, 8)
