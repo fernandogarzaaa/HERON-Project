@@ -18,7 +18,7 @@ October 16, 2026. Read them again when that date on Apple's page changes.
 - [ ] 5.1.1 The privacy answers in App Store Connect match PrivacyInfo.xcprivacy and docs/privacy.html.
 - [ ] 2.3.6 The age questions are answered as below, and the age is set to 16+ or higher.
 - [ ] 5.2.1 A lawyer has looked at the name, or its owner accepts the risk.
-- [ ] 5.1.1(i) A lawyer has checked the sentence in docs/privacy.html that Cloudflare and Apple protect data as well as the policy does. Neither agreement has been checked for it, nor whether Cloudflare's covers the free plan.
+- [ ] 5.1.1(i) A lawyer has read "Who helps us run this" in docs/privacy.html. Apple wants us to confirm that others protect the data equally. Cloudflare's addendum (version 6.4, part of its self-serve agreement) supports that, though it doesn't mention the free plan. Apple's developer agreement promises nothing like it for notifications, so the page doesn't claim it.
 - [ ] 2.3 The store text and the help page promise use away from home only if this build and the public Mac version both use the relay. The wording for that is at the end of this page.
 - [ ] The trader question for the EU is answered. A trader's address, phone and email are shown in the store there.
 - [ ] The relay was up all day, and stays up while Apple looks.
