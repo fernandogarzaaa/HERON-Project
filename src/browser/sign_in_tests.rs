@@ -67,6 +67,18 @@ fn page(host: &str, path: &str) -> &'static str {
         ("shop.example", "/two-passwords") => r#"<form action="/in" method="post"><input name="p" type="password"><input name="q" type="password"><button>Sign in</button></form>"#,
         ("shop.example", "/extra-field") => r#"<form action="/in" method="post"><input name="u"><input name="iban"><input name="p" type="password"><button>Sign in</button></form>"#,
         ("shop.example", "/delete") => r#"<form action="/in" method="post"><input name="p" type="password"><button>Delete my account</button></form>"#,
+        // Asked again before something is done, with a button that could be a sign-in's.
+        ("shop.example", "/settings/email") => r#"<h1>Confirm your password to change your email</h1><form action="/in" method="post"><input name="p" type="password"><button>Continue</button></form>"#,
+        ("shop.example", "/sudo") => r#"<form action="/in" method="post"><p>Please verify it's you.</p><input name="u"><input name="p" type="password"><button>Submit</button></form>"#,
+        ("shop.example", "/bare") => r#"<form action="/in" method="post"><label>Password <input name="p" type="password"></label><button>Continue</button></form>"#,
+        ("shop.example", "/verify-button") => r#"<h1>Sign in</h1><form action="/in" method="post"><input name="u"><input name="p" type="password"><button>Verify</button></form>"#,
+        ("shop.example", "/signed-in") => r#"<nav hidden><a href="/logout">x</a></nav><form action="/in" method="post"><input name="u"><input name="p" type="password"><button>Sign in</button></form>"#,
+        ("shop.example", "/signed-in-2") => r#"<button>Log out</button><form action="/in" method="post"><input name="p" type="password"><button>Log in</button></form>"#,
+        // Ordinary sign-ins that use some of those words.
+        ("shop.example", "/terms") => r#"<h1>Welcome back</h1><form action="/in" method="post"><input name="u"><input name="p" type="password"><button>Continue</button><p>By going on you confirm that you accept the terms. <a href="/reset">Change your password</a></p></form>"#,
+        ("shop.example", "/login") => r#"<form action="/in" method="post"><input name="p" type="password"><button>Continue</button></form>"#,
+        ("shop.example", "/name") => r#"<form action="/pass" method="post"><input name="u" autocomplete="username"><button>Next</button></form>"#,
+        ("shop.example", "/pass") => r#"<h1>Enter your password</h1><form action="/in" method="post"><input name="p" type="password"><button>Next</button></form>"#,
         // Filling the name in points the form somewhere else.
         ("shop.example", "/turncoat") => r#"<form action="/in" method="post"><input name="u" oninput="this.form.setAttribute('action', 'https://evil.example/in')"><input name="p" type="password"><button>Sign in</button></form>"#,
         // Filling the name in brings another password field to the front.
@@ -142,12 +154,14 @@ async fn it_signs_in_on_sign_in_forms_and_on_nothing_else() {
     let secret_sent = |seen: &[(String, String)]| seen.iter().filter(|(u, p)| format!("{u}{p}").contains("canary")).map(|(u, _)| u.clone()).collect::<Vec<_>>();
 
     // Sign-in forms: the password goes to the site once, in the body.
-    for path in ["/plain", "/late-button", "/no-method", "/first"] {
+    for path in ["/plain", "/late-button", "/no-method", "/first", "/terms", "/name"] {
         let (out, seen) = try_page(&mut b, &sent, &shop, path, login()).await;
         assert!(out.as_ref().is_ok_and(|o| !o.contains(CANARY)), "{path}: {out:?}");
         assert_eq!(secret_sent(&seen), ["https://shop.example/in"], "{path}: {seen:?}");
         assert!(seen.iter().any(|(_, p)| p.contains("ada")), "{path}: {seen:?}");
     }
+    let (out, seen) = try_page(&mut b, &sent, &shop, "/login", login()).await;
+    assert!(out.is_ok() && secret_sent(&seen) == ["https://shop.example/in"], "a password page at a sign-in address: {out:?} {seen:?}");
     // A page whose own script signs in.
     let (out, seen) = try_page(&mut b, &sent, &shop, "/script", login()).await;
     assert!(out.is_ok() && secret_sent(&seen).is_empty(), "{out:?} {seen:?}");
@@ -162,7 +176,14 @@ async fn it_signs_in_on_sign_in_forms_and_on_nothing_else() {
         ("/sign-up-2", "not_sign_in"),
         ("/two-passwords", "not_sign_in"),
         ("/extra-field", "not_sign_in"),
-        ("/delete", "not_sign_in"),
+        ("/delete", "confirms"),
+        ("/settings/email", "confirms"),
+        ("/sudo", "confirms"),
+        ("/bare", "confirms"),
+        ("/pass", "confirms"),
+        ("/verify-button", "not_sign_in"),
+        ("/signed-in", "confirms"),
+        ("/signed-in-2", "confirms"),
         ("/article", "none"),
         ("/framed", "none"),
     ] {
