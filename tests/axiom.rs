@@ -207,9 +207,12 @@ async fn a_tool_that_was_only_named_can_be_loaded_and_used() {
 #[tokio::test]
 async fn an_unloaded_tool_still_runs_through_the_same_gate() {
     let dir = tempfile::tempdir().unwrap();
-    let r = run(dir.path(), AxiomConfig::default(), &[("hi", vec![Call("save_skill", json!({"name": "x", "description": "d", "content": "c"})), Say("ok")])]).await;
+    let r = run(dir.path(), AxiomConfig::default(), &[("hi", vec![Call("save_skill", json!({"name": "x", "description": "d", "instructions": "c"})), Say("ok")])]).await;
     let log = r.agent.store.audit_log(10).unwrap();
-    assert!(serde_json::to_string(&log).unwrap().contains("save_skill"), "the call is in the activity log: {log:?}");
+    let log = serde_json::to_string(&log).unwrap();
+    assert!(log.contains("save_skill"), "the call is in the activity log: {log}");
+    // It was decided by the gate, not turned away as an incomplete call.
+    assert!(log.contains(r#""decision":"allowed""#) && !log.contains("not-run"), "the call reached the gate: {log}");
 }
 
 #[tokio::test]

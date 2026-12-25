@@ -395,14 +395,16 @@ fn tool_limit(name: &str, configured_secs: u64) -> Duration {
     }
 }
 
-/// A mutating call outside any run frame. Outside tests, the first in a process is audited, so a
-/// caller that opens no frame shows up in the audit log.
 /// Put a call that was never run on the activity track, so a step spent on it is not invisible.
+/// The name is the model's own word for a tool that may not exist, so it is cleaned before it is shown.
 fn not_a_call(name: &str, call_id: &str, sink: &EventSink) {
-    sink(Event::ToolStart { id: call_id.into(), name: name.into(), summary: String::new(), risk: Effect::LocalRead });
-    sink(Event::ToolEnd { id: call_id.into(), name: name.into(), ok: false, preview: crate::slips::NOT_A_CALL.into() });
+    let name = crate::slips::shown_name(name);
+    sink(Event::ToolStart { id: call_id.into(), name: name.clone(), summary: String::new(), risk: Effect::LocalRead });
+    sink(Event::ToolEnd { id: call_id.into(), name, ok: false, preview: crate::slips::NOT_A_CALL.into() });
 }
 
+/// A mutating call outside any run frame. Outside tests, the first in a process is audited, so a
+/// caller that opens no frame shows up in the audit log.
 fn note_no_run_frame(agent: &Agent, session_id: &str) {
     #[cfg(not(test))]
     {
@@ -1356,6 +1358,16 @@ impl Agent {
         crate::evolution::signals::sense(&self.store, self.cfg.as_ref(), kind, location, text, tainted);
     }
 
+    /// Whether the rules in force (the owner's, and this bot's own limits) let `list_dir` read the
+    /// folder that holds `path` without asking. Only then may a failed call name the files in it.
+    fn may_list_beside(&self, path: &str, ctx: &ToolCtx, narrowing: Option<&crate::permissions::Narrowing>) -> bool {
+        let Some(tool) = self.tools.get("list_dir") else { return false };
+        let folder = std::path::Path::new(path).parent().map(|p| p.to_string_lossy().into_owned()).filter(|p| !p.is_empty()).unwrap_or_else(|| ".".into());
+        let args = json!({"path": folder});
+        let (summary, target) = (tool.summary(&args), tool.read_target(&args, ctx));
+        matches!(self.policy.decide_narrowed(&Call { tool: "list_dir", summary: &summary, effect: tool.risk(&args, ctx), read_target: target.as_deref() }, ctx, narrowing), Verdict::Allow)
+    }
+
     /// Execute one tool call through the permission gate. Always returns text for the model (errors included).
     pub(crate) fn execute_call<'a>(&'a self, call: &'a ToolCall, ctx: &'a ToolCtx, sink: &'a EventSink) -> BoxFuture<'a, String> {
         Box::pin(async move { self.execute_typed(call, ctx, sink).await.text })
@@ -1583,7 +1595,7 @@ impl Agent {
                     self.sense_limitation(ctx.tainted.load(std::sync::atomic::Ordering::SeqCst), name, &text);
                     // A file name that is nearly right: say which names are there.
                     if matches!(name, "read_file" | "edit_file" | "list_dir") && crate::slips::is_missing_file(&text) {
-                        if let Some(near) = args.get("path").and_then(|p| p.as_str()).and_then(|p| crate::slips::nearby_files(&ctx.workspace, p)) {
+                        if let Some(near) = args.get("path").and_then(|p| p.as_str()).filter(|p| self.may_list_beside(p, ctx, narrowing.as_ref())).and_then(|p| crate::slips::nearby_files(&ctx.workspace, p)) {
                             text = format!("{text}. {near}");
                         }
                     }
@@ -3034,6 +3046,19 @@ pub(crate) mod tests {
         let results = tool_results(&llm);
         assert!(results[0].starts_with("Error: cannot read") && results[0].ends_with("There is no 'meeting.txt'. Did you mean 'meeting.md'?"), "{}", results[0]);
         assert!(results[1].starts_with("Error: cannot read") && !results[1].contains("Did you mean"), "{}", results[1]);
+    }
+
+    #[tokio::test]
+    async fn no_file_is_named_where_the_rules_do_not_let_the_folder_be_listed() {
+        let ws = tempfile::tempdir().unwrap();
+        std::fs::write(ws.path().join("meeting.md"), "notes").unwrap();
+        let script = vec![ScriptedLlm::tool_call("read_file", json!({"path": "meeting.txt"})), Message::assistant("done")];
+        let (mut agent, llm) = agent_with(ScriptedLlm::new(script), Mode::Auto, Arc::new(DenyAll), ws.path());
+        agent.policy = Arc::new(Policy::new(Mode::Auto, &[], &["list_dir:*".into()]));
+        let mut s = Session::create(&agent.store, "").unwrap();
+        agent.run_turn(&mut s, "read it", &null_sink()).await.unwrap();
+        let results = tool_results(&llm);
+        assert!(results[0].starts_with("Error: cannot read") && !results[0].contains("meeting.md") && !results[0].contains("Did you mean"), "{}", results[0]);
     }
 
     /// The clock and retrieved memories sit after the instructions, so a prompt cache can reuse them.
