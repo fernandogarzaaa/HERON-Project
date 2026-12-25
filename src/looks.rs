@@ -213,11 +213,9 @@ pub struct Described {
 }
 
 fn prompt(name: &str, now: &Look, words: &str) -> String {
-    let lists: String = PARTS.iter().map(|(part, known)| format!("- {part}: {}\n", known.join(", "))).collect();
+    let lists = choices();
     format!(
-        "You dress a small 3D character called {name}. Turn the owner's description into choices from these lists.\n\n{lists}\n\
-         color is the character's own colour: fur, feathers, metal, or a person's hair. outfit is the colour of its clothes, hat, scarf and cape together. \
-         Either can also be any \"#rrggbb\". skin (s1 lightest to s5 deepest) and hair are used by a person only. mark is a sign on the chest. build is the body's shape. desk is what stands on its desk.\n\n\
+        "You dress a small 3D character called {name}. Turn the owner's description into choices from these lists.\n\n{lists}\n\n\
          It looks like this now:\n{}\n\n\
          The owner says:\n{words}\n\n\
          Change only what the description asks for or clearly implies; a whole new character (\"a pirate cat\") may change everything that fits it. \
@@ -238,9 +236,22 @@ pub async fn describe(llm: &dyn Llm, model: &str, name: &str, now: &Look, words:
 
 /// The model's answer, checked part by part: one it made up is left as it was.
 fn read(reply: &str, now: &Look) -> Option<(Look, String)> {
-    let (from, to) = (reply.find('{')?, reply.rfind('}')?);
-    let answer: Value = serde_json::from_str(reply.get(from..=to)?).ok()?;
-    let wanted = answer.get("look")?.as_object()?;
+    let answer = answer(reply)?;
+    let (look, missed) = dressed(now, answer.get("look")?.as_object()?);
+    let mut note = crate::util::preview(answer["note"].as_str().unwrap_or("").trim(), 240);
+    if note.is_empty() && !missed.is_empty() {
+        note = format!("Heron could not draw what was asked for: {}.", missed.join(", "));
+    }
+    Some((look, note))
+}
+
+/// The JSON object in a model's reply, whatever it wrote around it.
+pub(crate) fn answer(reply: &str) -> Option<Value> {
+    serde_json::from_str(reply.get(reply.find('{')?..=reply.rfind('}')?)?).ok()
+}
+
+/// `now` with the parts of `wanted` that can be drawn, and the names of those that can't.
+pub(crate) fn dressed(now: &Look, wanted: &serde_json::Map<String, Value>) -> (Look, Vec<&'static str>) {
     let (mut look, mut missed) = (now.clone(), vec![]);
     for (name, known) in PARTS {
         let Some(value) = wanted.get(*name).and_then(Value::as_str) else { continue };
@@ -250,11 +261,17 @@ fn read(reply: &str, now: &Look) -> Option<(Look, String)> {
             None => missed.push(*name),
         }
     }
-    let mut note = crate::util::preview(answer["note"].as_str().unwrap_or("").trim(), 240);
-    if note.is_empty() && !missed.is_empty() {
-        note = format!("Heron could not draw what was asked for: {}.", missed.join(", "));
-    }
-    Some((look, note))
+    (look, missed)
+}
+
+/// The lists a model chooses a look from, one line each, and what the less plain ones mean.
+pub(crate) fn choices() -> String {
+    let lists: String = PARTS.iter().map(|(part, known)| format!("- {part}: {}\n", known.join(", "))).collect();
+    format!(
+        "{lists}\n\
+         color is the character's own colour: fur, feathers, metal, or a person's hair. outfit is the colour of its clothes, hat, scarf and cape together. \
+         Either can also be any \"#rrggbb\". skin (s1 lightest to s5 deepest) and hair are used by a person only. mark is a sign on the chest. build is the body's shape. desk is what stands on its desk."
+    )
 }
 
 pub fn heron(store: &Store) -> Look {

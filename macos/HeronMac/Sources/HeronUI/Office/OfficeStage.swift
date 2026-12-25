@@ -201,14 +201,15 @@ final class OfficeStage {
         now = next
         let shown = Array(next.agents.prefix(Self.most))
         let needed = Self.rows(for: next)
-        if needed != rows {
-            rows = needed
-            rebuild()
-        }
+        // Whoever left goes first, so a smaller room has a desk for everyone who stays.
         for p in people where !shown.contains(where: { $0.id == p.id }) {
             for node in [p.body.root, p.halo, p.things] { node.removeFromParentNode() }
         }
         people.removeAll { p in !shown.contains { $0.id == p.id } }
+        if needed != rows {
+            rows = needed
+            rebuild()
+        }
         for agent in shown {
             let p: Person
             if let known = people.first(where: { $0.id == agent.id }) {

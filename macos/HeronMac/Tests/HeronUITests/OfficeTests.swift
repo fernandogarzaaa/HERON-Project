@@ -370,6 +370,31 @@ final class OfficeTests: XCTestCase {
         XCTAssertTrue(stage.room.desks.map(\.spot).contains(try XCTUnwrap(stage.whereabouts(of: "ada")?.spot)))
     }
 
+    func test_aSmallerTeamStillHasADeskEach() async throws {
+        let (_, model) = try await makeModel()
+        await model.office.load()
+        var now = model.office.now
+        let one = try XCTUnwrap(now.agents.first { $0.id == "ada" })
+        now.agents = (0..<12).map { i in
+            var agent = one
+            agent.id = "a\(i)"
+            return agent
+        }
+        let stage = OfficeStage(night: false, still: true)
+        stage.update(now)
+        XCTAssertEqual(stage.room.desks.count, 12)
+        // The ones at the front leave, so everyone who stays had a desk further back or beyond the smaller room.
+        now.agents.removeFirst(6)
+        stage.update(now)
+        stage.frame(1 / 60)
+        XCTAssertEqual(stage.room.desks.count, 8)
+        let keys = try now.agents.map { try XCTUnwrap(stage.whereabouts(of: $0.id)?.spot).key }
+        XCTAssertEqual(Set(keys).count, 6, "nobody shares a desk")
+        now.agents = []
+        stage.update(now)
+        stage.frame(1 / 60)
+    }
+
     func test_aPieceIsFoundUnderThePointerAndTheFloorBehindIt() async throws {
         let stage = OfficeStage(night: false, still: true)
         stage.resize(CGSize(width: 1200, height: 760))
