@@ -459,6 +459,8 @@ pub(super) mod tests {
         let pem = std::fs::read(dir.path().join("home/tls/cert.pem")).unwrap();
         let web = reqwest::Client::builder()
             .no_proxy()
+            // A door that closed and opened again is reached over a new connection, never one kept from before.
+            .pool_max_idle_per_host(0)
             .tls_built_in_root_certs(false)
             .add_root_certificate(reqwest::Certificate::from_pem(&pem).unwrap())
             .resolve("heron.local", std::net::SocketAddr::from(([127, 0, 0, 1], port)))
