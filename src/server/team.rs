@@ -228,7 +228,7 @@ async fn turns(st: &Arc<super::ServerState>, chat: &str, run_id: &str, sink: &Ev
     let mut team = crate::team::load(store, chat)?.ok_or_else(|| anyhow::anyhow!("This team is gone."))?;
     team.status = Status::Working;
     // The owner's messages from here on are this run's to answer.
-    let first = team.answered;
+    team.began = team.answered;
     let usage: Arc<Mutex<crate::llm::Usage>> = Default::default();
     let mut limits = crate::team::Limits::default();
     let mut refused: Vec<Vec<String>> = vec![vec![]; team.members.len()];
@@ -262,7 +262,7 @@ async fn turns(st: &Arc<super::ServerState>, chat: &str, run_id: &str, sink: &Ev
         let brief = team.brief(who, &step, &talk.messages, &std::mem::take(&mut refused[who]));
         team.members[who].seen = talk.messages.len();
         crate::team::save(store, &team)?;
-        let reply = take_turn(st, &mut team, who, &step, brief, run_id, sink, &usage, &tainted, &talk.seen_urls, first).await;
+        let reply = take_turn(st, &mut team, who, &step, brief, run_id, sink, &usage, &tainted, &talk.seen_urls).await;
         mark(&tainted)?;
         let reply = reply?;
 
@@ -344,7 +344,6 @@ async fn take_turn(
     usage: &Arc<Mutex<crate::llm::Usage>>,
     tainted: &Arc<AtomicBool>,
     seen_urls: &crate::tools::SeenUrls,
-    first: usize,
 ) -> Result<String> {
     let store = &st.app.store;
     let chat = team.session.clone();
@@ -372,7 +371,7 @@ async fn take_turn(
         shared.extend(st.shared.lock().unwrap_or_else(|e| e.into_inner()).remove(&me.session).unwrap_or_default());
         session.shared = shared.clone();
         // Looked up after everything this turn is given was taken, so nothing a phone sent is missed.
-        let phone = crate::team::phone_wrote_since(store, &chat, first)?;
+        let phone = crate::team::phone_wrote_since(store, &chat, team.began)?;
         if phone {
             // A team's bots have the Mac's own standing in the egress checks, so they ask, whatever
             // ceiling is saved for the phone.

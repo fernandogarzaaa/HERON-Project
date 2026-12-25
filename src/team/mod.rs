@@ -126,6 +126,10 @@ pub struct Team {
     /// The bus's last event before that turn.
     #[serde(default)]
     pub turn_after: u64,
+    /// Messages answered when the owner last set the team to work. What a phone wrote after that
+    /// holds the team until its work ends, also when it goes on after an interruption.
+    #[serde(default)]
+    pub began: usize,
 }
 
 /// Who the owner picks: a named agent, or a model account on its own.
@@ -289,7 +293,7 @@ pub fn create(cfg: &Config, store: &Store, goal: &str, picks: &[Pick], roles: Op
         let roles = ROLES.iter().zip(pick).filter(|(_, m)| *m == i).map(|(r, _)| *r).collect();
         members.push(Member { name, agent: bot.agent, account: bot.account, roles, session, covering: None, seen: 0 });
     }
-    let team = Team { session: chat.id, members, tasks: vec![], status: Status::Working, answered: 0, turn: 0, turn_after: 0 };
+    let team = Team { session: chat.id, members, tasks: vec![], status: Status::Working, answered: 0, turn: 0, turn_after: 0, began: 0 };
     save(store, &team)?;
     Ok(team)
 }
@@ -732,6 +736,7 @@ mod tests {
             answered: 0,
             turn: 0,
             turn_after: 0,
+            began: 0,
         }
     }
 
