@@ -1513,7 +1513,7 @@ impl Agent {
             // So is a change of Heron's own settings the owner did not ask for here.
             if name == crate::own_settings::TOOL {
                 if let Some(refusal) = crate::own_settings::refusal(&args, ctx).await {
-                    self.audit(&ctx.session_id, name, &redact_secrets(&preview(&call.function.arguments, 600)), "refused", &refusal, ctx.tainted.load(std::sync::atomic::Ordering::SeqCst));
+                    self.audit(&ctx.session_id, name, &crate::util::clean_preview(&call.function.arguments, 600), "refused", &refusal, ctx.tainted.load(std::sync::atomic::Ordering::SeqCst));
                     return Done::clean(refusal, Settled::Refused);
                 }
             }
