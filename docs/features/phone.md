@@ -198,8 +198,8 @@ written to at the Mac. A phone can't change settings, rules, agents or schedules
 
 ## How it connects
 
-Phones come in by a door of their own: a second listener (port 7879 unless it is taken, then always the same
-one) that serves only what is listed in `router` in `src/server/phones.rs`. It is open only while a phone is
+Phones come in by a door of their own: a second listener (port 7879 unless it is taken, then the same
+one for as long as a phone is paired) that serves only what is listed in `router` in `src/server/phones.rs`. It is open only while a phone is
 paired or a code is waiting. It speaks only HTTPS, with the certificate in `~/.heron/tls/` or your own
 (`tls_cert`, `tls_key`), and the phone accepts only the certificate whose fingerprint was in the code. If that
 certificate changes, pair again. `[server] bind` is not needed and stays as it is.
