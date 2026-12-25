@@ -30,14 +30,20 @@ const FRESH_SECS: i64 = 2 * 3600;
 /// Two approvals of one session must not start two conversations.
 static STARTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Continue an unfinished session in a new conversation, tainted before its first turn. The owner's
+/// Continue a session in a new conversation, tainted before its first turn. The owner's
 /// approval is the caller's job: this starts work. Without `account`, a session that stopped at a
-/// usage limit goes to an account on another login, and any other to the model in Settings.
-pub(super) async fn continue_session(st: &Arc<ServerState>, key: &str, account: Option<&str>) -> std::result::Result<Continued, ApiError> {
-    begin(st, key, account, Turn::Typed).await
+/// usage limit goes to an account on another login, and any other to the model in Settings. With
+/// `copy` it works in its own copy of the session's project, from the session's branch.
+pub(super) async fn continue_session(st: &Arc<ServerState>, key: &str, account: Option<&str>, copy: bool) -> std::result::Result<Continued, ApiError> {
+    begin(st, key, account, copy, true, Turn::Typed).await
 }
 
-async fn begin(st: &Arc<ServerState>, key: &str, account: Option<&str>, turn: Turn) -> std::result::Result<Continued, ApiError> {
+/// The same for an offer the owner approved. One that was finished since is not work any more.
+pub(super) async fn continue_unfinished(st: &Arc<ServerState>, key: &str) -> std::result::Result<Continued, ApiError> {
+    begin(st, key, None, false, false, Turn::Typed).await
+}
+
+async fn begin(st: &Arc<ServerState>, key: &str, account: Option<&str>, copy: bool, finished_too: bool, turn: Turn) -> std::result::Result<Continued, ApiError> {
     if crate::risk_notice::blocks(&st.app.store) {
         return Err(ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
     }
@@ -58,8 +64,8 @@ async fn begin(st: &Arc<ServerState>, key: &str, account: Option<&str>, turn: Tu
     match detail.found.stop {
         Stop::Running => return Err(ApiError(StatusCode::CONFLICT, format!("{} is still working on that session.", detail.found.tool))),
         Stop::Refused => return Err(ApiError(StatusCode::CONFLICT, "The provider declined that request, so Heron doesn't pass it to another one.".into())),
-        Stop::Finished => return Err(ApiError(StatusCode::CONFLICT, "That session is already finished.".into())),
-        Stop::Limited { .. } | Stop::Interrupted | Stop::Failed { .. } => {}
+        Stop::Finished if !finished_too => return Err(ApiError(StatusCode::CONFLICT, "That session is already finished.".into())),
+        Stop::Finished | Stop::Limited { .. } | Stop::Interrupted | Stop::Failed { .. } => {}
     }
     let limited = matches!(detail.found.stop, Stop::Limited { .. });
     let to = match account {
@@ -78,8 +84,16 @@ async fn begin(st: &Arc<ServerState>, key: &str, account: Option<&str>, turn: Tu
         },
         None => SETTINGS.into(),
     };
-    let session = Session::create_with_origin(store, &format!("↪ {}", detail.found.title), Origin::Proactive)?;
+    // One the owner picked on the page is a conversation of theirs, so it is in the chat history.
+    let origin = if finished_too { Origin::User } else { Origin::Proactive };
+    let session = Session::create_with_origin(store, &format!("↪ {}", detail.found.title), origin)?;
     let sid = session.id.clone();
+    if copy {
+        if let Err(e) = own_copy(st, &sid, &detail.found).await {
+            let _ = store.delete_session(&sid);
+            return Err(ApiError(StatusCode::CONFLICT, format!("{e:#}")));
+        }
+    }
     store.kv_set(&format!("tainted:{sid}"), "1")?;
     session.tainted.store(true, std::sync::atomic::Ordering::SeqCst);
     crate::accounts::bind_session(store, &sid, &to)?;
@@ -88,6 +102,15 @@ async fn begin(st: &Arc<ServerState>, key: &str, account: Option<&str>, turn: Tu
     store.audit(&sid, "inherit.continue", key, if turn == Turn::SelfStarted { "auto" } else { "user-local" }, &format!("{} to {name}", detail.found.tool));
     let run_id = cards::start_run_as(st, session, inherit::brief(&detail), turn);
     Ok(Continued { session_id: sid, run_id, account: name })
+}
+
+/// A copy of the project the session worked in, from its branch.
+async fn own_copy(st: &Arc<ServerState>, sid: &str, found: &inherit::Found) -> Result<()> {
+    let (st, sid, folder, title) = (st.clone(), sid.to_string(), found.folder.clone(), found.title.clone());
+    // Claude Code writes "HEAD" when it was on no branch.
+    let branch = Some(found.branch.clone()).filter(|b| !b.is_empty() && b != "HEAD");
+    tokio::task::spawn_blocking(move || crate::project_copy::create_from(&st.app.store, &st.app.cfg(), &sid, std::path::Path::new(&folder), &title, branch.as_deref())).await??;
+    Ok(())
 }
 
 /// One turn, moved to another model account when its own reaches a usage limit. Everything stays in
@@ -201,7 +224,7 @@ async fn watch_once(st: &Arc<ServerState>) -> Result<Option<String>> {
         if route::next(&cfg, store, &Out::tool(f.provider), false)?.is_none() {
             continue;
         }
-        let begun = match begin(st, &f.key, None, Turn::SelfStarted).await {
+        let begun = match begin(st, &f.key, None, false, false, Turn::SelfStarted).await {
             Ok(begun) => begun,
             // Picked up again in its own tool since the list was read, or gone.
             Err(ApiError(StatusCode::CONFLICT | StatusCode::NOT_FOUND, _)) => continue,
@@ -243,10 +266,13 @@ struct ContinueBody {
     key: String,
     /// A model account's id, or `settings`. Missing: Heron chooses.
     account: Option<String>,
+    /// Work in a new copy of the session's project.
+    #[serde(default)]
+    copy: bool,
 }
 
 async fn continue_route(State(st): S, Json(b): Json<ContinueBody>) -> ApiResult {
-    let c = continue_session(&st, &b.key, b.account.as_deref()).await?;
+    let c = continue_session(&st, &b.key, b.account.as_deref(), b.copy).await?;
     Ok(Json(json!({"session_id": c.session_id, "run_id": c.run_id, "account": c.account})))
 }
 

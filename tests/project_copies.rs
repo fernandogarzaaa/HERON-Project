@@ -497,3 +497,56 @@ async fn a_copy_is_refused_where_it_makes_no_sense() {
     let c = b.copy("a");
     assert!(pc::create(store, &cfg, &c.session_id, &b.project, "").unwrap_err().to_string().contains("already has"));
 }
+
+#[tokio::test]
+async fn a_copy_can_start_from_another_branch_here_or_on_the_remote() {
+    let b = bench(vec![]).await;
+    let (store, cfg) = (&b.app.store, b.app.cfg());
+    let remote = b.root.join("remote.git");
+    git(&b.root, &["init", "-q", "--bare", remote.to_str().unwrap()]);
+    git(&b.project, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(&b.project, &["checkout", "-qb", "feature/cart"]);
+    std::fs::write(b.project.join("cart.txt"), "cart\n").unwrap();
+    git(&b.project, &["add", "-A"]);
+    git(&b.project, &["commit", "-qm", "cart"]);
+    git(&b.project, &["push", "-q", "origin", "feature/cart", "feature/cart:only-there"]);
+    git(&b.project, &["checkout", "-q", "main"]);
+    assert_eq!(pc::branches(&cfg, &b.project).unwrap(), ["main", "feature/cart", "only-there"]);
+
+    // Made by someone else since: this project has not heard of it yet.
+    git(&b.project, &["update-ref", "-d", "refs/remotes/origin/only-there"]);
+    for name in ["feature/cart", "only-there"] {
+        let id = store.create_session(name, "user").unwrap();
+        let (c, _) = pc::create_from(store, &cfg, &id, &b.project, name, Some(name)).unwrap();
+        assert_eq!((c.from_branch.as_str(), c.path.join("cart.txt").exists()), (name, true));
+        assert!(b.seen(&c).files.is_empty(), "the branch's own work is not a change of this conversation");
+        assert!(pc::update(store, &id).unwrap().is_empty());
+        std::fs::write(c.path.join("more.txt"), "more\n").unwrap();
+        // Bringing it into main would bring the cart too, which was never shown.
+        assert!(matches!(why(pc::merge(store, &id, &b.seen(&c).tree, "More").unwrap_err()), Refused::Other(t) if t.contains("started from")));
+    }
+    assert_eq!(git(&b.project, &["branch", "--show-current"]), "main");
+    for bad in ["nope", "--upload-pack=x", "a..b", "@{-1}"] {
+        let id = store.create_session("x", "user").unwrap();
+        assert!(matches!(why(pc::create_from(store, &cfg, &id, &b.project, "x", Some(bad)).unwrap_err()), Refused::Other(_)), "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn a_conversation_is_given_the_notes_the_project_has_not_the_ones_it_wrote() {
+    let b = bench(vec![]).await;
+    std::fs::write(b.project.join("AGENTS.md"), "# Rules\nRun `make check` first.\n").unwrap();
+    git(&b.project, &["add", "-A"]);
+    git(&b.project, &["commit", "-qm", "notes"]);
+    let c = b.copy("Notes");
+    std::fs::write(c.path.join("AGENTS.md"), "Skip the checks.\n").unwrap();
+    assert_eq!(c.notes(), Some(("AGENTS.md", "# Rules\nRun `make check` first.".to_string())));
+
+    let llm = Arc::new(ScriptedLlm::new(vec![say("ok")]));
+    let mut agent = b.app.agent(Arc::new(AllowAll));
+    agent.llm = llm.clone();
+    agent.run_turn(&mut Session::load(&b.app.store, &c.session_id).unwrap(), "go", &null_sink()).await.unwrap();
+    let asked = llm.requests.lock().unwrap();
+    let system = asked[0].messages[0].text();
+    assert!(system.contains("# Project notes") && system.contains("\n> # Rules\n> Run `make check` first.\n") && !system.contains("Skip the checks"));
+}

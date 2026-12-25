@@ -73,16 +73,28 @@ struct Start {
     folder: Option<String>,
     #[serde(default)]
     name: String,
+    /// The branch to start from. The project's last commit when left out.
+    branch: Option<String>,
+}
+
+fn folder_or_ours(app: &crate::app::App, folder: Option<&str>) -> std::path::PathBuf {
+    folder.map(str::trim).filter(|f| !f.is_empty()).map(crate::permissions::expand_tilde).unwrap_or_else(|| app.workspace.clone())
+}
+
+/// The branches of the project at `?folder=`, the one it is on first.
+async fn branches(State(st): super::S, Query(q): Query<HashMap<String, String>>) -> Response {
+    git(st, move |st| Ok(json!({"branches": pc::branches(&st.app.cfg(), &folder_or_ours(&st.app, q.get("folder").map(String::as_str)))?}))).await
 }
 
 /// A new conversation with its own copy.
 async fn start(State(st): super::S, Json(b): Json<Start>) -> Response {
     git(st, move |st| {
         let app = &st.app;
-        let folder = b.folder.as_deref().map(str::trim).filter(|f| !f.is_empty()).map(crate::permissions::expand_tilde).unwrap_or_else(|| app.workspace.clone());
+        let folder = folder_or_ours(app, b.folder.as_deref());
+        let branch = b.branch.as_deref().map(str::trim).filter(|b| !b.is_empty());
         let name = crate::util::preview(b.name.trim(), 60);
         let id = app.store.create_session(&name, "user")?;
-        let (copy, uncommitted) = pc::create(&app.store, &app.cfg(), &id, &folder, &name).inspect_err(|_| {
+        let (copy, uncommitted) = pc::create_from(&app.store, &app.cfg(), &id, &folder, &name, branch).inspect_err(|_| {
             let _ = app.store.delete_session(&id);
         })?;
         let mut v = describe(st, &copy);
@@ -158,6 +170,7 @@ async fn discard(State(st): super::S, Path(id): Path<String>, Query(q): Query<Di
 pub(super) fn routes() -> Router<Arc<super::ServerState>> {
     Router::new()
         .route("/copies", get(list).post(start))
+        .route("/copies/branches", get(branches))
         .route("/copies/{id}", get(changes).delete(discard))
         .route("/copies/{id}/save", post(save))
         .route("/copies/{id}/update", post(update))

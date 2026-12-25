@@ -5,12 +5,17 @@ import Foundation
 public enum CopyRequest: Sendable, Equatable {
     case list
     /// `folder`: any folder in the project. Nil is Heron's working folder.
-    case start(folder: String?, name: String)
+    /// `branch`: where the copy starts. Nil is the project's last commit.
+    case start(folder: String?, name: String, branch: String? = nil)
+    /// The project's branches, the one it is on first.
+    case branches(folder: String?)
     case changes(id: String)
     case save(id: String, tree: String, message: String)
     case update(id: String)
     case bringIn(id: String, tree: String, message: String)
     case publish(id: String, tree: String, title: String)
+    /// What Heron may do with the copy's pull request.
+    case lookAfter(id: String, PullRequestCare)
     /// `sure`: also when the project lacks some of the work.
     case discard(id: String, sure: Bool)
 
@@ -18,10 +23,16 @@ public enum CopyRequest: Sendable, Equatable {
         func at(_ id: String, _ action: String = "") -> String { "/copies/" + (id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "") + action }
         switch self {
         case .list: return ("GET", "/copies", [], nil)
-        case let .start(folder, name):
+        case let .start(folder, name, branch):
             var body: [String: Any] = ["name": name]
             if let folder { body["folder"] = folder }
+            if let branch { body["branch"] = branch }
             return ("POST", "/copies", [], body)
+        case .branches(let folder): return ("GET", "/copies/branches", folder.map { [URLQueryItem(name: "folder", value: $0)] } ?? [], nil)
+        case let .lookAfter(id, care):
+            var body: [String: Any] = ["on": care.on, "push": care.push]
+            if let merge = care.merge { body["merge"] = merge }
+            return ("POST", at(id, "/look-after"), [], body)
         case .changes(let id): return ("GET", at(id), [], nil)
         case let .save(id, tree, message): return ("POST", at(id, "/save"), [], ["tree": tree, "message": message])
         case .update(let id): return ("POST", at(id, "/update"), [], nil)
@@ -30,6 +41,38 @@ public enum CopyRequest: Sendable, Equatable {
         case let .discard(id, sure): return ("DELETE", at(id), sure ? [URLQueryItem(name: "sure", value: "true")] : [], nil)
         }
     }
+}
+
+/// How far Heron goes with a pull request it opened.
+public struct PullRequestCare: Sendable, Equatable {
+    /// Look at its checks and comments, and prepare fixes.
+    public var on: Bool
+    /// Send those fixes without asking.
+    public var push: Bool
+    /// How to merge it when everything passed: `merge`, `squash` or `rebase`. Nil: the owner merges it.
+    public var merge: String?
+
+    public init(on: Bool, push: Bool = false, merge: String? = nil) {
+        self.on = on
+        self.push = on && push
+        self.merge = on ? merge : nil
+    }
+}
+
+/// The pull request of a copy, and where it stands.
+public struct CopyPullRequest: Sendable, Equatable, Decodable {
+    public var url: String
+    public var on: Bool
+    public var push: Bool
+    /// `merge`, `squash` or `rebase`. Nil: the owner merges it.
+    public var merge: String?
+    /// `watching`, `fixing`, `ready`, `merged` or `closed`.
+    public var stage: String
+    /// Where it stands, in the core's own words.
+    public var note: String
+
+    public var care: PullRequestCare { PullRequestCare(on: on, push: push, merge: merge) }
+    public var ended: Bool { stage == "merged" || stage == "closed" }
 }
 
 /// Why the core did nothing. `message` is its own sentence for the owner.
@@ -82,6 +125,8 @@ public struct ProjectCopy: Sendable, Equatable, Decodable, Identifiable {
     public var doing: Doing
     /// Files in the project that were not committed when the copy was made, so they are not in it. Only the answer to a start says.
     public var uncommitted: Int?
+    /// Once it was published with one.
+    public var pullRequest: CopyPullRequest?
 
     public var id: String { sessionId }
     public var created: Date { CoreWire.date(createdAt) }
@@ -138,6 +183,7 @@ public struct PublishedCopy: Sendable, Equatable, Decodable {
 
 // A protocol extension cannot hold types, so the answers' shapes are here.
 private struct CopyList: Decodable { var copies: [ProjectCopy] }
+private struct BranchList: Decodable { var branches: [String] }
 private struct SavedCopy: Decodable { var commit: String? }
 private struct UpdatedCopy: Decodable { var conflicts: [String] }
 private struct BroughtInCopy: Decodable { var branch: String }
@@ -147,9 +193,13 @@ public extension CoreClientProtocol {
         try CoreWire.decode(CopyList.self, try await copies(.list)).copies
     }
     /// A new conversation with its own copy.
-    func startCopy(folder: String?, name: String) async throws -> ProjectCopy {
-        try CoreWire.decode(ProjectCopy.self, try await copies(.start(folder: folder, name: name)))
+    func startCopy(folder: String?, name: String, branch: String? = nil) async throws -> ProjectCopy {
+        try CoreWire.decode(ProjectCopy.self, try await copies(.start(folder: folder, name: name, branch: branch)))
     }
+    func projectBranches(folder: String?) async throws -> [String] {
+        try CoreWire.decode(BranchList.self, try await copies(.branches(folder: folder))).branches
+    }
+    func lookAfterCopy(id: String, _ care: PullRequestCare) async throws { _ = try await copies(.lookAfter(id: id, care)) }
     func copyChanges(id: String) async throws -> CopyChanges {
         try CoreWire.decode(CopyChanges.self, try await copies(.changes(id: id)))
     }
