@@ -104,6 +104,10 @@ fn act_risk(args: &Value, ctx: &ToolCtx) -> Effect {
     if matches!(action, Action::Type { .. }) && target.as_ref().is_some_and(|t| t.secure() || super::is_secure_field(&t.element)) {
         return Effect::Refused;
     }
+    // Paying asks in every mode, unrestricted mode included (`Policy::decide_unbound`).
+    if pressed && target.as_ref().is_some_and(|t| t.class == "pay" || crate::login_fill::is_purchase(&t.element.label)) {
+        return Effect::SensitiveWrite;
+    }
     if pressed && target.as_ref().is_some_and(Target::irreversible) {
         return Effect::Privileged;
     }

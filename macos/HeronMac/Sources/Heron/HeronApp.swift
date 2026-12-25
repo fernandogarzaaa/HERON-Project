@@ -70,15 +70,17 @@ struct HeronApp: App {
     /// Sparkle, when this build carries a public update key (AppUpdates.swift).
     private let updates: AppUpdates?
     private let quickPanel: QuickPanel
+    private let callPanel: IncomingCallPanel
 
     init() {
         let runtime = Runtime()
         let poster = UserNotificationPoster()
         let model = AppModel(client: runtime.client, preferences: DisplayPreferences(defaults: HeronHome.defaults()), notifier: poster, watchProbe: SystemWatchProbe(),
-                             quickSource: SystemQuickSource(), urlOpener: URLOpener { NSWorkspace.shared.open($0) }, keepWorkingSystem: MacKeepWorking())
+                             quickSource: SystemQuickSource(), callDesk: SystemCallDesk(), urlOpener: URLOpener { NSWorkspace.shared.open($0) }, keepWorkingSystem: MacKeepWorking())
         poster?.onOffer = { id, answer in Task { await model.answerNotification(suggestion: id, answer) } }
         runtime.start(model: model)
         TalkHotKeyInstaller.install { Task { await model.voice.toggle() } }
+        callPanel = IncomingCallPanel(model: model)
         _model = State(initialValue: model)
         updates = AppUpdates.startIfConfigured()
         quickPanel = QuickPanel(model: model)
