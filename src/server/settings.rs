@@ -43,7 +43,6 @@ pub(super) async fn get_settings(State(st): super::S) -> super::ApiResult {
     let key_source = match cfg.api_key_from() {
         Some((_, crate::config::KeyFrom::Environment(_))) => "environment",
         Some(_) => "saved",
-        None if cfg.llm.account.is_empty() && cfg.stored_api_key().is_some() => "saved",
         None => "none",
     };
     let providers: Vec<Value> = crate::cli_llm::providers().iter().map(|s| json!({"id": s.id, "name": s.display_name, "auth": s.auth_kind, "cost": s.cost_note, "login": s.login_command, "experimental": s.experimental})).collect();
