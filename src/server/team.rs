@@ -206,11 +206,7 @@ fn resume(st: &Arc<super::ServerState>, team: &Team) -> Result<()> {
 
 /// Whether a bot's model is a subscription login that work without the owner must not use.
 fn held(st: &super::ServerState, member: &crate::team::Member) -> bool {
-    let cfg = st.app.cfg();
-    match member.current_account() {
-        SETTINGS => crate::accounts::subscription_held(&cfg),
-        id => crate::accounts::get(&st.app.store, id).is_ok_and(|a| crate::accounts::subscription_held(&crate::accounts::config_for(&cfg, &a, None))),
-    }
+    crate::team::held(&st.app.cfg(), &st.app.store, member.current_account())
 }
 
 /// A moment on two clocks. The computer's sleep moves the calendar on and not the running time.
@@ -485,6 +481,8 @@ async fn take_turn(
     let mut input = brief;
     let mut retried = false;
     let mut shared = vec![];
+    // The team picks the stand-in for a bot at its limit itself, by what each model is good at.
+    let rule = crate::llm::standby::Rule { attended: !away && store.session_origin(&chat).as_deref() == Some("user"), own_limits: true };
     team.turn = who;
     team.turn_after = st.app.events.last_seq();
     crate::team::save(store, team)?;
@@ -519,7 +517,7 @@ async fn take_turn(
         // The owner's own team does what they asked. One HERON proposed does not count as that.
         let _asked = (!phone && store.session_origin(&chat).as_deref() == Some("user")).then(|| crate::mcp::AskedTurn::begin(&me.session));
         let (events, flush) = bot_sink(sink, crate::team::heading(&me, &model));
-        let result = agent.run_turn(&mut session, &input, &events).await;
+        let result = crate::llm::standby::run(rule, agent.run_turn(&mut session, &input, &events)).await;
         flush();
         sink(Event::Text("\n\n".into()));
         let e = match result {
@@ -529,7 +527,7 @@ async fn take_turn(
         let why = format!("{e:#}");
         if crate::accounts::limit_from_error(&why, chrono::Local::now()).is_some() {
             let from = crate::team::spoken_account(store, me.current_account());
-            let Some(to) = crate::team::stand_in(&st.app.cfg(), store, team, who) else {
+            let Some(to) = crate::team::stand_in(&st.app.cfg(), store, team, who, away) else {
                 anyhow::bail!("{} has reached the limit of {from}, and no other model account can take over now. Add one, or write here once the limit is over.", me.name);
             };
             crate::accounts::bind_session(store, &me.session, &to)?;

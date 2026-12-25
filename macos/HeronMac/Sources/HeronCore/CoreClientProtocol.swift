@@ -146,6 +146,7 @@ public protocol CoreClientProtocol: Sendable {
     // Settings
     func settings() async throws -> CoreSettings                             // GET /api/settings
     func setUnattendedSubscription(_ allowed: Bool) async throws             // POST /api/settings
+    func setSwitchAccounts(_ on: Bool) async throws                          // POST /api/settings
     /// `conversations_expire_after_days`: 0, 7, 30 or 90. The core refuses any other value.
     func setKeepWorking(_ on: Bool) async throws                             // POST /api/settings
     func setConversationsExpireAfterDays(_ days: Int) async throws           // POST /api/settings

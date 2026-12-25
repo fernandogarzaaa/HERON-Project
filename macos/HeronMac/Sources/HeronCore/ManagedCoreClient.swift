@@ -212,6 +212,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func setOnboarded() async throws { try await current().setOnboarded() }
     public func settings() async throws -> CoreSettings { try await current().settings() }
     public func setUnattendedSubscription(_ allowed: Bool) async throws { try await current().setUnattendedSubscription(allowed) }
+    public func setSwitchAccounts(_ on: Bool) async throws { try await current().setSwitchAccounts(on) }
     public func setCLIModel(_ model: String) async throws { try await current().setCLIModel(model) }
     public func saveAPIKeyModel(baseURL: String, model: String, apiKey: String?, use: Bool, resetEndpointModels: Bool) async throws {
         try await current().saveAPIKeyModel(baseURL: baseURL, model: model, apiKey: apiKey, use: use, resetEndpointModels: resetEndpointModels)

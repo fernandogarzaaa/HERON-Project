@@ -323,6 +323,17 @@ pub fn undo_run(store: &Store, run_id: &str, restore_anyway: Option<&str>) -> Re
             }
         }
     }
+    // The files are put back newest first, so a stop in the middle leaves some already restored.
+    // The message must say so, not that nothing was.
+    if let Some(conflict) = report.conflict.as_mut() {
+        if restored > 0 {
+            let already = if restored == 1 { "1 other file from this run was already put back; this one was not.".to_string() } else { format!("{restored} other files from this run were already put back; this one was not.") };
+            conflict.why = match conflict.why.strip_suffix("Nothing was restored.") {
+                Some(start) => format!("{start}{already}"),
+                None => format!("{} {already}", conflict.why),
+            };
+        }
+    }
     store.audit(
         &rec.session_id,
         "undo_run",
@@ -526,6 +537,30 @@ mod tests {
             "from heron",
             "an earlier file waits until the conflict is settled"
         );
+    }
+
+    #[tokio::test]
+    async fn a_stop_in_the_middle_says_what_was_already_put_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ctx(&dir.path().join("ws"));
+        std::fs::create_dir_all(&c.workspace).unwrap();
+        std::fs::write(c.workspace.join("a.md"), "a-old").unwrap();
+        during(&c, "run-middle", async {
+            write(&c, "a.md", "a-new").await;
+            write(&c, "b.md", "b-new").await;
+            write(&c, "c.md", "c-new").await;
+        })
+        .await;
+        // The owner edits the first file written; the two newer ones are restored before it is reached.
+        std::fs::write(c.workspace.join("a.md"), "the owner's later edit").unwrap();
+        let UndoRun::Done(report) = undo_run(&c.store, "run-middle", None).unwrap() else {
+            panic!("expected a report")
+        };
+        assert_eq!(report.undone.len(), 2, "{report:?}");
+        let conflict = report.conflict.expect("the edited file stops the undo");
+        assert!(!conflict.why.contains("Nothing was restored"), "{conflict:?}");
+        assert!(conflict.why.contains("2 other files from this run were already put back"), "{conflict:?}");
+        assert_eq!(std::fs::read_to_string(c.workspace.join("a.md")).unwrap(), "the owner's later edit");
     }
 
     #[tokio::test]

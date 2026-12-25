@@ -1118,7 +1118,7 @@ fn start_reply(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, mut s
         agent.policy = app.channel_policy("telegram");
         let sink = app.sink_for(&sid, &run_id);
         let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), app.workspace.clone(), app.store.clone(), sink.clone());
-        let outcome = crate::agent::in_run(frame, agent.run_turn(&mut session, &input, &sink)).await;
+        let outcome = crate::agent::in_run(frame, crate::llm::standby::run(crate::llm::standby::Rule { attended: true, ..Default::default() }, agent.run_turn(&mut session, &input, &sink))).await;
         // A stop that got here first ends the run on the bus, and settles the update it answers.
         if !shared.finish(n) {
             return;

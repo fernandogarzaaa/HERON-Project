@@ -224,6 +224,7 @@ struct PreviewData {
     var connections: [ConnectionInfo] = []
     var usage = UsageReport(days: [], monthTokens: 0)
     var allowSubscriptionUnattended = false
+    var switchAccounts = true
     var cliModel = ""
     /// The API-key endpoint (`[llm] base_url`, `model`), as a fresh core has it.
     var baseURL = "https://openrouter.ai/api/v1"

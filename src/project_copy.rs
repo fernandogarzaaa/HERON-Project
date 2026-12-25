@@ -236,7 +236,16 @@ pub(crate) fn git_command() -> Command {
     cmd
 }
 
-fn finish(mut cmd: Command, input: Option<&[u8]>) -> Result<Output> {
+/// Longer than any honest fetch or push, short enough that a remote which went quiet does not
+/// hold a button, or the watcher of every pull request, for ever.
+const GIT_WAIT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+fn finish(cmd: Command, input: Option<&[u8]>) -> Result<Output> {
+    finish_within(cmd, input, GIT_WAIT)
+}
+
+fn finish_within(mut cmd: Command, input: Option<&[u8]>, wait: std::time::Duration) -> Result<Output> {
+    use std::io::Read;
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     if input.is_some() {
         cmd.stdin(Stdio::piped());
@@ -246,11 +255,34 @@ fn finish(mut cmd: Command, input: Option<&[u8]>) -> Result<Output> {
         let (mut stdin, bytes) = (child.stdin.take().expect("piped"), bytes.to_vec());
         std::thread::spawn(move || stdin.write_all(&bytes))
     });
-    let out = child.wait_with_output()?;
+    let read = |mut pipe: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut all = Vec::new();
+            let _ = pipe.read_to_end(&mut all);
+            all
+        })
+    };
+    let stdout = read(Box::new(child.stdout.take().expect("piped")));
+    let stderr = read(Box::new(child.stderr.take().expect("piped")));
+    let deadline = std::time::Instant::now() + wait;
+    let mut nap = std::time::Duration::from_millis(1);
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            // The readers are left behind on purpose: a helper git started may still hold the pipes.
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("git did not finish within {} minutes and was stopped. Check the connection to the remote and try again.", wait.as_secs().max(60) / 60);
+        }
+        std::thread::sleep(nap);
+        nap = (nap * 2).min(std::time::Duration::from_millis(40));
+    };
     if let Some(w) = writer {
         let _ = w.join();
     }
-    Ok(out)
+    Ok(Output { status, stdout: stdout.join().unwrap_or_default(), stderr: stderr.join().unwrap_or_default() })
 }
 
 fn text(out: &Output) -> String {
@@ -864,6 +896,21 @@ pub fn discard(store: &Store, session_id: &str, sure: bool) -> Result<Option<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_git_that_never_finishes_is_stopped_and_said_so() {
+        let mut stuck = Command::new("sleep");
+        stuck.arg("30");
+        let started = std::time::Instant::now();
+        let err = finish_within(stuck, None, std::time::Duration::from_millis(200)).unwrap_err().to_string();
+        assert!(err.contains("did not finish") && err.contains("was stopped"), "{err}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "it does not wait for the program");
+        let mut quick = Command::new("sh");
+        quick.args(["-c", "cat; echo err >&2"]);
+        let out = finish_within(quick, Some(b"in and out"), std::time::Duration::from_secs(20)).unwrap();
+        assert_eq!((out.stdout.as_slice(), out.stderr.as_slice()), (&b"in and out"[..], &b"err\n"[..]));
+    }
 
     #[test]
     fn a_patch_is_split_into_its_files() {

@@ -1047,7 +1047,7 @@ impl Gateway {
             agent.token_limit = Some(limits.turn_tokens);
             let sink = app.sink_for(&task_sid, &task_run);
             let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&task_run), app.workspace.clone(), app.store.clone(), sink.clone());
-            let outcome = crate::agent::in_run(frame, agent.run_turn(&mut session, &input, &sink)).await;
+            let outcome = crate::agent::in_run(frame, crate::llm::standby::run(crate::llm::standby::Rule { attended: owner, ..Default::default() }, agent.run_turn(&mut session, &input, &sink))).await;
             if !gateway.finish(n) {
                 return; // stopped: the stop ends the run on the bus
             }

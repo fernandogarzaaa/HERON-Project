@@ -105,7 +105,7 @@ impl Tokens {
         }
         let url = format!("{}/{}/oauth2/v2.0/token", self.login.trim_end_matches('/'), self.tenant);
         let form = [("grant_type", "client_credentials"), ("client_id", self.app_id.as_str()), ("client_secret", self.secret.as_str()), ("scope", "https://api.botframework.com/.default")];
-        let resp = self.client.post(url).form(&form).send().await.map_err(|_| anyhow!("could not reach Microsoft sign-in"))?;
+        let resp = self.client.post(url).form(&form).send().await.map_err(|err| anyhow::Error::new(err.without_url()).context("could not reach Microsoft sign-in"))?;
         let status = resp.status();
         let v: Value = resp.json().await.unwrap_or(Value::Null);
         let Some(token) = v["access_token"].as_str() else {
@@ -147,7 +147,11 @@ impl Transport for Teams {
         let Some(service) = self.store.kv_get(&service_key(chat_id)).filter(|s| service_ok(s, &self.service_hosts)) else {
             return Delivery::Refused;
         };
-        let Ok(token) = self.tokens.get().await else { return Delivery::Retry { after: Some(60) } };
+        let token = match self.tokens.get().await {
+            Ok(token) => token,
+            // Without network nothing was sent, so the reply is kept and the try is not counted.
+            Err(err) => return err.downcast_ref::<reqwest::Error>().map(Delivery::after_failed_request).unwrap_or(Delivery::Retry { after: Some(60) }),
+        };
         let conversation: String = url::form_urlencoded::byte_serialize(chat_id.as_bytes()).collect();
         let mut url = format!("{}/v3/conversations/{conversation}/activities", service.trim_end_matches('/'));
         let mut body = json!({"type": "message", "text": text, "textFormat": "plain"});
@@ -623,6 +627,18 @@ mod tests {
         let mut typing = a.clone();
         typing["type"] = json!("typing");
         assert!(heard_from(&typing, "APP", "TENANT").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_reply_without_network_is_kept_and_not_counted() {
+        // Nothing listens on this port, so the sign-in before the send cannot connect.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let client = reqwest::Client::new();
+        let tokens = Arc::new(Tokens { client: client.clone(), login: format!("http://127.0.0.1:{port}"), app_id: "a".into(), tenant: "t".into(), secret: "s".into(), cached: Mutex::new(None) });
+        let store = crate::store::Store::in_memory().unwrap();
+        store.kv_set(&service_key("c1"), "http://127.0.0.1:1/").unwrap();
+        let teams = Teams { client, tokens, store, service_hosts: vec!["127.0.0.1".into()] };
+        assert_eq!(teams.post("c1", None, "Friday.").await, Delivery::Unreached);
     }
 
     #[test]

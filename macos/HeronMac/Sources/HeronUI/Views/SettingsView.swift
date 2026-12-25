@@ -242,6 +242,10 @@ private struct ModelTab: View {
         let store = model.settings
         VStack(alignment: .leading, spacing: Spacing.s4) {
             APIKeyModelSection(model: model)
+            if let trouble = store.settings?.modelTrouble {
+                Text("Your main model's provider \(trouble). \(store.settings?.switchAccounts == true ? "Another account you connected answers when it can." : "")")
+                    .font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+            }
             RowGroup {
                 ForEach(Array(store.providers.enumerated()), id: \.element.id) { i, p in
                     if i > 0 { RowDivider() }
@@ -272,6 +276,13 @@ private struct ModelTab: View {
                 .font(HeronFont.callout).foregroundStyle(theme.ink2)
             if let active = store.activeCLIProvider {
                 CLIModelField(store: store, providerName: active.displayName)
+            }
+            if let on = store.settings?.switchAccounts {
+                VStack(alignment: .leading, spacing: Spacing.s1) {
+                    Toggle("Use another account when this one can't answer", isOn: Binding(get: { on }, set: { v in Task { await store.setSwitchAccounts(v) } }))
+                    Text("Only accounts you connected under Agents. The one that answers gets the conversation, and it may charge by use.")
+                        .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                }
             }
             VStack(alignment: .leading, spacing: Spacing.s1) {
                 Toggle("Let schedules use a subscription login", isOn: Binding(get: { store.settings?.allowSubscriptionUnattended ?? false },
