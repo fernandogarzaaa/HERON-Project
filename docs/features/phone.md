@@ -50,6 +50,7 @@ Open someone on the lake and choose Call. Speech is turned into words on the iPh
 computer as any message does, and the answer is spoken in the voice that agent has. Choose it under **Voice** on
 the agent's panel, where voices can also be downloaded and [cloned](voice-calls.md#clone-a-voice). When the computer
 has no voice to send, the iPhone's own is used. You can interrupt by talking, and read along. The call goes
+on when you lock the phone or open another app, as long as its card shows on the Lock Screen (see below). When Live
 Activities are off for the app, or you swipe the card away, it ends. It also ends after five quiet minutes, and when
 the phone rings. A question that needs your yes is shown on the call
 and answered with a tap and Face ID, never by voice.
