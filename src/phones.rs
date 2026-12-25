@@ -41,7 +41,7 @@ pub struct Phone {
     /// The key that signs a yes. None: off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     approve_key: Option<ApproveKey>,
-    /// A new key that waits for its six numbers. The one in use stays until then.
+    /// A new key that waits for its six numbers. The phone has no other any more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     waiting_key: Option<WaitingKey>,
 }
@@ -196,12 +196,12 @@ fn change_one<T>(store: &Store, id: &str, edit: impl FnOnce(&mut Phone) -> T) ->
     change(store, |phones| Ok(edit(phones.iter_mut().find(|p| p.id == id).ok_or_else(|| anyhow::anyhow!("that phone is no longer paired"))?)))
 }
 
-/// Keep a phone's new key until the owner types its six numbers. A key in use stays in the record.
+/// Keep a phone's new key until the owner types its six numbers. It ends the one before, which the phone no longer has.
 pub fn wait_for_digits(store: &Store, id: &str, public: String, digits: String, now: i64) -> Result<()> {
-    change_one(store, id, |p| p.waiting_key = Some(WaitingKey { key: ApproveKey { public, added: now }, digits, tries: 0 }))
+    change_one(store, id, |p| (p.approve_key, p.waiting_key) = (None, Some(WaitingKey { key: ApproveKey { public, added: now }, digits, tries: 0 })))
 }
 
-/// The owner typed what their phone shows. The right numbers turn the key on, in place of an older one.
+/// The owner typed what their phone shows. The right numbers turn the key on.
 pub fn type_digits(store: &Store, id: &str, digits: &str, now: i64) -> Result<Typed> {
     change_one(store, id, |p| {
         let Some(mut waiting) = p.waiting_key.take().filter(|w| now < w.key.added + KEY_WAITS_SECS) else { return Typed::Nothing };
@@ -439,7 +439,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_new_key_counts_only_after_its_numbers_and_leaves_the_old_one_until_then() {
+    fn a_new_key_counts_only_after_its_numbers_and_ends_the_old_one() {
         let store = Store::in_memory().unwrap();
         let (phone, _) = add(&store, "a").unwrap();
         let now = 1_000;
@@ -452,14 +452,14 @@ mod tests {
         assert_eq!(type_digits(&store, &phone.id, "000123", now).unwrap(), Typed::Right);
         assert_eq!((state(now), key(now).as_deref()), (Approving::On, Some("one")));
 
-        // Three wrong tries throw the new key away, and so do five minutes.
+        // The phone has only the new key now. Three wrong tries throw it away, and so do five minutes.
         wait_for_digits(&store, &phone.id, "two".into(), "555555".into(), now).unwrap();
         assert_eq!((state(now), key(now)), (Approving::Waiting, None));
         assert_eq!([(); 3].map(|_| type_digits(&store, &phone.id, "000000", now).unwrap()), [Typed::Wrong(2), Typed::Wrong(1), Typed::Wrong(0)]);
         assert_eq!(type_digits(&store, &phone.id, "555555", now).unwrap(), Typed::Nothing);
-        assert_eq!(key(now).as_deref(), Some("one"));
+        assert_eq!((state(now), key(now)), (Approving::Off, None));
         wait_for_digits(&store, &phone.id, "two".into(), "555555".into(), now).unwrap();
-        assert_eq!(state(now + KEY_WAITS_SECS), Approving::On);
+        assert_eq!((state(now + KEY_WAITS_SECS), key(now + KEY_WAITS_SECS)), (Approving::Off, None));
         assert_eq!(type_digits(&store, &phone.id, "555555", now + KEY_WAITS_SECS).unwrap(), Typed::Nothing);
 
         stop_approving(&store, &phone.id).unwrap();

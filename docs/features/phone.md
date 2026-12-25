@@ -292,7 +292,8 @@ such an answer given there doesn't answer a question from a phone's own conversa
 
 The iPhone makes a key in its Secure Enclave that works only after Face ID and never leaves it. The six numbers
 are taken from that key, this computer's certificate and the phone's id, so typing them at the Mac says that this
-key is yours. They wait five minutes and take three tries.
+key is yours. They wait five minutes and take three tries. Making new numbers ends the key before, so when the new
+numbers are not typed in time, allowing with Face ID is off until you set it up again.
 
 For each question Heron draws up a card with the whole call: what Heron says it does, every argument, the folder, the file it would touch,
 who asked, and a plain sentence for what came from outside and for what it deletes, installs or sends. The

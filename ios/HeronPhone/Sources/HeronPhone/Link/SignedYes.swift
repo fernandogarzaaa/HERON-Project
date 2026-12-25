@@ -79,9 +79,12 @@ public struct ApprovalCard: Equatable, Sendable {
 /// Holds the keys, one for each computer, so one computer can't pass on another's question.
 public protocol Signer: Sendable {
     var isAvailable: Bool { get }
+    /// The key in use. Nil while a newer one waits, since the computer may have either of the two.
     func publicKey(for computer: String) -> Data?
-    /// A new key, which replaces the old one. Nil when the owner stopped.
+    /// A new key beside the one in use, which stays until `keep`. Nil when the owner stopped.
     func make(for computer: Computer) async throws -> SigningKey?
+    /// The computer took the new key, so it replaces the old one.
+    func keep(_ computer: String) throws
     /// DER signature. The key itself asks for the owner's face or finger. Nil when the owner stopped.
     func sign(_ message: Data, for computer: String, why: String) async throws -> Data?
     func forget(_ computer: String)
@@ -113,19 +116,21 @@ public struct EnclaveSigner: Signer {
 
     public var isAvailable: Bool { SecureEnclave.isAvailable && LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) }
 
-    private func item(_ computer: String) -> [CFString: Any] {
-        [kSecClass: kSecClassGenericPassword, kSecAttrService: "app.heron.phone.signing", kSecAttrAccount: computer, kSecUseDataProtectionKeychain: true]
+    /// `new` is the key the computer did not take yet.
+    private func item(_ computer: String, new: Bool = false) -> [CFString: Any] {
+        [kSecClass: kSecClassGenericPassword, kSecAttrService: "app.heron.phone.signing" + (new ? ".new" : ""), kSecAttrAccount: computer, kSecUseDataProtectionKeychain: true]
     }
 
     /// The key's wrapped form. Only this phone's Secure Enclave can use it, and only for the owner.
-    private func wrapped(_ computer: String) -> Data? {
+    private func wrapped(_ computer: String, new: Bool = false) -> Data? {
         var found: CFTypeRef?
-        let status = SecItemCopyMatching(item(computer).merging([kSecReturnData: true, kSecMatchLimit: kSecMatchLimitOne]) { $1 } as CFDictionary, &found)
+        let status = SecItemCopyMatching(item(computer, new: new).merging([kSecReturnData: true, kSecMatchLimit: kSecMatchLimitOne]) { $1 } as CFDictionary, &found)
         return status == errSecSuccess ? found as? Data : nil
     }
 
     public func publicKey(for computer: String) -> Data? {
-        wrapped(computer).flatMap { try? SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: $0) }?.publicKey.x963Representation
+        guard wrapped(computer, new: true) == nil else { return nil }
+        return wrapped(computer).flatMap { try? SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: $0) }?.publicKey.x963Representation
     }
 
     public func make(for computer: Computer) async throws -> SigningKey? {
@@ -141,11 +146,22 @@ public struct EnclaveSigner: Signer {
         #endif
         let open = key.publicKey.x963Representation
         guard let proof = try Self.sign(SigningKey.message(publicKey: open, computer: computer), with: key) else { return nil }
-        forget(computer.id)
-        let new = item(computer.id).merging([kSecValueData: key.dataRepresentation, kSecAttrAccessible: Self.kept]) { $1 }
-        let status = SecItemAdd(new as CFDictionary, nil)
-        guard status == errSecSuccess else { throw KeychainVault.Failed(status: status) }
+        try save(key.dataRepresentation, item(computer.id, new: true))
         return SigningKey(publicKey: open, proof: proof)
+    }
+
+    public func keep(_ computer: String) throws {
+        guard let new = wrapped(computer, new: true) else { throw Problem.lost }
+        try save(new, item(computer))
+        SecItemDelete(item(computer, new: true) as CFDictionary)
+    }
+
+    /// What was there stays when this fails.
+    private func save(_ key: Data, _ item: [CFString: Any]) throws {
+        let value: [CFString: Any] = [kSecValueData: key, kSecAttrAccessible: Self.kept]
+        var status = SecItemUpdate(item as CFDictionary, value as CFDictionary)
+        if status == errSecItemNotFound { status = SecItemAdd(item.merging(value) { $1 } as CFDictionary, nil) }
+        guard status == errSecSuccess else { throw KeychainVault.Failed(status: status) }
     }
 
     public func sign(_ message: Data, for computer: String, why: String) async throws -> Data? {
@@ -162,7 +178,9 @@ public struct EnclaveSigner: Signer {
         return try Self.sign(message, with: key)
     }
 
-    public func forget(_ computer: String) { SecItemDelete(item(computer) as CFDictionary) }
+    public func forget(_ computer: String) {
+        for new in [false, true] { SecItemDelete(item(computer, new: new) as CFDictionary) }
+    }
 
     private static func context(_ why: String) -> LAContext {
         let context = LAContext()
