@@ -103,10 +103,14 @@ pub(crate) fn save_settings(app: &App, body: &Value) -> std::result::Result<bool
     let text = |k: &str| body.get(k).and_then(|v| v.as_str()).map(|s| s.trim().to_string());
     // `"remove_api_key": true` deletes the saved key (the Mac's Settings › Model › Remove). An empty
     // `api_key` still keeps it, so a form that never touched the field cannot clear it by accident.
-    if body.get("remove_api_key").and_then(Value::as_bool) == Some(true) {
+    // The key as it was, so that a save that fails leaves it with the address it was entered for.
+    let new_key = text("api_key").filter(|k| !k.is_empty());
+    let removes = body.get("remove_api_key").and_then(Value::as_bool) == Some(true);
+    let key_before = (new_key.is_some() || removes).then(|| app.cfg().stored_api_key().unwrap_or_default());
+    if removes {
         app.cfg().store_api_key("")?;
     }
-    if let Some(key) = text("api_key").filter(|k| !k.is_empty()) {
+    if let Some(key) = new_key {
         app.cfg().store_api_key(&key)?;
         // A new key starts with a clean record: whatever the last one was refused for is over.
         let _ = crate::accounts::clear_limit(&app.store, crate::accounts::SETTINGS);
@@ -120,7 +124,7 @@ pub(crate) fn save_settings(app: &App, body: &Value) -> std::result::Result<bool
     let mode = text("mode").map(|v| Mode::parse(&v)).transpose()?;
     let chosen: &[&str] = if mode.is_some() { &["permissions.mode"] } else { &[] };
     let mut restart_browser = false;
-    app.update_config_choosing(ConfigChange::try_edit(|cfg| {
+    let saved = app.update_config_choosing(ConfigChange::try_edit(|cfg| {
         restart_browser = body.get("browser_visible").and_then(|v| v.as_bool()).is_some_and(|v| v != cfg.agent.browser_visible)
             || body.get("browser_minimized").and_then(|v| v.as_bool()).is_some_and(|v| v != cfg.agent.browser_minimized);
         apply_settings(body, cfg).map_err(|e| anyhow::anyhow!(e.1))?;
@@ -135,7 +139,13 @@ pub(crate) fn save_settings(app: &App, body: &Value) -> std::result::Result<bool
         // that each passed on their own copy (one picking the cloned voice, one turning Agent Link
         // on) cannot both be saved.
         super::voice::check_voice_settings(app, body, &cfg.agent).map_err(|e| anyhow::anyhow!(e.1))
-    }).setting_mode(mode), chosen)?;
+    }).setting_mode(mode), chosen);
+    if let (Err(_), Some(before)) = (&saved, &key_before) {
+        if let Err(e) = app.cfg().store_api_key(before) {
+            eprintln!("heron: the settings were not saved, and the earlier API key could not be put back: {e:#}");
+        }
+    }
+    saved?;
     app.policy.set_local_review(app.cfg().agent.local_reviewer);
     // Turning Agent Link off deletes the face and voice templates, so turning it on again starts
     // with enrollment.

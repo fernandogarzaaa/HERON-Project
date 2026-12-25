@@ -56,7 +56,8 @@ async fn add(State(st): super::S, headers: HeaderMap, Json(d): Json<Draft>) -> s
 /// Demo mode, or a provider in Settings that the owner never gave a key. A key Heron only found in
 /// the environment is not one the owner chose here, so the first key they enter takes its place.
 pub(super) fn has_no_model(cfg: &Config) -> bool {
-    let chosen = matches!(cfg.api_key_from(), Some((_, crate::config::KeyFrom::Account | crate::config::KeyFrom::Saved)));
+    // A key saved in the app is the owner's choice whenever it was saved, and whichever key a call uses.
+    let chosen = !cfg.llm.account.is_empty() || cfg.stored_api_key().is_some_and(|k| !k.trim().is_empty());
     crate::llm::is_demo(cfg) || (!crate::cli_llm::is_cli_provider(cfg.llm.provider.trim()) && !crate::llm::endpoint_is_local(&cfg.llm.base_url) && !chosen)
 }
 
