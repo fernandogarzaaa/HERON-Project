@@ -31,11 +31,13 @@ Back up `~/.heron-signing` and the key file somewhere private.
 
 ## Release the Mac app
 
-Do this after the version bump is merged, before pushing the tag.
+Do this after the version bump is merged, before pushing the tag. The bump changes `Cargo.toml`, `Cargo.lock`,
+`CHANGELOG.md` and the version in `scripts/install.sh` and `scripts/install.ps1`; a test fails if one is left behind.
 
 1. In a clean checkout of the commit you will tag, run
    `packaging/macos/developer-id.sh build ~/Downloads/AuthKey_XXXXXXXXXX.p8 ISSUER_ID`. It builds, signs, has Apple
-   notarize the app and the DMG, and records the commit in `dist/macos-build.txt`.
+   notarize the app and the DMG, and records the commit in `dist/macos-build.txt`. The signing keychain
+   opens only when everything is compiled.
 2. Try `dist/Heron-macos-universal.dmg`. Check the microphone, camera, screen reading, Calendar, Mail, a saved
    login and the virtual machine, because the hardened runtime can block any of them. To keep your own data out
    of it, copy the app to the Desktop and run

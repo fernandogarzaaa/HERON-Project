@@ -1,6 +1,6 @@
 import Virtualization
 import XCTest
-import HeronCore
+@testable import HeronCore
 
 private final class PhaseLog {
     var phases: [String] = []
@@ -41,6 +41,17 @@ final class VMTests: XCTestCase {
         let transcript = text + #"{"v":1,"id":"a","stream":"stdout","data":"Linux\n"}"# + "\n" + #"{"v":1,"id":"a","stream":"exit","code":0}"# + "\n"
         let collected = try VMFrames.collect(transcript: transcript)
         XCTAssertEqual(collected.stdout, "Linux\n")
+        XCTAssertEqual(collected.code, 0)
+    }
+
+    func testAReplyLeavesOutWhatAnEarlierRequestStillSends() throws {
+        var reply = GuestReply(id: "b")
+        XCTAssertNil(try reply.add(Data((#"{"v":1,"id":"a","stream":"stdout","data":"old\n"}"# + "\n" + #"{"v":1,"id":"a","stream":"exit","code":-1}"# + "\n").utf8)))
+        XCTAssertNil(try reply.add(Data(#"{"v":1,"id":"b","stream":"stdout","data":"ne"#.utf8)))
+        XCTAssertNil(try reply.add(Data((#"w \"stream\":\"exit\""}"# + "\n").utf8)))
+        let transcript = try XCTUnwrap(try reply.add(Data((#"{"v":1,"id":"b","stream":"exit","code":0}"# + "\n").utf8)))
+        let collected = try VMFrames.collect(transcript: transcript)
+        XCTAssertEqual(collected.stdout, #"new "stream":"exit""#)
         XCTAssertEqual(collected.code, 0)
     }
 

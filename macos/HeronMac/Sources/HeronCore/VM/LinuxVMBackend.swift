@@ -90,7 +90,8 @@ public final class LinuxVMBackend: HeronVMBackend {
         guard let session = slot.session else {
             throw VMError.unavailable("the guest agent is not connected, so Heron will not run this on the host")
         }
-        let transcript = try await session.roundTrip(VMFrames.execLine(id: UUID().uuidString, command: command, timeout: timeout), timeout: TimeInterval(max(timeout, 1) + 2))
+        let request = UUID().uuidString
+        let transcript = try await session.roundTrip(VMFrames.execLine(id: request, command: command, timeout: timeout), id: request, timeout: TimeInterval(max(timeout, 1) + 2))
         let collected = try VMFrames.collect(transcript: transcript)
         return VMExecResult(stdout: collected.stdout, stderr: collected.stderr, exitCode: collected.code)
     }
@@ -101,7 +102,8 @@ public final class LinuxVMBackend: HeronVMBackend {
         guard let session = slot.session else {
             throw VMError.unavailable("the guest agent is not connected, so Heron will not run this on the host")
         }
-        let transcript = try await session.roundTrip(VMFrames.guiLine(id: UUID().uuidString, action: action), timeout: 30)
+        let request = UUID().uuidString
+        let transcript = try await session.roundTrip(VMFrames.guiLine(id: request, action: action), id: request, timeout: 30)
         let png = transcript.split(separator: "\n").compactMap { line -> String? in
             guard let data = line.data(using: .utf8),
                   let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }

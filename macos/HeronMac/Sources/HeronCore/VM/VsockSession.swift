@@ -26,14 +26,28 @@ final class VsockSession: NSObject, VZVirtioSocketListenerDelegate, @unchecked S
         return true
     }
 
-    func roundTrip(_ request: Data, timeout: TimeInterval) async throws -> String {
+    func roundTrip(_ request: Data, id: String, timeout: TimeInterval) async throws -> String {
         let fd = currentFileDescriptor()
         guard fd >= 0 else {
             throw VMError.unavailable("the guest agent is not connected, so Heron will not run this on the host")
         }
-        return try await Task.detached { [request] in
-            try Self.exchange(fd: fd, request: request, timeout: timeout)
-        }.value
+        do {
+            return try await Task.detached { [request] in
+                try Self.exchange(fd: fd, request: request, id: id, timeout: timeout)
+            }.value
+        } catch {
+            // The rest of that answer may still come. The guest connects again, with nothing left over.
+            hangUp(fd)
+            throw error
+        }
+    }
+
+    private func hangUp(_ failed: Int32) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard fd == failed else { return }
+        close(failed)
+        fd = -1
     }
 
     private func currentFileDescriptor() -> Int32 {
@@ -42,7 +56,7 @@ final class VsockSession: NSObject, VZVirtioSocketListenerDelegate, @unchecked S
         return fd
     }
 
-    private static func exchange(fd: Int32, request: Data, timeout: TimeInterval) throws -> String {
+    private static func exchange(fd: Int32, request: Data, id: String, timeout: TimeInterval) throws -> String {
         var sent = 0
         while sent < request.count {
             let n: Int = request.withUnsafeBytes { raw in
@@ -58,7 +72,7 @@ final class VsockSession: NSObject, VZVirtioSocketListenerDelegate, @unchecked S
         }
         let deadline = Date().addingTimeInterval(timeout)
         var buffer = [UInt8](repeating: 0, count: 64 * 1024)
-        var collected = Data()
+        var reply = GuestReply(id: id)
         while Date() < deadline {
             var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
             let wait = Int32(min(500, max(1, deadline.timeIntervalSinceNow * 1000)))
@@ -71,12 +85,34 @@ final class VsockSession: NSObject, VZVirtioSocketListenerDelegate, @unchecked S
                 if errno == EAGAIN || errno == EWOULDBLOCK { continue }
                 throw VMError.unavailable("could not read from the guest agent")
             }
-            collected.append(buffer, count: n)
-            if collected.count > 8_000_000 { throw VMError.rejected("guest frame is too large") }
-            if let text = String(data: collected, encoding: .utf8), text.contains("\"stream\":\"exit\"") || text.contains("\"stream\": \"exit\"") {
-                return text
-            }
+            if let transcript = try reply.add(Data(buffer[0..<n])) { return transcript }
         }
         throw VMError.unavailable("the guest agent timed out, so Heron will not run this on the host")
+    }
+}
+
+/// Collects the guest's answer to one request. Lines that answer another request are left out.
+struct GuestReply {
+    let id: String
+    private var unfinished = Data()
+    private var lines: [String] = []
+    private var size = 0
+
+    init(id: String) { self.id = id }
+
+    /// The whole answer, once its last line is in.
+    mutating func add(_ data: Data) throws -> String? {
+        size += data.count
+        if size > 8_000_000 { throw VMError.rejected("guest frame is too large") }
+        unfinished.append(data)
+        while let end = unfinished.firstIndex(of: 0x0A) {
+            let line = Data(unfinished[unfinished.startIndex..<end])
+            unfinished = Data(unfinished[unfinished.index(after: end)...])
+            guard let frame = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                  frame["id"] as? String == id else { continue }
+            lines.append(String(decoding: line, as: UTF8.self))
+            if frame["stream"] as? String == "exit" { return lines.joined(separator: "\n") + "\n" }
+        }
+        return nil
     }
 }
