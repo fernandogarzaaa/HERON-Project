@@ -104,7 +104,7 @@ struct MainView: View {
         }
         .animation(reduceMotion ? Motion.crossfade : Motion.std, value: showsCall)
         .sheet(item: Binding(get: { model.chat.liveApproval }, set: { _ in })) { request in
-            ApprovalSheetView(request: request, avatarStyle: model.preferences.avatarStyle, agentName: model.agentName) { decision in
+            ApprovalSheetView(request: request, avatarStyle: model.preferences.avatarStyle, agentName: model.agentName, problem: model.chat.answerProblem) { decision in
                 Task { await model.chat.answer(decision) }
             }
             .interactiveDismissDisabled(true)
@@ -161,6 +161,9 @@ struct MainView: View {
                 BannerView(kind: .warning,
                            text: "Heron is paused. It starts nothing on its own until you resume it. You can still ask it for things.",
                            actionTitle: "Resume", action: { Task { await model.setPaused(false) } })
+            }
+            if let problem = model.actionError {
+                BannerView(kind: .warning, text: problem, onDismiss: { model.dismissActionError() })
             }
             if model.coreStatus == .upgrading {
                 BannerView(kind: .info, text: "Starting Heron… (this can take a while after an update)",
@@ -331,7 +334,7 @@ struct SidebarView: View {
                         }
                         ForEach(model.chat.archivedSessions) { s in conversationRow(s) }
                     }
-                    if let error = model.chat.sessionActionError {
+                    if let error = model.chat.sessionActionError ?? model.chat.sessionsError {
                         Text(error).font(HeronFont.sub).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
                     }
                     if let summary = model.chat.bulkDeleteSummary {

@@ -27,7 +27,7 @@ pub use intelligence::{all_satisfied, Immutable, TaskBusy};
 pub use migrations::SCHEMA_VERSION;
 pub use pool::{backup_dir, damaged_database_guidance};
 pub use messages::{SessionFlag, SessionInfo};
-pub use memory::MemoryItem;
+pub use memory::{ForgottenMemory, MemoryItem};
 pub use tasks::Task;
 pub use approvals::ParkedApproval;
 pub use schedules::Schedule;

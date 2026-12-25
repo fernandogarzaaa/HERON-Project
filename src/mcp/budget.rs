@@ -24,8 +24,8 @@ pub const CALLS_START_AGAIN_AFTER: Duration = Duration::from_secs(60 * 60);
 #[derive(Clone, Debug)]
 pub struct Limits {
     pub max_calls: u32,
-    /// True where the owner wrote `max_calls` themselves: then it is a stop for as long as Heron
-    /// runs. The built-in number starts again every hour.
+    /// True for the built-in number, which starts again every hour. False where the owner wrote
+    /// `max_calls` themselves: then it is a stop for as long as Heron runs.
     pub calls_start_again: bool,
     pub max_per_window: u32,
     pub window: Duration,
