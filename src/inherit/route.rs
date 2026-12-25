@@ -1,7 +1,7 @@
 //! Which model account takes over when another is at its usage limit.
 
 use crate::accounts::{self, SETTINGS};
-use crate::config::Config;
+use crate::config::{Config, KeyFrom};
 use crate::store::Store;
 use anyhow::Result;
 
@@ -78,15 +78,34 @@ impl Out {
 /// the owner's order. `attended` is false when nobody asked for this run: a subscription login is
 /// then used only if the owner lets unattended work use it.
 pub fn next(cfg: &Config, store: &Store, out: &Out, attended: bool) -> Result<Option<Next>> {
+    let open = open(cfg, store, out, attended)?;
+    // Looked at last: it may open the keychain.
+    Ok(open.into_iter().find(|(id, c)| id != SETTINGS || settings_ready(c)).map(|(id, _)| Next { name: name(store, &id), id }))
+}
+
+/// The accounts on another sign-in than `own`, the settings of one in use. Whether the model in Settings
+/// has a key is left open ([`settings_ready`]).
+pub(crate) fn others(cfg: &Config, store: &Store, own: &Config, attended: bool) -> Result<Vec<(String, Config)>> {
+    open(cfg, store, &Out { login: login(own), vendor: vendor(own) }, attended)
+}
+
+/// Can the model in Settings be switched to? With an API key, only one the owner entered: a key that
+/// happens to be in the environment was never given to Heron for this. It may open the keychain.
+pub(crate) fn settings_ready(c: &Config) -> bool {
+    if crate::cli_llm::is_cli_provider(c.llm.provider.trim()) || crate::llm::endpoint_is_local(&c.llm.base_url) {
+        return true;
+    }
+    matches!(c.api_key_from(), Some((_, KeyFrom::Saved | KeyFrom::Account)))
+}
+
+fn open(cfg: &Config, store: &Store, out: &Out, attended: bool) -> Result<Vec<(String, Config)>> {
     let mut ids = vec![SETTINGS.to_string()];
     ids.extend(accounts::list(store)?.into_iter().filter(|a| accounts::blocker(a).is_none()).map(|a| a.id));
     let all: Vec<(String, Config)> = ids.into_iter().map(|id| config(cfg, store, &id).map(|c| (id, c))).collect::<Result<_>>()?;
     let spent: Vec<String> = all.iter().filter(|(id, _)| accounts::limited_until(store, id).is_some()).map(|(_, c)| login(c)).chain([out.login.clone()]).collect();
     let mut open: Vec<(String, Config)> = all.into_iter().filter(|(_, c)| !spent.contains(&login(c)) && usable(c) && (attended || !accounts::subscription_held(c))).collect();
     open.sort_by_key(|(_, c)| vendor(c) == out.vendor);
-    // Looked at last: it may open the keychain.
-    let settings_ready = |c: &Config| crate::cli_llm::is_cli_provider(c.llm.provider.trim()) || crate::llm::endpoint_is_local(&c.llm.base_url) || c.api_key().is_some();
-    Ok(open.into_iter().find(|(id, c)| id != SETTINGS || settings_ready(c)).map(|(id, _)| Next { name: name(store, &id), id }))
+    Ok(open)
 }
 
 /// Set up on this computer. Whether a CLI is signed in is known only once it is asked.

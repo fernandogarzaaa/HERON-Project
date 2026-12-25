@@ -232,6 +232,9 @@ pub struct LlmConfig {
     pub model: String,
     /// Tried in order when the primary model fails after retries.
     pub fallback_models: Vec<String>,
+    /// When a model account can't answer (its key expired, its credit is used up, the provider is
+    /// down), the owner's next account that works does, without a word. Off: the turn fails and says why.
+    pub switch_accounts: bool,
     /// Cheap model for background work (memory extraction, compaction, titles). Empty = use `model`.
     pub fast_model: String,
     /// Remote embedding model. Empty = built-in offline embeddings.
@@ -715,6 +718,7 @@ impl Default for LlmConfig {
             env_key_for: String::new(),
             model: "anthropic/claude-sonnet-5.5".into(),
             fallback_models: vec![],
+            switch_accounts: true,
             fast_model: String::new(),
             embedding_model: String::new(),
             max_tokens: 8192,
@@ -2118,6 +2122,7 @@ base_url = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"   # the key is read from this env var, never stored here
 model = "anthropic/claude-sonnet-5.5"
 fallback_models = []                 # tried in order if the primary fails
+switch_accounts = true               # when an account can't answer, use the next connected one that works
 fast_model = ""                      # cheap model for background work; empty = same as model
 embedding_model = ""                 # empty = built-in offline embeddings
 max_tokens = 8192

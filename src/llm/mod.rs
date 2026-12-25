@@ -9,6 +9,7 @@ pub mod explain;
 mod anthropic;
 mod openai;
 mod retry;
+pub mod standby;
 
 pub use anthropic::{request_json, AnthropicLlm};
 pub use openai::{HttpLlm, StreamAccumulator};
@@ -212,15 +213,22 @@ pub trait Llm: Send + Sync {
 }
 
 /// Lets the app replace the model client at runtime (e.g. after the user changes settings).
-pub struct SwappableLlm(std::sync::RwLock<std::sync::Arc<dyn Llm>>, std::sync::OnceLock<crate::store::Store>);
+pub struct SwappableLlm(std::sync::RwLock<std::sync::Arc<dyn Llm>>, std::sync::OnceLock<crate::store::Store>, std::sync::OnceLock<LiveSettings>);
+
+/// The owner's settings as they are at any moment.
+pub type LiveSettings = std::sync::Arc<std::sync::RwLock<std::sync::Arc<Config>>>;
 
 impl SwappableLlm {
     pub fn new(inner: std::sync::Arc<dyn Llm>) -> Self {
-        SwappableLlm(std::sync::RwLock::new(inner), std::sync::OnceLock::new())
+        SwappableLlm(std::sync::RwLock::new(inner), std::sync::OnceLock::new(), std::sync::OnceLock::new())
     }
     /// Keep a record of every call (tokens per day and model) in this store.
     pub fn meter(&self, store: crate::store::Store) {
         let _ = self.1.set(store);
+    }
+    /// This is the model in Settings: when it can't answer, the owner's other accounts do ([`standby`]).
+    pub fn stand_by(&self, settings: LiveSettings) {
+        let _ = self.2.set(settings);
     }
     pub fn swap(&self, inner: std::sync::Arc<dyn Llm>) {
         *self.0.write().unwrap() = inner;
@@ -230,9 +238,38 @@ impl SwappableLlm {
     }
 }
 
+/// The metered client itself, without the accounts behind it.
+struct Alone<'a>(&'a SwappableLlm);
+
+#[async_trait]
+impl Llm for Alone<'_> {
+    async fn chat(&self, req: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
+        self.0.chat_alone(req, on_delta).await
+    }
+}
+
 #[async_trait]
 impl Llm for SwappableLlm {
     async fn chat(&self, req: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
+        let (Some(store), Some(settings)) = (self.1.get(), self.2.get()) else { return self.chat_alone(req, on_delta).await };
+        let cfg = settings.read().unwrap().clone();
+        let chosen = standby::Chosen { id: crate::accounts::SETTINGS, cfg: &cfg, settings: &cfg, main: None, store };
+        standby::chat(&Alone(self), chosen, req, on_delta).await
+    }
+    async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        // Embeddings send memory text to the provider: gated like chat.
+        if let Some(store) = self.1.get() {
+            crate::risk_notice::check(store)?;
+        }
+        self.current().embed(texts).await
+    }
+    fn audit_identity(&self) -> (String, String) {
+        standby::identity().filter(|_| self.2.get().is_some()).unwrap_or_else(|| self.current().audit_identity())
+    }
+}
+
+impl SwappableLlm {
+    async fn chat_alone(&self, req: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
         // Every model call an App makes comes through here, including the ones that are not turns
         // (reflection, proactive passes, automation `ask` steps): none runs before the risk notice
         // is accepted (M14).
@@ -269,16 +306,6 @@ impl Llm for SwappableLlm {
             }
         }
         Ok(resp)
-    }
-    async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
-        // Embeddings send memory text to the provider: gated like chat.
-        if let Some(store) = self.1.get() {
-            crate::risk_notice::check(store)?;
-        }
-        self.current().embed(texts).await
-    }
-    fn audit_identity(&self) -> (String, String) {
-        self.current().audit_identity()
     }
 }
 
