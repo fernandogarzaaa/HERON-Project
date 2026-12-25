@@ -615,14 +615,16 @@ public enum CoreWire {
             var agentLink: Bool?; var urgentSenders: [String]?
             var provider: String?; var baseUrl: String?; var model: String?; var keySource: String?
             var conversationsExpireAfterDays: Int?
+            var keepWorking: Bool?
             var modelContextLimit: Int?
             var handoffThreshold: Double?
             var organismMaxIterations: Int?
+            var modelTrouble: String?; var switchAccounts: Bool?
         }
         let d = try decode(DTO.self, data)
         struct Awareness: Decodable { var enabled: Bool }
         struct Telegram: Decodable { var paired: Bool }
-        return CoreSettings(workspace: d.workspace, mode: try mode(d.mode), ruleNotices: d.ruleNotices.map { RuleNotice(rule: $0.rule, notice: $0.notice) },
+        var settings = CoreSettings(workspace: d.workspace, mode: try mode(d.mode), ruleNotices: d.ruleNotices.map { RuleNotice(rule: $0.rule, notice: $0.notice) },
                             allowSubscriptionUnattended: d.allowUnattendedSubscription,
                             connections: sources.map(connections) ?? [],
                             awareness: (try? awareness.map { try decode(Awareness.self, $0).enabled }) ?? false,
@@ -634,9 +636,12 @@ public enum CoreWire {
                             espeakPath: d.espeakPath ?? "", readRepliesAloud: d.readRepliesAloud ?? false,
                             agentLink: d.agentLink ?? false, urgentSenders: d.urgentSenders ?? [],
                             provider: d.provider ?? "", baseURL: d.baseUrl ?? "", model: d.model ?? "", keySource: filled(d.keySource) ?? "none",
-                            conversationsExpireAfterDays: d.conversationsExpireAfterDays ?? 0,
+                            conversationsExpireAfterDays: d.conversationsExpireAfterDays ?? 0, keepWorking: d.keepWorking ?? false,
                             modelContextLimit: d.modelContextLimit ?? 0, handoffThreshold: d.handoffThreshold ?? 0.82,
                             organismMaxIterations: d.organismMaxIterations ?? 8)
+        settings.modelTrouble = d.modelTrouble
+        settings.switchAccounts = d.switchAccounts
+        return settings
     }
 
     // MARK: Agent Link
@@ -785,13 +790,13 @@ public enum CoreWire {
     public static func usage(_ data: Data) throws -> UsageReport {
         struct Window: Decodable { var used: Int }
         struct Budget: Decodable { var month: Window }
-        struct DTO: Decodable { var budget: Budget; var models: [[JSONScalar]]; var axiom: TokenSaver? }
+        struct DTO: Decodable { var budget: Budget; var models: [[JSONScalar]]; var axiom: TokenSaver?; var spending: Spending? }
         let d = try decode(DTO.self, data)
         let rows = d.models.compactMap { m -> UsageDay? in
             guard m.count >= 3, case .string(let name) = m[0], case .int(let input) = m[1], case .int(let output) = m[2] else { return nil }
             return UsageDay(day: "This month", model: name, promptTokens: input, completionTokens: output)
         }
-        return UsageReport(days: rows, monthTokens: d.budget.month.used, axiom: d.axiom)
+        return UsageReport(days: rows, monthTokens: d.budget.month.used, axiom: d.axiom, spending: d.spending)
     }
 
     /// A JSON string or integer, for the core's tuples (`["model", 10, 20, 3]`).

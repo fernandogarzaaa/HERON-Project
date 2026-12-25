@@ -1,17 +1,25 @@
 #if os(iOS)
 import HeronAvatar
+import HeronPlaces
 import SwiftUI
 
 /// What comes up from the bottom of the lake: a bot, its question, its outfits, a finished job, or the book of them.
 struct PanelView: View {
     enum Act {
         case close, show(LakeHome.Panel), call(String), read(String), keep(PhoneModel.Catch), readCatch(PhoneModel.Catch), wear(AgentLook, String)
+        case tryOn(AgentLook, String), keepLook(AgentLook, String), tryPlace(HeronPlace), keepPlace(HeronPlace), hire(BotDraft, ModelPick)
+        /// Whom the next message in a team's chat is for, and who is picked for a new one.
+        case callOn(String?), gather([String])
     }
 
     let model: PhoneModel
     let panel: LakeHome.Panel
     /// Never so tall that nobody can be seen on the lake.
     let most: CGFloat
+    /// In a team's chat, the name of the bot that is called.
+    var called: String?
+    /// Who is picked for a new team.
+    var picked: [String] = []
     let act: (Act) -> Void
 
     var body: some View {
@@ -23,6 +31,7 @@ struct PanelView: View {
             }
             .scrollBounceBehavior(.basedOnSize)
         }
+        .clipShape(.rect(topLeadingRadius: 28, topTrailingRadius: 28))
         .background(Look.window, in: .rect(topLeadingRadius: 28, topTrailingRadius: 28))
         .overlay(alignment: .topTrailing) {
             Button { act(.close) } label: { Image(systemName: "xmark").fontWeight(.semibold).frame(width: 44, height: 44).background(Look.raised, in: .circle) }
@@ -35,11 +44,19 @@ struct PanelView: View {
         switch panel {
         case .bot(let id): bot(id)
         case .ask(let id): ask(id)
-        case .outfits(let id): Outfits(model: model, agent: id) { act(.wear($0, id)) }
+        case .outfits(let id): LookEditor(model: model, agent: id, tryOn: { act(.tryOn($0, id)) }, keep: { act(.keepLook($0, id)) })
         case .caught(let done): caught(done)
         case .hat(let done): hat(done)
         case .book: book
         case .everyone: everyone
+        case .place: PlacePanel(model: model, show: { act(.tryPlace($0)) }, keep: { act(.keepPlace($0)) })
+        case .newBot: NewBot(model: model) { act(.hire($0, $1)) }
+        case .mind(let id): ModelPanel(model: model, agent: id) { act(.show(.bot(id))) }
+        case .team(let id):
+            if let team = model.team(id) { TeamPanel(model: model, team: team, called: called, call: { act(.callOn($0)) }, read: { act(.read(id)) }) } else {
+                PanelHead("Working together", "This chat is no longer on your computer.")
+            }
+        case .gather: GatherPanel(model: model, picked: picked, pick: { act(.gather($0)) }, show: { act(.show(.team($0))) })
         }
     }
 
@@ -67,9 +84,10 @@ struct PanelView: View {
             }
         }
         meter(id)
-        HStack(spacing: 10) {
+        ModelLine(model: model, agent: id) { act(.show(.mind(id))) }
+        SideBySide {
             Button { act(.call(id)) } label: { Label("Call", systemImage: "phone") }.buttonStyle(WideButton()).disabled(model.status != .awake)
-            Button { act(.show(.outfits(id))) } label: { Label("Outfits", systemImage: "tshirt") }.buttonStyle(WideButton(quiet: true)).disabled(model.status != .awake)
+            Button { act(.show(.outfits(id))) } label: { Label("Change look", systemImage: "tshirt") }.buttonStyle(WideButton(quiet: true)).disabled(model.status != .awake)
         }
         if let job { Button("Read along") { act(.read(job)) }.fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 44) }
     }
@@ -162,7 +180,9 @@ struct PanelView: View {
 
     @ViewBuilder
     private var everyone: some View {
-        head("Everyone", "Five at a time stand on the lake, whoever works first.")
+        head("Everyone", "Five at a time stand around Heron, whoever works first.")
+        Button { act(.show(.newBot)) } label: { Label("Add someone", systemImage: "person.badge.plus") }.buttonStyle(WideButton(quiet: true)).disabled(model.status != .awake)
+        if model.teams != nil, model.friends.count > 1 { Button { act(.show(.gather)) } label: { Label("Bring bots together", systemImage: "person.3") }.buttonStyle(WideButton(quiet: true)).disabled(model.status != .awake) }
         ForEach(model.workers.filter(\.saved)) { worker in
             Button { act(.show(model.needs(of: worker.id).isEmpty ? .bot(worker.id) : .ask(worker.id))) } label: {
                 HStack(spacing: 12) {
@@ -177,6 +197,17 @@ struct PanelView: View {
             }
             .buttonStyle(.plain)
         }
+    }
+}
+
+/// Two buttons next to each other, or below each other when the text is too large for that.
+struct SideBySide<Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(alignment: .top, spacing: 10))
+        layout { content }
     }
 }
 
@@ -226,75 +257,6 @@ private struct StepRow: View {
         case .doing: Look.accent
         case .done: Look.ok
         case .failed: Look.danger
-        }
-    }
-}
-
-/// The hats an agent earned, and looks made from the owner's words.
-private struct Outfits: View {
-    let model: PhoneModel
-    let agent: String
-    let wear: (AgentLook) -> Void
-    @State private var words = ""
-    @State private var making = false
-    @State private var fitting: Fitting?
-
-    var body: some View {
-        let look = model.look(of: agent), done = model.finished.byAgent[agent] ?? 0
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("\(model.name(of: agent))'s outfits").font(Look.panelTitle).accessibilityAddTraits(.isHeader)
-                Text("Hats are earned with finished jobs. There are \(done) so far.").foregroundStyle(Look.ink2)
-            }
-            .padding(.trailing, 48)
-            HStack(alignment: .top, spacing: 10) {
-                ForEach(Hats.of(agent)) { hat in
-                    let earned = done >= hat.jobs, on = look.hat == hat.id
-                    Button { wear(look.with(hat: on ? "none" : hat.id)) } label: {
-                        VStack(spacing: 5) {
-                            AvatarStill(look: look.with(hat: hat.id), framing: .portrait, pixels: 240)
-                                .aspectRatio(1, contentMode: .fit)
-                                .saturation(earned ? 1 : 0).opacity(earned ? 1 : 0.3)
-                                .background(Look.raised, in: .rect(cornerRadius: 18))
-                                .overlay { if on { RoundedRectangle(cornerRadius: 18).stroke(Look.accent, lineWidth: 2.5) } }
-                            Text(earned ? hat.name : "At \(hat.jobs) jobs").font(.footnote).foregroundStyle(Look.ink2).multilineTextAlignment(.center)
-                        }
-                    }
-                    .buttonStyle(.plain).disabled(!earned)
-                    .accessibilityLabel(earned ? hat.name : "\(hat.name), at \(hat.jobs) jobs").accessibilityAddTraits(on ? .isSelected : [])
-                }
-            }
-            if let fitting {
-                HStack(spacing: 14) {
-                    AvatarStill(look: fitting.look, framing: .full, pixels: 420).frame(width: 120, height: 140).background(Look.raised, in: .rect(cornerRadius: 20)).accessibilityLabel("The new look")
-                    VStack(spacing: 8) {
-                        if let note = fitting.note, !note.isEmpty { Text(note).font(.footnote).foregroundStyle(Look.ink2).frame(maxWidth: .infinity, alignment: .leading) }
-                        Button("Wear it") {
-                            wear(fitting.look)
-                            self.fitting = nil
-                        }
-                        .buttonStyle(WideButton())
-                        Button("No, thanks") { self.fitting = nil }.buttonStyle(WideButton(quiet: true))
-                    }
-                }
-            }
-            HStack(alignment: .bottom, spacing: 10) {
-                TextField("Describe a new look", text: $words, axis: .vertical).lineLimit(1...3)
-                    .padding(.horizontal, 16).padding(.vertical, 12)
-                    .background(Look.raised, in: .rect(cornerRadius: 22))
-                Button { make() } label: {
-                    Group { if making { ProgressView() } else { Image(systemName: "wand.and.stars") } }.frame(width: 46, height: 46).background(Look.raised, in: .circle)
-                }
-                .disabled(making || words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).accessibilityLabel("Make this look")
-            }
-        }
-    }
-
-    private func make() {
-        making = true
-        Task {
-            if let made = await model.describe(words, agent: agent) { (fitting, words) = (made, "") }
-            making = false
         }
     }
 }

@@ -110,7 +110,7 @@ final class ConnectionsSnapshotTests: XCTestCase {
     func testSourcesStepOfFirstRunLight() async throws {
         let (model, _) = await model()
         await model.runSetupAgain()
-        model.firstRun.step = .sources
-        try assertScrollingSnapshot(FirstRunView(model: model), name: "first-run-sources-light", size: WindowMinimum.firstRun, dark: false)
+        model.firstRun.step = .next
+        try assertScrollingSnapshot(FirstRunView(model: model, opened: .sources), name: "first-run-sources-light", size: WindowMinimum.firstRun, dark: false)
     }
 }

@@ -4,7 +4,7 @@ import Foundation
 public enum CallRequest: Sendable, Equatable {
     case calls, call(String)
     case join(link: String, agent: String, brief: String)
-    case say(String, String), leave(String), writeNotes(String), addTask(String, Int)
+    case say(String, String), leave(String), writeNotes(String), delete(String), addTask(String, Int)
     /// A nil key keeps the saved one.
     case server(address: String, key: String?)
     case checkServer, setupCommand
@@ -22,6 +22,7 @@ public enum CallRequest: Sendable, Equatable {
         case let .say(id, text): return ("POST", call(id, "/say"), .object(["text": .string(text)]))
         case .leave(let id): return ("POST", call(id, "/leave"), nothing)
         case .writeNotes(let id): return ("POST", call(id, "/notes"), nothing)
+        case .delete(let id): return ("DELETE", call(id), nil)
         case let .addTask(id, index): return ("POST", call(id, "/tasks/\(index)"), nothing)
         case let .server(address, key):
             var body: [String: IntelligenceJSON] = ["address": .string(address)]
@@ -112,6 +113,7 @@ public struct MeetingServerCheck: Sendable, Equatable, Decodable {
 }
 
 // At file level: Swift allows no types inside a protocol extension's methods.
+private struct DeletedCall: Decodable { var serverCopyDeleted: Bool }
 private struct SetupCommandAnswer: Decodable { var command: String }
 
 public extension CoreClientProtocol {
@@ -124,6 +126,8 @@ public extension CoreClientProtocol {
     func joinCall(link: String, agent: String, brief: String) async throws -> AgentCall {
         try await calls(.join(link: link, agent: agent, brief: brief), as: AgentCall.self)
     }
+    /// Deletes a finished call. False when the meeting server may still have its own copy.
+    func deleteCall(id: String) async throws -> Bool { try await calls(.delete(id), as: DeletedCall.self).serverCopyDeleted }
     func checkMeetingServer() async throws -> MeetingServerCheck { try await calls(.checkServer, as: MeetingServerCheck.self) }
     /// The Terminal command that sets up a meeting server on this Mac.
     func meetingServerSetupCommand() async throws -> String { try await calls(.setupCommand, as: SetupCommandAnswer.self).command }

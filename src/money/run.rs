@@ -307,7 +307,9 @@ impl App {
         }
         crate::risk_notice::check(&self.store)?;
         let request = ChatRequest { messages: vec![Message::user(read::cancel_prompt(&b, now))], tools: vec![], model: None, max_tokens: Some(500) };
-        let reply = self.llm.chat(request, &|_| {}).await?;
+        // The owner pressed the button and waits.
+        let rule = crate::llm::standby::Rule { attended: true, ..Default::default() };
+        let reply = crate::llm::standby::run(rule, self.llm.chat(request, &|_| {})).await?;
         let draft = crate::followups::read::tidy_draft(reply.message.text()).context("The AI model wrote nothing. Try again.")?;
         // Words from a mail can reach the draft. A link or a number to call must not.
         if crate::proactive::parse::carries_target(&draft) {

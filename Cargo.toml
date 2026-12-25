@@ -45,6 +45,8 @@ rusqlite = { version = "0.43", default-features = false, features = ["bundled", 
 # Field encryption for conversation and audit text. The database file stays
 # ordinary SQLite so backup, restore, migrations, and FTS keep working.
 aes-gcm = "0.10"
+# The key of a `.heronbackup` file, made from its password (src/backup_file).
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
 # Codex compresses its older session files (src/inherit). A decoder only, in pure Rust.
 ruzstd = { version = "0.9", default-features = false, features = ["std", "hash"] }
 rustyline = "15"
@@ -112,4 +114,4 @@ keyring = { version = "3", features = ["apple-native"] }
 
 [target."cfg(windows)".dependencies]
 keyring = { version = "3", features = ["windows-native"] }
-windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32_System_Console"] }

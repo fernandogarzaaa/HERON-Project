@@ -44,6 +44,9 @@ const MAX_BRIEF: usize = 4000;
 const MAX_SAY: usize = 1000;
 /// The meeting's own limit is 200,000 bytes, so a call stops collecting a little before it.
 const MAX_HEARD_BYTES: usize = 180_000;
+/// What a line adds to the transcript besides its words and speaker: " (in the chat)", ": " and a line break.
+const LINE_EXTRA: usize = 20;
+const FULL_NOTE: &str = "This call is longer than Heron can write down, so it no longer follows what is said. The notes will cover the part before this.";
 /// The end of the call the model sees when it answers.
 const ANSWER_CONTEXT: usize = 16_000;
 const NOTES_CONTEXT: usize = 120_000;
@@ -171,6 +174,9 @@ pub struct Call {
     pub suggestions: Vec<Suggestion>,
     /// The meeting server deleted what it kept.
     pub forgotten: bool,
+    /// The call was longer than Heron keeps, so `lines` stops before its end.
+    #[serde(default)]
+    pub clipped: bool,
     pub beat: i64,
 }
 
@@ -199,6 +205,15 @@ fn add(store: &Store, call: &Call) -> Result<()> {
         store.kv_delete(&key(&id))?;
     }
     Ok(())
+}
+
+/// Take a finished call and its transcript off this computer.
+fn remove(store: &Store, call: &Call) -> Result<()> {
+    if let Some(meeting) = &call.meeting_id {
+        crate::meeting::remove(store, meeting)?;
+    }
+    store.kv_update(ORDER, |old| old.unwrap_or_default().lines().filter(|l| *l != call.id).collect::<Vec<_>>().join("\n"))?;
+    store.kv_delete(&key(&call.id))
 }
 
 /// Change a call's record in one step, so a reply, a poll and the owner's click cannot undo each other.
@@ -443,6 +458,7 @@ impl Calls {
             notes: String::new(),
             suggestions: vec![],
             forgotten: false,
+            clipped: false,
             beat: now_ts(),
         };
         // The record comes first, so a call never runs without one.
@@ -557,6 +573,7 @@ impl Calls {
         let note = match state.state.as_str() {
             "waiting_room" => "Waiting for the host to let it in.".to_string(),
             "joined_recording_permission_denied" => "The host has not allowed it to follow the call yet.".to_string(),
+            _ if call.clipped => FULL_NOTE.to_string(),
             _ => String::new(),
         };
         let mut away = None;
@@ -567,7 +584,7 @@ impl Calls {
                 if c.phase != Phase::Leaving {
                     c.phase = phase;
                 }
-                c.note = note;
+                c.note = if note.is_empty() && c.clipped { FULL_NOTE.into() } else { note };
             })?
         } else {
             call
@@ -675,7 +692,7 @@ impl Calls {
     async fn answer(&self, app: &Arc<App>, call: &Call) -> Result<()> {
         let (llm, model) = Self::model(app, &call.agent_id)?;
         let request = ChatRequest { messages: vec![Message::system(answer_rules(app, call)), Message::user(answer_prompt(call))], tools: vec![], model, max_tokens: Some(400) };
-        let reply = llm.chat(request, &|_| {}).await?.message.content.unwrap_or_default();
+        let reply = crate::spending::as_bot(call.agent_id.clone(), llm.chat(request, &|_| {})).await?.message.content.unwrap_or_default();
         let Some(reply) = tidy_reply(&reply) else { return Ok(()) };
         self.tell(app, &call.id, &reply, "agent").await
     }
@@ -754,6 +771,21 @@ impl Calls {
         Ok(call)
     }
 
+    /// Delete a finished call: its words and notes here, and the meeting server's copy if it still has one.
+    /// False when the server may still have its copy.
+    pub async fn delete(&self, app: &Arc<App>, id: &str) -> Result<bool> {
+        let call = get(&app.store, id)?;
+        if !call.phase.over() {
+            bail!("Take {} out of the call first.", call.agent_name);
+        }
+        self.forget(app, id).await;
+        let gone = call.bot.is_empty() || get(&app.store, id)?.forgotten;
+        remove(&app.store, &call)?;
+        crate::followups::forget_call(&app.store, id)?;
+        app.store.audit("calls", "call.delete", &call.id, "user-local", if gone { "" } else { "the meeting server may still have its copy" });
+        Ok(gone)
+    }
+
     async fn over(self: &Arc<Self>, app: &Arc<App>, call: &Call, why: &str) -> Result<Look> {
         // Nothing was heard and it never got in: there is no meeting to write up.
         let never_in = call.phase == Phase::Joining || (call.lines.is_empty() && !why.is_empty());
@@ -788,8 +820,13 @@ impl Calls {
         let mut call = get(store, id)?;
         if call.meeting_id.is_none() && call.lines.iter().any(|l| !l.own) {
             let day = chrono::DateTime::from_timestamp(call.started_at, 0).map(|d| d.with_timezone(&chrono::Local).format("%-d %B %Y, %H:%M").to_string()).unwrap_or_default();
-            let meeting = crate::meeting::save(store, &format!("{} call, {day}", call.place.name()), &transcript(&call.lines))?;
-            call = change(store, id, |c| c.meeting_id = Some(meeting.id))?;
+            let all = transcript(&call.lines);
+            let kept = head(&all, crate::meeting::MAX_TRANSCRIPT);
+            let meeting = crate::meeting::save(store, &format!("{} call, {day}", call.place.name()), kept)?;
+            call = change(store, id, |c| {
+                c.meeting_id = Some(meeting.id);
+                c.clipped |= kept.len() < all.len();
+            })?;
         }
         // Only now, with the words safe here.
         self.forget(app, id).await;
@@ -805,6 +842,8 @@ impl Calls {
             c.ended_at.get_or_insert_with(now_ts);
             if !trouble.is_empty() {
                 c.note = trouble.chars().take(300).collect();
+            } else if c.clipped {
+                c.note = "The call was longer than Heron can write down, so the transcript and the notes stop before its end.".into();
             }
         })?;
         let promised = crate::followups::list(store).iter().filter(|f| f.reference == call.id && f.from_call()).count();
@@ -849,7 +888,7 @@ impl Calls {
         let meeting = call.meeting_id.clone().context("There is nothing to write notes from.")?;
         let (llm, model) = Self::model(app, &call.agent_id)?;
         let request = ChatRequest { messages: vec![Message::system(notes_rules()), Message::user(notes_prompt(&call))], tools: vec![], model, max_tokens: Some(4500) };
-        let reply = llm.chat(request, &|_| {}).await?.message.content.unwrap_or_default();
+        let reply = crate::spending::as_bot(call.agent_id.clone(), llm.chat(request, &|_| {})).await?.message.content.unwrap_or_default();
         let (notes, tasks) = read_notes(&reply);
         // Only from the JSON asked for: a reply in plain words becomes the notes and nothing else.
         let promises = notes_object(&reply).map(|v| crate::followups::read::from_call(&v, id, call.place.name(), call.started_at, &call.lines, &crate::followups::my_names(&app.store))).unwrap_or_default();
@@ -917,7 +956,7 @@ fn egress(app: &App, call: &Call, bytes: usize) {
 
 /// Add what was heard, correcting lines already here. Returns who sent the agent away, if anyone.
 fn take_in(call: &mut Call, heard: Vec<Heard>, called: &[String]) -> Option<String> {
-    let mut size: usize = call.lines.iter().map(|l| l.text.len() + l.speaker.len() + 8).sum();
+    let mut size: usize = call.lines.iter().map(|l| l.text.len() + l.speaker.len() + LINE_EXTRA).sum();
     let mut away = None;
     for h in heard {
         // What the agent said comes back in the captions and the chat under its own shown name.
@@ -934,8 +973,10 @@ fn take_in(call: &mut Call, heard: Vec<Heard>, called: &[String]) -> Option<Stri
             size += text.len();
             line.text = text.clone();
         } else if size < MAX_HEARD_BYTES {
-            size += text.len() + speaker.len() + 8;
+            size += text.len() + speaker.len() + LINE_EXTRA;
             call.lines.push(Line { key: h.key, speaker: speaker.clone(), text: text.clone(), how: if h.written { How::Written } else { How::Said }, own: false });
+        } else {
+            call.clipped = true;
         }
         if away.is_none() && sent_away(&text, called) {
             away = Some(speaker);
@@ -946,6 +987,18 @@ fn take_in(call: &mut Call, heard: Vec<Heard>, called: &[String]) -> Option<Stri
 
 fn transcript(lines: &[Line]) -> String {
     lines.iter().map(|l| format!("{}{}: {}", l.speaker, if l.how == How::Written { " (in the chat)" } else { "" }, l.text)).collect::<Vec<_>>().join("\n")
+}
+
+/// The beginning of `text`, up to the end of a line.
+fn head(text: &str, most: usize) -> &str {
+    if text.len() <= most {
+        return text;
+    }
+    let mut to = most;
+    while !text.is_char_boundary(to) {
+        to -= 1;
+    }
+    text[..to].rsplit_once('\n').map_or(&text[..to], |(kept, _)| kept)
 }
 
 /// The end of `text`, from the start of a line.
@@ -1021,8 +1074,9 @@ fn notes_prompt(call: &Call) -> String {
     let all = transcript(&call.lines);
     let shown = tail(&all, NOTES_CONTEXT);
     let cut = if shown.len() < all.len() { " Its beginning is left out because it is long; say so in the notes." } else { "" };
+    let end = if call.clipped { " Its end is missing because the call was longer than Heron can write down; say so in the notes." } else { "" };
     let brief = if call.brief.is_empty() { String::new() } else { format!("\n\nWhat the reader wanted from this call:\n{}", call.brief) };
-    format!("The transcript of the {} call on {}. {} is the reader's AI agent.{cut}\n\n{}{brief}", call.place.name(), crate::followups::day_name(call.started_at), call.agent_name, wrap_untrusted("video call", shown))
+    format!("The transcript of the {} call on {}. {} is the reader's AI agent.{cut}{end}\n\n{}{brief}", call.place.name(), crate::followups::day_name(call.started_at), call.agent_name, wrap_untrusted("video call", shown))
 }
 
 fn notes_object(reply: &str) -> Option<serde_json::Value> {

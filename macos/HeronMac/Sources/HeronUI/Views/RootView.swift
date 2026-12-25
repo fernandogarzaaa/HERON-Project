@@ -29,6 +29,7 @@ public struct RootView: View {
             RootContent(model: model)
         }
         .environment(\.heronURLOpener, model.urlOpener)
+        .modifier(AsksBeforeOpeningLinks(opener: model.urlOpener))
         .environment(\.agentFaces, model.looks.shown)
     }
 }
@@ -103,12 +104,18 @@ struct MainView: View {
         }
         .animation(reduceMotion ? Motion.crossfade : Motion.std, value: showsCall)
         .sheet(item: Binding(get: { model.chat.liveApproval }, set: { _ in })) { request in
-            ApprovalSheetView(request: request, avatarStyle: model.preferences.avatarStyle, agentName: model.agentName) { decision in
+            ApprovalSheetView(request: request, avatarStyle: model.preferences.avatarStyle, agentName: model.agentName, problem: model.chat.answerProblem) { decision in
                 Task { await model.chat.answer(decision) }
             }
             .interactiveDismissDisabled(true)
         }
         .sheet(isPresented: $model.showsRiskNoticeSheet) { riskNoticeSheet }
+        .sheet(isPresented: $model.showsWayAround) {
+            WayAroundView(agentName: model.agentName, onStart: { model.showsWayAround = false; model.newConversation() },
+                          onClose: { model.showsWayAround = false })
+        }
+        // A question that waits for an answer is never kept behind the tour.
+        .onChange(of: model.chat.liveApproval != nil) { _, asks in if asks { model.showsWayAround = false } }
         .onChange(of: model.chat.needsRiskNotice) { _, needs in
             if needs { model.showsRiskNoticeSheet = true; model.chat.clearRiskNoticeRequest() }
         }
@@ -154,6 +161,9 @@ struct MainView: View {
                 BannerView(kind: .warning,
                            text: "Heron is paused. It starts nothing on its own until you resume it. You can still ask it for things.",
                            actionTitle: "Resume", action: { Task { await model.setPaused(false) } })
+            }
+            if let problem = model.actionError {
+                BannerView(kind: .warning, text: problem, onDismiss: { model.dismissActionError() })
             }
             if model.coreStatus == .upgrading {
                 BannerView(kind: .info, text: "Starting Heron… (this can take a while after an update)",
@@ -324,7 +334,7 @@ struct SidebarView: View {
                         }
                         ForEach(model.chat.archivedSessions) { s in conversationRow(s) }
                     }
-                    if let error = model.chat.sessionActionError {
+                    if let error = model.chat.sessionActionError ?? model.chat.sessionsError {
                         Text(error).font(HeronFont.sub).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
                     }
                     if let summary = model.chat.bulkDeleteSummary {
@@ -514,6 +524,9 @@ public struct HeronCommands: Commands {
     public var body: some Commands {
         CommandGroup(replacing: .newItem) {
             Button("New Conversation") { model.newConversation() }.keyboardShortcut("n", modifiers: .command)
+        }
+        CommandGroup(before: .help) {
+            Button("Find Your Way Around") { model.showsWayAround = true }.disabled(model.showsSetup)
         }
         CommandMenu("Go") {
             ForEach(Destination.allCases) { d in

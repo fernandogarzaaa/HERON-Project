@@ -302,6 +302,7 @@ impl AnthropicLlm {
     }
 
     async fn chat_once(&self, model: &str, req: &ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse, CallError> {
+        super::cut::clear();
         let body = self.request_body(model, req);
         let resp = self.post().json(&body).send().await.map_err(|e| CallError::retryable(format!("network error: {e}")))?;
         let status = resp.status();
@@ -492,6 +493,9 @@ impl AnthropicAccumulator {
                 if v.get("delta").and_then(|d| d.get("stop_reason")).and_then(|s| s.as_str()).is_some() {
                     self.done = true;
                 }
+                if v.get("delta").and_then(|d| d.get("stop_reason")).and_then(|s| s.as_str()) == Some("max_tokens") {
+                    super::cut::mark();
+                }
                 Ok(())
             }
             Some("message_stop") => {
@@ -609,6 +613,9 @@ impl AnthropicAccumulator {
         if v.get("stop_reason").and_then(|s| s.as_str()).is_some() || v.get("content").is_some() {
             self.done = true;
         }
+        if v.get("stop_reason").and_then(|s| s.as_str()) == Some("max_tokens") {
+            super::cut::mark();
+        }
         let Some(content) = v.get("content").and_then(|c| c.as_array()) else { return Ok(()) };
         for (i, block) in content.iter().enumerate() {
             let start = json!({"index": i, "content_block": block});
@@ -678,6 +685,12 @@ fn provider_error(v: &Value) -> Option<String> {
 #[async_trait]
 impl super::Llm for AnthropicLlm {
     async fn chat(&self, req: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
+        // With no key this provider can only refuse: say so now, not after the retries.
+        if self.key().is_none() {
+            if let Some(said) = super::explain::no_key(&self.base_url) {
+                return Err(anyhow!(said));
+            }
+        }
         let models: Vec<String> = match &req.model {
             Some(m) => std::iter::once(m.clone()).chain(self.models.iter().filter(|x| *x != m).cloned()).collect(),
             None => self.models.clone(),
@@ -689,13 +702,14 @@ impl super::Llm for AnthropicLlm {
             on_delta(text);
         };
         for model in &models {
-            for attempt in 0..=self.max_retries {
+            let max_retries = super::standby::retries(self.max_retries);
+            for attempt in 0..=max_retries {
                 match self.chat_once(model, &req, &forward).await {
                     Ok(r) => return Ok(r),
                     Err(e) => {
                         last_err = format!("[{model}] {}", e.msg);
                         if e.status == 401 || e.status == 403 {
-                            return Err(anyhow!("{last_err}\nCheck your API key (see `heron doctor`)."));
+                            return Err(anyhow!("{last_err}\nCheck your API key (see `heron doctor`).{}", super::explain::found_key_line(&self.cfg)));
                         }
                         if shown.load(std::sync::atomic::Ordering::Relaxed) {
                             return Err(anyhow!("{last_err}"));
@@ -703,14 +717,18 @@ impl super::Llm for AnthropicLlm {
                         if !e.retryable {
                             break;
                         }
-                        if attempt < self.max_retries {
-                            tokio::time::sleep(retry_delay(attempt, e.retry_after)).await;
+                        if attempt < max_retries {
+                            tokio::time::sleep(super::standby::wait(retry_delay(attempt, e.retry_after))).await;
                         }
                     }
                 }
             }
         }
         Err(anyhow!("all models failed; last error: {last_err}"))
+    }
+
+    fn billed_model(&self) -> Option<&str> {
+        self.models.first().map(String::as_str).filter(|_| !crate::llm::endpoint_is_local(&self.base_url))
     }
 
     fn audit_identity(&self) -> (String, String) {

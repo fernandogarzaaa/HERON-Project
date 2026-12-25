@@ -17,6 +17,8 @@ public final class Notifier: NSObject, UIApplicationDelegate, UNUserNotification
 
     public func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
+        // iOS may have started the app because a place was reached.
+        PlaceWatch.shared.start()
         return true
     }
 

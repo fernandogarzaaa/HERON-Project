@@ -49,10 +49,16 @@ const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 #[cfg(any(target_os = "linux", all(test, unix)))]
 const BWRAP_CANDIDATES: &[&str] = &["/usr/bin/bwrap", "/usr/local/bin/bwrap"];
 
+/// A command sees and signals only the processes it started, and holds no capability. Some containers
+/// allow no new `/proc`; there bubblewrap runs without these.
+const BWRAP_APART: &[&str] = &["--unshare-user", "--unshare-pid", "--proc", "/proc", "--cap-drop", "ALL"];
+
 /// What the probe found: the sandbox and the exact program it checked, which [`wrap`] then runs.
 struct Probed {
     kind: Kind,
     program: PathBuf,
+    /// Whether bubblewrap can give a command a list of processes of its own ([`BWRAP_APART`]).
+    apart: bool,
 }
 
 /// The program at `candidate` when it can be trusted: its real path is an executable file, and that
@@ -76,16 +82,20 @@ fn probe() -> Probed {
     #[cfg(target_os = "linux")]
     {
         let found = BWRAP_CANDIDATES.iter().find_map(|c| trusted_program(Path::new(c), |uid| uid == 0));
-        if let Some(program) = found.filter(|p| ok(p, &["--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--tmpfs", "/tmp", "true"])) {
-            return Probed { kind: Kind::Bubblewrap, program };
+        if let Some(program) = found {
+            let base = ["--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--tmpfs", "/tmp"];
+            let apart = ok(&program, &[&base, BWRAP_APART, &["true"]].concat());
+            if apart || ok(&program, &[&base[..], &["true"]].concat()) {
+                return Probed { kind: Kind::Bubblewrap, program, apart };
+            }
         }
         // Linux runs commands without a sandbox when there is none (docs/designs/heron-v1.md), so say so once.
         eprintln!("heron: no usable bubblewrap owned by root at {}, so shell commands run without a sandbox", BWRAP_CANDIDATES.join(" or "));
     }
     if cfg!(target_os = "macos") && ok(Path::new(SANDBOX_EXEC), &["-p", "(version 1)(allow default)", "/usr/bin/true"]) {
-        return Probed { kind: Kind::Seatbelt, program: PathBuf::from(SANDBOX_EXEC) };
+        return Probed { kind: Kind::Seatbelt, program: PathBuf::from(SANDBOX_EXEC), apart: false };
     }
-    Probed { kind: Kind::None, program: PathBuf::new() }
+    Probed { kind: Kind::None, program: PathBuf::new(), apart: false }
 }
 
 fn probed() -> &'static Probed {
@@ -102,6 +112,25 @@ pub fn available() -> Kind {
 pub fn active(cfg: &Config) -> Kind {
     let off = cfg.agent.sandbox.eq_ignore_ascii_case("off") || std::env::var("HERON_SANDBOX").map(|v| v.eq_ignore_ascii_case("off")).unwrap_or(false);
     if off { Kind::None } else { available() }
+}
+
+/// Whether this account and this bubblewrap give a server's commands a sandbox of full strength. It
+/// comes from a user namespace, which bubblewrap makes only for an ordinary account it runs as itself.
+#[cfg(target_os = "linux")]
+pub fn fit_for_server() -> anyhow::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        anyhow::bail!("Heron does not run as a server from the root account. Give it an account of its own (packaging/server/setup.sh does this).");
+    }
+    let Probed { program, apart, .. } = probed();
+    if !apart {
+        anyhow::bail!("This computer does not let bubblewrap keep a command away from Heron's own processes. Allow user namespaces, or run Heron outside a container.");
+    }
+    if std::fs::metadata(program)?.mode() & 0o4000 != 0 {
+        anyhow::bail!("{} is set to run as root, which weakens the sandbox. Turn that off with: sudo chmod u-s {}", program.display(), program.display());
+    }
+    Ok(())
 }
 
 /// Must commands and CLIs run inside the sandbox? True on macOS: with the sandbox off there, the shell
@@ -284,9 +313,86 @@ fn writable_extras(home: &Path) -> Vec<PathBuf> {
     existing([".cache", ".cargo/registry", ".cargo/git", ".npm", ".rustup/toolchains", "Library/Caches"].iter().map(|d| home.join(d)))
 }
 
+/// Folders and files under the home folder that hold keys, logins or shell history.
+const LINUX_SECRETS: &[&str] = &[
+    ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config/gcloud", ".netrc", ".git-credentials", ".config/gh/hosts.yml", ".config/git/credentials", ".npmrc", ".pypirc",
+    ".cargo/credentials", ".cargo/credentials.toml", ".bash_history", ".zsh_history", ".sh_history", ".python_history", ".node_repl_history", ".psql_history", ".mysql_history",
+    ".sqlite_history", ".lesshst", ".local/share/fish/fish_history", ".heron-signing", "Documents/heron-signing",
+];
+
+/// Where other programs of this account listen. A read-only folder does not stop a connection to a
+/// socket in it, and these programs start commands of their own or act with the owner's keys.
+const LINUX_SOCKETS: &[&str] = &[
+    "/run/user", "/run/docker.sock", "/run/podman", "/run/containerd", "/run/crio", "/run/buildkit", "/run/libvirt", "/run/incus", "/var/lib/incus/unix.socket", "/var/lib/lxd/unix.socket",
+    "/var/snap/lxd/common/lxd/unix.socket",
+];
+
+/// What every bubblewrap command line starts with.
+fn bwrap_base() -> Vec<String> {
+    let mut a: Vec<String> = ["--die-with-parent", "--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--tmpfs", "/tmp", "--unsetenv", "XDG_RUNTIME_DIR"].iter().chain(if probed().apart { BWRAP_APART } else { &[] }).map(|x| (*x).to_string()).collect();
+    cover(&mut a, &existing(LINUX_SOCKETS.iter().map(PathBuf::from)));
+    a
+}
+
+/// Put an empty folder or file over each path.
+fn cover(a: &mut Vec<String>, paths: &[PathBuf]) {
+    for path in paths {
+        let shown = path.to_string_lossy().to_string();
+        if path.is_dir() {
+            a.extend(["--tmpfs".to_string(), shown]);
+        } else {
+            a.extend(["--ro-bind".to_string(), "/dev/null".to_string(), shown]);
+        }
+    }
+}
+
+/// Keep what decides which programs git starts (hooks, configuration) from being changed in the
+/// repositories of the working folder. Every folder on the way is mounted on itself, so it can't be
+/// renamed to make room for another one.
+fn hold_repositories(a: &mut Vec<String>, workdir: &Path, repos: &[crate::protect::Repo]) {
+    let mut mounted: Vec<PathBuf> = vec![workdir.to_path_buf()];
+    let mut mount = |flag: &str, path: &Path| {
+        let real = std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_symlink());
+        if real && path.starts_with(workdir) && !mounted.iter().any(|m| m == path) {
+            let shown = path.to_string_lossy().to_string();
+            a.extend([flag.to_string(), shown.clone(), shown]);
+            mounted.push(path.to_path_buf());
+        }
+    };
+    for repo in repos {
+        let mut above: Vec<&Path> = repo.entry.ancestors().skip(1).take_while(|p| p.starts_with(workdir)).collect();
+        above.reverse();
+        for folder in above {
+            mount("--bind-try", folder);
+        }
+        mount(if repo.entry.is_dir() { "--bind-try" } else { "--ro-bind-try" }, &repo.entry);
+        for part in crate::protect::repo_paths(repo).into_iter().skip(1) {
+            mount("--ro-bind-try", &part);
+        }
+    }
+}
+
+/// An empty file no one may read. Put over a secret in the working folder it gives "Permission denied",
+/// as macOS does, so `git add` stops with an error and never records an empty copy.
+fn unreadable_file(cfg: &Config) -> PathBuf {
+    let path = cfg.home.join("unreadable");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let _ = std::fs::create_dir_all(&cfg.home);
+        let _ = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o000).open(&path);
+        if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() == 0 && m.permissions().mode() & 0o777 == 0) {
+            return path;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    PathBuf::from("/dev/null")
+}
+
 /// Folders a command must not even read (the Linux sandbox).
 fn hidden(cfg: &Config, home: &Path, workspace: &Path) -> Vec<PathBuf> {
-    let mut v = existing([".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config/gcloud", ".netrc", ".git-credentials", ".heron-signing", "Documents/heron-signing"].iter().map(|d| home.join(d)).chain([cfg.home.clone()]));
+    let mut v = existing(LINUX_SECRETS.iter().map(|d| home.join(d)).chain([cfg.home.clone()]).chain(crate::file_vault::key_folder()));
     // Never hide the folder we are working in (or one of its parents).
     v.retain(|p| !workspace.starts_with(p));
     v
@@ -822,45 +928,44 @@ pub fn wrap(cfg: &Config, workdir: &Path, profile: &Profile) -> Option<(String, 
     let s = |p: &Path| p.to_string_lossy().to_string();
     match (active(cfg), profile) {
         (Kind::None, _) | (Kind::Bubblewrap, Profile::Cli { .. }) => None,
-        (Kind::Bubblewrap, Profile::Shell { .. }) => {
-            let mut a: Vec<String> = ["--die-with-parent", "--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--tmpfs", "/tmp"].iter().map(|x| x.to_string()).collect();
+        (Kind::Bubblewrap, Profile::Shell { protect, .. }) => {
+            let mut a = bwrap_base();
             for dir in writable_extras(&home).iter().chain([&workdir.to_path_buf()]) {
                 a.extend(["--bind".to_string(), s(dir), s(dir)]);
             }
-            for path in hidden(cfg, &home, workdir) {
-                if path.is_dir() {
-                    a.extend(["--tmpfs".to_string(), s(&path)]);
-                } else {
-                    a.extend(["--ro-bind".to_string(), "/dev/null".to_string(), s(&path)]);
-                }
+            let concealed = mcp_concealed(cfg, &home, workdir);
+            cover(&mut a, &concealed);
+            // A working folder inside a covered one (Heron's own home) is opened again.
+            if concealed.iter().any(|p| workdir.starts_with(p)) {
+                a.extend(["--bind".to_string(), s(workdir), s(workdir)]);
+            }
+            hold_repositories(&mut a, workdir, &protect.repos);
+            let blank = unreadable_file(cfg);
+            for path in crate::protect::secrets_to_hide(&protect.secrets, &protect.repos) {
+                a.extend(["--ro-bind".to_string(), s(&blank), s(&path)]);
             }
             a.extend(["--chdir".to_string(), s(workdir), "--".to_string()]);
             Some((s(&probed().program), a))
         }
         (Kind::Bubblewrap, Profile::Mcp { command_dir, read, write, .. }) => {
-            let mut a: Vec<String> = ["--die-with-parent", "--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--tmpfs", "/tmp"].iter().map(|x| (*x).to_string()).collect();
-            // Writable binds first, then the executable and declared reads, then the concealed paths
+            let mut a = bwrap_base();
+            // The executable and declared reads first, then the writable folders, so one declared for
+            // both stays writable, then the concealed paths
             // so a grant cannot reopen Heron's home, a Refused path or a secret directory.
             let bind = |a: &mut Vec<String>, flag: &str, dir: &Path| {
                 if mcp_grant_open(cfg, dir) && dir.exists() {
                     a.extend([flag.to_string(), s(dir), s(dir)]);
                 }
             };
-            bind(&mut a, "--bind", workdir);
-            for dir in write {
-                bind(&mut a, "--bind", dir);
-            }
             bind(&mut a, "--ro-bind", command_dir);
             for dir in read {
                 bind(&mut a, "--ro-bind", dir);
             }
-            for path in mcp_concealed(cfg, &home, workdir) {
-                if path.is_dir() {
-                    a.extend(["--tmpfs".to_string(), s(&path)]);
-                } else {
-                    a.extend(["--ro-bind".to_string(), "/dev/null".to_string(), s(&path)]);
-                }
+            bind(&mut a, "--bind", workdir);
+            for dir in write {
+                bind(&mut a, "--bind", dir);
             }
+            cover(&mut a, &mcp_concealed(cfg, &home, workdir));
             a.extend(["--chdir".to_string(), s(workdir), "--".to_string()]);
             Some((s(&probed().program), a))
         }
@@ -951,6 +1056,54 @@ pub fn looks_denied(output: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What `sh -c script` prints inside bubblewrap in `ws`, or None where there is none.
+    #[cfg(target_os = "linux")]
+    fn in_bubblewrap(cfg: &Config, ws: &Path, script: &str) -> Option<String> {
+        if available() != Kind::Bubblewrap {
+            eprintln!("no bubblewrap here; skipping");
+            return None;
+        }
+        let (program, args) = wrap(cfg, ws, &Profile::Shell { grants: vec![], protect: crate::protect::scan(ws), egress: None, toolchain: Default::default() }).unwrap();
+        let mut cmd = std::process::Command::new(program);
+        cmd.args(args).args(["/bin/sh", "-c", script]).env("XDG_RUNTIME_DIR", "/run/user/1").env("GIT_CONFIG_GLOBAL", "/dev/null");
+        let out = cmd.output().unwrap();
+        Some(format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn linux_bench() -> (tempfile::TempDir, Config, PathBuf) {
+        let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/target")).unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let ws = root.join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        (dir, Config { home: root.join("heron"), ..Default::default() }, ws)
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_linux_command_sees_no_login_secret_or_socket() {
+        let (dir, mut cfg, ws) = linux_bench();
+        let login = dir.path().join("claude");
+        std::fs::create_dir_all(&login).unwrap();
+        std::fs::write(login.join(".credentials.json"), "LOGIN").unwrap();
+        std::fs::write(ws.join(".env"), "SECRET").unwrap();
+        std::fs::write(ws.join("notes.txt"), "NOTES").unwrap();
+        cfg.llm.cli_config_dir = login.display().to_string();
+        let script = format!("cat {}/.credentials.json .env notes.txt; echo x > new; cat new; echo \"[$XDG_RUNTIME_DIR]\"; ls /run/user", login.display());
+        let Some(said) = in_bubblewrap(&cfg, &ws, &script) else { return };
+        assert!(!said.contains("LOGIN") && !said.contains("SECRET"), "{said}");
+        assert!(said.contains("NOTES\nx\n[]\n") || said.contains("NOTESx\n[]\n"), "{said}");
+        assert_eq!(std::fs::read_to_string(ws.join(".env")).unwrap(), "SECRET");
+
+        // A working folder inside Heron's own folder stays open, and the rest of it closed.
+        let inside = cfg.home.join("workspace");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::write(cfg.home.join("db.key.txt"), "KEY").unwrap();
+        let said = in_bubblewrap(&cfg, &inside, "echo made > file; cat file ../db.key.txt").unwrap();
+        assert!(said.starts_with("made\n") && !said.contains("KEY"), "{said}");
+        assert_eq!(std::fs::read_to_string(inside.join("file")).unwrap(), "made\n");
+    }
 
     #[test]
     fn seatbelt_secret_patterns_match_the_secret_check() {

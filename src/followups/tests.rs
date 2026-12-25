@@ -160,6 +160,15 @@ fn rows_are_kept_once_and_the_owner_decides_who_they_are() {
     assert_eq!((kept.at, kept.told, list(&store).len()), (now, false, 3));
     forget_origin(&store, "gmail:x").unwrap();
     assert_eq!(list(&store).len(), 2);
+    // A deleted call takes its promises along, and what was read in mail stays read.
+    store.kv_set("followups:read", "m1").unwrap();
+    let from: Vec<String> = list(&store).iter().map(|f| f.reference.clone()).collect();
+    forget_call(&store, "another").unwrap();
+    assert_eq!(list(&store).len(), 2);
+    for call in from {
+        forget_call(&store, &call).unwrap();
+    }
+    assert!(list(&store).is_empty() && store.kv_get("followups:read").is_some());
 }
 
 #[test]

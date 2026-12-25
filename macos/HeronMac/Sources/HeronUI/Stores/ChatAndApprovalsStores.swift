@@ -175,7 +175,11 @@ public final class ChatStore {
     /// Between Stop and the core's answer: the Stop button is disabled so a second click sends nothing more.
     public private(set) var isStopping = false
     /// The live approval for the open conversation: shows the sheet.
-    public private(set) var liveApproval: ApprovalRequest?
+    public private(set) var liveApproval: ApprovalRequest? {
+        didSet { if liveApproval?.id != oldValue?.id { answerProblem = nil } }
+    }
+    /// Why the last answer to `liveApproval` did not arrive. The sheet stays open and says it.
+    public private(set) var answerProblem: String?
     /// What outside content the conversation has read, once known. Non-nil means the violet chip shows.
     public private(set) var outsideSource: String?
     public private(set) var isOutsideContent = false
@@ -189,12 +193,29 @@ public final class ChatStore {
     public private(set) var composerError: ChatErrorCard?
     public private(set) var needsRiskNotice = false
     public private(set) var loadState: LoadState = .idle
+    /// Why the conversation the owner clicked did not open.
+    public private(set) var openError: String?
+    /// Why the list of conversations could not be read.
+    public private(set) var sessionsError: String?
 
     private static let approvalStepPrefix = "approval-"
-    @ObservationIgnored private var awaitingStart = false
+    /// What the events wait for: a send's answer, or a conversation being read. They go on once nothing holds them.
+    @ObservationIgnored private var holds: Set<Int> = []
+    @ObservationIgnored private var lastHold = 0
+    /// Counts `open` and `startNewConversation`, so a slow answer never replaces what was chosen after it.
+    @ObservationIgnored private var openings = 0
+    @ObservationIgnored private var openingID: String?
+    /// A reply that was under way when its conversation was opened: the words so far are missing.
+    @ObservationIgnored private var joined: JoinedReply?
+    private struct JoinedReply {
+        /// What the transcript already had of the reply.
+        var base: String
+        /// Heron went on to another step since, so the final words alone don't complete the reply.
+        var needsReload = false
+    }
     /// The run this conversation is waiting on, once known. The end of an earlier run (its `run_end` comes
     /// after the core has learned from it, which can be well into the next turn) must not end this one.
-    @ObservationIgnored private var currentRunID: String?
+    @ObservationIgnored public private(set) var currentRunID: String?
     /// The agent each recent run was started with, so its reply is read in that agent's voice.
     @ObservationIgnored private var runAgents: [(runID: String, agent: String)] = []
     /// Events that arrived while `sendMessage` was in flight. The core starts the run before it answers
@@ -202,6 +223,8 @@ public final class ChatStore {
     @ObservationIgnored private var heldEvents: [CoreEvent] = []
     /// Where an approval goes when a held event turns out to belong to another conversation (the Inbox feed).
     @ObservationIgnored public var onOtherApproval: ((CoreEvent) -> Void)?
+    /// Where an approval goes when the owner leaves the conversation that waits on it (the Inbox feed).
+    @ObservationIgnored public var onApprovalLeft: ((ApprovalRequest) -> Void)?
     @ObservationIgnored private var stepStarts: [String: Date] = [:]
     @ObservationIgnored private var locallyAnswered: Set<String> = []
 
@@ -269,7 +292,10 @@ public final class ChatStore {
     }
 
     public func loadSessions() async {
-        do { sessions = try await client.sessions(includeScheduled: false) } catch { loadState = .failed(describe(error)) }
+        do {
+            sessions = try await client.sessions(includeScheduled: false)
+            sessionsError = nil
+        } catch { sessionsError = describe(error) }
     }
 
     // MARK: Sidebar actions
@@ -407,17 +433,33 @@ public final class ChatStore {
         return true
     }
 
+    /// The conversation on screen, or the one on its way there.
+    public var openOrOpeningID: String? { openingID ?? currentSessionID }
+
     public func open(id: String, readOnly: Bool? = nil) async {
         loadState = .loading
+        openings += 1
+        let opening = openings
+        openingID = id
+        // What Heron says while the conversation is read is added to it once it is here.
+        let hold = holdEvents()
+        defer {
+            if opening == openings { openingID = nil }
+            release(hold)
+        }
         do {
             let detail = try await client.session(id: id)
-            projectID = nil
-            projectBindingKnown = false
+            var project: Int?
+            var projectProblem: String?
             do {
-                projectID = try await IntelligenceStore(client: client).conversationProject(session: id)
-                projectBindingKnown = true
-                projectError = nil
-            } catch { projectError = describe(error) }
+                project = try await IntelligenceStore(client: client).conversationProject(session: id)
+            } catch { projectProblem = describe(error) }
+            guard opening == openings else { return }
+            leaveApproval()
+            projectID = project
+            projectBindingKnown = projectProblem == nil
+            projectError = projectProblem
+            if !detail.busy { dropHeldEventsOfFinishedRun(in: id) }
             opened = (id, detail.title)
             currentSessionID = id
             currentRunID = nil
@@ -444,18 +486,49 @@ public final class ChatStore {
             sentToTeam = []
             team = nil
             isRunning = detail.busy
-            if detail.isTeam { await joinTeam() }
+            joined = detail.busy && !detail.isTeam ? JoinedReply(base: loaded.last?.text ?? "") : nil
             isOutsideContent = detail.tainted
             outsideSource = nil
-            liveApproval = nil
             composerError = nil
+            openError = nil
+            if detail.isTeam { await joinTeam() }
+            guard opening == openings else { return }
             loadState = .loaded
         } catch {
+            guard opening == openings else { return }
             loadState = .failed(describe(error))
+            openError = "Heron couldn't open that conversation. \(describe(error))"
+        }
+    }
+
+    /// The run is still blocked on its approval, so the approval moves to the Inbox rather than out of sight.
+    private func leaveApproval() {
+        guard var request = liveApproval else { return }
+        request.sessionID = request.sessionID ?? currentSessionID
+        liveApproval = nil
+        onApprovalLeft?(request)
+    }
+
+    /// The transcript of an idle conversation already has the run that just ended. One that began since starts with `session`.
+    private func dropHeldEventsOfFinishedRun(in id: String) {
+        var begun = false
+        heldEvents.removeAll { event in
+            guard event.sessionID == id, !begun else { return false }
+            switch event.kind {
+            case .session, .messageTaken: begun = true; return false
+            case .runEnd: return false
+            default: return true
+            }
         }
     }
 
     public func startNewConversation() {
+        openings += 1
+        if openingID != nil { loadState = .idle }
+        openingID = nil
+        joined = nil
+        openError = nil
+        leaveApproval()
         projectID = nil
         projectError = nil
         projectBindingKnown = true
@@ -465,7 +538,6 @@ public final class ChatStore {
         waiting = []
         team = nil
         isRunning = false
-        liveApproval = nil
         isOutsideContent = false
         outsideSource = nil
         readOnlyTranscript = false
@@ -572,7 +644,7 @@ public final class ChatStore {
         let shared = text == nil ? attachments : []
         guard !body.isEmpty || !shared.isEmpty, !readOnlyTranscript else { return }
         composerError = nil
-        awaitingStart = true
+        let hold = holdEvents()
         do {
             let agent = selectedAgentID
             if !projectBindingKnown, let session = currentSessionID {
@@ -597,7 +669,7 @@ public final class ChatStore {
             clear(shared)
             isRunning = true
             if text == nil { composer = "" }
-            replayHeldEvents()
+            release(hold)
             await loadSessions()
         } catch CoreError.sessionBusy {
             composerError = ChatErrorCard.from(message: "", code: "session_busy", provider: nil, version: nil)
@@ -609,14 +681,14 @@ public final class ChatStore {
         } catch {
             composerError = ChatErrorCard(title: describe(error), text: "Your message is kept in the box.", actions: [.tryAgain])
         }
-        replayHeldEvents()
+        release(hold)
     }
 
     // MARK: Messages sent while Heron replies
 
     private func add(_ words: String, to id: String, when: WaitingMessage.When) async {
         composerError = nil
-        awaitingStart = true
+        let hold = holdEvents()
         do {
             switch try await client.sendWhileBusy(sessionID: id, message: words, when: when) {
             case .waiting(let kept):
@@ -638,7 +710,7 @@ public final class ChatStore {
         } catch {
             composerError = ChatErrorCard(title: describe(error), text: "Your message is kept in the box.", actions: [])
         }
-        replayHeldEvents()
+        release(hold)
     }
 
     /// Says when a waiting message is read. A held one is let go, and is sent at once when Heron is idle.
@@ -685,13 +757,13 @@ public final class ChatStore {
         utterance.attachments = shared
         // A Talk session is not the owner's conversation, so it is never named as the one a verified turn joins.
         let owners = sessions.first { $0.id == currentSessionID }?.isHeardAtTheDesk == true ? nil : currentSessionID
-        awaitingStart = true
+        let hold = holdEvents()
         let agent = selectedAgentID
         let outcome: UtteranceOutcome
         do {
             outcome = try await client.sendUtterance(utterance, sessionID: owners, agent: agent)
         } catch {
-            replayHeldEvents()
+            release(hold)
             throw error
         }
         switch outcome {
@@ -709,22 +781,28 @@ public final class ChatStore {
             beginTurn(after: Self.shown(utterance.text, shared))
             isRunning = true
         }
-        replayHeldEvents()
+        release(hold)
         await loadSessions()
         return outcome
     }
 
     /// The owner's words, then an empty reply for what comes next.
     private func beginTurn(after words: String) {
+        joined?.needsReload = true
         mutateAssistant { $0.finished = true }
         messages.append(ChatMessage(id: "u-\(messages.count)", role: .user, text: words, steps: [], finished: true, error: nil))
         messages.append(ChatMessage(id: "a-\(messages.count)", role: .assistant, text: "", steps: [], finished: false, error: nil))
     }
 
-    /// Reads the open team chat, with what the turn under way has said so far. Its events are held meanwhile,
+    /// Reads the open team chat, with what the turn under way has said so far. `open` holds its events meanwhile,
     /// and those that text already covers are dropped.
     private func joinTeam() async {
-        awaitingStart = true
+        let session = currentSessionID
+        heldEvents.removeAll { event in
+            guard event.sessionID == session else { return false }
+            if case .approval = event.kind { return false }
+            return true
+        }
         await loadTeam()
         if let text = team?.turnText, let seq = team?.seq {
             mutateAssistant { if !$0.finished { $0.text = text } }
@@ -733,7 +811,6 @@ public final class ChatStore {
                 return false
             }
         }
-        replayHeldEvents()
     }
 
     /// Reads the open team chat's bots and tasks.
@@ -753,10 +830,15 @@ public final class ChatStore {
         if runAgents.count > 32 { runAgents.removeFirst(runAgents.count - 32) }
     }
 
-    /// Ends the send's wait and handles what arrived meanwhile, in order. Called once on every path.
-    private func replayHeldEvents() {
-        guard awaitingStart else { return }
-        awaitingStart = false
+    private func holdEvents() -> Int {
+        lastHold += 1
+        holds.insert(lastHold)
+        return lastHold
+    }
+
+    /// Ends one wait. After the last one, what arrived meanwhile is handled in order. A second call for the same wait does nothing.
+    private func release(_ hold: Int) {
+        guard holds.remove(hold) != nil, holds.isEmpty else { return }
         let held = heldEvents
         heldEvents = []
         for event in held {
@@ -822,13 +904,20 @@ public final class ChatStore {
     /// Answers the open sheet. `scope` is once, session or always; `deny` refuses.
     public func answer(_ decision: ApprovalDecision) async {
         guard let request = liveApproval else { return }
+        answerProblem = nil
         locallyAnswered.insert(request.id)
         do {
             try await client.approve(id: request.id, decision: decision)
             if liveApproval?.id == request.id { liveApproval = nil }
+        } catch CoreError.notFound {
+            locallyAnswered.remove(request.id)
+            guard liveApproval?.id == request.id else { return }
+            liveApproval = nil
+            composerError = ChatErrorCard(title: "Heron is no longer waiting for that answer",
+                                          text: "It was answered somewhere else, or it waited too long.", actions: [])
         } catch {
             locallyAnswered.remove(request.id)
-            composerError = ChatErrorCard(title: describe(error), text: "Heron didn't get your answer.", actions: [.tryAgain])
+            if liveApproval?.id == request.id { answerProblem = "Heron didn't get your answer. \(describe(error))" }
         }
     }
 
@@ -840,11 +929,11 @@ public final class ChatStore {
         return false
     }
 
-    /// True while a send waits for the core's answer: conversation events are held until it comes.
-    public var isStartingTurn: Bool { awaitingStart }
+    /// True while a send waits for the core's answer, or a conversation is being read: conversation events are held until it comes.
+    public var isHoldingEvents: Bool { !holds.isEmpty }
 
     public func handle(_ event: CoreEvent) {
-        if awaitingStart, event.sessionID != nil { heldEvents.append(event); return }
+        if isHoldingEvents, event.sessionID != nil { heldEvents.append(event); return }
         guard accepts(event) else {
             // A spoken turn runs in a conversation of its own. When it ends, the sidebar learns its title and count.
             if case .runEnd = event.kind, let sid = event.sessionID, sessions.first(where: { $0.id == sid })?.isHeardAtTheDesk != false {
@@ -862,7 +951,13 @@ public final class ChatStore {
             mutateAssistant { $0.text += chunk }
         case .toolStart(let id, let name, let summary, _):
             stepStarts[id] = now()
-            mutateAssistant { $0.steps.append(ChatStep(id: id, name: name, sentence: summary, status: .running, durationMs: nil, untrusted: false)) }
+            var isNew = true
+            mutateAssistant { m in
+                // The transcript may have the step already, when its conversation was opened as the step began.
+                if let i = m.steps.firstIndex(where: { $0.id == id }) { m.steps[i].status = .running; isNew = false; return }
+                m.steps.append(ChatStep(id: id, name: name, sentence: summary, status: .running, durationMs: nil, untrusted: false))
+            }
+            if isNew { joined?.needsReload = true }
         case .toolEnd(let id, _, let ok, let preview):
             let started = stepStarts.removeValue(forKey: id)
             let ms = started.map { Int(now().timeIntervalSince($0) * 1000) }
@@ -907,21 +1002,27 @@ public final class ChatStore {
         // `done`, `error` and `cancelled` come once the core has freed the conversation: it takes the next
         // message from here, even while it still learns from this exchange before `run_end`.
         case .done(let text, _):
-            mutateAssistant { m in
-                if m.text.isEmpty { m.text = text }
+            if let reply = joined, !reply.needsReload {
+                mutateAssistant { $0.text = reply.base + text }
+                joined = nil
+            } else {
+                mutateAssistant { if $0.text.isEmpty { $0.text = text } }
             }
             endRun()
         case .cancelled:
+            joined = nil
             endRun()
         case .error(let message, let code, let provider, let version, let login, let hint):
             let card = ChatErrorCard.from(message: message, code: code, provider: provider, version: version, login: login, hint: hint)
             mutateAssistant { $0.error = card }
+            joined = nil
             endRun()
             if code == "risk_notice_not_accepted" { needsRiskNotice = true }
         case .runEnd:
             endRun()
             Task { await loadSessions() }
             if team != nil { Task { await loadTeam() } }
+            if joined != nil { Task { await reloadJoinedReply() } }
         case .waiting(let list):
             waiting = list
         case .messageTaken(let id, let text):
@@ -948,6 +1049,13 @@ public final class ChatStore {
         }
     }
 
+    /// A reply joined midway, in more than one step: its whole transcript is read once it is over.
+    private func reloadJoinedReply() async {
+        guard joined != nil, !isRunning, openingID == nil, let id = currentSessionID else { return }
+        joined = nil
+        await open(id: id, readOnly: readOnlyTranscript)
+    }
+
     private func mutateAssistant(_ body: (inout ChatMessage) -> Void) {
         guard let i = messages.lastIndex(where: { $0.role == .assistant }) else { return }
         body(&messages[i])
@@ -965,6 +1073,7 @@ public final class ApprovalsStore {
     /// Parked approvals from schedules and phone turns.
     public private(set) var parked: [ParkedApproval] = []
     public private(set) var loadState: LoadState = .idle
+    /// Why the last answer did not go through, shown at the top of the Inbox until the next one.
     public private(set) var error: String?
 
     public init(client: any CoreClientProtocol) { self.client = client }
@@ -994,12 +1103,22 @@ public final class ApprovalsStore {
         }
     }
 
+    public func clearError() { error = nil }
+
     public func answer(_ request: ApprovalRequest, _ decision: ApprovalDecision) async {
-        do { try await client.approve(id: request.id, decision: decision); live.removeAll { $0.id == request.id } } catch { self.error = describe(error) }
+        error = nil
+        do {
+            try await client.approve(id: request.id, decision: decision)
+            live.removeAll { $0.id == request.id }
+        } catch CoreError.notFound {
+            live.removeAll { $0.id == request.id }
+            error = "Heron is no longer waiting for that answer. It was answered somewhere else, or it waited too long."
+        } catch { self.error = "Heron didn't get your answer. \(describe(error))" }
     }
 
     /// Approving a parked item runs this one step now; dismissing drops it.
     public func answerParked(_ item: ParkedApproval, _ action: ParkedAction) async {
+        error = nil
         do { try await client.answerParked(id: item.id, card: item.card, action: action); parked.removeAll { $0.id == item.id } } catch {
             self.error = describe(error)
             // It may wait again with a new card.

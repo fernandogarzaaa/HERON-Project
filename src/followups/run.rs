@@ -399,7 +399,9 @@ impl App {
         }
         crate::risk_notice::check(&self.store)?;
         let request = ChatRequest { messages: vec![Message::user(read::nudge_prompt(&f, now_ts()))], tools: vec![], model: None, max_tokens: Some(500) };
-        let reply = self.llm.chat(request, &|_| {}).await?;
+        // The owner pressed the button and waits.
+        let rule = crate::llm::standby::Rule { attended: true, ..Default::default() };
+        let reply = crate::llm::standby::run(rule, self.llm.chat(request, &|_| {})).await?;
         let draft = read::tidy_draft(reply.message.text()).context("The AI model wrote nothing. Try again.")?;
         // Its words come from somebody else's, so nothing to open, call or pay goes out under the owner's name.
         if crate::proactive::parse::carries_target(&draft) {

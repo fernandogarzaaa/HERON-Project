@@ -149,9 +149,35 @@ pub fn fmt_ts(ts: i64) -> String {
         .unwrap_or_else(|| ts.to_string())
 }
 
+/// Start this program in a session and a process group of its own. A group can be ended as a whole, and
+/// a program in another session has no way to type into the terminal Heron runs in.
+#[cfg(unix)]
+pub fn own_session(cmd: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: setsid is async-signal-safe, and the child does nothing else before it starts the program.
+    unsafe {
+        cmd.pre_exec(|| if libc::setsid() == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn a_started_program_has_a_session_of_its_own() {
+        let mut cmd = std::process::Command::new("sleep");
+        cmd.arg("30");
+        own_session(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let pid = child.id() as i32;
+        // SAFETY: plain calls about a child that is still held.
+        let (session, group) = unsafe { (libc::getsid(pid), libc::getpgid(pid)) };
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!((session, group), (pid, pid));
+    }
 
     #[test]
     fn escaping_breaks_every_spelling_of_the_wrapper_tags_and_only_those() {
