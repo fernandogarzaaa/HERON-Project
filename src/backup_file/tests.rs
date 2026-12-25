@@ -601,11 +601,28 @@ fn the_phones_of_this_computer_stay_as_they_are() {
     assert_eq!((store.kv_get("phones").as_deref(), store.kv_get("phones:port").as_deref()), (Some("[\"mine\"]"), Some("5555")));
 }
 
+#[test]
+fn a_team_at_work_does_not_go_on_by_itself_on_the_other_computer() {
+    let old = home("");
+    let store = old.store();
+    store.kv_set("team:one", r#"{"session":"one","status":"working"}"#).unwrap();
+    store.kv_set("team:two", r#"{"session":"two","status":"done"}"#).unwrap();
+    store.kv_set("team:odd", "not json").unwrap();
+    let file = backup(&old);
+    let new = home("");
+    prepare(&new.cfg, &file, PASSWORD).unwrap();
+    assert!(apply_pending(&new.cfg).unwrap().ok);
+    let kept = |k: &str| new.store().kv_get(k).unwrap();
+    assert_eq!((kept("team:one").as_str(), kept("team:two").as_str(), kept("team:odd").as_str()),
+        (r#"{"session":"one","status":"stopped"}"#, r#"{"session":"two","status":"done"}"#, "not json"));
+    assert!(store.kv_get("team:one").unwrap().contains("working"), "it goes on where it was");
+}
+
 /// Entries of the database that go along to another computer, by their name up to the first `:`.
 const MOVES: &[&str] = &[
     // About conversations and the work in them.
     "archived:", "pinned:", "tainted:", "words_outside:", "script_only:", "egress-gate:", "session_account:", "session_agent:", "session_covering:", "session_from:",
-    "team:", "team_member:", "team_phone:", "waiting:", "run:", "runs:", "call:", "calls:", "meeting:", "meetings:", "conversations_expired_at",
+    "team:", "team_member:", "team_phone:", "team_resumes:", "waiting:", "run:", "runs:", "call:", "calls:", "meeting:", "meetings:", "conversations_expired_at",
     // What the owner made or chose.
     "deny_rules", "deny_rules_last_good", "deny_rules_damaged", "paused", "onboarded", "named_agents", "model_accounts", "heron_look", "place", "watch:", "spending_",
     // How far a job has read, and what was already said or counted.
