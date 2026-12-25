@@ -631,7 +631,7 @@ def load_existing(summary_path, header):
             old = json.load(handle)
     except (OSError, ValueError):
         return {}
-    for key in ("schema", "provider", "topology", "mode", "driver", "build", "heron_commit", "cli_version", "binary_sha256"):
+    for key in ("schema", "provider", "topology", "mode", "driver", "build", "cli_version", "binary_sha256"):
         if old.get(key) != header.get(key):
             raise UsageError("--resume: the summary in %s was made with %s=%r, not %r"
                              % (summary_path, key, old.get(key), header.get(key)))
