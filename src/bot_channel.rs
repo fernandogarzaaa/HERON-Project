@@ -1246,6 +1246,18 @@ pub async fn open_socket(url: &str) -> Result<Socket> {
     open_socket_as(url, None).await
 }
 
+/// The server answered and said no, with this HTTP status.
+#[derive(Debug)]
+pub struct SocketRefused(pub u16);
+
+impl std::fmt::Display for SocketRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the socket was refused ({})", self.0)
+    }
+}
+
+impl std::error::Error for SocketRefused {}
+
 /// [`open_socket`] with an `authorization` header.
 pub async fn open_socket_as(url: &str, authorization: Option<&str>) -> Result<Socket> {
     use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Error};
@@ -1268,7 +1280,7 @@ pub async fn open_socket_as(url: &str, authorization: Option<&str>) -> Result<So
     }
     let work = tokio_tungstenite::client_async(request, io);
     let (socket, _) = tokio::time::timeout(Duration::from_secs(20), work).await.map_err(|_| anyhow!("the socket did not open in time"))?.map_err(|e| match e {
-        Error::Http(answer) => anyhow!("the socket was refused ({})", answer.status().as_u16()),
+        Error::Http(answer) => anyhow!(SocketRefused(answer.status().as_u16())),
         _ => anyhow!("the socket handshake failed"),
     })?;
     Ok(socket)

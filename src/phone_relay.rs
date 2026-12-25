@@ -39,6 +39,11 @@ const STUCK: Duration = Duration::from_secs(60);
 const PING_EVERY: Duration = Duration::from_secs(30);
 const LOOK_EVERY: Duration = Duration::from_secs(5);
 const DIAL: Duration = Duration::from_secs(20);
+/// The longest wait before trying again, in seconds.
+const LONGEST_WAIT: u64 = 60;
+/// The same after the relay itself said no. It may have used up its share for the day, and every try
+/// counts against the next one.
+const LONGEST_WAIT_REFUSED: u64 = 15 * 60;
 
 /// This computer's room at a relay.
 #[derive(Clone, PartialEq)]
@@ -122,11 +127,20 @@ pub async fn run(room: Room, door: SocketAddr, mut phones: watch::Receiver<Vec<S
         let ended = attend(&room, door, &mut phones, &status, &joined).await;
         let Err(why) = ended else { return };
         status.send_replace(Status::Away(format!("{why:#}")));
-        wait = if since.elapsed() > Duration::from_secs(60) { 1 } else { (wait * 2).min(60) };
+        wait = if since.elapsed() > Duration::from_secs(60) { 1 } else { (wait * 2).min(longest_wait(&why)) };
         // Not all computers at the same moment after the relay restarts.
         let spread = u64::from(uuid::Uuid::new_v4().as_bytes()[0]) * 4;
-        tokio::time::sleep(Duration::from_millis(wait * 1000 + spread)).await;
+        phones.borrow_and_update();
+        tokio::select! {
+            () = tokio::time::sleep(Duration::from_millis(wait * 1000 + spread)) => {}
+            // Someone is pairing, or a phone was removed.
+            changed = phones.changed() => if changed.is_err() { return },
+        }
     }
+}
+
+fn longest_wait(why: &anyhow::Error) -> u64 {
+    if why.is::<crate::bot_channel::SocketRefused>() { LONGEST_WAIT_REFUSED } else { LONGEST_WAIT }
 }
 
 /// One stay in the room. Ok when nobody wants it any more.
@@ -324,6 +338,23 @@ mod tests {
         for bad in ["http://relay.example", "relay.example", "ftp://x", ""] {
             assert!(Room::new(bad, [7; 32]).is_err(), "{bad}");
         }
+    }
+
+    /// A relay that has used up its day answers every knock with an error.
+    #[tokio::test]
+    async fn a_relay_that_says_no_is_asked_less_often_than_one_that_is_out_of_reach() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = stream.read(&mut [0; 2048]).await;
+            stream.write_all(b"HTTP/1.1 429 Too Many Requests\r\ncontent-length: 0\r\n\r\n").await.unwrap();
+        });
+        let room = Room::new(&at, [7; 32]).unwrap();
+        let no = room.dial("").await.err().unwrap();
+        assert_eq!((no.to_string().as_str(), longest_wait(&no)), ("the socket was refused (429)", LONGEST_WAIT_REFUSED));
+        let away = room.dial("").await.err().unwrap();
+        assert_eq!(longest_wait(&away), LONGEST_WAIT, "{away:#}");
     }
 
     #[test]
