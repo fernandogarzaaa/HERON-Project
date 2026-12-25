@@ -12,6 +12,7 @@ a few bash scripts.
 | `run-core-tasks.sh`, `run_core_tasks.py` | The runner. |
 | `pass_rules.py` | The pass-rule grammar: `validate_rule` and `evaluate`. |
 | `eve_adapter.py`, `eve/heron-core.yaml` | The bridge from EVE to Heron's `/api/chat`. |
+| `score.sh`, `score/` | The score on 50 tasks, to compare versions of Heron and AI models. See `score/README.md`. |
 | `check_tasks.py` | Structure check for `core-tasks.md`. |
 | `check_gate.py` | Schema check, the G7 gate, and the topology decision for the spike. |
 | `require-tests.sh` | Fails if a named Rust test was renamed away from a check. |

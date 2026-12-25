@@ -238,6 +238,8 @@ public struct ModelAccount: Sendable, Equatable, Decodable, Identifiable {
     public var blocked: String?
     /// It has reached its limit until then, in seconds since 1970.
     public var limitedUntil: Int?
+    /// What keeps it from answering now, to follow its name: "did not accept its key". nil when nothing does.
+    public var trouble: String?
 }
 
 /// Everything the Agents screen needs to add an account.

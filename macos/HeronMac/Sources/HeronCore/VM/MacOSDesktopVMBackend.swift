@@ -15,6 +15,8 @@ public final class MacOSDesktopVMBackend: HeronVMBackend {
     private let identifiers: any MacOSMachineIdentifying
     private let injectedDisplay: (any MacOSGuestDisplay)?
     private var console: VZVirtualMachineView?
+    /// VMs being installed now.
+    private var installing: Set<String> = []
 
     public init(userHome: URL = FileManager.default.homeDirectoryForCurrentUser, installer: (any MacOSGuestInstaller)? = nil, identifiers: (any MacOSMachineIdentifying)? = nil, display: (any MacOSGuestDisplay)? = nil) {
         self.userHome = userHome
@@ -65,9 +67,25 @@ public final class MacOSDesktopVMBackend: HeronVMBackend {
         let resources = try spec.resources.validated()
         try validateShares(spec.shares)
         let directory = try VMPathPolicy.macosMachineDirectory(home: home, id: spec.id)
-        if FileManager.default.fileExists(atPath: directory.appendingPathComponent(MacOSVMBundle.diskName).path) {
+        // Their folders sit beside the VMs' and have no config.
+        guard spec.id != "golden", spec.id != "images" else { throw VMError.rejected("that name is taken by Heron's own files") }
+        guard !installing.contains(spec.id) else { throw VMError.rejected("that macOS desktop VM is still being installed") }
+        // The config is written last, so a folder without one is left from an install that didn't finish.
+        if FileManager.default.fileExists(atPath: directory.appendingPathComponent("config.json").path) {
             throw VMError.rejected("that macOS desktop VM already exists")
         }
+        if FileManager.default.fileExists(atPath: directory.path) { try FileManager.default.removeItem(at: directory) }
+        installing.insert(spec.id)
+        defer { installing.remove(spec.id) }
+        do {
+            return try await install(spec, resources: resources, into: directory)
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            throw error
+        }
+    }
+
+    private func install(_ spec: VMCreateSpec, resources: VMResources, into directory: URL) async throws -> VMInstance {
         let ipsw = spec.image
         let prepared = try await installer.install(ipsw: ipsw, machineDirectory: directory, imageDirectory: VMPathPolicy.macosImageDirectory(home: home), resources: resources, progress: { [weak self] event in
             self?.report(event)
@@ -134,7 +152,9 @@ public final class MacOSDesktopVMBackend: HeronVMBackend {
             throw VMError.rejected("tear down ephemeral VMs before replacing the golden image")
         }
         let source = try VMPathPolicy.macosMachineDirectory(home: home, id: id)
-        try copyBundle(from: source, to: VMPathPolicy.macosGoldenDirectory(home: home), freshIdentifier: false)
+        try EphemeralClone.replacing(VMPathPolicy.macosGoldenDirectory(home: home)) {
+            try copyBundle(from: source, to: $0, freshIdentifier: false)
+        }
         return instance
     }
 
@@ -186,7 +206,7 @@ public final class MacOSDesktopVMBackend: HeronVMBackend {
         guard slot.instance.power == .stopped else { throw VMError.rejected("cannot boot while \(slot.instance.power.rawValue)") }
         let shares = slot.instance.ephemeral ? [] : slot.instance.shares
         try validateShares(shares)
-        let directory = slot.instance.ephemeral ? try VMPathPolicy.ephemeralDirectory(home: home, taskId: slot.instance.taskId) : try VMPathPolicy.macosMachineDirectory(home: home, id: id)
+        let directory = try folder(slot.instance)
         let disk = directory.appendingPathComponent(MacOSVMBundle.diskName)
         guard FileManager.default.fileExists(atPath: disk.path) else {
             throw VMError.unavailable("there is no macOS desktop disk yet, so Heron will not run this on the host")
@@ -203,13 +223,19 @@ public final class MacOSDesktopVMBackend: HeronVMBackend {
         slot.machine = machine
         slot.watcher = watcher
         slot.instance.power = .starting
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            machine.start { result in
-                switch result {
-                case .success: continuation.resume()
-                case .failure(let error): continuation.resume(throwing: VMError.unavailable(error.localizedDescription))
+        do {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                machine.start { result in
+                    switch result {
+                    case .success: continuation.resume()
+                    case .failure(let error): continuation.resume(throwing: VMError.unavailable(error.localizedDescription))
+                    }
                 }
             }
+        } catch {
+            forget(slot)
+            slot.instance.power = .stopped
+            throw error
         }
         slot.instance.power = .running
         slot.instance.message = "running"
@@ -251,7 +277,8 @@ public final class MacOSDesktopVMBackend: HeronVMBackend {
         }
         slot.instance.power = target
         slot.instance.message = target.rawValue
-        if target == .stopped { slot.machine = nil }
+        if target == .stopped { forget(slot) }
+        keep(slot.instance)
         return slot.instance
     }
 
@@ -303,7 +330,14 @@ public final class MacOSDesktopVMBackend: HeronVMBackend {
                 guard let data = try? Data(contentsOf: config),
                       let instance = try? JSONDecoder.heronMac.decode(VMInstance.self, from: data),
                       instance.kind == .macOSDesktop else { continue }
-                if slots[instance.id] == nil { slots[instance.id] = MacSlot(instance: instance) }
+                guard slots[instance.id] == nil else { continue }
+                // No machine outlives the app, whatever the file says.
+                var found = instance
+                if found.power != .stopped {
+                    found.power = .stopped
+                    found.message = "stopped"
+                }
+                slots[found.id] = MacSlot(instance: found)
             }
         }
     }
@@ -331,7 +365,7 @@ public final class MacOSDesktopVMBackend: HeronVMBackend {
         let slot = try require(id)
         var instance = slot.instance
         try body(&instance)
-        let directory = instance.ephemeral ? try VMPathPolicy.ephemeralDirectory(home: home, taskId: instance.taskId) : try VMPathPolicy.macosMachineDirectory(home: home, id: id)
+        let directory = try folder(instance)
         try save(instance, in: directory)
         slot.instance = instance
         return instance
@@ -341,7 +375,22 @@ public final class MacOSDesktopVMBackend: HeronVMBackend {
         guard let slot = slots[id] else { return }
         slot.instance.power = .stopped
         slot.instance.message = "stopped"
+        forget(slot)
+        keep(slot.instance)
+    }
+
+    private func forget(_ slot: MacSlot) {
         slot.machine = nil
+        slot.watcher = nil
+    }
+
+    private func folder(_ instance: VMInstance) throws -> URL {
+        instance.ephemeral ? try VMPathPolicy.ephemeralDirectory(home: home, taskId: instance.taskId) : try VMPathPolicy.macosMachineDirectory(home: home, id: instance.id)
+    }
+
+    /// Writes down a power change that already happened. `reload` puts a stale one right, so a failed write is not an error.
+    private func keep(_ instance: VMInstance) {
+        if let directory = try? folder(instance), FileManager.default.fileExists(atPath: directory.path) { try? save(instance, in: directory) }
     }
 }
 

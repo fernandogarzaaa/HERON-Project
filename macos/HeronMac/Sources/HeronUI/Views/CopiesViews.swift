@@ -8,9 +8,32 @@ struct NewCopyChoice: View {
     let workspace: String
 
     var body: some View {
-        CopyChoice(isOn: $store.startsInCopy, folder: $store.folder, workspace: workspace,
-                   note: "Choose any folder of a git project. The project stays as it is until you bring the changes in, and several conversations can work on it at once.",
-                   alignment: .center)
+        VStack(spacing: Spacing.s2) {
+            CopyChoice(isOn: $store.startsInCopy, folder: $store.folder, workspace: workspace,
+                       note: "Choose any folder of a git project. The project stays as it is until you bring the changes in, and several conversations can work on it at once.",
+                       alignment: .center)
+            if store.startsInCopy { BranchChoice(store: store) }
+        }
+    }
+}
+
+/// Which branch the copy starts from. Nothing is shown for a folder without a choice.
+private struct BranchChoice: View {
+    @Bindable var store: CopiesStore
+    @State private var branches: [String] = []
+
+    var body: some View {
+        Group {
+            if let current = branches.first, branches.count > 1 {
+                Picker("Start from", selection: $store.branch) {
+                    Text(current).tag(String?.none)
+                    ForEach(branches.dropFirst(), id: \.self) { Text($0).tag(String?.some($0)) }
+                }
+                .frame(maxWidth: 360)
+            }
+        }
+        // A folder that can't be copied says why when the conversation starts.
+        .task(id: store.folder) { branches = (try? await store.client.projectBranches(folder: store.folder?.path)) ?? [] }
     }
 }
 
@@ -135,6 +158,9 @@ struct CopiesView: View {
         HStack(spacing: Spacing.s3) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(copy.title.isEmpty ? "New conversation" : copy.title).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink).lineLimit(1)
+                if let whole = copy.partOf {
+                    Text("Part of “\(whole)”").font(HeronFont.foot).foregroundStyle(theme.ink2).lineLimit(1)
+                }
                 Text("\(copy.projectName) · \(copy.branch) · \(Fmt.relative(copy.created))")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2).lineLimit(1).truncationMode(.middle).help(copy.path)
             }
@@ -171,6 +197,7 @@ struct CopyReviewView: View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
             header
             notes
+            if let pull = store.current?.pullRequest { care(pull) }
             HScroll {
                 VStack(alignment: .leading, spacing: Spacing.s3) {
                     if let changes = store.changes {
@@ -242,6 +269,29 @@ struct CopyReviewView: View {
                 Button("Update the copy") { Task { await store.update() } }.buttonStyle(HButtonStyle(.secondary)).disabled(store.isBusy)
             }
         }
+    }
+
+    /// The copy's pull request, and how far Heron goes with it.
+    private func care(_ pull: CopyPullRequest) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.s2) {
+            HStack(spacing: Spacing.s3) {
+                Text(pull.stage == "merged" ? "The pull request was merged." : pull.stage == "closed" ? "The pull request was closed." : "This copy has a pull request.").foregroundStyle(theme.ink)
+                if let url = URL(string: pull.url), url.scheme == "https" { Button("Open it") { openURL(url) }.buttonStyle(HButtonStyle(.link)) }
+            }
+            if !pull.ended {
+                HCheckbox(isOn: switched(pull) { PullRequestCare(on: $0) }, label: "Fix failing checks and review comments")
+                if pull.on {
+                    HCheckbox(isOn: switched(pull, pull.push) { PullRequestCare(on: true, push: $0, merge: pull.merge) }, label: "Send the fixes without asking me")
+                    HCheckbox(isOn: switched(pull, pull.merge != nil) { PullRequestCare(on: true, push: pull.push, merge: $0 ? "merge" : nil) }, label: "Merge it when everything passed")
+                    if !pull.note.isEmpty { Text(pull.note).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true) }
+                }
+            }
+        }
+        .disabled(store.work == .caring)
+    }
+
+    private func switched(_ pull: CopyPullRequest, _ value: Bool? = nil, _ care: @escaping (Bool) -> PullRequestCare) -> Binding<Bool> {
+        Binding(get: { value ?? pull.on }, set: { on in Task { await store.lookAfter(care(on)) } })
     }
 
     private var actions: some View {

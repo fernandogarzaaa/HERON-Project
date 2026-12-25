@@ -10,11 +10,13 @@ A personal AI agent that runs on your own Mac, with a full command-line interfac
 
 Heron reads and writes files, runs commands, searches and reads the web, keeps long-term memory about you, manages your tasks, and runs reminders and recurring jobs on a schedule — with every action gated by a permission system and recorded in an audit log.
 
+**Heron is free, and you bring your own AI.** AI usage runs on your own account with a provider, through an AI tool you are signed in to, such as Claude Code or Codex, or your own API key. That provider's price, limits and terms apply. Heron includes no AI credits. A model that runs on your own computer needs no provider account.
+
 ## What makes it different
 
 | | |
 |---|---|
-| **Local-first** | One process, one SQLite file in `~/.heron`. No account, no telemetry, no server. Conversations go to the AI model you choose and nowhere else by default. Things you switch on send what they need to the service involved: web search and page fetches (the query or address), a remote embedding model (the text being remembered), Telegram (your messages and Heron's replies), an email or calendar account you connect (your sign-in, to your own provider), and any app you connect on the Plugins page or through MCP. |
+| **Local-first** | One process, one SQLite file in `~/.heron`. No account, no telemetry, no server. Conversations go to the AI model you choose. Web search and page fetches are on from the start and send the query or address to the search service or the site; you can turn them off under Settings › Abilities. Things you switch on send what they need to the service involved: a remote embedding model (the text being remembered), Telegram (your messages and Heron's replies), an email or calendar account you connect (your sign-in, to your own provider), and any app you connect on the Plugins page or through MCP. |
 | **Uses the CLI you already pay for** | The main way to connect a model is a CLI you are already logged in to, such as Claude Code or Codex. Heron never reads the CLI's login, and runs the CLI with its own tools off, inside a sandbox on macOS. Any OpenAI-compatible endpoint works too: OpenRouter, OpenAI, or a model running entirely on your machine (Ollama, LM Studio), with automatic retry and fallback models. |
 | **Memory that works offline** | Hybrid retrieval (SQLite FTS5 keyword search + vector similarity, fused and weighted by importance and recency). Embeddings are computed locally with no API call; a remote embedding model is optional. Near-duplicates are merged, and credentials are redacted before anything is stored. |
 | **Safety you can reason about** | Every tool call is classified (safe / network / write / exec / dangerous / forbidden) and checked against the permission mode and your allow/deny rules. Catastrophic commands are blocked in every mode. File writes are checkpointed and undoable. Fetches cannot reach localhost or your LAN. |
@@ -28,6 +30,8 @@ Heron reads and writes files, runs commands, searches and reads the web, keeps l
 | **Checks its own work** | When Heron builds a web page it can start the project, open the page, click and type on it, and read the script errors and failed requests before it says it is done. The page opens in a fresh browser that reaches only that project's own servers. See [docs/features/check-own-work.md](docs/features/check-own-work.md). |
 | **Looks after its pull requests** | After it opened a pull request, Heron can work on the checks that fail, the review comments and the conflicts, and merge it when everything passed. You choose for each pull request whether it may send fixes and whether it may merge. See [docs/features/pull-requests.md](docs/features/pull-requests.md). |
 | **Your other computers** | Add a Mac mini or a server once, and Heron can run commands and change files there over your own `ssh`. Nothing is installed on it, and each command asks first. See [docs/features/other-computers.md](docs/features/other-computers.md). |
+| **Keep working while you are away** | One switch keeps a plugged-in Mac awake and Heron running after you close the window, and bot teams go on after a restart. See [docs/features/keep-working.md](docs/features/keep-working.md). |
+| **Bots while your computer is off** | Put a second Heron on a Linux server of your own. It opens no port to the internet, keeps its keys encrypted, and starts again by itself. See [docs/features/cloud-bots.md](docs/features/cloud-bots.md). |
 | **Moves with you** | One encrypted file carries your conversations, memory, agents and settings to another Mac ([how it works](docs/features/backup.md)) |
 | **Uses websites for you** | Heron can drive a real browser already on your computer (Chrome, Edge, Chromium or Brave): open pages that need JavaScript, follow links, fill in forms and press buttons. It uses its own browser profile inside the Heron folder, never yours, so it has none of your logins unless you sign in there (set `browser_visible = true` to see and use its window). Reading and following links is treated like fetching a page; typing and pressing buttons is treated like running a command and asks first, always once a page's content is in the conversation. Passwords already in a field are never shown to the model, downloads are off, and internal addresses are refused. |
 | **Knows what it costs** | A Usage page shows tokens used today and this month, what is left of the limits you set, where the month is heading at the recent pace, and a breakdown by model (plus your remaining OpenRouter credit, if that is your provider). Heron paces itself: with a quarter of the allowance left it takes fewer steps and answers briefly; near the end it uses its cheapest model and stops everything it does on its own. It never refuses to answer you. With a cheaper model configured, short simple requests go to it and anything that turns out to need real work moves to the main model part-way. No extra model call is spent deciding any of this. `heron usage` prints the same figures. AXIOM, the built-in token saver, is on by default for every provider ([how it works](docs/axiom.md)). |
@@ -139,11 +143,12 @@ heron run --copy "..."    the same, in a new copy of this git project
 heron copy                the copies: show, save, update, bring-in, publish, discard
 heron dry-run <id>        what each step of a saved automation would do, with nothing done
 heron undo-run <id>       put back the files one run wrote or edited
+heron changes [--undo N]  what Heron changed in the last 30 days, and taking a change back
 heron usage               tokens used, what is left, and where the month is heading
 heron egress              recent outbound network destinations
 heron crash-reports       reports of Heron's own crashes: list, show, on, off, delete; off until you turn it on, never sent
 heron meeting save | list | show     keep a meeting transcript and read it back
-heron channel pair | status          pair Slack, Discord, iMessage or WhatsApp with this Mac
+heron channel pair | status          pair Slack, Discord or Teams with this computer
 heron service install | uninstall | status   keep the scheduler running after you quit (macOS login item)
 heron mcp-serve           expose memory and tasks to other apps over MCP
 ```

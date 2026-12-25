@@ -17,6 +17,7 @@
 //! The browser is spoken to over the Chrome DevTools Protocol on a local WebSocket.
 
 pub mod page_check;
+mod sign_in;
 
 use crate::config::Config;
 use crate::permissions::{check_url, url_host_obviously_local, Effect};
@@ -25,6 +26,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -88,6 +90,9 @@ type Waiting = Arc<Mutex<HashMap<u64, oneshot::Sender<std::result::Result<Value,
 
 type Events = Arc<Mutex<Option<mpsc::UnboundedSender<Value>>>>;
 
+/// The computer that answered with a tab's page: its address and port.
+type Landed = Arc<Mutex<HashMap<String, (IpAddr, u16)>>>;
+
 struct Conn {
     out: mpsc::UnboundedSender<String>,
     waiting: Waiting,
@@ -96,6 +101,23 @@ struct Conn {
     page: Mutex<String>,
     /// Where the page's events go, once somebody listens.
     events: Events,
+    /// Who answered with the page in each tab, by the tab's `page`.
+    landed: Landed,
+    /// The connection ended, so no call will be answered.
+    ended: Arc<AtomicBool>,
+}
+
+/// From a `Network.responseReceived` event for a tab's own page (not a frame in it): the tab, and who
+/// answered. None for who answered when the browser had the page already.
+fn landing(event: &Value) -> Option<(String, Option<(IpAddr, u16)>)> {
+    let p = &event["params"];
+    // A page's own document is the one request whose id is the id of its load.
+    if event["method"] != "Network.responseReceived" || p["type"] != "Document" || p["requestId"] != p["loaderId"] {
+        return None;
+    }
+    let ip = p["response"]["remoteIPAddress"].as_str().and_then(|ip| ip.trim_matches(['[', ']']).parse().ok());
+    let port = p["response"]["remotePort"].as_u64().and_then(|port| u16::try_from(port).ok());
+    Some((event["sessionId"].as_str()?.to_string(), ip.zip(port)))
 }
 
 impl Conn {
@@ -114,6 +136,8 @@ impl Conn {
         let (routes, replies) = (waiting.clone(), out.clone());
         let events: Events = Default::default();
         let listeners = events.clone();
+        let (landed, ended): (Landed, Arc<AtomicBool>) = Default::default();
+        let (landings, over) = (landed.clone(), ended.clone());
         tokio::spawn(async move {
             while let Some(Ok(frame)) = read.next().await {
                 let Frame::Text(text) = frame else { continue };
@@ -134,17 +158,25 @@ impl Conn {
                     let _ = replies.send(dismiss.to_string());
                 }
                 if v.get("id").is_none() {
+                    if let Some((tab, from)) = landing(&v) {
+                        let mut landings = landings.lock().unwrap();
+                        match from {
+                            Some(from) => landings.insert(tab, from),
+                            None => landings.remove(&tab),
+                        };
+                    }
                     if let Some(tx) = &*listeners.lock().unwrap() {
                         let _ = tx.send(v);
                     }
                 }
             }
-            // The browser went away: nobody will answer what is still waiting.
+            // The browser went away: nobody will answer what is still waiting, or what is asked later.
+            over.store(true, Ordering::SeqCst);
             for (_, tx) in routes.lock().unwrap().drain() {
                 let _ = tx.send(Err("the browser closed".into()));
             }
         });
-        Ok(Arc::new(Conn { out, waiting, next: AtomicU64::new(1), page: Default::default(), events }))
+        Ok(Arc::new(Conn { out, waiting, next: AtomicU64::new(1), page: Default::default(), events, landed, ended }))
     }
 
     async fn call(&self, method: &str, params: Value) -> Result<Value> {
@@ -156,6 +188,10 @@ impl Conn {
         }
         let (tx, rx) = oneshot::channel();
         self.waiting.lock().unwrap().insert(id, tx);
+        if self.ended.load(Ordering::SeqCst) {
+            self.waiting.lock().unwrap().remove(&id);
+            bail!("the browser closed");
+        }
         self.out.send(msg.to_string()).map_err(|_| anyhow!("the browser closed"))?;
         match tokio::time::timeout(CALL_TIMEOUT, rx).await {
             Ok(Ok(Ok(v))) => Ok(v),
@@ -218,6 +254,8 @@ struct Tab {
     used: Instant,
     /// Its items are numbered from here.
     numbers: i64,
+    /// The address Heron last opened in it, which a sign-in on another site comes back to.
+    asked: String,
 }
 
 struct Live {
@@ -237,6 +275,20 @@ struct Live {
 }
 
 impl Live {
+    /// Whether the browser can still answer. The owner may have quit it.
+    fn alive(&mut self) -> bool {
+        !self.conn.ended.load(Ordering::SeqCst) && !self.child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(Some(_))))
+    }
+
+    /// [`Live::turn_to`], with a new tab when the owner closed the one the commands go to.
+    async fn ready_for(&mut self, conversation: &str) -> Result<()> {
+        if !self.has_tab(&self.tab.target_id).await? {
+            forget_numbers(self.tab.numbers);
+            self.tab = open_tab(&self.conn, self.conversation.as_deref() != Some(conversation)).await?;
+        }
+        self.turn_to(conversation).await
+    }
+
     /// Make `conversation`'s tab the one the commands go to.
     async fn turn_to(&mut self, conversation: &str) -> Result<()> {
         if self.conversation.as_deref() == Some(conversation) {
@@ -288,7 +340,7 @@ async fn open_tab(conn: &Conn, background: bool) -> Result<Tab> {
     let attached = conn.call("Target.attachToTarget", json!({"targetId": &target_id, "flatten": true})).await?;
     let page = attached["sessionId"].as_str().filter(|p| !p.is_empty()).ok_or_else(|| anyhow!("the browser did not open a page"))?.to_string();
     let before = std::mem::replace(&mut *conn.page.lock().unwrap(), page.clone());
-    for (method, params) in [("Page.enable", json!({})), ("Runtime.enable", json!({}))] {
+    for (method, params) in [("Page.enable", json!({})), ("Runtime.enable", json!({})), ("Network.enable", json!({}))] {
         if let Err(e) = conn.call(method, params).await {
             *conn.page.lock().unwrap() = before;
             return Err(e);
@@ -296,7 +348,7 @@ async fn open_tab(conn: &Conn, background: bool) -> Result<Tab> {
     }
     // A page behind another tab goes on as if it were in front.
     let _ = conn.call("Emulation.setFocusEmulationEnabled", json!({"enabled": true})).await;
-    Ok(Tab { target_id, page, opened: false, used: Instant::now(), numbers: NEXT.fetch_add(1, Ordering::SeqCst) as i64 * NUMBERS })
+    Ok(Tab { target_id, page, opened: false, used: Instant::now(), numbers: NEXT.fetch_add(1, Ordering::SeqCst) as i64 * NUMBERS, asked: String::new() })
 }
 
 /// Fingerprints of secrets the broker has typed, so a page that shows one again has it redacted.
@@ -511,10 +563,19 @@ pub fn kill_now() {
     }
 }
 
+/// When the window comes back to Heron by itself: the run that asked the owner stopped waiting, so nobody
+/// is left who would notice that they are done.
+static OWNER_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+/// How long the owner keeps the window after that.
+const OWNER_GRACE: Duration = Duration::from_secs(10 * 60);
+
 /// The owner has the window. Heron must not click, type, or navigate until they hand it back.
 static OWNER_WINDOW: AtomicBool = AtomicBool::new(false);
 
 pub fn owner_has_window() -> bool {
+    if OWNER_UNTIL.lock().unwrap().is_some_and(|until| Instant::now() >= until) {
+        mark_owner_window(false);
+    }
     OWNER_WINDOW.load(Ordering::SeqCst)
 }
 
@@ -527,6 +588,7 @@ pub fn refuse_while_owner() -> Result<()> {
 }
 
 fn mark_owner_window(on: bool) {
+    *OWNER_UNTIL.lock().unwrap() = None;
     OWNER_WINDOW.store(on, Ordering::SeqCst);
 }
 
@@ -554,9 +616,9 @@ async fn hand_over(cfg: &Config, conversation: Option<&str>) -> Result<String> {
 async fn show_or_restart(cfg: &Config, conversation: Option<&str>) -> Result<String> {
     {
         let mut guard = live().lock().await;
-        if let Some(b) = guard.as_mut() {
+        if let Some(b) = still_open(&mut guard) {
             if let Some(conversation) = conversation {
-                b.turn_to(conversation).await?;
+                b.ready_for(conversation).await?;
             }
             if !b.headless {
                 let url = current_url(b).await;
@@ -613,7 +675,7 @@ pub async fn forget_site(cfg: &Config, site: &str) -> Result<usize> {
     let host = url.host_str().ok_or_else(|| anyhow!("the address has no host"))?.to_ascii_lowercase();
     let origin = url.origin().ascii_serialization();
     let mut guard = live().lock().await;
-    if guard.is_none() {
+    if still_open(&mut guard).is_none() {
         *guard = Some(start(cfg).await?);
         watch_idle();
     }
@@ -667,6 +729,15 @@ fn watch_idle() {
     });
 }
 
+/// The running browser. One that has closed is dropped, so that a new one is started.
+fn still_open(guard: &mut Option<Live>) -> Option<&mut Live> {
+    if guard.as_mut().is_some_and(|b| !b.alive()) {
+        *guard = None;
+        last_seen().lock().unwrap().clear();
+    }
+    guard.as_mut()
+}
+
 async fn with_browser<T, F>(ctx: &ToolCtx, work: F) -> Result<T>
 where
     F: for<'a> FnOnce(&'a mut Live) -> futures_util::future::BoxFuture<'a, Result<T>>,
@@ -674,13 +745,13 @@ where
     refuse_while_owner()?;
     let mut guard = live().lock().await;
     refuse_while_owner()?; // the owner may have taken it while this waited
-    if guard.is_none() {
+    if still_open(&mut guard).is_none() {
         *guard = Some(start(&ctx.cfg).await?);
         watch_idle();
     }
     let b = guard.as_mut().unwrap();
     b.used = Instant::now();
-    let out = match b.turn_to(&ctx.session_id).await {
+    let out = match b.ready_for(&ctx.session_id).await {
         Ok(()) => work(b).await,
         Err(e) => Err(e),
     };
@@ -697,6 +768,7 @@ fn local_allowed() -> bool {
 }
 
 async fn navigate(b: &mut Live, url: &url::Url) -> Result<()> {
+    b.tab.asked = url.to_string();
     let r = b.conn.call("Page.navigate", json!({"url": url.as_str()})).await?;
     if let Some(problem) = r.get("errorText").and_then(|e| e.as_str()).filter(|e| !e.is_empty()) {
         bail!("the page could not be opened ({problem})");
@@ -721,14 +793,34 @@ async fn settle(b: &mut Live) -> Result<()> {
         }
     }
     tokio::time::sleep(Duration::from_millis(200)).await;
+    leave_internal_page(b).await
+}
+
+/// [`look`] at a page that was opened a while ago, which may have gone elsewhere by itself since.
+async fn look_again(b: &mut Live, max_chars: usize) -> Result<String> {
+    leave_internal_page(b).await?;
+    look(b, max_chars).await
+}
+
+/// Close a page that came from this computer or its network.
+async fn leave_internal_page(b: &Live) -> Result<()> {
+    if local_allowed() {
+        return Ok(());
+    }
     let here = b.conn.eval("location.href").await.ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
-    if let Ok(url) = url::Url::parse(&here) {
-        if matches!(url.scheme(), "http" | "https") && !local_allowed() && url_host_obviously_local(&url) {
-            let _ = b.conn.call("Page.navigate", json!({"url": "about:blank"})).await;
-            bail!("the page led to a local/internal address ({}), so it was closed", url.host_str().unwrap_or(""));
-        }
+    let Ok(url) = url::Url::parse(&here) else { return Ok(()) };
+    let from = b.conn.landed.lock().unwrap().get(&b.tab.page).copied();
+    if matches!(url.scheme(), "http" | "https") && is_internal(&url, from) {
+        let _ = b.conn.call("Page.navigate", json!({"url": "about:blank"})).await;
+        bail!("the page led to a local/internal address ({}), so it was closed", url.host_str().unwrap_or(""));
     }
     Ok(())
+}
+
+/// Whether the page is an internal one, by its address or by the computer that answered. One that answered
+/// on another port than the page's is a proxy the owner set up, which is often on this computer.
+fn is_internal(url: &url::Url, from: Option<(IpAddr, u16)>) -> bool {
+    url_host_obviously_local(url) || from.is_some_and(|(ip, port)| url.port_or_known_default() == Some(port) && crate::permissions::is_private_ip(&ip))
 }
 
 /// Number what can be clicked or filled in, and collect the page's text.
@@ -775,6 +867,7 @@ async fn look(b: &mut Live, max_chars: usize) -> Result<String> {
     for e in page["elements"].as_array().cloned().unwrap_or_default() {
         let el = Element { id: e["id"].as_i64().unwrap_or(0), kind: e["kind"].as_str().unwrap_or("").to_string(), label: scrub_short(e["label"].as_str().unwrap_or(""), 80), href: link_shown(e["href"].as_str().unwrap_or("")), auto: e["auto"].as_str().unwrap_or("").to_string() };
         login_fields |= el.kind == "password field";
+        login_fields |= matches!(el.auto.to_ascii_lowercase().split_whitespace().next(), Some("username"));
         let mut line = format!("[{}] {} \"{}\"", el.id, el.kind, el.label);
         if el.kind == "link" && !el.href.is_empty() {
             line.push_str(&format!(" -> {}", el.href));
@@ -811,7 +904,9 @@ async fn look(b: &mut Live, max_chars: usize) -> Result<String> {
 /// What the page shows, for recognising a challenge. Reads no field's value.
 async fn signals(b: &Live) -> Option<crate::browser_wait::Signals> {
     let raw = b.conn.eval(crate::browser_wait::DETECT).await.ok()?;
-    serde_json::from_str(raw.as_str()?).ok()
+    let mut found: crate::browser_wait::Signals = serde_json::from_str(raw.as_str()?).ok()?;
+    found.asked = b.tab.asked.clone();
+    Some(found)
 }
 
 /// Look at the page in use, while the owner has the window. This reads; it does not click, type or navigate.
@@ -824,11 +919,11 @@ async fn peek_signals() -> Option<crate::browser_wait::Signals> {
 fn saved_logins_note(home: &Path, address: &str) -> String {
     let Ok(site) = crate::login_broker::Origin::parse(address) else { return String::new() };
     let Ok(registry) = crate::login_broker::Registry::load(home) else { return String::new() };
-    let ids: Vec<String> = registry.for_origin(&site).map(|e| format!("\"{}\" ({})", e.id.as_str(), e.label)).collect();
+    let ids: Vec<String> = registry.for_origin(&site).enumerate().map(|(i, e)| format!("\"{}\" ({})", e.id.as_str(), e.name_for_model(i + 1))).collect();
     if ids.is_empty() {
-        return format!("\n\nNo saved login is set up for {site}. The owner can sign in themselves (browser_handoff) or add one in Heron's settings.");
+        return format!("\n\nNo saved login is set up for {site}. The owner can sign in themselves (browser_handoff) or add one on the Passwords page.");
     }
-    format!("\n\nSaved logins for {site} (use browser_fill_login with login and site \"{site}\"): {}", ids.join(", "))
+    format!("\n\nSaved logins for {site} (use browser_sign_in with login and site \"{site}\"): {}", ids.join(", "))
 }
 
 fn max_chars(args: &Value) -> usize {
@@ -855,7 +950,7 @@ async fn read(args: &Value, ctx: &ToolCtx) -> Result<String> {
             if !b.tab.opened {
                 bail!("no page is open yet. Open one with browser_open first");
             }
-            look(b, limit).await
+            look_again(b, limit).await
         })
     })
     .await
@@ -1032,8 +1127,19 @@ pub fn tools() -> Vec<FnTool> {
             run: |a, c| Box::pin(type_into(a, c)),
         },
         FnTool {
+            name: sign_in::TOOL,
+            description: "Sign in to the site that is open with a login the owner saved for it. Heron finds the sign-in form, fills in the username and password from its password vault, the Keychain or 1Password, and presses the button, also when the site asks for the username and the password on two pages. Pass the saved login id and the site (both are listed under a page with a sign-in form). Do not pass the secret. Heron asks the owner once. Use this rather than browser_fill_login.",
+            parameters: schema(json!({"login": {"type": "string", "description": "The saved login id, such as github-com. Not the secret."}, "site": {"type": "string", "description": "The https site that is open, such as https://github.com."}}), &["login", "site"]),
+            summary: |a| format!("sign in to {} with saved login {}", site_arg(a), login_arg(a)),
+            risk: |_, _| Effect::SensitiveWrite,
+            detail: Some(|a, c| sign_in::detail(a, &c.cfg.home)),
+            untrusted: true,
+            target: None,
+            run: |a, c| Box::pin(sign_in::run(a, c)),
+        },
+        FnTool {
             name: "browser_fill_login",
-            description: "Fill a username or password field with a login the owner saved for this site. Pass the field number from browser_read, the saved login id and the site (both are listed under the page when a login is set up for it). Heron checks that the page is still on that https site, then reads the secret from the Keychain or 1Password on this computer and types it. Do not pass the secret. Card fields are refused. Heron asks at this computer before typing.",
+            description: "Fill one username or password field with a login the owner saved for this site. Only for a sign-in form with an unusual layout, such as one that also asks for a company code. Not for a form browser_sign_in refused because of where or how it sends, and not for signing up or changing a password. Pass the field number from browser_read, the saved login id and the site (both are listed under the page when a login is set up for it). Heron checks that the page is still on that https site, then reads the secret from the Keychain or 1Password on this computer and types it. Do not pass the secret. Card fields are refused. Heron asks at this computer before typing.",
             parameters: schema(
                 json!({"id": {"type": "integer"}, "login": {"type": "string", "description": "The saved login id, such as work-github. Not a vault item and not the secret."}, "site": {"type": "string", "description": "The https site the login is for, such as https://github.com."}, "field": {"type": "string", "enum": ["username", "password"]}}),
                 &["id", "login", "site"],
@@ -1081,11 +1187,11 @@ fn fill_detail(a: &Value, home: &Path) -> String {
     let site = site_arg(a);
     let entry = a.get("login").and_then(|v| v.as_str()).and_then(|v| crate::login_broker::LoginRef::parse(v).ok()).and_then(|id| crate::login_broker::Registry::load(home).ok()?.get(&id).cloned());
     match entry {
-        Some(e) if e.site.origin.host() == site => format!(
+        Some(e) if a.get("site").and_then(|v| v.as_str()).and_then(|v| crate::login_broker::Origin::parse(v).ok()).is_some_and(|o| e.opens_on(&o)) => format!(
             "Sign in to {site} with \u{201c}{}\u{201d}. Heron types the {field} from {} into the field on {site}, only if the page is still on {}. The secret is not shown.",
             e.label,
             e.vault.source(),
-            e.site.origin
+            a["site"].as_str().and_then(|v| crate::login_broker::Origin::parse(v).ok()).unwrap_or(e.site.origin)
         ),
         Some(e) => format!("Refuse: the saved login \u{201c}{}\u{201d} is for {}, not {site}. Nothing will be read or typed.", e.label, e.site.origin.host()),
         None => format!("Refuse: there is no saved login {} for {site}. Nothing will be read or typed.", login_arg(a)),
@@ -1106,9 +1212,9 @@ async fn handoff_tool(args: &Value, ctx: &ToolCtx) -> Result<String> {
     };
     let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::Browser, &crate::capability_gate::target_of("browser_handoff", args), ctx)?;
     permit.ensure(crate::capability_gate::ActionKind::Browser)?;
-    let start = match live().lock().await.as_mut() {
+    let start = match still_open(&mut *live().lock().await) {
         Some(b) => {
-            b.turn_to(&ctx.session_id).await?;
+            b.ready_for(&ctx.session_id).await?;
             signals(b).await.unwrap_or_default()
         }
         None => Default::default(),
@@ -1118,53 +1224,68 @@ async fn handoff_tool(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let site = url::Url::parse(&address).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
     ctx.store.audit(&ctx.session_id, "browser_handoff", &site, "allowed", &format!("waiting for the owner: {}", reason.as_str()));
     wait::begin(WaitingForOwner { session_id: ctx.session_id.clone(), reason, site: site.clone(), since: crate::util::now_ts() });
-    struct EndWait<'a>(&'a str);
+    struct EndWait<'a> {
+        session: &'a str,
+        finished: bool,
+    }
     impl Drop for EndWait<'_> {
         fn drop(&mut self) {
-            crate::browser_wait::end(self.0);
+            crate::browser_wait::end(self.session);
+            if !self.finished {
+                // The run was stopped, and with it everything that would use this page.
+                mark_owner_window(false);
+            }
         }
     }
-    let _end = EndWait(&ctx.session_id);
+    let mut end = EndWait { session: &ctx.session_id, finished: false };
     let start = if start.url.is_empty() { wait::Signals { url: address.clone(), ..Default::default() } } else { start };
     let resumed = wait::wait(&start, owner_has_window, peek_signals, Duration::from_secs(1), OWNER_WAIT).await;
+    end.finished = true;
     let shown = crate::util::preview(&scrub_url(&address), 120);
     match resumed {
-        Resume::TimedOut => Ok(format!("The owner has not finished {} on {site} yet. Heron stopped waiting; the window stays with the owner and Heron does not drive it until they hand it back.\nAddress: {shown}", reason.label())),
+        Resume::TimedOut => {
+            *OWNER_UNTIL.lock().unwrap() = Some(Instant::now() + OWNER_GRACE);
+            Ok(format!("The owner has not finished {} on {site} yet. Heron stopped waiting. The window stays with the owner until they hand it back, or for ten more minutes; Heron does not drive it before then.\nAddress: {shown}", reason.label()))
+        }
         Resume::HandedBack | Resume::MovedOn => {
             if resumed == Resume::MovedOn {
                 return_from_owner().await;
             }
             let how = if resumed == Resume::MovedOn { "The page moved on" } else { "The owner handed the browser back" };
             let limit = max_chars(args);
-            let page = with_browser(ctx, |b| Box::pin(async move { look(b, limit).await })).await.unwrap_or_default();
+            let page = with_browser(ctx, |b| Box::pin(async move { look_again(b, limit).await })).await.unwrap_or_default();
             Ok(format!("{how} after {}. Heron may drive the browser again. This approved nothing: actions still ask as before.\n\n{page}", reason.label()))
         }
     }
 }
 
-/// What the page says about the field, read just before the vault is.
-fn live_field_script(id: i64) -> String {
-    find_script(
-        id,
-        "const tag = el.tagName.toLowerCase(); \
-         const kind = el.type === 'password' ? 'password field' : ((tag === 'input' && !['submit', 'button', 'reset', 'image', 'checkbox', 'radio', 'hidden', 'file'].includes(el.type)) || tag === 'textarea' || el.isContentEditable) ? 'field' : tag; \
-         const doc = el.ownerDocument; \
-         const form = el.form; \
-         return JSON.stringify({ page: location.href, frame: doc && doc.location ? doc.location.href : '', top: window === window.top && doc === document, \
-           ancestors: location.ancestorOrigins ? location.ancestorOrigins.length : 0, kind, auto: el.getAttribute('autocomplete') || '', \
-           form_action: form && form.hasAttribute('action') ? form.action : '' });",
-    )
+const FILL_FIELD: &str = include_str!("browser/fill_field.js");
+
+/// Call `function` in a fresh isolated world of the page: it sees the page's elements, and the page's
+/// scripts cannot see or replace anything in it. If the page moves on, the call fails.
+async fn in_own_world(b: &Live, function: &str, arguments: Value) -> Result<Value> {
+    let tree = b.conn.call("Page.getFrameTree", json!({})).await?;
+    let frame = tree["frameTree"]["frame"]["id"].as_str().ok_or_else(|| anyhow!("the page is not ready"))?;
+    let world = b.conn.call("Page.createIsolatedWorld", json!({"frameId": frame, "worldName": "heron"})).await?;
+    let context = world["executionContextId"].as_i64().ok_or_else(|| anyhow!("the page is not ready"))?;
+    let arguments: Vec<Value> = arguments.as_array().into_iter().flatten().map(|v| json!({"value": v})).collect();
+    let answer = b.conn.call("Runtime.callFunctionOn", json!({"functionDeclaration": function, "executionContextId": context, "arguments": arguments, "returnByValue": true, "awaitPromise": true})).await?;
+    if answer.get("exceptionDetails").is_some() {
+        bail!("the page could not be filled in"); // its own words are not repeated: they may hold what was typed
+    }
+    Ok(answer["result"]["value"].clone())
 }
 
 /// The vault the broker reads. Tests count reads on a fake one.
-fn vault() -> &'static dyn crate::login_broker::Vault {
+fn vault(cfg: &Arc<Config>) -> Box<dyn crate::login_broker::Vault> {
     #[cfg(test)]
     {
-        &tests::FAKE_VAULT
+        let _ = cfg;
+        Box::new(&tests::FAKE_VAULT)
     }
     #[cfg(not(test))]
     {
-        &crate::login_broker::HostVault
+        Box::new(crate::login_broker::HostVault(cfg.clone()))
     }
 }
 
@@ -1182,33 +1303,37 @@ async fn fill_login(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let permit = take(ActionKind::Login, &target_of("browser_fill_login", args), ctx)?;
     permit.ensure(ActionKind::Login)?;
     let entry = broker::Registry::load(&ctx.cfg.home)?.get(&login).cloned();
-    let label = entry.as_ref().map(|e| e.label.clone()).unwrap_or_else(|| login.as_str().to_string());
+    // The page is asked before and after the vault, which can wait for the owner to unlock it: the browser is
+    // free meanwhile, so another conversation can use it.
+    let entry = Arc::new(entry);
+    let label = entry.as_ref().as_ref().map(|e| e.name_for_model(1)).unwrap_or_else(|| login.as_str().to_string());
     let limit = max_chars(args);
+    // 2. The live page, its frame, its form and the field, against the binding.
+    let (admitted, live) = with_browser(ctx, |b| {
+        let (entry, site) = (entry.clone(), site.clone());
+        Box::pin(async move { admitted_field(b, id, entry.as_ref().as_ref(), &site, field).await })
+    })
+    .await?;
+    // 3. The vault, in this process, only now.
+    let secret = tokio::task::spawn_blocking({
+        let (entry, site, cfg) = (entry.clone(), site.clone(), ctx.cfg.clone());
+        move || broker::unlock(entry.as_ref().as_ref(), &site, &live, field, &*vault(&cfg))
+    })
+    .await
+    .map_err(|_| anyhow!("the login lookup stopped. Nothing was typed."))?
+    .map_err(|e| anyhow!(e))?;
+    if field == crate::login_fill::LoginField::Password && secret.expose().chars().count() < sign_in::SHORTEST {
+        bail!("{}", sign_in::TOO_SHORT);
+    }
     with_browser(ctx, move |b| {
         Box::pin(async move {
             permit.ensure(ActionKind::Login)?;
-            if !b.tab.opened {
-                bail!("no page is open yet. Open one with browser_open first");
+            // A username is no secret, and hiding it would blank every later page that greets its owner.
+            if field == crate::login_fill::LoginField::Password {
+                typed_secrets().lock().unwrap_or_else(|e| e.into_inner()).remember(&secret);
             }
-            // 2. The live page, its frame, its form and the field, against the binding.
-            let raw = b.conn.eval(&live_field_script(id)).await?;
-            let raw = raw.as_str().unwrap_or("gone");
-            if raw == "gone" {
-                bail!("{GONE}");
-            }
-            let live: broker::LiveField = serde_json::from_str(raw).map_err(|_| anyhow!("the page did not describe the field"))?;
-            broker::admit(entry.as_ref(), &site, &live, field).map_err(|e| anyhow!("{e}"))?;
-            // 3. The vault, in this process, only now.
-            let secret = tokio::task::spawn_blocking({
-                let (site, live) = (site.clone(), live.clone());
-                move || broker::unlock(entry.as_ref(), &site, &live, field, vault())
-            })
-            .await
-            .map_err(|_| anyhow!("the login lookup stopped. Nothing was typed."))?
-            .map_err(|e| anyhow!(e))?;
-            typed_secrets().lock().unwrap_or_else(|e| e.into_inner()).remember(&secret);
-            // 4. Type, after one last check that the page has not moved since step 2.
-            let typed = type_secret(b, id, &site, &secret, limit).await;
+            // 4. Type, in one step with a check that the page is still what was admitted in step 2.
+            let typed = type_secret(b, id, &admitted, &secret, limit).await;
             typed.map_err(|e| anyhow!("{}", scrub(&broker::redact(&format!("{e:#}"), &secret))))
                 .map(|page| crate::login_fill::filled_note(&label, site.as_str(), field, &scrub(&page), secret.expose()))
         })
@@ -1216,22 +1341,34 @@ async fn fill_login(args: &Value, ctx: &ToolCtx) -> Result<String> {
     .await
 }
 
-async fn type_secret(b: &mut Live, id: i64, site: &crate::login_broker::Origin, secret: &crate::login_broker::Secret, limit: usize) -> Result<String> {
-    let origin = serde_json::to_string(site.as_str())?;
-    let ready = b
-        .conn
-        .eval(&find_script(
-            id,
-            &format!("if (location.origin !== {origin} || window !== window.top) return 'moved'; el.setAttribute('data-heron-filled', '1'); el.scrollIntoView({{block: 'center'}}); el.focus(); if (el.select) el.select(); return document.activeElement === el ? 'ready' : 'unfocused';"),
-        ))
-        .await?;
-    match ready.as_str().unwrap_or("gone") {
-        "ready" => {}
+/// What the page says about field `id`, when the login may be typed there: as it said it, and read.
+async fn admitted_field(b: &mut Live, id: i64, entry: Option<&crate::login_broker::LoginEntry>, site: &crate::login_broker::Origin, field: crate::login_fill::LoginField) -> Result<(String, crate::login_broker::LiveField)> {
+    if !b.tab.opened {
+        bail!("no page is open yet. Open one with browser_open first");
+    }
+    let raw = in_own_world(b, FILL_FIELD, json!([id, null, ""])).await?;
+    let raw = raw.as_str().unwrap_or("gone").to_string();
+    if raw == "gone" {
+        bail!("{GONE}");
+    }
+    let live = serde_json::from_str(&raw).map_err(|_| anyhow!("the page did not describe the field"))?;
+    crate::login_broker::admit(entry, site, &live, field).map_err(|e| anyhow!("{e}"))?;
+    Ok((raw, live))
+}
+
+async fn type_secret(b: &mut Live, id: i64, admitted: &str, secret: &crate::login_broker::Secret, limit: usize) -> Result<String> {
+    refuse_while_owner()?;
+    if !b.tab.opened {
+        bail!("{GONE}");
+    }
+    let done = in_own_world(b, FILL_FIELD, json!([id, admitted, secret.expose()])).await?;
+    match done.as_str().unwrap_or("gone") {
+        "typed" => {}
         "moved" => bail!("{}", crate::login_broker::Refusal::PageMoved),
         "unfocused" => bail!("The field could not be selected, so nothing was typed."),
+        "ignored" => bail!("The page did not take what Heron filled in. The owner can sign in themselves (browser_handoff)."),
         _ => bail!("{GONE}"),
     }
-    b.conn.call("Input.insertText", json!({"text": secret.expose()})).await?;
     settle(b).await?;
     look(b, limit).await
 }
@@ -1239,9 +1376,63 @@ async fn type_secret(b: &mut Live, id: i64, site: &crate::login_broker::Origin, 
 #[cfg(test)]
 mod tests {
     /// The page list is process-wide. These tests must not replace it under each other.
-    fn hold_page() -> std::sync::MutexGuard<'static, ()> {
+    pub(super) fn hold_page() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
         LOCK.get_or_init(|| std::sync::Mutex::new(())).lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[test]
+    fn a_page_is_internal_by_its_address_or_by_who_answered() {
+        use super::{is_internal, landing};
+        use serde_json::json;
+        let url = |u: &str| url::Url::parse(u).unwrap();
+        let at = |ip: &str, port: u16| Some((ip.parse().unwrap(), port));
+        assert!(is_internal(&url("http://192.168.1.4/"), None) && is_internal(&url("http://router.example/"), at("192.168.1.4", 80)));
+        assert!(is_internal(&url("https://x.example/"), at("::1", 443)) && is_internal(&url("http://x.example:8080/"), at("127.0.0.1", 8080)));
+        assert!(!is_internal(&url("https://x.example/"), at("93.184.216.34", 443)) && !is_internal(&url("https://x.example/"), None));
+        assert!(!is_internal(&url("https://x.example/"), at("127.0.0.1", 7890)), "a proxy on this computer");
+
+        let mut event = json!({"method": "Network.responseReceived", "sessionId": "tab", "params": {"type": "Document", "requestId": "1", "loaderId": "1", "response": {"remoteIPAddress": "[::1]", "remotePort": 80}}});
+        assert_eq!(landing(&event), Some(("tab".into(), at("::1", 80))));
+        event["params"]["response"] = json!({});
+        assert_eq!(landing(&event), Some(("tab".into(), None)));
+        event["params"]["requestId"] = "2".into();
+        assert_eq!(landing(&event), None, "a request of the page");
+    }
+
+    /// With a real browser, when HERON_TEST_BROWSER names one: who answered is known, a page that answers from
+    /// this computer is closed whatever its name, and a closed tab or browser is replaced.
+    #[tokio::test]
+    async fn a_real_browser_reports_who_answered_and_recovers() {
+        use super::*;
+        let Some(program) = std::env::var("HERON_TEST_BROWSER").ok().filter(|b| b != "1") else { return };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, axum::Router::new().route("/", axum::routing::get(|| async { axum::response::Html("<p>Router settings</p>") }))).await });
+        let dir = tempfile::tempdir().unwrap();
+        let (conn, child) = launch(Path::new(&program), dir.path(), true, &["--host-resolver-rules=MAP public.example 127.0.0.1".into()]).await.unwrap();
+        let mut b = attach(conn, Some(child), dir.path().into()).await.unwrap();
+        b.ready_for("a").await.unwrap();
+        let refused = navigate(&mut b, &url::Url::parse(&format!("http://public.example:{port}/")).unwrap()).await.unwrap_err().to_string();
+        assert!(refused.contains("local/internal address (public.example)"), "{refused}");
+        assert_eq!(b.conn.landed.lock().unwrap().get(&b.tab.page), Some(&("127.0.0.1".parse().unwrap(), port)));
+
+        let closed = b.tab.target_id.clone();
+        b.conn.call("Target.closeTarget", json!({"targetId": &closed})).await.unwrap();
+        while b.has_tab(&closed).await.unwrap() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        b.ready_for("a").await.unwrap();
+        assert!(b.tab.target_id != closed && !b.tab.opened && b.conn.eval("1 + 1").await.unwrap() == 2, "a new tab");
+
+        b.child.as_mut().unwrap().start_kill().unwrap();
+        let began = Instant::now();
+        while b.alive() {
+            assert!(began.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let mut guard = Some(b);
+        assert!(still_open(&mut guard).is_none() && guard.is_none());
     }
 
     #[test]

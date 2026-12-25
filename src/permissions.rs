@@ -210,7 +210,7 @@ impl Mode {
         }
     }
 
-    fn rank(self) -> u8 {
+    pub(crate) fn rank(self) -> u8 {
         match self {
             Mode::ReadOnly => 0,
             Mode::Ask => 1,
@@ -652,7 +652,12 @@ impl Policy {
             return Verdict::Ask;
         }
         // 6a. The owner approves every change to Heron's own persona, in every mode (D4).
-        if tool == "update_persona" {
+        //     So does a change of settings that gives Heron more room (`own_settings::loosens`).
+        if tool == "update_persona" || (tool == crate::own_settings::TOOL && effect == Effect::Privileged) {
+            return Verdict::Ask;
+        }
+        // The same goes for building and running a change to Heron's own code.
+        if tool == "request_evolution" && effect == Effect::Privileged {
             return Verdict::Ask;
         }
         // 6b. Operating another app. A permit names the apps and the goal; it is not an allow
@@ -1110,6 +1115,9 @@ fn sensitive_path() -> &'static Regex {
             r"|(^|/)\.(bash|zsh|sh|python|node_repl|psql|mysql|sqlite)_history$|(^|/)\.lesshst$",
             r"|(^|/)\.zsh_sessions(/|$)|(^|/)\.local/share/fish/fish_history$",
             r"|(^|/)(Login Data|Login Data For Account|Cookies|Web Data)(-journal)?$",
+            // Password exports, as browsers and password managers name them.
+            r"|(^|/)[^/]*passwords?[^/]*\.csv$|(^|/)logins\.csv$|\.1pux$",
+            r"|(^|/)[^/]*(bitwarden|lastpass|dashlane|nordpass|proton ?pass|keepass|1password)[^/]*\.(csv|json|zip)$",
             // Signing certificates and their keys (packaging/macos/developer-id.sh, make-signing-cert.sh).
             r"|\.(p8|p12|pfx)$|(^|/)\.?heron-signing(/|$)",
         ))
@@ -1208,6 +1216,8 @@ impl ReadRoots {
         let mut env: Vec<(String, String)> = config_dir_vars().iter().filter_map(|v| std::env::var(v).ok().map(|value| (v.to_string(), value))).collect();
         // A turn on a model account keeps the other logins' folders refused too.
         env.extend(cfg.llm.other_config_dirs.iter().map(|d| (String::new(), crate::cli_llm::normalize_config_dir(d.trim()))));
+        // Nor may any tool read a server's vault key.
+        env.extend(crate::file_vault::key_folder().map(|d| (String::new(), d.to_string_lossy().into_owned())));
         let key: RootsKey = (cfg.home.clone(), cfg.llm.cli_config_dir.clone(), env);
         static CACHE: OnceLock<Mutex<HashMap<RootsKey, Arc<ReadRoots>>>> = OnceLock::new();
         let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
@@ -1415,6 +1425,8 @@ pub fn heron_homes(cfg: &Config) -> Vec<PathBuf> {
     if !homes.contains(&default) {
         homes.push(default);
     }
+    // A server's vault key is as private as Heron's folder.
+    homes.extend(crate::file_vault::key_folder());
     homes
 }
 

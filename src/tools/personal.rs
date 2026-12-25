@@ -2,9 +2,11 @@
 //! These only touch Heron's own local database, so they never need approval.
 
 use super::{arg_str, opt_f64, opt_i64, opt_str, schema, FnTool, ToolCtx};
+use crate::changes;
 use crate::memory::{SaveOutcome, Standing};
 use crate::permissions::Effect;
 use crate::schedule::parse_when;
+use crate::store::RowTable;
 use crate::util::fmt_ts;
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
@@ -52,8 +54,10 @@ async fn remember(args: &Value, ctx: &ToolCtx) -> Result<String> {
     // A fact saved after outside content was read may have come from that content, so it is kept as
     // unconfirmed: usable when relevant, never part of what Heron takes as settled about the user.
     let source = if ctx.tainted.load(std::sync::atomic::Ordering::SeqCst) { "outside" } else { "agent" };
+    let newest = ctx.store.newest_memory_id()?;
     let saved = ctx.memory.save_detailed(content, kind, opt_str(args, "tags").unwrap_or(""), opt_f64(args, "importance").unwrap_or(0.6), source, replaces).await?;
     let (out, id) = (&saved.outcome, saved.outcome.id());
+    changes::note_memory(&ctx.store, newest, id, matches!(out, SaveOutcome::Updated(_)) && saved.standing != Standing::AlreadyUnconfirmed);
     // Kept unconfirmed because something similar came from outside: say so, never "remembered".
     const WHY: &str = "something similar came from outside (email, documents or other outside content), so it is not yet part of what I take as settled";
     match saved.standing {
@@ -157,13 +161,25 @@ pub(crate) fn watch_page(store: &crate::store::Store, args: &Value) -> Result<St
     .into())
 }
 
+/// The due date a task tool was given, as a date the list can sort. Loose words ("next friday")
+/// are turned into one; what cannot be is refused, so no task is kept with a date that never comes.
+fn said_due(args: &Value) -> Result<Option<String>> {
+    match args.get("due").and_then(Value::as_str).map(str::trim) {
+        None => Ok(None),
+        Some("") => Ok(Some(String::new())),
+        Some(said) => crate::schedule::due_date(said, chrono::Local::now()).map(Some),
+    }
+}
+
 async fn task_add(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let title = arg_str(args, "title")?;
-    let id = ctx.store.add_task_from(title, opt_str(args, "notes").unwrap_or(""), opt_i64(args, "priority").unwrap_or(2).clamp(1, 3), opt_str(args, "due"), ctx.tainted.load(std::sync::atomic::Ordering::SeqCst))?;
+    let due = said_due(args)?.filter(|due| !due.is_empty());
+    let id = ctx.store.add_task_from(title, opt_str(args, "notes").unwrap_or(""), opt_i64(args, "priority").unwrap_or(2).clamp(1, 3), due.as_deref(), ctx.tainted.load(std::sync::atomic::Ordering::SeqCst))?;
     let mine = opt_str(args, "owner") == Some("heron");
     if mine {
         ctx.store.set_task_owner(id, "heron")?;
     }
+    changes::note_row(&ctx.store, RowTable::Tasks, id, None);
     Ok(format!("added task #{id}: {title}{}", if mine { " (yours to handle)" } else { "" }))
 }
 
@@ -210,9 +226,12 @@ async fn task_list(args: &Value, ctx: &ToolCtx) -> Result<String> {
 
 async fn task_update(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let id = opt_i64(args, "id").ok_or_else(|| anyhow::anyhow!("missing task id"))?;
+    let before = ctx.store.row_json(RowTable::Tasks, id)?;
     if let Some(s) = opt_str(args, "status") {
         if s == "deleted" {
-            return Ok(match ctx.store.delete_task(id)? {
+            let deleted = ctx.store.delete_task(id)?;
+            changes::note_row(&ctx.store, RowTable::Tasks, id, before);
+            return Ok(match deleted {
                 Some(0) => format!("deleted task #{id}"),
                 Some(n) => format!("deleted task #{id} and {n} finished work plan(s)"),
                 None => format!("no task #{id}"),
@@ -222,11 +241,13 @@ async fn task_update(args: &Value, ctx: &ToolCtx) -> Result<String> {
             bail!("status must be open, in_progress, done or deleted");
         }
     }
-    let ok = ctx.store.update_task(id, opt_str(args, "title"), opt_str(args, "notes"), opt_str(args, "status"), opt_i64(args, "priority"), opt_str(args, "due"))?;
+    let due = said_due(args)?;
+    let ok = ctx.store.update_task(id, opt_str(args, "title"), opt_str(args, "notes"), opt_str(args, "status"), opt_i64(args, "priority").map(|p| p.clamp(1, 3)), due.as_deref())?;
     let reworded = opt_str(args, "title").is_some() || opt_str(args, "notes").is_some();
     if ok && reworded && ctx.tainted.load(std::sync::atomic::Ordering::SeqCst) {
         ctx.store.set_task_outside(id, true)?;
     }
+    changes::note_row(&ctx.store, RowTable::Tasks, id, before);
     Ok(if ok { format!("updated task #{id}") } else { format!("no task #{id}") })
 }
 
@@ -237,13 +258,18 @@ async fn schedule_add(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let quiet = crate::tools::opt_bool(args, "only_if_needed");
     // Jobs created by the agent never carry extra permissions: only the user can grant those (in the app).
     if let Some(trigger) = crate::schedule::parse_trigger(when_text) {
+        if let Some(why) = crate::sources::trigger_problem(&ctx.cfg, &ctx.store, &trigger) {
+            anyhow::bail!("this job would never start. {why}");
+        }
         let id = ctx.store.add_trigger(&name, &trigger, prompt, "")?;
-        ctx.store.set_schedule_quiet(id, quiet)?;
+        ctx.store.finish_or_remove_schedule(id, ctx.store.set_schedule_quiet(id, quiet))?;
+        changes::note_row(&ctx.store, RowTable::Schedules, id, None);
         return Ok(format!("set up #{id} '{name}': {}. It is checked while Heron is running (files within a minute, email about every half hour).", crate::schedule::describe_trigger(&trigger)));
     }
     let when = parse_when(when_text, chrono::Local::now())?;
     let id = ctx.store.add_schedule(&name, &when.cron, prompt, when.next_run, "")?;
-    ctx.store.set_schedule_quiet(id, quiet)?;
+    ctx.store.finish_or_remove_schedule(id, ctx.store.set_schedule_quiet(id, quiet))?;
+    changes::note_row(&ctx.store, RowTable::Schedules, id, None);
     Ok(format!(
         "scheduled #{id} '{name}' — {} at {}. It runs when `heron serve` or `heron daemon` is running.",
         if when.cron.is_empty() { "one time".to_string() } else { format!("recurring ({})", when.cron) },
@@ -274,7 +300,10 @@ async fn schedule_list(_args: &Value, ctx: &ToolCtx) -> Result<String> {
 
 async fn schedule_remove(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let id = opt_i64(args, "id").ok_or_else(|| anyhow::anyhow!("missing schedule id"))?;
-    Ok(if ctx.store.remove_schedule(id)? { format!("removed schedule #{id}") } else { format!("no schedule #{id}") })
+    let before = ctx.store.row_json(RowTable::Schedules, id)?;
+    let removed = ctx.store.remove_schedule(id)?;
+    changes::note_row(&ctx.store, RowTable::Schedules, id, before);
+    Ok(if removed { format!("removed schedule #{id}") } else { format!("no schedule #{id}") })
 }
 
 async fn search_sessions(args: &Value, ctx: &ToolCtx) -> Result<String> {
@@ -316,6 +345,7 @@ async fn save_automation(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::Config, &crate::capability_gate::target_of("save_automation", args), ctx)?;
     permit.ensure(crate::capability_gate::ActionKind::Config)?;
     let (name, when_text, workflow, opts) = automation_from(args)?;
+    let steps = opts.store_with(&workflow)?;
     // Like any job the agent creates, it starts with no extra permissions; the user grants those in the app.
     let (id, runs) = match crate::schedule::parse_trigger(&when_text) {
         Some(trigger) => (ctx.store.add_trigger(&name, &trigger, "automation", "")?, crate::schedule::describe_trigger(&trigger)),
@@ -324,7 +354,8 @@ async fn save_automation(args: &Value, ctx: &ToolCtx) -> Result<String> {
             (ctx.store.add_schedule(&name, &when.cron, "automation", when.next_run, "")?, format!("next at {}", fmt_ts(when.next_run)))
         }
     };
-    ctx.store.set_schedule_workflow(id, &opts.store_with(&workflow)?)?;
+    ctx.store.finish_or_remove_schedule(id, ctx.store.set_schedule_workflow(id, &steps))?;
+    changes::note_row(&ctx.store, RowTable::Schedules, id, None);
     Ok(format!(
         "saved automation #{id} '{name}' ({runs}). {} Steps that change files or run commands will wait for the user's approval unless they allow them for this automation under Reminders.",
         if workflow.uses_model() { "It calls the AI model in some steps." } else { "It runs without the AI model." }
@@ -362,7 +393,11 @@ async fn update_persona(args: &Value, ctx: &ToolCtx) -> Result<String> {
     }
     // Only a conversation the owner typed, with no outside content in it, can change the character
     // (heron-animated-personas.md §5.4): refused here, in code, even after an approval.
+    let was = crate::persona::ensure_current(&ctx.cfg, &ctx.store)?.id;
     let v = crate::persona::apply(&ctx.cfg, &ctx.store, &change, crate::persona::Cause::Explicit, crate::persona::Requester::from_tool(ctx))?;
+    if v.id != was {
+        changes::note(&ctx.store, changes::Back::Character { before: was, left: v.id });
+    }
     Ok(format!("updated (version {}). The new character applies from the next message on. The user can review, compare or reset it under Settings.", v.id))
 }
 
@@ -370,7 +405,7 @@ async fn describe_self(_: &Value, ctx: &ToolCtx) -> Result<String> {
     let req = crate::persona::Requester::from_tool(ctx);
     let private = req.tainted || !req.owner_typed || ctx.store.kv_get(&format!("tainted:{}", ctx.session_id)).is_some();
     let mode = ctx.store.live_policy().map(|p| p.mode().name());
-    let lines = crate::self_model::describe(&ctx.cfg, &ctx.store, crate::self_model::Ask { mode, session: Some(&ctx.session_id), private });
+    let lines = crate::self_model::describe(&ctx.cfg, &ctx.store, crate::self_model::Ask { mode, session: Some(&ctx.session_id), private, from_phone: ctx.from_phone });
     Ok(crate::self_model::render(&lines))
 }
 
@@ -413,10 +448,13 @@ async fn save_skill(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let path = dir.join(format!("{name}.md"));
     let filename = path.file_name().ok_or_else(|| anyhow::anyhow!("invalid skill filename"))?;
     let existed = crate::skills::validate_entry_capacity(&dir, filename)?;
+    let before = if existed { Some(std::fs::read(&path)?) } else { None };
     let mut file = crate::skills::open_skill_for_write(&dir, filename, &root_metadata)?;
     use std::io::Write as _;
     file.write_all(text.as_bytes())?;
     file.sync_all()?;
+    let checkpoint = ctx.store.save_checkpoint(&ctx.session_id, &path.to_string_lossy(), before.as_deref(), Some(&crate::util::sha256_hex(text.as_bytes())))?;
+    changes::note_file(&ctx.store, checkpoint);
     Ok(format!("{} skill '{name}'. It is available from the next message on.", if existed { "updated" } else { "saved" }))
 }
 
@@ -509,7 +547,7 @@ pub fn tools() -> Vec<FnTool> {
         FnTool {
             name: "task_add",
             description: "Add a task to the user's to-do list.",
-            parameters: schema(json!({"title": {"type": "string"}, "notes": {"type": "string"}, "priority": {"type": "integer", "description": "1 high, 2 normal, 3 low"}, "due": {"type": "string", "description": "YYYY-MM-DD or YYYY-MM-DD HH:MM"}, "owner": {"type": "string", "enum": ["user", "heron"], "description": "heron = something you have taken on and will follow up yourself; user (default) = the user's own to-do"}}), &["title"]),
+            parameters: schema(json!({"title": {"type": "string"}, "notes": {"type": "string"}, "priority": {"type": "integer", "description": "1 high, 2 normal, 3 low"}, "due": {"type": "string", "description": "YYYY-MM-DD or YYYY-MM-DD HH:MM; \"tomorrow\", \"friday\" or \"in 3 days\" also work"}, "owner": {"type": "string", "enum": ["user", "heron"], "description": "heron = something you have taken on and will follow up yourself; user (default) = the user's own to-do"}}), &["title"]),
             summary: |a| field("title")(a),
             risk: state,
             detail: Some(|a, _| task_detail("Add task", a)),
@@ -677,7 +715,7 @@ pub fn tools() -> Vec<FnTool> {
         },
         FnTool {
             name: "describe_self",
-            description: "Report your own state from your records: permission mode, your character and tone version, whether this conversation holds outside content, what was refused recently, which hosts you contacted, and memories waiting for confirmation. Use it whenever the user asks what you can do, what you are allowed to do, how you have changed or what went wrong, and report only what it returns. Read-only.",
+            description: "Report what you are and where you run, from your records: which AI model and company answer, this computer, where the user is writing from, connected apps and devices, what is switched off, permission mode, your character and tone version, whether this conversation holds outside content, what was refused recently, which hosts you contacted, and memories waiting for confirmation. Use it whenever the user asks which model you are, what you can do, what you are allowed to do, what you are connected to, how you have changed or what went wrong, and report only what it returns. Read-only.",
             parameters: schema(json!({}), &[]),
             summary: |_| String::new(),
             risk: safe,

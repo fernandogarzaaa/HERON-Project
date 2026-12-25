@@ -7,6 +7,7 @@ public enum TalkBlock: Equatable, Sendable {
     case microphoneDenied
     case speechDenied
     case speechUnavailable
+    case noMicrophone
 
     public var message: String {
         switch self {
@@ -16,6 +17,8 @@ public enum TalkBlock: Equatable, Sendable {
             "Heron can't use speech recognition. Turn it on in System Settings. What you say is turned into text on this Mac."
         case .speechUnavailable:
             "Speech recognition on this Mac isn't available, so Talk stays off. Nothing was recorded."
+        case .noMicrophone:
+            "This Mac has no microphone connected. Connect one, then turn Talk on again."
         }
     }
 
@@ -25,7 +28,7 @@ public enum TalkBlock: Equatable, Sendable {
             URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
         case .speechDenied:
             URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition")
-        case .speechUnavailable:
+        case .speechUnavailable, .noMicrophone:
             nil
         }
     }
@@ -33,7 +36,7 @@ public enum TalkBlock: Equatable, Sendable {
     public var actionTitle: String? {
         switch self {
         case .microphoneDenied, .speechDenied: "System Settings"
-        case .speechUnavailable: nil
+        case .speechUnavailable, .noMicrophone: nil
         }
     }
 }
@@ -99,6 +102,9 @@ public final class VoiceStore {
     private let clock: @Sendable () -> Int64
     /// Host time Talk last heard a phrase end, or when it opened: the earliest the next phrase can have started.
     private var heardUntilMs: Int64?
+    /// The opening under way: macOS may be asking for the microphone. Only the latest one may open it.
+    private var opening: (id: Int, isCall: Bool)?
+    private var openings = 0
     /// On a call: the phrase the owner is in the middle of, as it grows.
     public var onWords: (@MainActor (String) -> Void)? {
         get { utterances.words }
@@ -144,9 +150,13 @@ public final class VoiceStore {
         microphoneIsOn && lastVerdict?.isOwner != true ? LiveVoiceSession.outsideContentLine : nil
     }
 
+    /// The echo canceller is off on purpose, to leave a headset at music quality: nothing went wrong.
+    public var sparesHeadset: Bool { echoProblem == SharedAudioEngine.headsetSpared }
+
     /// Said while Talk listens without the echo canceller: Heron's own voice reaches the microphone at full strength.
     public var echoLine: String? {
-        echoProblem.map { "Echo cancelling is off (\($0)), so Talk may hear Heron's own voice." }
+        if sparesHeadset { return "Heron listens through the Mac's own microphone, so your headset keeps its sound quality." }
+        return echoProblem.map { "Echo cancelling is off (\($0)), so Talk may hear Heron's own voice." }
     }
 
     public func toggle() async {
@@ -155,11 +165,14 @@ public final class VoiceStore {
             end()
             return
         }
+        // Pressed again while it opens: it is opening already.
+        guard opening == nil else { return }
         await open(call: false)
     }
 
-    /// Opens the microphone for a call. Talk gives way to it. False when it could not, with the reason in `block`.
+    /// Opens the microphone for a call. Talk gives way to it, also while it is still opening. False when it could not, with the reason in `block`.
     public func startCall() async -> Bool {
+        guard opening?.isCall != true else { return false }
         if microphoneIsOn { end() }
         await open(call: true)
         return microphoneIsOn && isOnCall
@@ -179,8 +192,20 @@ public final class VoiceStore {
     }
 
     private func open(call: Bool) async {
+        openings += 1
+        let id = openings
+        opening = (id, call)
         onOpenChanged?(true)
-        switch await capture.prepare() {
+        watcher.start { [weak self] locked in
+            guard let self, locked, self.microphoneIsOn || self.opening != nil else { return }
+            self.onLocked?()
+            if self.microphoneIsOn || self.opening != nil { self.end() }
+        }
+        let readiness = await capture.prepare()
+        // A call took over, or the screen locked, while macOS was asking.
+        guard opening?.id == id else { return }
+        opening = nil
+        switch readiness {
         case .ready:
             do {
                 let utterances = utterances
@@ -194,19 +219,14 @@ public final class VoiceStore {
                     try capture.start(onUtterance: hear)
                 }
                 isOnCall = call
-                _ = session.toggle()
-                microphoneIsOn = session.isOpen
+                if !session.isOpen { _ = session.toggle() }
+                microphoneIsOn = true
                 heardUntilMs = clock()
                 echoProblem = capture.echoCancellationProblem
                 block = nil
-                watcher.start { [weak self] locked in
-                    guard let self, locked, self.microphoneIsOn else { return }
-                    self.onLocked?()
-                    if self.microphoneIsOn { self.end() }
-                }
             } catch {
                 end()
-                block = .speechUnavailable
+                block = error as? VoiceSessionError == .noMicrophone ? .noMicrophone : .speechUnavailable
             }
         case .microphoneDenied:
             end()
@@ -270,6 +290,7 @@ public final class VoiceStore {
     }
 
     private func end() {
+        opening = nil
         watcher.stop()
         capture.stop()
         if session.isOpen { _ = session.toggle() }

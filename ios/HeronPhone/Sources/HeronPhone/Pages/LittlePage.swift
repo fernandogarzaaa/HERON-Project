@@ -47,7 +47,7 @@ public struct PageReading: Decodable, Equatable, Sendable {
     public var artifact: LittlePage
     /// Markdown for a document, a table for a tracker, and for a page the whole document, made safe by the computer.
     public var content: String
-    /// Where the links of a page go. The page itself only says `#link-0`, `#link-1`.
+    /// Where the links of a page go. The page itself only says `heron-page-link:0`, `heron-page-link:1`.
     public var links: [String]
 
     public init(artifact: LittlePage, content: String, links: [String] = []) { (self.artifact, self.content, self.links) = (artifact, content, links) }

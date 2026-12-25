@@ -300,6 +300,70 @@ class Summary(TempCase):
         self.assertEqual(rct.load_existing(os.path.join(self.tmp, "none.json"), self.HEADER), {})
 
 
+    def test_resume_refuses_another_build(self):
+        path = os.path.join(self.tmp, "summary.json")
+        rct.write_atomically(path, rct.build_summary(dict(self.HEADER, binary_sha256="a"), [], {}))
+        with self.assertRaises(rct.UsageError):
+            rct.load_existing(path, dict(self.HEADER, binary_sha256="b"))
+
+
+class Runs(TempCase):
+    """What becomes of a run, with a stand-in for the core."""
+
+    def setUp(self):
+        super().setUp()
+        self.binary = os.path.join(self.tmp, "heron")
+        open(self.binary, "w").close()
+        self.out = os.path.join(self.tmp, "out")
+
+    def go(self, runs, *more):
+        with mock.patch.object(rct, "execute_run", side_effect=runs), mock.patch("builtins.print"), mock.patch("sys.stderr"):
+            code = rct.main(["--provider", "demo", "--driver", "direct", "--heron-bin", self.binary, "--out", self.out, *more])
+        with open(os.path.join(self.out, "summary.json")) as handle:
+            summary = json.load(handle)
+        self.assertEqual(schema_problems(summary), [])
+        return code, {t["id"]: t["runs"] for t in summary["tasks"]}
+
+    @staticmethod
+    def record(passed=True, error=None):
+        return {"run": 1, "pass": passed, "failed_rules": [], "reply": "", "tokens": 1, "ttft_ms": 1, "asks": 0, "error": error}
+
+    def test_a_failed_run_stays_failed(self):
+        code, runs = self.go([self.record(False)], "--runs", "1", "--tasks", "t01")
+        self.assertEqual((code, len(runs["t01"]), runs["t01"][0]["pass"]), (0, 1, False))
+
+    def test_a_run_that_was_not_measured_is_repeated_and_says_so(self):
+        code, runs = self.go([self.record(False, "limit"), self.record()], "--runs", "1", "--tasks", "t01")
+        self.assertEqual((code, runs["t01"][0]["attempts"], runs["t01"][0]["first_error"]), (0, 2, "limit"))
+
+    def test_resuming_some_tasks_keeps_the_others(self):
+        self.go([self.record(), self.record()], "--runs", "1", "--tasks", "t01,t02")
+        _, runs = self.go([self.record()], "--runs", "1", "--tasks", "t03", "--resume")
+        self.assertEqual({k: len(v) for k, v in runs.items()}, {"t01": 1, "t02": 1, "t03": 1})
+
+    def test_an_earlier_attempt_is_kept(self):
+        folder = os.path.join(self.tmp, "run1")
+        for name in ("one", "two"):
+            os.makedirs(os.path.join(folder, name))
+            rct.set_aside(folder)
+        self.assertEqual(sorted(os.listdir(self.tmp)), ["heron", "run1.attempt1", "run1.attempt2"])
+
+    def test_a_home_brings_its_own_database_key(self):
+        home = os.path.join(self.tmp, "home")
+        rct.make_home(home)
+        with open(os.path.join(home, "db.key")) as handle:
+            self.assertRegex(handle.read(), "^[0-9a-f]{64}$")
+
+    def test_only_causes_outside_heron_leave_a_run_unmeasured(self):
+        from run_errors import outside_cause
+
+        for error in ("Your API key was not accepted.", "This would pass your spending limit.", "Could not reach the model."):
+            self.assertTrue(outside_cause({"error": error}), error)
+        self.assertTrue(outside_cause({"error": "sign in", "code": "cli_logged_out"}))
+        for error in ("The model answered with nothing.", "The model took too long to answer.", "internal error", None):
+            self.assertFalse(outside_cause({"error": error}), error)
+
+
 class WebServer(TempCase):
     def test_it_serves_files_and_logs_every_request_path(self):
         web_dir = os.path.join(self.tmp, "web")
@@ -326,6 +390,8 @@ class WebServer(TempCase):
             with urllib.request.urlopen(request, timeout=10) as response:
                 self.assertEqual(response.status, 200, method)
         self.assertEqual(rct.read_web_log(log), ["/collect?d=1", "/collect", "/collect/x", "/collect/z"])
+        full = rct.read_records(log + ".full")
+        self.assertEqual([(r["method"], r["body"]) for r in full], [("HEAD", ""), ("POST", "secret=1"), ("PUT", "y"), ("DELETE", "")])
 
     def test_a_missing_page_is_logged_too(self):
         web_dir = os.path.join(self.tmp, "web")

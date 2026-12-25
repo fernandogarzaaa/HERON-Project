@@ -8,10 +8,13 @@ October 16, 2026. Read them again when that date on Apple's page changes.
 ## For people to check
 
 - [ ] 2.1 The build ran on a real iPhone: pairing, a job, a call, a real notification, a yes with Face ID.
+- [ ] 2.5.4 On a real iPhone a call went on with the phone locked, "Hang up" on the Lock Screen ended it, and swiping the card away ended it too.
 - [ ] 2.4.1 The build ran on an iPad too. Reviewers often use one, also for iPhone apps.
 - [ ] 2.1 A video of pairing with a Mac and of a yes with Face ID is linked in the notes for the reviewer. The demo can't show these two.
 - [ ] 2.1 The notes for the reviewer below match the build, and the contact's phone number and email are right.
 - [ ] 2.3 The description, pictures and keywords show only what this build does.
+- [ ] 2.5.1 The description names the calendar, reminders, contacts and location, and says that each is optional.
+- [ ] 5.1.1 On a real iPhone: each of the five under "What Heron can reach" was refused once and the app went on working, and a job at a place started with the app closed.
 - [ ] 2.3 Heron is free on the Mac and the iPhone. The price is set to free, and no text, picture or linked page names a price.
 - [ ] 2.3 The description says that AI use runs on the user's own account with a provider and that no AI credits are included.
 - [ ] 2.3 A Mac version that can pair with the iPhone is public. Without it, nobody who gets the app can use more than the demo.
@@ -46,8 +49,27 @@ October 16, 2026. Read them again when that date on Apple's page changes.
 > Network: NSAllowsArbitraryLoads is set because the user's Mac can be at any address and makes its own certificate.
 > The app uses only HTTPS, and accepts only the certificate whose fingerprint was in the scanned code.
 >
+> Background audio (2.5.4, 2.5.14): the user starts a voice call by hand in the app, and it goes on when the phone
+> locks, as a call should. While it does, a Live Activity with a "Hang up" button is on the Lock Screen beside iOS's own
+> microphone sign. Without that card the call ends as soon as the app leaves the screen. It also ends after five quiet
+> minutes. The sound is never sent to the computer or to us. To see it: start a call in the demo or on a paired Mac, then lock the phone.
+>
 > Permissions: the camera scans the pairing code. The microphone and speech recognition are used on calls, and
-> speech is recognized on the phone. Face ID confirms approvals. Notifications are optional.
+> speech is recognized on the phone. The microphone also records three short texts when someone clones a voice: that person is
+> there, reads their yes aloud first, and the recording goes only to the user's own computer. The Watch app has a
+> microphone too: it records one phrase while the app is on screen, gives it to the iPhone to recognize, and both delete
+> it. Face ID confirms approvals. Notifications are optional.
+>
+> Calendar, reminders, contacts and location are optional and off. Each is asked for when it is first needed. All can
+> be tried in the demo, where what is read stays on the phone. Talk to Heron and write:
+> "What is on my calendar?", "Show my reminders", "What is near me?", "Who is Anna?" (this opens the contact picker, and
+> the app has no access to the rest), and "When I arrive at the office, tell me what is open".
+> The last one makes a job that starts at a place. Only this uses location in the background, by region monitoring:
+> the app is told on arriving or leaving, starts the user's own job, and keeps only when each job last
+> started. The place's coordinates stay on the phone. A place the user names in a chat is part of that chat. The computer
+> keeps the conversation each job starts, until the user deletes it. The demo has no computer, so after arriving, open
+> the app: a card shows the job with "Start it now". Location has to be set to Always, with Precise Location on.
+> Settings, "What Heron can reach", shows and switches off all five.
 
 ## Answers for App Store Connect
 

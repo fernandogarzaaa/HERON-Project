@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 const KEEP: usize = 100;
 const MAX_TITLE: usize = 200;
-const MAX_TRANSCRIPT: usize = 200_000;
+pub(crate) const MAX_TRANSCRIPT: usize = 200_000;
 const MAX_NOTES: usize = 20_000;
 const INDEX: &str = "meetings:order";
 
@@ -54,18 +54,41 @@ pub fn save(store: &Store, title: &str, transcript: &str) -> Result<Meeting> {
         notes: String::new(),
         saved_at: now_ts(),
     };
-    store.kv_set(&key(&id), &serde_json::to_string(&meeting)?)?;
-    let mut order = store
-        .kv_get(INDEX)
-        .unwrap_or_default()
-        .lines()
-        .map(str::to_string)
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>();
-    order.insert(0, id);
-    order.truncate(KEEP);
-    store.kv_set(INDEX, &order.join("\n"))?;
+    let text = serde_json::to_string(&meeting)?;
+    let mut order: Vec<String> = vec![];
+    let mut full = false;
+    // The list first, so a meeting being saved is never taken for a leftover.
+    store.kv_update(INDEX, |old| {
+        order = std::iter::once(id.clone()).chain(old.unwrap_or_default().lines().filter(|s| !s.is_empty()).map(str::to_string)).collect();
+        full = order.len() > KEEP;
+        order.truncate(KEEP);
+        order.join("\n")
+    })?;
+    store.kv_set(&key(&id), &text)?;
+    if full {
+        // What fell off the list goes for good, also what an older version left behind.
+        for (k, _) in store.kv_with_prefix("meeting:")? {
+            let Some(left) = k.strip_prefix("meeting:").filter(|l| is_id(l)) else { continue };
+            if !order.iter().any(|kept| kept == left) && !listed(store, left) {
+                store.delete_meeting(&k, left)?;
+            }
+        }
+    }
     Ok(meeting)
+}
+
+fn is_id(id: &str) -> bool {
+    id.len() == 12 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn listed(store: &Store, id: &str) -> bool {
+    store.kv_get(INDEX).unwrap_or_default().lines().any(|l| l == id)
+}
+
+/// Delete one meeting: its transcript and notes.
+pub fn remove(store: &Store, id: &str) -> Result<()> {
+    store.kv_update(INDEX, |old| old.unwrap_or_default().lines().filter(|l| *l != id).collect::<Vec<_>>().join("\n"))?;
+    store.delete_meeting(&key(id), id)
 }
 
 pub fn get(store: &Store, id: &str) -> Result<Option<Meeting>> {
@@ -99,6 +122,18 @@ pub fn save_notes(store: &Store, id: &str, notes: &str) -> Result<Meeting> {
     Ok(meeting)
 }
 
+/// Put earlier notes back, which may be none at all, only while they are still `left`. The write
+/// happens only if nothing about the meeting changed since it was read here.
+pub(crate) fn put_notes_back(store: &Store, id: &str, left: &str, notes: &str) -> Result<bool> {
+    let Some(text) = store.kv_read(&key(id))? else { return Ok(false) };
+    let mut meeting: Meeting = serde_json::from_str(&text)?;
+    if meeting.notes != left {
+        return Ok(false);
+    }
+    meeting.notes = notes.to_string();
+    store.kv_replace(&key(id), &text, &serde_json::to_string(&meeting)?)
+}
+
 /// The transcript and notes, wrapped so a model treats them as data.
 pub fn render(meeting: &Meeting) -> String {
     let body = format!(
@@ -125,7 +160,9 @@ async fn read_tool(args: &serde_json::Value, ctx: &ToolCtx) -> Result<String> {
 async fn notes_tool(args: &serde_json::Value, ctx: &ToolCtx) -> Result<String> {
     let id = arg_str(args, "id")?;
     let notes = arg_str(args, "notes")?;
-    save_notes(&ctx.store, id, notes)?;
+    let before = get(&ctx.store, id)?.map(|m| m.notes);
+    let saved = save_notes(&ctx.store, id, notes)?;
+    crate::changes::note(&ctx.store, crate::changes::Back::Notes { meeting: id.to_string(), before: before.unwrap_or_default(), left: saved.notes });
     Ok(format!(
         "Saved notes for meeting {id}. They are not tasks. Add a task only if the owner asks."
     ))
@@ -164,6 +201,24 @@ pub fn tools() -> Vec<FnTool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn meetings_past_the_limit_and_removed_ones_leave_nothing() {
+        let store = Store::in_memory().unwrap();
+        store.kv_set("meeting:0123456789ab", "left by an older version").unwrap();
+        store.kv_set("meeting:something else", "not ours").unwrap();
+        let first = save(&store, "First", "Sam: hello").unwrap();
+        for n in 1..KEEP {
+            save(&store, &format!("Call {n}"), "Sam: hello").unwrap();
+        }
+        assert!(get(&store, &first.id).unwrap().is_some());
+        let last = save(&store, "Last", "Sam: hello").unwrap();
+        assert!(get(&store, &first.id).unwrap().is_none());
+        assert_eq!(store.kv_with_prefix("meeting:").unwrap().len(), KEEP + 1, "the listed ones, and the key that is not ours");
+        remove(&store, &last.id).unwrap();
+        assert!(get(&store, &last.id).unwrap().is_none());
+        assert_eq!(list(&store, 500).unwrap().len(), KEEP - 1);
+    }
 
     #[test]
     fn a_saved_transcript_is_outside_content_and_creates_no_tasks() {

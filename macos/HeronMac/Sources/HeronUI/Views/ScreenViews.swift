@@ -202,7 +202,7 @@ struct TodayView: View {
     private func finish(_ task: DueTask) async {
         guard await model.finishDueTask(task.id) else { await model.today.load(); return }
         if !reduceMotion {
-            withAnimation(Motion.std) { _ = finished.insert(task.id) }
+            withAnimation(Motion.spring) { _ = finished.insert(task.id) }
             lake.catchFish()
             try? await Task.sleep(for: .seconds(1))
         }
@@ -231,6 +231,11 @@ struct InboxView: View {
                     .disabled(inbox.unreadCount == 0)
             }
             .padding(.horizontal, Spacing.s4).padding(.vertical, Spacing.s2)
+            if let problem = inbox.approvals.error ?? inbox.readError {
+                Text(problem).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Spacing.s4).padding(.bottom, Spacing.s2)
+            }
             Rectangle().fill(theme.hairline).frame(height: 1)
             if inbox.isEmpty && !inbox.loadState.isLoading {
                 EmptyStateView(title: "Nothing waiting for you",
@@ -302,7 +307,7 @@ struct InboxView: View {
             if let p = inbox.approvals.parked.first(where: { $0.id == id }) { HScroll { parkedDetail(p) } } else { placeholder }
         case .live(let id):
             if let r = inbox.approvals.live.first(where: { $0.id == id }) {
-                ApprovalSheetView(request: r, avatarStyle: model.preferences.avatarStyle, agentName: model.agentName) { decision in
+                ApprovalSheetView(request: r, avatarStyle: model.preferences.avatarStyle, agentName: model.agentName, passwords: model.passwords) { decision in
                     Task { await inbox.approvals.answer(r, decision) }
                 }.padding(Spacing.s6)
             } else { placeholder }
@@ -432,7 +437,10 @@ struct MemoryView: View {
                     Button("Undo") { Task { await memory.undoForget() } }.buttonStyle(HButtonStyle(.link))
                 }
                 .padding(Spacing.s3).background(theme.raised).transition(.opacity)
-                .task(id: m.id) { try? await Task.sleep(for: .seconds(5)); memory.clearUndo() }
+                .task(id: [m.id, memory.failedUndos]) {
+                    do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                    memory.clearUndo()
+                }
             }
         }
     }
@@ -493,6 +501,9 @@ struct MemoryView: View {
                 }
             } else {
                 Text(m.content).foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
+                if checking, let old = m.corrects {
+                    Text("Confirming replaces “\(old)”").font(HeronFont.sub).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                }
                 HStack(spacing: Spacing.s2) {
                     if checking { HTag("Not used until you confirm", tone: .waiting) }
                     Text(sourceLine(m, checking: checking)).font(HeronFont.sub).foregroundStyle(theme.ink3)
@@ -540,6 +551,9 @@ struct TasksView: View {
                                              actionTitle: "Add a task") { Task { await tasks.add() } }) {
             let now = Date()
             VStack(alignment: .leading, spacing: Spacing.s5) {
+                if let problem = tasks.actionError {
+                    Text(problem).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                }
                 VStack(alignment: .leading, spacing: Spacing.s2) {
                     SectionLabel("Yours")
                     RowGroup {
@@ -660,6 +674,9 @@ struct SchedulesView: View {
             VStack(alignment: .leading, spacing: Spacing.s5) {
                 Text("Things Heron does at a set time or when something happens, while Heron is running. Scheduled runs can read and search, and change nothing unless you allow more.")
                     .foregroundStyle(theme.ink2)
+                if let problem = schedules.actionError {
+                    Text(problem).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                }
                 group("Active", schedules.active)
                 group("Held", schedules.held)
             }
@@ -834,7 +851,21 @@ struct ActivityView: View {
             }
             .padding(.horizontal, Spacing.s4).padding(.vertical, Spacing.s2)
             Rectangle().fill(theme.hairline).frame(height: 1)
-            ScreenScaffold(loading: activity.loadState.isLoading, failure: activity.loadState.failureText, isEmpty: activity.isEmpty,
+            if activity.filter == .changes {
+                ChangesTimeline(store: model.changes)
+                    .task(id: activity.generation) { await model.changes.load() }
+            } else {
+                actions
+            }
+        }
+        .task(id: activity.generation) { await activity.load() }
+        .sheet(isPresented: $showsAskRules) {
+            AskRulesSheet(store: model.askRules, onDone: { showsAskRules = false })
+        }
+    }
+
+    private var actions: some View {
+            ScreenScaffold(loading: activity.loadState.isLoading, failure: activity.failure, isEmpty: activity.isEmpty,
                            empty: emptyState) {
                 VStack(alignment: .leading, spacing: 0) {
                     if activity.filter == .network {
@@ -853,11 +884,6 @@ struct ActivityView: View {
                     }
                 }
             }
-            .task(id: activity.generation) { await activity.load() }
-        }
-        .sheet(isPresented: $showsAskRules) {
-            AskRulesSheet(store: model.askRules, onDone: { showsAskRules = false })
-        }
     }
 
     private var emptyState: EmptyStateView {

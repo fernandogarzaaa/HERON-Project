@@ -192,9 +192,11 @@ pub(super) fn assemble(writer: Connection, path: Option<PathBuf>, readers: Vec<C
         }),
         path,
         live_policy: Default::default(),
+        live_app: Default::default(),
         embed_generation: caches.generation,
         embed_cache: caches.vectors,
         hash_cache: caches.hashes,
+        sealer: Default::default(),
     }
 }
 

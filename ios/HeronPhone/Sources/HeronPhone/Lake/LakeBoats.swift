@@ -61,14 +61,15 @@ final class LakeBoats {
         return new
     }
 
-    func step(_ dt: Float, time: Float, water: Float, still: Bool) {
+    /// Where the place has only a pool, the boat outside it lies on the ground and does not rock.
+    func step(_ dt: Float, time: Float, water: Float, still: Bool, dry: Bool) {
         for i in hulls.indices {
             let isHere = hulls[i].boat != nil, node = hulls[i].node
             hulls[i].shown = still ? (isHere ? 1 : 0) : min(1, max(0, hulls[i].shown + (isHere ? dt : -dt) * 1.8))
             let shown = hulls[i].shown
             if node.isHidden != (shown == 0) { node.isHidden = shown == 0 }
             guard shown > 0 else { continue }
-            let place = Self.slots[i], t = still ? 0 : time + Float(i) * 2.1
+            let place = Self.slots[i], t = still || (dry && place.at.y < -2) ? 0 : time + Float(i) * 2.1
             // It comes up a little too far and settles.
             let size = shown * (1 + 0.35 * sin(shown * .pi))
             node.simdScale = SIMD3(repeating: size)

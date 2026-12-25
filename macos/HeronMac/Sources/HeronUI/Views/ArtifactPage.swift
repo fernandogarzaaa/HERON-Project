@@ -84,7 +84,7 @@ final class ArtifactPageGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
     static func answer(to url: URL?, clicked: Bool, isMainFrame: Bool, hasLoaded: Bool) -> Answer {
         let address = url?.absoluteString ?? ""
         if !hasLoaded { return address == "about:blank" && isMainFrame && !clicked ? .load : .refuse }
-        let prefix = "about:blank#link-"
+        let prefix = "heron-page-link:"
         if clicked, address.hasPrefix(prefix), let link = Int(address.dropFirst(prefix.count)), link >= 0 { return .ask(link: link) }
         return .refuse
     }

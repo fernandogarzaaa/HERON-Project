@@ -321,7 +321,12 @@ fn draw(st: &super::ServerState, about: &About) -> std::result::Result<Drawn, su
     if !as_written(&call.tool) || !as_written(&who) {
         return Err(at_the_mac("The phone can't show all of this."));
     }
-    let warnings = warnings(&call, &now, again);
+    let mut warnings = warnings(&call, &now, again);
+    if crate::login_broker::TOOLS.contains(&call.tool.as_str()) {
+        let id = call.args["login"].as_str().and_then(|id| crate::login_broker::LoginRef::parse(id).ok());
+        let account = id.and_then(|id| crate::login_vault::account(&st.app.cfg(), &id)).filter(|a| as_written(a));
+        warnings.push(account.map_or_else(|| "Heron can't tell which account this login is for.".into(), |a| format!("The account is {a}.")));
+    }
     Ok(Drawn { call, now, row, folder, target: target.flatten(), who, says, text, warnings })
 }
 
@@ -372,11 +377,14 @@ fn warnings(call: &AskedCall, now: &CallNow, again: bool) -> Vec<String> {
     if crate::permissions::runs_commands(tool) {
         let command = call.args["command"].as_str().unwrap_or_default();
         command_warnings(command, &now.folder, &mut out);
+        if call.args["read_folders"].as_array().is_some_and(|f| !f.is_empty()) {
+            out.push("This command may read everything in the folders named here, this once.".into());
+        }
     }
     match tool {
         "write_file" if now.target.as_deref().is_some_and(|t| t.is_file()) => out.push("This replaces everything that is in the file now.".into()),
         "forget" | "schedule_remove" => out.push("This deletes something Heron keeps for you.".into()),
-        "save_skill" | "save_automation" | "update_persona" | "request_evolution" => out.push("This changes how Heron works from now on.".into()),
+        "save_skill" | "save_automation" | "update_persona" | "request_evolution" | crate::own_settings::TOOL => out.push("This changes how Heron works from now on.".into()),
         _ => {}
     }
     if crate::agents::LATER_WORK.contains(&tool) {

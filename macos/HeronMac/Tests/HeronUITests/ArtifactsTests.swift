@@ -223,11 +223,37 @@ final class ArtifactsTests: XCTestCase {
         XCTAssertEqual(answer("about:blank", loaded: false), .load)
         XCTAssertEqual(answer("https://example.com", loaded: false), .refuse)
         XCTAssertEqual(answer("about:blank"), .refuse)
-        XCTAssertEqual(answer("about:blank#link-2", clicked: true), .ask(link: 2))
-        for bad in ["about:blank#link-2x", "about:blank#link--1", "https://example.com/#link-2", "file:///etc/hosts", "data:text/html,x"] {
+        XCTAssertEqual(answer("heron-page-link:2", clicked: true), .ask(link: 2))
+        for bad in ["heron-page-link:2x", "heron-page-link:-1", "heron-page-link:", "about:blank#2", "https://example.com/heron-page-link:2", "file:///etc/hosts", "data:text/html,x"] {
             XCTAssertEqual(answer(bad, clicked: true), .refuse, bad)
         }
-        XCTAssertEqual(answer("about:blank#link-2"), .refuse, "only a click asks")
+        XCTAssertEqual(answer("heron-page-link:2"), .refuse, "only a click asks")
+    }
+
+    func test_aClickOnALinkInThePageIsOnlyTold() async throws {
+        let loadedRules = await ArtifactPageRules.load()
+        let view = ArtifactWebView.make(rules: try XCTUnwrap(loadedRules, "no rule list, no page"))
+        var told: [Int] = []
+        let policy = ArtifactPageGuard(onLink: { told.append($0) }, onStopped: {})
+        view.navigationDelegate = policy
+        view.uiDelegate = policy
+        view.loadHTMLString("<html><body><a href=\"heron-page-link:0\">a</a><a id=\"second\" href=\"heron-page-link:1\">b</a></body></html>", baseURL: nil)
+        var links = 0
+        for _ in 0..<100 where links < 2 {
+            try await Task.sleep(for: .milliseconds(50))
+            links = try await view.evaluateJavaScript("document.links.length") as? Int ?? 0
+        }
+        XCTAssertEqual(links, 2)
+        // The owner may say no and press the same link again.
+        for count in 1...2 {
+            _ = try await view.evaluateJavaScript("document.getElementById('second').click(); 0")
+            for _ in 0..<100 where told.count < count { try await Task.sleep(for: .milliseconds(50)) }
+            XCTAssertEqual(told, Array(repeating: 1, count: count))
+        }
+        try await Task.sleep(for: .milliseconds(500))
+        let place = try await view.evaluateJavaScript("location.href") as? String
+        XCTAssertEqual(place, "about:blank", "the page stayed where it was")
+        XCTAssertFalse(view.canGoBack)
     }
 
     /// The web view on its own, given a page the core would never let through.

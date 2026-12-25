@@ -1,0 +1,35 @@
+# Keep working while you are away
+
+Turn on **Settings › General › Keep working while I'm away** in the Mac app, and Heron goes on with your
+agents, bot teams and schedules after you close its window. It costs nothing, and everything stays on your
+Mac. Use it on the Mac you work on, or on a second one that stays on at home.
+
+While it is on:
+
+- **The Mac stays awake** as long as it is plugged in. The screen can turn off. On battery the Mac sleeps as
+  usual, and Heron says so.
+- **Heron stays in the menu bar**, so closing the window does not end it.
+- **Heron opens again after a restart**, once you sign in to the Mac.
+- **A bot team that a restart or sleep cut off goes on by itself.** After sleep it waits for the network first. The chat says so, and the bots check what is already
+  done before they repeat a step. A team you stopped stays stopped.
+
+## What it needs
+
+- Power, and an open lid on a MacBook. A closed MacBook sleeps, unless it is plugged in and uses an external
+  display.
+- Heron open. Quitting it stops everything until you open it again.
+- Someone signed in. After a restart, a Mac waits at the sign-in screen, and Heron cannot start before that.
+- For schedules, and for teams after a restart, on a Claude, ChatGPT or other subscription: "Let schedules use a
+  subscription login" in Settings › Permissions. Without it they wait for you. An API key needs nothing more.
+
+## What does not change
+
+- Steps that need your OK still wait for it. A team that goes on by itself follows the mode for background work in
+  Settings › Permissions, even if you left Heron in a freer one, until you write in its chat.
+- "Pause Heron" still holds everything that Heron would start by itself, teams after a restart included.
+- A team goes on by itself after a restart at most three times a day. After that it waits for you, so that work which brings
+  Heron down cannot start over for ever.
+- An ordinary conversation that a restart cut off in the middle of a reply waits for your next message.
+
+Without the Mac app, set `keep_working = true` under `[agent]` in `config.toml`. Teams then go on after a
+restart, on a [Linux server](cloud-bots.md) too. Keeping the computer awake is up to you there.

@@ -14,6 +14,7 @@ pub mod check;
 pub mod roles;
 
 use crate::accounts::SETTINGS;
+use crate::agent::Origin;
 use crate::config::Config;
 use crate::llm::Message;
 use crate::store::Store;
@@ -125,6 +126,10 @@ pub struct Team {
     /// The bus's last event before that turn.
     #[serde(default)]
     pub turn_after: u64,
+    /// Messages answered when the owner last set the team to work. What a phone wrote after that
+    /// holds the team until its work ends, also when it goes on after an interruption.
+    #[serde(default)]
+    pub began: usize,
 }
 
 /// Who the owner picks: a named agent, or a model account on its own.
@@ -135,8 +140,26 @@ pub struct Pick {
     pub account: Option<String>,
 }
 
+/// Where teams are kept: this, then the team chat's id.
+pub(crate) const KEY: &str = "team:";
+
 fn key(session: &str) -> String {
-    format!("team:{session}")
+    format!("{KEY}{session}")
+}
+
+fn phone_key(session: &str) -> String {
+    format!("team_phone:{session}")
+}
+
+/// Note that a message of a team chat comes from a paired phone. Called before it is saved, with `saved`
+/// 0, so nobody reads the message without the note, and after, with 1: a bot's post may have gone first.
+pub fn note_phone(store: &Store, session: &str, saved: usize) -> Result<()> {
+    store.kv_set(&phone_key(session), &store.load_messages(session)?.len().saturating_sub(saved).to_string())
+}
+
+/// Whether a phone wrote any message from number `from` on. A note that can't be read counts as yes.
+pub fn phone_wrote_since(store: &Store, session: &str, from: usize) -> Result<bool> {
+    Ok(store.kv_read(&phone_key(session))?.is_some_and(|at| at.parse::<usize>().map_or(true, |at| at >= from)))
 }
 
 /// What names a bot's voice when it is a model account and no named agent: this, then the account's id.
@@ -180,6 +203,15 @@ pub fn account_name(store: &Store, account: &str) -> String {
     crate::accounts::get(store, account).map(|a| a.name).unwrap_or_else(|_| "a removed account".into())
 }
 
+/// The account as a team's chat names it: the maker's name when the owner's own could be a sign-in address.
+pub fn spoken_account(store: &Store, account: &str) -> String {
+    let name = account_name(store, account);
+    if crate::accounts::plain(&name).is_some() {
+        return name;
+    }
+    crate::accounts::get(store, account).map(|a| crate::accounts::maker(&a.provider, &a.base_url)).unwrap_or(name)
+}
+
 /// A bot before it is on a team: what it runs on, and how strong that is in each skill.
 #[derive(Debug, Clone, Serialize)]
 pub struct Candidate {
@@ -211,7 +243,7 @@ pub fn candidate(cfg: &Config, store: &Store, pick: &Pick) -> Result<Candidate> 
     let checked = check::last(store, &account, &model);
     let strengths = roles::SKILLS.map(|s| roles::strength(&model, s, checked.as_ref().and_then(|c| c.scores.get(&s).copied()))).to_vec();
     let account_name = account_name(store, &account);
-    Ok(Candidate { name: agent.as_ref().map_or_else(|| account_name.clone(), |a| a.name.clone()), agent: agent.map(|a| a.id), account, account_name, model, strengths })
+    Ok(Candidate { name: agent.as_ref().map_or_else(|| spoken_account(store, &account), |a| a.name.clone()), agent: agent.map(|a| a.id), account, account_name, model, strengths })
 }
 
 /// The bots Heron would pick itself: one for each account that can work now, different providers first.
@@ -233,9 +265,9 @@ pub fn assign(bots: &[Candidate]) -> Result<[usize; 4]> {
 }
 
 /// Make the team, its chat and its bots' own conversations. `roles` is the owner's choice, in
-/// [`ROLES`] order; without it Heron assigns them. `owner_asked` is false for work Heron proposed.
-pub fn create(cfg: &Config, store: &Store, goal: &str, picks: &[Pick], roles: Option<[usize; 4]>, owner_asked: bool) -> Result<Team> {
-    use crate::agent::{Origin, Session};
+/// [`ROLES`] order; without it Heron assigns them. `origin` says who asked for the work.
+pub fn create(cfg: &Config, store: &Store, goal: &str, picks: &[Pick], roles: Option<[usize; 4]>, origin: Origin) -> Result<Team> {
+    use crate::agent::Session;
     let bots = picks.iter().map(|p| candidate(cfg, store, p)).collect::<Result<Vec<_>>>()?;
     let best = assign(&bots)?;
     let pick = roles.unwrap_or(best);
@@ -246,7 +278,7 @@ pub fn create(cfg: &Config, store: &Store, goal: &str, picks: &[Pick], roles: Op
         bail!("The builder cannot review their own work. Choose another reviewer.");
     }
     let title = crate::util::preview(goal, 60);
-    let chat = Session::create_with_origin(store, &title, if owner_asked { Origin::User } else { Origin::Proactive })?;
+    let chat = Session::create_with_origin(store, &title, origin)?;
     let mut members: Vec<Member> = vec![];
     for (i, bot) in bots.into_iter().enumerate() {
         let mut name = bot.name.clone();
@@ -264,7 +296,7 @@ pub fn create(cfg: &Config, store: &Store, goal: &str, picks: &[Pick], roles: Op
         let roles = ROLES.iter().zip(pick).filter(|(_, m)| *m == i).map(|(r, _)| *r).collect();
         members.push(Member { name, agent: bot.agent, account: bot.account, roles, session, covering: None, seen: 0 });
     }
-    let team = Team { session: chat.id, members, tasks: vec![], status: Status::Working, answered: 0, turn: 0, turn_after: 0 };
+    let team = Team { session: chat.id, members, tasks: vec![], status: Status::Working, answered: 0, turn: 0, turn_after: 0, began: 0 };
     save(store, &team)?;
     Ok(team)
 }
@@ -403,10 +435,11 @@ impl Team {
         })
     }
 
-    /// The bot a message starts by naming (`@Gemini look at this`).
+    /// The bot a message starts by naming (`@Gemini look at this`, or `Gemini, look at this`).
     fn addressed(&self, text: &str) -> Option<usize> {
-        let text = text.trim_start().strip_prefix('@')?.to_lowercase();
-        let named = |name: &str| text.strip_prefix(&name.to_lowercase()).is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric()));
+        let text = text.trim_start().to_lowercase();
+        let (text, at) = text.strip_prefix('@').map_or((text.as_str(), false), |rest| (rest, true));
+        let named = |name: &str| text.strip_prefix(&name.to_lowercase()).is_some_and(|rest| if at { !rest.starts_with(|c: char| c.is_alphanumeric()) } else { rest.starts_with([',', ':']) });
         let mut order: Vec<usize> = (0..self.members.len()).collect();
         order.sort_by_key(|i| std::cmp::Reverse(self.members[*i].name.len()));
         order.into_iter().find(|i| named(&self.members[*i].name)).or_else(|| ROLES.iter().find(|r| named(r.name())).map(|r| self.role(*r)))
@@ -516,13 +549,23 @@ impl Team {
                 out.refused.push(format!("\"{title}\" was not added: nobody here is called \"{}\".", n.owner));
                 continue;
             };
-            if title.is_empty() || self.tasks.len() >= MAX_TASKS {
-                out.refused.push(if title.is_empty() { "A task without a title was not added.".into() } else { format!("\"{title}\" was not added: the list is full ({MAX_TASKS} tasks).") });
+            // Finished and dropped tasks do not count, or a chat that is used for long could never plan again.
+            let open = self.tasks.iter().filter(|t| !self.closed(t.id)).count();
+            if title.is_empty() || open >= MAX_TASKS {
+                out.refused.push(if title.is_empty() { "A task without a title was not added.".into() } else { format!("\"{title}\" was not added: {MAX_TASKS} tasks are open already. Finish or drop some first.") });
                 continue;
             }
             let id = self.next_id();
             let review = n.review.unwrap_or(self.members[owner].has(Role::Builder));
             self.tasks.push(Task { id, title, owner: self.members[owner].name.clone(), state: TaskState::Open, after: n.after.into_iter().filter(|a| *a != id).collect(), review, reopened: 0 });
+            // The oldest closed tasks leave the list, so it and every brief stay short. A task
+            // that waited for one of them reads a missing task as done.
+            let mut closed = self.tasks.iter().filter(|t| self.closed(t.id)).count();
+            while closed > MAX_TASKS {
+                let Some(oldest) = self.tasks.iter().position(|t| matches!(t.state, TaskState::Done | TaskState::Dropped)) else { break };
+                self.tasks.remove(oldest);
+                closed -= 1;
+            }
         }
         let ask = report.ask.trim();
         out.ask = (!ask.is_empty()).then(|| ask.to_string());
@@ -621,7 +664,7 @@ fn heading_start(name: &str) -> String {
 
 /// The first line of a bot's post.
 pub fn heading(member: &Member, model: &str) -> String {
-    let model = if model.is_empty() { String::new() } else { format!(" · {model}") };
+    let model = if model.is_empty() { String::new() } else { format!(" · {}", crate::accounts::shown(model)) };
     format!("{}{}{model}\n\n", heading_start(&member.name), member.role_names())
 }
 
@@ -647,9 +690,18 @@ pub fn prompt_block(store: &Store, session: &str) -> Option<String> {
     ))
 }
 
+/// Is the account a subscription login that work nobody attends must not use?
+pub fn held(cfg: &Config, store: &Store, account: &str) -> bool {
+    match account {
+        SETTINGS => crate::accounts::subscription_held(cfg),
+        id => crate::accounts::get(store, id).is_ok_and(|a| crate::accounts::subscription_held(&crate::accounts::config_for(cfg, &a, None))),
+    }
+}
+
 /// The account that takes over from one at its limit: the strongest for the bot's first role among
-/// those that can work now, one no teammate uses if there is one.
-pub fn stand_in(cfg: &Config, store: &Store, team: &Team, who: usize) -> Option<String> {
+/// those that can work now, one no teammate uses if there is one. `away`: the team goes on by itself,
+/// so a login it may not use for that is left out.
+pub fn stand_in(cfg: &Config, store: &Store, team: &Team, who: usize, away: bool) -> Option<String> {
     let me = &team.members[who];
     let mut ids: Vec<String> = crate::accounts::available(store).ok()?.into_iter().map(|a| a.id).collect();
     if crate::accounts::limited_until(store, SETTINGS).is_none() {
@@ -657,7 +709,7 @@ pub fn stand_in(cfg: &Config, store: &Store, team: &Team, who: usize) -> Option<
     }
     let skill = me.roles.first().map_or(roles::Skill::Building, |r| r.skill());
     ids.into_iter()
-        .filter(|id| id != me.current_account())
+        .filter(|id| id != me.current_account() && !(away && held(cfg, store, id)))
         .map(|id| {
             let used = team.members.iter().any(|m| m.current_account() == id);
             let model = model_on(cfg, store, None, &id);
@@ -706,11 +758,32 @@ mod tests {
             answered: 0,
             turn: 0,
             turn_after: 0,
+            began: 0,
         }
     }
 
     fn report(json: &str) -> Report {
         split_reply(&format!("text\n```team\n{json}\n```")).1.unwrap()
+    }
+
+    #[test]
+    fn a_long_used_team_can_still_plan_because_closed_tasks_do_not_count() {
+        let mut t = team();
+        for n in 0..(MAX_TASKS * 3) {
+            let added = t.apply(0, report(&format!(r#"{{"tasks": [{{"title": "Step {n}", "owner": "researcher"}}]}}"#)));
+            assert!(added.refused.is_empty(), "task {n}: {:?}", added.refused);
+            let id = t.tasks.last().unwrap().id;
+            assert_eq!(id as usize, n + 1, "numbers are never used twice");
+            t.apply(2, report(&format!(r#"{{"done": [{id}]}}"#)));
+        }
+        assert!(t.tasks.len() <= MAX_TASKS + 1, "old closed tasks leave the list: {}", t.tasks.len());
+
+        let mut full = team();
+        for n in 0..MAX_TASKS {
+            assert!(full.apply(0, report(&format!(r#"{{"tasks": [{{"title": "Open {n}", "owner": "researcher"}}]}}"#))).refused.is_empty());
+        }
+        let over = full.apply(0, report(r#"{"tasks": [{"title": "One more", "owner": "researcher"}]}"#));
+        assert_eq!(over.refused, [format!("\"One more\" was not added: {MAX_TASKS} tasks are open already. Finish or drop some first.")]);
     }
 
     #[test]
@@ -762,7 +835,7 @@ mod tests {
     fn the_owner_can_speak_to_one_bot() {
         let mut t = team();
         t.apply(0, report(r#"{"tasks": [{"title": "a", "owner": "GPT"}]}"#));
-        for (said, who) in [("@Gemini what did you find?", 2), ("@builder stop", 1), ("@GPTs are fun", 0), ("go on", 0)] {
+        for (said, who) in [("@Gemini what did you find?", 2), ("@builder stop", 1), ("@GPTs are fun", 0), ("go on", 0), ("Gemini, look at this", 2), ("Gemini is fun", 0)] {
             assert_eq!(t.next(Some(said)), (who, Step::Answer), "{said}");
         }
     }
@@ -788,6 +861,7 @@ mod tests {
     fn a_bot_is_told_what_it_missed_and_not_what_it_said() {
         let mut t = team();
         t.members[1].seen = 1;
+        assert!(heading(&t.members[1], "/Users/ann/small.gguf").ends_with(" · small.gguf\n\n"), "a file's folders are not said");
         let chat = [Message::user("old"), Message::assistant(format!("{}mine", heading(&t.members[1], "m"))), Message::assistant(format!("{}theirs", heading(&t.members[2], ""))), Message::user("hurry")];
         let brief = t.brief(1, &Step::Wrap, &chat, &["There is no task 9.".into()]);
         assert!(brief.contains("theirs") && brief.contains("**The user** wrote:\nhurry") && brief.contains("no task 9"));
@@ -809,16 +883,25 @@ mod tests {
         let store = Store::in_memory().unwrap();
         let cfg = Config::default();
         let two = [Pick::default(), Pick::default()];
-        assert!(create(&cfg, &store, "g", &two[..1], None, true).is_err());
-        assert!(create(&cfg, &store, "g", &two, Some([0, 1, 1, 0]), true).is_err(), "the builder cannot review");
-        let t = create(&cfg, &store, "Build it", &two, None, true).unwrap();
+        assert!(create(&cfg, &store, "g", &two[..1], None, Origin::User).is_err());
+        assert!(create(&cfg, &store, "g", &two, Some([0, 1, 1, 0]), Origin::User).is_err(), "the builder cannot review");
+        let t = create(&cfg, &store, "Build it", &two, None, Origin::User).unwrap();
         assert_eq!(t.members[1].name, "Heron's model 2");
         assert!(t.members.iter().all(|m| !m.roles.is_empty()));
         store.append_message(&t.session, &Message::user("hi")).unwrap();
         assert_eq!(store.list_sessions(10, true).unwrap().len(), 1, "only the team chat is listed");
         assert!(prompt_block(&store, &t.members[0].session).unwrap().contains(&t.members[1].name));
         assert!(prompt_block(&store, &t.session).is_none());
+        note_phone(&store, &t.session, 0).unwrap();
+        assert!(phone_wrote_since(&store, &t.session, 1).unwrap() && !phone_wrote_since(&store, &t.session, 2).unwrap());
+        store.append_message(&t.session, &Message::assistant("a bot was faster")).unwrap();
+        store.append_message(&t.session, &Message::user("from the phone")).unwrap();
+        note_phone(&store, &t.session, 1).unwrap();
+        assert!(phone_wrote_since(&store, &t.session, 2).unwrap() && !phone_wrote_since(&store, &t.session, 3).unwrap());
+        store.kv_set(&phone_key(&t.session), "?").unwrap();
+        assert!(phone_wrote_since(&store, &t.session, 9).unwrap(), "a note that can't be read holds the team back");
         store.delete_session(&t.session).unwrap();
+        assert!(!phone_wrote_since(&store, &t.session, 0).unwrap());
         assert!(!is_team(&store, &t.session) && t.members.iter().all(|m| store.resolve_session(&m.session).is_err() && prompt_block(&store, &m.session).is_none()));
     }
 }

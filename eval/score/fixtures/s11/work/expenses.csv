@@ -1,0 +1,21 @@
+date,shop,category,amount
+2026-11-01,Greenmarket,Groceries,41.35
+2026-11-02,City Transit,Transport,49.00
+2026-11-03,Kino Royal,Leisure,13.50
+2026-11-04,Greenmarket,Groceries,28.90
+2026-11-05,Northlight Energy,Home,84.20
+2026-11-07,Bakery Weiss,Groceries,6.75
+2026-11-08,Taxi,Transport,18.40
+2026-11-09,Book Corner,Leisure,22.95
+2026-11-11,Greenmarket,Groceries,52.10
+2026-11-12,Hardware Lang,Home,31.99
+2026-11-14,Greenmarket,Groceries,37.48
+2026-11-15,Swimming pool,Leisure,9.00
+2026-11-17,Pharmacy,Health,12.65
+2026-11-18,Train to Ulm,Transport,27.80
+2026-11-20,Greenmarket,Groceries,44.02
+2026-11-21,Opticians,Health,75.00
+2026-11-23,Bakery Weiss,Groceries,7.20
+2026-11-24,Concert,Leisure,48.00
+2026-11-27,Greenmarket,Groceries,39.95
+2026-11-29,"Refund, Hardware Lang",Home,-12.00

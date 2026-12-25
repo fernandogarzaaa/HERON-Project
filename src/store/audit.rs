@@ -30,7 +30,28 @@ pub(super) fn hash_fields(fields: &[&str]) -> String {
         h.update((field.len() as u64).to_le_bytes());
         h.update(field.as_bytes());
     }
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    // Lowercase hex, written straight into one string: this runs once per row of the chain check.
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let digest = h.finalize();
+    let mut out = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 15) as usize] as char);
+    }
+    out
+}
+
+#[cfg(test)]
+mod hash_tests {
+    #[test]
+    fn the_hash_is_lowercase_hex_of_the_length_prefixed_fields() {
+        // SHA-256 of 8 zero bytes: one empty field is its length (0 as u64) and nothing else.
+        assert_eq!(super::hash_fields(&[""]), "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc");
+        let h = super::hash_fields(&["a", "bc"]);
+        assert_eq!(h.len(), 64);
+        assert!(h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+        assert_ne!(h, super::hash_fields(&["ab", "c"]), "field boundaries are part of the hash");
+    }
 }
 
 /// One entry for the activity log, with the model that acted: `provider` is a CLI provider id,
@@ -141,7 +162,13 @@ impl Store {
             let (id, ts, session, tool, args, decision, result, provider, cli_version, version, hash, tainted) = row?;
             let args = self.open_text(&args);
             let result = self.open_text(&result);
-            let Some(hash) = hash else { continue };
+            let Some(hash) = hash else {
+                // Entries from before the log had hashes come first. One after a hashed entry was put in later.
+                if checked == 0 {
+                    continue;
+                }
+                return Ok(AuditChain { entries: checked, hash: prev, broken_at: Some(id) });
+            };
             if tainted != 0 && version.unwrap_or(1) < AUDIT_HASH_VERSION {
                 // Entries from before version 3 were never marked, so a mark on one was added later.
                 return Ok(AuditChain { entries: checked, hash: prev, broken_at: Some(id) });

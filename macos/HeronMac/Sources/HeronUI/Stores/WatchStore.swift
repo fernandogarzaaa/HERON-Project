@@ -173,7 +173,7 @@ public final class WatchStore {
         ]
         case .keys: [
             "Heron records the text you type, in every app it doesn't leave out. That can include private messages.",
-            "Password fields are never recorded. Heron takes out card numbers, codes and passwords it recognises elsewhere, but it can miss some.",
+            "Password fields, terminals, code editors with a terminal and remote desktops are never recorded. Heron takes out card numbers, codes and passwords it recognises elsewhere, but it can miss some.",
             "The text decides which of your emails and tasks your work is about. It is not sent to your model provider.",
             "It is encrypted on this Mac and deleted after 14 days.",
             "macOS will ask you to allow Accessibility and Input Monitoring.",

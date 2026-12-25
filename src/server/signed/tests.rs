@@ -151,6 +151,28 @@ async fn a_signed_yes_runs_a_command_once_and_names_the_phone() {
     assert!(mac.st.app.store.inbox(false, 10).unwrap().iter().any(|n| n.title == "Allowed on your iPhone"), "the Mac says so");
 }
 
+/// Heron's own settings from the phone: a change that gives Heron more room takes the owner's
+/// signature, and not the phone's key alone.
+#[tokio::test]
+async fn a_looser_setting_asked_for_on_the_phone_takes_a_signed_yes() {
+    let change = ScriptedLlm::tool_call(crate::own_settings::TOOL, json!({"change": {"quiet_hours": "22:00-07:00", "mode": "auto"}}));
+    // Saving settings builds the model's client again, and the demo's asks nobody.
+    let mac = mac(vec![change], |c| c.llm.base_url = "demo".into()).await;
+    let (phone, hand) = trusted(&mac).await;
+    let mut stream = phone.send("POST", "/chat", json!({"message": "be quiet at night and stop asking so much"})).await;
+    wait_for("it asks", || !mac.st.approvals.lock().unwrap().is_empty()).await;
+    let ask = phone.json("GET", "/approvals/live", Value::Null).await[0].clone();
+    assert_eq!(phone.send("POST", "/approve", json!({"id": ask["id"], "decision": "once"})).await.status(), 403);
+    assert_eq!((mac.st.app.policy.mode(), mac.st.app.cfg().agent.quiet_hours.as_str()), (Mode::Ask, ""), "nothing changes before the yes");
+    let drawn = phone.json("POST", "/approvals/ask-yes", json!({"kind": "live", "id": ask["id"]})).await;
+    let card = read(&drawn);
+    let says = card.says.unwrap_or_default();
+    assert!(says.contains("mode: ask → auto") && says.contains("without asking you first") && card.warnings.iter().any(|w| w.contains("how Heron works from now on")), "{says} {:?}", card.warnings);
+    assert_eq!(status(&phone, hand.yes(&drawn)).await, 200);
+    while let Ok(Some(_)) = stream.chunk().await {}
+    assert_eq!((mac.st.app.policy.mode(), mac.st.app.cfg().agent.quiet_hours.as_str()), (Mode::Auto, "22:00-07:00"));
+}
+
 #[tokio::test]
 async fn a_yes_that_is_not_for_this_very_card_runs_nothing() {
     let mac = mac(vec![], |_| {}).await;
@@ -429,6 +451,27 @@ async fn a_card_names_what_is_lost_installed_or_sent() {
 }
 
 /// From a conversation begun on the phone, where only the owner's own yes opens the riskiest work.
+#[tokio::test]
+async fn a_card_names_the_account_of_a_sign_in_or_says_it_is_not_known() {
+    let mac = mac(vec![], |_| {}).await;
+    let cfg = mac.st.app.cfg();
+    cfg.enroll_test_vault();
+    let site = crate::login_broker::Origin::parse("https://shop.example").unwrap();
+    let login = |username: &str| crate::login_vault::NewLogin { label: "Shop".into(), named: true, site: site.clone(), username: username.to_string().into(), password: "made-up-pass".to_string().into() };
+    let first = crate::login_vault::add(&cfg, login("ada.work@example.com")).unwrap();
+    let (phone, _) = trusted(&mac).await;
+    let ask = async |id: &str| {
+        let waiting = park(&mac, "browser_sign_in", json!({"login": id, "site": "https://shop.example"}), false);
+        let card = read(&card(&phone, waiting).await);
+        assert!(!serde_json::to_string(&card).unwrap().contains("made-up-pass"));
+        card.warnings.last().unwrap().clone()
+    };
+    assert_eq!(ask(first.as_str()).await, "The account is ada\u{2026}@example.com.");
+    crate::login_vault::add(&cfg, login("ada.home@example.com")).unwrap();
+    assert_eq!(ask(first.as_str()).await, "The account is ada.work@example.com.", "two there start alike");
+    assert_eq!(ask("gone").await, "Heron can't tell which account this login is for.");
+}
+
 #[tokio::test]
 async fn a_signature_also_allows_deletes_and_later_work_in_a_phones_conversation() {
     let later = ScriptedLlm::tool_call("schedule_add", json!({"when": "daily 09:00", "prompt": "say hello"}));

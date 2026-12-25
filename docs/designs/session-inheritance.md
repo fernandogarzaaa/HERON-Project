@@ -56,7 +56,11 @@ The ChatGPT and Claude websites and apps keep chats on their servers, so there i
 
 `POST /api/inherit/continue {"key": "codex:<id>"}` reads the file again, starts a conversation and returns it. A second call for the same, unchanged session returns the same conversation.
 
-The conversation has origin `proactive`, so it is held to the rules for work Heron proposed. It is listed in the activity log, not in the chat history.
+A session the owner continues on the page is an ordinary conversation in the chat history. One Heron offered on a card, or picked up by itself, has origin `proactive`: it is held to the rules for work Heron proposed and is listed in the activity log. Both are tainted.
+
+A **finished** session is continued only when the owner picks it. Heron then says what was done and what is open, and asks what comes next. `"copy": true` gives the conversation its own copy of the session's project, from the session's branch (docs/features/project-copies.md). Files that were never committed are not in it.
+
+When a tool summarized a long session, its summary goes in first (up to 24,000 characters), and the messages fill the rest of the budget.
 
 The first message holds Heron's fixed words, then the old session inside an outside-content block: title, folder, branch, why it stopped, changed files, and the messages that fit the budget. The model is told to look at the folder first, because files may have changed.
 
@@ -72,7 +76,7 @@ The first message holds Heron's fixed words, then the old session inside an outs
 
 Built on model accounts (`src/accounts.rs`). Nothing here happens while `[inherit] enabled` is off.
 
-`[inherit] on_limit` says what Heron does at a usage limit:
+`[inherit] on_limit` says what Heron does at a usage limit (since 2026-12-25 `auto` happens without a notice, inside the model call, see `src/llm/standby.rs`; only `ask` still moves the conversation):
 
 *   `auto` (the default once inheritance is on): go on with another account at once and tell the owner, in the conversation, the inbox and a notification.
 *   `ask`: ask in the conversation first. No answer is a no. Heron starts nothing by itself.
@@ -91,9 +95,15 @@ Set it with `heron inherit on-limit auto|ask` or `POST /api/inherit {"on_limit":
 4.  It never runs looser than `ask`, uses only the standing grants given to self-started work, uses no connected apps, and has a token allowance. A request nobody answers waits in the approvals list.
 5.  It uses a subscription login only if the owner set `llm.allow_unattended_subscription`. **Without that, a ChatGPT subscription is used only when the owner approves the handover.** An API key account needs no such setting.
 
+## Sessions in the cloud
+
+Claude Code's cloud sessions are not files on this computer. The official way to bring one over is `claude --teleport`, run in a checkout of the same repository, with the same Claude account. It copies the conversation and checks out the branch. If the session was summarized in the cloud, only the summary and the messages after it come along. The copy is then an ordinary Claude Code session here, which Heron reads like any other. Heron uses no private address and no sign-in of the owner's to get at a cloud session. The page shows the steps.
+
+Not checked: whether a thread of a Claude Code project can be brought over this way, and that the copied session is saved before a first message is sent in it.
+
 ## In the Mac app
 
-**AI sessions**, under "Heron's work" in the sidebar, is the place for all of this. Its first switch turns the feature on, after a sheet that says what is read and that a session's text can go to another provider. Two more switches ask before a move, and let Heron use a subscription login by itself (the same setting as in Settings, under Model). Below them is every unfinished session, with why it stopped. **Continue** lets Heron choose the account; **With…** lets the owner choose. Either one opens the new conversation.
+**AI sessions**, under "Heron's work" in the sidebar, is the place for all of this. Its first switch turns the feature on, after a sheet that says what is read and that a session's text can go to another provider. Two more switches ask before a move, and let Heron use a subscription login by itself (the same setting as in Settings, under Model). Below them is every unfinished session, with why it stopped. **Continue** lets Heron choose the account; **More…** lets the owner choose it, or start in a copy of the project. Either one opens the new conversation.
 
 ## Not built
 

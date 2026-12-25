@@ -31,21 +31,22 @@ struct OfficeView: View {
                     .padding(Spacing.s4)
             }
         }
-        .animation(Motion.animation(Motion.std, reduceMotion: reduceMotion), value: store.pickedID)
+        .animation(Motion.animation(Motion.spring, reduceMotion: reduceMotion), value: store.pickedID)
         .onExitCommand { store.pickedID = nil }
         .task { await store.watch() }
         // A description belongs to the agent it was written for.
         .onChange(of: store.pickedID) { store.looks.undo() }
         .sheet(item: $answering) { request in
-            ApprovalSheetView(request: request, avatarStyle: model.preferences.avatarStyle, agentName: store.picked?.name ?? model.agentName) { decision in
-                answering = nil
+            ApprovalSheetView(request: request, avatarStyle: model.preferences.avatarStyle, agentName: store.picked?.name ?? model.agentName,
+                              passwords: model.passwords, problem: model.approvals.error) { decision in
                 Task {
                     await model.approvals.answer(request, decision)
                     await store.load()
                 }
             }
         }
-        // Answered somewhere else, or it moved to the Inbox.
+        .onChange(of: answering?.id) { _, asked in if asked != nil { model.approvals.clearError() } }
+        // Answered, here or somewhere else, or it moved to the Inbox.
         .onChange(of: model.approvals.live) { _, live in
             if let request = answering, !live.contains(where: { $0.id == request.id }) { answering = nil }
         }

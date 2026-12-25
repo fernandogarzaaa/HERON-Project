@@ -359,7 +359,7 @@ pub(super) fn to_v17(conn: &Connection) -> Result<()> {
 }
 
 pub(super) fn seal_column(conn: &Connection, key: &str, table: &str, id_col: &str, column: &str) -> Result<()> {
-    let sql = format!("SELECT {id_col}, {column} FROM {table} WHERE {column} IS NOT NULL AND {column} NOT LIKE 'enc1:%'");
+    let sql = format!("SELECT {id_col}, {column} FROM {table} WHERE {column} IS NOT NULL AND substr({column}, 1, 5) <> 'enc1:'");
     let rows: Vec<(i64, String)> = {
         let mut st = conn.prepare(&sql)?;
         let mapped = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;

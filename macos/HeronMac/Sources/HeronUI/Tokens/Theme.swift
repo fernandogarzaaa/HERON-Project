@@ -70,6 +70,10 @@ public enum Motion {
     public static let fast: Animation = .easeOut(duration: 0.12)
     public static let std: Animation = .timingCurve(0.2, 0.8, 0.2, 1, duration: 0.22)
     public static let slow: Animation = .timingCurve(0.2, 0.8, 0.2, 1, duration: 0.36)
+    /// A spring for what arrives, moves or is counted: it goes a little past and settles. `--spring` in the browser app.
+    public static let spring: Animation = .spring(response: 0.32, dampingFraction: 0.52)
+    /// A spring that settles without going past, for text and panels that open.
+    public static let settle: Animation = .spring(response: 0.38, dampingFraction: 1)
     /// The 120 ms crossfade every state change uses under Reduce Motion.
     public static let crossfade: Animation = .easeOut(duration: 0.12)
 

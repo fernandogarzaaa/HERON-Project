@@ -19,6 +19,19 @@ pub(super) async fn get_awareness(State(st): super::S) -> super::ApiResult {
     })))
 }
 
+/// Set in `cfg` what a `POST /api/awareness` body asks for, its sources aside. The level is checked first.
+pub(super) fn apply_awareness(b: &Value, cfg: &mut Config) {
+    if let Some(v) = b.get("enabled").and_then(|v| v.as_bool()) {
+        cfg.agent.ambient_context = v;
+    }
+    if let Some(v) = b.get("reflect").and_then(|v| v.as_bool()) {
+        cfg.agent.reflect = v;
+    }
+    if let Some(v) = b.get("proactive").and_then(|v| v.as_str()) {
+        cfg.agent.proactive = v.to_string();
+    }
+}
+
 pub(super) async fn set_awareness(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
     let proactive = b.get("proactive").and_then(|v| v.as_str());
     if proactive.is_some_and(|v| !["off", "suggest", "prepare", "takeover"].contains(&v)) {
@@ -26,15 +39,7 @@ pub(super) async fn set_awareness(State(st): super::S, Json(b): Json<Value>) -> 
     }
     let sources = b.get("sources").map(cards::parse_sources).transpose()?;
     st.app.update_config(ConfigChange::edit(|cfg| {
-        if let Some(v) = b.get("enabled").and_then(|v| v.as_bool()) {
-            cfg.agent.ambient_context = v;
-        }
-        if let Some(v) = b.get("reflect").and_then(|v| v.as_bool()) {
-            cfg.agent.reflect = v;
-        }
-        if let Some(v) = proactive {
-            cfg.agent.proactive = v.to_string();
-        }
+        apply_awareness(&b, cfg);
         if let Some(v) = &sources {
             cfg.agent.proactive_sources = v.clone();
         }
@@ -84,36 +89,6 @@ pub(super) async fn browser_forget(State(st): super::S, Json(b): Json<Value>) ->
     let removed = crate::browser::forget_site(&st.app.cfg(), site).await.map_err(|e| super::bad(&e.to_string()))?;
     st.app.store.audit("", "browser_forget", &host, "allowed", &format!("{removed} cookies removed"));
     Ok(Json(json!({"site": host, "cookies_removed": removed})))
-}
-
-/// The owner's saved logins: id, label, site and where the secret is kept. There is no secret here.
-pub(super) async fn list_logins(State(st): super::S) -> super::ApiResult {
-    let registry = crate::login_broker::Registry::load(&st.app.cfg().home).map_err(|e| super::bad(&e.to_string()))?;
-    Ok(Json(json!({"logins": registry.logins})))
-}
-
-/// Add or replace a saved login. Only this computer reaches this route (see `auth`).
-pub(super) async fn put_login(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
-    let entry: crate::login_broker::LoginEntry = serde_json::from_value(b).map_err(|_| super::bad("A saved login needs an id, a label, an https:// site and a Keychain or 1Password item."))?;
-    let home = st.app.cfg().home.clone();
-    let mut registry = crate::login_broker::Registry::load(&home).map_err(|e| super::bad(&e.to_string()))?;
-    let (id, site) = (entry.id.as_str().to_string(), entry.site.origin.to_string());
-    registry.put(entry).map_err(super::bad)?;
-    registry.save(&home)?;
-    st.app.store.audit("", "login_saved", &id, "allowed", &format!("bound to {site}"));
-    Ok(Json(json!({"logins": registry.logins})))
-}
-
-pub(super) async fn delete_login(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
-    let id = crate::login_broker::LoginRef::parse(&id).map_err(super::bad)?;
-    let home = st.app.cfg().home.clone();
-    let mut registry = crate::login_broker::Registry::load(&home).map_err(|e| super::bad(&e.to_string()))?;
-    if !registry.remove(&id) {
-        return Err(super::ApiError(StatusCode::NOT_FOUND, "There is no saved login with that id.".into()));
-    }
-    registry.save(&home)?;
-    st.app.store.audit("", "login_removed", id.as_str(), "allowed", "");
-    Ok(Json(json!({"logins": registry.logins})))
 }
 
 /// What deserves the user's attention today, assembled locally without a model.
@@ -176,21 +151,25 @@ pub(super) async fn answer_suggestion(State(st): super::S, Path(id): Path<i64>, 
 
 /// The audit row plus the agent that owned that conversation. Missing rows stay Heron.
 /// The extra fields are additive: a client that does not know them ignores them.
-pub(super) fn audit_with_agent(store: &crate::store::Store, row: crate::store::AuditEntry) -> Value {
-    let agent_id = crate::agents::session_agent(store, &row.session_id);
-    let mut value = json!(row);
-    value["agent_id"] = json!(agent_id);
-    value["agent_name"] = json!(crate::agents::agent_label(store, &agent_id));
-    value
-}
-
 pub(super) async fn get_egress(State(st): super::S) -> super::ApiResult {
     Ok(Json(json!({"entries": st.app.store.egress_log(200)?})))
 }
 
 pub(super) async fn get_audit(State(st): super::S) -> super::ApiResult {
     let (checked, altered) = st.app.store.verify_audit()?;
-    let entries: Vec<Value> = st.app.store.audit_log(200)?.into_iter().map(|row| audit_with_agent(&st.app.store, row)).collect();
+    // Many rows share a conversation: its agent is looked up once, not once per row.
+    let mut agents: std::collections::HashMap<String, (String, String)> = Default::default();
+    let entries: Vec<Value> = st.app.store.audit_log(200)?.into_iter().map(|row| {
+        let (agent_id, agent_name) = agents.entry(row.session_id.clone()).or_insert_with(|| {
+            let id = crate::agents::session_agent(&st.app.store, &row.session_id);
+            let name = crate::agents::agent_label(&st.app.store, &id);
+            (id, name)
+        }).clone();
+        let mut value = json!(row);
+        value["agent_id"] = json!(agent_id);
+        value["agent_name"] = json!(agent_name);
+        value
+    }).collect();
     Ok(Json(json!({"entries": entries, "checked": checked, "intact": altered.is_none()})))
 }
 
@@ -223,8 +202,6 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
         .route("/browser/release", post(browser_release))
         .route("/browser/forget", post(browser_forget))
         .route("/browser/waiting", get(browser_waiting))
-        .route("/logins", get(list_logins).post(put_login))
-        .route("/logins/{id}", delete(delete_login))
         .route("/today", get(get_today))
         .route("/suggestions", get(list_suggestions))
         .route("/suggestions/rules", get(super::cards::list_rules).post(super::cards::add_rule))

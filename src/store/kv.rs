@@ -79,6 +79,8 @@ impl Store {
 
 
     pub fn kv_set(&self, k: &str, v: &str) -> Result<()> {
+        #[cfg(test)]
+        crate::backup_file::tests::has_a_place(k);
         self.db().execute("INSERT INTO kv(k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", params![k, v])?;
         Ok(())
     }
@@ -164,7 +166,15 @@ impl Store {
     /// Read a value and write what `change` makes of it, holding the database's write lock from the
     /// read to the write, so another program on the same database cannot write in between. Returns
     /// what was written.
+    /// Set `k` to `new` only while it is still `old`. False when it was not.
+    pub fn kv_replace(&self, k: &str, old: &str, new: &str) -> Result<bool> {
+        Ok(self.db().execute("UPDATE kv SET v=? WHERE k=? AND v=?", params![new, k, old])? > 0)
+    }
+
+
     pub fn kv_update(&self, k: &str, change: impl FnOnce(Option<String>) -> String) -> Result<String> {
+        #[cfg(test)]
+        crate::backup_file::tests::has_a_place(k);
         let mut db = self.db();
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let old: Option<String> = tx.query_row("SELECT v FROM kv WHERE k=?", [k], |r| r.get(0)).optional()?;
@@ -181,6 +191,8 @@ impl Store {
         let mut db = self.db();
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         for (key, value) in values {
+            #[cfg(test)]
+            crate::backup_file::tests::has_a_place(key);
             tx.execute(
                 "INSERT INTO kv(k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
                 params![key, value],
