@@ -147,6 +147,7 @@ pub(super) struct NewKey {
 }
 
 /// The phone made a key. It waits for the owner to type its numbers at the Mac.
+/// Only over the pinned connection: whoever could answer as this Mac could choose the salt.
 pub(super) async fn new_key(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>, Json(b): Json<NewKey>) -> super::ApiResult {
     let Some(computer) = super::phones::fingerprint(&st).await else { return Err(super::bad("Heron is closing its door for phones. Try again.")) };
     let public = BASE64.decode(&b.public).unwrap_or_default();
