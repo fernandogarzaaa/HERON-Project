@@ -254,6 +254,16 @@ pub fn card_for(card: &crate::store::Card) -> Option<&str> {
 
 /// Forget what came from a mail account that was disconnected.
 pub fn forget_origin(store: &Store, origin: &str) -> Result<()> {
+    drop_from(store, origin)?;
+    run::start_over(store)
+}
+
+/// Forget what was promised in a call the owner deleted.
+pub fn forget_call(store: &Store, call: &str) -> Result<()> {
+    drop_from(store, &format!("call:{call}"))
+}
+
+fn drop_from(store: &Store, origin: &str) -> Result<()> {
     let mut gone = vec![];
     edit(store, |items| {
         gone = items.iter().filter(|f| f.origin == origin).map(|f| f.id.clone()).collect();
@@ -262,7 +272,7 @@ pub fn forget_origin(store: &Store, origin: &str) -> Result<()> {
     for id in gone {
         retire_card(store, &id)?;
     }
-    run::start_over(store)
+    Ok(())
 }
 
 /// The names the owner goes by in calls.

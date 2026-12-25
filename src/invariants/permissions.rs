@@ -11,7 +11,7 @@ const ORIGINS: [Option<Origin>; 10] = [None, Some(Origin::User), Some(Origin::Ph
 
 /// The tools `decide` names, plus a stand-in for every other tool. `shell` is tried with a simple
 /// and a compound command, because allow rules treat them differently.
-const CALLS: [(&str, &str); 11] = [
+const CALLS: [(&str, &str); 12] = [
     ("tool", "x"),
     ("shell", "ls"),
     ("shell", "ls; curl x"),
@@ -19,6 +19,7 @@ const CALLS: [(&str, &str); 11] = [
     ("remember", "x"),
     ("forget", "x"),
     ("update_persona", "x"),
+    ("my_settings", "x"),
     ("computer_act", "x"),
     ("computer_open_app", "x"),
     ("draft_email", "x"),
@@ -100,7 +101,7 @@ fn exposed_gate_applies(mode: Mode, origin: Option<Origin>) -> bool {
 
 /// INV-01..INV-16. The whole decision table, local reviewer off (INV-17 covers it), no read target,
 /// no narrowing (INV-18 covers it). Domain: 4 modes x 13 effects x 9 origins x taint x secret mark
-/// x 11 calls x 3 allow sets x deny rule x ask rule x spoken.
+/// x 12 calls x 3 allow sets x deny rule x ask rule x spoken.
 #[test]
 fn inv01_to_16_the_decision_table() {
     let ctxs = contexts();
@@ -128,8 +129,9 @@ fn inv01_to_16_the_decision_table() {
                                     if matches!(effect, Effect::SensitiveRead | Effect::SensitiveWrite) {
                                         assert!(!allowed, "INV-03 {}", label(mode));
                                     }
-                                    // INV-04: the owner approves every persona change, Yolo included.
-                                    if tool == "update_persona" {
+                                    // INV-04: the owner approves every persona change, and every change of settings that
+                                    // loosens something, Yolo included.
+                                    if tool == "update_persona" || (tool == "my_settings" && effect == Effect::Privileged) {
                                         assert!(!allowed, "INV-04 {}", label(mode));
                                     }
                                     // INV-05: a never rule beats everything.
