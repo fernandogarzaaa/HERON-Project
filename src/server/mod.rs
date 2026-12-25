@@ -2,6 +2,7 @@
 //! Loopback-only by default; every API call requires the per-launch token.
 
 mod accounts;
+mod work;
 mod calls;
 mod team;
 mod looks;
@@ -220,6 +221,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(memory::routes())
         .merge(agents::routes())
         .merge(accounts::routes())
+        .merge(work::routes())
         .merge(team::routes())
         .merge(calls::routes())
         .merge(looks::routes())
