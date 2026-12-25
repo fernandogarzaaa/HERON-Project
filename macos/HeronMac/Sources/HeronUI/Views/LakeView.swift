@@ -158,6 +158,16 @@ struct LakeView: View {
     private var still: Bool { reduceMotion || snapshotMode }
 
     var body: some View {
+        // A wide window gives it more height, so filling the width doesn't cut off the heron's head.
+        Color.clear
+            .aspectRatio(4.4, contentMode: .fit)
+            .frame(maxWidth: .infinity, minHeight: 180, maxHeight: 300)
+            .overlay { picture }
+            .clipShape(RoundedRectangle(cornerRadius: Radius.sheet, style: .continuous))
+            .accessibilityHidden(true)
+    }
+
+    private var picture: some View {
         GeometryReader { geo in
             // Paused behind other windows, so it costs nothing while nobody looks.
             TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: still || controlActive == .inactive)) { context in
@@ -174,9 +184,6 @@ struct LakeView: View {
                 if !still { scene.tap(at: LakeGeometry.scenePoint(p, in: geo.size)) }
             }
         }
-        .frame(height: 180)
-        .clipShape(RoundedRectangle(cornerRadius: Radius.sheet, style: .continuous))
-        .accessibilityHidden(true)
     }
 }
 

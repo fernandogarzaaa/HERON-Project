@@ -129,7 +129,7 @@ final class LakeViewTests: XCTestCase {
             let day = LakeDay(season: season, weather: weather, visitors: guests, wind: 0.5, focus: .init(until: 1, grown: grown))
             let painter = TodayLakePainter(palette: LakeSky.at(hour: hour).palette(on: day), day: day, hour: hour, now: now, still: false, rings: [],
                                            lookedAt: nil, caughtAt: nil, legRing: .white)
-            let image = try Snapshot.render(Canvas { ctx, size in painter.draw(ctx, size) }.frame(width: 900, height: 180), width: 900, height: 180)
+            let image = try Snapshot.render(Canvas { ctx, size in painter.draw(ctx, size) }.frame(width: 900, height: 204), width: 900, height: 204)
             let png = try Snapshot.pngData(image)
             pictures.insert(png)
             if let dir { try png.write(to: dir.appendingPathComponent("lake-\(season)-\(weather)-\(hour).png")) }
@@ -152,7 +152,7 @@ final class LakeViewTests: XCTestCase {
             let painter = TodayLakePainter(palette: LakeSky.at(hour: hour).palette, hour: hour, now: now, still: false,
                                       rings: [LakeScene.Ring(center: CGPoint(x: 400, y: 180), width: 80, start: now.addingTimeInterval(-0.6))],
                                       lookedAt: nil, caughtAt: now.addingTimeInterval(-sinceCatch), legRing: .white)
-            let image = try Snapshot.render(Canvas { ctx, size in painter.draw(ctx, size) }.frame(width: 900, height: 180), width: 900, height: 180)
+            let image = try Snapshot.render(Canvas { ctx, size in painter.draw(ctx, size) }.frame(width: 900, height: 204), width: 900, height: 204)
             let png = try Snapshot.pngData(image)
             XCTAssertGreaterThan(png.count, 5_000)
             pictures.append(png)

@@ -23,7 +23,7 @@ public struct LakePlaces: Sendable {
     /// The scene of 900 by 220 that the Mac and the browser draw.
     public static let wide = LakePlaces(island: CGPoint(x: 446, y: 157), scale: 1, ducks: CGPoint(x: 384, y: 197), otter: CGPoint(x: 752, y: 200),
                                         turtle: CGPoint(x: 742, y: 172), lilies: CGPoint(x: 300, y: 190), lantern: CGPoint(x: 512, y: 160),
-                                        boat: CGPoint(x: 250, y: 172), balloon: CGPoint(x: 560, y: 62))
+                                        boat: CGPoint(x: 250, y: 172), balloon: CGPoint(x: 560, y: 76))
 
     /// A picture that fills a view, with the water beginning at `line`. What is far away moves less as the camera moves.
     static func filling(_ size: CGSize, line: Double, pan: Double) -> LakePlaces {
@@ -68,13 +68,13 @@ public struct LakeLife {
     private func oval(_ x: Double, _ y: Double, _ rx: Double, _ ry: Double) -> Path { Path(ellipseIn: CGRect(x: x - rx, y: y - ry, width: rx * 2, height: ry * 2)) }
 
     /// A picture at a place. The hour dims it, except for a lit window.
-    private func draw(_ shapes: [LakePictures.Shape]?, _ ctx: GraphicsContext, _ at: CGPoint, _ scale: Double, bob: Double = 0) {
+    private func draw(_ shapes: [LakePictures.Shape]?, _ ctx: GraphicsContext, _ at: CGPoint, _ scale: Double, bob: Double = 0, lit: Double? = nil) {
         guard let shapes else { return }
         var c = ctx
         c.translateBy(x: at.x, y: at.y + bob * scale)
         c.scaleBy(x: scale, y: scale)
         for shape in shapes {
-            let paint = (shape.glows ? shape.color : shape.color.dimmed(0.3 + 0.7 * light)).color
+            let paint = (shape.glows ? shape.color : shape.color.dimmed(0.3 + 0.7 * (lit ?? light))).color
             if let width = shape.width {
                 c.stroke(shape.path, with: .color(paint), style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round))
             } else {
@@ -153,7 +153,8 @@ public struct LakeLife {
             case "owl":
                 // It sits in the tree, or on the ground under a palm.
                 let at = ["dry", "rainy"].contains(day.season) ? onIsland(44, -4) : day.season == "winter" ? onIsland(36, -52) : onIsland(34, -48)
-                draw(art.visitors["owl"], ctx, at, k)
+                // It comes for the night, so the dark hides it less.
+                draw(art.visitors["owl"], ctx, at, k, lit: max(light, 0.6))
             default: break
             }
         }

@@ -1174,8 +1174,8 @@ function liveLake(box, sky, day, art) {
   put('isle', `<g transform="translate(446 157)">${lakeArt(art.island[day.season])}</g>`);
   const guest = { ducks: v => `<g transform="translate(384 197)"><g class="guest"><g class="bobs">${lakeArt(art.visitors.duck)}</g>${Array.from({ length: v.count }, (_, i) => `<g transform="translate(${32 + i * 17} ${i % 2 ? 1.5 : -1})"><g class="bobs" style="animation-delay:-${(i * .7 % 3.4).toFixed(1)}s">${lakeArt(art.visitors.duckling)}</g></g>`).join('')}</g></g>`,
     otter: () => `<g transform="translate(752 200)"><g class="bobs">${lakeArt(art.visitors.otter)}</g></g>`, turtle: () => `<g transform="translate(742 172) scale(.9)">${lakeArt(art.visitors.turtle)}</g>`,
-    deer: () => `<g transform="translate(430 152)">${lakeArt(art.visitors.deer)}</g>`, owl: () => ['dry', 'rainy'].includes(day.season) ? `<g transform="translate(490 153)">${lakeArt(art.visitors.owl)}</g>` : `<g transform="translate(${day.season === 'winter' ? 482 : 480} ${day.season === 'winter' ? 105 : 109})">${lakeArt(art.visitors.owl)}</g>` };
-  const grown = { lilies: [300, 190], lantern: [512, 160], boat: [250, 172], hut: [394, 154], balloon: [560, 62] };
+    deer: () => `<g transform="translate(430 152)">${lakeArt(art.visitors.deer)}</g>`, owl: () => ['dry', 'rainy'].includes(day.season) ? `<g transform="translate(490 153)">${lakeArtAt(art.visitors.owl, .3 + .7 * Math.max(light, .6))}</g>` : `<g transform="translate(${day.season === 'winter' ? 482 : 480} ${day.season === 'winter' ? 105 : 109})">${lakeArtAt(art.visitors.owl, .3 + .7 * Math.max(light, .6))}</g>` };
+  const grown = { lilies: [300, 190], lantern: [512, 160], boat: [250, 172], hut: [394, 154], balloon: [560, 76] };
   const grow = high => (day.focus?.grown || []).filter(g => grown[g.id] && (g.id === 'balloon') === high).map(g => `<g transform="translate(${grown[g.id]})"><g class="bobs">${lakeArt(art.grown[g.id])}</g></g>`).join('');
   put('float', grow(true)); put('grown', grow(false)); put('rod', day.focus?.until ? lakeArt(art.grown.rod) : '');
   put('guests', day.visitors.map(v => guest[v.id]?.(v) || '').join(''));
