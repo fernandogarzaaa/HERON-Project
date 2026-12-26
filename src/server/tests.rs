@@ -20,6 +20,7 @@ use super::voice::MAX_SPEAK_CHARS;
     mod files;
     mod artifacts;
     mod plugins;
+    mod self_evolution;
 
     #[test]
     fn switching_provider_drops_the_old_cli_s_model() {
