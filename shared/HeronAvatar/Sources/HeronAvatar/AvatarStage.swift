@@ -49,12 +49,12 @@ final class AvatarStage {
     private var time: Float = 0
     private var since: Float = 0
 
-    /// `light` draws fewer, larger feathers. `now` builds the character at once, for a still picture.
-    init(look: AgentLook, mood: AvatarMood, framing: AvatarFraming, light: Bool, now: Bool = false) {
+    /// `light` draws fewer, larger feathers. `now` builds the character at once, for a still picture, unless its `model` is given.
+    init(look: AgentLook, mood: AvatarMood, framing: AvatarFraming, light: Bool, now: Bool = false, model: CharacterModel? = nil) {
         self.look = look
         self.mood = mood
         self.framing = framing
-        body = AvatarCharacter(look: look, light: light, now: now)
+        body = AvatarCharacter(look: look, light: light, film: true, now: now, model: model)
         body.eye = Self.turn
         scene.background.contents = PlatformColor.clear
         scene.rootNode.addChildNode(body.node)

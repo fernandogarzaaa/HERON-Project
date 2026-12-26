@@ -41,30 +41,46 @@ struct CharacterModel: Sendable {
 final class CharacterWorkshop: @unchecked Sendable {
     static let shared = CharacterWorkshop()
 
+    /// Guards `kept` and `order`, and is held only to look at them: the main thread must never wait for a build.
     private let lock = NSLock()
-    private var script: CharacterScript?
     private var kept: [String: CharacterModel] = [:]
     private var order: [String] = []
+    /// One build at a time. Only this queue touches `script`.
+    private let bench = DispatchQueue(label: "heron.characters", qos: .userInitiated)
+    private var script: CharacterScript?
 
-    /// Takes up to half a second the first time, so call it away from the main thread where a wait would show.
+    /// Builds it if need be, and waits for that: up to half a second. For a still picture that has to be there at once.
     func model(_ look: AgentLook, light: Bool) -> CharacterModel? {
-        let key = Self.key(look, light: light)
-        lock.lock()
-        defer { lock.unlock() }
-        if let known = kept[key] { return known }
-        if script == nil { script = CharacterScript() }
-        guard let made = script?.build(look, light: light) else { return nil }
-        kept[key] = made
-        order.append(key)
-        if order.count > 24 { kept[order.removeFirst()] = nil }
-        return made
+        ready(look, light: light) ?? bench.sync { build(look, light: light) }
     }
 
-    /// The model if it is ready, without a wait.
+    /// The same without holding up the caller's thread.
+    func made(_ look: AgentLook, light: Bool) async -> CharacterModel? {
+        if let known = ready(look, light: light) { return known }
+        return await withCheckedContinuation { done in
+            bench.async { done.resume(returning: self.build(look, light: light)) }
+        }
+    }
+
+    /// The model if it has been built, without a wait.
     func ready(_ look: AgentLook, light: Bool) -> CharacterModel? {
-        guard lock.try() else { return nil }
-        defer { lock.unlock() }
-        return kept[Self.key(look, light: light)]
+        let key = Self.key(look, light: light)
+        return lock.withLock { kept[key] }
+    }
+
+    /// On `bench` only.
+    private func build(_ look: AgentLook, light: Bool) -> CharacterModel? {
+        // Somebody may have asked for the same one just before.
+        if let known = ready(look, light: light) { return known }
+        if script == nil { script = CharacterScript() }
+        guard let made = script?.build(look, light: light) else { return nil }
+        let key = Self.key(look, light: light)
+        lock.withLock {
+            kept[key] = made
+            order.append(key)
+            if order.count > 24 { kept[order.removeFirst()] = nil }
+        }
+        return made
     }
 
     /// What is on the desk is not part of the body.

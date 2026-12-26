@@ -67,13 +67,16 @@ public final class AvatarCharacter {
     /// `light` has fewer, larger feathers: for several at once and for small sizes. `now` builds it at once, for a still picture.
     public convenience init(look: AgentLook, light: Bool = true, now: Bool = false) { self.init(look: look, light: light, film: true, now: now) }
 
-    init(look: AgentLook, light: Bool, film: Bool, now: Bool) {
+    /// `model` is the one for this look, from somebody who has it already.
+    init(look: AgentLook, light: Bool, film: Bool, now: Bool, model: CharacterModel? = nil) {
         self.look = look
         self.light = light
         self.film = film
         inner.simdScale = SIMD3(repeating: Self.tall)
         node.addChildNode(inner)
-        if now {
+        if let model {
+            put(model)
+        } else if now {
             if let model = CharacterWorkshop.shared.model(look, light: light) { put(model) }
         } else {
             dress()
@@ -87,7 +90,7 @@ public final class AvatarCharacter {
         if let model = CharacterWorkshop.shared.ready(look, light: light) { return put(model) }
         let look = look, light = light
         Task { [weak self] in
-            let made = await Task.detached(priority: .userInitiated) { CharacterWorkshop.shared.model(look, light: light) }.value
+            let made = await CharacterWorkshop.shared.made(look, light: light)
             // Another look may have been chosen meanwhile.
             guard let self, let made, self.look == look else { return }
             self.put(made)

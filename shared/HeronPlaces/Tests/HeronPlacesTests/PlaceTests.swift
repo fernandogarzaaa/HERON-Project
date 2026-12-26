@@ -42,6 +42,19 @@ final class PlaceTests: XCTestCase {
         XCTAssertEqual(full.toggled("pine").things, ["palm", "boat"])
     }
 
+    /// A view can be asked to draw before it has a size.
+    @MainActor
+    func testAPlaceWithoutASizeIsLeftOut() {
+        for id in PlaceBook.sceneOrder {
+            let view = Canvas { ctx, _ in
+                for size in [CGSize(width: 0, height: 100), CGSize(width: 100, height: 0), .zero] {
+                    PlacePainter(HeronPlace().moved(to: id), hour: "night", t: 3, horizon: 0.236).draw(ctx, size)
+                }
+            }.frame(width: 100, height: 100)
+            XCTAssertNotNil(ImageRenderer(content: view).cgImage, id)
+        }
+    }
+
     /// Draws every scene at every hour. With HERON_PROOF_DIR set the pictures are kept.
     @MainActor
     func testEveryPictureCanBeDrawn() throws {

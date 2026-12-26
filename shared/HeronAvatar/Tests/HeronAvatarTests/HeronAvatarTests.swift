@@ -228,9 +228,40 @@ final class HeronAvatarTests: XCTestCase {
         }
     }
 
+    func test_anUnknownChoiceIsLeftOutAndTheCharacterStillAppears() async throws {
+        let plain = try XCTUnwrap(CharacterWorkshop.shared.model(AgentLook(), light: true))
+        // The second is a name every object of the script has.
+        for unknown in ["comet", "constructor"] {
+            for key in ["body", "color", "outfit", "skin", "hair", "hat", "glasses", "face", "wear", "mark", "build"] {
+                let look = try JSONDecoder().decode(AgentLook.self, from: Data(#"{"\#(key)":"\#(unknown)"}"#.utf8))
+                let model = CharacterWorkshop.shared.model(look, light: true)
+                XCTAssertEqual(model?.bones.count, plain.bones.count, "\(key): \(unknown)")
+            }
+        }
+    }
+
+    /// The main thread asks `ready` while other characters are being built, and must not wait for them.
+    func test_aFinishedCharacterCanBeHadWhileOthersAreBuilt() async throws {
+        let known = AgentLook()
+        XCTAssertNotNil(CharacterWorkshop.shared.model(known, light: true))
+        let others = ["#123456", "#234567", "#345678", "#456789"].map { color in
+            var look = known
+            look.color = color
+            return look
+        }
+        try await withThrowingTaskGroup(of: Bool.self) { group in
+            for look in others { group.addTask { await CharacterWorkshop.shared.made(look, light: true) != nil } }
+            for _ in 0..<50 {
+                XCTAssertNotNil(CharacterWorkshop.shared.ready(known, light: true))
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            for try await isMade in group { XCTAssertTrue(isMade) }
+        }
+    }
+
     func test_aBrokenRoomIsTheFirstOne() async throws {
         let first = await OfficePlanner.shared.first
-        for broken in ["null", "[]", "3", #"{"style":"castle","things":"many"}"#] {
+        for broken in ["null", "[]", "3", #"{"style":"castle","things":"many"}"#, #"{"style":"constructor"}"#] {
             let plan = await OfficePlanner.shared.read(Data(broken.utf8))
             XCTAssertEqual(plan, first, broken)
         }

@@ -51,6 +51,8 @@ public struct PlacePainter {
     }
 
     public func draw(_ ctx: GraphicsContext, _ size: CGSize) {
+        // A view that has no size yet. The windows of the city are counted by dividing by the width.
+        guard size.width > 0, size.height > 0 else { return }
         let f = Frame(w: size.width, h: size.height, line: size.height * horizon, u: size.width / 390)
         let sun = point(sunAt.x * f.w - pan * 6 * f.u, sunAt.y * f.line), r = f.w * 0.062
         ctx.fill(Path(CGRect(x: 0, y: 0, width: f.w, height: f.line + 1)), with: fade(c[0], c[1], 0, f.line))

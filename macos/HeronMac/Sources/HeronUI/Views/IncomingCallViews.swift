@@ -56,8 +56,9 @@ public struct IncomingCallView: View {
         }
 
         @ViewBuilder private var picture: some View {
-            if let look, let still = AvatarPicture.image(look: look, pixels: 192) {
-                Image(decorative: still, scale: 3).resizable().scaledToFill()
+            if let look, AvatarPicture.canDraw {
+                // Drawn away from the card, which has to be there at once.
+                AvatarStill(look: look, pixels: 192)
             } else {
                 Image(systemName: "phone.fill").font(.title).foregroundStyle(theme.accent)
             }
