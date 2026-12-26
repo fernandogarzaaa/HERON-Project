@@ -178,7 +178,7 @@ struct InheritConsentView: View {
             HStack {
                 Spacer()
                 Button("Cancel", action: onCancel).buttonStyle(HButtonStyle(.secondary)).keyboardShortcut(.cancelAction)
-                Button("Turn on", action: onContinue).buttonStyle(HButtonStyle(.primary)).keyboardShortcut(.defaultAction)
+                Button("Turn on", action: onContinue).buttonStyle(HButtonStyle(.primary))
             }
         }
         .padding(Spacing.s6)

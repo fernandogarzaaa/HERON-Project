@@ -199,6 +199,11 @@ pub fn parse_trigger(expr: &str) -> Option<String> {
     let lower = e.to_ascii_lowercase();
     let rest = lower.strip_prefix("when ").or_else(|| lower.strip_prefix("whenever "))?;
     let rest = rest.trim();
+    // A path may hold any of the words below.
+    let changes = [" changes", " change", " is changed"].iter().any(|end| rest.ends_with(end)) || rest.contains(" changes in ");
+    if let Some(target) = changed_file(&e[e.len() - rest.len()..]).filter(|t| changes && (t.contains(['/', '*', '?']) || has_extension(t))) {
+        return Some(file_trigger(&target));
+    }
     if rest.contains("email") || rest.contains("mail arrives") {
         return Some(format!("@email:{}", event_needle(rest)));
     }
@@ -208,8 +213,11 @@ pub fn parse_trigger(expr: &str) -> Option<String> {
     if rest.contains("message") {
         return Some(format!("@message:{}", event_needle(rest)));
     }
-    // "when notes/*.md changes", "when a file changes in notes", "when anything in drafts changes"
-    let original_rest = &e[e.len() - rest.len()..];
+    Some(file_trigger(&changed_file(&e[e.len() - rest.len()..])?))
+}
+
+/// The file or folder in "notes/*.md changes", "a file changes in notes" or "anything in drafts changes".
+fn changed_file(original_rest: &str) -> Option<String> {
     let lower_rest = original_rest.to_ascii_lowercase();
     let target = if let Some(i) = lower_rest.find(" in ") {
         original_rest[i + 4..].trim().trim_end_matches(" changes").trim_end_matches(" change").to_string()
@@ -217,11 +225,18 @@ pub fn parse_trigger(expr: &str) -> Option<String> {
         let t = lower_rest.strip_suffix(" changes").or_else(|| lower_rest.strip_suffix(" change")).or_else(|| lower_rest.strip_suffix(" is changed"))?;
         original_rest[..t.len()].trim().to_string()
     };
-    let target = target.trim().trim_matches(['"', '\'']).trim_start_matches("./").trim_end_matches('/').to_string();
+    Some(target.trim().trim_matches(['"', '\'']).trim_start_matches("./").trim_end_matches('/').to_string())
+}
+
+fn has_extension(target: &str) -> bool {
+    target.rsplit('/').next().is_some_and(|f| f.contains('.'))
+}
+
+fn file_trigger(target: &str) -> String {
     if target.is_empty() || ["a file", "any file", "anything", "something", "files", "my files", "a folder", "any folder", "folders", "my folder"].contains(&target.to_lowercase().as_str()) {
-        return Some("@file:**".into());
+        return "@file:**".into();
     }
-    Some(if target.contains(['*', '?']) || target.rsplit('/').next().map(|f| f.contains('.')).unwrap_or(false) { format!("@file:{target}") } else { format!("@file:{target}/**") })
+    if target.contains(['*', '?']) || has_extension(target) { format!("@file:{target}") } else { format!("@file:{target}/**") }
 }
 
 /// What the Reminders form should say about a phrase before it is saved.
@@ -484,6 +499,13 @@ mod tests {
         // A web address is a page to watch, whatever words it holds, and never a file or an email.
         assert_eq!(parse_trigger("when https://mail.example/a.md changes").map(|t| describe_trigger(&t)).as_deref(), Some("When the page at mail.example changes"));
         assert_eq!(parse_trigger("when https://mail.example/a.md is nice"), None);
+        // A path that holds one of those words is still a path.
+        assert_eq!(parse_trigger("when notes/email-drafts.md changes").as_deref(), Some("@file:notes/email-drafts.md"));
+        assert_eq!(parse_trigger("when Calendar.ics changes").as_deref(), Some("@file:Calendar.ics"));
+        assert_eq!(parse_trigger("when a file changes in work/messages").as_deref(), Some("@file:work/messages/**"));
+        assert_eq!(parse_trigger("when messages/*.txt is changed").as_deref(), Some("@file:messages/*.txt"));
+        assert_eq!(parse_trigger("when an email about v2.0 arrives").as_deref(), Some("@email:v2.0"));
+        assert_eq!(parse_trigger("when an email in my inbox from jo@example.com arrives").as_deref(), Some("@email:jo@example.com"));
         assert_eq!(parse_trigger("tomorrow 9:00"), None);
         assert_eq!(parse_trigger("when I feel like it"), None);
         assert_eq!(describe_trigger("@email:maria"), "When an email arrives from or about \"maria\"");
