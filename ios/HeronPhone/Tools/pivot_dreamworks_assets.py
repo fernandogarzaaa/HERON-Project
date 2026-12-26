@@ -124,6 +124,58 @@ def tonemap(hdr_name: str, png_name: str) -> None:
     Image.fromarray((mapped * 255).astype(np.uint8), "RGB").save(OUT / png_name, optimize=True)
 
 
+def heron_png_maps(work: Path, maps: dict) -> dict:
+    """Write 1024 PNG albedo, normal, and roughness maps and point the USD materials at them."""
+    specs = {
+        "body": ((91, 113, 136), 0.90, "feather"),
+        "belly": ((245, 241, 232), 0.92, "feather"),
+        "crest": ((91, 113, 136), 0.90, "feather"),
+        "brow": ((62, 78, 96), 0.88, "feather"),
+        "scarf": ((46, 116, 138), 0.95, "knit"),
+        "strap": ((139, 98, 59), 0.78, "leather"),
+        "iris": ((30, 122, 76), 0.22, "iris"),
+    }
+    out = {}
+    for name, files in maps.items():
+        if name not in specs:
+            out[name] = files
+            continue
+        color, rough, kind = specs[name]
+        albedo, height = heron_pattern(kind, color, seed=sum(ord(c) for c in name))
+        Image.fromarray(np.clip(albedo, 0, 255).astype(np.uint8), "RGB").save(work / f"{name}_albedo.png")
+        Image.fromarray(base.normal_from_height(height, 4.5 if kind != "knit" else 8.0), "RGB").save(work / f"{name}_normal.png")
+        Image.fromarray(np.full((1024, 1024), int(rough * 255), np.uint8), "L").save(work / f"{name}_roughness.png")
+        rewritten = dict(files)
+        rewritten["albedo"] = f"{name}_albedo.png"
+        rewritten["normal"] = f"{name}_normal.png"
+        rewritten["roughness"] = f"{name}_roughness.png"
+        out[name] = rewritten
+    return out
+
+
+def heron_pattern(kind: str, color: tuple[int, int, int], seed: int):
+    rng = np.random.default_rng(seed)
+    yy, xx = np.mgrid[:1024, :1024]
+    if kind == "knit":
+        height = 0.5 + 0.5 * np.sin(xx * 0.22) * np.sin(yy * 0.11)
+    elif kind == "leather":
+        height = base.noise(1024, 1024, 6, seed)
+    elif kind == "iris":
+        cy = cx = 512
+        radius = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2) / 512
+        height = np.clip(1 - radius, 0, 1)
+    else:
+        height = base.noise(1024, 1024, 7, seed)
+        for _ in range(700):
+            x, y = int(rng.integers(0, 1024)), int(rng.integers(0, 1024))
+            height[y : min(1024, y + 2), x : min(1024, x + int(rng.integers(8, 20)))] += 0.25
+        height = np.clip(height, 0, 1)
+    albedo = np.zeros((1024, 1024, 3), np.float32)
+    for i, channel in enumerate(color):
+        albedo[..., i] = channel * (0.78 + 0.28 * height)
+    return albedo, height.astype(np.float32)
+
+
 def build_heron() -> None:
     """Smooth DreamWorks heron. Face parts sit in front of the head so they never clip."""
     work = WORK / "heron_dreamworks"
@@ -147,6 +199,7 @@ def build_heron() -> None:
         "strap": base.solid_maps(work / "strap", (139, 98, 59), 78, 2, seed=34),
         "buckle": base.solid_maps(work / "buckle", (200, 157, 74), 32, 180, seed=35),
     }
+    maps = heron_png_maps(work, maps)
     stage = base.Usd.Stage.CreateNew(str(work / "heron_dreamworks.usda"))
     base.prepare_stage(stage)
     base.UsdGeom.Xform.Define(stage, "/Root")
@@ -178,6 +231,7 @@ def build_heron() -> None:
         base.write_mesh(stage, f"/Root/head/eye{tag}/iris", *base.sphere(0.034, 22, 28, (1, 1.05, 0.45), (0, 0, 0.028)), looks["iris"])
         base.write_mesh(stage, f"/Root/head/eye{tag}/pupil", *base.sphere(0.018, 16, 20, (1, 1.05, 0.4), (0, 0, 0.040)), looks["pupil"])
         base.write_mesh(stage, f"/Root/head/eye{tag}/catchlight", *base.sphere(0.012, 12, 14, center=(-side * 0.012, 0.016, 0.050)), looks["glint"])
+        base.write_mesh(stage, f"/Root/head/eye{tag}/catchlightB", *base.sphere(0.006, 10, 12, center=(side * 0.010, -0.008, 0.048)), looks["glint"])
         base.write_mesh(stage, f"/Root/head/eye{tag}/lid", *base.sphere(0.060, 16, 20, (1.02, 0.28, 0.55), (0, 0.042, 0.01)), looks["lid"])
     upper = [(0, -0.02, 0.20 + t * 0.13) for t in np.linspace(0, 1, 16)]
     lower = [(0, -0.055, 0.20 + t * 0.11) for t in np.linspace(0, 1, 16)]
@@ -225,12 +279,14 @@ def build_heron() -> None:
     for side, tag in ((-1, "L"), (1, "R")):
         path = [(side * 0.10, 0.04 + t * 0.15, 0.02) for t in np.linspace(0, 1, 10)]
         base.write_mesh(stage, f"/Root/leg{tag}", *base.tube(path, [0.026] * 10, 14), looks["leg"])
-        base.write_mesh(stage, f"/Root/foot{tag}", *base.sphere(0.048, 12, 16, (1.15, 0.30, 1.4), (side * 0.10, 0.024, 0.06)), looks["leg"])
+        base.write_mesh(stage, f"/Root/foot{tag}", *base.sphere(0.048, 12, 16, (1.15, 0.28, 1.15), (side * 0.10, 0.022, 0.05)), looks["leg"])
+        for toe, dx in enumerate((-0.028, 0.0, 0.028)):
+            base.write_mesh(stage, f"/Root/toe{tag}{toe}", *base.sphere(0.016, 8, 10, (1.0, 0.45, 1.6), (side * 0.10 + dx, 0.016, 0.11)), looks["leg"])
     band, radii = [], []
     for i in range(40):
         a = i / 40 * math.tau
-        band.append((math.cos(a) * 0.22, 0.80, 0.05 + math.sin(a) * 0.16))
-        radii.append(0.050)
+        band.append((math.cos(a) * 0.20, 0.79, 0.05 + math.sin(a) * 0.15))
+        radii.append(0.058)
     band.append(band[0])
     radii.append(radii[0])
     base.write_mesh(stage, "/Root/scarf", *base.tube(band, radii, 18), looks["scarf"])
@@ -242,7 +298,7 @@ def build_heron() -> None:
     for i, x in enumerate((-0.025, 0.0, 0.025)):
         fringe = [(x, -0.28 - t * 0.07, 0.01) for t in np.linspace(0, 1, 8)]
         base.write_mesh(stage, f"/Root/scarfTail/fringe_{i}", *base.tube(fringe, [0.008] * 8, 8), looks["scarf"])
-    strap = [(-0.16 + t * 0.34, 0.70 - t * 0.26, 0.50) for t in np.linspace(0, 1, 16)]
+    strap = [(-0.16 + t * 0.34, 0.70 - t * 0.26, 0.46 + 0.06 * math.sin(t * math.pi)) for t in np.linspace(0, 1, 16)]
     base.write_mesh(stage, "/Root/strap", *base.tube(strap, [0.018] * 16, 12), looks["strap"])
     base.write_mesh(stage, "/Root/buckle", *base.sphere(0.028, 12, 16, (1.15, 0.75, 0.32), (0.02, 0.56, 0.52)), looks["buckle"])
     stage.GetRootLayer().Save()

@@ -2,6 +2,7 @@
 import HeronAvatar
 import HeronGlance
 import HeronPlaces
+import QuartzCore
 import SwiftUI
 
 /// The whole app after pairing: Heron and the bots on their lake, and what they are really doing. Everything else comes up over it.
@@ -178,6 +179,12 @@ struct LakeHome: View {
             aim()
         }
         .onChange(of: call.agent) { aim() }
+        .task(id: call.isOn) {
+            while !Task.isCancelled {
+                VisitVoice.setVoiceAmplitude(visitSpeechLevel)
+                try? await Task.sleep(for: .milliseconds(33))
+            }
+        }
         .onChange(of: page) {
             world?.isCovered = page != nil
             if page != .pages { model.pages.first = nil }
@@ -289,6 +296,14 @@ struct LakeHome: View {
         world.speaker = call.isOn ? call.agent : nil
         world.waiting = if case .ask(let id) = panel { id } else { nil }
         world.isStale = true
+    }
+
+    /// Speech openness for the visit-stage beak. The lake mouth already follows the same call.
+    private var visitSpeechLevel: Float {
+        guard shownVisit.usesReality, call.isOn else { return 0 }
+        if call.phase == .speaking, let mouth = call.mouth(at: CACurrentMediaTime()) { return mouth.open }
+        if call.phase == .hearing || call.phase == .listening { return call.ownerLevel ?? 0 }
+        return 0
     }
 
     private func mood(_ worker: Worker?, id: String) -> LakeMood {
@@ -540,13 +555,11 @@ struct LakeHome: View {
             if shownVisit.usesReality {
                 VStack(spacing: 0) {
                     Color.clear.frame(height: 112)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            Group { if model.needs(of: "heron").isEmpty { mark("Heron", "heron", nil) } else { waits("Heron", "heron") } }
-                            ForEach(placed) { one in mark(one.bot) }
-                        }
-                        .padding(.horizontal, 14)
+                    VisitPillFlow(spacing: 8) {
+                        Group { if model.needs(of: "heron").isEmpty { mark("Heron", "heron", nil) } else { waits("Heron", "heron") } }
+                        ForEach(placed) { one in mark(one.bot) }
                     }
+                    .padding(.horizontal, 16)
                     Spacer(minLength: 0)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -597,21 +610,19 @@ struct LakeHome: View {
             if shownVisit.usesReality {
                 VStack(spacing: 0) {
                     Color.clear.frame(height: 112)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(all.filter { $0.id != said?.by }) { bot in
-                                let member = team?.members.first { $0.character == bot.id }, name = member?.name ?? model.name(of: bot.id)
-                                Button { tapped(bot.id) } label: {
-                                    Text(name).font(.footnote.weight(.semibold)).lineLimit(1).frame(maxWidth: 110).fixedSize(horizontal: true, vertical: false)
-                                        .padding(.horizontal, 10).padding(.vertical, 6)
-                                        .foregroundStyle(called == name ? Look.onAccent : Look.ink).background(called == name ? Look.accent : Look.window, in: .capsule)
-                                        .frame(minHeight: 44).contentShape(.rect)
-                                }
-                                .accessibilityHint(team == nil ? "Sends \(name) home" : "Your next message is for \(name)")
+                    VisitPillFlow(spacing: 8) {
+                        ForEach(all.filter { $0.id != said?.by }) { bot in
+                            let member = team?.members.first { $0.character == bot.id }, name = member?.name ?? model.name(of: bot.id)
+                            Button { tapped(bot.id) } label: {
+                                Text(name).font(.footnote.weight(.semibold)).lineLimit(1)
+                                    .padding(.horizontal, 10).padding(.vertical, 6)
+                                    .foregroundStyle(called == name ? Look.onAccent : Look.ink).background(called == name ? Look.accent : Look.window, in: .capsule)
+                                    .frame(minHeight: 44).contentShape(.rect)
                             }
+                            .accessibilityHint(team == nil ? "Sends \(name) home" : "Your next message is for \(name)")
                         }
-                        .padding(.horizontal, 14)
                     }
+                    .padding(.horizontal, 16)
                     Spacer(minLength: 0)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -644,7 +655,7 @@ struct LakeHome: View {
     private func mark(_ name: String, _ id: String, _ work: String?) -> some View {
         Button { tapped(id) } label: {
             Text(work ?? name)
-                .font(.footnote.weight(.semibold)).lineLimit(1).frame(maxWidth: 130)
+                .font(.footnote.weight(.semibold)).lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 10).padding(.vertical, 7)
                 .background(Look.window, in: .capsule)
@@ -695,7 +706,7 @@ struct LakeHome: View {
     private var foot: some View {
         VStack(spacing: 0) {
             if let panel {
-                PanelView(model: model, panel: panel, most: size.height * (typing ? 0.3 : typeSize.isAccessibilitySize ? 0.7 : 0.5), called: called, picked: picked, visit: visitPlace, wardrobe: wardrobe, onVisitStage: shownVisit.usesReality, act: act).id(panel == .gather || team != nil ? "team" : focus ?? "none")
+                PanelView(model: model, panel: panel, most: size.height * (typing ? 0.3 : typeSize.isAccessibilitySize ? 0.7 : panel == .travel ? 0.62 : 0.5), called: called, picked: picked, visit: visitPlace, wardrobe: wardrobe, onVisitStage: shownVisit.usesReality, act: act).id(panel == .gather || team != nil ? "team" : focus ?? "none")
                     .frame(maxWidth: .infinity)
                     // The old one is gone at once, so two panels are never read through each other.
                     .transition(still ? .opacity : .asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity.animation(.easeOut(duration: 0.1))))
@@ -889,6 +900,42 @@ private extension View {
     func hudChip() -> some View {
         font(.subheadline.weight(.semibold)).lineLimit(1).padding(.horizontal, 8).frame(height: 36)
             .foregroundStyle(Look.ink).background(Look.window.opacity(0.92), in: .capsule)
+    }
+}
+
+/// Wraps visit-stage pills onto the next line so none are clipped at the screen edge.
+private struct VisitPillFlow: Layout {
+    var spacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? 320
+        var x: CGFloat = 0, y: CGFloat = 0, row: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > width {
+                x = 0
+                y += row + spacing
+                row = 0
+            }
+            x += size.width + spacing
+            row = max(row, size.height)
+        }
+        return CGSize(width: width, height: y + row)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX, y = bounds.minY, row: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > bounds.minX, x + size.width > bounds.maxX {
+                x = bounds.minX
+                y += row + spacing
+                row = 0
+            }
+            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + spacing
+            row = max(row, size.height)
+        }
     }
 }
 

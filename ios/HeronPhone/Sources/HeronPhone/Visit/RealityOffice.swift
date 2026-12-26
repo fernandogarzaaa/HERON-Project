@@ -89,13 +89,7 @@ enum RealityOffice {
         node.name = "hero-desk"
         node.position = SIMD3(0.18, 0, 1.66)
         node.orientation = simd_quatf(angle: -0.18, axis: SIMD3(0, 1, 0))
-        if let desk = RealityFigure.load("walnut_desk.usdz") {
-            node.addChild(desk)
-        } else {
-            let top = texturedBox(SIMD3(1.15, 0.06, 0.62), albedo: "floor_walnut_albedo.jpg", normal: "floor_walnut_normal.jpg", roughness: "floor_walnut_roughness.jpg", metallic: 0.04)
-            top.position.y = 0.74
-            node.addChild(top)
-        }
+        node.addChild(walnutDesk())
         if let monitor = RealityFigure.load("macbook.usdz") {
             monitor.position = SIMD3(-0.16, 0.80, 0.04)
             monitor.scale *= 0.92
@@ -120,6 +114,37 @@ enum RealityOffice {
             node.addChild(lamp)
         }
         return node
+    }
+
+    /// Solid walnut desk with a grained top and legs. The school-desk USDZ stays unused here.
+    private static func walnutDesk() -> Entity {
+        let desk = Entity()
+        desk.name = "walnut-desk"
+        let top = texturedBox(SIMD3(1.22, 0.06, 0.68), albedo: "desk_walnut_albedo.jpg", normal: "desk_walnut_normal.jpg", roughness: "desk_walnut_roughness.jpg", metallic: 0.02)
+        top.position.y = 0.76
+        desk.addChild(top)
+        for x: Float in [-0.52, 0.52] {
+            for z: Float in [-0.26, 0.26] {
+                let leg = texturedBox(SIMD3(0.06, 0.74, 0.06), albedo: "desk_walnut_albedo.jpg", normal: "desk_walnut_normal.jpg", roughness: "desk_walnut_roughness.jpg", metallic: 0.02)
+                leg.position = SIMD3(x, 0.37, z)
+                desk.addChild(leg)
+            }
+        }
+        return desk
+    }
+
+    private static func glowGold(_ entity: Entity) {
+        if var model = entity.components[ModelComponent.self] {
+            model.materials = model.materials.map { material in
+                var pbr = (material as? PhysicallyBasedMaterial) ?? PhysicallyBasedMaterial()
+                pbr.emissiveColor = .init(color: UIColor(red: 1, green: 0.82, blue: 0.32, alpha: 1))
+                pbr.emissiveIntensity = 0.7
+                pbr.roughness = 0.38
+                return pbr
+            }
+            entity.components.set(model)
+        }
+        for child in entity.children { glowGold(child) }
     }
 
     private static func fallbackFurniture(_ kind: String) -> ModelEntity {
@@ -181,13 +206,13 @@ enum RealityOffice {
             ray.name = "sunbeam"
             group.addChild(ray)
         }
-        let metal = OfficeColor(0x6A7380)
+        let metal = OfficeColor(0x8A6238)
         for x: Float in [-4.4, -2.2, 0, 2.2, 4.4] {
-            let mullion = RealityParts.box(SIMD3(0.035, 1.78, 0.04), color: metal, finish: .anodized)
+            let mullion = RealityParts.box(SIMD3(0.045, 1.78, 0.05), color: metal, finish: .wood)
             mullion.position = SIMD3(-0.35 + x, 1.76, -4.58)
             group.addChild(mullion)
         }
-        let rail = RealityParts.box(SIMD3(8.7, 0.035, 0.04), color: metal, finish: .anodized)
+        let rail = RealityParts.box(SIMD3(8.7, 0.045, 0.05), color: metal, finish: .wood)
         rail.position = SIMD3(-0.35, 1.76, -4.58)
         group.addChild(rail)
         let sill = texturedBox(SIMD3(8.9, 0.06, 0.16), albedo: "floor_walnut_albedo.jpg", normal: "floor_walnut_normal.jpg", roughness: "floor_walnut_roughness.jpg", metallic: 0.04)
@@ -219,17 +244,23 @@ enum RealityOffice {
         if let plane = RealityFigure.load("paper_airplane.usdz") {
             plane.position = SIMD3(0.42, 1.16, 1.58)
             plane.name = "paper_airplane"
+            glowGold(plane)
             group.addChild(plane)
         } else {
-            let plane = ModelEntity(mesh: .generateBox(size: SIMD3(0.18, 0.01, 0.12)), materials: [VisitShaders.material(color: OfficeColor(0xE8C454), finish: .satin)])
+            var glow = PhysicallyBasedMaterial()
+            glow.baseColor = .init(tint: UIColor(red: 0.95, green: 0.78, blue: 0.28, alpha: 1))
+            glow.emissiveColor = .init(color: UIColor(red: 1, green: 0.82, blue: 0.32, alpha: 1))
+            glow.emissiveIntensity = 0.8
+            glow.roughness = 0.35
+            let plane = ModelEntity(mesh: .generateBox(size: SIMD3(0.18, 0.01, 0.12)), materials: [glow])
             plane.position = SIMD3(0.42, 1.16, 1.58)
             plane.name = "paper_airplane"
             group.addChild(plane)
         }
         for i in 0..<5 {
-            var steamMat = UnlitMaterial(color: UIColor(white: 1, alpha: 0.28))
-            steamMat.blending = .transparent(opacity: 0.28)
-            let steam = ModelEntity(mesh: .generateSphere(radius: 0.018 + Float(i) * 0.004), materials: [steamMat])
+            var steamMat = UnlitMaterial(color: UIColor(white: 1, alpha: 0.55))
+            steamMat.blending = .transparent(opacity: 0.55)
+            let steam = ModelEntity(mesh: .generateSphere(radius: 0.022 + Float(i) * 0.006), materials: [steamMat])
             steam.position = SIMD3(0.24, 0.98 + Float(i) * 0.05, 1.78)
             steam.name = "steam"
             group.addChild(steam)
@@ -282,9 +313,9 @@ enum RealityOffice {
     private static func applyTexture(_ node: ModelEntity, floor: Bool) {
         guard var model = node.model else { return }
         model.materials = [textured(
-            albedo: floor ? "floor_walnut_albedo.jpg" : "wall_plaster_albedo.jpg",
-            normal: floor ? "floor_walnut_normal.jpg" : "wall_plaster_normal.jpg",
-            roughness: floor ? "floor_walnut_roughness.jpg" : "wall_plaster_roughness.jpg",
+            albedo: floor ? "floor_walnut_albedo.jpg" : "wall_timber_albedo.jpg",
+            normal: floor ? "floor_walnut_normal.jpg" : "wall_timber_normal.jpg",
+            roughness: floor ? "floor_walnut_roughness.jpg" : "wall_timber_roughness.jpg",
             metallic: floor ? 0.04 : 0.02
         )]
         node.model = model

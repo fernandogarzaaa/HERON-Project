@@ -2,6 +2,9 @@ import Foundation
 import HeronAvatar
 import HeronPlaces
 import XCTest
+#if canImport(RealityKit) && os(macOS)
+import RealityKit
+#endif
 @testable import HeronPhone
 
 final class VisitTests: XCTestCase {
@@ -176,6 +179,30 @@ final class VisitTests: XCTestCase {
             }
         }
         return entries
+    }
+
+    func testVoiceAmplitudeDrivesTheBeak() {
+        VisitVoice.setVoiceAmplitude(0.8)
+        XCTAssertEqual(VisitVoice.amplitude, 0.8, accuracy: 0.001)
+        XCTAssertEqual(VisitVoice.beakOpen, 0.144, accuracy: 0.001)
+        VisitVoice.setVoiceAmplitude(4)
+        XCTAssertEqual(VisitVoice.amplitude, 1)
+        VisitVoice.setVoiceAmplitude(-1)
+        XCTAssertEqual(VisitVoice.amplitude, 0)
+        XCTAssertEqual(VisitVoice.beakOpen, 0)
+    }
+
+    func testHeronUsdzKeepsItsEmbeddedTextures() throws {
+        let url = try XCTUnwrap(VisitAssets.url("heron_dreamworks.usdz"))
+        let data = try Data(contentsOf: url)
+        let entries = try usdzEntries(data, file: "heron_dreamworks.usdz")
+        XCTAssertTrue(entries.contains { $0.name.hasSuffix("_albedo.png") || $0.name.hasSuffix("_albedo.jpg") })
+        XCTAssertTrue(entries.contains { $0.name.contains("scarf") })
+        XCTAssertGreaterThan(entries.count, 20)
+        #if canImport(RealityKit) && os(macOS)
+        let loaded = try Entity.load(contentsOf: url)
+        XCTAssertFalse(loaded.children.isEmpty)
+        #endif
     }
 
     func testDaylightBucketsFollowTheClock() {

@@ -2,14 +2,6 @@
 import RealityKit
 import simd
 
-/// Live voice amplitude for beak openness. Call sites set this from the active call.
-public enum VisitVoice {
-    public private(set) static var amplitude: Float = 0
-    public static func setVoiceAmplitude(_ level: Float) {
-        amplitude = min(1, max(0, level))
-    }
-}
-
 /// 60 fps character acting: breath, blinks, eye darts, brows, lean-in, look-at, hop, springs, lip-sync.
 @MainActor
 final class VisitActing {
@@ -64,7 +56,7 @@ final class VisitActing {
         for name in ["eyeL", "eyeR", "eyeWhiteL", "eyeWhiteR", "irisL", "irisR", "pupilL", "pupilR", "catchlightL", "catchlightR"] {
             figure.findEntity(named: name)?.scale = eyeScale
         }
-        let open: Float = VisitVoice.amplitude * 0.18
+        let open: Float = VisitVoice.beakOpen
         figure.findEntity(named: "beakLower")?.orientation = simd_quatf(angle: open, axis: SIMD3(1, 0, 0))
         figure.findEntity(named: "crest")?.orientation = simd_quatf(angle: trail.crest.value, axis: SIMD3(0, 0, 1))
         figure.findEntity(named: "scarfTail")?.orientation = simd_quatf(angle: trail.scarf.value, axis: SIMD3(1, 0, 0))

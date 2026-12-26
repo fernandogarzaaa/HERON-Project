@@ -73,37 +73,41 @@ enum RealityFigure {
         paint(entity, wardrobe: wardrobe, force: force, inherited: entity.name)
     }
 
-    /// Keeps each named part's own matte material. Dress-Up may only tint plumage, and only a little.
+    /// Keeps the USDZ preview-surface textures. A custom Dress-Up color only tints plumage.
     private static func paint(_ entity: Entity, wardrobe: StageWardrobe, force: OfficeColor?, inherited: String) {
         let generic = entity.name.isEmpty || entity.name == "mesh" || entity.name.hasPrefix("plume_") || entity.name.hasPrefix("fringe_")
         let part = generic ? inherited : entity.name
         if var model = entity.components[ModelComponent.self] {
-            model.materials = [lockedMaterial(part: part, wardrobe: wardrobe, force: force)]
-            entity.components.set(model)
+            if let force, isAccessory(part) {
+                model.materials = model.materials.map { tinted($0, color: force, roughness: 0.72) }
+                entity.components.set(model)
+            } else if wardrobe.look.color != "slate", isPlumage(part) {
+                model.materials = model.materials.map { tinted($0, color: plumage(wardrobe), roughness: nil) }
+                entity.components.set(model)
+            }
         }
         for child in entity.children { paint(child, wardrobe: wardrobe, force: force, inherited: part) }
     }
 
-    private static func lockedMaterial(part: String, wardrobe: StageWardrobe, force: OfficeColor?) -> PhysicallyBasedMaterial {
+    private static func isPlumage(_ part: String) -> Bool {
         let name = part.lowercased()
-        if name.contains("catchlight") || name.contains("glint") { return glow(OfficeColor(0xFFFFFF)) }
-        if name.contains("pupil") { return solid(OfficeColor(0x101014), 0.12) }
-        if name.contains("iris") { return solid(OfficeColor(0x1E7A4C), 0.22) }
-        if name.contains("eyewhite") || name.contains("sclera") { return solid(OfficeColor(0xFFFFFF), 0.28) }
-        if name.contains("lid") || name.contains("brow") { return solid(plumage(wardrobe), 0.86) }
-        if name.contains("eye") { return solid(OfficeColor(0x1E7A4C), 0.22) }
-        if name.contains("beak") || name.contains("smile") || name.contains("foot") || name.contains("leg") {
-            return solid(OfficeColor(0xE5A435), 0.48)
-        }
-        if name.contains("blush") { return solid(OfficeColor(0xE8928C), 0.92) }
-        if name.contains("scarf") { return solid(OfficeColor(0x2E748A), 0.94) }
-        if name.contains("strap") { return solid(OfficeColor(0x8B623B), 0.78) }
-        if name.contains("buckle") { return solid(OfficeColor(0xC89D4A), 0.32, metallic: 0.85) }
-        if name.contains("belly") { return solid(OfficeColor(0xF5F1E8), 0.90) }
-        if name.contains("hat") || name.contains("wear") || name.contains("crown") {
-            return solid(force ?? OfficeColor.named(wardrobe.look.outfit), 0.72)
-        }
-        return solid(plumage(wardrobe), 0.86)
+        let kept = ["eye", "beak", "smile", "blush", "scarf", "strap", "buckle", "foot", "leg", "catchlight", "glint", "pupil", "iris", "hat", "wear", "crown"]
+        return !kept.contains { name.contains($0) }
+    }
+
+    private static func isAccessory(_ part: String) -> Bool {
+        let name = part.lowercased()
+        return name.contains("hat") || name.contains("wear") || name.contains("crown")
+    }
+
+    private static func tinted(_ material: any Material, color: OfficeColor, roughness: Float?) -> any Material {
+        guard var pbr = material as? PhysicallyBasedMaterial else { return material }
+        let texture = pbr.baseColor.texture
+        pbr.baseColor = .init(tint: color.platformColor, texture: texture)
+        if let roughness { pbr.roughness = .init(floatLiteral: roughness) }
+        pbr.metallic = .init(floatLiteral: 0)
+        pbr.clearcoat = .init(floatLiteral: 0)
+        return pbr
     }
 
     /// Default slate stays the locked downy blue. Any other Dress-Up color only tints the feathers.

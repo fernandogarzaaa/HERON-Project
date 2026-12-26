@@ -14,31 +14,31 @@ struct TravelPanel: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 8) {
             PanelHead("Take it somewhere", chosen.title)
             title("Lake")
             PanelRow {
-                Tile(name: "Lake", isOn: chosen.kind == .lake, size: CGSize(width: 104, height: 88)) { go(.lake) } picture: {
-                    Image(systemName: "water.waves").font(.title).foregroundStyle(Look.accent)
+                Tile(name: "Lake", isOn: chosen.kind == .lake, size: CGSize(width: 96, height: 64)) { go(.lake) } picture: {
+                    Image(systemName: "water.waves").font(.title2).foregroundStyle(Look.accent)
                 }
             }
             title("Mobile Office")
             PanelRow {
                 ForEach(VisitCatalog.offices) { room in
-                    Tile(name: room.name, isOn: chosen.kind == .office && chosen.id == room.id, size: CGSize(width: 112, height: 96)) {
+                    Tile(name: room.name, isOn: chosen.kind == .office && chosen.id == room.id, size: CGSize(width: 104, height: 64)) {
                         go(VisitPlace(kind: .office, id: room.id))
                     } picture: {
-                        Image(systemName: "building.2").font(.title2).foregroundStyle(Look.ink)
+                        Image(systemName: "building.2").font(.title3).foregroundStyle(Look.ink)
                     }
                 }
             }
             title("Outdoor floors")
             PanelRow {
                 ForEach(VisitCatalog.outdoors) { floor in
-                    Tile(name: floor.name, isOn: chosen.kind == .outdoor && chosen.id == floor.id, size: CGSize(width: 112, height: 96)) {
+                    Tile(name: floor.name, isOn: chosen.kind == .outdoor && chosen.id == floor.id, size: CGSize(width: 104, height: 64)) {
                         go(VisitPlace(kind: .outdoor, id: floor.id))
                     } picture: {
-                        RoundedRectangle(cornerRadius: 10).fill(Color(hex: hex(floor.floor))).frame(width: 54, height: 36)
+                        RoundedRectangle(cornerRadius: 10).fill(Color(hex: hex(floor.floor))).frame(width: 54, height: 32)
                     }
                 }
             }
