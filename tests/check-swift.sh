@@ -18,6 +18,7 @@ if [[ $1 == build ]]; then
 fi
 targets="$(basename "$3")Tests"
 if [[ $3 == macos/HeronMac ]]; then
+  [[ $CASE != mac-failure ]] || exit 1
   targets="HeronCoreTests HeronUITests"
   [[ $CASE != missing-ui ]] || targets=HeronCoreTests
 fi
@@ -75,12 +76,16 @@ for package in shared/HeronAvatar shared/HeronLake shared/HeronPlaces macos/Hero
   [[ $(grep -Fxc "test --package-path $package" "$LOG") == 1 ]]
 done
 
-for problem in no-phone missing-watch skipped-car missing-ui mac-build host-failure simulator-failure app-failure; do
+for problem in mac-failure no-phone missing-watch skipped-car missing-ui mac-build host-failure simulator-failure app-failure; do
+  : > "$LOG"
   if CASE=$problem bash scripts/check-swift.sh > "$tmp/out" 2>&1; then
     echo "Swift checks passed despite $problem"
     exit 1
   fi
   case $problem in
+    mac-failure)
+      grep -F "platform=iOS Simulator,id=$PHONE" "$LOG" | grep -qw test ||
+        { echo "A Mac test failure prevented the iPhone tests from running"; exit 1; } ;;
     no-phone) grep -qi 'iPhone simulator' "$tmp/out" ;;
     missing-watch) grep -q 'testAYesOnTheWatchAllowsNothing' "$tmp/out" ;;
     skipped-car) grep -q 'testTheCarStartsNoCallThatIsNotSetUp' "$tmp/out" ;;

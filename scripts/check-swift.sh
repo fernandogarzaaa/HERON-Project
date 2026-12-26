@@ -8,14 +8,19 @@ export HERON_TEST_ISOLATION=1 HERON_HOME="$tmp/home"
 mkdir "$HERON_HOME"
 export TEST_RUNNER_HERON_TEST_ISOLATION=1 TEST_RUNNER_HERON_HOME="$HERON_HOME"
 
+failed_packages=""
 test_package() {
   local package=$1 target
   shift
-  swift test --package-path "$package" 2>&1 | tee "$tmp/swift.log"
+  if ! swift test --package-path "$package" 2>&1 | tee "$tmp/swift.log"; then
+    failed_packages+=" $package"
+    return
+  fi
   for target; do
     if ! grep -Eq "^Test Case '-\[$target\..*\]' passed" "$tmp/swift.log"; then
       echo "No passing XCTest cases in $target ($package)." >&2
-      exit 1
+      failed_packages+=" $package"
+      return
     fi
   done
 }
@@ -69,3 +74,8 @@ echo "HeronPhone-Package passed $(grep -c . "$tmp/passed") tests on iOS Simulato
 
 xcodebuild -project ios/Heron/Heron.xcodeproj -scheme Heron \
   -destination 'generic/platform=iOS Simulator' -quiet CODE_SIGNING_ALLOWED=NO build
+
+if [[ -n $failed_packages ]]; then
+  echo "Swift tests failed for$failed_packages" >&2
+  exit 1
+fi
