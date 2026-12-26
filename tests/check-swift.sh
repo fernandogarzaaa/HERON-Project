@@ -12,6 +12,10 @@ cat > "$tmp/swift" <<'SH'
 #!/bin/bash
 [[ $HERON_TEST_ISOLATION == 1 && -d $HERON_HOME && $HERON_HOME != "$ORIGINAL_HOME" ]] || exit 2
 echo "$*" >> "$LOG"
+if [[ $* == "package dump-package" ]]; then
+  echo '{"platforms":[{"platformName":"ios","version":"17.0"}]}'
+  exit
+fi
 if [[ $1 == build ]]; then
   [[ $CASE != mac-build ]]
   exit
@@ -33,17 +37,7 @@ cat > "$tmp/xcodebuild" <<'SH'
 echo "$*" >> "$LOG"
 case " $* " in
   *" -showdestinations "*)
-    echo 'Resolved source packages:
-      HeronPhone: /tmp/test-ineligible-simulators/ios/HeronPhone
-    Available destinations for the "HeronPhone-Package" scheme:
-      { platform:iOS Simulator, id:placeholder, name:Any iOS Simulator Device }
-      { platform:iOS Simulator, id:AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE, OS:26.1, name:iPad Air }'
-    if [[ $CASE != no-phone ]]; then
-      echo '  { platform:iOS Simulator, id:BBBBBBBB-BBBB-CCCC-DDDD-FFFFFFFFFFFF, OS:18.5, name:iPhone 16 }'
-      echo "  { platform:iOS Simulator, arch:arm64, id:$PHONE, OS:26.1, name:iPhone 17 }"
-    fi
-    echo 'Ineligible destinations for the "HeronPhone-Package" scheme:
-      { platform:iOS Simulator, id:AAAAAAAA-BBBB-CCCC-DDDD-FFFFFFFFFFFF, OS:27.0, name:iPhone 18, error:Unavailable }' ;;
+    echo '{ platform:iOS Simulator, id:placeholder, name:Any iOS Simulator Device }' ;;
   *" test "*) [[ $CASE != simulator-failure ]] ;;
   *" build "*) [[ $CASE != app-failure ]] ;;
   *) exit 2 ;;
@@ -52,6 +46,33 @@ SH
 
 cat > "$tmp/xcrun" <<'SH'
 #!/bin/bash
+if [[ $* == "--sdk iphonesimulator --show-sdk-version" ]]; then
+  echo 26.2
+  exit
+fi
+if [[ $* == "simctl list -j" ]]; then
+  available=true
+  [[ $CASE != no-phone ]] || available=false
+  runtime=com.apple.CoreSimulator.SimRuntime.iOS
+  iphone=com.apple.CoreSimulator.SimDeviceType.iPhone-17
+  cat <<JSON
+{"runtimes":[
+  {"identifier":"$runtime-16-4","version":"16.4","isAvailable":true,"platform":"iOS"},
+  {"identifier":"$runtime-18-5","version":"18.5","isAvailable":true,"platform":"iOS"},
+  {"identifier":"$runtime-26-2","version":"26.2","isAvailable":true,"platform":"iOS"},
+  {"identifier":"$runtime-26-3","version":"26.3","isAvailable":false,"platform":"iOS"},
+  {"identifier":"$runtime-27-0","version":"27.0","isAvailable":true,"platform":"iOS"}
+],"devices":{
+  "$runtime-16-4":[{"deviceTypeIdentifier":"$iphone","udid":"too-old","isAvailable":true}],
+  "$runtime-18-5":[{"deviceTypeIdentifier":"$iphone","udid":"older","isAvailable":$available}],
+  "$runtime-26-2":[{"deviceTypeIdentifier":"$iphone","udid":"$PHONE","isAvailable":$available},
+                   {"deviceTypeIdentifier":"com.apple.CoreSimulator.SimDeviceType.iPad-Air","udid":"tablet","isAvailable":true}],
+  "$runtime-26-3":[{"deviceTypeIdentifier":"$iphone","udid":"unavailable","isAvailable":true}],
+  "$runtime-27-0":[{"deviceTypeIdentifier":"$iphone","udid":"too-new","isAvailable":true}]
+}}
+JSON
+  exit
+fi
 [[ $* == "xcresulttool get test-results tests "* ]] || exit 1
 echo '{"testNodes":[{"children":['
 for method in testAPhraseIsHeardAndAnsweredOutLoud testAYesOnTheWatchAllowsNothing \
