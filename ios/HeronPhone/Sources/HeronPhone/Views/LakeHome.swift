@@ -706,7 +706,7 @@ struct LakeHome: View {
     private var foot: some View {
         VStack(spacing: 0) {
             if let panel {
-                PanelView(model: model, panel: panel, most: size.height * (typing ? 0.3 : typeSize.isAccessibilitySize ? 0.7 : panel == .travel ? 0.62 : 0.5), called: called, picked: picked, visit: visitPlace, wardrobe: wardrobe, onVisitStage: shownVisit.usesReality, act: act).id(panel == .gather || team != nil ? "team" : focus ?? "none")
+                PanelView(model: model, panel: panel, most: size.height * (typing ? 0.3 : typeSize.isAccessibilitySize ? 0.7 : panel == .travel ? 0.50 : 0.5), called: called, picked: picked, visit: visitPlace, wardrobe: wardrobe, onVisitStage: shownVisit.usesReality, act: act).id(panel == .gather || team != nil ? "team" : focus ?? "none")
                     .frame(maxWidth: .infinity)
                     // The old one is gone at once, so two panels are never read through each other.
                     .transition(still ? .opacity : .asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity.animation(.easeOut(duration: 0.1))))

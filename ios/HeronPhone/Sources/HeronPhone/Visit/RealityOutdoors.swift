@@ -2,7 +2,7 @@
 import RealityKit
 import UIKit
 
-/// Sunlit terrace: warm flagstone, a distant lake, greenery, a wood table, and the daylight HDRI dome.
+/// Sunlit terrace: warm flagstone, a turquoise lake, a limestone balustrade, and a golden-hour sky.
 @MainActor
 enum RealityOutdoors {
     static func floor(_ floor: OutdoorFloor, night: Bool) -> Entity {
@@ -20,7 +20,7 @@ enum RealityOutdoors {
         root.addChild(ground)
 
         var water = PhysicallyBasedMaterial()
-        water.baseColor = .init(tint: UIColor(red: 0.18, green: 0.62, blue: 0.72, alpha: 1))
+        water.baseColor = .init(tint: UIColor(red: 36 / 255, green: 155 / 255, blue: 176 / 255, alpha: 1))
         water.roughness = 0.04
         water.metallic = 0.08
         water.clearcoat = 0.9
@@ -30,52 +30,66 @@ enum RealityOutdoors {
         root.addChild(lake)
 
         if floor.id == "terrace" {
-            let rail = RealityOffice.texturedBox(
-                SIMD3(8.4, 0.42, 0.18),
-                albedo: "floor_flagstone_albedo.jpg",
-                normal: "floor_flagstone_normal.jpg",
-                roughness: "floor_flagstone_roughness.jpg",
+            let limestone = RealityOffice.textured(
+                albedo: "limestone_albedo.jpg",
+                normal: "limestone_normal.jpg",
+                roughness: "limestone_roughness.jpg",
                 metallic: 0.02
             )
+            let rail = ModelEntity(mesh: .generateBox(size: SIMD3(8.4, 0.42, 0.22), cornerRadius: 0.04), materials: [limestone])
             rail.position = SIMD3(0, 0.22, -3.4)
             rail.name = "balustrade"
             root.addChild(rail)
             for x: Float in [-3.6, -1.8, 0, 1.8, 3.6] {
-                let post = RealityOffice.texturedBox(
-                    SIMD3(0.16, 0.62, 0.16),
-                    albedo: "floor_flagstone_albedo.jpg",
-                    normal: "floor_flagstone_normal.jpg",
-                    roughness: "floor_flagstone_roughness.jpg",
-                    metallic: 0.02
-                )
-                post.position = SIMD3(x, 0.31, -3.4)
+                let post = ModelEntity(mesh: .generateBox(size: SIMD3(0.18, 0.68, 0.18), cornerRadius: 0.03), materials: [limestone])
+                post.position = SIMD3(x, 0.34, -3.4)
                 root.addChild(post)
             }
-            for (i, x) in [Float(-4.2), -1.6, 1.4, 3.8].enumerated() {
-                var pine = PhysicallyBasedMaterial()
-                pine.baseColor = .init(tint: UIColor(red: 0.16, green: 0.34, blue: 0.22, alpha: 1))
-                pine.roughness = 0.9
-                let tree = ModelEntity(mesh: .generateSphere(radius: 0.7 + Float(i) * 0.08), materials: [pine])
-                tree.scale = SIMD3(0.7, 1.6, 0.7)
-                tree.position = SIMD3(x, 1.1, -8.5)
-                root.addChild(tree)
+            for (i, x) in [Float(-5.4), -3.2, 3.4, 5.6].enumerated() {
+                root.addChild(pineSilhouette(index: i, x: x))
             }
         }
 
-        if let plant = RealityFigure.load("indoor_plant.usdz") {
-            plant.position = SIMD3(1.5, 0, -0.6)
-            root.addChild(plant)
-        }
-
-        if let skyURL = VisitAssets.url("kloofendal_48d_partly_cloudy_puresky_1k.png"), let texture = try? TextureResource.load(contentsOf: skyURL) {
+        if let skyURL = VisitAssets.url("golden_hour_sky.jpg"), let texture = try? TextureResource.load(contentsOf: skyURL) {
             var mat = UnlitMaterial()
-            mat.color = .init(tint: night ? UIColor(white: 0.55, alpha: 1) : UIColor(red: 1, green: 0.90, blue: 0.74, alpha: 1), texture: .init(texture))
+            mat.color = .init(tint: night ? UIColor(white: 0.55, alpha: 1) : .white, texture: .init(texture))
+            let sky = ModelEntity(mesh: .generateSphere(radius: 28), materials: [mat])
+            sky.scale = SIMD3(-1, 1, 1)
+            sky.name = "golden-sky"
+            root.addChild(sky)
+        } else if let skyURL = VisitAssets.url("kloofendal_48d_partly_cloudy_puresky_1k.png"), let texture = try? TextureResource.load(contentsOf: skyURL) {
+            var mat = UnlitMaterial()
+            mat.color = .init(tint: night ? UIColor(white: 0.55, alpha: 1) : UIColor(red: 1, green: 0.86, blue: 0.62, alpha: 1), texture: .init(texture))
             let sky = ModelEntity(mesh: .generateSphere(radius: 28), materials: [mat])
             sky.scale = SIMD3(-1, 1, 1)
             sky.name = "hdri-dome"
             root.addChild(sky)
         }
         return root
+    }
+
+    /// Small distant pines on the far shore, never the giant egg bushes beside Heron.
+    private static func pineSilhouette(index: Int, x: Float) -> Entity {
+        let tree = Entity()
+        tree.name = "shore-pine"
+        var bark = PhysicallyBasedMaterial()
+        bark.baseColor = .init(tint: UIColor(red: 0.28, green: 0.20, blue: 0.14, alpha: 1))
+        bark.roughness = 0.9
+        var needles = PhysicallyBasedMaterial()
+        needles.baseColor = .init(tint: UIColor(red: 0.14, green: 0.32, blue: 0.20, alpha: 1))
+        needles.roughness = 0.88
+        let trunk = ModelEntity(mesh: RealityMesh.cylinder(height: 0.55, radius: 0.035), materials: [bark])
+        trunk.position.y = 0.28
+        tree.addChild(trunk)
+        for (level, y) in [Float(0.62), 0.92, 1.18].enumerated() {
+            let cone = ModelEntity(mesh: .generateSphere(radius: 0.28 - Float(level) * 0.06), materials: [needles])
+            cone.scale = SIMD3(1, 1.35, 1)
+            cone.position.y = y
+            tree.addChild(cone)
+        }
+        tree.position = SIMD3(x, 0, -11.2 - Float(index) * 0.15)
+        tree.scale = SIMD3(repeating: 0.85)
+        return tree
     }
 }
 #endif

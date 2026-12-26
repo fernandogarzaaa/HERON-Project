@@ -20,28 +20,38 @@ def lakeside_window() -> None:
     img = np.zeros((h, w, 3), np.float32)
     for y in range(h):
         t = y / h
-        if t < 0.38:
-            img[y, :, 0] = 168 + 50 * (t / 0.38)
-            img[y, :, 1] = 196 + 28 * (t / 0.38)
-            img[y, :, 2] = 214 - 10 * (t / 0.38)
-        elif t < 0.56:
-            u = (t - 0.38) / 0.18
-            img[y, :, 0] = 62 + 28 * u
-            img[y, :, 1] = 108 - 8 * u
-            img[y, :, 2] = 72 + 8 * u
+        if t < 0.34:
+            u = t / 0.34
+            img[y, :, 0] = 118 + 90 * u
+            img[y, :, 1] = 168 + 40 * u
+            img[y, :, 2] = 214 - 40 * u
+        elif t < 0.50:
+            u = (t - 0.34) / 0.16
+            img[y, :, 0] = 92 + 28 * u
+            img[y, :, 1] = 118 - 10 * u
+            img[y, :, 2] = 132 - 18 * u
         else:
-            u = (t - 0.56) / 0.44
-            img[y, :, 0] = 38 + 24 * u
-            img[y, :, 1] = 112 + 16 * u
-            img[y, :, 2] = 158 - 16 * u
+            u = (t - 0.50) / 0.50
+            img[y, :, 0] = 28 + 18 * u
+            img[y, :, 1] = 148 + 12 * u
+            img[y, :, 2] = 176 - 8 * u
+    # distant mountains
+    peaks = [(180, 0.46, 220), (520, 0.42, 280), (980, 0.44, 250), (1480, 0.41, 300), (1860, 0.47, 210)]
+    xs = np.arange(w)
+    for cx, top, width in peaks:
+        ridge = top * h + (np.abs(xs - cx) / width) * 90
+        for x in range(w):
+            y0 = int(ridge[x])
+            if 0 <= y0 < int(h * 0.52):
+                img[y0 : int(h * 0.52), x] = img[y0 : int(h * 0.52), x] * 0.35 + np.array([118, 108, 96]) * 0.65
     # pine silhouettes along the far shore
     rng_pines = np.random.default_rng(9)
     for x in range(40, w - 40, 46):
         height = int(rng_pines.integers(70, 150))
-        base_y = int(h * 0.56)
+        base_y = int(h * 0.52)
         for dy in range(height):
             half = max(2, int((height - dy) * 0.22))
-            img[base_y - dy, max(0, x - half) : min(w, x + half)] = (34, 78, 52)
+            img[base_y - dy, max(0, x - half) : min(w, x + half)] = (28, 62, 42)
     # soft clouds
     rng = np.random.default_rng(4)
     for _ in range(18):
@@ -64,6 +74,8 @@ def lakeside_window() -> None:
             x = int(x0 + (y - 180) * 0.18)
             if 0 <= x < w:
                 img[y, max(0, x - 6) : min(w, x + 6)] = img[y, max(0, x - 6) : min(w, x + 6)] * 0.82 + np.array([255, 220, 140]) * 0.18
+    lake = img[int(h * 0.52) :]
+    img[int(h * 0.52) :] = lake * 0.35 + np.array([36, 155, 176]) * 0.65
     Image.fromarray(np.clip(img, 0, 255).astype(np.uint8), "RGB").save(OUT / "lakeside_window.jpg", quality=82, optimize=True)
 
 
@@ -78,6 +90,47 @@ def warm_maps() -> None:
     base.save_rgb(OUT / "floor_flagstone_albedo.jpg", salbedo)
     base.save_rgb(OUT / "floor_flagstone_normal.jpg", base.normal_from_height(stone, 4.0))
     base.save_gray(OUT / "floor_flagstone_roughness.jpg", 120 + 40 * stone)
+    limestone = base.noise(base.TEX, base.TEX, 10, 112)
+    lalbedo = np.stack([168 + 16 * limestone, 164 + 14 * limestone, 154 + 12 * limestone], axis=-1)
+    base.save_rgb(OUT / "limestone_albedo.jpg", lalbedo)
+    base.save_rgb(OUT / "limestone_normal.jpg", base.normal_from_height(limestone, 3.4))
+    base.save_gray(OUT / "limestone_roughness.jpg", 130 + 30 * limestone)
+    timber = np.zeros((base.TEX, base.TEX, 3), np.float32)
+    grain = base.noise(base.TEX, base.TEX, 7, 113)
+    plank_h = 64
+    for y in range(base.TEX):
+        plank = (y // plank_h) % 2
+        seam = 1.0 if y % plank_h < 3 else 0.0
+        tone = 0.92 + 0.08 * plank
+        timber[y, :, 0] = (168 + 28 * grain[y]) * tone * (1 - 0.28 * seam)
+        timber[y, :, 1] = (118 + 18 * grain[y]) * tone * (1 - 0.28 * seam)
+        timber[y, :, 2] = (72 + 12 * grain[y]) * tone * (1 - 0.30 * seam)
+    base.save_rgb(OUT / "wall_timber_albedo.jpg", timber)
+    height = grain * 0.35
+    for y in range(base.TEX):
+        if y % plank_h < 3:
+            height[y, :] = 0.05
+    base.save_rgb(OUT / "wall_timber_normal.jpg", base.normal_from_height(height, 5.5))
+    base.save_gray(OUT / "wall_timber_roughness.jpg", 90 + 40 * grain)
+    sky_h, sky_w = 1024, 2048
+    sky = np.zeros((sky_h, sky_w, 3), np.float32)
+    for y in range(sky_h):
+        t = y / sky_h
+        if t < 0.55:
+            u = t / 0.55
+            sky[y, :, 0] = 92 + 70 * u
+            sky[y, :, 1] = 148 + 40 * u
+            sky[y, :, 2] = 214 - 30 * u
+        else:
+            u = (t - 0.55) / 0.45
+            sky[y, :, 0] = 162 + 80 * u
+            sky[y, :, 1] = 188 - 20 * u
+            sky[y, :, 2] = 184 - 90 * u
+    sun = ((np.arange(sky_w)[None, :] - 1500) ** 2 + (np.arange(sky_h)[:, None] - 620) ** 2) < 54 ** 2
+    sky[sun] = (255, 226, 150)
+    glow = np.clip(1 - np.sqrt((np.arange(sky_w)[None, :] - 1500) ** 2 + (np.arange(sky_h)[:, None] - 620) ** 2) / 260, 0, 1)
+    sky = sky * (1 - glow[..., None] * 0.4) + np.array([255, 206, 120]) * (glow[..., None] * 0.4)
+    Image.fromarray(np.clip(sky, 0, 255).astype(np.uint8), "RGB").save(OUT / "golden_hour_sky.jpg", quality=84, optimize=True)
     weave = base.noise(base.TEX, base.TEX, 6, 103)
     walbedo = np.stack([168 + 20 * weave, 92 + 12 * weave, 72 + 8 * weave], axis=-1)
     base.save_rgb(OUT / "rug_weave_albedo.jpg", walbedo)
@@ -157,7 +210,7 @@ def heron_pattern(kind: str, color: tuple[int, int, int], seed: int):
     rng = np.random.default_rng(seed)
     yy, xx = np.mgrid[:1024, :1024]
     if kind == "knit":
-        height = 0.5 + 0.5 * np.sin(xx * 0.22) * np.sin(yy * 0.11)
+        height = 0.5 + 0.5 * np.sin(xx * 0.38) * np.sin(yy * 0.19)
     elif kind == "leather":
         height = base.noise(1024, 1024, 6, seed)
     elif kind == "iris":
@@ -239,15 +292,16 @@ def build_heron() -> None:
     base.write_mesh(stage, "/Root/head/beakLower", *base.tube(lower, [0.034 * (1 - t * 0.38) for t in np.linspace(0, 1, 16)], 22), looks["beak"])
     smile = [(-0.028 + t * 0.056, -0.048 - 0.010 * math.sin(t * math.pi), 0.30) for t in np.linspace(0, 1, 12)]
     base.write_mesh(stage, "/Root/head/smile", *base.tube(smile, [0.005] * 12, 8), looks["beak"])
-    base.UsdGeom.Xform.Define(stage, "/Root/crest")
+    crest = base.UsdGeom.Xform.Define(stage, "/Root/head/crest")
+    crest.AddTranslateOp().Set(base.Gf.Vec3d(0, 0.16, -0.02))
     for i, x in enumerate((-0.046, -0.014, 0.018, 0.050)):
         sweep = -0.05 + i * 0.03
         path = []
         radii = []
         for t in np.linspace(0, 1, 16):
-            path.append((x + sweep * t * t, 1.18 + 0.07 * math.sin(t * math.pi * 0.85) + 0.04 * t, 0.01 - 0.16 * t - 0.03 * t * t))
+            path.append((x + sweep * t * t, 0.02 + 0.07 * math.sin(t * math.pi * 0.85) + 0.04 * t, -0.01 - 0.16 * t - 0.03 * t * t))
             radii.append(0.022 * (1 - 0.72 * t))
-        base.write_mesh(stage, f"/Root/crest/plume_{i}", *base.tube(path, radii, 14), looks["crest"])
+        base.write_mesh(stage, f"/Root/head/crest/plume_{i}", *base.tube(path, radii, 14), looks["crest"])
 
     def rounded_wing(side, lift):
         verts, norms, uvs, faces = [], [], [], []
@@ -285,18 +339,17 @@ def build_heron() -> None:
     band, radii = [], []
     for i in range(40):
         a = i / 40 * math.tau
-        band.append((math.cos(a) * 0.20, 0.79, 0.05 + math.sin(a) * 0.15))
-        radii.append(0.058)
+        band.append((math.cos(a) * 0.102, 0.80, 0.04 + math.sin(a) * 0.092))
+        radii.append(0.078)
     band.append(band[0])
     radii.append(radii[0])
-    base.write_mesh(stage, "/Root/scarf", *base.tube(band, radii, 18), looks["scarf"])
-    tail = [(-0.05, 0.74 - t * 0.30, 0.17) for t in np.linspace(0, 1, 14)]
+    base.write_mesh(stage, "/Root/scarf", *base.tube(band, radii, 22), looks["scarf"])
     scarf_tail = base.UsdGeom.Xform.Define(stage, "/Root/scarfTail")
-    scarf_tail.AddTranslateOp().Set(base.Gf.Vec3d(-0.08, 0.74, 0.50))
-    local_tail = [(0, -t * 0.30, 0) for t in np.linspace(0, 1, 14)]
-    base.write_mesh(stage, "/Root/scarfTail/mesh", *base.tube(local_tail, [0.034 - t * 0.01 for t in np.linspace(0, 1, 14)], 16), looks["scarf"])
+    scarf_tail.AddTranslateOp().Set(base.Gf.Vec3d(0.02, 0.78, 0.14))
+    local_tail = [(0.01 * math.sin(t * math.pi), -t * 0.30, 0.02 + 0.04 * t) for t in np.linspace(0, 1, 14)]
+    base.write_mesh(stage, "/Root/scarfTail/mesh", *base.tube(local_tail, [0.046 - t * 0.012 for t in np.linspace(0, 1, 14)], 16), looks["scarf"])
     for i, x in enumerate((-0.025, 0.0, 0.025)):
-        fringe = [(x, -0.28 - t * 0.07, 0.01) for t in np.linspace(0, 1, 8)]
+        fringe = [(x, -0.28 - t * 0.07, 0.05) for t in np.linspace(0, 1, 8)]
         base.write_mesh(stage, f"/Root/scarfTail/fringe_{i}", *base.tube(fringe, [0.008] * 8, 8), looks["scarf"])
     strap = [(-0.16 + t * 0.34, 0.70 - t * 0.26, 0.46 + 0.06 * math.sin(t * math.pi)) for t in np.linspace(0, 1, 16)]
     base.write_mesh(stage, "/Root/strap", *base.tube(strap, [0.018] * 16, 12), looks["strap"])
@@ -325,8 +378,8 @@ def mug_builder(work: Path):
 def airplane_builder(work: Path):
     maps = {"gold": base.solid_maps(work / "gold", (236, 196, 84), 36, 40, emit=(80, 50, 10), seed=83)}
     meshes = [
-        ("body", base.sphere(0.04, 10, 14, (0.5, 0.35, 2.2), (0, 0, 0)), "gold"),
-        ("wing", base.sphere(0.03, 8, 12, (3.2, 0.12, 0.8), (0, 0, 0)), "gold"),
+        ("body", base.sphere(0.055, 10, 14, (0.5, 0.35, 2.4), (0, 0, 0)), "gold"),
+        ("wing", base.sphere(0.04, 8, 12, (3.6, 0.12, 0.9), (0, 0, 0)), "gold"),
     ]
     return {"maps": maps, "meshes": meshes}
 

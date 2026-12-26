@@ -28,12 +28,16 @@ struct PanelView: View {
 
     var body: some View {
         AsTallAsNeeded(most: most) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) { content }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(EdgeInsets(top: 20, leading: 16, bottom: 8, trailing: 16))
+            if panel == .travel {
+                TravelPanel(visit: visit, show: { act(.tryVisit($0)) }, keep: { act(.keepVisit($0)) }, most: most)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) { content }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(EdgeInsets(top: 20, leading: 16, bottom: 8, trailing: 16))
+                }
+                .scrollBounceBehavior(.basedOnSize)
             }
-            .scrollBounceBehavior(.basedOnSize)
         }
         .frame(maxWidth: .infinity)
         .clipShape(.rect(topLeadingRadius: 28, topTrailingRadius: 28))
@@ -63,7 +67,7 @@ struct PanelView: View {
                 PanelHead("Working together", "This chat is no longer on your computer.")
             }
         case .gather: GatherPanel(model: model, picked: picked, pick: { act(.gather($0)) }, show: { act(.show(.team($0))) })
-        case .travel: TravelPanel(visit: visit, show: { act(.tryVisit($0)) }, keep: { act(.keepVisit($0)) })
+        case .travel: EmptyView()
         case .dressUp: DressUpPanel(wardrobe: wardrobe, onVisitStage: onVisitStage, tryOn: { act(.tryWardrobe($0)) }, keep: { act(.keepWardrobe($0)) })
         }
     }

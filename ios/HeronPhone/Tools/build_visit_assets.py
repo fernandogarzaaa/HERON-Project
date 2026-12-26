@@ -457,8 +457,8 @@ def shelf_builder(work: Path):
 def hat_builder(work: Path):
     maps = {"cloth": solid_maps(work / "cloth", (70, 78, 92), 140, 10, seed=51)}
     meshes = [
-        ("crown", sphere(0.13, 20, 28, (1, 0.7, 1), (0, 0.08, 0)), "cloth"),
-        ("brim", sphere(0.18, 12, 28, (1, 0.12, 1), (0, 0.02, 0.02)), "cloth"),
+        ("crown", sphere(0.14, 20, 28, (1, 0.78, 1), (0, 0.10, 0)), "cloth"),
+        ("brim", sphere(0.19, 12, 28, (1, 0.14, 1), (0, 0.02, 0.02)), "cloth"),
     ]
     return {"maps": maps, "meshes": meshes}
 

@@ -58,6 +58,7 @@ final class VisitActing {
         }
         let open: Float = VisitVoice.beakOpen
         figure.findEntity(named: "beakLower")?.orientation = simd_quatf(angle: open, axis: SIMD3(1, 0, 0))
+        // Crest is parented to the head, so this sway stays on the skull instead of orbiting the floor.
         figure.findEntity(named: "crest")?.orientation = simd_quatf(angle: trail.crest.value, axis: SIMD3(0, 0, 1))
         figure.findEntity(named: "scarfTail")?.orientation = simd_quatf(angle: trail.scarf.value, axis: SIMD3(1, 0, 0))
         if VisitVoice.amplitude > 0.05 {

@@ -13,10 +13,11 @@ enum RealityOffice {
         let root = Entity()
         root.name = "office:" + plan.style
         guard let built = planner.build(plan, rows: 2, night: night) else { return fallback(plan, night: night) }
-        root.addChild(shell(built.shell.parts.filter { $0.kind != "dome" }))
+        root.addChild(shell(built.shell.parts.filter { $0.kind != "dome" && !isBrickTile($0) }))
         for piece in built.pieces where piece.kind != "desk" && piece.kind != "table" && piece.kind != "lamp" {
             root.addChild(furniture(piece))
         }
+        root.addChild(timberWalls())
         root.addChild(window())
         root.addChild(heroDesk())
         root.addChild(dressing())
@@ -32,6 +33,7 @@ enum RealityOffice {
         wall.position = SIMD3(0, 1.45, -4.6)
         root.addChild(floor)
         root.addChild(wall)
+        root.addChild(timberWalls())
         root.addChild(heroDesk())
         root.addChild(window())
         root.addChild(dressing())
@@ -50,6 +52,34 @@ enum RealityOffice {
             root.addChild(node)
         }
         return root
+    }
+
+    /// Loft planner bricks are thin 3 cm tiles. Drop them so timber and plaster can cover the walls.
+    private static func isBrickTile(_ part: OfficePart) -> Bool {
+        part.kind == "box" && part.numbers.count >= 6 && part.numbers[2] <= 0.04 && part.numbers[1] < 0.20 && part.numbers[4] > 0.2
+    }
+
+    /// Warm horizontal timber below the sill, cream plaster above, covering the pale brick shell.
+    private static func timberWalls() -> Entity {
+        let group = Entity()
+        group.name = "timber-walls"
+        let timber = textured(albedo: "wall_timber_albedo.jpg", normal: "wall_timber_normal.jpg", roughness: "wall_timber_roughness.jpg", metallic: 0.02)
+        let plaster = textured(albedo: "wall_plaster_albedo.jpg", normal: "wall_plaster_normal.jpg", roughness: "wall_plaster_roughness.jpg", metallic: 0.02)
+        func slab(_ size: SIMD3<Float>, _ position: SIMD3<Float>, _ material: PhysicallyBasedMaterial) {
+            let node = ModelEntity(mesh: .generateBox(size: size), materials: [material])
+            node.position = position
+            group.addChild(node)
+        }
+        // Back wall, with the panoramic window left open between y=1.02 and y=2.48.
+        slab(SIMD3(14.2, 1.02, 0.06), SIMD3(0, 0.51, -4.52), timber)
+        slab(SIMD3(14.2, 0.44, 0.06), SIMD3(0, 2.70, -4.52), plaster)
+        slab(SIMD3(1.7, 1.50, 0.06), SIMD3(-6.15, 1.75, -4.52), timber)
+        slab(SIMD3(3.3, 1.50, 0.06), SIMD3(5.35, 1.75, -4.52), timber)
+        slab(SIMD3(1.15, 1.50, 0.06), SIMD3(-0.05, 1.75, -4.52), plaster)
+        // Left wall in warm plaster over timber wainscot.
+        slab(SIMD3(0.06, 1.02, 12.4), SIMD3(-6.92, 0.51, 0.4), timber)
+        slab(SIMD3(0.06, 1.90, 12.4), SIMD3(-6.92, 1.97, 0.4), plaster)
+        return group
     }
 
     private static func furniture(_ piece: OfficeBuilt.Piece) -> Entity {
@@ -113,7 +143,57 @@ enum RealityOffice {
             lamp.name = "lamp"
             node.addChild(lamp)
         }
+        node.addChild(paperAirplane())
+        node.addChild(mugSteam())
         return node
+    }
+
+    /// Golden paper airplane, about 0.28 m across, hovering over the front-right of the walnut desk.
+    private static func paperAirplane() -> Entity {
+        let group = Entity()
+        group.name = "paper_airplane"
+        group.position = SIMD3(0.38, 1.12, 0.22)
+        var gold = UnlitMaterial(color: UIColor(red: 1, green: 0.84, blue: 0.28, alpha: 1))
+        gold.blending = .opaque
+        if let plane = RealityFigure.load("paper_airplane.usdz") {
+            plane.scale *= 1.45
+            glowUnlit(plane, gold)
+            group.addChild(plane)
+        } else {
+            let body = ModelEntity(mesh: .generateBox(size: SIMD3(0.06, 0.018, 0.22)), materials: [gold])
+            let wing = ModelEntity(mesh: .generateBox(size: SIMD3(0.28, 0.008, 0.10)), materials: [gold])
+            group.addChild(body)
+            group.addChild(wing)
+        }
+        var haloMat = UnlitMaterial(color: UIColor(red: 1, green: 0.82, blue: 0.32, alpha: 0.28))
+        haloMat.blending = .transparent(opacity: 0.28)
+        let halo = ModelEntity(mesh: .generateSphere(radius: 0.16), materials: [haloMat])
+        halo.name = "airplane-halo"
+        halo.scale = SIMD3(1.35, 0.55, 1.1)
+        group.addChild(halo)
+        return group
+    }
+
+    private static func mugSteam() -> Entity {
+        let group = Entity()
+        group.name = "mug-steam"
+        for i in 0..<4 {
+            var steamMat = UnlitMaterial(color: UIColor(white: 1, alpha: 0.62))
+            steamMat.blending = .transparent(opacity: 0.62)
+            let steam = ModelEntity(mesh: .generateSphere(radius: 0.028 + Float(i) * 0.008), materials: [steamMat])
+            steam.position = SIMD3(0.06, 0.96 + Float(i) * 0.055, 0.12)
+            steam.name = "steam"
+            group.addChild(steam)
+        }
+        return group
+    }
+
+    private static func glowUnlit(_ entity: Entity, _ material: UnlitMaterial) {
+        if var model = entity.components[ModelComponent.self] {
+            model.materials = Array(repeating: material, count: max(model.materials.count, 1))
+            entity.components.set(model)
+        }
+        for child in entity.children { glowUnlit(child, material) }
     }
 
     /// Solid walnut desk with a grained top and legs. The school-desk USDZ stays unused here.
@@ -131,20 +211,6 @@ enum RealityOffice {
             }
         }
         return desk
-    }
-
-    private static func glowGold(_ entity: Entity) {
-        if var model = entity.components[ModelComponent.self] {
-            model.materials = model.materials.map { material in
-                var pbr = (material as? PhysicallyBasedMaterial) ?? PhysicallyBasedMaterial()
-                pbr.emissiveColor = .init(color: UIColor(red: 1, green: 0.82, blue: 0.32, alpha: 1))
-                pbr.emissiveIntensity = 0.7
-                pbr.roughness = 0.38
-                return pbr
-            }
-            entity.components.set(model)
-        }
-        for child in entity.children { glowGold(child) }
     }
 
     private static func fallbackFurniture(_ kind: String) -> ModelEntity {
@@ -180,20 +246,20 @@ enum RealityOffice {
         group.name = "window:lakeside"
         if let url = VisitAssets.url("lakeside_window.jpg"), let texture = try? TextureResource.load(contentsOf: url) {
             var mat = UnlitMaterial()
-            mat.color = .init(tint: UIColor(red: 1, green: 0.92, blue: 0.78, alpha: 1), texture: .init(texture))
-            let sky = ModelEntity(mesh: .generatePlane(width: 8.8, height: 1.78), materials: [mat])
-            sky.position = SIMD3(-0.35, 1.76, -4.78)
+            mat.color = .init(tint: .white, texture: .init(texture))
+            let sky = ModelEntity(mesh: .generatePlane(width: 8.8, height: 1.52), materials: [mat])
+            sky.position = SIMD3(-0.35, 1.76, -4.58)
             sky.name = "window-vista"
             group.addChild(sky)
         }
         var glass = PhysicallyBasedMaterial()
-        glass.baseColor = .init(tint: UIColor(red: 0.92, green: 0.96, blue: 1, alpha: 0.14))
-        glass.roughness = 0.04
+        glass.baseColor = .init(tint: UIColor(red: 0.96, green: 0.98, blue: 1, alpha: 0.05))
+        glass.roughness = 0.02
         glass.metallic = 0.0
-        glass.blending = .transparent(opacity: 0.14)
+        glass.blending = .transparent(opacity: 0.05)
         glass.opacityThreshold = nil
-        let pane = ModelEntity(mesh: .generateBox(size: SIMD3(8.6, 1.72, 0.012)), materials: [glass])
-        pane.position = SIMD3(-0.35, 1.76, -4.62)
+        let pane = ModelEntity(mesh: .generateBox(size: SIMD3(8.6, 1.48, 0.008)), materials: [glass])
+        pane.position = SIMD3(-0.35, 1.76, -4.50)
         pane.name = "window-glass"
         group.addChild(pane)
         for i in 0..<4 {
@@ -209,11 +275,11 @@ enum RealityOffice {
         let metal = OfficeColor(0x8A6238)
         for x: Float in [-4.4, -2.2, 0, 2.2, 4.4] {
             let mullion = RealityParts.box(SIMD3(0.045, 1.78, 0.05), color: metal, finish: .wood)
-            mullion.position = SIMD3(-0.35 + x, 1.76, -4.58)
+            mullion.position = SIMD3(-0.35 + x, 1.76, -4.47)
             group.addChild(mullion)
         }
         let rail = RealityParts.box(SIMD3(8.7, 0.045, 0.05), color: metal, finish: .wood)
-        rail.position = SIMD3(-0.35, 1.76, -4.58)
+        rail.position = SIMD3(-0.35, 1.76, -4.47)
         group.addChild(rail)
         let sill = texturedBox(SIMD3(8.9, 0.06, 0.16), albedo: "floor_walnut_albedo.jpg", normal: "floor_walnut_normal.jpg", roughness: "floor_walnut_roughness.jpg", metallic: 0.04)
         sill.position = SIMD3(-0.35, 0.90, -4.52)
@@ -240,30 +306,6 @@ enum RealityOffice {
         if let pillow = RealityFigure.load("teal_pillow.usdz") {
             pillow.position = SIMD3(2.0, 0.52, 0.15)
             group.addChild(pillow)
-        }
-        if let plane = RealityFigure.load("paper_airplane.usdz") {
-            plane.position = SIMD3(0.42, 1.16, 1.58)
-            plane.name = "paper_airplane"
-            glowGold(plane)
-            group.addChild(plane)
-        } else {
-            var glow = PhysicallyBasedMaterial()
-            glow.baseColor = .init(tint: UIColor(red: 0.95, green: 0.78, blue: 0.28, alpha: 1))
-            glow.emissiveColor = .init(color: UIColor(red: 1, green: 0.82, blue: 0.32, alpha: 1))
-            glow.emissiveIntensity = 0.8
-            glow.roughness = 0.35
-            let plane = ModelEntity(mesh: .generateBox(size: SIMD3(0.18, 0.01, 0.12)), materials: [glow])
-            plane.position = SIMD3(0.42, 1.16, 1.58)
-            plane.name = "paper_airplane"
-            group.addChild(plane)
-        }
-        for i in 0..<5 {
-            var steamMat = UnlitMaterial(color: UIColor(white: 1, alpha: 0.55))
-            steamMat.blending = .transparent(opacity: 0.55)
-            let steam = ModelEntity(mesh: .generateSphere(radius: 0.022 + Float(i) * 0.006), materials: [steamMat])
-            steam.position = SIMD3(0.24, 0.98 + Float(i) * 0.05, 1.78)
-            steam.name = "steam"
-            group.addChild(steam)
         }
         for i in 0..<3 {
             var glass = PhysicallyBasedMaterial()

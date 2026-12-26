@@ -128,7 +128,7 @@ final class RealityVisitCanvas: UIView {
             if mote.position.y > 2.4 { mote.position.y = 0.3 }
         }
         if let plane = root.findEntity(named: "paper_airplane") {
-            plane.position.y = 1.18 + sin(Float(Date().timeIntervalSinceReferenceDate) * 1.6) * 0.04
+            plane.position.y = 1.12 + sin(Float(Date().timeIntervalSinceReferenceDate) * 1.6) * 0.035
             plane.orientation = simd_quatf(angle: sin(Float(Date().timeIntervalSinceReferenceDate)) * 0.12, axis: SIMD3(0, 1, 0))
         }
         visitSteam(root, dt: dt)
@@ -137,7 +137,7 @@ final class RealityVisitCanvas: UIView {
     private func visitSteam(_ entity: Entity, dt: Float) {
         if entity.name == "steam" {
             entity.position.y += dt * 0.08
-            if entity.position.y > 1.28 { entity.position.y = 0.96 }
+            if entity.position.y > 1.22 { entity.position.y = 0.94 }
         }
         for child in entity.children { visitSteam(child, dt: dt) }
     }

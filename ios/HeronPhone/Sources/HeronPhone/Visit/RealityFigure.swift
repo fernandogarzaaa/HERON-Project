@@ -22,16 +22,16 @@ enum RealityFigure {
             root.addChild(fallback(wardrobe))
         }
         if wardrobe.look.hat != "none" {
-            let hat = load("wear_hat.usdz") ?? accessorySphere(radius: 0.12, color: OfficeColor.named(wardrobe.look.outfit))
-            hat.position = SIMD3(0, 1.18, 0.04)
+            let hat = wardrobe.look.hat == "crown" ? crown() : (load("wear_hat.usdz") ?? accessorySphere(radius: 0.12, color: OfficeColor.named(wardrobe.look.outfit)))
             hat.name = "hat:" + wardrobe.look.hat
-            tint(hat, wardrobe: wardrobe, force: OfficeColor.named(wardrobe.look.outfit))
-            root.addChild(hat)
+            if wardrobe.look.hat != "crown" {
+                tint(hat, wardrobe: wardrobe, force: OfficeColor.named(wardrobe.look.outfit))
+            }
+            mount(hat, on: root, headOffset: SIMD3(0, 0.20, 0.01), rootOffset: SIMD3(0, 1.24, 0.05))
         }
         if wardrobe.look.glasses != "none", let glasses = load("wear_glasses.usdz") {
-            glasses.position = SIMD3(0, 1.04, 0.24)
             glasses.name = "glasses:" + wardrobe.look.glasses
-            root.addChild(glasses)
+            mount(glasses, on: root, headOffset: SIMD3(0, 0.02, 0.22), rootOffset: SIMD3(0, 1.06, 0.26))
         }
         if wardrobe.look.wear != "none", wardrobe.look.wear != "scarf", let wear = load("wear_cape.usdz") {
             wear.position = SIMD3(0, 0.52, wardrobe.look.wear == "backpack" ? -0.22 : -0.16)
@@ -39,8 +39,28 @@ enum RealityFigure {
             tint(wear, wardrobe: wardrobe, force: OfficeColor.named(wardrobe.look.outfit))
             root.addChild(wear)
         }
+        pinCrest(on: root)
         root.addChild(contactShadow())
         return root
+    }
+
+    /// Hats and glasses sit on the head so acting never leaves them behind.
+    private static func mount(_ accessory: Entity, on root: Entity, headOffset: SIMD3<Float>, rootOffset: SIMD3<Float>) {
+        if let head = root.findEntity(named: "head") {
+            accessory.position = headOffset
+            head.addChild(accessory)
+        } else {
+            accessory.position = rootOffset
+            root.addChild(accessory)
+        }
+    }
+
+    /// Crest plumes stay parented to the skull, with their pivot on the crown of the head.
+    private static func pinCrest(on root: Entity) {
+        guard let crest = root.findEntity(named: "crest") else { return }
+        if let head = root.findEntity(named: "head"), crest.parent !== head {
+            crest.setParent(head, preservingWorldTransform: true)
+        }
     }
 
     static func load(_ file: String) -> Entity? {
@@ -172,14 +192,14 @@ enum RealityFigure {
         head.addChild(part("beakUpper", 0.046, SIMD3(0.85, 0.55, 1.7), SIMD3(0, -0.02, 0.30), solid(OfficeColor(0xE5A435), 0.48)))
         head.addChild(part("beakLower", 0.036, SIMD3(0.8, 0.42, 1.5), SIMD3(0, -0.055, 0.29), solid(OfficeColor(0xE5A435), 0.48)))
         head.addChild(part("smile", 0.012, SIMD3(2.4, 0.4, 0.4), SIMD3(0, -0.07, 0.28), solid(OfficeColor(0xC4842A), 0.45)))
-        root.addChild(head)
         let crest = Entity()
         crest.name = "crest"
-        crest.position = SIMD3(0, 1.16, 0.0)
+        crest.position = SIMD3(0, 0.16, -0.02)
         for (i, x) in [Float(-0.05), -0.015, 0.02, 0.055].enumerated() {
             crest.addChild(part("plume_\(i)", 0.028, SIMD3(0.7, 2.4, 0.7), SIMD3(x, 0.08, -0.04 - Float(i) * 0.015), body))
         }
-        root.addChild(crest)
+        head.addChild(crest)
+        root.addChild(head)
         root.addChild(part("wingL", 0.16, SIMD3(0.45, 1.1, 0.7), SIMD3(-0.28, 0.52, 0.0), body))
         root.addChild(part("wingR", 0.16, SIMD3(0.45, 1.1, 0.7), SIMD3(0.28, 0.52, 0.0), body))
         for side: Float in [-1, 1] {
@@ -187,10 +207,10 @@ enum RealityFigure {
             root.addChild(part("leg\(tag)", 0.028, SIMD3(1, 2.2, 1), SIMD3(side * 0.10, 0.12, 0.02), solid(OfficeColor(0xE8BA40), 0.45)))
             root.addChild(part("foot\(tag)", 0.05, SIMD3(1.15, 0.32, 1.45), SIMD3(side * 0.10, 0.025, 0.06), solid(OfficeColor(0xE8BA40), 0.45)))
         }
-        root.addChild(part("scarf", 0.17, SIMD3(1.05, 0.28, 0.85), SIMD3(0, 0.78, 0.04), knit()))
+        root.addChild(part("scarf", 0.11, SIMD3(1.02, 0.62, 0.92), SIMD3(0, 0.80, 0.04), knit()))
         let tail = Entity()
         tail.name = "scarfTail"
-        tail.position = SIMD3(0.06, 0.70, 0.16)
+        tail.position = SIMD3(0.04, 0.74, 0.14)
         tail.addChild(part("scarfTailMesh", 0.04, SIMD3(0.8, 2.2, 0.6), SIMD3(0, -0.08, 0), knit()))
         for (i, x) in [Float(-0.02), 0.02, 0.06].enumerated() {
             tail.addChild(part("fringe_\(i)", 0.012, SIMD3(0.7, 1.8, 0.7), SIMD3(x, -0.18, 0.01), knit()))
@@ -234,8 +254,30 @@ enum RealityFigure {
 
     private static func accessorySphere(radius: Float, color: OfficeColor) -> ModelEntity {
         let node = ModelEntity(mesh: .generateSphere(radius: radius), materials: [solid(color, 0.6)])
-        node.name = "crown"
+        node.name = "hat"
         return node
+    }
+
+    /// Gold crown that reads at visit-camera distance and stays on the skull.
+    private static func crown() -> Entity {
+        let root = Entity()
+        root.name = "crown"
+        var gold = solid(OfficeColor(0xE8C04A), 0.28, metallic: 0.82)
+        gold.emissiveColor = .init(color: UIColor(red: 0.92, green: 0.72, blue: 0.22, alpha: 1))
+        gold.emissiveIntensity = 0.18
+        let band = ModelEntity(mesh: RealityMesh.cylinder(height: 0.045, radius: 0.105), materials: [gold])
+        band.name = "crownBand"
+        band.position.y = 0.02
+        root.addChild(band)
+        for i in 0..<5 {
+            let angle = Float(i) / 5 * 2 * .pi
+            let point = ModelEntity(mesh: .generateSphere(radius: 0.028), materials: [gold])
+            point.name = "crownPoint"
+            point.scale = SIMD3(0.7, 1.7, 0.7)
+            point.position = SIMD3(sin(angle) * 0.09, 0.07, cos(angle) * 0.09)
+            root.addChild(point)
+        }
+        return root
     }
 }
 #endif
