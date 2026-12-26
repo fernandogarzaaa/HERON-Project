@@ -347,7 +347,7 @@ public actor ComputerLink: HeronLink {
     public func send(_ message: Outgoing) async throws -> String {
         if message.outside == true { try await checkMark() }
         // Pictures take a while on a slow line.
-        try await send(try Self.body(message), name: message.id, patience: message.things.isEmpty ? nil : 90)
+        return try await send(try Self.body(message), name: message.id, patience: message.things.isEmpty ? nil : 90)
     }
 
     private func send(_ body: Data, name: String? = nil, patience: TimeInterval? = nil) async throws -> String {
