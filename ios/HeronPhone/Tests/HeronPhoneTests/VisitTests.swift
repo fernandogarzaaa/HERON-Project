@@ -97,7 +97,11 @@ final class VisitTests: XCTestCase {
             XCTAssertLessThanOrEqual(finish.metallic, 1)
         }
         XCTAssertEqual(PBRFinish.glass.opacity, 0.28, accuracy: 0.001)
+        XCTAssertEqual(PBRFinish.glass.figureOpacity, 0.78, accuracy: 0.001)
         XCTAssertEqual(PBRFinish.anodized.metallic, 0.92, accuracy: 0.001)
+        XCTAssertEqual(PBRFinish.ceramic.clearcoat, 0.55, accuracy: 0.001)
+        XCTAssertGreaterThan(PBRFinish.glass.specular, PBRFinish.satin.specular)
+        XCTAssertGreaterThan(PBRFinish.satin.specular, PBRFinish.matte.specular)
         XCTAssertEqual(PBRFinish.inferred(kind: "water", color: .sky), .glass)
         XCTAssertEqual(PBRFinish.inferred(kind: "box", color: OfficeColor(0x4A5563)), .anodized)
     }
@@ -243,6 +247,50 @@ final class VisitTests: XCTestCase {
         XCTAssertGreaterThan(crown.position.y, headTop - 0.001)
         #endif
     }
+
+    @MainActor
+    func testDressUpFinishesPaintDistinctFigureMaterials() throws {
+        XCTAssertEqual(PBRFinish.allCases.map(\.rawValue), ["matte", "satin", "wood", "ceramic", "anodized", "glass"])
+        #if canImport(RealityKit) && os(macOS)
+        var signatures: [String] = []
+        var look = AgentLook()
+        look.hat = "none"
+        for finish in PBRFinish.allCases {
+            let figure = RealityFigure.make(StageWardrobe(look: look, finish: finish))
+            RealityFigure.paint(figure, wardrobe: StageWardrobe(look: look, finish: finish))
+            let sample = try XCTUnwrap(plumagePBR(figure), finish.rawValue)
+            XCTAssertEqual(sample.roughness, finish.roughness, accuracy: 0.03, finish.rawValue)
+            XCTAssertEqual(sample.metallic, finish.metallic, accuracy: 0.03, finish.rawValue)
+            XCTAssertEqual(sample.clearcoat, finish.clearcoat, accuracy: 0.03, finish.rawValue)
+            signatures.append("\(sample.roughness)-\(sample.metallic)-\(sample.clearcoat)")
+        }
+        XCTAssertEqual(Set(signatures).count, PBRFinish.allCases.count)
+        #endif
+    }
+
+    #if canImport(RealityKit) && os(macOS)
+    private struct FigurePBR {
+        var roughness: Float
+        var metallic: Float
+        var clearcoat: Float
+    }
+
+    private func plumagePBR(_ entity: Entity) -> FigurePBR? {
+        let name = entity.name.lowercased()
+        let skip = name.contains("eye") || name.contains("pupil") || name.contains("iris") || name.contains("catchlight") || name == "contact-shadow"
+        if !skip, let model = entity.components[ModelComponent.self] {
+            for material in model.materials {
+                if let pbr = material as? PhysicallyBasedMaterial {
+                    return FigurePBR(roughness: pbr.roughness.scale, metallic: pbr.metallic.scale, clearcoat: pbr.clearcoat.scale)
+                }
+            }
+        }
+        for child in entity.children {
+            if let found = plumagePBR(child) { return found }
+        }
+        return nil
+    }
+    #endif
 
     func testSpringsTrailAndSettle() {
         var trail = VisitTrail()

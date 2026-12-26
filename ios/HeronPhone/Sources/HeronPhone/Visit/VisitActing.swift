@@ -12,11 +12,13 @@ final class VisitActing {
     private var hop: Float = 0
     private var hopVel: Float = 0
     private var look = SIMD2<Float>(0, 0)
+    private var standY: Float = 0
     var typing = false
     var still = false
 
     func bind(_ figure: Entity) {
         self.figure = figure
+        standY = figure.position.y
         time = 0
     }
 
@@ -36,7 +38,7 @@ final class VisitActing {
         hop += hopVel * dt
         let breath: Float = 1 + sin(time * 2.1) * 0.018
         figure.scale = SIMD3(1 / breath, breath, 1 / breath)
-        figure.position.y = max(0, hop) * 0.12
+        figure.position.y = standY + max(0, hop) * 0.12
 
         let headYaw: Float = look.x * 0.35 + (typing ? 0.08 : 0)
         let lean: Float = typing ? 0.12 : 0

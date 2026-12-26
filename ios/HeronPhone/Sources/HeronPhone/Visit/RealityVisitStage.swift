@@ -102,7 +102,7 @@ final class RealityVisitCanvas: UIView {
             if let floor = VisitCatalog.outdoor(visit.id) { root.addChild(RealityOutdoors.floor(floor, night: night)) }
         }
         figure = RealityFigure.make(wardrobe)
-        figure.position = visit.kind == .office ? SIMD3(0.02, 0, 1.28) : SIMD3(0, 0, 0.35)
+        figure.position = visit.kind == .office ? SIMD3(0.02, 0.10, 1.28) : SIMD3(0, 0, 0.35)
         figure.orientation = simd_quatf(angle: visit.kind == .office ? -0.42 : -0.28, axis: SIMD3(0, 1, 0))
         root.addChild(figure)
         acting.bind(figure)
@@ -136,8 +136,8 @@ final class RealityVisitCanvas: UIView {
 
     private func visitSteam(_ entity: Entity, dt: Float) {
         if entity.name == "steam" {
-            entity.position.y += dt * 0.08
-            if entity.position.y > 1.22 { entity.position.y = 0.94 }
+            entity.position.y += dt * 0.035
+            if entity.position.y > 0.95 { entity.position.y = 0.86 }
         }
         for child in entity.children { visitSteam(child, dt: dt) }
     }

@@ -19,7 +19,7 @@ enum RealityFigure {
         root.name = "heron"
         if let loaded = load("heron_dreamworks.usdz"), hasMesh(loaded) {
             loaded.name = "heron_dreamworks"
-            tint(loaded, wardrobe: wardrobe)
+            paint(loaded, wardrobe: wardrobe)
             root.addChild(loaded)
         } else {
             log.error("heron_dreamworks.usdz did not produce a visible mesh; using the native DreamWorks heron")
@@ -29,7 +29,7 @@ enum RealityFigure {
             let hat = wardrobe.look.hat == "crown" ? crown() : (load("wear_hat.usdz") ?? accessorySphere(radius: 0.12, color: OfficeColor.named(wardrobe.look.outfit)))
             hat.name = "hat:" + wardrobe.look.hat
             if wardrobe.look.hat != "crown" {
-                tint(hat, wardrobe: wardrobe, force: OfficeColor.named(wardrobe.look.outfit))
+                paint(hat, wardrobe: wardrobe, force: OfficeColor.named(wardrobe.look.outfit))
             }
             // 534ee848 drew the hat by parenting it to the figure root in world space.
             // Parenting into the USD head, or keeping unbound preview materials, hid it.
@@ -44,7 +44,7 @@ enum RealityFigure {
         if wardrobe.look.wear != "none", wardrobe.look.wear != "scarf", let wear = load("wear_cape.usdz") {
             wear.position = SIMD3(0, 0.52, wardrobe.look.wear == "backpack" ? -0.22 : -0.16)
             wear.name = "wear:" + wardrobe.look.wear
-            tint(wear, wardrobe: wardrobe, force: OfficeColor.named(wardrobe.look.outfit))
+            paint(wear, wardrobe: wardrobe, force: OfficeColor.named(wardrobe.look.outfit))
             root.addChild(wear)
         }
         pinCrest(on: root)
@@ -118,19 +118,30 @@ enum RealityFigure {
     }
 
     static func tint(_ entity: Entity, wardrobe: StageWardrobe, force: OfficeColor? = nil) {
+        paint(entity, wardrobe: wardrobe, force: force)
+    }
+
+    /// Applies Dress-Up color and `PBRFinish` to the USDZ figure and any later wardrobe pass.
+    static func paint(_ entity: Entity, wardrobe: StageWardrobe, force: OfficeColor? = nil) {
         paint(entity, wardrobe: wardrobe, force: force, inherited: entity.name)
     }
 
     /// Keeps the USDZ preview-surface textures. A custom Dress-Up color only tints plumage.
+    /// Finish always rewrites roughness, metallic, clearcoat, and specular so Satin, Ceramic, and Anodized read apart.
     private static func paint(_ entity: Entity, wardrobe: StageWardrobe, force: OfficeColor?, inherited: String) {
         let generic = entity.name.isEmpty || entity.name == "mesh" || entity.name.hasPrefix("plume_") || entity.name.hasPrefix("fringe_")
         let part = generic ? inherited : entity.name
-        if var model = entity.components[ModelComponent.self] {
+        if entity.name != "contact-shadow", var model = entity.components[ModelComponent.self] {
+            let tint: OfficeColor?
             if let force, isAccessory(part) {
-                model.materials = model.materials.map { tinted($0, color: force, roughness: 0.72) }
-                entity.components.set(model)
+                tint = force
             } else if wardrobe.look.color != "slate", isPlumage(part) {
-                model.materials = model.materials.map { tinted($0, color: plumage(wardrobe), roughness: nil) }
+                tint = plumage(wardrobe)
+            } else {
+                tint = nil
+            }
+            if takesFinish(part) || tint != nil {
+                model.materials = model.materials.map { finished($0, wardrobe: wardrobe, tint: tint, part: part) }
                 entity.components.set(model)
             }
         }
@@ -148,14 +159,41 @@ enum RealityFigure {
         return name.contains("hat") || name.contains("wear") || name.contains("crown")
     }
 
-    private static func tinted(_ material: any Material, color: OfficeColor, roughness: Float?) -> any Material {
-        guard var pbr = material as? PhysicallyBasedMaterial else { return material }
-        let texture = pbr.baseColor.texture
-        pbr.baseColor = .init(tint: color.platformColor, texture: texture)
-        if let roughness { pbr.roughness = .init(floatLiteral: roughness) }
-        pbr.metallic = .init(floatLiteral: 0)
-        pbr.clearcoat = .init(floatLiteral: 0)
+    /// Eyes stay wet and glossy so a metal or matte finish cannot flatten the face.
+    private static func takesFinish(_ part: String) -> Bool {
+        let name = part.lowercased()
+        let kept = ["eye", "catchlight", "glint", "pupil", "iris", "contact-shadow"]
+        return !kept.contains { name.contains($0) }
+    }
+
+    private static func finished(_ material: any Material, wardrobe: StageWardrobe, tint: OfficeColor?, part: String) -> any Material {
+        var pbr: PhysicallyBasedMaterial
+        if let existing = material as? PhysicallyBasedMaterial {
+            pbr = existing
+        } else if let simple = material as? SimpleMaterial {
+            pbr = PhysicallyBasedMaterial()
+            pbr.baseColor = .init(tint: simple.color.tint, texture: simple.color.texture)
+        } else {
+            return material
+        }
+        if let tint {
+            pbr.baseColor = .init(tint: tint.platformColor, texture: pbr.baseColor.texture)
+        }
+        apply(wardrobe.finish, to: &pbr, plumage: isPlumage(part))
         return pbr
+    }
+
+    private static func apply(_ finish: PBRFinish, to material: inout PhysicallyBasedMaterial, plumage: Bool) {
+        material.roughness = .init(floatLiteral: finish.roughness)
+        material.metallic = .init(floatLiteral: finish.metallic)
+        material.clearcoat = .init(floatLiteral: finish.clearcoat)
+        material.clearcoatRoughness = .init(floatLiteral: finish.clearcoatRoughness)
+        material.specular = .init(floatLiteral: finish.specular)
+        if finish == .glass, plumage {
+            material.blending = .transparent(opacity: .init(floatLiteral: finish.figureOpacity))
+        } else {
+            material.blending = .opaque
+        }
     }
 
     /// Default slate stays the locked downy blue. Any other Dress-Up color only tints the feathers.
@@ -193,8 +231,8 @@ enum RealityFigure {
     static func fallback(_ wardrobe: StageWardrobe) -> Entity {
         let root = Entity()
         root.name = "heron_dreamworks"
-        let body = solid(plumage(wardrobe), 0.86)
-        let cream = solid(OfficeColor(0xF5F1E8), 0.90)
+        let body = finishedSolid(plumage(wardrobe), wardrobe.finish)
+        let cream = finishedSolid(OfficeColor(0xF5F1E8), wardrobe.finish)
         root.addChild(part("body", 0.32, SIMD3(1.08, 1.18, 1.02), SIMD3(0, 0.50, 0.02), body))
         root.addChild(part("belly", 0.22, SIMD3(1.02, 1.05, 0.7), SIMD3(0, 0.44, 0.14), cream))
         let neck = Entity()
@@ -205,8 +243,8 @@ enum RealityFigure {
         head.name = "head"
         head.position = SIMD3(0, 1.02, 0.06)
         head.addChild(part("headMesh", 0.20, SIMD3(1.08, 1.0, 1.04), .zero, body))
-        head.addChild(part("blushL", 0.045, SIMD3(1.1, 0.7, 0.35), SIMD3(-0.11, -0.04, 0.16), solid(OfficeColor(0xE88E8A), 0.7)))
-        head.addChild(part("blushR", 0.045, SIMD3(1.1, 0.7, 0.35), SIMD3(0.11, -0.04, 0.16), solid(OfficeColor(0xE88E8A), 0.7)))
+        head.addChild(part("blushL", 0.045, SIMD3(1.1, 0.7, 0.35), SIMD3(-0.11, -0.04, 0.16), finishedSolid(OfficeColor(0xE88E8A), wardrobe.finish)))
+        head.addChild(part("blushR", 0.045, SIMD3(1.1, 0.7, 0.35), SIMD3(0.11, -0.04, 0.16), finishedSolid(OfficeColor(0xE88E8A), wardrobe.finish)))
         head.addChild(part("browL", 0.034, SIMD3(1.7, 0.32, 0.5), SIMD3(-0.07, 0.10, 0.16), body))
         head.addChild(part("browR", 0.034, SIMD3(1.7, 0.32, 0.5), SIMD3(0.07, 0.10, 0.16), body))
         head.addChild(part("eyeWhiteL", 0.058, SIMD3(1, 1.08, 0.72), SIMD3(-0.072, 0.02, 0.26), solid(OfficeColor(0xFFFFFF), 0.28)))
@@ -217,9 +255,9 @@ enum RealityFigure {
         head.addChild(part("pupilR", 0.018, SIMD3(1, 1.05, 0.4), SIMD3(0.072, 0.02, 0.31), solid(OfficeColor(0x101014), 0.12)))
         head.addChild(part("catchlightL", 0.012, SIMD3(1, 1, 1), SIMD3(-0.058, 0.04, 0.33), glow(OfficeColor(0xFFFFFF))))
         head.addChild(part("catchlightR", 0.012, SIMD3(1, 1, 1), SIMD3(0.086, 0.04, 0.33), glow(OfficeColor(0xFFFFFF))))
-        head.addChild(part("beakUpper", 0.046, SIMD3(0.85, 0.55, 1.7), SIMD3(0, -0.02, 0.30), solid(OfficeColor(0xE5A435), 0.48)))
-        head.addChild(part("beakLower", 0.036, SIMD3(0.8, 0.42, 1.5), SIMD3(0, -0.055, 0.29), solid(OfficeColor(0xE5A435), 0.48)))
-        head.addChild(part("smile", 0.012, SIMD3(2.4, 0.4, 0.4), SIMD3(0, -0.07, 0.28), solid(OfficeColor(0xC4842A), 0.45)))
+        head.addChild(part("beakUpper", 0.046, SIMD3(0.85, 0.55, 1.7), SIMD3(0, -0.02, 0.30), finishedSolid(OfficeColor(0xE5A435), wardrobe.finish)))
+        head.addChild(part("beakLower", 0.036, SIMD3(0.8, 0.42, 1.5), SIMD3(0, -0.055, 0.29), finishedSolid(OfficeColor(0xE5A435), wardrobe.finish)))
+        head.addChild(part("smile", 0.012, SIMD3(2.4, 0.4, 0.4), SIMD3(0, -0.07, 0.28), finishedSolid(OfficeColor(0xC4842A), wardrobe.finish)))
         let crest = Entity()
         crest.name = "crest"
         crest.position = SIMD3(0, 0.16, -0.02)
@@ -232,20 +270,20 @@ enum RealityFigure {
         root.addChild(part("wingR", 0.16, SIMD3(0.45, 1.1, 0.7), SIMD3(0.28, 0.52, 0.0), body))
         for side: Float in [-1, 1] {
             let tag = side < 0 ? "L" : "R"
-            root.addChild(part("leg\(tag)", 0.028, SIMD3(1, 2.2, 1), SIMD3(side * 0.10, 0.12, 0.02), solid(OfficeColor(0xE8BA40), 0.45)))
-            root.addChild(part("foot\(tag)", 0.05, SIMD3(1.15, 0.32, 1.45), SIMD3(side * 0.10, 0.025, 0.06), solid(OfficeColor(0xE8BA40), 0.45)))
+            root.addChild(part("leg\(tag)", 0.028, SIMD3(1, 2.2, 1), SIMD3(side * 0.10, 0.12, 0.02), finishedSolid(OfficeColor(0xE8BA40), wardrobe.finish)))
+            root.addChild(part("foot\(tag)", 0.05, SIMD3(1.15, 0.32, 1.45), SIMD3(side * 0.10, 0.025, 0.06), finishedSolid(OfficeColor(0xE8BA40), wardrobe.finish)))
         }
-        root.addChild(part("scarf", 0.145, SIMD3(1.05, 0.72, 0.95), SIMD3(0, 0.80, 0.04), knit()))
+        root.addChild(part("scarf", 0.145, SIMD3(1.05, 0.72, 0.95), SIMD3(0, 0.80, 0.04), knit(wardrobe.finish)))
         let tail = Entity()
         tail.name = "scarfTail"
         tail.position = SIMD3(-0.06, 0.74, VisitDressing.scarfTailZ)
-        tail.addChild(part("scarfTailMesh", 0.04, SIMD3(0.8, 2.2, 0.6), SIMD3(0, -0.08, 0), knit()))
+        tail.addChild(part("scarfTailMesh", 0.04, SIMD3(0.8, 2.2, 0.6), SIMD3(0, -0.08, 0), knit(wardrobe.finish)))
         for (i, x) in [Float(-0.02), 0.02, 0.06].enumerated() {
-            tail.addChild(part("fringe_\(i)", 0.012, SIMD3(0.7, 1.8, 0.7), SIMD3(x, -0.18, 0.01), knit()))
+            tail.addChild(part("fringe_\(i)", 0.012, SIMD3(0.7, 1.8, 0.7), SIMD3(x, -0.18, 0.01), knit(wardrobe.finish)))
         }
         root.addChild(tail)
-        root.addChild(part("strap", 0.02, SIMD3(6.5, 0.45, 0.45), SIMD3(0.02, 0.56, 0.16), solid(OfficeColor(0xA87A4A), 0.62)))
-        root.addChild(part("buckle", 0.028, SIMD3(1.2, 0.8, 0.35), SIMD3(0.02, 0.56, 0.20), solid(OfficeColor(0xD4A848), 0.28, metallic: 0.7)))
+        root.addChild(part("strap", 0.02, SIMD3(6.5, 0.45, 0.45), SIMD3(0.02, 0.56, 0.16), finishedSolid(OfficeColor(0xA87A4A), wardrobe.finish)))
+        root.addChild(part("buckle", 0.028, SIMD3(1.2, 0.8, 0.35), SIMD3(0.02, 0.56, 0.20), finishedSolid(OfficeColor(0xD4A848), wardrobe.finish)))
         return root
     }
 
@@ -257,11 +295,17 @@ enum RealityFigure {
         return node
     }
 
-    private static func knit() -> PhysicallyBasedMaterial {
-        var material = solid(OfficeColor(0x2E8480), 0.86)
+    private static func knit(_ finish: PBRFinish) -> PhysicallyBasedMaterial {
+        var material = finishedSolid(OfficeColor(0x2E8480), finish)
         if let url = VisitAssets.url("rug_weave_albedo.jpg"), let texture = try? TextureResource.load(contentsOf: url) {
             material.baseColor = .init(tint: OfficeColor(0x2E8480).platformColor, texture: .init(texture))
         }
+        return material
+    }
+
+    private static func finishedSolid(_ color: OfficeColor, _ finish: PBRFinish) -> PhysicallyBasedMaterial {
+        var material = solid(color, finish.roughness, metallic: finish.metallic)
+        apply(finish, to: &material, plumage: true)
         return material
     }
 

@@ -73,7 +73,7 @@ The choice is kept on the phone for that computer.
 ## Dress it up
 
 The shirt button changes Heron's look with the same lists as Change look, and a finish for the light:
-matte, satin, wood, ceramic, anodized or frosted glass. The finish applies in Mobile Office and outdoor floors.
+matte, satin, wood, ceramic, anodized or frosted glass. The finish applies in Mobile Office and outdoor floors, and it changes how light hits the visit figure.
 Keep saves the look at the computer, as Change look does, keeps the finish on the phone, and closes the panel.
 
 ## Someone new on the team

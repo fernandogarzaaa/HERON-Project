@@ -30,11 +30,36 @@ public enum PBRFinish: String, Codable, Equatable, Sendable, CaseIterable {
         case .satin: 0.35
         case .glass: 0.9
         case .anodized: 0.4
-        default: 0
+        case .matte, .wood: 0
+        }
+    }
+
+    public var clearcoatRoughness: Float {
+        switch self {
+        case .matte: 0.82
+        case .satin: 0.34
+        case .wood: 0.52
+        case .ceramic: 0.10
+        case .anodized: 0.20
+        case .glass: 0.06
+        }
+    }
+
+    public var specular: Float {
+        switch self {
+        case .matte: 0.18
+        case .satin: 0.48
+        case .wood: 0.32
+        case .ceramic: 0.78
+        case .anodized: 0.92
+        case .glass: 1.0
         }
     }
 
     public var opacity: Float { self == .glass ? 0.28 : 1 }
+
+    /// Figure glass stays readable; room glass keeps the thinner `opacity`.
+    public var figureOpacity: Float { self == .glass ? 0.78 : 1 }
 
     public var title: String {
         switch self {

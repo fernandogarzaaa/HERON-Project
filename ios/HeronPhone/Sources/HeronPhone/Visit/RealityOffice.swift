@@ -132,24 +132,26 @@ enum RealityOffice {
         node.orientation = simd_quatf(angle: -0.18, axis: SIMD3(0, 1, 0))
         node.addChild(walnutDesk())
         if let monitor = RealityFigure.load("macbook.usdz") {
-            monitor.position = SIMD3(-0.16, 0.80, 0.04)
-            monitor.scale *= 0.92
+            monitor.position = SIMD3(-0.34, 0.70, 0.02)
+            monitor.scale *= 0.88
+            monitor.name = "macbook"
+            lowerLid(monitor)
             node.addChild(monitor)
         } else {
             node.addChild(fallbackMacBook())
         }
         if let mug = RealityFigure.load("coffee_mug.usdz") {
-            mug.position = SIMD3(0.06, 0.80, 0.12)
+            mug.position = SIMD3(0.10, 0.70, 0.14)
             mug.name = "coffee_mug"
             node.addChild(mug)
         } else {
             let cup = ModelEntity(mesh: RealityMesh.cylinder(height: 0.11, radius: 0.045), materials: [VisitShaders.material(color: OfficeColor(0xE8D6C4), finish: .ceramic)])
-            cup.position = SIMD3(0.28, 0.86, 0.10)
+            cup.position = SIMD3(0.10, 0.76, 0.14)
             cup.name = "coffee_mug"
             node.addChild(cup)
         }
         if let lamp = RealityFigure.load("desk_lamp.usdz") {
-            lamp.position = SIMD3(0.28, 0.80, -0.12)
+            lamp.position = SIMD3(0.30, 0.70, -0.12)
             lamp.scale = SIMD3(repeating: 0.72)
             lamp.name = "lamp"
             node.addChild(lamp)
@@ -185,18 +187,31 @@ enum RealityOffice {
         return group
     }
 
+    /// Three small translucent wisps sitting on the mug rim.
     private static func mugSteam() -> Entity {
         let group = Entity()
         group.name = "mug-steam"
-        for i in 0..<4 {
-            var steamMat = UnlitMaterial(color: UIColor(white: 1, alpha: 0.62))
-            steamMat.blending = .transparent(opacity: 0.62)
-            let steam = ModelEntity(mesh: .generateSphere(radius: 0.028 + Float(i) * 0.008), materials: [steamMat])
-            steam.position = SIMD3(0.06, 0.96 + Float(i) * 0.055, 0.12)
+        let wisps: [(SIMD3<Float>, Float)] = [
+            (SIMD3(0.10, 0.86, 0.14), 0.011),
+            (SIMD3(0.108, 0.882, 0.136), 0.013),
+            (SIMD3(0.094, 0.904, 0.144), 0.012),
+        ]
+        for (position, radius) in wisps {
+            var steamMat = UnlitMaterial(color: UIColor(white: 1, alpha: 0.22))
+            steamMat.blending = .transparent(opacity: .init(floatLiteral: 0.22))
+            let steam = ModelEntity(mesh: .generateSphere(radius: radius), materials: [steamMat])
+            steam.position = position
+            steam.scale = SIMD3(0.72, 1.35, 0.72)
             steam.name = "steam"
             group.addChild(steam)
         }
         return group
+    }
+
+    /// Tip the open lid down so it sits below the beak.
+    private static func lowerLid(_ monitor: Entity) {
+        guard let lid = monitor.findEntity(named: "lid") else { return }
+        lid.orientation = simd_quatf(angle: 0.26, axis: SIMD3(1, 0, 0)) * lid.orientation
     }
 
     private static func glowUnlit(_ entity: Entity, _ material: UnlitMaterial) {
@@ -212,12 +227,12 @@ enum RealityOffice {
         let desk = Entity()
         desk.name = "walnut-desk"
         let top = texturedBox(SIMD3(1.22, 0.06, 0.68), albedo: "desk_walnut_albedo.jpg", normal: "desk_walnut_normal.jpg", roughness: "desk_walnut_roughness.jpg", metallic: 0.02)
-        top.position.y = 0.76
+        top.position.y = 0.66
         desk.addChild(top)
         for x: Float in [-0.52, 0.52] {
             for z: Float in [-0.26, 0.26] {
-                let leg = texturedBox(SIMD3(0.06, 0.74, 0.06), albedo: "desk_walnut_albedo.jpg", normal: "desk_walnut_normal.jpg", roughness: "desk_walnut_roughness.jpg", metallic: 0.02)
-                leg.position = SIMD3(x, 0.37, z)
+                let leg = texturedBox(SIMD3(0.06, 0.64, 0.06), albedo: "desk_walnut_albedo.jpg", normal: "desk_walnut_normal.jpg", roughness: "desk_walnut_roughness.jpg", metallic: 0.02)
+                leg.position = SIMD3(x, 0.32, z)
                 desk.addChild(leg)
             }
         }
@@ -244,11 +259,12 @@ enum RealityOffice {
         screen.emissiveIntensity = 0.45
         screen.roughness = 0.2
         let lid = ModelEntity(mesh: .generateBox(size: SIMD3(0.30, 0.19, 0.008), cornerRadius: 0.003), materials: [screen])
-        lid.position = SIMD3(0, 0.11, -0.09)
-        lid.orientation = simd_quatf(angle: -0.32, axis: SIMD3(1, 0, 0))
+        lid.name = "lid"
+        lid.position = SIMD3(0, 0.09, -0.09)
+        lid.orientation = simd_quatf(angle: -0.14, axis: SIMD3(1, 0, 0))
         root.addChild(base)
         root.addChild(lid)
-        root.position.y = 0.80
+        root.position = SIMD3(-0.34, 0.70, 0.02)
         return root
     }
 
