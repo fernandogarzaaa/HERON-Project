@@ -60,7 +60,7 @@ public protocol HeronLink: Sendable {
     /// The texts to read aloud. `mine` says that it is the owner's own voice.
     func startClone(_ name: String, mine: Bool) async throws -> Reading
     /// One text as it was read. The last one gives the copy.
-    func read(_ reading: Reading, page: Int, heard: String, sound: Data) async throws -> Voice?
+    func read(_ reading: Reading, page: Int, sound: Data) async throws -> Voice?
     func stopClone() async throws
     func deleteClone(_ id: String) async throws
     /// Say something to an agent on a call. The first event says who took it, the rest is the answer.

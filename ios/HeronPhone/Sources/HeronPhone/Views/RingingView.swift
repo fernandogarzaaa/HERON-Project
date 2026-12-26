@@ -57,13 +57,13 @@ struct RingingView: View {
     }
 }
 
-/// The ringing inside the app. It keeps to the silent switch and leaves other sound playing.
+/// The ringing inside the app. It keeps to the silent switch, leaves other sound playing, and stays quiet while the app records or speaks.
 @MainActor
 private final class Bell {
     private var player: AVAudioPlayer?
 
     func start() {
-        guard player == nil, let file = Bundle.main.url(forResource: RingingNote.sound, withExtension: nil) else { return }
+        guard player == nil, AppSound.isFree, let file = Bundle.main.url(forResource: RingingNote.sound, withExtension: nil) else { return }
         try? AVAudioSession.sharedInstance().setCategory(.ambient)
         player = try? AVAudioPlayer(contentsOf: file)
         player?.play()

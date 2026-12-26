@@ -60,13 +60,13 @@ is not the same voice.
 
 - First download what copies a voice, there or in Settings › Voice on the Mac. Its size, its languages
   and the memory it uses are shown before. **Remove** deletes it again, and the copies stay.
-- **Pocket TTS** (125 MB, English) is enough to clone. **Qwen3-TTS** (2.5 GB, ten languages) makes every copy sound
+- **Pocket TTS** (230 MB, English) is enough to clone. **Qwen3-TTS** (2.5 GB, ten languages) makes every copy sound
   much closer to the person, though still not the same. It uses up to 4 GB of memory while a copy speaks, and warns
   before the download on a Mac with less than 16 GB. Each copy is prepared once, about 20 seconds in the
   background. Until then, and whenever Qwen3-TTS can't speak, you hear Pocket TTS.
 - The person is there, is an adult, and reads three short texts aloud. The first is their yes. The texts hold
-  words picked for that one time, and all three must be the same voice. There is no way in for a recording, a
-  video or a famous person.
+  words picked for that one time. Your computer listens to each one: the words must be there, in the voice that
+  said yes. There is no way in for a recording, a video or a famous person.
 - The recording is kept on your own computer, for your user only. The copy speaks in calls inside Heron,
   always named "(cloned)". It can't speak in video calls with others, nor while Agent Link is on.
 - **Delete** removes the recording. Whoever spoke with it gets one of Heron's own voices.
@@ -102,14 +102,14 @@ with it on that iPhone only, and the character's mouth stays still, because iOS 
   cancels it (`src/voice_packs.rs`). `engines` lists what copies a voice, `{"engine": "pocket"}` downloads one,
   and `POST /api/voices/packs/remove` with the same body removes voices or an engine. Read `GET /api/voices` again when it ends.
 - Clones: `src/voice_clones.rs` and `src/server/clones.rs`. `POST /api/voices/clones/start` gives the texts,
-  `/take` gets each as it was read (words, and 16-bit sound at 24 kHz), and `DELETE /api/voices/clones/{id}`
+  `/take` gets each as it was read (16-bit sound at 24 kHz), and `DELETE /api/voices/clones/{id}`
   deletes one. `GET /api/voices/chosen` and `POST /api/voices/chosen/{agent}` are the choice of voice. A phone may
-  use all of them. The words heard are the phone's own, so this is no proof against a changed phone app.
+  use all of them. The core hears the words itself, with Parakeet 110M, and checks the voice with WeSpeaker.
 - Another engine joins as an entry in `ENGINES` (`src/voice_packs.rs`) and a speaker in `src/speech.rs`. The copy
   is the recording itself, so it carries over.
 - Qwen3-TTS (`src/qwen.rs`) speaks the same copies: they stay `pocket` voices with a `clone-…` id. The engine is the
   program `qwen-tts` in the app, which runs for one sentence, opens no port, and ends.
   What it prepares from a recording is `clone-….qwen.bin` beside it, and is deleted with it.
-- Licences: Qwen3-TTS is Apache-2.0 and its engine MIT. Pocket TTS by Kyutai is CC BY 4.0, which asks for the credit shown beside its Download button.
+- Licences: Qwen3-TTS is Apache-2.0 and its engine MIT. Pocket TTS by Kyutai and Parakeet by NVIDIA are CC BY 4.0, which asks for the credit shown beside its Download button.
   sherpa-onnx is Apache-2.0. Kokoro's weights and misaki's dictionaries are Apache-2.0, misaki-rs is MIT. The notice
   ships in the app beside the voices. espeak-ng is GPL-3.0 and is not included.

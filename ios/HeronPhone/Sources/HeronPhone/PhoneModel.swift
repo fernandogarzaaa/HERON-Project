@@ -827,6 +827,8 @@ public final class PhoneModel {
     private var chosenVoices: [String: Voice] = [:]
     public private(set) var cloning: Cloning?
     public private(set) var packs: VoicePacks?
+    /// A voice is played or recorded, or a sheet about voices is open.
+    var usesVoices = false
     /// The owner's Personal Voices on this phone, once iOS lets the app see them.
     public internal(set) var personalVoices: [Voice] = []
 
@@ -909,9 +911,9 @@ public final class PhoneModel {
     public func startClone(_ name: String, mine: Bool) async -> Reading? { await ask { try await $0.startClone(name, mine: mine) } }
 
     /// Give one read text to the computer. Throws in words for the reader when it has to be read again.
-    func read(_ reading: Reading, page: Int, heard: String, sound: Data) async throws -> Voice? {
+    func read(_ reading: Reading, page: Int, sound: Data) async throws -> Voice? {
         guard let link else { throw LinkError.unreachable }
-        return try await link.read(reading, page: page, heard: heard, sound: sound)
+        return try await link.read(reading, page: page, sound: sound)
     }
 
     /// The texts are not read to the end.

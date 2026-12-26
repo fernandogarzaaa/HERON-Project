@@ -40,18 +40,20 @@ final class CallSound: @unchecked Sendable {
     var delay: TimeInterval { queue.sync { engine?.outputNode.presentationLatency ?? 0 } }
 
     /// Opens speaker and microphone. `hear` gets each buffer on an audio thread. `lost` is called when the call can't go on,
-    /// such as when the phone rings.
+    /// such as when the phone rings or something else in the app takes the sound.
     func open(hear: (@Sendable (AVAudioPCMBuffer) -> Void)?, lost: @escaping @Sendable () -> Void) async throws {
         try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
             queue.async { [self] in
                 do {
                     let session = AVAudioSession.sharedInstance()
-                    if hear == nil {
-                        try session.setCategory(.playback, mode: .spokenAudio)
-                    } else {
-                        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
+                    try AppSound.take(self, lost: lost) {
+                        if hear == nil {
+                            try session.setCategory(.playback, mode: .spokenAudio)
+                        } else {
+                            try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
+                        }
+                        try session.setActive(true)
                     }
-                    try session.setActive(true)
                     (self.hear, self.lost, rebuilds) = (hear, lost, 0)
                     try build()
                     watch(AVAudioSession.interruptionNotification, session) { note in
@@ -61,6 +63,7 @@ final class CallSound: @unchecked Sendable {
                     done.resume()
                 } catch {
                     tearDown()
+                    AppSound.release(self)
                     done.resume(throwing: error)
                 }
             }
@@ -71,7 +74,7 @@ final class CallSound: @unchecked Sendable {
         queue.async { [self] in
             tearDown()
             (hear, lost) = (nil, nil)
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            AppSound.release(self)
         }
     }
 

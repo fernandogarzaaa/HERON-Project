@@ -92,14 +92,12 @@ async fn stop(State(st): S) -> StatusCode {
     StatusCode::NO_CONTENT
 }
 
-/// One text as it was read: the words the phone heard, and the sound as base64 of 16-bit little-endian
-/// samples, mono, 24,000 a second.
+/// One text as it was read: base64 of 16-bit little-endian samples, mono, 24,000 a second. The words are
+/// taken from the sound, here.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Take {
     id: String,
     page: usize,
-    heard: String,
     sound: String,
 }
 
@@ -112,7 +110,7 @@ async fn take(State(st): S, Json(b): Json<Take>) -> ApiResult {
     }
     let samples = sound.as_chunks::<2>().0.iter().map(|s| f32::from(i16::from_le_bytes(*s)) / 32_768.0).collect();
     let work = st.clone();
-    let made = tokio::task::spawn_blocking(move || work.studio.take(&work.app.store, &work.app.cfg().home, &b.id, b.page, &b.heard, samples)).await.map_err(off)?.map_err(refused)?;
+    let made = tokio::task::spawn_blocking(move || work.studio.take(&work.app.store, &work.app.cfg().home, &b.id, b.page, samples)).await.map_err(off)?.map_err(refused)?;
     if let Some(made) = &made {
         st.app.store.audit("", "voices.clone", &made.name, "user-local", &made.agreed);
     }
@@ -159,11 +157,11 @@ pub(super) fn routes() -> Router<Arc<ServerState>> {
 mod tests {
     use super::super::phones::tests::mac;
     use super::*;
-    use crate::voice_clones::tests::hum;
+    use crate::voice_clones::tests::said;
     use base64::Engine;
 
-    fn sound(pitch: f32) -> String {
-        let bytes: Vec<u8> = hum(pitch).iter().flat_map(|s| ((s * 32_767.0) as i16).to_le_bytes()).collect();
+    fn sound(text: &str, pitch: f32) -> String {
+        let bytes: Vec<u8> = said(text, pitch).iter().flat_map(|s| ((s * 32_767.0) as i16).to_le_bytes()).collect();
         base64::engine::general_purpose::STANDARD.encode(bytes)
     }
 
@@ -198,7 +196,11 @@ mod tests {
         let store = &mac.st.app.store;
         let mango = crate::agents::create(store, "Mango", "", "ask", vec![]).unwrap();
         let started = phone.json("POST", "/voices/clones/start", json!({"name": "Ana", "mine": false})).await;
-        let read = |page: usize, pitch: f32| json!({"id": started["id"], "page": page, "heard": started["pages"][page], "sound": sound(pitch)});
+        let text = |page: usize| started["pages"][page].as_str().unwrap();
+        let read = |page: usize, pitch: f32| json!({"id": started["id"], "page": page, "sound": sound(text(page), pitch)});
+        // What a phone says it heard changes nothing.
+        let claimed = json!({"id": started["id"], "page": 0, "heard": text(0), "sound": sound("Good evening, and welcome to the show.", 120.0)});
+        assert_eq!(phone.send("POST", "/voices/clones/take", claimed).await.status(), 400);
         assert_eq!(phone.json("POST", "/voices/clones/take", read(0, 120.0)).await, json!({"clone": null}));
         let other = phone.send("POST", "/voices/clones/take", read(1, 300.0)).await;
         assert_eq!(other.status(), 400);

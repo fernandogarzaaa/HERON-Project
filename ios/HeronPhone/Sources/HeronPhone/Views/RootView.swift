@@ -83,8 +83,8 @@ public struct RootView: View {
         .sheet(isPresented: $offersFace) { ApproveSetup(model: model) }
     }
 
-    /// Nothing covers the lake.
-    private var isClear: Bool { page == nil && !showsNeeds && !offersFace && offered == nil }
+    /// Nothing covers the lake, and nobody listens to voices or records one.
+    private var isClear: Bool { !model.usesVoices && page == nil && !showsNeeds && !offersFace && offered == nil }
 
     /// Under a sheet the ringing could not be seen, so the notification does it there. Without notifications it waits behind.
     private var showsRinging: Bool { !call.isOn && !call.isConnecting && !stage.isRinging && !model.asksAI && (isClear || notifier.token == nil) }

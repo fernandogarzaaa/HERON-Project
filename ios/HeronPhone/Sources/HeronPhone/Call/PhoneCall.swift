@@ -189,20 +189,25 @@ final class PhoneCall: AvatarVoice {
         if Date.now.timeIntervalSince(lastSound) >= Double(quiet) * 60 { end("Your call ended because nobody spoke for \(isInCar ? "a minute" : "five minutes").") }
     }
 
-    /// Turns speech into words on this phone. Asks for what it needs. Without `language` it hears the phone's own.
-    // Inlined, it crashes the optimizer of Swift 6.4.4 in a Release build for the simulator.
-    @inline(never)
-    static func recognizer(_ language: Locale? = nil) async throws -> SFSpeechRecognizer {
+    /// Asks for the microphone.
+    static func microphone() async throws {
         #if targetEnvironment(simulator)
         // Its microphone is the Mac's, and without the Mac's own permission opening it ends the app.
         throw Off(errorDescription: "The simulator has no microphone. Use a real iPhone.")
         #else
         guard await AVAudioApplication.requestRecordPermission() else { throw Off(errorDescription: "\(AppName.text) can't use the microphone. Turn it on in the Settings app, under \(AppName.text).") }
+        #endif
+    }
+
+    /// Turns speech into words on this phone, in the phone's own language. Asks for what it needs.
+    // Inlined, it crashes the optimizer of Swift 6.4.4 in a Release build for the simulator.
+    @inline(never)
+    static func recognizer() async throws -> SFSpeechRecognizer {
+        try await microphone()
         let answer = await withCheckedContinuation { (done: CheckedContinuation<SFSpeechRecognizerAuthorizationStatus, Never>) in SFSpeechRecognizer.requestAuthorization { done.resume(returning: $0) } }
         guard answer == .authorized else { throw Off(errorDescription: "\(AppName.text) can't turn speech into words. Turn on Speech Recognition in the Settings app, under \(AppName.text).") }
-        guard let made = language.map({ SFSpeechRecognizer(locale: $0) }) ?? SFSpeechRecognizer(), made.supportsOnDeviceRecognition else { throw Off(errorDescription: "This phone can't recognize \(language == nil ? "speech in your language" : "English speech") by itself, so this doesn't work here.") }
+        guard let made = SFSpeechRecognizer(), made.supportsOnDeviceRecognition else { throw Off(errorDescription: "This phone can't recognize speech in your language by itself, so this doesn't work here.") }
         return made
-        #endif
     }
 
     // MARK: Hearing

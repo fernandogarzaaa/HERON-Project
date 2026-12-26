@@ -120,7 +120,7 @@ struct MadeClone: Decodable { var clone: Voice? }
 extension ComputerLink {
     private struct Choice: Encodable { var engine: String; var id: String }
     private struct Start: Encodable { var name: String; var mine: Bool }
-    private struct Take: Encodable { var id: String; var page: Int; var heard: String; var sound: String }
+    private struct Take: Encodable { var id: String; var page: Int; var sound: String }
 
     public func voices() async throws -> [Voice] { try await get(VoiceList.self, "/voices").voices }
     /// The dictionary's keys are agents, which decoding would otherwise change.
@@ -143,8 +143,8 @@ extension ComputerLink {
         try Wire.decode(Reading.self, try await call("/voices/clones/start", body: JSONEncoder().encode(Start(name: name, mine: mine))))
     }
 
-    public func read(_ reading: Reading, page: Int, heard: String, sound: Data) async throws -> Voice? {
-        let body = try JSONEncoder().encode(Take(id: reading.id, page: page, heard: heard, sound: sound.base64EncodedString()))
+    public func read(_ reading: Reading, page: Int, sound: Data) async throws -> Voice? {
+        let body = try JSONEncoder().encode(Take(id: reading.id, page: page, sound: sound.base64EncodedString()))
         return try Wire.decode(MadeClone.self, try await call("/voices/clones/take", body: body)).clone
     }
 
@@ -163,7 +163,7 @@ public extension HeronLink {
     func cancelDownload() async throws { throw LinkError.unreachable }
     func remove(_ want: VoicePacks.Want) async throws -> VoicePacks { throw LinkError.unreachable }
     func startClone(_ name: String, mine: Bool) async throws -> Reading { throw LinkError.unreachable }
-    func read(_ reading: Reading, page: Int, heard: String, sound: Data) async throws -> Voice? { throw LinkError.unreachable }
+    func read(_ reading: Reading, page: Int, sound: Data) async throws -> Voice? { throw LinkError.unreachable }
     func stopClone() async throws {}
     func deleteClone(_ id: String) async throws { throw LinkError.unreachable }
 }
