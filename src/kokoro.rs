@@ -808,4 +808,12 @@ mod tests {
         assert!(speak_kokoro(dir.path(), dir.path(), "af_heart", "", "Hello.", &mut session).is_err());
         assert!(session.playback().is_empty());
     }
+
+    #[cfg(feature = "kokoro")]
+    #[test]
+    fn onnx_runtime_initializes_environment() {
+        // Fails immediately if `ort` asks for a newer ONNX Runtime C API than the linked runtime
+        // provides (e.g. when `kokoro` and `pocket` share `sherpa-onnx`'s bundled ONNX Runtime).
+        environment().expect("ONNX Runtime environment must initialize");
+    }
 }

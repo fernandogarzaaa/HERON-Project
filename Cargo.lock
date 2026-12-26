@@ -1592,6 +1592,7 @@ dependencies = [
  "misaki-rs",
  "open",
  "ort",
+ "ort-sys",
  "pdf-extract",
  "percent-encoding",
  "psl",

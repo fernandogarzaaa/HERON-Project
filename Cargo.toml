@@ -60,7 +60,13 @@ serde_json = "1"
 # JSON Schema for the wire types the Mac app decodes. Used to export an OpenAPI
 # components document and to fail CI when those fields drift from Models.swift.
 schemars = "0.8"
-ort = { version = "=2.0.0-rc.15", optional = true }
+# Pin ONNX Runtime C API to v28 so `ort` shares `sherpa-onnx`'s bundled ONNX Runtime 1.28.2 when
+# both `kokoro` and `pocket` are enabled, while still working with `ort-sys`'s prebuilt runtime
+# when `kokoro` is built on its own.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "tracing", "download-binaries", "tls-native", "copy-dylibs", "api-28"], optional = true }
+# Exposed directly only so `pocket` can turn on `ort-sys/disable-linking` when both features are
+# enabled, leaving `sherpa-onnx-sys` as the single ONNX Runtime linked into the binary.
+ort-sys = { version = "=2.0.0-rc.15", default-features = false, optional = true }
 sherpa-onnx = { version = "=2.0.3", optional = true }
 misaki-rs = { version = "=0.12.0", default-features = false, features = ["silver", "gb"], optional = true }
 tokio = { version = "1", features = ["full"] }
@@ -106,12 +112,12 @@ strip = true
 # Local Kokoro speech. Off in the default test builds: the ONNX runtime needs glibc 2.38 or newer.
 # `cargo build --features kokoro` is the build that speaks. The Mac app enables it for Apple Silicon.
 # It brings `pronounce`, so words are said from a dictionary.
-kokoro = ["dep:ort", "pronounce"]
+kokoro = ["dep:ort", "dep:ort-sys", "pronounce"]
 # English words to Kokoro's sounds, from the misaki dictionaries built into the binary (about 20 MB).
 # misaki-rs's own `espeak` feature stays off: it links espeak-ng, which is GPL.
 pronounce = ["dep:misaki-rs"]
 # Optional Pocket TTS. Off unless the owner builds it in. Needs the same newer glibc as Kokoro.
-pocket = ["dep:sherpa-onnx"]
+pocket = ["dep:sherpa-onnx", "ort-sys?/disable-linking"]
 # Neural memory search: a small sentence-embedding model (all-MiniLM-L6-v2) run locally.
 # Adds the ONNX runtime to the binary; the model itself (about 23 MB) is downloaded once, on first use,
 # and only if the user switches it on.
