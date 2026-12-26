@@ -14,15 +14,74 @@ pub const OVERRIDE_FILE: &str = "session_sources.toml";
 pub enum Format {
     Codex,
     Claude,
+    /// OpenCode's database, which Kilo Code writes too.
+    OpenCode,
+    Cline,
+    Cursor,
+    Grok,
+    Muse,
+    Copilot,
+    T3,
+    Qodo,
+    Axiom,
+    Desktop,
+    Gemini,
+    Aider,
+    Windsurf,
+    Continue,
+    Zed,
 }
 
 impl Format {
-    /// The CLI provider (`cli_llm`) that runs on the same login as the tool.
-    pub fn provider(self) -> &'static str {
-        match self {
-            Format::Codex => "codex-cli",
-            Format::Claude => "claude-cli",
+    /// The CLI provider (`cli_llm`) that runs on the same login as the tool. Tools with logins of
+    /// their own report whose models the session used, so that another company's account takes over
+    /// first.
+    pub fn provider(self, vendor: &str) -> &'static str {
+        match (self, vendor) {
+            (Format::Codex, _) => "codex-cli",
+            (Format::Claude, _) => "claude-cli",
+            (_, "anthropic" | "claude-code") => "anthropic",
+            (_, v) if v.starts_with("openai") && v != "openai-compatible" => "openai",
+            (_, "google" | "gemini") => "google",
+            (Format::OpenCode, _) => "opencode",
+            (Format::Cline, _) => "cline",
+            (Format::Cursor, _) => "cursor",
+            (Format::Grok, _) => "grok",
+            (Format::Muse, _) => "muse",
+            (Format::Copilot, _) => "copilot",
+            (Format::T3, _) => "t3",
+            (Format::Qodo, _) => "qodo",
+            (Format::Axiom, _) => "axiom",
+            (Format::Desktop, _) => "claude-cli",
+            (Format::Gemini, _) => "google",
+            (Format::Aider, _) => "aider",
+            (Format::Windsurf, _) => "windsurf",
+            (Format::Continue, _) => "continue",
+            (Format::Zed, _) => "zed",
         }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "codex" => Format::Codex,
+            "claude" => Format::Claude,
+            "opencode" => Format::OpenCode,
+            "cline" => Format::Cline,
+            "cursor" => Format::Cursor,
+            "grok" => Format::Grok,
+            "muse" => Format::Muse,
+            "copilot" => Format::Copilot,
+            "t3" => Format::T3,
+            "qodo" => Format::Qodo,
+            "axiom" => Format::Axiom,
+            "desktop" => Format::Desktop,
+            "gemini" => Format::Gemini,
+            "aider" => Format::Aider,
+            "windsurf" => Format::Windsurf,
+            "continue" => Format::Continue,
+            "zed" => Format::Zed,
+            _ => return None,
+        })
     }
 }
 
@@ -100,9 +159,7 @@ fn source(e: Entry, user_home: &Path, env: &impl Fn(&str) -> Option<String>) -> 
     }
     let format = match e.format.as_deref() {
         None | Some("") => None,
-        Some("codex") => Some(Format::Codex),
-        Some("claude") => Some(Format::Claude),
-        Some(other) => bail!("session source {}: there is no reader called {other:?}", e.id),
+        Some(name) => Some(Format::parse(name).ok_or_else(|| anyhow::anyhow!("session source {}: there is no reader called {name:?}", e.id))?),
     };
     let below = e.sessions.unwrap_or_default();
     let moved = e.env.as_deref().and_then(env).filter(|v| !v.trim().is_empty());
@@ -142,7 +199,13 @@ mod tests {
         let all = resolve(None, &full("/u/me"), |n| (n == "CODEX_HOME").then(|| full("/data/codex").display().to_string())).unwrap();
         assert_eq!(find(&all, "codex").sessions, [full("/data/codex/sessions"), full("/u/me/.codex/sessions")]);
         assert_eq!(find(&all, "claude").sessions, [full("/u/me/.claude/projects")]);
-        assert_eq!(find(&all, "opencode").format, None, "known, with no reader yet");
+        assert_eq!(find(&all, "opencode").format, Some(Format::OpenCode));
+        assert_eq!(find(&all, "muse").format, Some(Format::Muse));
+        assert_eq!(find(&all, "copilot").format, None, "known, with no reader yet");
+        assert_eq!(find(&all, "cursor").format, Some(Format::Cursor));
+        assert_eq!(find(&all, "gemini").format, Some(Format::Gemini));
+        assert_eq!(find(&all, "t3").format, Some(Format::T3));
+        assert_eq!(find(&all, "copilot-chat").format, Some(Format::Copilot));
     }
 
     #[test]

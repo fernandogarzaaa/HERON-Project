@@ -108,7 +108,7 @@ public final class InheritStore {
     public static let cloudNote = "You need Claude Code, signed in to the same Claude account. Of a long session you get a summary and the newest messages. The cloud session stays as it is."
 
     public static let consent = [
-        "Heron reads the sessions that Codex and Claude Code keep on this Mac. It looks only in those tools' own folders, not in the rest of your files.",
+        "Heron reads the sessions that other AI tools keep on this Mac. It looks only in those tools' own folders, not in the rest of your files.",
         "When you continue a session, its text goes to the AI provider that takes over, which can be a different company from the one you started with.",
         "When an account reaches its usage limit, Heron moves the work to another of your model accounts by itself. You can have it ask first.",
         "Heron treats text from these sessions as outside content, so it asks before it changes or sends anything."
