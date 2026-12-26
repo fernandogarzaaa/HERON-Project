@@ -27,7 +27,7 @@ final class ConnectionsSnapshotTests: XCTestCase {
 
     func testConnectionsTabListsEverySourceWithItsActionDark() async throws {
         let (model, _) = await model()
-        try assertScrollingSnapshot(SettingsTabContent(model: model, tab: .connections), name: "connections-tab-dark", size: WindowMinimum.settingsPage, dark: true)
+        try assertScrollingSnapshot(SettingsTabContent(model: model, tab: .connections), name: "connections-tab-dark", size: WindowMinimum.settingsPage, dark: true, scrollerStyle: .overlay)
     }
 
     func testConnectionsTabWhenThisBuildHasNoGoogleClientLight() async throws {
