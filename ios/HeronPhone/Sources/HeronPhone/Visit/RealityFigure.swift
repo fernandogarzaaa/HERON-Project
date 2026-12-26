@@ -27,7 +27,7 @@ enum RealityFigure {
             if wardrobe.look.hat != "crown" {
                 tint(hat, wardrobe: wardrobe, force: OfficeColor.named(wardrobe.look.outfit))
             }
-            mount(hat, on: root, headOffset: SIMD3(0, 0.20, 0.01), rootOffset: SIMD3(0, 1.24, 0.05))
+            mountOnSkull(hat, figure: root)
         }
         if wardrobe.look.glasses != "none", let glasses = load("wear_glasses.usdz") {
             glasses.name = "glasses:" + wardrobe.look.glasses
@@ -53,6 +53,31 @@ enum RealityFigure {
             accessory.position = rootOffset
             root.addChild(accessory)
         }
+    }
+
+    /// Places the hat strictly above the skull. A flattened USD head at the origin would otherwise bury it at the feet.
+    private static func mountOnSkull(_ hat: Entity, figure root: Entity) {
+        let skullTop = skullTopY(on: root)
+        let crownY = max(VisitDressing.crownWorldY, skullTop + VisitDressing.crownClearance)
+        if let head = root.findEntity(named: "head"), head.position(relativeTo: root).y > 0.8 {
+            hat.position = SIMD3(0, crownY - head.position(relativeTo: root).y, 0.02)
+            head.addChild(hat)
+        } else {
+            hat.position = SIMD3(0, crownY, 0.05)
+            root.addChild(hat)
+        }
+    }
+
+    private static func skullTopY(on root: Entity) -> Float {
+        if let mesh = root.findEntity(named: "head")?.findEntity(named: "mesh") ?? root.findEntity(named: "headMesh") {
+            return mesh.visualBounds(relativeTo: root).max.y
+        }
+        if let head = root.findEntity(named: "head") {
+            let bounds = head.visualBounds(relativeTo: root)
+            // Crest plumes rise above the skull; keep the hat on the skull, not the plume tips.
+            return min(bounds.max.y, VisitDressing.headTopY + 0.02)
+        }
+        return VisitDressing.headTopY
     }
 
     /// Crest plumes stay parented to the skull, with their pivot on the crown of the head.
@@ -207,10 +232,10 @@ enum RealityFigure {
             root.addChild(part("leg\(tag)", 0.028, SIMD3(1, 2.2, 1), SIMD3(side * 0.10, 0.12, 0.02), solid(OfficeColor(0xE8BA40), 0.45)))
             root.addChild(part("foot\(tag)", 0.05, SIMD3(1.15, 0.32, 1.45), SIMD3(side * 0.10, 0.025, 0.06), solid(OfficeColor(0xE8BA40), 0.45)))
         }
-        root.addChild(part("scarf", 0.11, SIMD3(1.02, 0.62, 0.92), SIMD3(0, 0.80, 0.04), knit()))
+        root.addChild(part("scarf", 0.145, SIMD3(1.05, 0.72, 0.95), SIMD3(0, 0.80, 0.04), knit()))
         let tail = Entity()
         tail.name = "scarfTail"
-        tail.position = SIMD3(0.04, 0.74, 0.14)
+        tail.position = SIMD3(-0.06, 0.74, VisitDressing.scarfTailZ)
         tail.addChild(part("scarfTailMesh", 0.04, SIMD3(0.8, 2.2, 0.6), SIMD3(0, -0.08, 0), knit()))
         for (i, x) in [Float(-0.02), 0.02, 0.06].enumerated() {
             tail.addChild(part("fringe_\(i)", 0.012, SIMD3(0.7, 1.8, 0.7), SIMD3(x, -0.18, 0.01), knit()))
@@ -265,16 +290,16 @@ enum RealityFigure {
         var gold = solid(OfficeColor(0xE8C04A), 0.28, metallic: 0.82)
         gold.emissiveColor = .init(color: UIColor(red: 0.92, green: 0.72, blue: 0.22, alpha: 1))
         gold.emissiveIntensity = 0.18
-        let band = ModelEntity(mesh: RealityMesh.cylinder(height: 0.045, radius: 0.105), materials: [gold])
+        let band = ModelEntity(mesh: RealityMesh.cylinder(height: 0.055, radius: 0.125), materials: [gold])
         band.name = "crownBand"
-        band.position.y = 0.02
+        band.position.y = 0.028
         root.addChild(band)
         for i in 0..<5 {
             let angle = Float(i) / 5 * 2 * .pi
-            let point = ModelEntity(mesh: .generateSphere(radius: 0.028), materials: [gold])
+            let point = ModelEntity(mesh: .generateSphere(radius: 0.034), materials: [gold])
             point.name = "crownPoint"
-            point.scale = SIMD3(0.7, 1.7, 0.7)
-            point.position = SIMD3(sin(angle) * 0.09, 0.07, cos(angle) * 0.09)
+            point.scale = SIMD3(0.72, 1.85, 0.72)
+            point.position = SIMD3(sin(angle) * 0.10, 0.09, cos(angle) * 0.10)
             root.addChild(point)
         }
         return root

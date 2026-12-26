@@ -339,17 +339,17 @@ def build_heron() -> None:
     band, radii = [], []
     for i in range(40):
         a = i / 40 * math.tau
-        band.append((math.cos(a) * 0.102, 0.80, 0.04 + math.sin(a) * 0.092))
-        radii.append(0.078)
+        band.append((math.cos(a) * 0.145, 0.80, 0.03 + math.sin(a) * 0.128))
+        radii.append(0.060)
     band.append(band[0])
     radii.append(radii[0])
     base.write_mesh(stage, "/Root/scarf", *base.tube(band, radii, 22), looks["scarf"])
     scarf_tail = base.UsdGeom.Xform.Define(stage, "/Root/scarfTail")
-    scarf_tail.AddTranslateOp().Set(base.Gf.Vec3d(0.02, 0.78, 0.14))
-    local_tail = [(0.01 * math.sin(t * math.pi), -t * 0.30, 0.02 + 0.04 * t) for t in np.linspace(0, 1, 14)]
-    base.write_mesh(stage, "/Root/scarfTail/mesh", *base.tube(local_tail, [0.046 - t * 0.012 for t in np.linspace(0, 1, 14)], 16), looks["scarf"])
+    scarf_tail.AddTranslateOp().Set(base.Gf.Vec3d(-0.06, 0.76, 0.52))
+    local_tail = [(0.01 * math.sin(t * math.pi), -t * 0.30, 0.01 + 0.02 * t) for t in np.linspace(0, 1, 14)]
+    base.write_mesh(stage, "/Root/scarfTail/mesh", *base.tube(local_tail, [0.048 - t * 0.012 for t in np.linspace(0, 1, 14)], 16), looks["scarf"])
     for i, x in enumerate((-0.025, 0.0, 0.025)):
-        fringe = [(x, -0.28 - t * 0.07, 0.05) for t in np.linspace(0, 1, 8)]
+        fringe = [(x, -0.28 - t * 0.07, 0.03) for t in np.linspace(0, 1, 8)]
         base.write_mesh(stage, f"/Root/scarfTail/fringe_{i}", *base.tube(fringe, [0.008] * 8, 8), looks["scarf"])
     strap = [(-0.16 + t * 0.34, 0.70 - t * 0.26, 0.46 + 0.06 * math.sin(t * math.pi)) for t in np.linspace(0, 1, 16)]
     base.write_mesh(stage, "/Root/strap", *base.tube(strap, [0.018] * 16, 12), looks["strap"])

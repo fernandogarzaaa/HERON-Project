@@ -213,6 +213,25 @@ final class VisitTests: XCTestCase {
         XCTAssertGreaterThan(VisitDaylight.midday.sunElevation, VisitDaylight.golden.sunElevation)
     }
 
+    func testCrownSitsAboveTheHeadTop() throws {
+        var worn = StageWardrobe()
+        worn.look.hat = "crown"
+        XCTAssertEqual(StageWardrobe.clean(worn).look.hat, "crown")
+        XCTAssertTrue(VisitDressing.crownClearsHead(crownY: VisitDressing.crownWorldY))
+        XCTAssertGreaterThan(VisitDressing.crownWorldY, VisitDressing.headTopY)
+        XCTAssertGreaterThan(VisitDressing.scarfTailZ, VisitDressing.bellyFrontZ)
+        XCTAssertGreaterThan(VisitDressing.scarfMajorRadius, VisitDressing.neckRadius)
+        #if canImport(RealityKit) && os(macOS)
+        let url = try XCTUnwrap(VisitAssets.url("heron_dreamworks.usdz"))
+        let loaded = try Entity.load(contentsOf: url)
+        let head = try XCTUnwrap(loaded.findEntity(named: "head"))
+        let skull = head.findEntity(named: "mesh") ?? head
+        let headTop = skull.visualBounds(relativeTo: loaded).max.y
+        XCTAssertGreaterThan(VisitDressing.crownWorldY, headTop)
+        XCTAssertTrue(VisitDressing.crownClearsHead(crownY: VisitDressing.crownWorldY, headTopY: headTop))
+        #endif
+    }
+
     func testSpringsTrailAndSettle() {
         var trail = VisitTrail()
         for _ in 0..<30 { trail.step(headYaw: 0.6, hop: 0.2, dt: 1 / 60) }

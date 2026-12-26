@@ -1,0 +1,20 @@
+import Foundation
+
+/// Shared Dress-Up placement so the crown sits above the skull and the scarf stays in front of the belly.
+public enum VisitDressing {
+    /// DreamWorks skull top in figure space: head origin 1.04 plus mesh radius 0.191.
+    public static let headTopY: Float = 1.231
+    public static let crownClearance: Float = 0.05
+    public static var crownWorldY: Float { headTopY + crownClearance }
+    /// Cream belly front: center z 0.28 plus radius 0.24 × scale 0.78.
+    public static let bellyFrontZ: Float = 0.467
+    public static let scarfTailZ: Float = 0.52
+    public static let neckRadius: Float = 0.085
+    public static let scarfMinorRadius: Float = 0.060
+    /// Tube center sits just outside the neck so the wrap is visible and not a saucer.
+    public static var scarfMajorRadius: Float { neckRadius + scarfMinorRadius }
+
+    public static func crownClearsHead(crownY: Float, headTopY: Float = headTopY) -> Bool {
+        crownY > headTopY
+    }
+}
