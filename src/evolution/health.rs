@@ -8,7 +8,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingUpgrade {
     pub candidate_id: String,
     pub previous_bundle: String,
@@ -16,6 +16,12 @@ pub struct PendingUpgrade {
     pub new_bundle: String,
     pub new_commit: String,
     pub boot_attempted: bool,
+    /// The process whose start this is. Its own mark is not an earlier start that failed.
+    #[serde(default)]
+    pub attempt_pid: Option<u32>,
+    /// The version before is in place again, and the store has yet to be told.
+    #[serde(default)]
+    pub restored: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,9 +92,48 @@ pub fn read_sentinel(path: &Path) -> Result<Option<PendingUpgrade>> {
     Ok(Some(serde_json::from_slice(&std::fs::read(path)?)?))
 }
 
+/// The first thing a starting Heron does, before it opens its data: mark that the new version is being
+/// started. When an earlier start of it was marked and never finished, put the version before back now,
+/// because this one may stop at the same place. Says whether it did.
+pub fn note_start(paths: &EvolutionPaths) -> Result<bool> {
+    let Some(mut pending) = read_sentinel(&paths.sentinel())? else { return Ok(false) };
+    if pending.restored {
+        return Ok(false);
+    }
+    let known = Path::new(&pending.known_good);
+    let put_back = pending.boot_attempted && known.exists();
+    if put_back {
+        super::apply::restore_known_good(known, Path::new(&pending.previous_bundle))?;
+        pending.restored = true;
+    } else if !pending.boot_attempted {
+        pending.boot_attempted = true;
+        pending.attempt_pid = Some(std::process::id());
+    }
+    write_sentinel(&paths.sentinel(), &pending)?;
+    Ok(put_back)
+}
+
+/// `note_start` for this home, unless another Heron is running on it: that one may be starting now.
+pub fn note_start_on_boot(cfg: &crate::config::Config) {
+    let paths = EvolutionPaths::from_config(cfg);
+    if !paths.sentinel().exists() {
+        return;
+    }
+    let Ok(lock) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(cfg.home.join("background.lock")) else { return };
+    if lock.try_lock().is_err() {
+        return;
+    }
+    match note_start(&paths) {
+        Ok(true) => eprintln!("heron: the new version did not finish starting, so the version before is in place again. Quit Heron and open it again."),
+        Ok(false) => {}
+        Err(err) => eprintln!("heron: the start of the new version could not be noted: {err:#}"),
+    }
+}
+
 pub fn reconcile(paths: &EvolutionPaths, store: &Store, probe: &dyn HealthProbe, now: i64) -> Result<Option<BootOutcome>> {
     let Some(mut pending) = read_sentinel(&paths.sentinel())? else { return Ok(None) };
-    if pending.boot_attempted {
+    let this_start = pending.attempt_pid == Some(std::process::id());
+    if pending.restored || (pending.boot_attempted && !this_start) {
         return Ok(Some(rollback(paths, store, &pending, "the previous boot did not finish its health check")?));
     }
     pending.boot_attempted = true;
@@ -107,7 +152,7 @@ pub fn reconcile(paths: &EvolutionPaths, store: &Store, probe: &dyn HealthProbe,
 fn rollback(paths: &EvolutionPaths, store: &Store, pending: &PendingUpgrade, reason: &str) -> Result<BootOutcome> {
     let known = std::path::PathBuf::from(&pending.known_good);
     let current = std::path::PathBuf::from(&pending.previous_bundle);
-    if known.exists() {
+    if known.exists() && !pending.restored {
         super::apply::restore_known_good(&known, &current)?;
     }
     if persist::get_candidate(store, &pending.candidate_id)?.is_some() {
@@ -159,7 +204,7 @@ mod tests {
             known_good: paths.known_good().display().to_string(),
             new_bundle: paths.staging().display().to_string(),
             new_commit: "abc".into(),
-            boot_attempted: false,
+            ..Default::default()
         }
     }
 
@@ -227,6 +272,41 @@ mod tests {
         let outcome = reconcile(&paths, &store, &healthy(), 1_000).unwrap();
         assert!(matches!(outcome, Some(BootOutcome::RolledBack { .. })));
         assert_eq!(std::fs::read(paths.bundle.join("marker")).unwrap(), b"good");
+    }
+
+    #[test]
+    fn a_version_that_stops_before_its_data_opens_is_put_back_at_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        std::fs::create_dir_all(paths.known_good()).unwrap();
+        std::fs::write(paths.known_good().join("marker"), b"good").unwrap();
+        std::fs::create_dir_all(&paths.bundle).unwrap();
+        std::fs::write(paths.bundle.join("marker"), b"bad").unwrap();
+        let marker = || std::fs::read(paths.bundle.join("marker")).unwrap();
+        assert!(!note_start(&paths).unwrap(), "nothing waits for a start");
+        write_sentinel(&paths.sentinel(), &pending(&paths)).unwrap();
+        // The first start marks itself and stops. Its process is gone when the next one starts.
+        assert!(!note_start(&paths).unwrap());
+        assert_eq!(marker(), b"bad");
+        assert!(note_start(&paths).unwrap());
+        assert_eq!(marker(), b"good");
+        // What was put back starts, changes nothing, and writes down what happened.
+        std::fs::write(paths.bundle.join("marker"), b"started").unwrap();
+        assert!(!note_start(&paths).unwrap());
+        let store = Store::in_memory().unwrap();
+        assert!(matches!(reconcile(&paths, &store, &healthy(), 1_000).unwrap(), Some(BootOutcome::RolledBack { .. })));
+        assert_eq!(marker(), b"started");
+        assert!(!paths.sentinel().exists());
+    }
+
+    #[test]
+    fn a_start_that_marked_itself_still_gets_its_health_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        let store = Store::in_memory().unwrap();
+        write_sentinel(&paths.sentinel(), &pending(&paths)).unwrap();
+        note_start(&paths).unwrap();
+        assert!(!matches!(reconcile(&paths, &store, &healthy(), 1_000), Ok(Some(BootOutcome::RolledBack { .. }))));
     }
 
     #[test]

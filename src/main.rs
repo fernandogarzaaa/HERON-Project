@@ -1840,6 +1840,9 @@ async fn real_main() -> Result<()> {
     }
     let mut cfg = finish_restore(cfg, load)?;
 
+    if matches!(command, Cmd::Serve { .. }) {
+        heron::evolution::health::note_start_on_boot(&cfg);
+    }
     if matches!(command, Cmd::Serve { server: true, .. }) {
         ready_for_server(&cfg)?;
     }

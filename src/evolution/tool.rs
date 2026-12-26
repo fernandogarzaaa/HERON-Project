@@ -6,7 +6,7 @@ use crate::evolution::engine::GapSpec;
 use crate::evolution::research::{self, EvolutionResearcher, ResearchReference};
 use crate::evolution::ways::{self, Ways};
 use crate::evolution::worktree;
-use crate::evolution::{engine, signals, EvolutionPaths};
+use crate::evolution::{command, engine, signals, EvolutionPaths};
 use crate::permissions::Effect;
 use crate::tools::{arg_str, FnTool, ToolCtx};
 use anyhow::{anyhow, Result};
@@ -165,8 +165,8 @@ fn run<'a>(args: &'a Value, ctx: &'a ToolCtx) -> BoxFuture<'a, Result<String>> {
             commit: signals::commit_of(&ctx.cfg),
             ttl_secs: ctx.cfg.evolution.approval_ttl_secs,
         };
-        let runner = worktree::runner_from_verify(&ctx.cfg.evolution.verify);
-        let candidate = engine::draft(&ctx.store, &paths, spec, references, runner.as_ref())?;
+        let (store, verify) = (ctx.store.clone(), ctx.cfg.evolution.verify.clone());
+        let candidate = command::off_the_runtime(move || engine::draft(&store, &paths, spec, references, worktree::runner_from_verify(&verify).as_ref())).await??;
         let mut text = format!(
             "Recorded a missing capability and drafted evolution {} ({}). Research is outside content and was not trusted. Heron will not change its code until you accept it on this Mac.",
             candidate.id,

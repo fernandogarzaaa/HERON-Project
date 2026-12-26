@@ -5,7 +5,7 @@ use super::apply::{self, AcceptBody};
 use super::health;
 use super::persist;
 use super::signals::{self, Capture};
-use super::{engine, CandidateStatus, EvolutionPaths, SignalKind};
+use super::{command, engine, CandidateStatus, EvolutionCandidate, EvolutionPaths, SignalKind};
 use crate::config::EvolutionConfig;
 use crate::store::Store;
 use axum::extract::{Path, Request, State};
@@ -94,33 +94,35 @@ async fn diagnose<S: EvolutionAccess>(State(st): State<S>) -> Response {
         Err(err) => return bad(StatusCode::BAD_REQUEST, &format!("{err:#}")),
     };
     // The HTTP route never searches the web. That egress belongs to request_evolution, after the gate.
-    let mut drafted = Vec::new();
-    for signal in signals.into_iter().filter(|s| s.kind == SignalKind::MissingCapability || s.kind == SignalKind::UserReported).filter(|s| !engine::drafted(&store, &cfg, s).unwrap_or(false)).take(8) {
-        match engine::draft_gap(&store, &cfg, &signal) {
-            Ok(candidate) => drafted.push(candidate),
-            Err(err) => return bad(StatusCode::BAD_REQUEST, &format!("{err:#}")),
-        }
+    let drafted = command::off_the_runtime(move || {
+        let open = signals.into_iter().filter(|s| s.kind == SignalKind::MissingCapability || s.kind == SignalKind::UserReported).filter(|s| !engine::drafted(&store, &cfg, s).unwrap_or(false)).take(8);
+        open.filter_map(|signal| engine::draft_once(&store, &cfg, &signal).transpose()).collect::<anyhow::Result<Vec<_>>>()
+    });
+    match drafted.await.and_then(|done| done) {
+        Ok(rows) => Json(json!({ "candidates": rows.into_iter().map(without_key).collect::<Vec<_>>() })).into_response(),
+        Err(err) => bad(StatusCode::BAD_REQUEST, &format!("{err:#}")),
     }
-    Json(json!({ "candidates": drafted })).into_response()
 }
 
 async fn list_candidates<S: EvolutionAccess>(State(st): State<S>) -> Response {
     match engine::list(&st.store()) {
-        Ok(rows) => Json(json!({ "candidates": rows })).into_response(),
+        Ok(rows) => Json(json!({ "candidates": rows.into_iter().map(for_review).collect::<Vec<_>>() })).into_response(),
         Err(err) => bad(StatusCode::BAD_REQUEST, &format!("{err:#}")),
     }
 }
 
 async fn get_candidate<S: EvolutionAccess>(State(st): State<S>, Path(id): Path<String>) -> Response {
     match engine::get(&st.store(), &id) {
-        Ok(Some(candidate)) => Json(json!({ "candidate": candidate })).into_response(),
+        Ok(Some(candidate)) => Json(json!({ "candidate": for_review(candidate) })).into_response(),
         Ok(None) => bad(StatusCode::NOT_FOUND, "That evolution does not exist."),
         Err(err) => bad(StatusCode::BAD_REQUEST, &format!("{err:#}")),
     }
 }
 
 async fn accept<S: EvolutionAccess>(State(st): State<S>, Path(id): Path<String>, request: Request) -> Response {
+    // Where the accept comes from is read off the connection. The body can only make it stricter.
     let peer_loopback = request.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().is_some_and(|info| apply::addr_is_loopback(info.0));
+    let from_the_app = peer_loopback && !from_a_web_page(request.headers());
     let bytes = match axum::body::to_bytes(request.into_body(), 64 * 1024).await {
         Ok(bytes) => bytes,
         Err(err) => return bad(StatusCode::BAD_REQUEST, &err.to_string()),
@@ -134,9 +136,7 @@ async fn accept<S: EvolutionAccess>(State(st): State<S>, Path(id): Path<String>,
     }
     let cfg = config_of(&st);
     let paths = EvolutionPaths::from_config(&cfg);
-    let runner = super::worktree::runner_from_verify(&cfg.evolution.verify);
-    let driver = apply::driver_from_config(&cfg.evolution.driver, &cfg.evolution.signing);
-    let accept = body.request(peer_loopback);
+    let accept = body.request(from_the_app);
     let now = crate::util::now_ts();
     let token = match crate::capability_gate::issue_evolution(&accept.diff_hash, &accept.approval_id, &accept.nonce, now + 900) {
         Ok(token) => token,
@@ -146,15 +146,25 @@ async fn accept<S: EvolutionAccess>(State(st): State<S>, Path(id): Path<String>,
         Ok(permit) => permit,
         Err(err) => return bad(StatusCode::FORBIDDEN, &err.to_string()),
     };
-    match apply::accept(&permit, &st.store(), &paths, &accept, now, runner.as_ref(), driver.as_ref()) {
-        Ok(candidate) => Json(json!({ "candidate": candidate })).into_response(),
+    let store = st.store();
+    let done = command::off_the_runtime(move || {
+        let runner = super::worktree::runner_from_verify(&cfg.evolution.verify);
+        let driver = apply::driver_from_config(&cfg.evolution.driver, &cfg.evolution.signing);
+        apply::accept(&permit, &store, &paths, &accept, now, runner.as_ref(), driver.as_ref())
+    });
+    let done = match done.await {
+        Ok(done) => done,
+        Err(err) => return bad(StatusCode::INTERNAL_SERVER_ERROR, &format!("{err:#}")),
+    };
+    match done {
+        Ok(candidate) => Json(json!({ "candidate": without_key(candidate) })).into_response(),
         Err(err) => bad(StatusCode::from_u16(err.status).unwrap_or(StatusCode::BAD_REQUEST), &err.message),
     }
 }
 
 async fn reject<S: EvolutionAccess>(State(st): State<S>, Path(id): Path<String>) -> Response {
     match engine::reject(&st.store(), &EvolutionPaths::from_config(&config_of(&st)), &id) {
-        Ok(candidate) => Json(json!({ "candidate": candidate })).into_response(),
+        Ok(candidate) => Json(json!({ "candidate": without_key(candidate) })).into_response(),
         Err(err) => bad(StatusCode::BAD_REQUEST, &format!("{err:#}")),
     }
 }
@@ -164,7 +174,7 @@ async fn history<S: EvolutionAccess>(State(st): State<S>) -> Response {
         Ok(rows) => rows,
         Err(err) => return bad(StatusCode::BAD_REQUEST, &format!("{err:#}")),
     };
-    let history: Vec<_> = rows.into_iter().filter(|c| matches!(c.status, CandidateStatus::Applied | CandidateStatus::RolledBack | CandidateStatus::Rejected | CandidateStatus::Failed)).collect();
+    let history: Vec<_> = rows.into_iter().filter(|c| matches!(c.status, CandidateStatus::Applied | CandidateStatus::RolledBack | CandidateStatus::Rejected | CandidateStatus::Failed)).map(without_key).collect();
     let events = persist::list_all_events(&st.store()).unwrap_or_default();
     Json(json!({ "history": history, "events": events })).into_response()
 }
@@ -183,6 +193,21 @@ async fn events<S: EvolutionAccess>(State(st): State<S>, Path(id): Path<String>)
 
 fn config_of<S: EvolutionAccess>(st: &S) -> crate::config::Config {
     crate::config::Config { home: st.home(), evolution: st.evolution_config(), ..crate::config::Config::default() }
+}
+
+/// A browser names the page a request comes from. The Heron window sends neither header.
+fn from_a_web_page(headers: &axum::http::HeaderMap) -> bool {
+    headers.contains_key(axum::http::header::ORIGIN) || headers.contains_key("sec-fetch-site")
+}
+
+/// The one-time value of an accept goes out only with a change that can be accepted now.
+fn for_review(candidate: EvolutionCandidate) -> EvolutionCandidate {
+    let open = candidate.status == CandidateStatus::ReadyForReview && crate::util::now_ts() <= candidate.approval_expires_at;
+    if open { candidate } else { without_key(candidate) }
+}
+
+fn without_key(candidate: EvolutionCandidate) -> EvolutionCandidate {
+    EvolutionCandidate { approval_nonce: String::new(), ..candidate }
 }
 
 fn bad(status: StatusCode, message: &str) -> Response {

@@ -1,7 +1,7 @@
 //! Isolated git worktree. Commits land on `evolution/<id>` and never touch the main checkout:
 //! no push, no force, no reset.
 
-use super::{diff_hash, fence, VerificationReceipt};
+use super::{command, diff_hash, fence, VerificationReceipt};
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -45,7 +45,7 @@ pub struct SystemRunner;
 
 impl CommandRunner for SystemRunner {
     fn run(&self, cwd: &Path, program: &str, args: &[String]) -> Result<CommandOutput> {
-        let output = Command::new(program).current_dir(cwd).args(args).output().with_context(|| format!("running {program}"))?;
+        let output = command::output_within(Command::new(program).current_dir(cwd).args(args), command::TESTS)?;
         Ok(CommandOutput {
             status: output.status.code().unwrap_or(1),
             stdout: String::from_utf8_lossy(&output.stdout).to_string(),
@@ -131,8 +131,8 @@ pub fn run_git(repo: &Path, args: &[String]) -> Result<std::process::Output> {
     if args.iter().any(|arg| arg == "--force" || arg == "--hard" || arg == "push") {
         bail!("evolution git refuses force or push");
     }
-    let output = Command::new("git")
-        .current_dir(repo)
+    let mut git = Command::new("git");
+    git.current_dir(repo)
         .arg("-c")
         .arg("core.hooksPath=/dev/null")
         .arg("-c")
@@ -143,9 +143,8 @@ pub fn run_git(repo: &Path, args: &[String]) -> Result<std::process::Output> {
         .arg("user.email=heron@localhost")
         .arg("-c")
         .arg("user.name=Heron")
-        .args(args)
-        .output()
-        .context("git")?;
+        .args(args);
+    let output = command::output_within(&mut git, command::GIT)?;
     if !output.status.success() {
         bail!("{sub} failed: {}", String::from_utf8_lossy(&output.stderr));
     }
