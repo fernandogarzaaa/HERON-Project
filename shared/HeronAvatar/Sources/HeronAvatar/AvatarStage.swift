@@ -54,7 +54,7 @@ final class AvatarStage {
         self.look = look
         self.mood = mood
         self.framing = framing
-        body = AvatarCharacter(look: look, light: light, now: now, model: model)
+        body = AvatarCharacter(look: look, light: light, film: true, now: now, model: model)
         body.eye = Self.turn
         scene.background.contents = PlatformColor.clear
         scene.rootNode.addChildNode(body.node)
