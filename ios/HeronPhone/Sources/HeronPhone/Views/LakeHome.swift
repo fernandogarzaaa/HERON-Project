@@ -556,7 +556,7 @@ struct LakeHome: View {
                 VStack(spacing: 0) {
                     Color.clear.frame(height: 112)
                     VisitPillFlow(spacing: 8) {
-                        Group { if model.needs(of: "heron").isEmpty { mark("Heron", "heron", nil) } else { waits("Heron", "heron") } }
+                        Group { if model.needs(of: "heron").isEmpty { mark(model.name(of: "heron"), "heron", nil) } else { waits(model.name(of: "heron"), "heron") } }
                         ForEach(placed) { one in mark(one.bot) }
                     }
                     .padding(.horizontal, 16)
@@ -569,7 +569,7 @@ struct LakeHome: View {
                         mark(one.bot).position(x: min(max(one.at.x, 84), max(84, size.width - 84)), y: one.at.y - 16)
                     }
                     if let at = world?.spot("heron", up: 1.98) {
-                        Group { if model.needs(of: "heron").isEmpty { mark("Heron", "heron", nil) } else { waits("Heron", "heron") } }.position(x: at.x, y: at.y - 16)
+                        Group { if model.needs(of: "heron").isEmpty { mark(model.name(of: "heron"), "heron", nil) } else { waits(model.name(of: "heron"), "heron") } }.position(x: at.x, y: at.y - 16)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

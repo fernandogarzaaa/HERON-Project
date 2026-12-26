@@ -84,7 +84,7 @@ fn save_choices(st: &super::ServerState, agent: crate::agents::NamedAgent, ident
 }
 
 pub(super) async fn list_named_agents(State(st): super::S) -> super::ApiResult {
-    let mut rows = vec![json!({"id": "heron", "name": "Heron", "call_names": ["heron"], "instructions": "", "mode_ceiling": st.app.policy.mode().name(), "model": null, "account": null, "senses": crate::senses::json(&st.app.cfg()), "identity": crate::agents::Identity::default(), "look": crate::looks::heron(&st.app.store)})];
+    let mut rows = vec![json!({"id": "heron", "name": crate::agents::main_agent_name(&st.app.store), "call_names": ["heron"], "instructions": "", "mode_ceiling": st.app.policy.mode().name(), "model": null, "account": null, "senses": crate::senses::json(&st.app.cfg()), "identity": crate::agents::Identity::default(), "look": crate::looks::heron(&st.app.store)})];
     for agent in crate::agents::list(&st.app.store)? {
         rows.push(agent_json(&st, &agent));
     }
@@ -137,7 +137,7 @@ pub(super) async fn edit_named_agent(State(st): super::S, Path(id): Path<String>
     if id == "heron" {
         if let (Some(look), Some(1)) = (&look, b.as_object().map(|o| o.len())) {
             crate::looks::set_heron(&st.app.store, look.as_ref())?;
-            return Ok(Json(json!({"id": "heron", "name": "Heron", "look": crate::looks::heron(&st.app.store)})));
+            return Ok(Json(json!({"id": "heron", "name": crate::agents::main_agent_name(&st.app.store), "look": crate::looks::heron(&st.app.store)})));
         }
     }
     let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("");

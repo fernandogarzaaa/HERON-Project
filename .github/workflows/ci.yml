@@ -93,20 +93,12 @@ jobs:
       - name: Clippy
         if: runner.os == 'macOS' && github.event_name == 'pull_request'
         run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Swift tests
+      - name: Build and test Swift on Mac and iPhone Simulator
         if: runner.os == 'macOS' && github.event_name == 'pull_request'
-        timeout-minutes: 20
+        timeout-minutes: 30
         run: |
-          swift test --package-path shared/HeronAvatar
-          swift test --package-path shared/HeronLake
-          swift test --package-path shared/HeronPlaces
-          swift test --package-path macos/HeronMac
-          swift test --package-path ios/HeronPhone
-      - name: Build the iPhone app
-        # Unsigned, for the simulator: the screens compile only for iOS, so the Swift tests don't cover them.
-        if: runner.os == 'macOS' && github.event_name == 'pull_request'
-        timeout-minutes: 10
-        run: xcodebuild -project ios/Heron/Heron.xcodeproj -scheme Heron -destination 'generic/platform=iOS Simulator' -quiet CODE_SIGNING_ALLOWED=NO build
+          bash tests/check-swift.sh
+          bash scripts/check-swift.sh
       - name: Build the unsigned app
         if: runner.os == 'macOS' && github.event_name == 'pull_request'
         run: bash packaging/macos/build-app.sh --unsigned

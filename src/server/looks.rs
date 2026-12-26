@@ -53,14 +53,15 @@ pub(super) fn count(st: &ServerState, used: &crate::llm::Usage) {
 /// The one that is meant: its id, name and look now.
 fn whose(st: &ServerState, id: &str) -> std::result::Result<(String, Look), ApiError> {
     if id == "heron" {
-        return Ok(("Heron".into(), looks::heron(&st.app.store)));
+        return Ok((crate::agents::main_agent_name(&st.app.store), looks::heron(&st.app.store)));
     }
     let agent = crate::agents::list(&st.app.store)?.into_iter().find(|a| a.id == id);
     agent.map(|a| (a.name.clone(), a.look())).ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "That agent is not on this computer.".into()))
 }
 
 pub(super) async fn list(State(st): S) -> ApiResult {
-    let mut rows = vec![row("heron", "Heron", looks::heron(&st.app.store))];
+    let main = crate::agents::main_agent_name(&st.app.store);
+    let mut rows = vec![row("heron", &main, looks::heron(&st.app.store))];
     rows.extend(crate::agents::list(&st.app.store)?.iter().map(|a| row(&a.id, &a.name, a.look())));
     Ok(Json(json!({"looks": rows})))
 }

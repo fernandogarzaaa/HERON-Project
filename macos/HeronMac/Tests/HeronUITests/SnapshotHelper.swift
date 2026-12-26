@@ -63,10 +63,15 @@ enum Snapshot {
     /// The view is drawn at exactly `size`, light or dark, 1 pt = 1 pixel. With `scrolledTo`, the page is first
     /// scrolled so the view with that id is at the top.
     @MainActor
-    static func checkScrolling<V: View>(_ view: V, name: String, size: CGSize, dark: Bool, scrolledTo id: String? = nil) throws -> Outcome {
+    static func checkScrolling<V: View>(_ view: V, name: String, size: CGSize, dark: Bool, scrollerStyle: NSScroller.Style, scrolledTo id: String? = nil) throws -> Outcome {
         if skipForOtherMacOS(name) { return .skippedOtherMacOS }
         let scroller = Scroller()
-        let image = try renderHosted(scrollingContent(view, size: size, dark: dark, scroller: scroller), size: size, dark: dark) { hostedView in
+        // SwiftUI reserves scrollbar space before AppKit exposes the scroll view. Use the reference's layout on every Mac.
+        let gutter = scrollerStyle == .overlay ? 0 : NSScroller.scrollerWidth(for: .regular, scrollerStyle: scrollerStyle)
+        let content = scrollingContent(view, size: size, dark: dark, scroller: scroller)
+            .scrollIndicators(.never, axes: .vertical)
+            .contentMargins(.trailing, gutter, for: .scrollContent)
+        let image = try renderHosted(content, size: size, dark: dark) { hostedView in
             if let id { try scroller.scroll(to: id, in: hostedView) }
         }
         return try compare(image, name: name)
@@ -252,8 +257,8 @@ extension XCTestCase {
 
     /// Asserts a snapshot rendered with real scroll views (`Snapshot.checkScrolling`), with the same rules.
     @MainActor
-    func assertScrollingSnapshot<V: View>(_ view: V, name: String, size: CGSize, dark: Bool = false, scrolledTo id: String? = nil, file: StaticString = #filePath, line: UInt = #line) throws {
-        try reportSnapshot(try Snapshot.checkScrolling(view, name: name, size: size, dark: dark, scrolledTo: id), name: name, file: file, line: line)
+    func assertScrollingSnapshot<V: View>(_ view: V, name: String, size: CGSize, dark: Bool = false, scrollerStyle: NSScroller.Style = .legacy, scrolledTo id: String? = nil, file: StaticString = #filePath, line: UInt = #line) throws {
+        try reportSnapshot(try Snapshot.checkScrolling(view, name: name, size: size, dark: dark, scrollerStyle: scrollerStyle, scrolledTo: id), name: name, file: file, line: line)
     }
 
     private func reportSnapshot(_ outcome: Snapshot.Outcome, name: String, file: StaticString, line: UInt) throws {
