@@ -1,8 +1,8 @@
 import Foundation
 
-/// Bundled visit-stage USDZ, HDRI, and PBR maps. Paths stay exact because Package.swift copies `Resources`.
+/// Bundled visit-stage USDZ, HDRI, and PBR maps. Paths stay exact because Package.swift copies `Resources/Assets3D`.
 public enum VisitAssets {
-    public static let subdirectory = "Resources/Assets3D"
+    public static let subdirectory = "Assets3D"
 
     public static let required = [
         "heron_dreamworks.usdz",
