@@ -48,7 +48,7 @@ final class VisitTests: XCTestCase {
         VisitStore.saveVisit(VisitPlace(kind: .office, id: "seaside"), computer: computer, settings: settings)
         XCTAssertEqual(VisitStore.loadVisit(computer: computer, settings: settings).id, "seaside")
 
-        var worn = Wardrobe()
+        var worn = StageWardrobe()
         worn.look.hat = "cap"
         worn.look.wear = "scarf"
         worn.finish = .anodized
@@ -61,19 +61,19 @@ final class VisitTests: XCTestCase {
         XCTAssertEqual(VisitStore.loadVisit(computer: computer, settings: settings).kind, .outdoor)
         VisitStore.forget(computer: computer, settings: settings)
         XCTAssertEqual(VisitStore.loadVisit(computer: computer, settings: settings), .lake)
-        XCTAssertEqual(VisitStore.loadWardrobe(computer: computer, settings: settings), Wardrobe())
+        XCTAssertEqual(VisitStore.loadWardrobe(computer: computer, settings: settings), StageWardrobe())
     }
 
     func testWardrobeKeepsMacLookLists() throws {
-        var worn = Wardrobe()
+        var worn = StageWardrobe()
         worn.look.body = "dragon"
         worn.look.hat = "not-a-hat"
         worn.look.glasses = "round"
-        let clean = Wardrobe.clean(worn)
+        let clean = StageWardrobe.clean(worn)
         XCTAssertEqual(clean.look.hat, "none")
         XCTAssertEqual(clean.look.glasses, "round")
         let data = try JSONEncoder().encode(clean)
-        XCTAssertEqual(try JSONDecoder().decode(Wardrobe.self, from: data), clean)
+        XCTAssertEqual(try JSONDecoder().decode(StageWardrobe.self, from: data), clean)
     }
 
     func testPBRFinishesStayInRange() {

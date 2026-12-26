@@ -4,6 +4,7 @@ import RealityKit
 import UIKit
 
 /// Clean outdoor floors: a wide PBR plane, a low horizon, and no circular pool.
+@MainActor
 enum RealityOutdoors {
     static func floor(_ floor: OutdoorFloor, night: Bool) -> Entity {
         let root = Entity()

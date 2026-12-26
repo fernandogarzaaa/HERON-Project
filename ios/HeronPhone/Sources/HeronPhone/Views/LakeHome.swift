@@ -31,8 +31,8 @@ struct LakeHome: View {
     @State private var fitting: Dressed?
     @State private var visitPlace = VisitPlace.lake
     @State private var triedVisit: VisitPlace?
-    @State private var wardrobe = Wardrobe()
-    @State private var triedWardrobe: Wardrobe?
+    @State private var wardrobe = StageWardrobe()
+    @State private var triedWardrobe: StageWardrobe?
     /// Who is picked for a new team, and the name of the bot in a team's chat that the next message is for.
     @State private var picked: [String] = []
     @State private var called: String?
@@ -60,10 +60,10 @@ struct LakeHome: View {
 
     private var place: HeronPlace { tried ?? model.place }
     private var shownVisit: VisitPlace { triedVisit ?? visitPlace }
-    private var shownWardrobe: Wardrobe {
+    private var shownWardrobe: StageWardrobe {
         var next = triedWardrobe ?? wardrobe
         if let fitting, fitting.id == "heron" { next.look = fitting.look }
-        return Wardrobe.clean(next)
+        return StageWardrobe.clean(next)
     }
     /// The hour the place shows: the real one, unless the owner chose another.
     private var hour: LakeSky { LakeSky(rawValue: place.hour) ?? sky }
@@ -793,7 +793,7 @@ struct LakeHome: View {
             triedWardrobe = next
             fitting = Dressed(id: "heron", look: next.look)
         case .keepWardrobe(let next):
-            wardrobe = Wardrobe.clean(next)
+            wardrobe = StageWardrobe.clean(next)
             triedWardrobe = nil
             fitting = nil
             if let id = model.chosen { VisitStore.saveWardrobe(wardrobe, computer: id, settings: AppGroup.settings) }

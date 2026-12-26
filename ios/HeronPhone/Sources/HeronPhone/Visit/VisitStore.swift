@@ -15,14 +15,14 @@ public enum VisitStore {
         settings.set(try? JSONEncoder().encode(VisitCatalog.clean(visit)), forKey: visitKey(computer))
     }
 
-    public static func loadWardrobe(computer: String, settings: UserDefaults) -> Wardrobe {
+    public static func loadWardrobe(computer: String, settings: UserDefaults) -> StageWardrobe {
         guard let data = settings.data(forKey: wardrobeKey(computer)),
-              let wardrobe = try? JSONDecoder().decode(Wardrobe.self, from: data) else { return Wardrobe() }
-        return Wardrobe.clean(wardrobe)
+              let wardrobe = try? JSONDecoder().decode(StageWardrobe.self, from: data) else { return StageWardrobe() }
+        return StageWardrobe.clean(wardrobe)
     }
 
-    public static func saveWardrobe(_ wardrobe: Wardrobe, computer: String, settings: UserDefaults) {
-        settings.set(try? JSONEncoder().encode(Wardrobe.clean(wardrobe)), forKey: wardrobeKey(computer))
+    public static func saveWardrobe(_ wardrobe: StageWardrobe, computer: String, settings: UserDefaults) {
+        settings.set(try? JSONEncoder().encode(StageWardrobe.clean(wardrobe)), forKey: wardrobeKey(computer))
     }
 
     public static func forget(computer: String, settings: UserDefaults) {

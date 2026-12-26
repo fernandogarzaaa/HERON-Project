@@ -8,7 +8,7 @@ struct PanelView: View {
     enum Act {
         case close, show(LakeHome.Panel), open(LakeHome.Page), call(String), read(String), keep(PhoneModel.Catch), readCatch(PhoneModel.Catch), wear(AgentLook, String)
         case tryOn(AgentLook, String), keepLook(AgentLook, String), tryPlace(HeronPlace), keepPlace(HeronPlace), hire(BotDraft, ModelPick)
-        case tryVisit(VisitPlace), keepVisit(VisitPlace), tryWardrobe(Wardrobe), keepWardrobe(Wardrobe)
+        case tryVisit(VisitPlace), keepVisit(VisitPlace), tryWardrobe(StageWardrobe), keepWardrobe(StageWardrobe)
         /// Whom the next message in a team's chat is for, and who is picked for a new one.
         case callOn(String?), gather([String])
     }
@@ -22,7 +22,7 @@ struct PanelView: View {
     /// Who is picked for a new team.
     var picked: [String] = []
     var visit = VisitPlace.lake
-    var wardrobe = Wardrobe()
+    var wardrobe = StageWardrobe()
     let act: (Act) -> Void
 
     var body: some View {

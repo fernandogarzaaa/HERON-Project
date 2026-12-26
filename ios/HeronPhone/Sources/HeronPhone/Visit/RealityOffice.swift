@@ -1,6 +1,7 @@
 #if os(iOS) && canImport(RealityKit)
 import HeronAvatar
 import RealityKit
+import simd
 import UIKit
 
 /// Builds one of the seven Mac office styles as RealityKit entities with PBR materials.
@@ -21,7 +22,7 @@ enum RealityOffice {
             root.addChild(node)
         }
         for live in built.shell.live where live.kind == "lamp" {
-            root.addChild(lamp(at: live.at))
+            root.addChild(lamp(at: SIMD3(live.x ?? 0, live.y ?? 0, live.z ?? 0)))
         }
         root.addChild(window(night: night, view: plan.view))
         return root
@@ -59,6 +60,7 @@ enum RealityOffice {
 }
 
 /// Turns `room.js` parts into RealityKit meshes.
+@MainActor
 enum RealityParts {
     static func entity(_ parts: [OfficePart], name: String) -> Entity {
         let root = Entity()
@@ -83,7 +85,7 @@ enum RealityParts {
             node.orientation = turn(n[7], n[8], n[9])
         case ("cyl", 10):
             let radius = max(n[0], n[1], 0.01)
-            node = ModelEntity(mesh: .generateCylinder(height: n[2], radius: radius), materials: [material])
+            node = ModelEntity(mesh: RealityMesh.cylinder(height: n[2], radius: radius), materials: [material])
             node.position = SIMD3(n[3], n[4], n[5])
             node.orientation = turn(n[6], n[7], n[8])
         case ("ball", 7):
@@ -96,15 +98,15 @@ enum RealityParts {
             node.orientation = turn(n[4], n[5], n[6])
             node.scale = SIMD3(n[7], n[8], n[9])
         case ("pill", 8):
-            node = ModelEntity(mesh: .generateCylinder(height: n[1], radius: n[0]), materials: [material])
+            node = ModelEntity(mesh: RealityMesh.cylinder(height: n[1], radius: n[0]), materials: [material])
             node.position = SIMD3(n[2], n[3], n[4])
             node.orientation = turn(n[5], 0, n[7])
         case ("cone", 8):
-            node = ModelEntity(mesh: .generateCylinder(height: n[1], radius: max(n[0], 0.01)), materials: [material])
+            node = ModelEntity(mesh: RealityMesh.cylinder(height: n[1], radius: max(n[0], 0.01)), materials: [material])
             node.position = SIMD3(n[2], n[3], n[4])
             node.orientation = turn(n[5], n[6], n[7])
         case ("ring", 8):
-            node = ModelEntity(mesh: .generateCylinder(height: max(n[1] * 2, 0.02), radius: n[0]), materials: [material])
+            node = ModelEntity(mesh: RealityMesh.cylinder(height: max(n[1] * 2, 0.02), radius: n[0]), materials: [material])
             node.position = SIMD3(n[2], n[3], n[4])
             node.orientation = turn(n[5], n[6], n[7])
         case ("dome", 5):

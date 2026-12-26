@@ -2,7 +2,8 @@ import Foundation
 import HeronAvatar
 
 /// What Heron wears on the RealityKit stage: the same look the Mac keeps, plus a PBR finish.
-public struct Wardrobe: Codable, Equatable, Sendable {
+/// Named apart from `Wardrobe` in `Link/Models.swift`, which is the computer's list of looks.
+public struct StageWardrobe: Codable, Equatable, Sendable {
     public var look: AgentLook
     public var finish: PBRFinish
 
@@ -10,7 +11,7 @@ public struct Wardrobe: Codable, Equatable, Sendable {
         (self.look, self.finish) = (look, finish)
     }
 
-    public static func clean(_ wardrobe: Wardrobe) -> Wardrobe {
+    public static func clean(_ wardrobe: StageWardrobe) -> StageWardrobe {
         var next = wardrobe
         if !AgentLook.bodies.contains(next.look.body) { next.look.body = "heron" }
         if AgentLook.hex(next.look.color) == nil, !AgentLook.colors.contains(next.look.color) { next.look.color = "slate" }

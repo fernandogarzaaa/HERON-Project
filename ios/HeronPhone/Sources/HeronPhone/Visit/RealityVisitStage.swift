@@ -1,13 +1,14 @@
 #if os(iOS) && canImport(RealityKit)
 import HeronAvatar
 import RealityKit
+import simd
 import SwiftUI
 import UIKit
 
 /// The RealityKit stage for Mobile Office rooms and outdoor floors. The lake keeps its SceneKit world.
 struct RealityVisitStage: UIViewRepresentable {
     let visit: VisitPlace
-    let wardrobe: Wardrobe
+    let wardrobe: StageWardrobe
     let night: Bool
     let still: Bool
 
@@ -24,13 +25,13 @@ struct RealityVisitStage: UIViewRepresentable {
 final class RealityVisitCanvas: UIView {
     private let view = ARView(frame: .zero, cameraMode: .nonAR, automaticallyConfigureSession: false)
     private var visit = VisitPlace.lake
-    private var wardrobe = Wardrobe()
+    private var wardrobe = StageWardrobe()
     private var night = false
     private var still = false
     private let root = AnchorEntity(world: .zero)
     private var figure = Entity()
 
-    init(visit: VisitPlace, wardrobe: Wardrobe, night: Bool, still: Bool) {
+    init(visit: VisitPlace, wardrobe: StageWardrobe, night: Bool, still: Bool) {
         super.init(frame: .zero)
         (self.visit, self.wardrobe, self.night, self.still) = (visit, wardrobe, night, still)
         view.translatesAutoresizingMaskIntoConstraints = false
@@ -50,7 +51,7 @@ final class RealityVisitCanvas: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("RealityVisitCanvas is made in code") }
 
-    func show(visit: VisitPlace, wardrobe: Wardrobe, night: Bool, still: Bool) {
+    func show(visit: VisitPlace, wardrobe: StageWardrobe, night: Bool, still: Bool) {
         let changed = visit != self.visit || wardrobe != self.wardrobe || night != self.night
         (self.visit, self.wardrobe, self.night, self.still) = (visit, wardrobe, night, still)
         if changed { rebuild() }

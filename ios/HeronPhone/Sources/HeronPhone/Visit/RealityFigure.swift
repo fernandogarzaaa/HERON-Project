@@ -1,11 +1,13 @@
 #if os(iOS) && canImport(RealityKit)
 import HeronAvatar
 import RealityKit
+import simd
 import UIKit
 
 /// A sleek PBR figure driven by `AgentLook` and the wardrobe finish. The lake keeps the SceneKit character.
+@MainActor
 enum RealityFigure {
-    static func make(_ wardrobe: Wardrobe) -> Entity {
+    static func make(_ wardrobe: StageWardrobe) -> Entity {
         let look = wardrobe.look
         let root = Entity()
         root.name = "heron"
@@ -21,7 +23,7 @@ enum RealityFigure {
         belly.position = SIMD3(0, 0.68, 0.16)
         root.addChild(belly)
 
-        let neck = ModelEntity(mesh: .generateCylinder(height: 0.38, radius: 0.07), materials: [VisitShaders.material(color: bodyColor, finish: finish)])
+        let neck = ModelEntity(mesh: RealityMesh.cylinder(height: 0.38, radius: 0.07), materials: [VisitShaders.material(color: bodyColor, finish: finish)])
         neck.position = SIMD3(0, 1.12, 0.04)
         root.addChild(neck)
 
@@ -29,13 +31,13 @@ enum RealityFigure {
         head.position = SIMD3(0, 1.38, 0.08)
         root.addChild(head)
 
-        let beak = ModelEntity(mesh: .generateCylinder(height: 0.28, radius: 0.045), materials: [VisitShaders.material(color: .beak, finish: .ceramic)])
+        let beak = ModelEntity(mesh: RealityMesh.cylinder(height: 0.28, radius: 0.045), materials: [VisitShaders.material(color: .beak, finish: .ceramic)])
         beak.position = SIMD3(0, 1.36, 0.28)
         beak.orientation = simd_quatf(angle: .pi / 2, axis: SIMD3(1, 0, 0))
         root.addChild(beak)
 
         for side: Float in [-0.12, 0.12] {
-            let leg = ModelEntity(mesh: .generateCylinder(height: 0.42, radius: 0.025), materials: [VisitShaders.material(color: .beak, finish: .satin)])
+            let leg = ModelEntity(mesh: RealityMesh.cylinder(height: 0.42, radius: 0.025), materials: [VisitShaders.material(color: .beak, finish: .satin)])
             leg.position = SIMD3(side, 0.22, 0)
             root.addChild(leg)
         }
@@ -55,7 +57,7 @@ enum RealityFigure {
     }
 
     private static func hat(_ kind: String, color: OfficeColor) -> Entity {
-        let node = ModelEntity(mesh: .generateCylinder(height: kind == "tophat" || kind == "wizard" ? 0.22 : 0.08, radius: 0.14), materials: [VisitShaders.material(color: color, finish: .satin)])
+        let node = ModelEntity(mesh: RealityMesh.cylinder(height: kind == "tophat" || kind == "wizard" ? 0.22 : 0.08, radius: 0.14), materials: [VisitShaders.material(color: color, finish: .satin)])
         node.position = SIMD3(0, 1.54, 0.06)
         node.name = "hat:" + kind
         return node

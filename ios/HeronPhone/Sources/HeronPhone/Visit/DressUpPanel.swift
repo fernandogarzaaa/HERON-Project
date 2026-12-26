@@ -4,12 +4,12 @@ import SwiftUI
 
 /// Dress-Up: the same look lists as Change look, plus a PBR finish for the RealityKit figure.
 struct DressUpPanel: View {
-    let wardrobe: Wardrobe
-    let tryOn: (Wardrobe) -> Void
-    let keep: (Wardrobe) -> Void
-    @State private var worn: Wardrobe
+    let wardrobe: StageWardrobe
+    let tryOn: (StageWardrobe) -> Void
+    let keep: (StageWardrobe) -> Void
+    @State private var worn: StageWardrobe
 
-    init(wardrobe: Wardrobe, tryOn: @escaping (Wardrobe) -> Void, keep: @escaping (Wardrobe) -> Void) {
+    init(wardrobe: StageWardrobe, tryOn: @escaping (StageWardrobe) -> Void, keep: @escaping (StageWardrobe) -> Void) {
         (self.wardrobe, self.tryOn, self.keep) = (wardrobe, tryOn, keep)
         _worn = State(initialValue: wardrobe)
     }
@@ -43,13 +43,13 @@ struct DressUpPanel: View {
         }
     }
 
-    private func change(_ edit: (inout Wardrobe) -> Void) {
+    private func change(_ edit: (inout StageWardrobe) -> Void) {
         var next = worn
         edit(&next)
-        wear(Wardrobe.clean(next))
+        wear(StageWardrobe.clean(next))
     }
 
-    private func wear(_ next: Wardrobe) {
+    private func wear(_ next: StageWardrobe) {
         worn = next
         tryOn(next)
     }
