@@ -2007,7 +2007,8 @@ impl Agent {
             let shown_ok = ok && !(name == "shell" && crate::repeat::is_failure(name, &raw));
             sink(Event::ToolEnd { id: call.id.clone(), name: name.into(), ok: shown_ok, preview: preview(&text, 200) });
             // Same rule as the activity log: a stored-credential result is not copied into the trace.
-            let traced = if ok && matches!(risk, Effect::SensitiveRead | Effect::SensitiveWrite) { format!("[not recorded: {} characters]", text.chars().count()) } else { text.clone() };
+            // Redact the tool's own text, before present_tool_output shortens or clips it.
+            let traced = if ok && matches!(risk, Effect::SensitiveRead | Effect::SensitiveWrite) { format!("[not recorded: {} characters]", raw.chars().count()) } else { raw.clone() };
             crate::trace::end_tool(&ctx.store, &call.id, name, shown_ok, &traced, ctx.tainted.load(std::sync::atomic::Ordering::SeqCst));
             Done { text, settled: if ok { Settled::Ran } else { Settled::Failed }, outside }
         })
