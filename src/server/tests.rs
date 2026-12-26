@@ -3882,7 +3882,7 @@ use super::voice::MAX_SPEAK_CHARS;
         let day = root.join("sessions/2026/12/22");
         std::fs::create_dir_all(&day).unwrap();
         let none = h.dir.path().join("none");
-        std::fs::write(h.app.cfg().home.join(crate::inherit::directive::OVERRIDE_FILE), format!("[[source]]\nid = \"codex\"\nroots = [{:?}]\n[[source]]\nid = \"claude\"\nroots = [{:?}]\n", root.to_string_lossy(), none.to_string_lossy())).unwrap();
+        std::fs::write(h.app.cfg().home.join(crate::inherit::directive::OVERRIDE_FILE), [("codex", &root), ("claude", &none), ("claude-desktop", &none), ("opencode", &none), ("kilo", &none), ("cline", &none), ("cline-db", &none), ("muse", &none), ("muse-index", &none), ("cursor", &none), ("cursor-ide", &none), ("grok", &none), ("copilot-chat", &none), ("copilot-empty", &none), ("t3", &none), ("qodo", &none), ("axiom", &none), ("gemini", &none), ("aider", &none), ("windsurf", &none), ("continue", &none), ("zed", &none), ("copilot", &none)].map(|(id, at)| format!("[[source]]\nid = {id:?}\nroots = [{:?}]\n", at.to_string_lossy())).concat()).unwrap();
         let file = day.join("rollout-2026-12-22T09-00-00-s1.jsonl");
         let records = [
             json!({"type": "session_meta", "payload": {"id": "s1", "cwd": "/work/shop", "source": "cli"}}),
