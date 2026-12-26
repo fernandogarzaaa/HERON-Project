@@ -254,6 +254,11 @@ async fn crossing_the_context_threshold_hands_off_and_keeps_the_run() {
         .iter()
         .any(|step| step.id == "write"));
     assert_eq!(run.outputs["write"], "marker is present");
+    let memories = org.store.list_memories(None, 40).unwrap();
+    assert!(
+        memories.iter().all(|memory| !memory.content.contains("Verified step") && !memory.tags.contains("organism,verified")),
+        "caller-supplied handoff output is not verified memory: {memories:?}"
+    );
     let messages = org.store.load_messages(&run.session_id).unwrap();
     assert!(messages
         .iter()

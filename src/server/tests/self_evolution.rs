@@ -37,9 +37,23 @@ async fn caller_supplied_organism_output_is_never_verified_memory() {
     let drive_id = driven["id"].as_str().unwrap();
     h.json("POST", &format!("/organism/runs/{drive_id}/drive"), json!({})).await;
     crate::self_evolution::drive_active_runs(&h.app).await;
+    let held = h.json("POST", "/organism/runs", json!({
+        "goal": "Hand off the marker",
+        "acceptance": [
+            {"id": "write-check", "description": "marker", "check": {"kind": "output_contains", "step": "write", "text": "marker"}},
+            {"id": "next-check", "description": "next", "check": {"kind": "output_contains", "step": "next", "text": "second"}}
+        ],
+        "steps": [
+            {"id": "write", "tool": "read_file", "summary": "write", "effect": "local_read", "output": "marker is present"},
+            {"id": "next", "tool": "read_file", "summary": "next", "effect": "local_read", "output": "second marker"}
+        ]
+    })).await;
+    let held_id = held["id"].as_str().unwrap();
+    h.json("POST", &format!("/organism/runs/{held_id}/tick"), json!({})).await;
+    h.json("POST", &format!("/organism/runs/{held_id}/handoff"), json!({"reason": "manual"})).await;
     let memories = h.app.store.list_memories(None, 50).unwrap();
     assert!(
-        memories.iter().all(|memory| !memory.content.contains("Verified for")),
+        memories.iter().all(|memory| !memory.content.contains("Verified for") && !memory.content.contains("Verified step") && !memory.tags.contains("organism,verified")),
         "caller-supplied output must not become verified memory: {memories:?}"
     );
     assert!(memories.iter().all(|memory| !memory.confirmed || memory.source == "user"));

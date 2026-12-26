@@ -41,7 +41,7 @@ async fn consolidation_proposes_duplicates_and_never_confirms_outside_content() 
 #[tokio::test]
 async fn consolidation_reads_waiting_memories_even_when_confirmed_ones_fill_the_list() {
     let (_dir, store, _cfg) = home();
-    for n in 0..30 {
+    for n in 0..210 {
         store.insert_memory("fact", &format!("Confirmed fact number {n} about the owner"), "", 0.9, "user", None, true, "hash").unwrap();
     }
     waiting(&store, "The user lives in Lisbon near the river", "outside");
