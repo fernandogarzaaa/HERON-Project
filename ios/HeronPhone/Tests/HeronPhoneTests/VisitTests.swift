@@ -213,6 +213,7 @@ final class VisitTests: XCTestCase {
         XCTAssertGreaterThan(VisitDaylight.midday.sunElevation, VisitDaylight.golden.sunElevation)
     }
 
+    @MainActor
     func testCrownSitsAboveTheHeadTop() throws {
         var worn = StageWardrobe()
         worn.look.hat = "crown"
