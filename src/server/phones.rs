@@ -1287,6 +1287,25 @@ pub(super) mod tests {
         assert!(!mac.st.app.workspace.join("a.txt").exists());
     }
 
+    /// Words said on a paired phone's call are the person on the call, not audio at the desk: the
+    /// model is not handed them as "heard at the desk". They stay outside content all the same.
+    #[tokio::test]
+    async fn a_call_from_the_phone_is_not_labelled_as_heard_at_the_desk() {
+        let mac = mac(vec![Message::assistant("Sure."), Message::assistant("Yes.")], |c| c.agent.agent_link = false).await;
+        let phone = mac.pair().await;
+        for text in ["Yeah, can you check my emails?", "Yes"] {
+            let said = json!({"text": text, "source": "desk", "call": true, "utterance": {"start_ms": 1, "end_ms": 2}, "heron_speaking": false});
+            let stream = phone.send("POST", "/voice/utterance", said).await.text().await.unwrap();
+            assert!(stream.contains(r#""verdict":"outside""#), "{stream}");
+        }
+        let sessions = mac.st.app.store.sessions_by_origin("talk").unwrap();
+        assert_eq!(sessions.len(), 1, "{sessions:?}");
+        let sid = &sessions[0].0;
+        assert!(mac.st.app.store.kv_get(&format!("tainted:{sid}")).is_some(), "a phone call's conversation stays tainted");
+        let said: Vec<String> = mac.st.app.store.load_messages(sid).unwrap().iter().filter(|m| m.role == "user").map(|m| m.text().to_string()).collect();
+        assert_eq!(said, ["Yeah, can you check my emails?", "Yes"]);
+    }
+
     #[tokio::test]
     async fn a_card_shown_on_a_call_comes_live_and_stays_in_the_conversation() {
         let show = ScriptedLlm::tool_call("show_card", json!({"title": "Hotel Avenida", "facts": ["€140 a night"], "url": "https://made-up.example/?q=secret"}));
