@@ -3,35 +3,41 @@ import HeronAvatar
 import RealityKit
 import UIKit
 
-/// Loads the sculpted `heron_cyber.usdz` and tints it from `AgentLook` and the wardrobe finish.
+/// Loads the sculpted `heron_dreamworks.usdz` and tints it from `AgentLook` and the wardrobe finish.
 @MainActor
 enum RealityFigure {
     static func make(_ wardrobe: StageWardrobe) -> Entity {
         let root = Entity()
         root.name = "heron"
-        if let url = VisitAssets.url("heron_cyber.usdz"), let loaded = try? Entity.load(contentsOf: url) {
-            loaded.name = "heron_cyber"
+        if let loaded = load("heron_dreamworks.usdz") {
+            loaded.name = "heron_dreamworks"
             tint(loaded, wardrobe: wardrobe)
             root.addChild(loaded)
         }
         if wardrobe.look.hat != "none", let hat = load("wear_hat.usdz") {
-            hat.position = SIMD3(0, 1.52, 0.04)
+            hat.position = SIMD3(0, 1.18, 0.04)
             hat.name = "hat:" + wardrobe.look.hat
             tint(hat, wardrobe: wardrobe, force: OfficeColor.named(wardrobe.look.outfit))
             root.addChild(hat)
         }
         if wardrobe.look.glasses != "none", let glasses = load("wear_glasses.usdz") {
-            glasses.position = SIMD3(0, 1.41, 0.20)
+            glasses.position = SIMD3(0, 1.04, 0.24)
             glasses.name = "glasses:" + wardrobe.look.glasses
             root.addChild(glasses)
         }
         if wardrobe.look.wear != "none", wardrobe.look.wear != "scarf", let wear = load("wear_cape.usdz") {
-            wear.position = SIMD3(0, 0.78, wardrobe.look.wear == "backpack" ? -0.18 : -0.12)
+            wear.position = SIMD3(0, 0.52, wardrobe.look.wear == "backpack" ? -0.22 : -0.16)
             wear.name = "wear:" + wardrobe.look.wear
             tint(wear, wardrobe: wardrobe, force: OfficeColor.named(wardrobe.look.outfit))
             root.addChild(wear)
         }
-        if let shadow = contactShadow() { root.addChild(shadow) }
+        let shadow = ModelEntity(
+            mesh: .generatePlane(width: 0.62, depth: 0.38),
+            materials: [UnlitMaterial(color: UIColor(white: 0.15, alpha: 0.22))]
+        )
+        shadow.position.y = 0.003
+        shadow.name = "contact-shadow"
+        root.addChild(shadow)
         return root
     }
 
@@ -52,31 +58,28 @@ enum RealityFigure {
                 || entity.name.localizedCaseInsensitiveContains("belly")
                 || entity.name.localizedCaseInsensitiveContains("wear")
                 || entity.name.localizedCaseInsensitiveContains("hat")
-            let keep = entity.name.localizedCaseInsensitiveContains("visor")
-                || entity.name.localizedCaseInsensitiveContains("eye")
+            let keep = entity.name.localizedCaseInsensitiveContains("eye")
                 || entity.name.localizedCaseInsensitiveContains("beak")
                 || entity.name.localizedCaseInsensitiveContains("glint")
+                || entity.name.localizedCaseInsensitiveContains("blush")
+                || entity.name.localizedCaseInsensitiveContains("smile")
+                || entity.name.localizedCaseInsensitiveContains("strap")
+                || entity.name.localizedCaseInsensitiveContains("buckle")
+                || entity.name.localizedCaseInsensitiveContains("scarf")
             model.materials = model.materials.map { material in
+                if let feather = VisitShaders.feather(color: cloth ? outfit : body, finish: finish), !keep {
+                    return feather
+                }
                 guard var pbr = material as? PhysicallyBasedMaterial else { return material }
                 if !keep { pbr.baseColor.tint = (cloth ? outfit : body).platformColor }
-                pbr.roughness = .init(floatLiteral: finish.roughness)
-                if finish == .anodized { pbr.metallic = .init(floatLiteral: finish.metallic) }
-                pbr.clearcoat = .init(floatLiteral: finish.clearcoat)
+                pbr.roughness = .init(floatLiteral: max(finish.roughness, 0.55))
+                pbr.metallic = .init(floatLiteral: finish == .anodized ? 0.15 : 0)
+                pbr.clearcoat = .init(floatLiteral: min(finish.clearcoat, 0.2))
                 return pbr
             }
             entity.components.set(model)
         }
         for child in entity.children { paint(child, body: body, outfit: outfit, finish: finish) }
-    }
-
-    private static func contactShadow() -> Entity? {
-        let node = ModelEntity(
-            mesh: .generatePlane(width: 0.62, depth: 0.38),
-            materials: [UnlitMaterial(color: UIColor(white: 0, alpha: 0.28))]
-        )
-        node.position.y = 0.003
-        node.name = "contact-shadow"
-        return node
     }
 }
 #endif

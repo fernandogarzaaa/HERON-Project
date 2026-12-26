@@ -2,9 +2,9 @@
 
 CC0 assets from [Poly Haven](https://polyhaven.com):
 
-- HDRI: **Shanghai Bund** by Greg Zaal (`shanghai_bund_1k.hdr`)
-- Models: **Metal Office Desk**, **Modern Arm Chair 01**, **Classic Laptop**, **Desk Lamp Arm 01**, **Potted Plant 04**
+- HDRI: **Kloofendal 48d Partly Cloudy (Pure Sky)** by Greg Zaal and Jarod Guest (`kloofendal_48d_partly_cloudy_puresky_1k.hdr`)
+- Models: **School Desk 01**, **Modern Arm Chair 01**, **Classic Laptop**, **Desk Lamp Arm 01**, **Potted Plant 04**
 
-The heron, sofa, shelf, wardrobe pieces, walnut floor, concrete wall, and neon skyline maps were authored for Heron and ship with the same CC0-style PBR maps.
+The plump DreamWorks heron, sofa, teal pillow, shelf, rug, coffee mug, paper airplane, wardrobe pieces, walnut floor, warm plaster wall, flagstone, and pine-and-lake window were authored for Heron and ship with PBR maps.
 
 Poly Haven assets are CC0: https://polyhaven.com/license

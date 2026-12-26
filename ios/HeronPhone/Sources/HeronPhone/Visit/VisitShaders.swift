@@ -33,6 +33,16 @@ enum VisitShaders {
         return pbr
     }
 
+    /// Soft feather PBR with high roughness so plumage stays matte.
+    static func feather(color: OfficeColor, finish: PBRFinish) -> PhysicallyBasedMaterial? {
+        var pbr = PhysicallyBasedMaterial()
+        pbr.baseColor = .init(tint: color.platformColor)
+        pbr.roughness = .init(floatLiteral: max(finish.roughness, 0.62))
+        pbr.metallic = .init(floatLiteral: 0)
+        pbr.clearcoat = .init(floatLiteral: 0.08)
+        return pbr
+    }
+
     /// CustomMaterial needs a RealityKit surface shader. When the compiled library cannot supply one, PBR still draws.
     private static func custom(named: String, color: OfficeColor, finish: PBRFinish) -> CustomMaterial? {
         guard let library else { return nil }

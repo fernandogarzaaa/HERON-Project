@@ -118,7 +118,7 @@ struct LakeHome: View {
                 .allowsHitTesting(!shownVisit.usesReality)
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0; aim() }
             if shownVisit.usesReality {
-                RealityVisitStage(visit: shownVisit, wardrobe: shownWardrobe, night: isDark, still: still, typing: typing, sheet: panel != nil)
+                RealityVisitStage(visit: shownVisit, wardrobe: shownWardrobe, night: isDark, still: still, typing: typing, sheet: panel != nil, tapped: { tapped(nil) })
                     .ignoresSafeArea()
                     .transition(.opacity)
             }

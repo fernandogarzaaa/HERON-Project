@@ -114,5 +114,24 @@ final class VisitTests: XCTestCase {
             let data = try Data(contentsOf: url)
             XCTAssertFalse(data.isEmpty, file)
         }
+        XCTAssertFalse(VisitAssets.required.contains(where: { $0.contains("cyber") || $0.contains("shanghai") || $0.contains("skyline") }))
+    }
+
+    func testDaylightBucketsFollowTheClock() {
+        XCTAssertEqual(VisitDaylight.at(hour: 8), .morning)
+        XCTAssertEqual(VisitDaylight.at(hour: 13), .midday)
+        XCTAssertEqual(VisitDaylight.at(hour: 17), .golden)
+        XCTAssertEqual(VisitDaylight.at(hour: 21), .evening)
+        XCTAssertGreaterThan(VisitDaylight.midday.sunElevation, VisitDaylight.golden.sunElevation)
+    }
+
+    func testSpringsTrailAndSettle() {
+        var trail = VisitTrail()
+        for _ in 0..<30 { trail.step(headYaw: 0.6, hop: 0.2, dt: 1 / 60) }
+        XCTAssertLessThan(trail.crest.value, 0)
+        XCTAssertLessThan(trail.scarf.value, 0)
+        for _ in 0..<180 { trail.step(headYaw: 0, hop: 0, dt: 1 / 60) }
+        XCTAssertEqual(trail.crest.value, 0, accuracy: 0.05)
+        XCTAssertEqual(trail.scarf.value, 0, accuracy: 0.05)
     }
 }

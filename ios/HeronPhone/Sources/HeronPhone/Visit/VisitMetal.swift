@@ -94,7 +94,7 @@ public enum VisitMetal {
         return saturate((x * (a * x + b)) / (x * (c * x + d) + e));
     }
 
-    /// Bloom, ACES filmic tonemap, and a crisp cinematic grade. Reads the RealityKit frame and writes the display target.
+    /// Warm golden-hour bloom, ACES filmic tonemap, and a gentle vignette. Reads the RealityKit frame and writes the display target.
     kernel void heronVisitPost(texture2d<float, access::read> source [[texture(0)]],
                                texture2d<float, access::write> target [[texture(1)]],
                                uint2 gid [[thread_position_in_grid]]) {
@@ -118,13 +118,13 @@ public enum VisitMetal {
             }
         }
         bloom /= max(weight, 0.001);
-        color += bloom * 0.55;
-        color = heronACES(color * 1.05);
+        color += bloom * 0.32;
+        color = heronACES(color * 1.02);
         float2 uv = (float2(gid) + 0.5) / float2(target.get_width(), target.get_height());
         float2 vc = uv * 2.0 - 1.0;
-        float vig = saturate(1.0 - dot(vc, vc) * 0.18);
+        float vig = saturate(1.0 - dot(vc, vc) * 0.12);
         color *= vig;
-        color = mix(color, color * float3(0.92, 1.02, 1.08), 0.18);
+        color = mix(color, color * float3(1.06, 1.01, 0.92), 0.22);
         target.write(float4(color, 1.0), gid);
     }
     """

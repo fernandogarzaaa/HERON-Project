@@ -1,4 +1,5 @@
 #if os(iOS) && canImport(RealityKit)
+import Combine
 import HeronAvatar
 import ImageIO
 import RealityKit
@@ -14,13 +15,15 @@ struct RealityVisitStage: UIViewRepresentable {
     let still: Bool
     var typing = false
     var sheet = false
+    var tapped: () -> Void = {}
 
     func makeUIView(context: Context) -> RealityVisitCanvas {
-        RealityVisitCanvas(visit: visit, wardrobe: wardrobe, night: night, still: still, typing: typing, sheet: sheet)
+        RealityVisitCanvas(visit: visit, wardrobe: wardrobe, night: night, still: still, typing: typing, sheet: sheet, tapped: tapped)
     }
 
     func updateUIView(_ view: RealityVisitCanvas, context: Context) {
         view.show(visit: visit, wardrobe: wardrobe, night: night, still: still, typing: typing, sheet: sheet)
+        view.tapped = tapped
     }
 }
 
@@ -33,12 +36,20 @@ final class RealityVisitCanvas: UIView {
     private var still = false
     private var typing = false
     private var sheet = false
+    var tapped: () -> Void
     private let root = AnchorEntity(world: .zero)
     private var figure = Entity()
     private var camera = Entity()
     private let post = VisitPostProcess()
+    private let acting = VisitActing()
+    private var update: Cancellable?
+    private var eye = SIMD3<Float>(1.85, 1.68, 6.15)
+    private var aim = SIMD3<Float>(0.05, 0.92, 2.15)
+    private var closeUp = false
+    private var motes: [ModelEntity] = []
 
-    init(visit: VisitPlace, wardrobe: StageWardrobe, night: Bool, still: Bool, typing: Bool, sheet: Bool) {
+    init(visit: VisitPlace, wardrobe: StageWardrobe, night: Bool, still: Bool, typing: Bool, sheet: Bool, tapped: @escaping () -> Void) {
+        self.tapped = tapped
         super.init(frame: .zero)
         (self.visit, self.wardrobe, self.night, self.still, self.typing, self.sheet) = (visit, wardrobe, night, still, typing, sheet)
         view.translatesAutoresizingMaskIntoConstraints = false
@@ -49,13 +60,17 @@ final class RealityVisitCanvas: UIView {
             view.topAnchor.constraint(equalTo: topAnchor),
             view.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
-        view.environment.background = .color(.black)
+        view.environment.background = .color(UIColor(red: 0.62, green: 0.78, blue: 0.92, alpha: 1))
         view.scene.addAnchor(root)
         VisitShaders.prepare()
         view.renderCallbacks.prepareWithDevice = { [weak self] device in self?.post.prepare(device) }
         view.renderCallbacks.postProcess = { [weak self] context in self?.post.render(context) }
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(onTap(_:))))
         applyEnvironment()
         rebuild()
+        update = view.scene.subscribe(to: SceneEvents.Update.self) { [weak self] event in
+            self?.tick(Float(event.deltaTime))
+        }
     }
 
     @available(*, unavailable)
@@ -64,14 +79,20 @@ final class RealityVisitCanvas: UIView {
     func show(visit: VisitPlace, wardrobe: StageWardrobe, night: Bool, still: Bool, typing: Bool, sheet: Bool) {
         let changed = visit != self.visit || wardrobe != self.wardrobe || night != self.night
         let framed = typing != self.typing || sheet != self.sheet
+        let dressed = wardrobe != self.wardrobe
         (self.visit, self.wardrobe, self.night, self.still, self.typing, self.sheet) = (visit, wardrobe, night, still, typing, sheet)
-        if changed { rebuild() } else if framed { frameCamera() }
+        acting.typing = typing
+        acting.still = still
+        if changed { rebuild() }
+        if dressed { acting.celebrate(); burst() }
+        if framed { /* camera eases in tick */ }
         figure.components[BreathingComponent.self] = still ? nil : BreathingComponent()
     }
 
     private func rebuild() {
         root.children.removeAll()
-        root.addChild(RealityLights.cinematic(night: night))
+        motes.removeAll()
+        root.addChild(VisitLighting.rig())
         switch visit.kind {
         case .lake:
             break
@@ -84,15 +105,81 @@ final class RealityVisitCanvas: UIView {
         figure.position = visit.kind == .office ? SIMD3(0.05, 0, 2.15) : SIMD3(0, 0, 0.55)
         figure.orientation = simd_quatf(angle: visit.kind == .office ? -0.42 : -0.28, axis: SIMD3(0, 1, 0))
         root.addChild(figure)
-        camera = RealityLights.camera(for: visit, typing: typing, sheet: sheet)
+        acting.bind(figure)
+        acting.typing = typing
+        acting.still = still
+        camera = PerspectiveCamera()
         root.addChild(camera)
+        addMotes()
         if !still { figure.components.set(BreathingComponent()) }
+        snapCamera()
     }
 
-    private func frameCamera() {
-        camera.removeFromParent()
-        camera = RealityLights.camera(for: visit, typing: typing, sheet: sheet)
-        root.addChild(camera)
+    private func tick(_ dt: Float) {
+        acting.tick(dt: dt)
+        let target = VisitLighting.camera(visit: visit, typing: typing, sheet: sheet, closeUp: closeUp)
+        let k = min(1, dt * 4.2)
+        eye += (target.eye - eye) * k
+        aim += (target.aim - aim) * k
+        camera.look(at: aim, from: eye, relativeTo: nil)
+        if let lens = camera as? PerspectiveCamera { lens.camera.fieldOfViewInDegrees = target.fov }
+        for (i, mote) in motes.enumerated() {
+            mote.position.y += dt * (0.04 + Float(i % 5) * 0.01)
+            if mote.position.y > 2.4 { mote.position.y = 0.3 }
+        }
+        if let plane = root.findEntity(named: "paper_airplane") {
+            plane.position.y = 1.18 + sin(Float(Date().timeIntervalSinceReferenceDate) * 1.6) * 0.04
+            plane.orientation = simd_quatf(angle: sin(Float(Date().timeIntervalSinceReferenceDate)) * 0.12, axis: SIMD3(0, 1, 0))
+        }
+        visitSteam(root, dt: dt)
+    }
+
+    private func visitSteam(_ entity: Entity, dt: Float) {
+        if entity.name == "steam" {
+            entity.position.y += dt * 0.08
+            if entity.position.y > 1.28 { entity.position.y = 0.96 }
+        }
+        for child in entity.children { visitSteam(child, dt: dt) }
+    }
+
+    private func snapCamera() {
+        let target = VisitLighting.camera(visit: visit, typing: typing, sheet: sheet, closeUp: closeUp)
+        (eye, aim) = (target.eye, target.aim)
+        camera.look(at: aim, from: eye, relativeTo: nil)
+    }
+
+    private func addMotes() {
+        for i in 0..<18 {
+            let mote = ModelEntity(
+                mesh: .generateSphere(radius: 0.008),
+                materials: [UnlitMaterial(color: UIColor(red: 1, green: 0.9, blue: 0.55, alpha: 0.55))]
+            )
+            mote.position = SIMD3(Float(i % 6) * 0.35 - 0.8, 0.4 + Float(i) * 0.08, 1.2 + Float(i % 4) * 0.2)
+            root.addChild(mote)
+            motes.append(mote)
+        }
+    }
+
+    private func burst() {
+        for i in 0..<8 {
+            let puff = ModelEntity(mesh: .generateSphere(radius: 0.02), materials: [UnlitMaterial(color: UIColor(red: 1, green: 0.86, blue: 0.45, alpha: 0.8))])
+            puff.position = figure.position + SIMD3(Float(i) * 0.04 - 0.14, 0.2, 0.1)
+            root.addChild(puff)
+        }
+    }
+
+    @objc private func onTap(_ gesture: UITapGestureRecognizer) {
+        let point = gesture.location(in: view)
+        let nx = Float(point.x / max(view.bounds.width, 1) * 2 - 1)
+        let ny = Float(1 - point.y / max(view.bounds.height, 1) * 2)
+        acting.lookToward(SIMD2(nx, ny))
+        if let hit = view.entity(at: point), hit.name.contains("heron") || hit.parent?.name.contains("heron") == true {
+            closeUp = true
+            acting.celebrate()
+        } else {
+            closeUp = sheet
+        }
+        tapped()
     }
 
     private func applyEnvironment() {
@@ -108,7 +195,7 @@ final class RealityVisitCanvas: UIView {
     }
 
     private static func hdriImage() -> CGImage? {
-        let url = VisitAssets.url("shanghai_bund_1k.hdr") ?? VisitAssets.url("shanghai_bund_1k.png")
+        let url = VisitAssets.url("kloofendal_48d_partly_cloudy_puresky_1k.hdr") ?? VisitAssets.url("kloofendal_48d_partly_cloudy_puresky_1k.png")
         guard let url, let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
@@ -116,62 +203,4 @@ final class RealityVisitCanvas: UIView {
 
 /// A small idle breath so the figure is not frozen. Reduce Motion leaves it still.
 struct BreathingComponent: Component {}
-
-enum RealityLights {
-    static func cinematic(night: Bool) -> Entity {
-        let group = Entity()
-        let key = DirectionalLight()
-        key.light.intensity = night ? 2200 : 3800
-        key.light.color = UIColor(red: 1, green: 0.94, blue: 0.86, alpha: 1)
-        key.shadow = DirectionalLightComponent.Shadow(maximumDistance: 18, depthBias: 1.1)
-        key.look(at: .zero, from: SIMD3(4.6, 7.2, 5.4), relativeTo: nil)
-        group.addChild(key)
-
-        let rim = DirectionalLight()
-        rim.light.intensity = night ? 1600 : 2100
-        rim.light.color = UIColor(red: 0.45, green: 0.85, blue: 1, alpha: 1)
-        rim.look(at: SIMD3(0, 1.1, 1.6), from: SIMD3(-3.8, 2.6, -1.4), relativeTo: nil)
-        group.addChild(rim)
-
-        let cyan = PointLight()
-        cyan.light.intensity = 4500
-        cyan.light.color = UIColor(red: 0.25, green: 0.9, blue: 1, alpha: 1)
-        cyan.light.attenuationRadius = 7
-        cyan.position = SIMD3(-1.6, 1.4, 1.2)
-        group.addChild(cyan)
-
-        let amber = PointLight()
-        amber.light.intensity = 3800
-        amber.light.color = UIColor(red: 1, green: 0.62, blue: 0.28, alpha: 1)
-        amber.light.attenuationRadius = 6
-        amber.position = SIMD3(1.8, 1.1, 0.4)
-        group.addChild(amber)
-
-        let magenta = SpotLight()
-        magenta.light.intensity = 5200
-        magenta.light.color = UIColor(red: 1, green: 0.28, blue: 0.72, alpha: 1)
-        magenta.light.innerAngleInDegrees = 28
-        magenta.light.outerAngleInDegrees = 52
-        magenta.light.attenuationRadius = 8
-        magenta.look(at: SIMD3(0, 0.9, 1.8), from: SIMD3(2.4, 2.8, 3.6), relativeTo: nil)
-        group.addChild(magenta)
-        return group
-    }
-
-    static func camera(for visit: VisitPlace, typing: Bool, sheet: Bool) -> Entity {
-        let camera = PerspectiveCamera()
-        camera.camera.fieldOfViewInDegrees = visit.kind == .office ? 40 : 36
-        let stand = visit.kind == .office ? SIMD3<Float>(0.05, 0, 2.15) : SIMD3<Float>(0, 0, 0.55)
-        let eye: SIMD3<Float> = if typing {
-            visit.kind == .office ? SIMD3(1.15, 1.62, 5.15) : SIMD3(0.85, 1.42, 3.9)
-        } else if sheet {
-            visit.kind == .office ? SIMD3(1.55, 1.72, 5.55) : SIMD3(1.05, 1.52, 4.35)
-        } else {
-            visit.kind == .office ? SIMD3(1.85, 1.68, 6.15) : SIMD3(1.15, 1.58, 4.85)
-        }
-        let aimY: Float = typing ? 1.22 : sheet ? 0.42 : 0.92
-        camera.look(at: SIMD3(stand.x, aimY, stand.z), from: eye, relativeTo: nil)
-        return camera
-    }
-}
 #endif
