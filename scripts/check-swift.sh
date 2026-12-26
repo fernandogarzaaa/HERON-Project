@@ -34,21 +34,20 @@ test_package ios/HeronPhone HeronPhoneTests
 
 (
   cd ios/HeronPhone
-  phone=$(xcodebuild -scheme HeronPhone-Package -showdestinations | python3 -I -c '
-import re, sys
-phones = {}
-for line in sys.stdin:
-    if line.lstrip().lower().startswith("ineligible destinations"):
-        break
-    fields = dict(re.findall(r"(\w+):\s*([^,}]+)", line))
-    if fields.get("platform") != "iOS Simulator" or not fields.get("name", "").startswith("iPhone"):
-        continue
-    if "error" not in fields and re.fullmatch(r"[0-9a-fA-F-]{36}", fields.get("id", "")):
-        phones[fields["id"]] = tuple(map(int, fields["OS"].split(".")))
-if not phones:
-    sys.exit("No compatible iPhone simulator. Install an iOS runtime and create an iPhone in Xcode.")
-print(max(phones, key=phones.get))
-')
+  minimum=$(swift package dump-package | jq -er '.platforms[] | select(.platformName == "ios") | .version')
+  sdk=$(xcrun --sdk iphonesimulator --show-sdk-version)
+  phone=$(xcrun simctl list -j | jq -er --arg minimum "$minimum" --argjson sdkMajor "${sdk%%.*}" '
+    def version: split(".") | map(tonumber);
+    .devices as $devices
+    | [ .runtimes[]
+        | select(.isAvailable and (.identifier | contains(".iOS-")))
+        | (.version | version) as $os
+        | select($os >= ($minimum | version) and $os[0] <= $sdkMajor)
+        | $devices[.identifier][]?
+        | select(.isAvailable and (.deviceTypeIdentifier | contains(".iPhone-")))
+        | {udid, os: $os} ]
+    | max_by(.os).udid // error("No compatible iPhone simulator. Install an iOS runtime and create an iPhone in Xcode.")
+  ')
   xcodebuild -scheme HeronPhone-Package -destination "platform=iOS Simulator,id=$phone" \
     -parallel-testing-enabled NO -resultBundlePath "$tmp/phone.xcresult" -quiet CODE_SIGNING_ALLOWED=NO test
 )
