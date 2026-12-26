@@ -468,6 +468,20 @@ mod tests {
     }
 
     #[test]
+    fn a_spec_run_is_listed_from_a_file_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("heron.db")).unwrap();
+        let run = run_spec(&store, &EvalSpec {
+            name: "kept".into(),
+            items: vec![EvalItem { id: "a".into(), input: json!("q"), expected: json!("yes"), output: json!("yes"), latency_ms: Some(1) }],
+            scorers: vec![Scorer::ExactMatch],
+        }).unwrap();
+        let listed = list_runs(&store).unwrap();
+        assert_eq!(listed[0]["id"], run.id);
+        assert_eq!(load_run(&store, &run.id).unwrap().unwrap().passed, 1);
+    }
+
+    #[test]
     fn human_labels_accept_pass_fail_words() {
         assert_eq!(human_verdict(&json!("pass")), Some(true));
         assert_eq!(human_verdict(&json!("FAIL")), Some(false));

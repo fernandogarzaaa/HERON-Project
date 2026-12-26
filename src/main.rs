@@ -1423,7 +1423,8 @@ async fn eval_cmd(neural: bool, spec: Option<&std::path::Path>, diff: Option<&[s
     if let Some(path) = spec {
         let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         let spec: heron::eval_suite::EvalSpec = serde_json::from_str(&text)?;
-        let store = heron::store::Store::in_memory()?;
+        cfg.ensure_home()?;
+        let store = heron::store::Store::open(&cfg.db_path()).with_context(|| format!("opening {}", cfg.db_path().display()))?;
         let run = heron::eval_suite::run_spec(&store, &spec)?;
         println!("{}", serde_json::to_string_pretty(&run)?);
         return Ok(());

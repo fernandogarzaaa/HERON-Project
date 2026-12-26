@@ -1762,7 +1762,7 @@ impl Agent {
                 crate::permissions::Verdict::Ask => "ask",
                 crate::permissions::Verdict::Deny(_) => "deny",
             };
-            crate::trace::note_policy(&ctx.store, &ctx.session_id, name, decision_label, tainted, &audit_args);
+            crate::trace::note_policy(&ctx.store, &ctx.session_id, name, decision_label, tainted, &call.function.arguments);
             // A call that leaves out a field the tool cannot work without is stopped here, before
             // anyone is asked, so the owner never gets a card for something that cannot run. A call
             // the rules deny is still denied as such. A connected app's tools are left to the app.
@@ -1780,7 +1780,7 @@ impl Agent {
                 self.audit(&ctx.session_id, name, &audit_args, decision, reason, tainted);
                 note_network(&ctx.store, &ctx.session_id, &args, &summary, risk, false, 0);
                 sink(Event::ToolStart { id: call.id.clone(), name: name.into(), summary: preview(&summary, 160), risk });
-                crate::trace::begin_tool(&ctx.store, &ctx.session_id, &call.id, name, &audit_args, tainted);
+                crate::trace::begin_tool(&ctx.store, &ctx.session_id, &call.id, name, &call.function.arguments, tainted);
                 sink(Event::ToolEnd { id: call.id.clone(), name: name.into(), ok: false, preview: shown.clone() });
                 crate::trace::end_tool(&ctx.store, &call.id, name, false, &shown, tainted);
             };
@@ -1860,7 +1860,7 @@ impl Agent {
                             self.audit(&ctx.session_id, name, &audit_args, credential_decision(risk, "denied-by-user"), &reason, tainted);
                             note_network(&ctx.store, &ctx.session_id, &args, &summary, risk, false, 0);
                             sink(Event::ToolStart { id: call.id.clone(), name: name.into(), summary: preview(&summary, 160), risk });
-                            crate::trace::begin_tool(&ctx.store, &ctx.session_id, &call.id, name, &audit_args, tainted);
+                            crate::trace::begin_tool(&ctx.store, &ctx.session_id, &call.id, name, &call.function.arguments, tainted);
                             sink(Event::ToolEnd { id: call.id.clone(), name: name.into(), ok: false, preview: "Not allowed, so this was not done.".into() });
                             crate::trace::end_tool(&ctx.store, &call.id, name, false, "Not allowed, so this was not done.", tainted);
                             return Done::clean(format!("Permission denied: {reason}. Do not retry or work around this; ask the user how they want to proceed."), Settled::Refused);
@@ -1903,7 +1903,7 @@ impl Agent {
             };
 
             sink(Event::ToolStart { id: call.id.clone(), name: name.into(), summary: preview(&summary, 160), risk });
-            crate::trace::begin_tool(&ctx.store, &ctx.session_id, &call.id, name, &audit_args, tainted);
+            crate::trace::begin_tool(&ctx.store, &ctx.session_id, &call.id, name, &call.function.arguments, tainted);
             let limit = tool_limit(name, self.cfg.agent.tool_timeout_secs);
             let outcome = if risk.mutates() {
                 let frame = current_run();
@@ -1931,7 +1931,7 @@ impl Agent {
                         self.audit(&ctx.session_id, name, &audit_args, "journal-failed", &text, tainted);
                         self.sense_limitation(tainted, name, &text);
                         sink(Event::ToolEnd { id: call.id.clone(), name: name.into(), ok: false, preview: preview(&text, 200) });
-                        crate::trace::end_tool(&ctx.store, &call.id, name, false, &preview(&text, 200), tainted);
+                        crate::trace::end_tool(&ctx.store, &call.id, name, false, &text, tainted);
                         return Done::clean(format!("Error: {text}"), Settled::Failed);
                     }
                 }
@@ -2006,7 +2006,9 @@ impl Agent {
             // A command that ran and ended with an error is shown as failed, not as done.
             let shown_ok = ok && !(name == "shell" && crate::repeat::is_failure(name, &raw));
             sink(Event::ToolEnd { id: call.id.clone(), name: name.into(), ok: shown_ok, preview: preview(&text, 200) });
-            crate::trace::end_tool(&ctx.store, &call.id, name, shown_ok, &preview(&text, 200), ctx.tainted.load(std::sync::atomic::Ordering::SeqCst));
+            // Same rule as the activity log: a stored-credential result is not copied into the trace.
+            let traced = if ok && matches!(risk, Effect::SensitiveRead | Effect::SensitiveWrite) { format!("[not recorded: {} characters]", text.chars().count()) } else { text.clone() };
+            crate::trace::end_tool(&ctx.store, &call.id, name, shown_ok, &traced, ctx.tainted.load(std::sync::atomic::Ordering::SeqCst));
             Done { text, settled: if ok { Settled::Ran } else { Settled::Failed }, outside }
         })
     }
