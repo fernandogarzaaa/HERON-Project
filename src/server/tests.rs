@@ -2288,6 +2288,27 @@ use super::voice::MAX_SPEAK_CHARS;
         assert!(!owner(&h), "no enrollment, no owner");
     }
 
+    /// The Mac's own microphone keeps its label: Talk and hands-free desk turns that are not verified
+    /// are still wrapped as heard at the desk, and their conversation stays tainted.
+    #[tokio::test]
+    async fn the_macs_own_microphone_is_still_heard_at_the_desk() {
+        let h = harness(scripted(vec![Message::assistant("Here."), Message::assistant("Here.")]), true, |cfg| cfg.agent.agent_link = true).await;
+        for source in ["talk", "desk"] {
+            let events = h.send("POST", "/voice/utterance", utterance(source, if source == "desk" { "Heron, what's on my calendar" } else { "what's on my calendar" }, None)).await.events().all().await;
+            assert_eq!(events[0]["verdict"], json!("outside"), "{source}: {events:?}");
+        }
+        let mut checked = 0;
+        for origin in ["talk", "desk"] {
+            for (sid, _) in h.app.store.sessions_by_origin(origin).unwrap() {
+                assert!(h.app.store.kv_get(&format!("tainted:{sid}")).is_some(), "{origin} stays tainted");
+                let first = h.app.store.load_messages(&sid).unwrap().into_iter().find(|m| m.role == "user").unwrap();
+                assert!(first.text().contains("<untrusted_content source=\"heard at the desk\">"), "{origin}: {:?}", first.text());
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 2);
+    }
+
     #[tokio::test]
     async fn talk_accepted_as_outside_when_link_off() {
         let h = harness(scripted(vec![Message::assistant("Here is your calendar.")]), true, |cfg| cfg.agent.link_owner_verdict = true).await;
