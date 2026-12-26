@@ -428,8 +428,54 @@ final class LakeWorld {
 
     private func body(_ id: String) -> LakeCharacter { mates.first { $0.bot.id == id }?.body ?? heron }
 
-    func greet(_ id: String) { if !still { body(id).greet() } }
+    func greet(_ id: String) {
+        guard !still else { return }
+        // A tap pokes first and greets right after. The wave waits until the hop is seen.
+        if let at = pokedAt[id], time - at < Self.hopSeen {
+            pokedAt[id] = nil
+            later.append((at + Self.hopSeen, { [weak self] in self?.body(id).greet() }))
+        } else { body(id).greet() }
+    }
     func celebrate(_ id: String) { if !still { body(id).celebrate() } }
+
+    /// How long a poke's hop takes before a greeting wave may start.
+    private static let hopSeen: Float = 0.6
+    private var pokedAt: [String: Float] = [:]
+
+    /// A tap on someone: a small hop.
+    func poke(_ id: String) {
+        guard !still, isSomeone(id) else { return }
+        body(id).poke()
+        pokedAt[id] = time
+    }
+
+    /// A long press on someone: a cheer, as if tickled.
+    /// True when someone was tickled, so the tap that follows the long press can be left out.
+    func tickle(_ id: String) -> Bool {
+        guard !still, isSomeone(id) else { return false }
+        body(id).tickle()
+        return true
+    }
+
+    /// A boat is not someone.
+    private func isSomeone(_ id: String) -> Bool { id == "heron" || mates.contains { $0.bot.id == id } }
+
+    /// A finger dragged across the lake, or nil when it lifts. Everyone looks toward it and leans a little that way.
+    func follow(_ point: CGPoint?) {
+        guard let point, !still else {
+            heron.look(toward: nil)
+            for mate in mates { mate.body.look(toward: nil) }
+            return
+        }
+        heron.look(toward: toward(point, from: project(SIMD3(0, 1, 0))))
+        for mate in mates { mate.body.look(toward: toward(point, from: spot(mate.bot.id, up: 0.8))) }
+    }
+
+    /// Where the finger is from someone, from -1 to 1 across and up, reaching 1 about a third of the screen away.
+    private func toward(_ point: CGPoint, from middle: CGPoint) -> SIMD2<Float> {
+        let reach = max(60, size.width * 0.35)
+        return SIMD2(Float(max(-1, min(1, (point.x - middle.x) / reach))), Float(max(-1, min(1, (middle.y - point.y) / reach))))
+    }
 
     /// The page in Heron's beak goes to the book.
     func letGo() { heron.holdsPage = false }

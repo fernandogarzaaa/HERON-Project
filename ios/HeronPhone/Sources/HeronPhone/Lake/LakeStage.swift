@@ -69,6 +69,8 @@ final class LakeCanvas: UIView {
     /// Points for each point of the screen's own. Fewer when the graphics chip can't keep up.
     private var sharpness: CGFloat = 3
     var tapped: (String?) -> Void = { _ in }
+    /// A long press on someone was recognized, so the tap when the finger lifts is left out.
+    private var held = false
 
     override class var layerClass: AnyClass { CAMetalLayer.self }
 
@@ -82,6 +84,10 @@ final class LakeCanvas: UIView {
         world.warm = { [weak screen] node in screen?.warm(node) }
         world.warm?(world.scene.rootNode)
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tap(_:))))
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(pan(_:)))
+        pan.maximumNumberOfTouches = 1
+        addGestureRecognizer(pan)
+        addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(hold(_:))))
         for name in [UIApplication.didEnterBackgroundNotification, UIApplication.willEnterForegroundNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(seen(_:)), name: name, object: nil)
         }
@@ -89,6 +95,11 @@ final class LakeCanvas: UIView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("LakeCanvas is made in code") }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        held = false
+        super.touchesBegan(touches, with: event)
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -147,9 +158,34 @@ final class LakeCanvas: UIView {
 
     @objc private func tap(_ touch: UITapGestureRecognizer) {
         let point = touch.location(in: self)
-        if let who = world.who(at: point) { return tapped(who) }
+        // The finger lifting after a long press is not a tap as well.
+        if held { held = false; return }
+        if let who = world.who(at: point) {
+            world.poke(who)
+            return tapped(who)
+        }
         if world.tapWater(point) { Buzz.water() }
         tapped(nil)
+    }
+
+    /// Dragging across the lake makes everyone look toward the finger and lean a little that way.
+    @objc private func pan(_ drag: UIPanGestureRecognizer) {
+        switch drag.state {
+        case .began, .changed: world.follow(drag.location(in: self))
+        default: world.follow(nil)
+        }
+    }
+
+    /// A long press on someone tickles them.
+    @objc private func hold(_ press: UILongPressGestureRecognizer) {
+        guard press.state == .began else {
+            if press.state == .cancelled || press.state == .failed { held = false }
+            return
+        }
+        guard let who = world.who(at: press.location(in: self)) else { return }
+        // With Reduce Motion nobody reacts, and the tap that follows still counts.
+        held = world.tickle(who)
+        Buzz.tap()
     }
 }
 
