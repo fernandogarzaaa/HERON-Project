@@ -69,4 +69,10 @@ final class ApprovalSafetyTests: XCTestCase {
         let long = try XCTUnwrap(URL(string: "https://example.com/" + String(repeating: "a", count: 5000)))
         XCTAssertLessThan(WebLink.shown(long).count, 300)
     }
+
+    @MainActor func testReturnDoesNotOpenALink() throws {
+        let buttons = try XCTUnwrap(WebLink.question(XCTUnwrap(URL(string: "https://example.com")))).buttons
+        XCTAssertEqual(buttons.map(\.title), ["Open", "Cancel"])
+        XCTAssertEqual(buttons.map(\.keyEquivalent), ["", "\u{1b}"])
+    }
 }

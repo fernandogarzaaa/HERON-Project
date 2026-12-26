@@ -220,6 +220,8 @@ struct CopyReviewView: View {
         .task { await store.refresh() }
         .confirmationDialog("Publish this branch and open a pull request?", isPresented: $publishes) {
             Button("Publish") { Task { await store.publish() } }
+            // Return cancels.
+            Button("Cancel", role: .cancel) {}.keyboardShortcut(.defaultAction)
         } message: {
             Text("Heron pushes \(store.current?.branch ?? "the branch") to the project's remote with your own git sign-in. Everyone who can see that repository can see the changes.")
         }
