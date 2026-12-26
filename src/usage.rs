@@ -200,24 +200,20 @@ pub fn looks_simple(input: &str) -> bool {
 
 /// Choose the model for a request. Routing only happens when a separate cheaper model is configured;
 /// otherwise everything goes to the main model as before.
+///
+/// This is the typed, untainted path. The turn loop calls [`crate::router::decide`] with taint,
+/// whether the owner typed the turn, and the harness choice.
 pub fn route(cfg: &Config, level: Level, input: &str) -> Route {
-    let fast = cfg.llm.fast_model.trim();
-    let has_fast = !fast.is_empty() && fast != cfg.llm.model;
-    if !has_fast {
-        return Route { model: None, escalate_after: None, why: "one model is configured" };
-    }
-    // "Off" means the main model, always: the user's explicit choice outranks economy.
-    if cfg.agent.routing.eq_ignore_ascii_case("off") {
-        return Route { model: None, escalate_after: None, why: "routing is switched off" };
-    }
-    if level >= Level::Minimal {
-        return Route { model: Some(fast.to_string()), escalate_after: None, why: "the token allowance is nearly used up" };
-    }
-    if looks_simple(input) {
-        // A wrong guess corrects itself: real work shows up as steps, and then the main model takes over.
-        return Route { model: Some(fast.to_string()), escalate_after: Some(if level == Level::Careful { 4 } else { 2 }), why: "a short, simple request" };
-    }
-    Route { model: None, escalate_after: None, why: "a request that needs the main model" }
+    crate::router::as_route(&crate::router::decide(cfg, &crate::router::Inputs {
+        text: input,
+        typed: true,
+        tainted: false,
+        unattended: false,
+        level,
+        pin: None,
+        harness: crate::harness::Harness::Heron,
+        harness_auto: false,
+    }))
 }
 
 /// Everything the Usage page shows.
@@ -252,7 +248,12 @@ pub fn report(store: &Store, cfg: &Config, background_today: u64) -> Report {
         models,
         main_model: cfg.llm.model.clone(),
         fast_model: fast.to_string(),
-        routing: !fast.is_empty() && fast != cfg.llm.model && !cfg.agent.routing.eq_ignore_ascii_case("off"),
+        routing: {
+            let deep = cfg.llm.deep_model.trim();
+            let has_fast = !fast.is_empty() && fast != cfg.llm.model;
+            let has_deep = !deep.is_empty() && deep != cfg.llm.model;
+            (has_fast || has_deep) && !cfg.agent.routing.eq_ignore_ascii_case("off")
+        },
         background_today,
         background_limit: cfg.agent.background_tokens_per_day,
         axiom: crate::axiom::ledger::summary(store, cfg.axiom.enabled, today),

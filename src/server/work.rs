@@ -79,6 +79,14 @@ impl Change {
         };
         Ok((harness, check))
     }
+
+    fn clone_check(&self) -> std::result::Result<Option<Option<Check>>, ApiError> {
+        match &self.check {
+            None => Ok(None),
+            Some(None) => Ok(Some(None)),
+            Some(Some(d)) => Ok(Some(Some(Check::new(&d.command, d.tries).map_err(|e| bad(&e.to_string()))?))),
+        }
+    }
 }
 
 fn audit(store: &Store, whose: &str, harness: Option<Option<Harness>>, check: &Option<Option<Check>>) {
@@ -97,7 +105,7 @@ async fn of_session(State(st): S, Path(id): Path<String>) -> ApiResult {
     let provider = session_provider(&st, &id)?;
     let bots = bot.as_ref().map_or_else(|| harness::herons(store), |b| b.harness());
     Ok(Json(json!({
-        "harness": harness::of_session(store, &id).map(Harness::id), "agent_harness": bots.id(), "harnesses": harnesses(&provider),
+        "harness": if harness::session_auto(store, &id) { Some("auto") } else { harness::of_session(store, &id).map(Harness::id) }, "agent_harness": if bot.is_none() && harness::herons_auto(store) { "auto" } else { bots.id() }, "harnesses": harnesses(&provider),
         "check": done_check::of_session(store, &id), "agent_check": done_check::of_agent(store, &crate::agents::session_agent(store, &id)),
         "last_check": done_check::last(store, &id),
     })))
@@ -109,6 +117,15 @@ async fn set_session(State(st): S, Path(id): Path<String>, Json(change): Json<Ch
         Some(bot) if st.app.store.kv_read(&format!("session_agent:{id}"))?.is_none() => agent(&st, bot)?.1,
         _ => session_provider(&st, &id)?,
     };
+    if matches!(&change.harness, Some(Some(hid)) if hid == "auto") {
+        harness::set_session_auto(&st.app.store, &id)?;
+        let check = change.clone_check()?;
+        if let Some(c) = &check {
+            done_check::set_session(&st.app.store, &id, c.as_ref())?;
+        }
+        audit(&st.app.store, &id, None, &check);
+        return of_session(State(st), Path(id)).await;
+    }
     let (harness, check) = change.read(&provider)?;
     if let Some(h) = harness {
         harness::set_session(&st.app.store, &id, h)?;
@@ -123,11 +140,24 @@ async fn set_session(State(st): S, Path(id): Path<String>, Json(change): Json<Ch
 async fn of_agent(State(st): S, Path(id): Path<String>) -> ApiResult {
     let (bot, provider) = agent(&st, &id)?;
     let harness = bot.map_or_else(|| harness::herons(&st.app.store), |b| b.harness());
-    Ok(Json(json!({"harness": harness.id(), "harnesses": harnesses(&provider), "check": done_check::of_agent(&st.app.store, &id)})))
+    let auto = if id == "heron" { harness::herons_auto(&st.app.store) } else { false };
+    Ok(Json(json!({"harness": if auto { "auto" } else { harness.id() }, "harnesses": harnesses(&provider), "check": done_check::of_agent(&st.app.store, &id)})))
 }
 
 async fn set_agent(State(st): S, Path(id): Path<String>, Json(change): Json<Change>) -> ApiResult {
     let (bot, provider) = agent(&st, &id)?;
+    if matches!(&change.harness, Some(Some(hid)) if hid == "auto") {
+        if bot.is_some() {
+            return Err(bad("Auto is for Heron itself, or for one conversation."));
+        }
+        harness::set_herons_auto(&st.app.store)?;
+        let check = change.clone_check()?;
+        if let Some(c) = &check {
+            done_check::set_agent(&st.app.store, &id, c.as_ref())?;
+        }
+        audit(&st.app.store, "agents", None, &check);
+        return of_agent(State(st), Path(id)).await;
+    }
     let (harness, check) = change.read(&provider)?;
     if let Some(h) = harness {
         let h = h.unwrap_or(Harness::Heron);

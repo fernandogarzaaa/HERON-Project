@@ -9,8 +9,6 @@ use anyhow::{bail, Result};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// How often the loop looks for watches that are due.
-const TICK: Duration = Duration::from_secs(30);
 /// How long reading one downloaded page may take. The other watches wait for it.
 const READING: Duration = Duration::from_secs(10);
 /// Between the two looks of "Check now", while the owner waits.
@@ -42,8 +40,10 @@ static COMPARING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 impl App {
     pub async fn page_watch_loop(self: Arc<Self>) {
         loop {
-            tokio::time::sleep(TICK).await;
-            if self.own_background_work() {
+            let owns = self.own_background_work();
+            let watches = self.store.triggers().unwrap_or_default().iter().filter(|job| Watch::of(&job.cron).is_some()).count();
+            tokio::time::sleep(crate::idle::page_wait(owns, self.paused(), watches)).await;
+            if owns {
                 self.check_due_pages().await;
             }
         }

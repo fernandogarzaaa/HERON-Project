@@ -44,6 +44,7 @@ mod organism;
 mod evolution;
 mod files;
 mod followups;
+mod habits;
 mod inherit;
 mod money;
 mod providers;
@@ -238,6 +239,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(opinions::routes())
         .merge(calls::routes())
         .merge(followups::routes())
+        .merge(habits::routes())
         .merge(money::routes())
         .merge(looks::routes())
         .merge(office::routes())

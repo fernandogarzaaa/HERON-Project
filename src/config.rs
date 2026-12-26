@@ -237,6 +237,8 @@ pub struct LlmConfig {
     pub switch_accounts: bool,
     /// Cheap model for background work (memory extraction, compaction, titles). Empty = use `model`.
     pub fast_model: String,
+    /// Stronger model for hard typed turns. Empty = no deep tier; those turns stay on `model`.
+    pub deep_model: String,
     /// Remote embedding model. Empty = built-in offline embeddings.
     pub embedding_model: String,
     pub max_tokens: u32,
@@ -747,6 +749,7 @@ impl Default for LlmConfig {
             fallback_models: vec![],
             switch_accounts: true,
             fast_model: String::new(),
+            deep_model: String::new(),
             embedding_model: String::new(),
             max_tokens: 8192,
             request_timeout_secs: 300,
@@ -2224,6 +2227,7 @@ model = "anthropic/claude-sonnet-5.5"
 fallback_models = []                 # tried in order if the primary fails
 switch_accounts = true               # when an account can't answer, use the next connected one that works
 fast_model = ""                      # cheap model for background work; empty = same as model
+deep_model = ""                      # stronger model for hard typed turns; empty = no deep tier
 embedding_model = ""                 # empty = built-in offline embeddings
 max_tokens = 8192
 # Use a subscription CLI instead of an API key: provider = "claude-cli",
@@ -2252,7 +2256,7 @@ shell_env = []                       # extra variables commands may see, e.g. ["
 shell_backend = "host"               # "host" runs commands here; "vm" runs them in the Linux VM and refuses if it is down
 daily_token_limit = 0                # your own cap per day; 0 = none. Heron economises as it runs down
 monthly_token_limit = 0              # the same, per calendar month
-routing = "auto"                     # send short, simple requests to fast_model when one is set; "off" = never
+routing = "auto"                     # send short, simple requests to fast_model when one is set; hard typed turns to deep_model; "off" = never
 browser = ""                         # empty = find Chrome/Edge/Chromium/Brave; a path; or "off"
 browser_visible = false              # true = show the browser window while Heron uses it
 copies_dir = ""                      # where copies of a project are kept; empty = ~/HeronCopies
