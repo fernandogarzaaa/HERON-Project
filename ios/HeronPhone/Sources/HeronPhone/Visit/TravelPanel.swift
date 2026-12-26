@@ -43,11 +43,11 @@ struct TravelPanel: View {
                 }
             }
             SideBySide {
-                Button("Put back") { go(visit) }.buttonStyle(WideButton(quiet: true))
+                Button("Put back") { go(visit) }.buttonStyle(WideButton(quiet: true)).disabled(chosen == visit)
                 Button("Stay here") { keep(chosen) }.buttonStyle(WideButton())
             }
-            .disabled(chosen == visit)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func go(_ next: VisitPlace) {

@@ -25,6 +25,15 @@ final class VisitTests: XCTestCase {
         XCTAssertEqual(VisitCatalog.clean(VisitPlace(kind: .office, id: "attic")), .lake)
         XCTAssertEqual(VisitCatalog.clean(VisitPlace(kind: .outdoor, id: "pool")), .lake)
         XCTAssertEqual(VisitCatalog.clean(VisitPlace(kind: .office, id: "loft")), VisitPlace(kind: .office, id: "loft"))
+        XCTAssertEqual(VisitCatalog.clean(VisitPlace(kind: .outdoor, id: "terrace")), VisitPlace(kind: .outdoor, id: "terrace"))
+    }
+
+    func testClosingTravelKeepsTheOutdoorFloor() {
+        let terrace = VisitPlace(kind: .outdoor, id: "terrace")
+        XCTAssertEqual(VisitTravel.kept(saved: .lake, tried: terrace), terrace)
+        XCTAssertEqual(VisitTravel.kept(saved: terrace, tried: nil), terrace)
+        XCTAssertEqual(VisitTravel.kept(saved: .lake, tried: VisitPlace(kind: .office, id: "loft")).id, "loft")
+        XCTAssertEqual(VisitTravel.kept(saved: terrace, tried: .lake), .lake)
     }
 
     func testGroundIsNeverTheCircularPool() {

@@ -193,11 +193,10 @@ struct StatusPill: View {
     var body: some View {
         HStack(spacing: 7) {
             Circle().fill(words.1).frame(width: 9, height: 9)
-            Text(words.0).lineLimit(1)
+            Text(words.0).lineLimit(1).truncationMode(.tail)
         }
         .font(.subheadline.weight(.semibold))
-        .padding(.horizontal, 14).frame(minHeight: 44).frame(maxWidth: 210)
-        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 10).frame(minHeight: 36).frame(maxWidth: 132)
         .foregroundStyle(Look.ink)
         .background(Look.window.opacity(0.92), in: .capsule)
     }

@@ -12,13 +12,14 @@ struct RealityVisitStage: UIViewRepresentable {
     let night: Bool
     let still: Bool
     var typing = false
+    var sheet = false
 
     func makeUIView(context: Context) -> RealityVisitCanvas {
-        RealityVisitCanvas(visit: visit, wardrobe: wardrobe, night: night, still: still, typing: typing)
+        RealityVisitCanvas(visit: visit, wardrobe: wardrobe, night: night, still: still, typing: typing, sheet: sheet)
     }
 
     func updateUIView(_ view: RealityVisitCanvas, context: Context) {
-        view.show(visit: visit, wardrobe: wardrobe, night: night, still: still, typing: typing)
+        view.show(visit: visit, wardrobe: wardrobe, night: night, still: still, typing: typing, sheet: sheet)
     }
 }
 
@@ -30,13 +31,14 @@ final class RealityVisitCanvas: UIView {
     private var night = false
     private var still = false
     private var typing = false
+    private var sheet = false
     private let root = AnchorEntity(world: .zero)
     private var figure = Entity()
     private var camera = Entity()
 
-    init(visit: VisitPlace, wardrobe: StageWardrobe, night: Bool, still: Bool, typing: Bool) {
+    init(visit: VisitPlace, wardrobe: StageWardrobe, night: Bool, still: Bool, typing: Bool, sheet: Bool) {
         super.init(frame: .zero)
-        (self.visit, self.wardrobe, self.night, self.still, self.typing) = (visit, wardrobe, night, still, typing)
+        (self.visit, self.wardrobe, self.night, self.still, self.typing, self.sheet) = (visit, wardrobe, night, still, typing, sheet)
         view.translatesAutoresizingMaskIntoConstraints = false
         addSubview(view)
         NSLayoutConstraint.activate([
@@ -54,11 +56,11 @@ final class RealityVisitCanvas: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("RealityVisitCanvas is made in code") }
 
-    func show(visit: VisitPlace, wardrobe: StageWardrobe, night: Bool, still: Bool, typing: Bool) {
+    func show(visit: VisitPlace, wardrobe: StageWardrobe, night: Bool, still: Bool, typing: Bool, sheet: Bool) {
         let changed = visit != self.visit || wardrobe != self.wardrobe || night != self.night
-        let typed = typing != self.typing
-        (self.visit, self.wardrobe, self.night, self.still, self.typing) = (visit, wardrobe, night, still, typing)
-        if changed { rebuild() } else if typed { frameCamera() }
+        let framed = typing != self.typing || sheet != self.sheet
+        (self.visit, self.wardrobe, self.night, self.still, self.typing, self.sheet) = (visit, wardrobe, night, still, typing, sheet)
+        if changed { rebuild() } else if framed { frameCamera() }
         figure.components[BreathingComponent.self] = still ? nil : BreathingComponent()
     }
 
@@ -74,16 +76,17 @@ final class RealityVisitCanvas: UIView {
             if let floor = VisitCatalog.outdoor(visit.id) { root.addChild(RealityOutdoors.floor(floor, night: night)) }
         }
         figure = RealityFigure.make(wardrobe)
-        figure.position = visit.kind == .office ? SIMD3(0.2, 0, 1.6) : SIMD3(0, 0, 0.4)
+        figure.position = visit.kind == .office ? SIMD3(0.05, 0, 2.15) : SIMD3(0, 0, 0.55)
+        figure.orientation = simd_quatf(angle: visit.kind == .office ? -0.42 : -0.28, axis: SIMD3(0, 1, 0))
         root.addChild(figure)
-        camera = RealityLights.camera(for: visit, typing: typing)
+        camera = RealityLights.camera(for: visit, typing: typing, sheet: sheet)
         root.addChild(camera)
         if !still { figure.components.set(BreathingComponent()) }
     }
 
     private func frameCamera() {
         camera.removeFromParent()
-        camera = RealityLights.camera(for: visit, typing: typing)
+        camera = RealityLights.camera(for: visit, typing: typing, sheet: sheet)
         root.addChild(camera)
     }
 }
@@ -95,7 +98,7 @@ enum RealityLights {
     static func studio(night: Bool) -> Entity {
         let group = Entity()
         let key = DirectionalLight()
-        key.light.intensity = night ? 1800 : 4200
+        key.light.intensity = night ? 1600 : 3400
         key.light.color = UIColor(white: night ? 0.82 : 1, alpha: 1)
         key.shadow = DirectionalLightComponent.Shadow(maximumDistance: 18, depthBias: 1.2)
         key.look(at: .zero, from: SIMD3(4.2, 7.4, 6.2), relativeTo: nil)
@@ -110,15 +113,19 @@ enum RealityLights {
         return group
     }
 
-    static func camera(for visit: VisitPlace, typing: Bool) -> Entity {
+    static func camera(for visit: VisitPlace, typing: Bool, sheet: Bool) -> Entity {
         let camera = PerspectiveCamera()
-        camera.camera.fieldOfViewInDegrees = visit.kind == .office ? 42 : 36
+        camera.camera.fieldOfViewInDegrees = visit.kind == .office ? 40 : 36
+        let stand = visit.kind == .office ? SIMD3<Float>(0.05, 0, 2.15) : SIMD3<Float>(0, 0, 0.55)
         let eye: SIMD3<Float> = if typing {
-            visit.kind == .office ? SIMD3(0.25, 1.72, 5.4) : SIMD3(0.08, 1.48, 4.1)
+            visit.kind == .office ? SIMD3(1.15, 1.62, 5.15) : SIMD3(0.85, 1.42, 3.9)
+        } else if sheet {
+            visit.kind == .office ? SIMD3(1.55, 1.72, 5.55) : SIMD3(1.05, 1.52, 4.35)
         } else {
-            visit.kind == .office ? SIMD3(0.4, 2.15, 7.4) : SIMD3(0.15, 1.85, 5.6)
+            visit.kind == .office ? SIMD3(1.85, 1.68, 6.15) : SIMD3(1.15, 1.58, 4.85)
         }
-        camera.look(at: SIMD3(0, typing ? 1.15 : 0.85, 0.4), from: eye, relativeTo: nil)
+        let aimY: Float = typing ? 1.22 : sheet ? 0.42 : 0.92
+        camera.look(at: SIMD3(stand.x, aimY, stand.z), from: eye, relativeTo: nil)
         return camera
     }
 }

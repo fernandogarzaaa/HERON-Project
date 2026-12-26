@@ -111,3 +111,10 @@ public enum VisitCatalog {
         return PlaceBook.shared.scenes[place.scene]?.isWater == false ? .outdoor : .water
     }
 }
+
+/// Closing Travel keeps the place that was showing, including an outdoor floor or Mobile Office room.
+public enum VisitTravel {
+    public static func kept(saved: VisitPlace, tried: VisitPlace?) -> VisitPlace {
+        VisitCatalog.clean(tried ?? saved)
+    }
+}

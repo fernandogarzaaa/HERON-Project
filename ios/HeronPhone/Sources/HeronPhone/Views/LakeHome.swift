@@ -118,7 +118,7 @@ struct LakeHome: View {
                 .allowsHitTesting(!shownVisit.usesReality)
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0; aim() }
             if shownVisit.usesReality {
-                RealityVisitStage(visit: shownVisit, wardrobe: shownWardrobe, night: isDark, still: still, typing: typing)
+                RealityVisitStage(visit: shownVisit, wardrobe: shownWardrobe, night: isDark, still: still, typing: typing, sheet: panel != nil)
                     .ignoresSafeArea()
                     .transition(.opacity)
             }
@@ -127,13 +127,14 @@ struct LakeHome: View {
                 if panel == nil, LakeKeyboard.showsMarks(typing: typing) { sails }
                 bubble
                 foot
-                hud.frame(maxHeight: .infinity, alignment: .top)
+                hud.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             } else {
                 CallView(call: call, needs: model.needs(of: call.agent).count) { openAsk(call.agent) }
             }
             if let flight { PageFlight(from: flight, to: CGPoint(x: 44, y: 90)).ignoresSafeArea().allowsHitTesting(false) }
             if let feathers { Feathers(fall: feathers).id(feathers.id).ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true) }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundStyle(Look.ink)
         .preferredColorScheme(isDark ? .dark : .light)
         .animation(still ? nil : .easeInOut(duration: 0.28), value: typing)
@@ -152,7 +153,11 @@ struct LakeHome: View {
             }
         }
         .onChange(of: shown) { sync() }
-        .onChange(of: panel) {
+        .onChange(of: panel) { old, _ in
+            if old == .travel {
+                visitPlace = VisitTravel.kept(saved: visitPlace, tried: triedVisit)
+                if let id = model.chosen { VisitStore.saveVisit(visitPlace, computer: id, settings: AppGroup.settings) }
+            }
             (tried, fitting, called, picked, triedVisit, triedWardrobe) = (nil, nil, nil, [], nil, nil)
             // What was said on the lake stays behind when it changes.
             if team != nil { said = nil }
@@ -475,38 +480,42 @@ struct LakeHome: View {
     // MARK: Over the lake
 
     private var hud: some View {
-        HStack {
+        HStack(spacing: 6) {
             // An iPad shows an iPhone app in a window, with the window's buttons over this corner.
             if UIDevice.current.model.hasPrefix("iPad") { Color.clear.frame(width: 44, height: 1) }
             Button { panel = .book } label: {
-                HStack(spacing: 7) {
+                HStack(spacing: 4) {
                     Image(systemName: "book.pages").foregroundStyle(Look.ok)
                     Text("\(model.finished.total)").monospacedDigit().contentTransition(.numericText())
                 }
-                .pill()
+                .hudChip()
             }
             .scaleEffect(bump ? 1.2 : 1).animation(.bouncy, value: bump).animation(.default, value: model.finished.total)
             .accessibilityLabel("Catch book, \(model.finished.total) finished jobs")
-            Button { panel = panel == .place ? nil : .place } label: { Image(systemName: "mountain.2").pill() }
+            Button { panel = panel == .place ? nil : .place } label: { Image(systemName: "mountain.2").hudIcon() }
                 .accessibilityLabel("Change the place").accessibilityValue(PlaceBook.shared.scenes[place.scene]?.name ?? "")
-            Button { panel = panel == .travel ? nil : .travel } label: { Image(systemName: "airplane").pill() }
+            Button { panel = panel == .travel ? nil : .travel } label: { Image(systemName: "airplane").hudIcon() }
                 .accessibilityLabel("Take it somewhere").accessibilityValue(shownVisit.title)
-            Button { panel = panel == .dressUp ? nil : .dressUp } label: { Image(systemName: "tshirt").pill() }
+            Button { panel = panel == .dressUp ? nil : .dressUp } label: { Image(systemName: "tshirt").hudIcon() }
                 .accessibilityLabel("Dress it up")
-            Spacer()
+            Spacer(minLength: 6)
             if call.isOn {
                 Button { call.isSmall = false; panel = nil } label: {
-                    HStack(spacing: 7) { Image(systemName: "phone.fill").foregroundStyle(Look.ok); Text(call.name); Text(call.startedAt, style: .timer).monospacedDigit() }.pill()
+                    HStack(spacing: 6) { Image(systemName: "phone.fill").foregroundStyle(Look.ok); Text(call.name).lineLimit(1).truncationMode(.tail); Text(call.startedAt, style: .timer).monospacedDigit() }.hudChip()
                 }
+                .layoutPriority(-1)
                 .accessibilityLabel("Back to the call with \(call.name)")
             } else {
-                Button { page = .settings } label: { StatusPill(model: model) }.accessibilityHint("Shows your computers and settings")
+                Button { page = .settings } label: { StatusPill(model: model) }
+                    .layoutPriority(-1)
+                    .accessibilityHint("Shows your computers and settings")
             }
-            Button { page = .settings } label: { Image(systemName: "gearshape").pill() }
+            Button { page = .settings } label: { Image(systemName: "gearshape").hudIcon() }
                 .accessibilityLabel("Settings")
         }
+        .frame(maxWidth: .infinity)
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-        .padding(.horizontal, 14).padding(.top, 6)
+        .padding(.horizontal, 10).padding(.top, 6)
     }
 
     private struct Placed: Identifiable, Equatable {
@@ -639,7 +648,8 @@ struct LakeHome: View {
     private var foot: some View {
         VStack(spacing: 0) {
             if let panel {
-                PanelView(model: model, panel: panel, most: size.height * (typing ? 0.3 : typeSize.isAccessibilitySize ? 0.7 : 0.5), called: called, picked: picked, visit: shownVisit, wardrobe: shownWardrobe, act: act).id(panel == .gather || team != nil ? "team" : focus ?? "none")
+                PanelView(model: model, panel: panel, most: size.height * (typing ? 0.3 : typeSize.isAccessibilitySize ? 0.7 : 0.5), called: called, picked: picked, visit: visitPlace, wardrobe: wardrobe, onVisitStage: shownVisit.usesReality, act: act).id(panel == .gather || team != nil ? "team" : focus ?? "none")
+                    .frame(maxWidth: .infinity)
                     // The old one is gone at once, so two panels are never read through each other.
                     .transition(still ? .opacity : .asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity.animation(.easeOut(duration: 0.1))))
             } else if model.status != .awake, model.status != .connecting {
@@ -651,6 +661,7 @@ struct LakeHome: View {
             } else if !typing { quests }
             if isMaking { Color.clear.frame(height: 8) } else { writing }
         }
+        .frame(maxWidth: .infinity)
         .background(alignment: .bottom) { if panel != nil { Look.window.padding(.top, 60).ignoresSafeArea() } }
         .animation(still ? nil : .snappy(duration: 0.4), value: panel)
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: {
@@ -823,8 +834,13 @@ struct LakeHome: View {
 }
 
 private extension View {
-    func pill() -> some View {
-        font(.subheadline.weight(.semibold)).lineLimit(1).padding(.horizontal, 14).frame(minHeight: 44)
+    func hudIcon() -> some View {
+        font(.subheadline.weight(.semibold)).frame(width: 36, height: 36)
+            .foregroundStyle(Look.ink).background(Look.window.opacity(0.92), in: .capsule)
+    }
+
+    func hudChip() -> some View {
+        font(.subheadline.weight(.semibold)).lineLimit(1).padding(.horizontal, 8).frame(height: 36)
             .foregroundStyle(Look.ink).background(Look.window.opacity(0.92), in: .capsule)
     }
 }

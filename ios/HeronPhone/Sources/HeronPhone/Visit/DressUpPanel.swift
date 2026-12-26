@@ -5,12 +5,13 @@ import SwiftUI
 /// Dress-Up: the same look lists as Change look, plus a PBR finish for the RealityKit figure.
 struct DressUpPanel: View {
     let wardrobe: StageWardrobe
+    var onVisitStage = false
     let tryOn: (StageWardrobe) -> Void
     let keep: (StageWardrobe) -> Void
     @State private var worn: StageWardrobe
 
-    init(wardrobe: StageWardrobe, tryOn: @escaping (StageWardrobe) -> Void, keep: @escaping (StageWardrobe) -> Void) {
-        (self.wardrobe, self.tryOn, self.keep) = (wardrobe, tryOn, keep)
+    init(wardrobe: StageWardrobe, onVisitStage: Bool = false, tryOn: @escaping (StageWardrobe) -> Void, keep: @escaping (StageWardrobe) -> Void) {
+        (self.wardrobe, self.onVisitStage, self.tryOn, self.keep) = (wardrobe, onVisitStage, tryOn, keep)
         _worn = State(initialValue: wardrobe)
     }
 
@@ -30,17 +31,19 @@ struct DressUpPanel: View {
             title("Wear")
             chips(AgentLook.wears, worn.look.wear) { next in change { $0.look.wear = next } }
             title("Finish")
+            Text(onVisitStage ? "Applies in Mobile Office & outdoor floors" : "Applies in Mobile Office & outdoor floors. The lake keeps the painted look.")
+                .font(.footnote).foregroundStyle(Look.ink2)
             PanelRow(spacing: 8) {
                 ForEach(PBRFinish.allCases, id: \.self) { finish in
                     Chip(text: finish.title, isOn: worn.finish == finish) { change { $0.finish = finish } }
                 }
             }
             SideBySide {
-                Button("Put back") { wear(wardrobe) }.buttonStyle(WideButton(quiet: true))
+                Button("Put back") { wear(wardrobe) }.buttonStyle(WideButton(quiet: true)).disabled(worn == wardrobe)
                 Button("Keep") { keep(worn) }.buttonStyle(WideButton())
             }
-            .disabled(worn == wardrobe)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func change(_ edit: (inout StageWardrobe) -> Void) {

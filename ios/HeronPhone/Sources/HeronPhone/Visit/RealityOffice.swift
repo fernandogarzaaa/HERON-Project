@@ -13,7 +13,7 @@ enum RealityOffice {
         let root = Entity()
         root.name = "office:" + plan.style
         guard let built = planner.build(plan, rows: 2, night: night) else { return fallback(plan, night: night) }
-        root.addChild(RealityParts.entity(built.shell.parts, name: "shell"))
+        root.addChild(RealityParts.entity(built.shell.parts.filter { $0.kind != "dome" }, name: "shell"))
         for piece in built.pieces {
             let node = RealityParts.entity(piece.parts, name: piece.id)
             node.position = SIMD3(piece.x, piece.y, piece.z)
@@ -22,7 +22,7 @@ enum RealityOffice {
             root.addChild(node)
         }
         for live in built.shell.live where live.kind == "lamp" {
-            root.addChild(lamp(at: SIMD3(live.x ?? 0, live.y ?? 0, live.z ?? 0)))
+            root.addChild(pendant(at: SIMD3(live.x ?? 0, live.y ?? 2.7, live.z ?? 0), night: night))
         }
         root.addChild(window(night: night, view: plan.view))
         return root
@@ -37,25 +37,66 @@ enum RealityOffice {
         wall.position = SIMD3(0, 1.45, -4.6)
         root.addChild(floor)
         root.addChild(wall)
-        root.addChild(lamp(at: SIMD3(0, 2.6, -1)))
-        _ = night
+        root.addChild(pendant(at: SIMD3(0, 2.7, -1), night: night))
+        root.addChild(window(night: night, view: plan.view))
         return root
     }
 
-    private static func lamp(at: SIMD3<Float>) -> Entity {
+    /// Thin stem and a modest frosted shade near the ceiling. The Mac dome shade is left out.
+    private static func pendant(at: SIMD3<Float>, night: Bool) -> Entity {
+        let group = Entity()
+        group.name = "pendant"
+        let stem = ModelEntity(mesh: RealityMesh.cylinder(height: 0.42, radius: 0.008), materials: [VisitShaders.material(color: OfficeColor(0x4A5563), finish: .anodized)])
+        stem.position = SIMD3(at.x, 3.18, at.z)
+        let shade = ModelEntity(mesh: .generateSphere(radius: 0.11), materials: [VisitShaders.material(color: night ? OfficeColor(0xE8D2B0) : OfficeColor(0xF3E6D0), finish: .glass)])
+        shade.position = SIMD3(at.x, 2.92, at.z)
+        shade.scale = SIMD3(1.15, 0.72, 1.15)
         let light = PointLight()
-        light.light.intensity = 8000
-        light.light.color = UIColor(red: 1, green: 0.86, blue: 0.68, alpha: 1)
-        light.light.attenuationRadius = 6
-        light.position = at
-        return light
+        light.light.intensity = night ? 1800 : 2600
+        light.light.color = UIColor(red: 1, green: 0.90, blue: 0.78, alpha: 1)
+        light.light.attenuationRadius = 5
+        light.position = SIMD3(at.x, 2.86, at.z)
+        group.addChild(stem)
+        group.addChild(shade)
+        group.addChild(light)
+        return group
     }
 
+    /// Soft daylight pane, thin anodized mullions and a sill. Never a blown-out white box.
     private static func window(night: Bool, view: String) -> Entity {
-        let pane = RealityParts.box(SIMD3(4.6, 1.7, 0.04), color: night ? OfficeColor(0x8FB0D8) : OfficeColor(0xD7EEF8), finish: .glass)
-        pane.position = SIMD3(-0.3, 1.75, -4.58)
-        pane.name = "window:" + view
-        return pane
+        let group = Entity()
+        group.name = "window:" + view
+        let sky = ModelEntity(
+            mesh: .generatePlane(width: 8.8, height: 1.78),
+            materials: [UnlitMaterial(color: OfficeColor(css: night ? "#2A3C58" : "#B9D4E8").platformColor)]
+        )
+        sky.position = SIMD3(-0.35, 1.76, -4.78)
+        let horizon = ModelEntity(
+            mesh: .generatePlane(width: 8.8, height: 0.42),
+            materials: [UnlitMaterial(color: OfficeColor(css: night ? "#3A4A62" : "#E4EEF4").platformColor)]
+        )
+        horizon.position = SIMD3(-0.35, 1.18, -4.76)
+        let pane = RealityParts.box(SIMD3(8.6, 1.72, 0.018), color: night ? OfficeColor(0x8AA4C4) : OfficeColor(0xC5DCEC), finish: .glass)
+        pane.position = SIMD3(-0.35, 1.76, -4.62)
+        group.addChild(sky)
+        group.addChild(horizon)
+        group.addChild(pane)
+        let metal = OfficeColor(0x6A7380)
+        for x: Float in [-4.4, -2.2, 0, 2.2, 4.4] {
+            let mullion = RealityParts.box(SIMD3(0.035, 1.78, 0.04), color: metal, finish: .anodized)
+            mullion.position = SIMD3(-0.35 + x, 1.76, -4.58)
+            group.addChild(mullion)
+        }
+        let rail = RealityParts.box(SIMD3(8.7, 0.035, 0.04), color: metal, finish: .anodized)
+        rail.position = SIMD3(-0.35, 1.76, -4.58)
+        group.addChild(rail)
+        let sill = RealityParts.box(SIMD3(8.9, 0.06, 0.16), color: OfficeColor(0xD8D2C8), finish: .ceramic)
+        sill.position = SIMD3(-0.35, 0.90, -4.52)
+        group.addChild(sill)
+        let head = RealityParts.box(SIMD3(8.9, 0.05, 0.08), color: metal, finish: .anodized)
+        head.position = SIMD3(-0.35, 2.64, -4.56)
+        group.addChild(head)
+        return group
     }
 }
 

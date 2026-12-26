@@ -67,13 +67,14 @@ The airplane button takes Heron to one of seven Mobile Office rooms, the same st
 (Lakeside, Cabin, City loft, Garden room, Beach house, Space station, Snow day), or to a dry outdoor floor:
 stone terrace, oak deck, ceramic plaza, lawn, sand court or snow field. The lake stays one choice away.
 The room is drawn with RealityKit: studio light, frosted glass, anodized metal, wood and ceramic.
+Stay here keeps the room or floor and closes the panel. Closing Travel keeps the place that was showing.
 The choice is kept on the phone for that computer.
 
 ## Dress it up
 
 The shirt button changes Heron's look with the same lists as Change look, and a finish for the light:
-matte, satin, wood, ceramic, anodized or frosted glass. Keep saves the look at the computer, as Change look does,
-and keeps the finish on the phone.
+matte, satin, wood, ceramic, anodized or frosted glass. The finish applies in Mobile Office and outdoor floors.
+Keep saves the look at the computer, as Change look does, keeps the finish on the phone, and closes the panel.
 
 ## Someone new on the team
 
