@@ -251,28 +251,27 @@ fn notice(st: &super::ServerState, title: &str, body: &str) {
 
 // ---------- the card ----------
 
-/// Kinds of call a phone signature may allow: non-desktop-only calls that are not refused or
-/// forbidden. Desktop-only tools (such as `propose_team_bot`, financial order/transfer/withdrawal
-/// MCP tools, and desktop control tools) and high-risk effects (`SensitiveRead`, `SensitiveWrite`,
-/// `Privileged`) must always be approved locally at the Mac.
+/// Kinds of call a signature may allow: every one the owner could allow at the Mac (their decision of
+/// 2026-12-24), outside content or not. What is refused there in every mode is refused here.
+/// Adding a teammate and a live financial order, transfer or withdrawal are the exceptions: only a
+/// yes at the Mac allows those ([`crate::capability_gate::requires_mac_desktop_approval`]).
 fn may_be_signed(tool: &str, effect: Effect) -> bool {
-    if crate::capability_gate::desktop_only(tool, effect) {
+    if crate::capability_gate::requires_mac_desktop_approval(tool) {
         return false;
     }
     match effect {
         Effect::LocalRead
         | Effect::LocalStateWrite
         | Effect::WorkspaceWrite
+        | Effect::SensitiveRead
+        | Effect::SensitiveWrite
         | Effect::ProcessExec
         | Effect::NetworkRead
         | Effect::NetworkEgress
         | Effect::ExternalWrite
-        | Effect::OutsideRead => true,
-        Effect::SensitiveRead
-        | Effect::SensitiveWrite
         | Effect::Privileged
-        | Effect::Refused
-        | Effect::Forbidden => false,
+        | Effect::OutsideRead => true,
+        Effect::Refused | Effect::Forbidden => false,
     }
 }
 

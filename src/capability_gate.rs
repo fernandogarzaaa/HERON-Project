@@ -291,7 +291,14 @@ pub fn desktop_only(tool: &str, effect: Effect) -> bool {
 }
 
 fn desktop_only_tool(tool: &str) -> bool {
-    DESKTOP_TOOLS.contains(&tool) || tool == "propose_team_bot" || crate::mcp::is_financial_order_tool(tool)
+    DESKTOP_TOOLS.contains(&tool) || requires_mac_desktop_approval(tool)
+}
+
+/// Calls that only a yes given at this Mac may allow. A Face ID signature from a paired phone
+/// does not: adding a teammate, and a live order, transfer or withdrawal in a connected app.
+/// Other desktop-only work keeps the paired phone's signed yes.
+pub fn requires_mac_desktop_approval(tool: &str) -> bool {
+    tool == "propose_team_bot" || crate::mcp::is_financial_order_tool(tool)
 }
 
 /// Heron's own notes and tasks: what another device may add or change with a yes of its own. A list,
@@ -411,11 +418,25 @@ impl CapabilityGate {
         if tainted && !unbound && restricted(call.tool, call.effect) && matches!(grant, Grant::Auto) {
             return Err(GateError::TaintedAuto);
         }
-        if desktop_only(call.tool, call.effect) {
+        if requires_mac_desktop_approval(call.tool) {
+            // Only a yes recorded at this Mac. A signed phone yes, any other remote yes, a missing
+            // record, and policy alone outside a desktop session are refused.
             match grant {
                 Grant::Auto if surface != "desktop" => return Err(GateError::DesktopOnly),
                 Grant::Auto => {}
                 Grant::Approved(proof) if proof.origin != ApprovalOrigin::Desktop => return Err(GateError::DesktopOnly),
+                Grant::Approved(_) => {}
+            }
+        } else if desktop_only(call.tool, call.effect) {
+            match grant {
+                Grant::Auto if surface != "desktop" => return Err(GateError::DesktopOnly),
+                Grant::Auto => {}
+                // A yes at the Mac, or a paired phone's signed yes, may allow it. An unsigned remote
+                // yes may not, unless the conversation itself is at this Mac.
+                Grant::Approved(proof) if proof.origin == ApprovalOrigin::Remote && surface != "desktop" => return Err(GateError::DesktopOnly),
+                // Computer control is approved at the Mac or with a paired phone's signature. A
+                // conversation grant, or any other yes with no recorded approver, is neither.
+                Grant::Approved(proof) if proof.origin == ApprovalOrigin::Remote && desktop_only_tool(call.tool) => return Err(GateError::DesktopOnly),
                 Grant::Approved(_) => {}
             }
         }
@@ -506,8 +527,9 @@ fn approval_surfaces() -> std::sync::MutexGuard<'static, HashMap<String, String>
 /// `decision == "allowed"` is an auto grant. Any other executing decision is an approval.
 ///
 /// An approval counts as desktop only when the approver recorded the Mac (`DESKTOP`).
-/// Signed phone approvals are tracked as [`ApprovalOrigin::SignedPhone`] and never satisfy
-/// [`desktop_only`] gating. A missing record does not count as desktop either.
+/// Signed phone approvals are tracked as [`ApprovalOrigin::SignedPhone`]; they satisfy other
+/// desktop-only gating but never [`requires_mac_desktop_approval`]. A missing record never counts
+/// as the Mac.
 pub fn token_for_execution(policy: &Policy, narrowing: Option<&Narrowing>, call: &Call<'_>, args: &Value, ctx: &ToolCtx, decision: &str, approval_id: Option<&str>) -> Result<Option<ApprovedToken>, GateError> {
     // Taken for every approved call, so it never stands in for a later one.
     let recorded = if decision == "allowed" { None } else { take_approval_surface(&ctx.session_id) };
@@ -526,9 +548,7 @@ pub fn token_for_execution(policy: &Policy, narrowing: Option<&Narrowing>, call:
     let origin = match recorded.as_deref() {
         Some(DESKTOP) => ApprovalOrigin::Desktop,
         Some(SIGNED_CLEAN | SIGNED_TAINTED) => ApprovalOrigin::SignedPhone,
-        Some(_) => ApprovalOrigin::Remote,
-        None if surface == DESKTOP => ApprovalOrigin::Desktop,
-        None => ApprovalOrigin::Remote,
+        Some(_) | None => ApprovalOrigin::Remote,
     };
     let proof = CapabilityGate::bind(&id, &hash, &surface, &nonce, now_ts() + APPROVAL_TTL_SECS, tainted, origin)?;
     CapabilityGate::mint(policy, call, args, ctx, kind, &target, Grant::Approved(&proof), narrowing).map(Some)
@@ -703,8 +723,8 @@ mod tests {
             note_approval_surface(&ctx.session_id, signed_on_phone(tainted));
             assert_eq!(changed_since_signed(&ctx), tainted, "the conversation is clean");
             assert!(
-                matches!(token_for_execution(&policy, None, &call, &args, &ctx, "approved", None), Err(GateError::DesktopOnly)),
-                "a signed phone approval must never satisfy a desktop-only action (tainted={tainted})"
+                token_for_execution(&policy, None, &call, &args, &ctx, "approved", None).is_ok(),
+                "a paired phone's signed yes may allow a privileged command (tainted={tainted})"
             );
         }
         // Non-desktop-only calls still accept a signed phone approval.
@@ -769,6 +789,40 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_missing_approval_record_never_counts_as_the_mac() {
+        use crate::agent::Session;
+        let policy = policy(Mode::Yolo);
+        let mut ctx = test_ctx(false);
+        ctx.session_id = Session::create(&ctx.store, "desk").unwrap().id;
+        assert_eq!(session_surface(&ctx), "desktop");
+        // computer_act is desktop-only by tool, and not high-risk here.
+        let args = serde_json::json!({"action": "click", "x": 10, "y": 10});
+        let c = call("computer_act", "click", Effect::ExternalWrite);
+        assert!(desktop_only("computer_act", Effect::ExternalWrite));
+        assert!(!Effect::ExternalWrite.high());
+        // A conversation grant records no approver: refused, even in a desktop conversation.
+        let missing = token_for_execution(&policy, None, &c, &args, &ctx, "approved-for-conversation", None);
+        assert!(matches!(missing, Err(GateError::DesktopOnly)), "{missing:?}");
+        let missing_once = token_for_execution(&policy, None, &c, &args, &ctx, "approved", None);
+        assert!(matches!(missing_once, Err(GateError::DesktopOnly)), "{missing_once:?}");
+        // The same holds for adding a teammate.
+        let bot_args = serde_json::json!({"name": "Vex", "starter": "trader"});
+        let bot = call("propose_team_bot", "propose_team_bot", Effect::Privileged);
+        let missing_bot = token_for_execution(&policy, None, &bot, &bot_args, &ctx, "approved-for-conversation", None);
+        assert!(matches!(missing_bot, Err(GateError::DesktopOnly)), "{missing_bot:?}");
+        // A yes recorded at the Mac allows both.
+        note_approval_surface(&ctx.session_id, DESKTOP);
+        assert!(token_for_execution(&policy, None, &c, &args, &ctx, "approved", None).is_ok());
+        note_approval_surface(&ctx.session_id, DESKTOP);
+        assert!(token_for_execution(&policy, None, &bot, &bot_args, &ctx, "approved", None).is_ok());
+        // A paired phone's signed yes allows computer control, but never adding a teammate.
+        note_approval_surface(&ctx.session_id, signed_on_phone(false));
+        assert!(token_for_execution(&policy, None, &c, &args, &ctx, "approved", None).is_ok());
+        note_approval_surface(&ctx.session_id, signed_on_phone(false));
+        assert!(matches!(token_for_execution(&policy, None, &bot, &bot_args, &ctx, "approved", None), Err(GateError::DesktopOnly)));
     }
 
     #[test]
