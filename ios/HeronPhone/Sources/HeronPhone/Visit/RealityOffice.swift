@@ -128,7 +128,7 @@ enum RealityOffice {
     static func heroDesk() -> Entity {
         let node = Entity()
         node.name = "hero-desk"
-        node.position = SIMD3(0.18, 0, 1.66)
+        node.position = SIMD3(0.18, 0, 2.18)
         node.orientation = simd_quatf(angle: -0.18, axis: SIMD3(0, 1, 0))
         node.addChild(walnutDesk())
         if let monitor = RealityFigure.load("macbook.usdz") {
@@ -319,7 +319,7 @@ enum RealityOffice {
         let group = Entity()
         group.name = "dressing"
         if let rug = RealityFigure.load("woven_rug.usdz") {
-            rug.position = SIMD3(0.1, 0, 1.7)
+            rug.position = SIMD3(0.1, 0, 1.92)
             group.addChild(rug)
         }
         if let plant = RealityFigure.load("indoor_plant.usdz") {
