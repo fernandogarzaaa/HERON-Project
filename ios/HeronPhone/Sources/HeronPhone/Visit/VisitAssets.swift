@@ -23,6 +23,7 @@ public enum VisitAssets {
         "kloofendal_48d_partly_cloudy_puresky_1k.hdr",
         "kloofendal_48d_partly_cloudy_puresky_1k.png",
         "lakeside_window.jpg",
+        "contact_shadow.png",
         "floor_walnut_albedo.jpg",
         "floor_walnut_normal.jpg",
         "floor_walnut_roughness.jpg",

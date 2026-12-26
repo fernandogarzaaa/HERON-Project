@@ -66,7 +66,7 @@ A place whose floor is not water stands on a dry floor. Heron is no longer kept 
 The airplane button takes Heron to one of seven Mobile Office rooms, the same styles as the Mac office
 (Lakeside, Cabin, City loft, Garden room, Beach house, Space station, Snow day), or to a dry outdoor floor:
 stone terrace, oak deck, ceramic plaza, lawn, sand court or snow field. The lake stays one choice away.
-The room is drawn with RealityKit from bundled sculpted USDZ models and PBR maps, lit by a sunlit daylight HDRI, with warm bloom and ACES tone mapping. Heron breathes, blinks, and looks toward taps.
+The room is drawn with RealityKit from bundled sculpted USDZ models and PBR maps, lit by a sunlit daylight HDRI, with warm bloom and ACES tone mapping. The USDZ files are meter-scaled and 64-byte aligned so RealityKit can draw them, and a native heron stands in if a file cannot load. Heron breathes, blinks, and looks toward taps.
 Stay here keeps the room or floor and closes the panel. Closing Travel keeps the place that was showing.
 The choice is kept on the phone for that computer.
 

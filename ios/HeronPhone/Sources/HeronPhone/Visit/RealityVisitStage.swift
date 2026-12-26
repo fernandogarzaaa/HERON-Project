@@ -43,8 +43,8 @@ final class RealityVisitCanvas: UIView {
     private let post = VisitPostProcess()
     private let acting = VisitActing()
     private var update: Cancellable?
-    private var eye = SIMD3<Float>(1.85, 1.68, 6.15)
-    private var aim = SIMD3<Float>(0.05, 0.92, 2.15)
+    private var eye = SIMD3<Float>(0.62, 1.46, 3.45)
+    private var aim = SIMD3<Float>(0.02, 0.98, 1.28)
     private var closeUp = false
     private var motes: [ModelEntity] = []
 
@@ -102,7 +102,7 @@ final class RealityVisitCanvas: UIView {
             if let floor = VisitCatalog.outdoor(visit.id) { root.addChild(RealityOutdoors.floor(floor, night: night)) }
         }
         figure = RealityFigure.make(wardrobe)
-        figure.position = visit.kind == .office ? SIMD3(0.05, 0, 2.15) : SIMD3(0, 0, 0.55)
+        figure.position = visit.kind == .office ? SIMD3(0.02, 0, 1.28) : SIMD3(0, 0, 0.35)
         figure.orientation = simd_quatf(angle: visit.kind == .office ? -0.42 : -0.28, axis: SIMD3(0, 1, 0))
         root.addChild(figure)
         acting.bind(figure)

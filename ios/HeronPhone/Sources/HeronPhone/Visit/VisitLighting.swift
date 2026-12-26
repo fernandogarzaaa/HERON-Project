@@ -33,15 +33,19 @@ enum VisitLighting {
     }
 
     static func camera(visit: VisitPlace, typing: Bool, sheet: Bool, closeUp: Bool) -> (eye: SIMD3<Float>, aim: SIMD3<Float>, fov: Float) {
-        let stand = visit.kind == .office ? SIMD3<Float>(0.05, 0, 2.15) : SIMD3<Float>(0, 0, 0.55)
-        let fov: Float = visit.kind == .office ? 40 : 36
+        let stand = visit.kind == .office ? SIMD3<Float>(0.02, 0, 1.28) : SIMD3<Float>(0, 0, 0.35)
+        let fov: Float = visit.kind == .office ? 38 : 34
         if typing {
-            return (visit.kind == .office ? SIMD3(1.05, 1.58, 4.9) : SIMD3(0.75, 1.4, 3.7), SIMD3(stand.x, 1.22, stand.z), fov)
+            return (visit.kind == .office ? SIMD3(0.42, 1.52, 3.15) : SIMD3(0.28, 1.42, 2.55), SIMD3(stand.x, 1.18, stand.z), fov)
         }
-        if closeUp || sheet {
-            return (visit.kind == .office ? SIMD3(0.85, 1.48, 4.15) : SIMD3(0.55, 1.38, 3.35), SIMD3(stand.x, sheet ? 0.55 : 1.05, stand.z), fov - 4)
+        if sheet {
+            // Aim below the chest so the room and Heron sit in the upper half, above the Travel sheet.
+            return (visit.kind == .office ? SIMD3(0.38, 1.62, 3.05) : SIMD3(0.22, 1.52, 2.45), SIMD3(stand.x, 0.62, stand.z), fov - 2)
         }
-        return (visit.kind == .office ? SIMD3(1.85, 1.68, 6.15) : SIMD3(1.15, 1.58, 4.85), SIMD3(stand.x, 0.92, stand.z), fov)
+        if closeUp {
+            return (visit.kind == .office ? SIMD3(0.36, 1.38, 2.85) : SIMD3(0.22, 1.32, 2.35), SIMD3(stand.x, 1.02, stand.z), fov - 4)
+        }
+        return (visit.kind == .office ? SIMD3(0.62, 1.46, 3.45) : SIMD3(0.38, 1.38, 2.85), SIMD3(stand.x, 0.98, stand.z), fov)
     }
 }
 #endif

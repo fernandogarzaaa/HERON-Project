@@ -122,7 +122,7 @@ def sphere(radius: float, stacks: int, slices: int, scale=(1, 1, 1), center=(0, 
         for j in range(slices):
             a = i * (slices + 1) + j
             b = a + slices + 1
-            faces += [(a, b, a + 1), (a + 1, b, b + 1)]
+            faces += [(a, a + 1, b), (a + 1, b + 1, b)]
     return np.array(verts), np.array(norms), np.array(uvs), faces
 
 
@@ -174,9 +174,16 @@ def wing(side: float):
     return np.array(verts, np.float32), n, np.array(uvs, np.float32), faces
 
 
+def prepare_stage(stage) -> None:
+    """Meter units and Y-up. USD defaults metersPerUnit to 0.01, and RealityKit honors that."""
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+    UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+
+
 def write_mesh(stage, path, verts, norms, uvs, faces, material):
     mesh = UsdGeom.Mesh.Define(stage, path)
-    mesh.CreatePointsAttr([Gf.Vec3f(*map(float, v)) for v in verts])
+    points = [Gf.Vec3f(*map(float, v)) for v in verts]
+    mesh.CreatePointsAttr(points)
     mesh.CreateFaceVertexCountsAttr([3] * len(faces))
     mesh.CreateFaceVertexIndicesAttr([i for f in faces for i in f])
     mesh.CreateNormalsAttr([Gf.Vec3f(*map(float, n)) for n in norms])
@@ -184,6 +191,10 @@ def write_mesh(stage, path, verts, norms, uvs, faces, material):
     pv = UsdGeom.PrimvarsAPI(mesh).CreatePrimvar("st", Sdf.ValueTypeNames.TexCoord2fArray, UsdGeom.Tokens.vertex)
     pv.Set([Gf.Vec2f(float(u), float(v)) for u, v in uvs])
     mesh.CreateSubdivisionSchemeAttr("none")
+    mesh.CreateDoubleSidedAttr(True)
+    if points:
+        xs, ys, zs = zip(*[(p[0], p[1], p[2]) for p in points])
+        mesh.CreateExtentAttr([Gf.Vec3f(min(xs), min(ys), min(zs)), Gf.Vec3f(max(xs), max(ys), max(zs))])
     UsdShade.MaterialBindingAPI(mesh).Bind(material)
     return mesh
 
@@ -228,10 +239,30 @@ def make_material(stage, name, maps, folder: Path):
 def package_usdz(stage_path: Path, usdz_path: Path) -> None:
     usdc = stage_path.with_suffix(".usdc")
     stage = Usd.Stage.Open(str(stage_path))
+    prepare_stage(stage)
+    stage.GetRootLayer().Save()
     stage.Export(str(usdc))
     if usdz_path.exists():
         usdz_path.unlink()
     UsdUtils.CreateNewUsdzPackage(Sdf.AssetPath(str(usdc)), str(usdz_path))
+    assert_usdz_alignment(usdz_path)
+
+
+def assert_usdz_alignment(usdz_path: Path) -> None:
+    data = usdz_path.read_bytes()
+    offset = 0
+    while offset + 30 <= len(data) and data[offset : offset + 4] == b"PK\x03\x04":
+        method = int.from_bytes(data[offset + 8 : offset + 10], "little")
+        flag = int.from_bytes(data[offset + 6 : offset + 8], "little")
+        compressed = int.from_bytes(data[offset + 18 : offset + 22], "little")
+        name_len = int.from_bytes(data[offset + 26 : offset + 28], "little")
+        extra_len = int.from_bytes(data[offset + 28 : offset + 30], "little")
+        data_off = offset + 30 + name_len + extra_len
+        if method != 0 or data_off % 64 != 0:
+            raise RuntimeError(f"{usdz_path.name} entry at {offset} is not 64-byte ZIP_STORED aligned")
+        offset = data_off + compressed
+        if flag & 0x8:
+            offset += 16 if data[offset : offset + 4] == b"PK\x07\x08" else 12
 
 
 def compress_image(src: Path, dst: Path) -> None:
@@ -252,7 +283,7 @@ def convert_gltf(name: str, dest_name: str, emissive_mesh: str | None = None) ->
         shutil.rmtree(work)
     work.mkdir(parents=True)
     stage = Usd.Stage.CreateNew(str(work / f"{dest_name}.usda"))
-    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+    prepare_stage(stage)
     UsdGeom.Xform.Define(stage, "/Root")
     stage.SetDefaultPrim(stage.GetPrimAtPath("/Root"))
     mats = {}
@@ -327,7 +358,7 @@ def build_heron() -> None:
         "crest": feather_maps(work / "crest", (70, 92, 112), 23),
     }
     stage = Usd.Stage.CreateNew(str(work / "heron_cyber.usda"))
-    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+    prepare_stage(stage)
     UsdGeom.Xform.Define(stage, "/Root")
     stage.SetDefaultPrim(stage.GetPrimAtPath("/Root"))
     looks = {k: make_material(stage, k, v, work) for k, v in maps.items()}
@@ -384,7 +415,7 @@ def build_simple(name: str, builder) -> None:
     work.mkdir(parents=True)
     maps = builder(work)
     stage = Usd.Stage.CreateNew(str(work / f"{name}.usda"))
-    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+    prepare_stage(stage)
     UsdGeom.Xform.Define(stage, "/Root")
     stage.SetDefaultPrim(stage.GetPrimAtPath("/Root"))
     looks = {k: make_material(stage, k, v, work) for k, v in maps["maps"].items()}

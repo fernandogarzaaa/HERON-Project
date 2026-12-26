@@ -1,3 +1,4 @@
+import Foundation
 import HeronAvatar
 import HeronPlaces
 import XCTest
@@ -115,6 +116,61 @@ final class VisitTests: XCTestCase {
             XCTAssertFalse(data.isEmpty, file)
         }
         XCTAssertFalse(VisitAssets.required.contains(where: { $0.contains("cyber") || $0.contains("shanghai") || $0.contains("skyline") }))
+    }
+
+    func testBundledUsdzEntriesAreAlignedStoredAndMetered() throws {
+        let folder = try XCTUnwrap(VisitAssets.url("heron_dreamworks.usdz")).deletingLastPathComponent()
+        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).filter { $0.pathExtension == "usdz" }
+        XCTAssertGreaterThanOrEqual(files.count, 15)
+        for url in files {
+            let data = try Data(contentsOf: url)
+            let entries = try usdzEntries(data, file: url.lastPathComponent)
+            XCTAssertFalse(entries.isEmpty, url.lastPathComponent)
+            XCTAssertTrue(entries[0].name.hasSuffix(".usdc") || entries[0].name.hasSuffix(".usda"), url.lastPathComponent)
+            XCTAssertGreaterThan(entries[0].size, 256, url.lastPathComponent)
+            for entry in entries {
+                XCTAssertEqual(entry.method, 0, "\(url.lastPathComponent) \(entry.name) must be ZIP_STORED")
+                XCTAssertEqual(entry.dataOffset % 64, 0, "\(url.lastPathComponent) \(entry.name) data offset \(entry.dataOffset)")
+                XCTAssertGreaterThan(entry.size, 0, entry.name)
+            }
+            let layer = try XCTUnwrap(entries.first { $0.name.hasSuffix(".usdc") || $0.name.hasSuffix(".usda") })
+            let payload = data.subdata(in: layer.dataOffset..<(layer.dataOffset + layer.size))
+            XCTAssertNotNil(payload.range(of: Data("metersPerUnit".utf8)), "\(url.lastPathComponent) must author metersPerUnit")
+            XCTAssertGreaterThan(payload.count, 512, url.lastPathComponent)
+        }
+    }
+
+    private struct UsdzEntry {
+        var name: String
+        var method: UInt16
+        var dataOffset: Int
+        var size: Int
+    }
+
+    private func usdzEntries(_ data: Data, file: String) throws -> [UsdzEntry] {
+        var entries: [UsdzEntry] = []
+        var offset = 0
+        while offset + 30 <= data.count, data[offset] == 0x50, data[offset + 1] == 0x4b, data[offset + 2] == 0x03, data[offset + 3] == 0x04 {
+            let method = UInt16(data[offset + 8]) | UInt16(data[offset + 9]) << 8
+            let flags = UInt16(data[offset + 6]) | UInt16(data[offset + 7]) << 8
+            let size = Int(UInt32(data[offset + 18]) | UInt32(data[offset + 19]) << 8 | UInt32(data[offset + 20]) << 16 | UInt32(data[offset + 21]) << 24)
+            let nameLen = Int(UInt16(data[offset + 26]) | UInt16(data[offset + 27]) << 8)
+            let extraLen = Int(UInt16(data[offset + 28]) | UInt16(data[offset + 29]) << 8)
+            let nameStart = offset + 30
+            let dataOffset = nameStart + nameLen + extraLen
+            XCTAssertLessThanOrEqual(dataOffset + size, data.count, file)
+            let name = String(decoding: data[nameStart..<(nameStart + nameLen)], as: UTF8.self)
+            entries.append(UsdzEntry(name: name, method: method, dataOffset: dataOffset, size: size))
+            offset = dataOffset + size
+            if flags & 0x8 != 0 {
+                if offset + 4 <= data.count, data[offset] == 0x50, data[offset + 1] == 0x4b, data[offset + 2] == 0x07, data[offset + 3] == 0x08 {
+                    offset += 16
+                } else {
+                    offset += 12
+                }
+            }
+        }
+        return entries
     }
 
     func testDaylightBucketsFollowTheClock() {

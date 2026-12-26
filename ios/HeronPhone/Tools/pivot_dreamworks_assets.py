@@ -50,9 +50,14 @@ def lakeside_window() -> None:
         yy, xx = np.ogrid[:h, :w]
         mask = ((xx - cx) / rx) ** 2 + ((yy - cy) / ry) ** 2 < 1
         img[mask] = img[mask] * 0.35 + np.array([245, 248, 252]) * 0.65
-    # sun and beams
-    sun = ((np.arange(w)[None, :] - 1580) ** 2 + (np.arange(h)[:, None] - 150) ** 2) < 55 ** 2
-    img[sun] = (255, 236, 170)
+    # warm golden-hour wash and a low sun over the lake
+    img[..., 0] = np.clip(img[..., 0] * 1.08 + 18, 0, 255)
+    img[..., 1] = np.clip(img[..., 1] * 0.98 + 8, 0, 255)
+    img[..., 2] = np.clip(img[..., 2] * 0.82, 0, 255)
+    sun = ((np.arange(w)[None, :] - 1580) ** 2 + (np.arange(h)[:, None] - 150) ** 2) < 70 ** 2
+    img[sun] = (255, 228, 150)
+    glow = np.clip(1 - np.sqrt((np.arange(w)[None, :] - 1580) ** 2 + (np.arange(h)[:, None] - 150) ** 2) / 280, 0, 1)
+    img = img * (1 - glow[..., None] * 0.35) + np.array([255, 214, 140]) * (glow[..., None] * 0.35)
     for i in range(9):
         x0 = 1500 + i * 18
         for y in range(180, h):
@@ -139,7 +144,7 @@ def build_heron() -> None:
         "buckle": base.solid_maps(work / "buckle", (212, 168, 72), 28, 180, seed=35),
     }
     stage = base.Usd.Stage.CreateNew(str(work / "heron_dreamworks.usda"))
-    base.UsdGeom.SetStageUpAxis(stage, base.UsdGeom.Tokens.y)
+    base.prepare_stage(stage)
     base.UsdGeom.Xform.Define(stage, "/Root")
     stage.SetDefaultPrim(stage.GetPrimAtPath("/Root"))
     looks = {k: base.make_material(stage, k, v, work) for k, v in maps.items()}
@@ -232,6 +237,60 @@ def airplane_builder(work: Path):
     return {"maps": maps, "meshes": meshes}
 
 
+def build_macbook() -> None:
+    """Ultra-thin brushed aluminum notebook. Origin sits on the desk surface."""
+    work = WORK / "macbook"
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir(parents=True)
+    maps = {
+        "aluminum": base.solid_maps(work / "aluminum", (198, 202, 208), 42, 180, seed=91),
+        "bezel": base.solid_maps(work / "bezel", (28, 30, 34), 36, 40, seed=92),
+        "screen": base.solid_maps(work / "screen", (255, 214, 160), 18, 8, emit=(255, 196, 120), seed=93),
+        "keys": base.solid_maps(work / "keys", (46, 48, 52), 70, 20, seed=94),
+    }
+    stage = base.Usd.Stage.CreateNew(str(work / "macbook.usda"))
+    base.prepare_stage(stage)
+    base.UsdGeom.Xform.Define(stage, "/Root")
+    stage.SetDefaultPrim(stage.GetPrimAtPath("/Root"))
+    looks = {k: base.make_material(stage, k, v, work) for k, v in maps.items()}
+
+    def slab(size, center):
+        mesh = base.trimesh.creation.box(extents=size)
+        mesh.apply_translation(center)
+        verts = mesh.vertices.astype(np.float32)
+        norms = mesh.vertex_normals.astype(np.float32)
+        uvs = np.zeros((len(verts), 2), np.float32)
+        faces = [tuple(map(int, f)) for f in mesh.faces]
+        return verts, norms, uvs, faces
+
+    base.write_mesh(stage, "/Root/base", *slab((0.304, 0.011, 0.212), (0, 0.0055, 0.01)), looks["aluminum"])
+    base.write_mesh(stage, "/Root/keys", *slab((0.26, 0.002, 0.10), (0, 0.012, 0.03)), looks["keys"])
+    lid = slab((0.304, 0.196, 0.007), (0, 0.104, -0.092))
+    verts, norms, uvs, faces = lid
+    # Tip the lid back about 18 degrees around the hinge.
+    angle = math.radians(-18)
+    c, s = math.cos(angle), math.sin(angle)
+    hinge = np.array([0.0, 0.011, -0.096], np.float32)
+    spun = []
+    spun_n = []
+    for p, n in zip(verts, norms):
+        q = p - hinge
+        spun.append((q[0], q[1] * c - q[2] * s, q[1] * s + q[2] * c) + hinge)
+        spun_n.append((n[0], n[1] * c - n[2] * s, n[1] * s + n[2] * c))
+    base.write_mesh(stage, "/Root/lid", np.array(spun, np.float32), np.array(spun_n, np.float32), uvs, faces, looks["bezel"])
+    panel = slab((0.276, 0.168, 0.002), (0, 0.108, -0.086))
+    verts, norms, uvs, faces = panel
+    spun, spun_n = [], []
+    for p, n in zip(verts, norms):
+        q = p - hinge
+        spun.append((q[0], q[1] * c - q[2] * s, q[1] * s + q[2] * c) + hinge)
+        spun_n.append((n[0], n[1] * c - n[2] * s, n[1] * s + n[2] * c))
+    base.write_mesh(stage, "/Root/screen", np.array(spun, np.float32), np.array(spun_n, np.float32), uvs, faces, looks["screen"])
+    stage.GetRootLayer().Save()
+    base.package_usdz(work / "macbook.usda", OUT / "macbook.usdz")
+
+
 def pillow_builder(work: Path):
     maps = {"teal": base.solid_maps(work / "teal", (46, 132, 128), 170, 2, seed=84)}
     meshes = [("pillow", base.sphere(0.16, 16, 22, (1.3, 0.7, 0.9), (0, 0, 0)), "teal")]
@@ -243,7 +302,7 @@ def main() -> None:
     WORK.mkdir(parents=True, exist_ok=True)
     base.convert_gltf("SchoolDesk_01", "walnut_desk")
     base.convert_gltf("modern_arm_chair_01", "oak_chair")
-    base.convert_gltf("classic_laptop", "macbook")
+    build_macbook()
     base.convert_gltf("desk_lamp_arm_01", "desk_lamp", emissive_mesh="light")
     base.convert_gltf("potted_plant_04", "indoor_plant")
     build_heron()
