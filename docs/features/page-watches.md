@@ -33,7 +33,8 @@ says never chooses what Heron does. Because the job has read the page, every ste
 something waits for your approval, whatever the watch or your other settings allow.
 
 A watch runs its job at most ten times a day by itself. After that Heron only tells you, and **Run it
-now** at the watch runs the job anyway.
+now** at the watch runs the job anyway. **Run now** on a paired iPhone looks at the page first, as it
+does at the computer.
 
 If Heron itself wants to watch an address you did not give it, it asks first.
 

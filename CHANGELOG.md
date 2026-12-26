@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: "Run now" on a paired iPhone for a page watch now checks the page first, as it does at the computer. The watch's job runs only when the page calls for it ([docs/features/phone.md](docs/features/phone.md), [docs/features/page-watches.md](docs/features/page-watches.md)).
 - Ready-made jobs, and jobs and bots you can share. The new **Jobs** page (Mac app and browser) has nine jobs to start as they are, next to the tasks you showed Heron. **Share** saves a job or a bot as a file, without its account, permissions or memories; you see and change everything in it first, and Heron takes out what looks personal. A file from someone else shows every step before you add it, allows nothing, and is marked wherever it is used: Heron asks there before every change, command and message, and before it first looks in your memories, mail or other folders. See [docs/features/share.md](docs/features/share.md).
 - A command with a bare pattern such as `*.txt` asks first when the folder holds a file whose name begins with `-`. Patterns with a folder in front, such as `src/*.txt`, are unchanged.
 - A search whose option value is a bare pattern, such as `rg -e *` or `grep --regexp *`, asks first in the same case. Quoted values such as `rg -e '*.rs'` are unchanged.
