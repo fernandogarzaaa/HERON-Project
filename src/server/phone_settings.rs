@@ -184,7 +184,7 @@ mod tests {
         .await;
         let phone = mac.pair().await;
 
-        let got = phone.json("GET", "/settings", Value::Null).await;
+        let got = phone.json("GET", "/computer-settings", Value::Null).await;
         assert_eq!(got["persona"]["name"], "Heron");
         assert!(got["persona"]["max"].as_u64().unwrap_or(0) >= 500);
         assert_eq!(got["general"]["conversations_expire_after_days"], 30);
@@ -218,7 +218,7 @@ mod tests {
         let updated = phone
             .json(
                 "POST",
-                "/settings",
+                "/computer-settings",
                 json!({
                     "name": "River",
                     "personality": "Warm, direct, and concise.",
@@ -237,7 +237,7 @@ mod tests {
         assert_eq!(updated["general"]["auto_memory"], false);
 
         // Reset personality back to default.
-        let reset = phone.json("POST", "/settings", json!({"reset_personality": true})).await;
+        let reset = phone.json("POST", "/computer-settings", json!({"reset_personality": true})).await;
         assert_eq!(reset["persona"]["is_default"], true);
 
         // Reject invalid values without mutating saved config.
@@ -249,7 +249,7 @@ mod tests {
             json!({"personality": too_long_persona}),
             json!({"conversations_expire_after_days": 15}),
         ] {
-            let resp = phone.send("POST", "/settings", bad_body.clone()).await;
+            let resp = phone.send("POST", "/computer-settings", bad_body.clone()).await;
             assert_eq!(resp.status(), 400, "expected 400 for {bad_body}");
         }
 
@@ -280,7 +280,7 @@ mod tests {
             json!({"daemon_mode": true}),
             json!({"name": "OkName", "mode": "autonomous"}),
         ] {
-            let resp = phone.send("POST", "/settings", forbidden_body.clone()).await;
+            let resp = phone.send("POST", "/computer-settings", forbidden_body.clone()).await;
             assert!(
                 resp.status().is_client_error(),
                 "expected 4xx for forbidden payload {forbidden_body}, got {}",

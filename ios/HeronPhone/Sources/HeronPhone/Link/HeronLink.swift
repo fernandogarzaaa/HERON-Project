@@ -585,10 +585,10 @@ extension ComputerLink {
 
 extension ComputerLink {
     public func computerSettings() async throws -> ComputerSettings {
-        try await get(ComputerSettings.self, "/settings")
+        try await get(ComputerSettings.self, "/computer-settings")
     }
 
     public func saveComputerSettings(_ patch: ComputerSettingsPatch) async throws -> ComputerSettings {
-        try Wire.decode(ComputerSettings.self, try await call("/settings", body: JSONEncoder().encode(patch)))
+        try Wire.decode(ComputerSettings.self, try await call("/computer-settings", body: JSONEncoder().encode(patch)))
     }
 }
