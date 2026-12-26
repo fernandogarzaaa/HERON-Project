@@ -67,6 +67,8 @@ pub struct Event {
     pub attendees: Vec<(String, String)>,
 }
 
+#[path = "sources_zones.rs"]
+mod zones;
 #[path = "sources_ics.rs"]
 mod ics;
 
@@ -954,11 +956,15 @@ mod tests {
         assert_eq!(winter[0].end, Some(utc("2026-01-05 19:30")));
         let summer = parse_ics(&ics, utc("2026-07-01 00:00"));
         assert_eq!(summer[0].start, utc("2026-07-06 18:00"));
-        // A quoted zone name reads the same; a name no list knows falls back to the owner's clock.
+        // A quoted zone name reads the same; so does the name Outlook gives it.
         let quoted = feed(&["UID:2\nSUMMARY:Call\nDTSTART;TZID=\"Asia/Tokyo\":20260105T090000"]);
         assert_eq!(parse_ics(&quoted, utc("2026-01-04 00:00"))[0].start, utc("2026-01-05 00:00"));
-        let unknown = feed(&["UID:3\nSUMMARY:Call\nDTSTART;TZID=Nowhere Standard Time:20260105T090000"]);
-        assert_eq!(parse_ics(&unknown, utc("2026-01-04 00:00"))[0].start, ts("2026-01-05 09:00"));
+        let outlook = feed(&["UID:2\nSUMMARY:Call\nDTSTART;TZID=Tokyo Standard Time:20260105T090000"]);
+        assert_eq!(parse_ics(&outlook, utc("2026-01-04 00:00"))[0].start, utc("2026-01-05 00:00"));
+        // A zone nothing explains: the day is known and the hour is not, so nothing is timed by it.
+        let unknown = feed(&["UID:3\nSUMMARY:Call\nDTSTART;TZID=Nowhere Standard Time:20260105T090000\nDTEND;TZID=Nowhere Standard Time:20260105T100000"]);
+        let call = &parse_ics(&unknown, utc("2026-01-04 00:00"))[0];
+        assert_eq!((call.start, call.end, call.all_day, call.title.as_str()), (ts("2026-01-05 00:00"), None, true, "Call (09:00, time zone unknown)"));
     }
 
     #[test]

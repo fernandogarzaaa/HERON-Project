@@ -26,11 +26,21 @@ final class SpendingTests: XCTestCase {
         XCTAssertEqual(saved.unpriced, [])
     }
 
+    func test_aCommaIsReadTheWayItIsMeant() async throws {
+        let store = SettingsStore(client: PreviewCoreClient())
+        await store.load()
+        for (typed, amount) in [("1,000", 1000), ("$1,234,567.50", 1_234_567.5), ("4,50", 4.5), ("0,125", 0.125), ("0.125", 0.125)] {
+            var draft = SpendingDraft(try XCTUnwrap(store.usage?.spending))
+            draft.day = typed
+            XCTAssertEqual(try draft.change().day, amount, typed)
+        }
+    }
+
     func test_somethingElseThanAnAmountChangesNothing() async throws {
         let store = SettingsStore(client: PreviewCoreClient())
         await store.load()
         let before = try XCTUnwrap(store.usage?.spending)
-        for typed in ["ten", "-1", "1.2.3", "1e5"] {
+        for typed in ["ten", "-1", "1.2.3", "1e5", "1,00,000"] {
             var draft = SpendingDraft(before)
             draft.day = typed
             await store.saveSpending(draft)

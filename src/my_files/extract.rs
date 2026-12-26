@@ -9,7 +9,7 @@ use std::io::{Cursor, Read, Write};
 use std::time::Duration;
 
 /// Raise this when a change here gives better text, so files already read are read again.
-pub const VERSION: i64 = 1;
+pub const VERSION: i64 = 2;
 
 /// The hidden command that runs [`child_main`].
 pub const CHILD_COMMAND: &str = "read-document";
@@ -19,6 +19,8 @@ pub const MAX_TEXT_BYTES: u64 = 5_000_000;
 pub const MAX_DOCUMENT_BYTES: u64 = 40_000_000;
 /// The most text kept from one file, in characters.
 const MAX_CHARS: usize = 3_000_000;
+/// The most of a heading kept on a block, in bytes. A longer one is cut on a character boundary.
+const MAX_HEADING: usize = 256;
 /// The most an Office file may unpack to. A small file can hold gigabytes of zeros.
 const MAX_UNPACKED: u64 = 300_000_000;
 /// The most memory the reading process may use, in bytes.
@@ -140,7 +142,8 @@ pub fn read(kind: Kind, bytes: &[u8]) -> Read1 {
         .filter(|b| !b.text.trim().is_empty())
         .take_while(|b| {
             let fits = room > 0;
-            room = room.saturating_sub(b.text.len());
+            // Headings are copied onto every block, so they count toward the same budget as the text.
+            room = room.saturating_sub(b.text.len() + b.heading.len());
             fits
         })
         .collect();
@@ -225,25 +228,48 @@ fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> String {
 fn lines(text: &str, markdown: bool) -> Vec<Block> {
     let mut heading = String::new();
     let mut fenced = false;
-    text.lines()
-        .enumerate()
-        .map(|(i, line)| {
-            if markdown {
-                fenced ^= line.trim_start().starts_with("```");
-                if let Some(title) = heading_of(line).filter(|_| !fenced) {
-                    heading = title;
-                }
+    let mut room = MAX_CHARS;
+    let mut out = vec![];
+    for (i, line) in text.lines().enumerate() {
+        if markdown {
+            fenced ^= line.trim_start().starts_with("```");
+            if let Some(title) = heading_of(line).filter(|_| !fenced) {
+                heading = title;
             }
-            Block { at: At::Line(i + 1), heading: heading.clone(), text: line.trim_end().to_string() }
-        })
-        .collect()
+        }
+        let body = line.trim_end().to_string();
+        let kept = !body.trim().is_empty();
+        // Stop once the budget is gone, so a long heading is not copied onto every later line.
+        if kept && room == 0 {
+            break;
+        }
+        if kept {
+            room = room.saturating_sub(body.len() + heading.len());
+        }
+        out.push(Block { at: At::Line(i + 1), heading: heading.clone(), text: body });
+    }
+    out
 }
 
-/// The words of a Markdown heading line.
+/// The words of a Markdown heading line, shortened when they are very long.
 fn heading_of(line: &str) -> Option<String> {
     let rest = line.trim_start_matches('#');
     let level = line.len() - rest.len();
-    ((1..=6).contains(&level) && rest.starts_with(' ')).then(|| rest.trim().trim_end_matches('#').trim().to_string()).filter(|t| !t.is_empty())
+    ((1..=6).contains(&level) && rest.starts_with(' '))
+        .then(|| clip_heading(rest.trim().trim_end_matches('#').trim()))
+        .filter(|t| !t.is_empty())
+}
+
+/// Keep the start of `title`, at most [`MAX_HEADING`] bytes, on a character boundary.
+fn clip_heading(title: &str) -> String {
+    if title.len() <= MAX_HEADING {
+        return title.to_string();
+    }
+    let mut end = MAX_HEADING;
+    while end > 0 && !title.is_char_boundary(end) {
+        end -= 1;
+    }
+    title[..end].to_string()
 }
 
 fn csv(text: &str) -> Vec<Block> {
@@ -557,4 +583,28 @@ fn sheet(bytes: &[u8]) -> Read1 {
         out.extend(table(&name, rows));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_markdown_heading_keeps_extraction_bounded() {
+        let title = format!("{}é{}", "H".repeat(255), "H".repeat(8_000));
+        let mut doc = format!("# {title}\n");
+        // Short lines: without counting headings, cloned copies would pass the output budget.
+        for _ in 0..20_000 {
+            doc.push_str("word\n");
+        }
+        let blocks = read(Kind::Markdown, doc.as_bytes()).expect("a long heading still reads");
+        assert!(!blocks.is_empty());
+        assert!(blocks.iter().all(|b| b.heading.len() <= MAX_HEADING), "a heading stays within {MAX_HEADING} bytes");
+        assert!(blocks.iter().all(|b| title.starts_with(&b.heading)), "a shortened heading is a prefix of the original");
+        // 255 ASCII letters fill 255 bytes; the next letter is two bytes, so the cut stops before it.
+        assert_eq!(blocks[0].heading, "H".repeat(255));
+        let total: usize = blocks.iter().map(|b| b.heading.len() + b.text.len()).sum();
+        // The last kept block may pass the budget, as before.
+        assert!(total <= MAX_CHARS + MAX_HEADING + "word".len(), "{total}");
+    }
 }
