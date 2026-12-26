@@ -80,7 +80,7 @@ the phone's own, also when your computer is in another time zone.
 
 - **Pause** stops a job from starting by itself. "Go on with it" starts it again at its next usual time. A job
   that was switched off at the computer is switched on there.
-- **Run now** runs the job once as it runs at its usual time. What would wait for your yes then waits for it now.
+- **Run now** runs the job once as it runs at its usual time. For a page watch, Heron looks at the page first and runs the watch's job only when the page calls for it. What would wait for your yes then waits for it now.
   A job with permissions of its own, or one that uses your AI plan, first shows all of itself and takes a yes
   [with Face ID](#allowing-with-face-id). It doesn't start while Heron is paused or while the job is running, and a
   phone can start one job 3 times an hour and 20 jobs in all.

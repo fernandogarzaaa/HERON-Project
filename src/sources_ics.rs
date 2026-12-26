@@ -1,13 +1,15 @@
 //! Reading an iCalendar (ICS) feed into events.
 //!
 //! Times are read in the zone the feed gives them (`TZID=`, `Z` for UTC, or none for a time on the
-//! owner's own clock). A repeating event becomes one event per occurrence for the coming weeks,
+//! owner's own clock). When a feed names a zone that nothing explains, the hour can't be known: the event is
+//! listed for that day with the clock reading in its title, and nothing is timed by it. A repeating event becomes one event per occurrence for the coming weeks,
 //! following its rule (`FREQ`, `INTERVAL`, `BYDAY`, `BYMONTHDAY`, `BYMONTH`, `BYSETPOS`, `COUNT`,
 //! `UNTIL`), without the occurrences the feed cancelled (`EXDATE`, `STATUS:CANCELLED`) and with the
 //! ones it moved (`RECURRENCE-ID`) at their new time.
 
 use super::{organizer_email, Event, DAY};
-use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Weekday};
+use super::zones::{Zone, Zones};
+use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, Weekday};
 use std::collections::HashSet;
 
 /// How far ahead every occurrence of a repeating event is listed. Past that, up to the feed's
@@ -24,59 +26,35 @@ const MOST_DAYS: i64 = 366 * 60;
 /// gives the events found up to there.
 const MOST_DAYS_A_FEED: i64 = 400_000;
 
-#[derive(Clone, Copy)]
-enum Zone {
-    /// The owner's own clock.
-    Own,
-    Named(chrono_tz::Tz),
-}
-
-impl Zone {
-    /// The moment a clock reading in this zone means. A reading the clocks skipped that day
-    /// (they went forward) happens an hour later.
-    fn moment(self, at: NaiveDateTime) -> Option<i64> {
-        fn pick<T: TimeZone>(zone: &T, at: NaiveDateTime) -> Option<i64> {
-            zone.from_local_datetime(&at).earliest().or_else(|| zone.from_local_datetime(&(at + chrono::Duration::hours(1))).earliest()).map(|t| t.timestamp())
-        }
-        match self {
-            Zone::Own => pick(&Local, at),
-            Zone::Named(tz) => pick(&tz, at),
-        }
-    }
-
-    fn reading(self, moment: i64) -> Option<NaiveDateTime> {
-        match self {
-            Zone::Own => Local.timestamp_opt(moment, 0).single().map(|t| t.naive_local()),
-            Zone::Named(tz) => tz.timestamp_opt(moment, 0).single().map(|t| t.naive_local()),
-        }
-    }
-}
-
 struct Time {
     moment: i64,
     all_day: bool,
     /// The reading on the clock the event repeats by, and that clock.
     reading: NaiveDateTime,
     zone: Zone,
+    /// The clock reading in a zone nobody knows. The event then counts as one for the whole day.
+    unsure: Option<NaiveTime>,
 }
 
 /// One `DTSTART`-like value. `params` is the part of the property name after the first `;`.
-fn time(params: &str, value: &str) -> Option<Time> {
+fn time(params: &str, value: &str, zones: &Zones) -> Option<Time> {
     let v = value.trim();
-    let named = params.split(';').find_map(|p| p.strip_prefix("TZID=")).map(|z| z.trim_matches('"')).and_then(|z| z.parse::<chrono_tz::Tz>().ok());
-    let zone = named.map(Zone::Named).unwrap_or(Zone::Own);
     if v.len() == 8 {
         // A whole day is that day on the owner's clock, wherever the feed was made.
         let reading = NaiveDate::parse_from_str(v, "%Y%m%d").ok()?.and_time(NaiveTime::MIN);
-        return Some(Time { moment: Zone::Own.moment(reading)?, all_day: true, reading, zone: Zone::Own });
+        return Some(Time { moment: Zone::Own.moment(reading)?, all_day: true, reading, zone: Zone::Own, unsure: None });
     }
     let reading = NaiveDateTime::parse_from_str(v.trim_end_matches('Z'), "%Y%m%dT%H%M%S").ok()?;
     if v.ends_with('Z') {
         // A UTC time repeats by the owner's clock, so a weekly meeting stays at the same hour all year.
         let moment = reading.and_utc().timestamp();
-        return Some(Time { moment, all_day: false, reading: Zone::Own.reading(moment)?, zone: Zone::Own });
+        return Some(Time { moment, all_day: false, reading: Zone::Own.reading(moment)?, zone: Zone::Own, unsure: None });
     }
-    Some(Time { moment: zone.moment(reading)?, all_day: false, reading, zone })
+    let Some(zone) = zones.named(params) else {
+        let day = reading.date().and_time(NaiveTime::MIN);
+        return Some(Time { moment: Zone::Own.moment(day)?, all_day: true, reading: day, zone: Zone::Own, unsure: Some(reading.time()) });
+    };
+    Some(Time { moment: zone.moment(reading)?, all_day: false, reading, zone, unsure: None })
 }
 
 fn text(v: &str) -> String {
@@ -121,7 +99,7 @@ struct Rule {
     positions: Vec<i32>,
 }
 
-fn weekday(code: &str) -> Option<Weekday> {
+pub(super) fn weekday(code: &str) -> Option<Weekday> {
     Some(match code {
         "MO" => Weekday::Mon,
         "TU" => Weekday::Tue,
@@ -283,6 +261,7 @@ pub(super) fn parse(feed: &str, now: i64) -> Vec<Event> {
             lines.push(raw.to_string());
         }
     }
+    let zones = Zones::of(&lines);
     let mut raws: Vec<Raw> = vec![];
     let mut cur: Option<Raw> = None;
     for line in lines {
@@ -303,10 +282,10 @@ pub(super) fn parse(feed: &str, now: i64) -> Vec<Event> {
             "UID" => e.uid = value.trim().to_string(),
             "RRULE" => e.rule = value.trim().to_string(),
             "STATUS" => e.cancelled = value.trim().eq_ignore_ascii_case("CANCELLED"),
-            "EXDATE" => e.without.extend(value.split(',').filter_map(|v| time(params, v)).map(|t| t.moment)),
-            "RECURRENCE-ID" => e.replaces = time(params, value).map(|t| t.moment),
-            "DTSTART" => e.start = time(params, value),
-            "DTEND" => e.end = time(params, value).map(|t| t.moment),
+            "EXDATE" => e.without.extend(value.split(',').filter_map(|v| time(params, v, &zones)).map(|t| t.moment)),
+            "RECURRENCE-ID" => e.replaces = time(params, value, &zones).map(|t| t.moment),
+            "DTSTART" => e.start = time(params, value, &zones),
+            "DTEND" => e.end = time(params, value, &zones).filter(|t| t.unsure.is_none()).map(|t| t.moment),
             "ORGANIZER" => e.organizer = organizer_email(value),
             "ATTENDEE" => e.attendees.push(attendee(&line)),
             _ => {}
@@ -323,7 +302,11 @@ pub(super) fn parse(feed: &str, now: i64) -> Vec<Event> {
             continue;
         }
         let length = e.end.map(|end| end - start.moment);
-        let one = |moment: i64, repeats: &str| Event { uid: e.uid.clone(), title: e.title.clone(), start: moment, end: length.map(|l| moment + l), all_day: start.all_day, location: e.location.clone(), repeats: repeats.to_string(), organizer: e.organizer.clone(), attendees: e.attendees.clone() };
+        let title = match start.unsure {
+            Some(at) => format!("{} ({}, time zone unknown)", e.title, at.format("%H:%M")),
+            None => e.title.clone(),
+        };
+        let one = |moment: i64, repeats: &str| Event { uid: e.uid.clone(), title: title.clone(), start: moment, end: length.map(|l| moment + l), all_day: start.all_day, location: e.location.clone(), repeats: repeats.to_string(), organizer: e.organizer.clone(), attendees: e.attendees.clone() };
         match rule(&e.rule, start.zone).filter(|_| e.replaces.is_none()) {
             Some(r) => {
                 let mut without: HashSet<i64> = e.without.iter().copied().collect();

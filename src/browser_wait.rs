@@ -190,13 +190,14 @@ pub fn moved_on(start: &Signals, now: &Signals) -> bool {
         && !(now.name_field && signing_in(&now.url))
 }
 
-/// The site an address belongs to: the last two parts of its host name, or an IP address as it is.
+/// The site an address belongs to: the name its owner registered (`example.co.uk`, `ada.github.io`), or an IP
+/// address as it is.
 fn site(url: &str) -> Option<String> {
     let url = url::Url::parse(url).ok()?;
     match url.host()? {
         url::Host::Domain(host) => {
-            let parts: Vec<&str> = host.rsplitn(3, '.').take(2).collect();
-            Some(parts.join("."))
+            let host = host.trim_end_matches('.');
+            Some(psl::domain_str(host).unwrap_or(host).to_string())
         }
         ip => Some(ip.to_string()),
     }
@@ -295,6 +296,11 @@ mod tests {
         // A sign-in on another site ends back where Heron was asked to go.
         let sso = Signals { password: true, asked: "https://shop.example.com/cart".into(), ..page("https://accounts.id.example/step") };
         assert!(!moved_on(&sso, &page("https://accounts.id.example/welcome")) && moved_on(&sso, &page("https://www.example.com/cart")));
+        // Strangers can share the end of a name.
+        for (asked, other, own) in [("https://shop.co.uk/cart", "https://id.co.uk/welcome", "https://www.shop.co.uk/cart"), ("https://ada.github.io/", "https://bob.github.io/home", "https://ada.github.io/home")] {
+            let start = Signals { password: true, asked: asked.into(), ..page("https://accounts.id.example/step") };
+            assert!(!moved_on(&start, &page(other)) && moved_on(&start, &page(own)), "{asked}");
+        }
     }
 
     #[tokio::test]

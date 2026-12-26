@@ -1073,7 +1073,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
         <label><input type="radio" name="mode" value="auto"><div><b>Auto</b><span>Edits files and runs commands in your folder. Asks before anything risky.</span></div></label>
         <label><input type="radio" name="mode" value="yolo"><div><b>Don't ask</b><span>Rarely asks: for secrets, and after it has read outside content. Commands stay in the sandbox.</span></div></label>
       </div>
-      <label class="field"><span>During scheduled reminders</span><select id="s-daemon"><option value="ask">Ask for approval</option><option value="readonly">Read only</option><option value="auto">Auto (files and commands without asking)</option></select><small>Nobody is there to answer, so anything that needs your OK is not done. It waits for you in Approvals.</small></label>
+      <label class="field"><span>During scheduled reminders</span><select id="s-daemon"><option value="ask">Ask for approval</option><option value="readonly">Read only</option><option value="auto">Auto (files and commands without asking)</option></select><small>Nobody is there to answer, so anything that needs your OK is not done. It waits for you on the Conversation page, under “Waiting for you”.</small></label>
       <p class="note" id="s-sandbox"></p>
       <label class="field" id="s-browser-row" style="display:flex;gap:10px;align-items:flex-start"><input id="s-browser" type="checkbox" style="width:18px;height:18px;margin-top:3px;accent-color:var(--slate)"><div><span style="margin:0">Show the browser while Heron uses it</span><small id="s-browser-note"></small></div></label>
       </section>
@@ -1463,12 +1463,14 @@ function newTurn(into = thread) {
     note(t) { turn.append(el('p', 'note', t)); prose = null; },
     ask(ev) {
       const askTitle = t => ev.bot ? askTitleOf(t).replace('Heron', ev.bot) : askTitleOf(t);
-      const box = el('div', 'ask' + (['DANGEROUS', 'sensitive'].includes(ev.risk) && !['save_automation', 'update_persona', 'save_skill'].includes(ev.tool) ? ' danger' : '')); box.setAttribute('role', 'alertdialog'); box.setAttribute('aria-label', askTitle(ev.tool));
+      const box = el('div', 'ask' + (['DANGEROUS', 'sensitive', 'sensitive-write'].includes(ev.risk) && !['save_automation', 'update_persona', 'save_skill'].includes(ev.tool) ? ' danger' : '')); box.setAttribute('role', 'alertdialog'); box.setAttribute('aria-label', askTitle(ev.tool));
       const h = el('h3', '', askTitle(ev.tool)); box.append(h);
       const standing = ['save_automation', 'update_persona', 'save_skill'].includes(ev.tool);
       if (standing) box.append(el('p', 'why', 'This changes what Heron does from now on, so it always needs your OK. Read it through before allowing.'));
       else if (ev.risk === 'DANGEROUS') box.append(el('p', 'warn', 'This could delete data, reach outside your folder, or be hard to undo.'));
       else if (ev.risk === 'sensitive') box.append(el('p', 'warn', 'This reads something that may hold passwords, keys or other secrets, and would show it to your AI model.'));
+      else if (ev.risk === 'sensitive-write') box.append(el('p', 'warn', 'This changes something protected, pays, or signs in for you. It may not be possible to undo it.'));
+      else if (ev.risk === 'outside') box.append(el('p', 'why', 'This reads a file outside your working folder.'));
       else if (ev.risk === 'external') box.append(el('p', 'why', 'This acts on a website or another app. Heron cannot undo it.'));
       else if (ev.risk === 'egress') box.append(el('p', 'why', 'This sends text Heron wrote to somewhere outside your computer. Check that nothing private is in it.'));
       if (ev.tainted) box.append(el('p', 'outside', 'Heron has read content from outside (a web page, an email or a connected app) in this conversation. Check that this is something you asked for.'));
@@ -2554,11 +2556,11 @@ async function renderOffers(box, compact) {
     const c = el('div', 'offer'); c.append(el('h3', '', (s.status === 'done' ? 'Done for you: ' : s.status === 'prepared' ? 'Prepared: ' : s.status === 'failed' ? 'Could not finish: ' : '') + s.title));
     if (s.why) c.append(el('p', 'why', s.why));
     if (s.result) { const r = el('div', 'prose'); r.innerHTML = md(s.result); c.append(r); }
-    const row = el('div', 'row');
-    if (s.status === 'new') { const go = el('button', 'btn', 'Do it'); go.onclick = async () => { const r = await answer(s.id, 'accept'); if (!r.session_id || busy) return; await openSession(r.session_id); if (current === r.session_id) send(r.prompt); }; row.append(go); }
+    const row = el('div', 'row'), err = el('p', 'fail'); err.hidden = true; err.setAttribute('role', 'alert');
+    if (s.status === 'new') { const go = el('button', 'btn', 'Do it'); go.onclick = async () => { if (busy) { say(err, 'Heron is still replying. Stop it first, or wait.'); return; } const r = await answer(s.id, 'accept'); if (!r.session_id) return; await openSession(r.session_id); if (current === r.session_id) send(r.prompt); else say(err, 'The conversation did not open. This is the job, to send yourself: ' + r.prompt); }; row.append(go); }
     if (s.session_id) { const open = el('button', 'btn' + (s.status === 'new' ? ' quiet' : ''), s.status === 'done' ? 'Review what changed' : 'Continue in a conversation'); open.onclick = async () => { await answer(s.id, 'accept'); refreshState(); openSession(s.session_id); }; row.append(open); }
     const no = el('button', 'btn quiet', s.status === 'new' ? 'Not now' : s.status === 'done' ? 'Got it' : 'Dismiss'); no.onclick = async () => { await answer(s.id, s.status === 'done' ? 'accept' : 'dismiss'); renderOffers(box, compact); refreshState(); }; row.append(no);
-    c.append(row); box.append(c);
+    c.append(row, err); box.append(c);
   }
 }
 $('#aw-pause').onchange = async e => { await api('/pause', { method: 'POST', body: { paused: e.target.checked } }); refreshState(); };
@@ -2707,7 +2709,8 @@ function renderSpending(m) {
   $('#u-money-note').textContent = `Amounts are estimates from the providers’ prices as published on ${new Date(m.prices_read + 'T12:00').toLocaleDateString([], { year: 'numeric', month: 'long', day: 'numeric' })}. Your provider’s bill is what counts, and a reply already being written is finished.` + (m.unpriced_calls ? ` ${m.unpriced_calls} ${m.unpriced_calls === 1 ? 'call' : 'calls'} this month had no known price and ${m.unpriced_calls === 1 ? 'is' : 'are'} left out.` : '');
 }
 // Empty is no limit. A comma counts as the decimal point: many people write amounts that way.
-function dollars(input) { const v = input.value.trim().replace(/^\$/, '').replace(',', '.'); if (!v) return null; if (!/^\d+(\.\d+)?$/.test(v)) { input.focus(); throw new Error('Enter an amount in dollars, such as 20 or 4.50, or leave it empty.'); } return Number(v); }
+// "1,000" is a thousand and "4,50" is four and a half: both ways of writing an amount are common.
+function dollars(input) { let v = input.value.trim().replace(/^\$/, ''); v = /^[1-9]\d{0,2}(,\d{3})+(\.\d+)?$/.test(v) ? v.replaceAll(',', '') : v.replace(',', '.'); if (!v) return null; if (!/^\d+(\.\d+)?$/.test(v)) { input.focus(); throw new Error('Enter an amount in dollars, such as 20 or 4.50, or leave it empty.'); } return Number(v); }
 $('#u-money').onsubmit = async e => { e.preventDefault(); const err = $('#u-money-err'), saved = $('#u-money-saved'); say(err, ''); saved.textContent = '';
   try {
     const body = { day: dollars($('#u-usd-day')), month: dollars($('#u-usd-month')), bots: {}, prices: {} }, typed = {};

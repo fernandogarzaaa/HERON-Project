@@ -40,11 +40,13 @@ final class Runtime {
                     ComputerUseApp.coreChanged(endpoint)
                     VMHost.shared.coreChanged(endpoint)
                     model.coreStatus = .running
+                    Task { await model.coreAnswers() }
                 case .restarted(let endpoint):
                     ShortcutBridge.remember(endpoint)
                     ComputerUseApp.coreChanged(endpoint)
                     VMHost.shared.coreChanged(endpoint)
                     model.coreStatus = .restarted; model.dismissedRestartBanner = false
+                    Task { await model.coreAnswers() }
                     model.chat.coreWentAway()
                     model.quick.chat.coreWentAway()
                 case .stopped(let details):
