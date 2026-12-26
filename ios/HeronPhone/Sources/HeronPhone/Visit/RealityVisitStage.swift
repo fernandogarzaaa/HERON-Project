@@ -11,13 +11,14 @@ struct RealityVisitStage: UIViewRepresentable {
     let wardrobe: StageWardrobe
     let night: Bool
     let still: Bool
+    var typing = false
 
     func makeUIView(context: Context) -> RealityVisitCanvas {
-        RealityVisitCanvas(visit: visit, wardrobe: wardrobe, night: night, still: still)
+        RealityVisitCanvas(visit: visit, wardrobe: wardrobe, night: night, still: still, typing: typing)
     }
 
     func updateUIView(_ view: RealityVisitCanvas, context: Context) {
-        view.show(visit: visit, wardrobe: wardrobe, night: night, still: still)
+        view.show(visit: visit, wardrobe: wardrobe, night: night, still: still, typing: typing)
     }
 }
 
@@ -28,12 +29,14 @@ final class RealityVisitCanvas: UIView {
     private var wardrobe = StageWardrobe()
     private var night = false
     private var still = false
+    private var typing = false
     private let root = AnchorEntity(world: .zero)
     private var figure = Entity()
+    private var camera = Entity()
 
-    init(visit: VisitPlace, wardrobe: StageWardrobe, night: Bool, still: Bool) {
+    init(visit: VisitPlace, wardrobe: StageWardrobe, night: Bool, still: Bool, typing: Bool) {
         super.init(frame: .zero)
-        (self.visit, self.wardrobe, self.night, self.still) = (visit, wardrobe, night, still)
+        (self.visit, self.wardrobe, self.night, self.still, self.typing) = (visit, wardrobe, night, still, typing)
         view.translatesAutoresizingMaskIntoConstraints = false
         addSubview(view)
         NSLayoutConstraint.activate([
@@ -51,10 +54,11 @@ final class RealityVisitCanvas: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("RealityVisitCanvas is made in code") }
 
-    func show(visit: VisitPlace, wardrobe: StageWardrobe, night: Bool, still: Bool) {
+    func show(visit: VisitPlace, wardrobe: StageWardrobe, night: Bool, still: Bool, typing: Bool) {
         let changed = visit != self.visit || wardrobe != self.wardrobe || night != self.night
-        (self.visit, self.wardrobe, self.night, self.still) = (visit, wardrobe, night, still)
-        if changed { rebuild() }
+        let typed = typing != self.typing
+        (self.visit, self.wardrobe, self.night, self.still, self.typing) = (visit, wardrobe, night, still, typing)
+        if changed { rebuild() } else if typed { frameCamera() }
         figure.components[BreathingComponent.self] = still ? nil : BreathingComponent()
     }
 
@@ -72,8 +76,15 @@ final class RealityVisitCanvas: UIView {
         figure = RealityFigure.make(wardrobe)
         figure.position = visit.kind == .office ? SIMD3(0.2, 0, 1.6) : SIMD3(0, 0, 0.4)
         root.addChild(figure)
-        root.addChild(RealityLights.camera(for: visit))
+        camera = RealityLights.camera(for: visit, typing: typing)
+        root.addChild(camera)
         if !still { figure.components.set(BreathingComponent()) }
+    }
+
+    private func frameCamera() {
+        camera.removeFromParent()
+        camera = RealityLights.camera(for: visit, typing: typing)
+        root.addChild(camera)
     }
 }
 
@@ -99,11 +110,15 @@ enum RealityLights {
         return group
     }
 
-    static func camera(for visit: VisitPlace) -> Entity {
+    static func camera(for visit: VisitPlace, typing: Bool) -> Entity {
         let camera = PerspectiveCamera()
         camera.camera.fieldOfViewInDegrees = visit.kind == .office ? 42 : 36
-        let eye: SIMD3<Float> = visit.kind == .office ? SIMD3(0.4, 2.15, 7.4) : SIMD3(0.15, 1.85, 5.6)
-        camera.look(at: SIMD3(0, 0.85, 0.4), from: eye, relativeTo: nil)
+        let eye: SIMD3<Float> = if typing {
+            visit.kind == .office ? SIMD3(0.25, 1.72, 5.4) : SIMD3(0.08, 1.48, 4.1)
+        } else {
+            visit.kind == .office ? SIMD3(0.4, 2.15, 7.4) : SIMD3(0.15, 1.85, 5.6)
+        }
+        camera.look(at: SIMD3(0, typing ? 1.15 : 0.85, 0.4), from: eye, relativeTo: nil)
         return camera
     }
 }

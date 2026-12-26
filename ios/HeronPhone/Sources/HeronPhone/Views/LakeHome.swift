@@ -118,13 +118,13 @@ struct LakeHome: View {
                 .allowsHitTesting(!shownVisit.usesReality)
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0; aim() }
             if shownVisit.usesReality {
-                RealityVisitStage(visit: shownVisit, wardrobe: shownWardrobe, night: isDark, still: still)
+                RealityVisitStage(visit: shownVisit, wardrobe: shownWardrobe, night: isDark, still: still, typing: typing)
                     .ignoresSafeArea()
                     .transition(.opacity)
             }
             if !inCall {
-                if panel == nil { marks } else if let circle { tags(circle) }
-                if panel == nil { sails }
+                if panel == nil, LakeKeyboard.showsMarks(typing: typing) { marks } else if let circle { tags(circle) }
+                if panel == nil, LakeKeyboard.showsMarks(typing: typing) { sails }
                 bubble
                 foot
                 hud.frame(maxHeight: .infinity, alignment: .top)
@@ -136,6 +136,7 @@ struct LakeHome: View {
         }
         .foregroundStyle(Look.ink)
         .preferredColorScheme(isDark ? .dark : .light)
+        .animation(still ? nil : .easeInOut(duration: 0.28), value: typing)
         .onAppear(perform: open)
         .task {
             try? await Task.sleep(for: .seconds(1.5))
@@ -167,7 +168,10 @@ struct LakeHome: View {
             if let note, !call.isOn { model.problem = note }
         }
         .onChange(of: model.catches, initial: true) { next() }
-        .onChange(of: typing) { next() }
+        .onChange(of: typing) {
+            next()
+            aim()
+        }
         .onChange(of: call.agent) { aim() }
         .onChange(of: page) {
             world?.isCovered = page != nil
@@ -309,31 +313,36 @@ struct LakeHome: View {
     /// Points the camera at whoever it is about, in the part of the screen that is free.
     private func aim() {
         guard let world, size.height > 0 else { return }
-        if inCall { world.face(call.agent, free: size.height * 0.8) } else if let focus { world.look(at: focus, free: max(140, foothold.top + 14)) } else if circle != nil { world.lookAtCircle(free: max(140, foothold.top + 24)) } else if panel == .place || panel == .newBot { world.lookAtAll(free: max(140, foothold.top + 24)) } else { world.lookAtAll() }
+        let free = LakeKeyboard.free(screen: size.height, foothold: foothold.top)
+        if inCall { world.face(call.agent, free: size.height * 0.8) } else if LakeKeyboard.framesHeron(typing: typing, panelOpen: panel != nil, inCall: inCall) { world.lookWhileTyping(free: free) } else if let focus { world.look(at: focus, free: free) } else if circle != nil { world.lookAtCircle(free: max(140, foothold.top + 24)) } else if panel == .place || panel == .newBot { world.lookAtAll(free: max(140, foothold.top + 24)) } else { world.lookAtAll() }
         world.isStale = true
     }
 
     private func tapped(_ who: String?) {
         guard !inCall else { return }
-        typing = false
-        guard let who else {
+        switch LakeKeyboard.tap(who: who, typing: typing) {
+        case .dismissKeyboard:
+            typing = false
+            return
+        case .background:
             if let panel, case .bot = panel { close() }
             return
+        case .character(let who):
+            Buzz.tap()
+            if let id = LakeBoat.page(who) { return openPages(id) }
+            if panel == .gather {
+                // A tap on someone who came sends them home again.
+                return picked.removeAll { $0 == who }
+            }
+            if let team {
+                let name = team.members.first { $0.character == who }?.name
+                called = called == name ? nil : name
+                if name != nil { world?.greet(who) }
+                return
+            }
+            if focus == who { return hello(who) }
+            visit(who)
         }
-        Buzz.tap()
-        if let id = LakeBoat.page(who) { return openPages(id) }
-        if panel == .gather {
-            // A tap on someone who came sends them home again.
-            return picked.removeAll { $0 == who }
-        }
-        if let team {
-            let name = team.members.first { $0.character == who }?.name
-            called = called == name ? nil : name
-            if name != nil { world?.greet(who) }
-            return
-        }
-        if focus == who { return hello(who) }
-        visit(who)
     }
 
     private static let ready = "Your page is ready. Tap to open it."

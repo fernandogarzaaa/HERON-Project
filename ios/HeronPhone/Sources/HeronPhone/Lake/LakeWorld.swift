@@ -447,6 +447,11 @@ final class LakeWorld {
     /// At the bots of one chat, in the top `free` points of the screen.
     func lookAtCircle(free: CGFloat) { aim = Aim(y: 1.75, wide: 5.3, free: Float(free)) }
 
+    /// Heron, framed in the part of the screen the keyboard leaves free.
+    func lookWhileTyping(free: CGFloat) {
+        aim = Aim(x: 0, y: 1.38, z: 0, tall: 2.7, wide: 1.55, turn: -0.04, free: Float(free))
+    }
+
     /// At one character, in the top `free` points of the screen.
     func look(at id: String, free: CGFloat) {
         if let at = place(id), at.y < -6, abs(at.x) < 1 {
