@@ -42,12 +42,12 @@ final class VisitActing {
         blink = blink > 0 ? max(0, blink - dt * 8) : (sin(time * 0.7) > 0.985 ? 1 : 0)
         hopVel += (-hop * 28 - hopVel * 8) * dt
         hop += hopVel * dt
-        let breath = 1 + sin(time * 2.1) * 0.018
+        let breath: Float = 1 + sin(time * 2.1) * 0.018
         figure.scale = SIMD3(1 / breath, breath, 1 / breath)
         figure.position.y = max(0, hop) * 0.12
 
-        let headYaw = look.x * 0.35 + (typing ? 0.08 : 0)
-        let lean = typing ? 0.12 : 0
+        let headYaw: Float = look.x * 0.35 + (typing ? 0.08 : 0)
+        let lean: Float = typing ? 0.12 : 0
         trail.step(headYaw: headYaw, hop: hop, dt: dt)
 
         if let head = figure.findEntity(named: "head") {
@@ -57,13 +57,13 @@ final class VisitActing {
         if let neck = figure.findEntity(named: "neck") {
             neck.orientation = simd_quatf(angle: lean * 0.6, axis: SIMD3(1, 0, 0))
         }
-        let brow = typing ? 0.12 : 0.04 * sin(time * 1.3)
+        let brow: Float = typing ? 0.12 : 0.04 * sin(time * 1.3)
         figure.findEntity(named: "browL")?.orientation = simd_quatf(angle: -brow, axis: SIMD3(0, 0, 1))
         figure.findEntity(named: "browR")?.orientation = simd_quatf(angle: brow, axis: SIMD3(0, 0, 1))
         let eyeScale = SIMD3<Float>(1, max(0.08, 1 - blink), 1)
         figure.findEntity(named: "eyeL")?.scale = eyeScale
         figure.findEntity(named: "eyeR")?.scale = eyeScale
-        let open = VisitVoice.amplitude * 0.18
+        let open: Float = VisitVoice.amplitude * 0.18
         figure.findEntity(named: "beakLower")?.orientation = simd_quatf(angle: open, axis: SIMD3(1, 0, 0))
         figure.findEntity(named: "crest")?.orientation = simd_quatf(angle: trail.crest.value, axis: SIMD3(0, 0, 1))
         figure.findEntity(named: "scarfTail")?.orientation = simd_quatf(angle: trail.scarf.value, axis: SIMD3(1, 0, 0))
