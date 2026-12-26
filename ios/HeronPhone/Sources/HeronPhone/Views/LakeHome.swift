@@ -539,7 +539,7 @@ struct LakeHome: View {
             let here = Set(world?.here ?? []), placed = bots.filter { here.contains($0.id) }.map { Placed(bot: $0, at: markPoint($0.id, up: 1.55)) }
             if shownVisit.usesReality {
                 VStack(spacing: 0) {
-                    Color.clear.frame(height: 58)
+                    Color.clear.frame(height: 112)
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             Group { if model.needs(of: "heron").isEmpty { mark("Heron", "heron", nil) } else { waits("Heron", "heron") } }
@@ -596,7 +596,7 @@ struct LakeHome: View {
         LakePaced(world: world, still: still) {
             if shownVisit.usesReality {
                 VStack(spacing: 0) {
-                    Color.clear.frame(height: 58)
+                    Color.clear.frame(height: 112)
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             ForEach(all.filter { $0.id != said?.by }) { bot in
