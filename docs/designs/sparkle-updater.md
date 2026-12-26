@@ -21,15 +21,15 @@ doesn't have to download and drag in a DMG every time. It has to work with today
 | Signing the update | `packaging/macos/sparkle-sign.sh` | On the macOS release runner it downloads the same Sparkle release's tools (SHA-256 pinned), signs the zip with `sign_update --ed-key-file -` (the key goes in on stdin), and checks the signature with the same key. |
 | Checking the signature | `packaging/macos/sparkle-verify.sh` | In the publish job, checks the signature against the public key inside the built app with OpenSSL, the same Ed25519 check an installed copy makes. This catches a secret that is not the private half of the committed public key before anything is published. |
 | Feed | `packaging/macos/sparkle-appcast.py` | Adds the release at the top of the existing appcast (or starts one), replaces an item with the same version, and keeps the newest 10. The release notes are that version's CHANGELOG section, embedded as markdown. Standard library only. |
-| Release workflow | `.github/workflows/release.yml` | Adds the zip to the release (five required files now), signs it, writes `appcast.xml` and attaches it to the release, then, once the release exists, commits the feed to the `appcast` branch. |
+| Release workflow | `.github/workflows/release.yml` | Adds the zip to the release (five required files now), signs it, writes `appcast.xml` and attaches it to the release, then, once the release exists, a job of its own commits the feed to the `appcast` branch (`packaging/macos/sparkle-feed.sh`). If only that job fails, *Re-run failed jobs* finishes the release. |
 
 ### When a key or the secret is missing
 
-Nothing fails. Each case is handled like this:
+A build without a public key works. A release without either key stops before anything is published:
 
 * **No public key** (today, CI, a local build): the app is built without `SUFeedURL`/`SUPublicEDKey`. No updater starts and no menu item appears. An ad-hoc app without a key could never accept an update anyway (see "Trust" below), so a menu item would only ever show an error.
-* **Public key but no `SPARKLE_ED_PRIVATE_KEY` secret**: the release publishes. The macOS job shows a `::warning::`, and the feed isn't changed, so installed copies simply aren't offered that release.
-* **Secret, but no public key in the app**: warning, no signing, no feed change.
+* **Public key but no `SPARKLE_ED_PRIVATE_KEY` secret**: the macOS job fails, because installed copies would never be offered that release.
+* **Secret, but no public key in the app**: the macOS job fails.
 * **Secret and public key that don't match**: `sparkle-verify.sh` fails the publish job *before* the release is created. Better a failed release than a feed of updates every installed copy rejects.
 
 CI (`ci.yml`, unchanged) runs `Build the unsigned app` with no key, so every PR checks that the framework is embedded, Sparkle's nested code is signed and the bundle verifies. The upgrade test runs too.
@@ -91,10 +91,10 @@ This section is deliberately plain about what ad-hoc signing does and doesn't gi
    ```
    You can also paste the file's contents into Settings › Secrets and variables › Actions › New repository secret. Keep a copy in a password manager, then delete `sparkle-private-key.txt`. Without a Developer ID a lost key can't be rotated (see above). To restore it on another Mac, use `./bin/generate_keys -f sparkle-private-key.txt`.
 4. **Install the first Sparkle build by hand, once.** Builds made before this PR have no updater, and builds made before step 2 have none either. The first release tagged after steps 1 to 3 is the one to download. Get its `Heron-macos-universal.dmg`, drag Heron into /Applications (replacing the old one), and open it once past Gatekeeper as described above. From then on, the app checks daily and Heron › Check for Updates… checks now.
-5. **Check the first release.** Its macOS job should print no Sparkle warning. `appcast.xml` should be among the release assets, and https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/appcast/appcast.xml should list the version. The real end-to-end test is the release after that: an installed copy should offer it and install it.
+5. **Check the first release.** `appcast.xml` should be among the release assets, and https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/appcast/appcast.xml should list the version. The real end-to-end test is the release after that: an installed copy should offer it and install it.
 
 ## What is tested and what isn't
 
-* Tested in this environment: `bash -n` on the scripts; actionlint on `release.yml`; the Info.plist substitution and removal, parsed with `plistlib`; `sparkle-verify.sh` with good, wrong-key and tampered inputs (OpenSSL 3); `sparkle-appcast.py` creating, prepending, de-duplicating and rejecting non-https URLs; the `appcast` branch plumbing against a local bare repo; the skip paths of `sparkle-sign.sh`.
+* Tested in this environment: `bash -n` on the scripts; actionlint on `release.yml`; the Info.plist substitution and removal, parsed with `plistlib`; `sparkle-verify.sh` with good, wrong-key and tampered inputs (OpenSSL 3); `sparkle-appcast.py` creating, prepending, de-duplicating and rejecting non-https URLs; the `appcast` branch plumbing against a local bare repo (`tests/release-feed-smoke.sh`); `sparkle-sign.sh` stopping when a key is missing.
 * Tested by macOS CI on the PR: the Swift build with Sparkle (`swift test`, and the universal `swift build` in `build-app.sh`), embedding and signing, `codesign --verify --deep --strict`, and the upgrade test. All of this runs in the no-key configuration.
 * Not tested: a build with a real public key, `sign_update` on a runner, the release and publish jobs (they only run on a `v*` tag), and the actual update on a Mac, including the Gatekeeper, quarantine and TCC behaviour described above.

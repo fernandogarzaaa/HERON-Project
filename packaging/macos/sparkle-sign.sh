@@ -6,8 +6,8 @@
 # Prints `signature=...` and `public_key=...` (also appended to $GITHUB_OUTPUT in GitHub Actions). The
 # public key is the one in the app's Info.plist, the key installed copies will check this archive with.
 #
-# With no SPARKLE_ED_PRIVATE_KEY, or an app built without a public key, it warns, prints empty values
-# and exits 0: the release still publishes, only without an auto-update (docs/designs/sparkle-updater.md).
+# With no SPARKLE_ED_PRIVATE_KEY, or an app built without a public key, it fails, and the release stops before
+# anything is published (docs/designs/sparkle-updater.md).
 set -euo pipefail
 
 # The Sparkle release whose sign_update is used. Keep it the release macos/HeronMac/Package.swift pins:
@@ -23,29 +23,14 @@ out() {
   echo "$1"
   if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "$1" >> "$GITHUB_OUTPUT"; fi
 }
-warn() {
-  if [ -n "${GITHUB_ACTIONS:-}" ]; then echo "::warning::$1"; else echo "warning: $1" >&2; fi
-}
-skip() {
-  warn "$1"
-  out signature=
-  out public_key=
-  exit 0
-}
-
 [ -s "$archive" ] || { echo "$archive is missing or empty" >&2; exit 1; }
 [ -f "$app/Contents/Info.plist" ] || { echo "$app/Contents/Info.plist is missing" >&2; exit 1; }
 public_key=$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$app/Contents/Info.plist" 2>/dev/null || true)
 
-if [ -z "${SPARKLE_ED_PRIVATE_KEY:-}" ]; then
-  if [ -n "$public_key" ]; then
-    skip "SPARKLE_ED_PRIVATE_KEY is not set: the Mac update is not signed and the appcast is not updated, so installed copies will not be offered this release."
-  fi
-  skip "No Sparkle keys yet (secret SPARKLE_ED_PRIVATE_KEY, packaging/macos/sparkle-public-ed-key.txt): this release has no Mac auto-update."
-fi
-if [ -z "$public_key" ]; then
-  skip "SPARKLE_ED_PRIVATE_KEY is set but the app was built without SUPublicEDKey (packaging/macos/sparkle-public-ed-key.txt is empty): not signing, because no installed copy could check the signature."
-fi
+[ -n "$public_key" ] \
+  || { echo "The app was built without SUPublicEDKey (packaging/macos/sparkle-public-ed-key.txt), so no installed copy could check the update." >&2; exit 1; }
+[ -n "${SPARKLE_ED_PRIVATE_KEY:-}" ] \
+  || { echo "SPARKLE_ED_PRIVATE_KEY is not set, so the update can't be signed and installed copies would never be offered this release." >&2; exit 1; }
 
 tools=$(mktemp -d "${TMPDIR:-/tmp}/sparkle-tools.XXXXXX")
 trap 'rm -rf "$tools"' EXIT
