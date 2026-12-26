@@ -52,10 +52,12 @@ struct SpendingDraft: Equatable {
         return amount == amount.rounded() && amount < 1e9 ? String(Int(amount)) : String(amount)
     }
 
-    /// Empty is no limit. A comma counts as the decimal point: many people write amounts that way.
+    /// Empty is no limit. "1,000" is a thousand and "4,50" is four and a half: both ways of writing an amount are common.
     private static func amount(_ typed: String) throws -> Double? {
-        var text = typed.filter { !$0.isWhitespace }.replacing(",", with: ".")
+        var text = typed.filter { !$0.isWhitespace }
         if text.hasPrefix("$") { text.removeFirst() }
+        let thousands = text.wholeMatch(of: #/[1-9][0-9]{0,2}(,[0-9]{3})+(\.[0-9]+)?/#) != nil
+        text = text.replacing(",", with: thousands ? "" : ".")
         if text.isEmpty { return nil }
         guard text.allSatisfy({ $0.isASCII && $0.isNumber || $0 == "." }), let amount = Double(text) else { throw Problem.notAnAmount }
         return amount

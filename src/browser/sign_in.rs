@@ -34,6 +34,7 @@ fn refusal(why: &str) -> String {
         "elsewhere" => Refusal::FormElsewhere.to_string(),
         "in_address" => "This form would put the password in the page's address, so Heron doesn't use it. The owner can sign in themselves (browser_handoff).".into(),
         "other_account" => "This page is asking for the password of another account than the saved login's. Nothing was typed.".into(),
+        "confirms" => "This page looks like it asks to confirm the password for something, not to sign in, so Heron didn't fill it. Nothing was typed. The owner can do that themselves (browser_handoff).".into(),
         "ignored" => "The page did not take what Heron filled in. The owner can sign in themselves (browser_handoff).".into(),
         "changed" => "The page changed while Heron was filling it in, so it stopped before signing in. Look at the page again with browser_read.".into(),
         _ => "This doesn't look like a plain sign-in form (one password, at most one name field), so Heron didn't fill it. The owner can sign in themselves (browser_handoff).".into(),
@@ -44,7 +45,7 @@ fn refusal(why: &str) -> String {
 async fn step(b: &Live, step: &str, site: &Origin, login: Option<&VaultLogin>) -> Result<Step> {
     let username = login.map(|l| l.username.expose()).unwrap_or("");
     // Only the step that types the password is given it.
-    let password = login.filter(|_| step == "password").map(|l| l.password.expose()).unwrap_or("");
+    let password = login.filter(|_| matches!(step, "password" | "second")).map(|l| l.password.expose()).unwrap_or("");
     let answer = in_own_world(b, SCRIPT, json!([step, site.as_str(), username, password])).await?;
     serde_json::from_value(answer).map_err(|_| anyhow!("the page could not be filled in"))
 }
@@ -60,7 +61,7 @@ pub(super) fn detail(a: &Value, home: &Path) -> String {
     let asked = a.get("site").and_then(|v| v.as_str()).and_then(|v| Origin::parse(v).ok());
     match (entry, asked) {
         (Some(e), Some(origin)) if e.opens_on(&origin) => format!(
-            "Sign in to {site} with \u{201c}{}\u{201d} from {}.\n\nHeron types the username and password on {origin} and presses the sign-in button, this once. It never sees the password. Whatever it does after signing in is asked about as usual.",
+            "Sign in to {site} with \u{201c}{}\u{201d} from {}.\n\nHeron types the username and password on {origin} and presses the sign-in button, this once. It leaves a page that asks to confirm the password for something else to you. It never sees the password. Whatever it does after signing in is asked about as usual.",
             e.label,
             e.vault.source()
         ),
@@ -143,7 +144,7 @@ async fn fill(b: &mut Live, state: &str, site: &Origin, login: &VaultLogin) -> R
         }
     }
     still_ours()?;
-    let done = step(b, "password", site, Some(login)).await;
+    let done = step(b, if state == "username" { "second" } else { "password" }, site, Some(login)).await;
     match done {
         Ok(s) if s.state == "pressed" => Ok(format!("Signed in on {site} with the saved login: filled it in and pressed the button. Check the page below for whether the site accepted it.")),
         Ok(s) if s.state == "filled" => Ok(format!("Filled the saved login on {site}. The page has no clear sign-in button, so it was not sent. Press it yourself.")),
@@ -162,7 +163,7 @@ async fn second_page(b: &Live, site: &Origin) -> Result<bool> {
         // The first page may still be there for a moment, with a passkey hint of its own.
         let mut waiting_for_page = true;
         // An error here is a page between two addresses.
-        if let Ok(now) = step(b, "look", site, None).await {
+        if let Ok(now) = step(b, "next", site, None).await {
             match (now.state.as_str(), now.why.as_str()) {
                 ("password", _) => return Ok(true),
                 ("refused", "moved") => {

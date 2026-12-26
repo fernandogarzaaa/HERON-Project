@@ -46,7 +46,8 @@ struct MemoryReviewView: View {
         .task { await store.start() }
         .confirmationDialog("Confirm \(store.waitingCount) memories?", isPresented: $confirmingAll, titleVisibility: .visible) {
             Button("Confirm all") { Task { await store.confirmAllWaiting() } }
-            Button("Cancel", role: .cancel) {}
+            // Return cancels.
+            Button("Cancel", role: .cancel) {}.keyboardShortcut(.defaultAction)
         } message: {
             Text(MemoryReviewCopy.confirmAllMessage(outside: store.waitingOutsideCount))
         }

@@ -2186,13 +2186,17 @@ impl App {
     pub async fn run_now(&self, id: i64) -> Result<()> {
         // For a page watch, "now" means looking at the page now.
         if self.store.get_schedule(id).is_some_and(|job| job.cron.starts_with(crate::page_watch::PREFIX)) {
-            return self.check_page_now(id).await;
+            return self.check_page_now(id, true).await;
         }
         self.start_job(id, None, true).await
     }
 
     /// Run a job right now for a paired phone. `attended` only when the owner signed for this run.
     pub(crate) async fn run_for_phone(&self, id: i64, attended: bool) -> Result<()> {
+        // For a page watch, "now" means looking at the page now, as at the computer.
+        if self.store.get_schedule(id).is_some_and(|job| job.cron.starts_with(crate::page_watch::PREFIX)) {
+            return self.check_page_now(id, attended).await;
+        }
         self.start_job(id, None, attended).await
     }
 

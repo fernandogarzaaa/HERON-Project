@@ -17,7 +17,8 @@ text, such as the terminal or a chat app, the sources are listed below the answe
 
 PDF, Word (`.docx`), OpenDocument text and spreadsheets, PowerPoint (`.pptx`), Excel (`.xlsx`,
 `.xls`), web pages, CSV, Markdown and plain text. Heron looks for changes when it syncs your other
-sources, and checks a file again just before it uses a passage from it.
+sources, and checks a file again just before it uses a passage from it. A heading longer than 256
+bytes is shortened. The text and headings kept from one file stay within a fixed size.
 
 It does not read scans and pictures (there is no text in them), files locked with a password, files
 that are in iCloud and not on the Mac, and Pages, Numbers, Keynote and older Word files. The screen

@@ -135,7 +135,7 @@ pub(super) async fn add_page_watch(State(st): super::S, Json(b): Json<Value>) ->
     // The first look sets what later ones are compared with.
     let app = st.app.clone();
     tokio::spawn(async move {
-        let _ = app.check_page_now(id).await;
+        let _ = app.check_page_now(id, true).await;
     });
     Ok(Json(json!({"id": id})))
 }

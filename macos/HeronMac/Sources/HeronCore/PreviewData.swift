@@ -203,6 +203,7 @@ struct PreviewData {
     /// When set, the next `connectSource` or `disconnectSource` throws it (a test hook).
     var sourceFailure: CoreError?
     var settingsFailure: CoreError?
+    var stateFailure: CoreError?
     /// `GET /api/oauth`. Both providers have no accounts and are configured in the sample.
     var oauth: [OAuthProviderStatus] = [
         OAuthProviderStatus(provider: .google),

@@ -233,7 +233,7 @@ struct AgentLinkConsentView: View {
             HStack {
                 Spacer()
                 Button("Cancel", action: onCancel).buttonStyle(HButtonStyle(.secondary)).keyboardShortcut(.cancelAction)
-                Button("Continue", action: onContinue).buttonStyle(HButtonStyle(.primary)).keyboardShortcut(.defaultAction)
+                Button("Continue", action: onContinue).buttonStyle(HButtonStyle(.primary))
             }
         }
         .padding(Spacing.s6)

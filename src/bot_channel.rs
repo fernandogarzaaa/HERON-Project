@@ -1252,6 +1252,10 @@ pub async fn tls_stream(host: &str, port: u16) -> Result<Box<dyn Io>> {
     Ok(Box::new(stream))
 }
 
+/// How long a bot socket may take to open: TCP connect, TLS, and the WebSocket handshake together.
+/// A peer that accepts and then goes silent would otherwise hold the connection with no end.
+const SOCKET_OPEN: Duration = Duration::from_secs(20);
+
 /// Open a WebSocket. `wss://` uses TLS; `ws://` is allowed only to this computer (tests).
 /// The URL can hold a ticket or token, so errors never repeat it.
 pub async fn open_socket(url: &str) -> Result<Socket> {
@@ -1285,6 +1289,15 @@ impl std::error::Error for SocketRefused {}
 
 /// [`open_socket`] with an `authorization` header.
 pub async fn open_socket_as(url: &str, authorization: Option<&str>) -> Result<Socket> {
+    open_socket_within(url, authorization, SOCKET_OPEN).await
+}
+
+/// Same as [`open_socket_as`], giving up after `wait` if any step of opening stalls.
+async fn open_socket_within(url: &str, authorization: Option<&str>, wait: Duration) -> Result<Socket> {
+    tokio::time::timeout(wait, connect_socket(url, authorization)).await.map_err(|_| anyhow!("the socket did not open in time"))?
+}
+
+async fn connect_socket(url: &str, authorization: Option<&str>) -> Result<Socket> {
     use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Error};
     let parsed = url::Url::parse(url).map_err(|_| anyhow!("the platform gave an unusable socket address"))?;
     let host = parsed.host_str().ok_or_else(|| anyhow!("the socket address has no host"))?.to_string();
@@ -1303,8 +1316,7 @@ pub async fn open_socket_as(url: &str, authorization: Option<&str>) -> Result<So
     if let Some(value) = authorization {
         request.headers_mut().insert("authorization", value.parse().map_err(|_| anyhow!("that key can't be sent"))?);
     }
-    let work = tokio_tungstenite::client_async(request, io);
-    let (socket, _) = tokio::time::timeout(Duration::from_secs(20), work).await.map_err(|_| anyhow!("the socket did not open in time"))?.map_err(|e| match e {
+    let (socket, _) = tokio_tungstenite::client_async(request, io).await.map_err(|e| match e {
         Error::Http(answer) => anyhow!(SocketRefused::new(answer.status().as_u16(), answer.headers())),
         _ => anyhow!("the socket handshake failed"),
     })?;
@@ -1994,6 +2006,34 @@ pub(crate) mod tests {
         let mut stranger = mail.clone();
         stranger.sender_id = "eve@example.net".into();
         assert!(!is_answerable(&store, &stranger));
+    }
+
+    /// A peer that accepts TCP and then says nothing must not hold the open forever.
+    /// `wss://` is the case that used to hang: the old 20-second limit started only after TLS.
+    #[tokio::test]
+    async fn a_silent_peer_times_out_while_the_socket_is_opening() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let held = Arc::new(Mutex::new(Vec::new()));
+        tokio::spawn({
+            let held = held.clone();
+            async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    held.lock().unwrap().push(stream);
+                }
+            }
+        });
+        let wait = Duration::from_millis(300);
+        let started = std::time::Instant::now();
+        let outcome = tokio::time::timeout(Duration::from_secs(3), open_socket_within(&format!("wss://127.0.0.1:{port}/"), None, wait)).await;
+        let opened = outcome.expect("opening the socket hung past the test wait");
+        let err = match opened {
+            Ok(_) => panic!("a silent peer must not open a socket"),
+            Err(err) => err,
+        };
+        assert!(started.elapsed() < Duration::from_secs(3), "the open took {:?}", started.elapsed());
+        assert!(err.to_string().contains("did not open in time"), "{err}");
+        let _held = held;
     }
 
     #[tokio::test]
