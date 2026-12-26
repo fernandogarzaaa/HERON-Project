@@ -19,18 +19,25 @@ public enum WebLink {
     }
 
     @MainActor static func ask(_ url: URL, opener: URLOpener) {
-        let alert = NSAlert()
-        guard let site = site(url) else {
+        guard let alert = question(url) else {
+            let alert = NSAlert()
             alert.messageText = "Heron didn't open this link."
             alert.informativeText = "It isn't a web page: \(shown(url))"
             alert.runModal()
             return
         }
+        if alert.runModal() == .alertFirstButtonReturn { opener.open(url) }
+    }
+
+    /// Asks before a web page opens; nil for any other link. Return, meant for the message box, opens nothing.
+    @MainActor static func question(_ url: URL) -> NSAlert? {
+        guard let site = site(url) else { return nil }
+        let alert = NSAlert()
         alert.messageText = "Open \(site) in your browser?"
         alert.informativeText = shown(url)
-        alert.addButton(withTitle: "Open")
-        alert.addButton(withTitle: "Cancel")
-        if alert.runModal() == .alertFirstButtonReturn { opener.open(url) }
+        alert.addButton(withTitle: "Open").keyEquivalent = ""
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        return alert
     }
 }
 

@@ -140,14 +140,14 @@ public struct RiskNoticeScreen: View {
         }
     }
 
+    /// No default button: Return must not accept the risks.
     private var footer: some View {
         HStack {
             Button("Quit Heron", action: onQuit).buttonStyle(HButtonStyle(.secondary))
             Spacer()
-            Text("Heron v1.0 · Research preview").font(HeronFont.sub).foregroundStyle(theme.ink3)
+            Text("Research preview").font(HeronFont.sub).foregroundStyle(theme.ink3)
             Button("Accept and continue", action: onAccept)
                 .buttonStyle(HButtonStyle(.primary)).disabled(!accepted)
-                .keyboardShortcut(.defaultAction)
         }
     }
 }
