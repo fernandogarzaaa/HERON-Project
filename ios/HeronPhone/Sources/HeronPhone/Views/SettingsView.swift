@@ -21,6 +21,16 @@ struct SettingsView: View {
             List {
                 Section { AwayNote(model: model).listRowInsets(EdgeInsets()) }.listRowBackground(Color.clear)
                 Section {
+                    NavigationLink { MacPersonaView(model: model) } label: { Label("Name & personality", systemImage: "person.text.rectangle") }
+                    NavigationLink { MacVoiceSettingsView(model: model) } label: { Label("Voice", systemImage: "waveform") }
+                    NavigationLink { MacLookSettingsView(model: model) } label: { Label("Look", systemImage: "sparkles") }
+                    NavigationLink { MacModelsView(model: model) } label: { Label("Models", systemImage: "cpu") }
+                    NavigationLink { MacGeneralView(model: model) } label: { Label("General", systemImage: "slider.horizontal.3") }
+                    NavigationLink { MacUsageView(model: model) } label: { Label("Usage", systemImage: "chart.bar") }
+                } header: { Text("Heron on your Mac") } footer: {
+                    Text("Permissions, connections, API keys, subscriptions, and VM settings stay on your Mac.")
+                }
+                Section {
                     NavigationLink { HistoryView(model: model, read: read) } label: { Label("Conversations", systemImage: "bubble.left") }
                     if !model.isDemo {
                         Button { approves = true } label: {
@@ -82,7 +92,7 @@ struct SettingsView: View {
                     Link(destination: Web.help) { Label("Get help", systemImage: "questionmark.circle") }
                 }
             }
-            .navigationTitle("Your computer").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         .modifier(Around(model: model))

@@ -25,6 +25,7 @@ mod phone_push;
 mod phones;
 mod pieces;
 mod phone_models;
+mod phone_settings;
 mod phone_team;
 mod places;
 mod signed;

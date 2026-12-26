@@ -91,6 +91,8 @@ public protocol HeronLink: Sendable {
     func setQuietHours(from: String?, to: String?) async throws -> QuietHours
     func askRules() async throws -> AskRules
     func add(_ rule: NewRule) async throws -> AskRules
+    func computerSettings() async throws -> ComputerSettings
+    func saveComputerSettings(_ patch: ComputerSettingsPatch) async throws -> ComputerSettings
     /// Say how to notify this phone, or with nil that it takes no notifications.
     func notify(at address: PushAddress?) async throws
     /// Say how to keep this phone's Lock Screen card up to date, or with nil that there is none.
@@ -115,6 +117,8 @@ public extension HeronLink {
     func setQuietHours(from: String?, to: String?) async throws -> QuietHours { throw LinkError.tooOld }
     func askRules() async throws -> AskRules { throw LinkError.tooOld }
     func add(_ rule: NewRule) async throws -> AskRules { throw LinkError.tooOld }
+    func computerSettings() async throws -> ComputerSettings { throw LinkError.tooOld }
+    func saveComputerSettings(_ patch: ComputerSettingsPatch) async throws -> ComputerSettings { throw LinkError.tooOld }
     func follow(card: CardAddress?) async throws {}
     func report(_ answer: PhoneAnswer) async throws {}
     func start(_ job: PlaceJob) async throws { _ = try await send(Outgoing(job.words, agent: job.agent == "heron" ? nil : job.agent)) }
@@ -574,5 +578,17 @@ extension ComputerLink {
         case .mentions(let word): ["mentions": word]
         }
         return try Wire.decode(AskRules.self, try await call("/ask-rules", body: JSONEncoder().encode(body)))
+    }
+}
+
+// MARK: Safe Mac settings mirror
+
+extension ComputerLink {
+    public func computerSettings() async throws -> ComputerSettings {
+        try await get(ComputerSettings.self, "/settings")
+    }
+
+    public func saveComputerSettings(_ patch: ComputerSettingsPatch) async throws -> ComputerSettings {
+        try Wire.decode(ComputerSettings.self, try await call("/settings", body: JSONEncoder().encode(patch)))
     }
 }
