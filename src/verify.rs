@@ -31,18 +31,25 @@ fn last_pass_key(session_id: &str) -> String {
     format!("verify_pass:{session_id}")
 }
 
+/// A receipt belongs to this turn only when it is for the current check and was written at or after the turn started.
+fn this_turn<'a>(receipt: Option<&'a done_check::Receipt>, check: &done_check::Check, turn_start: i64) -> Option<&'a done_check::Receipt> {
+    receipt.filter(|r| r.at >= turn_start && r.command == check.command)
+}
+
 /// Look at a finished turn. `work` is true when the turn changed something a check could find fault with.
-pub fn after_turn(store: &Store, session_id: &str, reply: &str, work: bool, tainted: bool) -> Verdict {
+/// `turn_start` is when this turn began, so a receipt from an earlier turn cannot pass or fail this one.
+pub fn after_turn(store: &Store, session_id: &str, reply: &str, work: bool, tainted: bool, turn_start: i64) -> Verdict {
     if reply.trim().is_empty() {
         return Verdict::fail("empty_reply", "The turn ended with no reply.");
     }
 
     let chosen = done_check::chosen(store, session_id);
-    let receipt = done_check::last(store, session_id);
+    let last = done_check::last(store, session_id);
+    let receipt = chosen.as_ref().and_then(|check| this_turn(last.as_ref(), check, turn_start));
 
     if work {
         if let Some(check) = &chosen {
-            match &receipt {
+            match receipt {
                 None => return Verdict::fail("unverified", format!("Work changed, but `{}` was not run.", check.command)),
                 Some(r) if r.outcome == Outcome::Failed => {
                     let previous = store.kv_get(&last_pass_key(session_id));
@@ -62,7 +69,7 @@ pub fn after_turn(store: &Store, session_id: &str, reply: &str, work: bool, tain
         }
     }
 
-    if let Some(r) = &receipt {
+    if let Some(r) = receipt {
         if r.outcome == Outcome::Passed && !reply.contains("Checked:") && work {
             return Verdict::fail("unverified", "The check passed, but the reply does not say so.");
         }
@@ -109,14 +116,14 @@ mod tests {
     #[test]
     fn an_ordinary_answer_passes() {
         let store = store();
-        let v = after_turn(&store, "s", "Four.", false, false);
+        let v = after_turn(&store, "s", "Four.", false, false, 0);
         assert!(v.ok);
     }
 
     #[test]
     fn an_empty_reply_fails() {
         let store = store();
-        let v = after_turn(&store, "s", "  ", false, false);
+        let v = after_turn(&store, "s", "  ", false, false, 0);
         assert_eq!(v.kind, "empty_reply");
         assert!(!v.ok);
     }
@@ -125,7 +132,7 @@ mod tests {
     fn work_with_a_check_that_never_ran_is_unverified() {
         let store = store();
         done_check::set_session(&store, "s", Some(&Check::new("npm test", None).unwrap())).unwrap();
-        let v = after_turn(&store, "s", "Done.", true, false);
+        let v = after_turn(&store, "s", "Done.", true, false, 0);
         assert_eq!(v.kind, "unverified");
     }
 
@@ -134,7 +141,7 @@ mod tests {
         let store = store();
         done_check::set_session(&store, "s", Some(&Check::new("npm test", None).unwrap())).unwrap();
         done_check::note(&store, "s", &Receipt { outcome: Outcome::Failed, command: "npm test".into(), tries: 1, at: 1 });
-        let v = after_turn(&store, "s", "Done.\n\nNot done yet: `npm test` failed.", true, false);
+        let v = after_turn(&store, "s", "Done.\n\nNot done yet: `npm test` failed.", true, false, 0);
         assert_eq!(v.kind, "check_failed");
     }
 
@@ -144,7 +151,7 @@ mod tests {
         done_check::set_session(&store, "s", Some(&Check::new("npm test", None).unwrap())).unwrap();
         store.kv_set("verify_pass:s", "npm test").unwrap();
         done_check::note(&store, "s", &Receipt { outcome: Outcome::Failed, command: "npm test".into(), tries: 1, at: 2 });
-        let v = after_turn(&store, "s", "Not done yet: `npm test` failed.", true, false);
+        let v = after_turn(&store, "s", "Not done yet: `npm test` failed.", true, false, 0);
         assert_eq!(v.kind, "regressed");
     }
 
@@ -153,9 +160,38 @@ mod tests {
         let store = store();
         done_check::set_session(&store, "s", Some(&Check::new("npm test", None).unwrap())).unwrap();
         done_check::note(&store, "s", &Receipt { outcome: Outcome::Passed, command: "npm test".into(), tries: 1, at: 1 });
-        let v = after_turn(&store, "s", "Now it is.\n\nChecked: `npm test` passed.", true, false);
+        let v = after_turn(&store, "s", "Now it is.\n\nChecked: `npm test` passed.", true, false, 0);
         assert!(v.ok, "{v:?}");
         assert_eq!(store.kv_get("verify_pass:s").as_deref(), Some("npm test"));
+    }
+
+    #[test]
+    fn a_stale_passed_receipt_does_not_pass_this_turn() {
+        let store = store();
+        done_check::set_session(&store, "s", Some(&Check::new("npm test", None).unwrap())).unwrap();
+        done_check::note(&store, "s", &Receipt { outcome: Outcome::Passed, command: "npm test".into(), tries: 1, at: 5 });
+        let v = after_turn(&store, "s", "Done.", true, false, 10);
+        assert_eq!(v.kind, "unverified");
+    }
+
+    #[test]
+    fn a_stale_failed_receipt_does_not_fail_an_unrelated_turn() {
+        let store = store();
+        done_check::set_session(&store, "s", Some(&Check::new("npm test", None).unwrap())).unwrap();
+        done_check::note(&store, "s", &Receipt { outcome: Outcome::Failed, command: "npm test".into(), tries: 1, at: 5 });
+        let v = after_turn(&store, "s", "Four.", false, false, 10);
+        assert!(v.ok, "{v:?}");
+        let other = after_turn(&store, "s", "Done.", true, false, 10);
+        assert_eq!(other.kind, "unverified");
+    }
+
+    #[test]
+    fn a_receipt_for_another_command_is_ignored() {
+        let store = store();
+        done_check::set_session(&store, "s", Some(&Check::new("npm test", None).unwrap())).unwrap();
+        done_check::note(&store, "s", &Receipt { outcome: Outcome::Passed, command: "make check".into(), tries: 1, at: 20 });
+        let v = after_turn(&store, "s", "Done.", true, false, 10);
+        assert_eq!(v.kind, "unverified");
     }
 
     #[test]

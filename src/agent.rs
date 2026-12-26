@@ -1099,6 +1099,7 @@ impl Agent {
     }
 
     pub async fn run_turn(&self, session: &mut Session, input: &str, sink: &EventSink) -> Result<String> {
+        let turn_start = crate::util::now_ts();
         let bound = self.on_account(&session.id)?;
         let led = self.on_harness(bound.as_ref().unwrap_or(self), session, input, sink)?;
         let agent = led.as_ref().or(bound.as_ref()).unwrap_or(self);
@@ -1119,19 +1120,25 @@ impl Agent {
         if self.depth > 0 {
             return result;
         }
-        result.map(|text| {
-            let text = crate::my_files::plain(&self.cfg.home, &session.id, &text);
-            self.after_turn(session, input, text, sink)
-        })
+        match result {
+            Ok(text) => {
+                let text = crate::my_files::plain(&self.cfg.home, &session.id, &text);
+                Ok(self.after_turn(session, input, text, sink, turn_start))
+            }
+            Err(e) => {
+                let _ = self.store.kv_delete(&format!("verify_work:{}", session.id));
+                Err(e)
+            }
+        }
     }
 
     /// Post-turn verification and habit noticing. A failed check is already in the reply;
     /// this records the structured signal and, when the reply still reads as finished, says so.
-    fn after_turn(&self, session: &Session, input: &str, text: String, sink: &EventSink) -> String {
+    fn after_turn(&self, session: &Session, input: &str, text: String, sink: &EventSink, turn_start: i64) -> String {
         let tainted = session.tainted.load(std::sync::atomic::Ordering::SeqCst);
         let work = self.store.kv_get(&format!("verify_work:{}", session.id)).as_deref() == Some("1");
         let _ = self.store.kv_delete(&format!("verify_work:{}", session.id));
-        let verdict = crate::verify::after_turn(&self.store, &session.id, &text, work, tainted);
+        let verdict = crate::verify::after_turn(&self.store, &session.id, &text, work, tainted, turn_start);
         crate::verify::report(&self.store, &self.cfg, &session.id, &verdict, tainted);
         let mut text = text;
         if let Some(note) = crate::verify::notice(&verdict) {
@@ -1326,9 +1333,6 @@ impl Agent {
             harness: crate::harness::chosen(&self.store, &session.id, crate::agents::bound_agent(&self.store, &session.id).ok().flatten().as_ref()),
             harness_auto: crate::harness::auto_for(&self.store, &session.id, crate::agents::bound_agent(&self.store, &session.id).ok().flatten().as_ref()),
         });
-        if session.persist && self.depth == 0 {
-            let _ = self.store.kv_set(&format!("route:{}", session.id), &serde_json::to_string(&decision.reasons).unwrap_or_default());
-        }
         let route = crate::router::as_route(&decision);
         let max_steps = budget.max_steps(self.cfg.agent.max_steps);
         let (pin, pin_why) = self.turn_pin(&session.id);

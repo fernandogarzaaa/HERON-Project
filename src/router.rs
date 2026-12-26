@@ -57,8 +57,6 @@ pub struct Decision {
     pub needs_tools: bool,
     pub harness: Harness,
     pub reasons: Vec<Reason>,
-    /// Configured models to try, in order, if the chosen one cannot answer.
-    pub fallback: Vec<String>,
 }
 
 /// Everything the router may look at. No field is filled from a model call.
@@ -166,6 +164,7 @@ pub fn decide(cfg: &Config, input: &Inputs<'_>) -> Decision {
     let has_fast = !fast.is_empty() && fast != cfg.llm.model;
     let has_deep = !deep.is_empty() && deep != cfg.llm.model && deep != fast;
 
+    // Economy outranks the taint floor: Minimal and Spent still take the cheap model.
     if input.level >= Level::Minimal {
         if has_fast {
             return finish(cfg, Some(fast.to_string()), None, "the token allowance is nearly used up", class, reasons);
@@ -183,7 +182,7 @@ pub fn decide(cfg: &Config, input: &Inputs<'_>) -> Decision {
         reasons.push(Reason { axis: "deep", value: "held back".into() });
     }
 
-    // A tainted or unattended conversation stays off the cheap model: a smaller model is easier to steer.
+    // Above Minimal, a tainted or unattended conversation stays off the cheap model.
     let may_quick = has_fast && risk == Risk::Clean && input.typed;
     if complexity == Complexity::Quick && may_quick {
         let after = if input.level == Level::Careful { 4 } else { 2 };
@@ -223,9 +222,8 @@ struct Class {
     harness: Harness,
 }
 
-fn finish(cfg: &Config, model: Option<String>, escalate_after: Option<usize>, why: &'static str, class: Class, reasons: Vec<Reason>) -> Decision {
+fn finish(_cfg: &Config, model: Option<String>, escalate_after: Option<usize>, why: &'static str, class: Class, reasons: Vec<Reason>) -> Decision {
     Decision {
-        fallback: fallback_chain(cfg, model.as_deref()),
         model,
         escalate_after,
         why,
@@ -350,6 +348,9 @@ mod tests {
         spent.level = Level::Minimal;
         let d = decide(&cfg(), &spent);
         assert_eq!((d.model.as_deref(), d.escalate_after), (Some("small"), None));
+        spent.tainted = true;
+        let d = decide(&cfg(), &spent);
+        assert_eq!(d.model.as_deref(), Some("small"), "Minimal still uses the cheap model when the conversation is tainted");
     }
 
     #[test]

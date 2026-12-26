@@ -39,10 +39,13 @@ static COMPARING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 impl App {
     pub async fn page_watch_loop(self: Arc<Self>) {
+        let mut idle_ticks = 0;
         loop {
             let owns = self.own_background_work();
             let watches = self.store.triggers().unwrap_or_default().iter().filter(|job| Watch::of(&job.cron).is_some()).count();
-            tokio::time::sleep(crate::idle::page_wait(owns, self.paused(), watches)).await;
+            let idle = !owns || self.paused() || watches == 0;
+            idle_ticks = if idle { idle_ticks + 1 } else { 0 };
+            crate::idle::sleep_or_wake(&self.idle_wake, crate::idle::page_wait(owns, self.paused(), watches, idle_ticks)).await;
             if owns {
                 self.check_due_pages().await;
             }

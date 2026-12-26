@@ -17,6 +17,7 @@ async fn list(State(st): S) -> ApiResult {
 
 async fn confirm(State(st): S, Path(id): Path<String>) -> ApiResult {
     let proposal = habits::confirm(&st.app.store, &id).map_err(|e| bad(&e.to_string()))?;
+    st.app.wake_idle();
     Ok(Json(row(&proposal)))
 }
 

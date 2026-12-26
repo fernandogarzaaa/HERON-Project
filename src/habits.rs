@@ -138,15 +138,18 @@ pub fn confirm(store: &Store, id: &str) -> Result<Proposal> {
     let Some(proposal) = book.proposals.iter_mut().find(|p| p.id == id) else {
         bail!("That proposal is gone.");
     };
+    if proposal.status == "confirmed" {
+        return Ok(proposal.clone());
+    }
     if proposal.status != "proposed" {
         bail!("That proposal was already answered.");
     }
     let name = crate::util::preview(&proposal.prompt, 40);
     let cron = "0 9 * * *";
     let next = crate::schedule::next_run(cron, chrono::Local::now()).unwrap_or_else(|| crate::util::now_ts() + 86_400);
-    let schedule_id = store.add_schedule(&name, cron, &proposal.prompt, next, "")?;
-    // Saved, then left off: confirming a proposal is not permission to run it unattended.
-    store.set_schedule_enabled(schedule_id, false)?;
+    // One insert, already off, and the id is remembered in the same transaction so a retry
+    // finds the job instead of making another.
+    let schedule_id = store.add_schedule_off_marked(&name, cron, &proposal.prompt, next, "", &format!("habit_job:{id}"))?;
     proposal.status = "confirmed".into();
     proposal.schedule_id = Some(schedule_id);
     let done = proposal.clone();
@@ -211,6 +214,9 @@ mod tests {
         let job = store.get_schedule(id).unwrap();
         assert!(!job.enabled, "confirming still leaves the job off");
         assert_eq!(job.prompt, text);
+        let again = confirm(&store, &proposal.id).unwrap();
+        assert_eq!(again.schedule_id, Some(id));
+        assert_eq!(store.list_schedules().unwrap().len(), 1, "a retry does not make a second job");
 
         let text2 = "draft the Friday status note please";
         for _ in 0..2 {
@@ -220,6 +226,22 @@ mod tests {
         dismiss(&store, &other.id).unwrap();
         assert!(open(&store).is_empty());
         assert_eq!(store.list_schedules().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn confirm_inserts_the_job_already_off() {
+        let store = store();
+        let text = "summarise unread mail each morning";
+        for _ in 0..2 {
+            notice(&store, text, true, false).unwrap();
+        }
+        let proposal = notice(&store, text, true, false).unwrap().unwrap();
+        let id = store.add_schedule_off("habit", "0 9 * * *", text, 1, "").unwrap();
+        assert!(!store.get_schedule(id).unwrap().enabled, "the insert itself is off");
+        let confirmed = confirm(&store, &proposal.id).unwrap();
+        let job = store.get_schedule(confirmed.schedule_id.unwrap()).unwrap();
+        assert!(!job.enabled);
+        assert!(store.list_schedules().unwrap().iter().all(|s| !s.enabled));
     }
 
     #[test]
