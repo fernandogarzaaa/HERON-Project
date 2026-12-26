@@ -2555,7 +2555,7 @@ impl App {
     pub async fn observer_loop(self: Arc<Self>) {
         loop {
             self.observer_tick().await;
-            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            tokio::time::sleep(crate::idle::observer_wait(self.holds_background_work(), self.paused())).await;
         }
     }
 
@@ -2933,12 +2933,14 @@ impl App {
                 }
             }
             ticks += 1;
-            if !self.scheduler_tick(&mut jobs).await && !said {
+            let owns = self.scheduler_tick(&mut jobs).await;
+            if !owns && !said {
                 said = true;
                 eprintln!("heron: another Heron on this computer is already running reminders and scheduled jobs; this one will take over if it stops.");
             }
             // A job that ends makes room at once for one that is waiting, without a new tick.
-            let next_tick = tokio::time::sleep(std::time::Duration::from_secs(20));
+            // Idle or paused, the loop sleeps longer so an unused Heron wakes the CPU less often.
+            let next_tick = tokio::time::sleep(crate::idle::scheduler_wait(owns, self.paused()));
             tokio::pin!(next_tick);
             loop {
                 tokio::select! {

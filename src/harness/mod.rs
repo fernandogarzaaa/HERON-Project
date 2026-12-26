@@ -98,13 +98,22 @@ fn session_key(session_id: &str) -> String {
     format!("harness:{session_id}")
 }
 
-/// The harness of the default agent, which is not a saved one.
+/// The harness of the default agent, which is not a saved one. Auto reads as Heron here;
+/// the turn loop asks [`auto_for`] and then the router.
 pub fn herons(store: &Store) -> Harness {
     store.kv_get(HERON_KEY).and_then(|id| Harness::parse(&id)).unwrap_or(Harness::Heron)
 }
 
 pub fn set_herons(store: &Store, harness: Harness) -> Result<()> {
     store.kv_set(HERON_KEY, harness.id())
+}
+
+pub fn set_herons_auto(store: &Store) -> Result<()> {
+    store.kv_set(HERON_KEY, "auto")
+}
+
+pub fn herons_auto(store: &Store) -> bool {
+    store.kv_get(HERON_KEY).as_deref() == Some("auto")
 }
 
 /// What was chosen for this conversation alone.
@@ -120,12 +129,34 @@ pub fn set_session(store: &Store, session_id: &str, harness: Option<Harness>) ->
     }
 }
 
+pub fn set_session_auto(store: &Store, session_id: &str) -> Result<()> {
+    store.kv_set(&session_key(session_id), "auto")
+}
+
+pub fn session_auto(store: &Store, session_id: &str) -> bool {
+    store.kv_get(&session_key(session_id)).as_deref() == Some("auto")
+}
+
 /// Who leads a conversation's work: its own choice, or else its agent's.
 pub fn chosen(store: &Store, session_id: &str, agent: Option<&crate::agents::NamedAgent>) -> Harness {
     of_session(store, session_id).unwrap_or_else(|| match agent {
         Some(a) => a.harness(),
         None => herons(store),
     })
+}
+
+/// True when this conversation asked the router to pick a harness.
+pub fn auto_for(store: &Store, session_id: &str, agent: Option<&crate::agents::NamedAgent>) -> bool {
+    if session_auto(store, session_id) {
+        return true;
+    }
+    if of_session(store, session_id).is_some() {
+        return false;
+    }
+    match agent {
+        Some(_) => false,
+        None => herons_auto(store),
+    }
 }
 
 /// What it takes to start a harness for a turn, and one more for each helper the turn sends out: a

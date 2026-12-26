@@ -74,6 +74,7 @@ pub(super) async fn get_settings(State(st): super::S) -> super::ApiResult {
     settings["work_folders"] = json!(cfg.agent.work_folders);
     settings["ask_outside_sandbox"] = json!(cfg.agent.ask_outside_sandbox);
     settings["switch_accounts"] = json!(cfg.llm.switch_accounts);
+    settings["deep_model"] = json!(cfg.llm.deep_model);
     settings["model_trouble"] = json!(crate::llm::standby::trouble_now(&st.app.store, crate::accounts::SETTINGS, &cfg));
     settings["browser_minimized"] = json!(cfg.agent.browser_minimized);
     settings["model_context_limit"] = json!(cfg.agent.model_context_limit);
@@ -233,6 +234,9 @@ pub(super) fn apply_settings(body: &Value, cfg: &mut Config) -> std::result::Res
     }
     if let Some(v) = text("fast_model") {
         cfg.llm.fast_model = v;
+    }
+    if let Some(v) = text("deep_model") {
+        cfg.llm.deep_model = v;
     }
     if let Some(v) = text("fallback_models") {
         cfg.llm.fallback_models = v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
@@ -695,6 +699,9 @@ fn apply_usage(b: &Value, cfg: &mut Config) {
     }
     if let Some(v) = b.get("fast_model").and_then(|v| v.as_str()) {
         cfg.llm.fast_model = v.trim().to_string();
+    }
+    if let Some(v) = b.get("deep_model").and_then(|v| v.as_str()) {
+        cfg.llm.deep_model = v.trim().to_string();
     }
     if let Some(v) = b.get("axiom").and_then(|v| v.as_bool()) {
         cfg.axiom.enabled = v;
