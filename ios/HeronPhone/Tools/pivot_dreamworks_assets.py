@@ -125,23 +125,27 @@ def tonemap(hdr_name: str, png_name: str) -> None:
 
 
 def build_heron() -> None:
+    """Smooth DreamWorks heron. Face parts sit in front of the head so they never clip."""
     work = WORK / "heron_dreamworks"
     if work.exists():
         shutil.rmtree(work)
     work.mkdir(parents=True)
     maps = {
-        "body": base.feather_maps(work / "body", (92, 128, 164), 11),
-        "belly": base.feather_maps(work / "belly", (242, 226, 198), 19),
-        "beak": base.solid_maps(work / "beak", (232, 168, 62), 62, 4, seed=4),
-        "eye": base.solid_maps(work / "eye", (28, 148, 92), 10, 4, seed=5),
+        "body": base.feather_maps(work / "body", (91, 113, 136), 11),
+        "belly": base.feather_maps(work / "belly", (245, 241, 232), 19),
+        "beak": base.solid_maps(work / "beak", (229, 164, 53), 48, 4, seed=4),
+        "eyeWhite": base.solid_maps(work / "eyeWhite", (255, 255, 255), 22, 0, seed=5),
+        "iris": base.solid_maps(work / "iris", (30, 122, 76), 18, 0, seed=16),
+        "pupil": base.solid_maps(work / "pupil", (12, 12, 14), 8, 0, seed=17),
         "glint": base.solid_maps(work / "glint", (255, 255, 255), 6, 0, emit=(255, 255, 255), seed=15),
-        "leg": base.solid_maps(work / "leg", (232, 186, 64), 70, 8, seed=6),
-        "scarf": base.solid_maps(work / "scarf", (46, 132, 128), 176, 2, seed=7),
-        "crest": base.feather_maps(work / "crest", (72, 112, 156), 23),
-        "brow": base.feather_maps(work / "brow", (42, 52, 64), 29),
-        "blush": base.solid_maps(work / "blush", (232, 142, 138), 120, 0, seed=33),
-        "strap": base.solid_maps(work / "strap", (168, 122, 74), 110, 6, seed=34),
-        "buckle": base.solid_maps(work / "buckle", (212, 168, 72), 28, 180, seed=35),
+        "lid": base.solid_maps(work / "lid", (72, 92, 112), 70, 0, seed=18),
+        "leg": base.solid_maps(work / "leg", (229, 164, 53), 48, 4, seed=6),
+        "scarf": base.solid_maps(work / "scarf", (46, 116, 138), 94, 0, seed=7),
+        "crest": base.feather_maps(work / "crest", (91, 113, 136), 23),
+        "brow": base.feather_maps(work / "brow", (62, 78, 96), 29),
+        "blush": base.solid_maps(work / "blush", (232, 146, 140), 92, 0, seed=33),
+        "strap": base.solid_maps(work / "strap", (139, 98, 59), 78, 2, seed=34),
+        "buckle": base.solid_maps(work / "buckle", (200, 157, 74), 32, 180, seed=35),
     }
     stage = base.Usd.Stage.CreateNew(str(work / "heron_dreamworks.usda"))
     base.prepare_stage(stage)
@@ -149,64 +153,97 @@ def build_heron() -> None:
     stage.SetDefaultPrim(stage.GetPrimAtPath("/Root"))
     looks = {k: base.make_material(stage, k, v, work) for k, v in maps.items()}
 
-    def feather(u, v, p):
-        return 0.04 * math.sin(u * 52) * math.sin(v * 30) + 0.018 * math.sin(v * 70)
+    def down(u, v, p):
+        return 0.012 * math.sin(u * 28) * math.sin(v * 18)
 
-    # Plump pear body, short neck, big head: a small fluffy mascot, not a tall bird.
-    base.write_mesh(stage, "/Root/body", *base.sphere(0.30, 56, 72, (1.08, 1.22, 1.02), (0, 0.52, 0.02), feather), looks["body"])
-    base.write_mesh(stage, "/Root/belly", *base.sphere(0.22, 40, 52, (1.02, 1.12, 0.72), (0, 0.46, 0.14), feather), looks["belly"])
-    neck_path = [(0, 0.78 + i * 0.012, 0.04 + i * 0.003) for i in range(12)]
-    neck_r = [0.09 - i * 0.0015 for i in range(12)]
-    base.write_mesh(stage, "/Root/neck", *base.tube(neck_path, neck_r, 32), looks["body"])
-    base.write_mesh(stage, "/Root/head", *base.sphere(0.20, 48, 64, (1.08, 1.0, 1.04), (0, 1.02, 0.08), feather), looks["body"])
-    base.write_mesh(stage, "/Root/blushL", *base.sphere(0.045, 14, 18, (1.1, 0.7, 0.35), (-0.11, 0.98, 0.20)), looks["blush"])
-    base.write_mesh(stage, "/Root/blushR", *base.sphere(0.045, 14, 18, (1.1, 0.7, 0.35), (0.11, 0.98, 0.20)), looks["blush"])
-    base.write_mesh(stage, "/Root/browL", *base.sphere(0.034, 12, 16, (1.7, 0.32, 0.5), (-0.07, 1.12, 0.20)), looks["brow"])
-    base.write_mesh(stage, "/Root/browR", *base.sphere(0.034, 12, 16, (1.7, 0.32, 0.5), (0.07, 1.12, 0.20)), looks["brow"])
-    base.UsdGeom.Xform.Define(stage, "/Root/crest")
-    for i, x in enumerate((-0.05, -0.015, 0.02, 0.055)):
-        lift = 0.16 + (i % 2) * 0.04
-        path = [(x, 1.16 + t * lift, 0.0 - t * (0.10 + i * 0.02)) for t in np.linspace(0, 1, 14)]
-        radii = [0.024 * (1 - t * 0.7) for t in np.linspace(0, 1, 14)]
-        base.write_mesh(stage, f"/Root/crest/plume_{i}", *base.tube(path, radii, 16), looks["crest"])
-    upper = [(0, 1.00, 0.22 + t * 0.12) for t in np.linspace(0, 1, 14)]
-    lower = [(0, 0.965, 0.22 + t * 0.11) for t in np.linspace(0, 1, 14)]
-    base.write_mesh(stage, "/Root/beakUpper", *base.tube(upper, [0.048 * (1 - t * 0.55) for t in np.linspace(0, 1, 14)], 22), looks["beak"])
-    base.write_mesh(stage, "/Root/beakLower", *base.tube(lower, [0.040 * (1 - t * 0.5) for t in np.linspace(0, 1, 14)], 22), looks["beak"])
-    smile = [(-0.03 + t * 0.06, 0.955 - 0.012 * math.sin(t * math.pi), 0.30) for t in np.linspace(0, 1, 10)]
-    base.write_mesh(stage, "/Root/smile", *base.tube(smile, [0.006] * 10, 8), looks["beak"])
-    base.write_mesh(stage, "/Root/eyeL", *base.sphere(0.062, 24, 32, (1, 1.12, 0.9), (-0.075, 1.04, 0.22)), looks["eye"])
-    base.write_mesh(stage, "/Root/eyeR", *base.sphere(0.062, 24, 32, (1, 1.12, 0.9), (0.075, 1.04, 0.22)), looks["eye"])
-    base.write_mesh(stage, "/Root/glintL", *base.sphere(0.016, 10, 12, center=(-0.058, 1.062, 0.268)), looks["glint"])
-    base.write_mesh(stage, "/Root/glintR", *base.sphere(0.016, 10, 12, center=(0.092, 1.062, 0.268)), looks["glint"])
-    def low_wing(side):
-        verts, norms, uvs, faces = base.wing(side)
-        verts = verts.copy()
-        verts[:, 1] -= 0.26
-        return verts, norms, uvs, faces
-
-    base.write_mesh(stage, "/Root/wingL", *low_wing(-1), looks["body"])
-    base.write_mesh(stage, "/Root/wingR", *low_wing(1), looks["body"])
+    # Smooth pear body and a clean head. No vertex spikes on the face.
+    base.write_mesh(stage, "/Root/body", *base.sphere(0.30, 48, 64, (1.10, 1.18, 1.02), (0, 0.50, 0.02), down), looks["body"])
+    base.write_mesh(stage, "/Root/belly", *base.sphere(0.20, 36, 48, (1.00, 1.08, 0.62), (0, 0.44, 0.18)), looks["belly"])
+    neck = base.UsdGeom.Xform.Define(stage, "/Root/neck")
+    neck_path = [(0, 0.76 + i * 0.014, 0.03) for i in range(10)]
+    base.write_mesh(stage, "/Root/neck/mesh", *base.tube(neck_path, [0.085] * 10, 28), looks["body"])
+    head = base.UsdGeom.Xform.Define(stage, "/Root/head")
+    head.AddTranslateOp().Set(base.Gf.Vec3d(0, 1.04, 0.04))
+    base.write_mesh(stage, "/Root/head/mesh", *base.sphere(0.195, 48, 64, (1.04, 0.98, 0.90), (0, 0, 0)), looks["body"])
+    # Head front is about z=0.216 in head space. Eyes and beak sit fully in front of that surface.
+    base.write_mesh(stage, "/Root/head/blushL", *base.sphere(0.038, 16, 20, (1.15, 0.72, 0.28), (-0.12, -0.05, 0.155)), looks["blush"])
+    base.write_mesh(stage, "/Root/head/blushR", *base.sphere(0.038, 16, 20, (1.15, 0.72, 0.28), (0.12, -0.05, 0.155)), looks["blush"])
+    base.write_mesh(stage, "/Root/head/browL", *base.sphere(0.030, 12, 16, (1.6, 0.28, 0.4), (-0.07, 0.09, 0.175)), looks["brow"])
+    base.write_mesh(stage, "/Root/head/browR", *base.sphere(0.030, 12, 16, (1.6, 0.28, 0.4), (0.07, 0.09, 0.175)), looks["brow"])
     for side, tag in ((-1, "L"), (1, "R")):
-        path = [(side * 0.10, 0.04 + t * 0.16, 0.02) for t in np.linspace(0, 1, 10)]
-        base.write_mesh(stage, f"/Root/leg{tag}", *base.tube(path, [0.028] * 10, 16), looks["leg"])
-        base.write_mesh(stage, f"/Root/foot{tag}", *base.sphere(0.05, 12, 16, (1.15, 0.32, 1.45), (side * 0.10, 0.025, 0.06)), looks["leg"])
+        eye = base.UsdGeom.Xform.Define(stage, f"/Root/head/eye{tag}")
+        eye.AddTranslateOp().Set(base.Gf.Vec3d(side * 0.072, 0.02, 0.255))
+        base.write_mesh(stage, f"/Root/head/eye{tag}/eyeWhite", *base.sphere(0.058, 28, 36, (1, 1.08, 0.72), (0, 0, 0)), looks["eyeWhite"])
+        base.write_mesh(stage, f"/Root/head/eye{tag}/iris", *base.sphere(0.034, 22, 28, (1, 1.05, 0.45), (0, 0, 0.028)), looks["iris"])
+        base.write_mesh(stage, f"/Root/head/eye{tag}/pupil", *base.sphere(0.018, 16, 20, (1, 1.05, 0.4), (0, 0, 0.040)), looks["pupil"])
+        base.write_mesh(stage, f"/Root/head/eye{tag}/catchlight", *base.sphere(0.012, 12, 14, center=(-side * 0.012, 0.016, 0.050)), looks["glint"])
+        base.write_mesh(stage, f"/Root/head/eye{tag}/lid", *base.sphere(0.060, 16, 20, (1.02, 0.28, 0.55), (0, 0.042, 0.01)), looks["lid"])
+    upper = [(0, -0.02, 0.20 + t * 0.13) for t in np.linspace(0, 1, 16)]
+    lower = [(0, -0.055, 0.20 + t * 0.11) for t in np.linspace(0, 1, 16)]
+    base.write_mesh(stage, "/Root/head/beakUpper", *base.tube(upper, [0.042 * (1 - t * 0.42) for t in np.linspace(0, 1, 16)], 22), looks["beak"])
+    base.write_mesh(stage, "/Root/head/beakLower", *base.tube(lower, [0.034 * (1 - t * 0.38) for t in np.linspace(0, 1, 16)], 22), looks["beak"])
+    smile = [(-0.028 + t * 0.056, -0.048 - 0.010 * math.sin(t * math.pi), 0.30) for t in np.linspace(0, 1, 12)]
+    base.write_mesh(stage, "/Root/head/smile", *base.tube(smile, [0.005] * 12, 8), looks["beak"])
+    base.UsdGeom.Xform.Define(stage, "/Root/crest")
+    for i, x in enumerate((-0.046, -0.014, 0.018, 0.050)):
+        sweep = -0.05 + i * 0.03
+        path = []
+        radii = []
+        for t in np.linspace(0, 1, 16):
+            path.append((x + sweep * t * t, 1.18 + 0.07 * math.sin(t * math.pi * 0.85) + 0.04 * t, 0.01 - 0.16 * t - 0.03 * t * t))
+            radii.append(0.022 * (1 - 0.72 * t))
+        base.write_mesh(stage, f"/Root/crest/plume_{i}", *base.tube(path, radii, 14), looks["crest"])
+
+    def rounded_wing(side, lift):
+        verts, norms, uvs, faces = [], [], [], []
+        rows, cols = 16, 22
+        for i in range(rows + 1):
+            v = i / rows
+            for j in range(cols + 1):
+                u = j / cols
+                x = side * (0.18 + u * 0.22)
+                y = 0.50 + lift - v * 0.28 + math.sin(u * math.pi) * 0.05
+                z = 0.02 + math.sin(v * math.pi) * 0.08 * (1 - u * 0.3)
+                verts.append((x, y, z))
+                norms.append((side * 0.55, 0.15, 0.82))
+                uvs.append((u, 1 - v))
+        for i in range(rows):
+            for j in range(cols):
+                a = i * (cols + 1) + j
+                b = a + cols + 1
+                if side > 0:
+                    faces += [(a, a + 1, b), (a + 1, b + 1, b)]
+                else:
+                    faces += [(a, b, a + 1), (a + 1, b, b + 1)]
+        n = np.array(norms, np.float32)
+        n /= np.linalg.norm(n, axis=1, keepdims=True) + 1e-8
+        return np.array(verts, np.float32), n, np.array(uvs, np.float32), faces
+
+    base.write_mesh(stage, "/Root/wingL", *rounded_wing(-1, 0.0), looks["body"])
+    base.write_mesh(stage, "/Root/wingR", *rounded_wing(1, 0.08), looks["body"])
+    for side, tag in ((-1, "L"), (1, "R")):
+        path = [(side * 0.10, 0.04 + t * 0.15, 0.02) for t in np.linspace(0, 1, 10)]
+        base.write_mesh(stage, f"/Root/leg{tag}", *base.tube(path, [0.026] * 10, 14), looks["leg"])
+        base.write_mesh(stage, f"/Root/foot{tag}", *base.sphere(0.048, 12, 16, (1.15, 0.30, 1.4), (side * 0.10, 0.024, 0.06)), looks["leg"])
     band, radii = [], []
-    for i in range(36):
-        a = i / 36 * math.tau
-        band.append((math.cos(a) * 0.16, 0.80, 0.05 + math.sin(a) * 0.12))
-        radii.append(0.042)
+    for i in range(40):
+        a = i / 40 * math.tau
+        band.append((math.cos(a) * 0.155, 0.78, 0.04 + math.sin(a) * 0.11))
+        radii.append(0.040)
     band.append(band[0])
     radii.append(radii[0])
     base.write_mesh(stage, "/Root/scarf", *base.tube(band, radii, 18), looks["scarf"])
-    tail = [(0.06, 0.76 - t * 0.28, 0.16) for t in np.linspace(0, 1, 14)]
-    base.write_mesh(stage, "/Root/scarfTail", *base.tube(tail, [0.036 - t * 0.01 for t in np.linspace(0, 1, 14)], 16), looks["scarf"])
-    for i, x in enumerate((-0.02, 0.02, 0.06)):
-        fringe = [(x, 0.50 - t * 0.08, 0.17) for t in np.linspace(0, 1, 8)]
-        base.write_mesh(stage, f"/Root/scarfTail/fringe_{i}", *base.tube(fringe, [0.009] * 8, 8), looks["scarf"])
-    strap = [(-0.16 + t * 0.34, 0.70 - t * 0.28, 0.16) for t in np.linspace(0, 1, 16)]
-    base.write_mesh(stage, "/Root/strap", *base.tube(strap, [0.018] * 16, 12), looks["strap"])
-    base.write_mesh(stage, "/Root/buckle", *base.sphere(0.028, 10, 14, (1.2, 0.8, 0.35), (0.02, 0.56, 0.20)), looks["buckle"])
+    tail = [(-0.05, 0.74 - t * 0.30, 0.17) for t in np.linspace(0, 1, 14)]
+    scarf_tail = base.UsdGeom.Xform.Define(stage, "/Root/scarfTail")
+    scarf_tail.AddTranslateOp().Set(base.Gf.Vec3d(-0.05, 0.74, 0.17))
+    local_tail = [(0, -t * 0.30, 0) for t in np.linspace(0, 1, 14)]
+    base.write_mesh(stage, "/Root/scarfTail/mesh", *base.tube(local_tail, [0.034 - t * 0.01 for t in np.linspace(0, 1, 14)], 16), looks["scarf"])
+    for i, x in enumerate((-0.025, 0.0, 0.025)):
+        fringe = [(x, -0.28 - t * 0.07, 0.01) for t in np.linspace(0, 1, 8)]
+        base.write_mesh(stage, f"/Root/scarfTail/fringe_{i}", *base.tube(fringe, [0.008] * 8, 8), looks["scarf"])
+    strap = [(-0.15 + t * 0.32, 0.68 - t * 0.26, 0.20) for t in np.linspace(0, 1, 16)]
+    base.write_mesh(stage, "/Root/strap", *base.tube(strap, [0.016] * 16, 12), looks["strap"])
+    base.write_mesh(stage, "/Root/buckle", *base.sphere(0.026, 12, 16, (1.15, 0.75, 0.32), (0.01, 0.55, 0.22)), looks["buckle"])
     stage.GetRootLayer().Save()
     base.package_usdz(work / "heron_dreamworks.usda", OUT / "heron_dreamworks.usdz")
 

@@ -523,17 +523,38 @@ struct LakeHome: View {
         var id: String { bot.id }
     }
 
+    /// Lake spots come from the SceneKit camera. On a RealityKit visit those spots land on Heron's face, so the pills sit above the framed head instead.
+    private func markPoint(_ id: String, up: Float) -> CGPoint {
+        if shownVisit.usesReality {
+            let head = size.height * (panel == nil ? 0.18 : 0.13)
+            return CGPoint(x: size.width * (id == "heron" ? 0.50 : 0.28), y: head)
+        }
+        return world?.spot(id, up: up) ?? .zero
+    }
+
+    private func visitMarkX(_ x: CGFloat, index: Int, count: Int) -> CGFloat {
+        guard shownVisit.usesReality else { return min(max(x, 84), max(84, size.width - 84)) }
+        let span = min(size.width - 120, CGFloat(max(count, 1)) * 92)
+        let start = size.width / 2 - span / 2 + 46
+        return start + CGFloat(index) * (count > 1 ? span / CGFloat(count - 1) : 0)
+    }
+
+    private func visitMarkY(_ y: CGFloat) -> CGFloat {
+        shownVisit.usesReality ? y : y - 16
+    }
+
     /// Names and real work above the bots. They follow the camera.
     private var marks: some View {
         LakePaced(world: world, still: still) {
             // The places are part of what is listed. SwiftUI doesn't work a row out again when only the world behind it moved.
-            let here = Set(world?.here ?? []), placed = bots.filter { here.contains($0.id) }.map { Placed(bot: $0, at: world?.spot($0.id, up: 1.55) ?? .zero) }
+            let here = Set(world?.here ?? []), placed = bots.filter { here.contains($0.id) }.map { Placed(bot: $0, at: markPoint($0.id, up: 1.55)) }
             ZStack {
-                ForEach(placed) { one in
-                    mark(one.bot).position(x: min(max(one.at.x, 84), max(84, size.width - 84)), y: one.at.y - 16)
+                ForEach(Array(placed.enumerated()), id: \.element.id) { index, one in
+                    mark(one.bot).position(x: visitMarkX(one.at.x, index: index, count: placed.count), y: visitMarkY(one.at.y))
                 }
-                if let at = world?.spot("heron", up: 1.98) {
-                    Group { if model.needs(of: "heron").isEmpty { mark("Heron", "heron", nil) } else { waits("Heron", "heron") } }.position(x: at.x, y: at.y - 16)
+                if shownVisit.usesReality || world?.spot("heron", up: 1.98) != nil {
+                    let at = markPoint("heron", up: 1.98)
+                    Group { if model.needs(of: "heron").isEmpty { mark("Heron", "heron", nil) } else { waits("Heron", "heron") } }.position(x: at.x, y: visitMarkY(at.y))
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -572,7 +593,7 @@ struct LakeHome: View {
         LakePaced(world: world, still: still) {
             ZStack {
                 ForEach(all.filter { $0.id != said?.by }) { bot in
-                    let member = team?.members.first { $0.character == bot.id }, name = member?.name ?? model.name(of: bot.id), at = world?.spot(bot.id, up: 1.72) ?? .zero
+                    let member = team?.members.first { $0.character == bot.id }, name = member?.name ?? model.name(of: bot.id), at = markPoint(bot.id, up: 1.72)
                     Button { tapped(bot.id) } label: {
                         Text(name).font(.footnote.weight(.semibold)).lineLimit(1).frame(maxWidth: 110).fixedSize(horizontal: true, vertical: false)
                             .padding(.horizontal, 10).padding(.vertical, 6)
@@ -580,7 +601,7 @@ struct LakeHome: View {
                             .frame(minHeight: 44).contentShape(.rect)
                     }
                     .accessibilityHint(team == nil ? "Sends \(name) home" : "Your next message is for \(name)")
-                    .position(x: min(max(at.x, 56), max(56, size.width - 56)), y: at.y - 14)
+                    .position(x: shownVisit.usesReality ? at.x : min(max(at.x, 56), max(56, size.width - 56)), y: shownVisit.usesReality ? at.y : at.y - 14)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

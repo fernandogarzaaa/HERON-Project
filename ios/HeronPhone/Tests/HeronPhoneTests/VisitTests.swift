@@ -136,6 +136,11 @@ final class VisitTests: XCTestCase {
             let layer = try XCTUnwrap(entries.first { $0.name.hasSuffix(".usdc") || $0.name.hasSuffix(".usda") })
             let payload = data.subdata(in: layer.dataOffset..<(layer.dataOffset + layer.size))
             XCTAssertNotNil(payload.range(of: Data("metersPerUnit".utf8)), "\(url.lastPathComponent) must author metersPerUnit")
+            if url.lastPathComponent == "heron_dreamworks.usdz" {
+                for part in ["eyeWhite", "iris", "pupil", "catchlight", "buckle"] {
+                    XCTAssertNotNil(payload.range(of: Data(part.utf8)), part)
+                }
+            }
             XCTAssertGreaterThan(payload.count, 512, url.lastPathComponent)
         }
     }

@@ -43,8 +43,8 @@ final class RealityVisitCanvas: UIView {
     private let post = VisitPostProcess()
     private let acting = VisitActing()
     private var update: Cancellable?
-    private var eye = SIMD3<Float>(0.62, 1.46, 3.45)
-    private var aim = SIMD3<Float>(0.02, 0.98, 1.28)
+    private var eye = SIMD3<Float>(0.72, 1.78, 6.45)
+    private var aim = SIMD3<Float>(0.12, 0.74, 1.40)
     private var closeUp = false
     private var motes: [ModelEntity] = []
 

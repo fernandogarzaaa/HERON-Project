@@ -88,7 +88,7 @@ enum RealityOffice {
     static func heroDesk() -> Entity {
         let node = Entity()
         node.name = "hero-desk"
-        node.position = SIMD3(0.42, 0, 1.72)
+        node.position = SIMD3(0.18, 0, 1.66)
         node.orientation = simd_quatf(angle: -0.18, axis: SIMD3(0, 1, 0))
         if let desk = RealityFigure.load("walnut_desk.usdz") {
             node.addChild(desk)
@@ -98,14 +98,14 @@ enum RealityOffice {
             node.addChild(top)
         }
         if let monitor = RealityFigure.load("macbook.usdz") {
-            monitor.position = SIMD3(-0.04, 0.80, 0.02)
+            monitor.position = SIMD3(-0.16, 0.80, 0.04)
             monitor.scale *= 0.92
             node.addChild(monitor)
         } else {
             node.addChild(fallbackMacBook())
         }
         if let mug = RealityFigure.load("coffee_mug.usdz") {
-            mug.position = SIMD3(0.28, 0.80, 0.10)
+            mug.position = SIMD3(0.06, 0.80, 0.12)
             mug.name = "coffee_mug"
             node.addChild(mug)
         } else {
@@ -212,12 +212,12 @@ enum RealityOffice {
             group.addChild(pillow)
         }
         if let plane = RealityFigure.load("paper_airplane.usdz") {
-            plane.position = SIMD3(0.55, 1.22, 1.55)
+            plane.position = SIMD3(0.42, 1.16, 1.58)
             plane.name = "paper_airplane"
             group.addChild(plane)
         } else {
             let plane = ModelEntity(mesh: .generateBox(size: SIMD3(0.18, 0.01, 0.12)), materials: [VisitShaders.material(color: OfficeColor(0xE8C454), finish: .satin)])
-            plane.position = SIMD3(0.55, 1.22, 1.55)
+            plane.position = SIMD3(0.42, 1.16, 1.58)
             plane.name = "paper_airplane"
             group.addChild(plane)
         }
@@ -225,7 +225,7 @@ enum RealityOffice {
             var steamMat = UnlitMaterial(color: UIColor(white: 1, alpha: 0.28))
             steamMat.blending = .transparent(opacity: 0.28)
             let steam = ModelEntity(mesh: .generateSphere(radius: 0.018 + Float(i) * 0.004), materials: [steamMat])
-            steam.position = SIMD3(0.70, 0.98 + Float(i) * 0.05, 1.78)
+            steam.position = SIMD3(0.24, 0.98 + Float(i) * 0.05, 1.78)
             steam.name = "steam"
             group.addChild(steam)
         }

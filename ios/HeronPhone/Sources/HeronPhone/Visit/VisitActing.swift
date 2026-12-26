@@ -61,8 +61,9 @@ final class VisitActing {
         figure.findEntity(named: "browL")?.orientation = simd_quatf(angle: -brow, axis: SIMD3(0, 0, 1))
         figure.findEntity(named: "browR")?.orientation = simd_quatf(angle: brow, axis: SIMD3(0, 0, 1))
         let eyeScale = SIMD3<Float>(1, max(0.08, 1 - blink), 1)
-        figure.findEntity(named: "eyeL")?.scale = eyeScale
-        figure.findEntity(named: "eyeR")?.scale = eyeScale
+        for name in ["eyeL", "eyeR", "eyeWhiteL", "eyeWhiteR", "irisL", "irisR", "pupilL", "pupilR", "catchlightL", "catchlightR"] {
+            figure.findEntity(named: name)?.scale = eyeScale
+        }
         let open: Float = VisitVoice.amplitude * 0.18
         figure.findEntity(named: "beakLower")?.orientation = simd_quatf(angle: open, axis: SIMD3(1, 0, 0))
         figure.findEntity(named: "crest")?.orientation = simd_quatf(angle: trail.crest.value, axis: SIMD3(0, 0, 1))
