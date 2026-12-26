@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# AI use runs on your own provider account. No credits are included.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export HERON_TEST_ISOLATION=1 HERON_HOME="$tmp/home"
+mkdir "$HERON_HOME"
+export TEST_RUNNER_HERON_TEST_ISOLATION=1 TEST_RUNNER_HERON_HOME="$HERON_HOME"
+
+test_package() {
+  local package=$1 target
+  shift
+  swift test --package-path "$package" 2>&1 | tee "$tmp/swift.log"
+  for target; do
+    if ! grep -Eq "^Test Case '-\[$target\..*\]' passed" "$tmp/swift.log"; then
+      echo "No passing XCTest cases in $target ($package)." >&2
+      exit 1
+    fi
+  done
+}
+
+test_package shared/HeronAvatar HeronAvatarTests
+test_package shared/HeronLake HeronLakeTests
+test_package shared/HeronPlaces HeronPlacesTests
+swift build --package-path macos/HeronMac --product Heron
+test_package macos/HeronMac HeronCoreTests HeronUITests
+test_package ios/HeronPhone HeronPhoneTests
+
+(
+  cd ios/HeronPhone
+  phone=$(xcodebuild -scheme HeronPhone-Package -showdestinations | python3 -I -c '
+import re, sys
+phones = {}
+for line in sys.stdin:
+    if line.lstrip().lower().startswith("ineligible destinations"):
+        break
+    fields = dict(re.findall(r"(\w+):\s*([^,}]+)", line))
+    if fields.get("platform") != "iOS Simulator" or not fields.get("name", "").startswith("iPhone"):
+        continue
+    if "error" not in fields and re.fullmatch(r"[0-9a-fA-F-]{36}", fields.get("id", "")):
+        phones[fields["id"]] = tuple(map(int, fields["OS"].split(".")))
+if not phones:
+    sys.exit("No compatible iPhone simulator. Install an iOS runtime and create an iPhone in Xcode.")
+print(max(phones, key=phones.get))
+')
+  xcodebuild -scheme HeronPhone-Package -destination "platform=iOS Simulator,id=$phone" \
+    -parallel-testing-enabled NO -resultBundlePath "$tmp/phone.xcresult" -quiet CODE_SIGNING_ALLOWED=NO test
+)
+
+xcrun xcresulttool get test-results tests --path "$tmp/phone.xcresult" |
+  jq -r '.testNodes[] | .. | objects | select(.nodeType == "Test Case" and .result == "Passed") | .nodeIdentifier' > "$tmp/passed"
+while read -r test; do
+  if ! grep -Fxq "$test" "$tmp/passed"; then
+    echo "Missing passing iOS test: $test" >&2
+    exit 1
+  fi
+done <<'TESTS'
+PhoneModelTests/testTheCarStartsNoCallThatIsNotSetUp()
+PhoneModelTests/testTheAppStaysAwakeWhileAnyScreenShowsIt()
+WatchTalkTests/testAPhraseIsHeardAndAnsweredOutLoud()
+WatchTalkTests/testAYesOnTheWatchAllowsNothing()
+WatchTalkTests/testGoodbyeEndsItAndNothingWithoutLeave()
+WatchTalkTests/testAPhraseEndsAfterAPauseAndAClickIsNone()
+WatchTalkTests/testOnlyAsMuchSoundAsOneMessageTakes()
+WatchTalkTests/testALongSentenceIsCutWhereItIsQuietAndCanBePlayed()
+TESTS
+echo "HeronPhone-Package passed $(grep -c . "$tmp/passed") tests on iOS Simulator."
+
+xcodebuild -project ios/Heron/Heron.xcodeproj -scheme Heron \
+  -destination 'generic/platform=iOS Simulator' -quiet CODE_SIGNING_ALLOWED=NO build
