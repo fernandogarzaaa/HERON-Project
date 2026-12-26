@@ -1,0 +1,19 @@
+# Self-evolution, memory consolidation, and skills
+
+Heron can keep a long job going, look over waiting memories while the computer is idle, and propose skills from things that keep failing or that you corrected. Nothing in those passes confirms a memory, writes a skill, or changes what Heron may do. You decide at the computer.
+
+## Long jobs
+
+A persistent run is started with `POST /api/organism/runs` and advanced with `POST /api/organism/runs/{id}/tick`, or driven until it waits or finishes with `POST /api/organism/runs/{id}/drive`. The same permission gate as the rest of Heron applies: a plan cannot approve itself. While the core owns background work, active runs are ticked at a tool boundary.
+
+## Overnight memory pass
+
+When no conversation is running, Heron clusters memories that are still waiting for you. Duplicates and contradictions become proposals. Approving a proposal can retire the wording you did not keep. Outside or tainted content stays unconfirmed. Confirming a memory is still `POST /api/memories/{id}/confirm`.
+
+## Skills from repeated limits
+
+A limitation or a correction that happens more than once can become a skill or preference proposal, with a diff. You approve it at the computer. Each applied revision can be rolled back. Scorecards count uses, `done_check` pass and fail, and Undo.
+
+## Timeline
+
+`GET /api/evolution/timeline` and `GET /api/memory/timeline` list the same items for the Mac and, on a paired phone, for reading. Approve, reject, and rollback stay at the Mac.

@@ -537,6 +537,11 @@ fn undo_one(cfg: &Config, store: &Store, id: i64) -> Result<Option<String>> {
         // journal row goes, 30 days after the change.
         record.undone = Some(crate::util::now_ts());
         store.kv_set(&key(id), &serde_json::to_string(&record)?)?;
+        if change.row.tool == "save_skill" {
+            if let Some(name) = change.path.as_deref().and_then(crate::self_evolution::scorecard::skill_name_from_path) {
+                crate::self_evolution::scorecard::note_undo(store, &name);
+            }
+        }
     }
     let result = refused.clone().unwrap_or_else(|| "taken back".into());
     store.audit(&change.row.session_id, "undo_change", &json!({ "change": id, "what": crate::util::redact_secrets(&change.title) }).to_string(), "user", &result);
