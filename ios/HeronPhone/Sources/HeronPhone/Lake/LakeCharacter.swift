@@ -16,7 +16,14 @@ final class LakeCharacter {
     /// The feet are at its origin and it faces +z.
     let root = SCNNode()
     private let body: AvatarCharacter
+    /// Leans and turns toward a finger dragged across the lake. The root itself may be turned by whoever places the character.
+    private let pose = SCNNode()
     private let page = LakeProps.page()
+    private var paper = LakePage()
+    /// Where a finger asks it to look, from -1 to 1 across and up. Nil when no finger is down.
+    private var toward: SIMD2<Float>?
+    /// Where it looks now, following `toward` or coming back to rest.
+    private var looking = SIMD2<Float>.zero
     private var mood = LakeMood.idle
     private var since: Float = 0, time: Float = 0
     /// The water breaks under the dive.
@@ -27,15 +34,19 @@ final class LakeCharacter {
     /// `rich` draws every feather, for the one closest to the camera.
     init(_ look: AgentLook, rich: Bool) {
         body = AvatarCharacter(look: look, light: !rich)
-        root.addChildNode(body.node)
+        root.addChildNode(pose)
+        pose.addChildNode(body.node)
         page.isHidden = true
-        page.simdPosition = SIMD3(0, 0.55, 0.42)
-        root.addChildNode(page)
+        page.simdPosition = LakePage.rest
+        pose.addChildNode(page)
         body.whenReady = { [weak self] in self?.onReady?() }
         body.onMoment = { [weak self] moment in
-            guard let self, moment == .splash else { return }
-            self.page.isHidden = false
-            self.onSplash?()
+            guard let self else { return }
+            switch moment {
+            case .splash: self.onSplash?()
+            // The page waits for `rise`, and then for Heron to stand upright again.
+            case .rise: self.paper.rose()
+            }
         }
     }
 
@@ -47,7 +58,10 @@ final class LakeCharacter {
 
     var holdsPage: Bool {
         get { !page.isHidden }
-        set { page.isHidden = !newValue }
+        set {
+            paper.hold(newValue)
+            showPage()
+        }
     }
 
     func show(_ mood: LakeMood) {
@@ -57,11 +71,22 @@ final class LakeCharacter {
 
     /// Plunge into the water, and come up with a page.
     func dive(still: Bool) {
-        if still { holdsPage = true } else { body.react(.plunge) }
+        if still { holdsPage = true } else {
+            paper.dive()
+            showPage()
+            body.react(.plunge)
+        }
     }
 
     func celebrate() { body.react(.celebrate) }
     func greet() { body.react(.wave) }
+    /// Poked: a small hop.
+    func poke() { body.react(.tap) }
+    /// Tickled with a long press: a cheer.
+    func tickle() { body.react(.celebrate) }
+
+    /// A finger dragged across the lake asks it to look there, from -1 to 1 across and up. Nil lets it look ahead again.
+    func look(toward: SIMD2<Float>?) { self.toward = toward }
 
     /// `voice` is what its mouth follows on a call. `eye` is where the camera is, as a turn from straight ahead.
     func step(_ dt: Float, still: Bool, voice: (any AvatarVoice)?, eye: Float?, at clock: CFTimeInterval) {
@@ -69,7 +94,27 @@ final class LakeCharacter {
         body.voice = voice
         body.eye = eye
         body.state = state
+        // While a finger is down it looks there, not at the camera.
+        if let toward, !still { body.eye = toward.x * 0.9 }
         body.step(dt, still: still, at: clock)
+        paper.step(dt)
+        showPage()
+        follow(dt, still: still)
+    }
+
+    private func showPage() {
+        page.isHidden = !paper.isShown
+        let (scale, at) = paper.placement
+        page.simdScale = SIMD3(repeating: scale)
+        page.simdPosition = at
+    }
+
+    /// Turns and leans a little toward the finger, and settles back when it lifts. With Reduce Motion it stays as it is.
+    private func follow(_ dt: Float, still: Bool) {
+        let goal = still ? .zero : toward ?? .zero
+        looking += (goal - looking) * (still ? 1 : 1 - exp(-9 * dt))
+        if simd_length(looking) < 0.0005, goal == .zero { looking = .zero }
+        pose.simdEulerAngles = SIMD3(-looking.y * 0.1, looking.x * 0.22, -looking.x * 0.09)
     }
 
     private var state: AvatarCharacter.State {
