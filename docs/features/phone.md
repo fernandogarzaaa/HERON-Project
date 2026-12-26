@@ -59,6 +59,23 @@ the weather, the colours and up to three things to put there, or describe a plac
 place is put together from drawn parts, so once made it works without a connection. The place is kept at your
 computer. A model is asked only when you describe something.
 
+A place whose floor is not water stands on a dry floor. Heron is no longer kept on a circular pool.
+
+## Take it somewhere
+
+The airplane button takes Heron to one of seven Mobile Office rooms, the same styles as the Mac office
+(Lakeside, Cabin, City loft, Garden room, Beach house, Space station, Snow day), or to a dry outdoor floor:
+stone terrace, oak deck, ceramic plaza, lawn, sand court or snow field. The lake stays one choice away.
+The room is drawn with RealityKit from bundled sculpted USDZ models and PBR maps, lit by a sunlit daylight HDRI, with warm bloom and ACES tone mapping. The USDZ files are meter-scaled and 64-byte aligned so RealityKit can draw them, and a native heron stands in if a file cannot load. Heron keeps separate cream, slate, teal, and gold materials, and the camera pulls back so the desk, mug, and paper airplane stay in frame. Heron breathes, blinks, and looks toward taps.
+Stay here keeps the room or floor and closes the panel. Closing Travel keeps the place that was showing.
+The choice is kept on the phone for that computer.
+
+## Dress it up
+
+The shirt button changes Heron's look with the same lists as Change look, and a finish for the light:
+matte, satin, wood, ceramic, anodized or frosted glass. The finish applies in Mobile Office and outdoor floors.
+Keep saves the look at the computer, as Change look does, keeps the finish on the phone, and closes the panel.
+
 ## Someone new on the team
 
 Choose Add someone, then say who you need or start from a ready-made helper. You can change everything about them
