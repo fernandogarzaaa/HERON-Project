@@ -2616,7 +2616,7 @@ $('#task-add').onsubmit = async e => { e.preventDefault(); const v = $('#task-ne
 
 async function loadReminders() {
   const [items, inbox, habits] = await Promise.all([api('/schedules'), api('/inbox'), api('/habits').catch(() => ({ open: [] }))]); const list = $('#rem-list'); list.replaceChildren();
-  renderWatches(items.filter(s => s.page)); const live = items.filter(s => !s.page); if (!live.length) $('#rem-new').open = true;
+  renderWatches(items.filter(s => s.page)); const live = items.filter(s => !s.page && (s.enabled || s.cron || s.trigger)); if (!live.length) $('#rem-new').open = true;
   if (!live.length) blank(list, 'Nothing scheduled.');
   for (const s of live) { const li = row(s.outline ? s.name : s.prompt, `${s.enabled ? '' : 'Off. '}${s.trigger ? s.trigger : (s.cron ? cronText(s.cron) + (s.enabled ? '. Next: ' : '') : 'Once, ') + (s.enabled && s.next_run ? fmtTime(s.next_run) : '')}. ${mayText(s.allow)}${s.quiet ? ', speaks up only when needed' : ''}${s.last_run ? `. Last ran ${fmtTime(s.last_run)}${s.last_tokens ? ', used ' + s.last_tokens.toLocaleString() + ' tokens' : ''}${s.quiet && s.last_result ? ': ' + s.last_result.replace(/```\w*/g, ' ').replace(/\s+/g, ' ').trim() : ''}` : ''}`, async () => { await api('/schedules/' + s.id, { method: 'DELETE' }); loadReminders(); }, 'Cancel');
     const body = $('.body', li);

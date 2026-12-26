@@ -77,7 +77,8 @@ pub fn notice(store: &Store, text: &str, owner_typed: bool, tainted: bool) -> Re
         return Ok(None);
     }
     let mut book = load(store);
-    if book.proposals.iter().any(|p| p.key == key && p.status != "dismissed") {
+    // A pattern the owner already answered, including a dismiss, is not offered again.
+    if book.proposals.iter().any(|p| p.key == key) {
         if let Some(p) = book.patterns.iter_mut().find(|p| p.key == key) {
             p.count = p.count.saturating_add(1);
         }
@@ -101,8 +102,12 @@ pub fn notice(store: &Store, text: &str, owner_typed: bool, tainted: bool) -> Re
         save(store, &book)?;
         return Ok(None);
     }
+    let mut id = format!("h{:x}", hash(&key));
+    if book.proposals.iter().any(|p| p.id == id) {
+        id = format!("{id}-{}", book.proposals.len());
+    }
     let proposal = Proposal {
-        id: format!("h{:x}", hash(&key)),
+        id,
         key: key.clone(),
         title: format!("You asked this {count} times"),
         prompt: text.trim().to_string(),
@@ -135,14 +140,12 @@ pub fn open(store: &Store) -> Vec<Proposal> {
 /// unattended work. The owner turns it on from Schedules.
 pub fn confirm(store: &Store, id: &str) -> Result<Proposal> {
     let mut book = load(store);
-    let Some(proposal) = book.proposals.iter_mut().find(|p| p.id == id) else {
+    let Some(at) = book.proposals.iter().position(|p| p.id == id && p.status == "proposed").or_else(|| book.proposals.iter().position(|p| p.id == id && p.status == "confirmed")) else {
         bail!("That proposal is gone.");
     };
+    let proposal = &mut book.proposals[at];
     if proposal.status == "confirmed" {
         return Ok(proposal.clone());
-    }
-    if proposal.status != "proposed" {
-        bail!("That proposal was already answered.");
     }
     let name = crate::util::preview(&proposal.prompt, 40);
     let cron = "0 9 * * *";
@@ -159,7 +162,7 @@ pub fn confirm(store: &Store, id: &str) -> Result<Proposal> {
 
 pub fn dismiss(store: &Store, id: &str) -> Result<Proposal> {
     let mut book = load(store);
-    let Some(proposal) = book.proposals.iter_mut().find(|p| p.id == id) else {
+    let Some(proposal) = book.proposals.iter_mut().find(|p| p.id == id && p.status == "proposed") else {
         bail!("That proposal is gone.");
     };
     proposal.status = "dismissed".into();
@@ -226,6 +229,24 @@ mod tests {
         dismiss(&store, &other.id).unwrap();
         assert!(open(&store).is_empty());
         assert_eq!(store.list_schedules().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_dismissed_habit_is_not_proposed_again() {
+        let store = store();
+        let text = "plan my week from the calendar";
+        for _ in 0..2 {
+            notice(&store, text, true, false).unwrap();
+        }
+        let proposal = notice(&store, text, true, false).unwrap().unwrap();
+        dismiss(&store, &proposal.id).unwrap();
+        for _ in 0..4 {
+            assert!(notice(&store, text, true, false).unwrap().is_none());
+        }
+        assert!(open(&store).is_empty(), "dismiss means do not ask again");
+        assert_eq!(list(&store).len(), 1);
+        assert_eq!(list(&store)[0].status, "dismissed");
+        assert!(confirm(&store, &proposal.id).is_err());
     }
 
     #[test]
