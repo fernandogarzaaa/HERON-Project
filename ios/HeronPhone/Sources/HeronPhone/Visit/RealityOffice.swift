@@ -14,15 +14,8 @@ enum RealityOffice {
         root.name = "office:" + plan.style
         guard let built = planner.build(plan, rows: 2, night: night) else { return fallback(plan, night: night) }
         root.addChild(shell(built.shell.parts.filter { $0.kind != "dome" }))
-        for piece in built.pieces where piece.kind != "desk" && piece.kind != "table" {
+        for piece in built.pieces where piece.kind != "desk" && piece.kind != "table" && piece.kind != "lamp" {
             root.addChild(furniture(piece))
-        }
-        for live in built.shell.live where live.kind == "lamp" {
-            if let lamp = RealityFigure.load("desk_lamp.usdz") {
-                lamp.position = SIMD3(live.x ?? 0, 0.79, live.z ?? 0)
-                lamp.name = "lamp"
-                root.addChild(lamp)
-            }
         }
         root.addChild(window())
         root.addChild(heroDesk())
@@ -40,7 +33,6 @@ enum RealityOffice {
         root.addChild(floor)
         root.addChild(wall)
         root.addChild(heroDesk())
-        if let lamp = RealityFigure.load("desk_lamp.usdz") { lamp.position = SIMD3(0.6, 0.79, -1.2); root.addChild(lamp) }
         root.addChild(window())
         root.addChild(dressing())
         if let dome = skyDome(night: night) { root.addChild(dome) }
@@ -63,8 +55,15 @@ enum RealityOffice {
     private static func furniture(_ piece: OfficeBuilt.Piece) -> Entity {
         let node = Entity()
         node.name = piece.id
-        node.position = SIMD3(piece.x, piece.y, piece.z)
-        node.orientation = simd_quatf(angle: piece.yaw, axis: SIMD3(0, 1, 0))
+        let shelf = ["shelf", "wallshelf", "cooler", "arcade", "piano", "records", "easel"].contains(piece.kind)
+            || !["desk", "table", "lowtable", "hightable", "coffee", "armchair", "beanbag", "bench", "sofa", "lamp", "plant", "tree", "cactus", "flowers"].contains(piece.kind)
+        // Planner shelves can land between the pulled-back camera and the desk. Keep them on the back wall.
+        if shelf {
+            node.position = SIMD3(piece.x < 0 ? -2.5 : 2.5, 0, -2.8)
+        } else {
+            node.position = SIMD3(piece.x, piece.y, min(piece.z, 0.2))
+        }
+        node.orientation = simd_quatf(angle: shelf ? (piece.x < 0 ? 0.4 : -0.4) : piece.yaw, axis: SIMD3(0, 1, 0))
         node.scale = SIMD3(repeating: piece.scale)
         let file: String
         switch piece.kind {
@@ -113,6 +112,12 @@ enum RealityOffice {
             cup.position = SIMD3(0.28, 0.86, 0.10)
             cup.name = "coffee_mug"
             node.addChild(cup)
+        }
+        if let lamp = RealityFigure.load("desk_lamp.usdz") {
+            lamp.position = SIMD3(0.28, 0.80, -0.12)
+            lamp.scale = SIMD3(repeating: 0.72)
+            lamp.name = "lamp"
+            node.addChild(lamp)
         }
         return node
     }

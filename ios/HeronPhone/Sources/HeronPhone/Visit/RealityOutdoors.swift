@@ -29,10 +29,6 @@ enum RealityOutdoors {
         lake.name = "lake"
         root.addChild(lake)
 
-        if let table = RealityFigure.load("walnut_desk.usdz") {
-            table.position = SIMD3(-1.4, 0, -1.2)
-            root.addChild(table)
-        }
         if let plant = RealityFigure.load("indoor_plant.usdz") {
             plant.position = SIMD3(1.5, 0, -0.6)
             root.addChild(plant)

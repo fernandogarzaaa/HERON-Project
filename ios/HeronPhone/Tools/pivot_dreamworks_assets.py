@@ -158,7 +158,8 @@ def build_heron() -> None:
 
     # Smooth pear body and a clean head. No vertex spikes on the face.
     base.write_mesh(stage, "/Root/body", *base.sphere(0.30, 48, 64, (1.10, 1.18, 1.02), (0, 0.50, 0.02), down), looks["body"])
-    base.write_mesh(stage, "/Root/belly", *base.sphere(0.20, 36, 48, (1.00, 1.08, 0.62), (0, 0.44, 0.18)), looks["belly"])
+    # Belly front must clear the torso front (about z=0.33) so the cream chest stays visible.
+    base.write_mesh(stage, "/Root/belly", *base.sphere(0.24, 36, 48, (1.08, 1.18, 0.78), (0, 0.46, 0.28)), looks["belly"])
     neck = base.UsdGeom.Xform.Define(stage, "/Root/neck")
     neck_path = [(0, 0.76 + i * 0.014, 0.03) for i in range(10)]
     base.write_mesh(stage, "/Root/neck/mesh", *base.tube(neck_path, [0.085] * 10, 28), looks["body"])
@@ -168,8 +169,8 @@ def build_heron() -> None:
     # Head front is about z=0.216 in head space. Eyes and beak sit fully in front of that surface.
     base.write_mesh(stage, "/Root/head/blushL", *base.sphere(0.038, 16, 20, (1.15, 0.72, 0.28), (-0.12, -0.05, 0.155)), looks["blush"])
     base.write_mesh(stage, "/Root/head/blushR", *base.sphere(0.038, 16, 20, (1.15, 0.72, 0.28), (0.12, -0.05, 0.155)), looks["blush"])
-    base.write_mesh(stage, "/Root/head/browL", *base.sphere(0.030, 12, 16, (1.6, 0.28, 0.4), (-0.07, 0.09, 0.175)), looks["brow"])
-    base.write_mesh(stage, "/Root/head/browR", *base.sphere(0.030, 12, 16, (1.6, 0.28, 0.4), (0.07, 0.09, 0.175)), looks["brow"])
+    base.write_mesh(stage, "/Root/head/browL", *base.sphere(0.028, 12, 16, (1.5, 0.26, 0.32), (-0.068, 0.088, 0.142)), looks["brow"])
+    base.write_mesh(stage, "/Root/head/browR", *base.sphere(0.028, 12, 16, (1.5, 0.26, 0.32), (0.068, 0.088, 0.142)), looks["brow"])
     for side, tag in ((-1, "L"), (1, "R")):
         eye = base.UsdGeom.Xform.Define(stage, f"/Root/head/eye{tag}")
         eye.AddTranslateOp().Set(base.Gf.Vec3d(side * 0.072, 0.02, 0.255))
@@ -201,7 +202,7 @@ def build_heron() -> None:
             v = i / rows
             for j in range(cols + 1):
                 u = j / cols
-                x = side * (0.18 + u * 0.22)
+                x = side * (0.34 + u * 0.26)
                 y = 0.50 + lift - v * 0.28 + math.sin(u * math.pi) * 0.05
                 z = 0.02 + math.sin(v * math.pi) * 0.08 * (1 - u * 0.3)
                 verts.append((x, y, z))
@@ -228,22 +229,22 @@ def build_heron() -> None:
     band, radii = [], []
     for i in range(40):
         a = i / 40 * math.tau
-        band.append((math.cos(a) * 0.155, 0.78, 0.04 + math.sin(a) * 0.11))
-        radii.append(0.040)
+        band.append((math.cos(a) * 0.22, 0.80, 0.05 + math.sin(a) * 0.16))
+        radii.append(0.050)
     band.append(band[0])
     radii.append(radii[0])
     base.write_mesh(stage, "/Root/scarf", *base.tube(band, radii, 18), looks["scarf"])
     tail = [(-0.05, 0.74 - t * 0.30, 0.17) for t in np.linspace(0, 1, 14)]
     scarf_tail = base.UsdGeom.Xform.Define(stage, "/Root/scarfTail")
-    scarf_tail.AddTranslateOp().Set(base.Gf.Vec3d(-0.05, 0.74, 0.17))
+    scarf_tail.AddTranslateOp().Set(base.Gf.Vec3d(-0.08, 0.74, 0.50))
     local_tail = [(0, -t * 0.30, 0) for t in np.linspace(0, 1, 14)]
     base.write_mesh(stage, "/Root/scarfTail/mesh", *base.tube(local_tail, [0.034 - t * 0.01 for t in np.linspace(0, 1, 14)], 16), looks["scarf"])
     for i, x in enumerate((-0.025, 0.0, 0.025)):
         fringe = [(x, -0.28 - t * 0.07, 0.01) for t in np.linspace(0, 1, 8)]
         base.write_mesh(stage, f"/Root/scarfTail/fringe_{i}", *base.tube(fringe, [0.008] * 8, 8), looks["scarf"])
-    strap = [(-0.15 + t * 0.32, 0.68 - t * 0.26, 0.20) for t in np.linspace(0, 1, 16)]
-    base.write_mesh(stage, "/Root/strap", *base.tube(strap, [0.016] * 16, 12), looks["strap"])
-    base.write_mesh(stage, "/Root/buckle", *base.sphere(0.026, 12, 16, (1.15, 0.75, 0.32), (0.01, 0.55, 0.22)), looks["buckle"])
+    strap = [(-0.16 + t * 0.34, 0.70 - t * 0.26, 0.50) for t in np.linspace(0, 1, 16)]
+    base.write_mesh(stage, "/Root/strap", *base.tube(strap, [0.018] * 16, 12), looks["strap"])
+    base.write_mesh(stage, "/Root/buckle", *base.sphere(0.028, 12, 16, (1.15, 0.75, 0.32), (0.02, 0.56, 0.52)), looks["buckle"])
     stage.GetRootLayer().Save()
     base.package_usdz(work / "heron_dreamworks.usda", OUT / "heron_dreamworks.usdz")
 
