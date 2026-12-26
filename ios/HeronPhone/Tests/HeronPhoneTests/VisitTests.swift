@@ -221,6 +221,7 @@ final class VisitTests: XCTestCase {
         XCTAssertGreaterThan(VisitDressing.crownWorldY, VisitDressing.headTopY)
         XCTAssertGreaterThan(VisitDressing.scarfTailZ, VisitDressing.bellyFrontZ)
         XCTAssertGreaterThan(VisitDressing.scarfMajorRadius, VisitDressing.neckRadius)
+        XCTAssertGreaterThan(VisitDressing.scarfMinorY, VisitDressing.scarfMinorRadius)
         #if canImport(RealityKit) && os(macOS)
         let url = try XCTUnwrap(VisitAssets.url("heron_dreamworks.usdz"))
         let loaded = try Entity.load(contentsOf: url)

@@ -27,7 +27,11 @@ enum RealityFigure {
             if wardrobe.look.hat != "crown" {
                 tint(hat, wardrobe: wardrobe, force: OfficeColor.named(wardrobe.look.outfit))
             }
-            mountOnSkull(hat, figure: root)
+            // 534ee848 drew the hat by parenting it to the figure root in world space.
+            // Parenting into the USD head, or keeping unbound preview materials, hid it.
+            hat.position = SIMD3(0, VisitDressing.crownWorldY, 0.04)
+            paintVisibleHat(hat, wardrobe: wardrobe)
+            root.addChild(hat)
         }
         if wardrobe.look.glasses != "none", let glasses = load("wear_glasses.usdz") {
             glasses.name = "glasses:" + wardrobe.look.glasses
@@ -55,29 +59,24 @@ enum RealityFigure {
         }
     }
 
-    /// Places the hat strictly above the skull. A flattened USD head at the origin would otherwise bury it at the feet.
-    private static func mountOnSkull(_ hat: Entity, figure root: Entity) {
-        let skullTop = skullTopY(on: root)
-        let crownY = max(VisitDressing.crownWorldY, skullTop + VisitDressing.crownClearance)
-        if let head = root.findEntity(named: "head"), head.position(relativeTo: root).y > 0.8 {
-            hat.position = SIMD3(0, crownY - head.position(relativeTo: root).y, 0.02)
-            head.addChild(hat)
-        } else {
-            hat.position = SIMD3(0, crownY, 0.05)
-            root.addChild(hat)
-        }
+    /// Solid, lit materials so a hat cannot vanish into the USDZ preview surface or the slate plumage.
+    private static func paintVisibleHat(_ hat: Entity, wardrobe: StageWardrobe) {
+        let gold = wardrobe.look.hat == "crown"
+        let color = gold ? OfficeColor(0xF0C43A) : OfficeColor.named(wardrobe.look.outfit)
+        paintHat(hat, color: color, metallic: gold ? 0.88 : 0.08)
     }
 
-    private static func skullTopY(on root: Entity) -> Float {
-        if let mesh = root.findEntity(named: "head")?.findEntity(named: "mesh") ?? root.findEntity(named: "headMesh") {
-            return mesh.visualBounds(relativeTo: root).max.y
+    private static func paintHat(_ entity: Entity, color: OfficeColor, metallic: Float) {
+        if var model = entity.components[ModelComponent.self] {
+            var material = solid(color, metallic > 0.5 ? 0.22 : 0.62, metallic: metallic)
+            if metallic > 0.5 {
+                material.emissiveColor = .init(color: color.platformColor)
+                material.emissiveIntensity = 0.35
+            }
+            model.materials = [material]
+            entity.components.set(model)
         }
-        if let head = root.findEntity(named: "head") {
-            let bounds = head.visualBounds(relativeTo: root)
-            // Crest plumes rise above the skull; keep the hat on the skull, not the plume tips.
-            return min(bounds.max.y, VisitDressing.headTopY + 0.02)
-        }
-        return VisitDressing.headTopY
+        for child in entity.children { paintHat(child, color: color, metallic: metallic) }
     }
 
     /// Crest plumes stay parented to the skull, with their pivot on the crown of the head.
@@ -287,19 +286,19 @@ enum RealityFigure {
     private static func crown() -> Entity {
         let root = Entity()
         root.name = "crown"
-        var gold = solid(OfficeColor(0xE8C04A), 0.28, metallic: 0.82)
-        gold.emissiveColor = .init(color: UIColor(red: 0.92, green: 0.72, blue: 0.22, alpha: 1))
-        gold.emissiveIntensity = 0.18
-        let band = ModelEntity(mesh: RealityMesh.cylinder(height: 0.055, radius: 0.125), materials: [gold])
+        var gold = solid(OfficeColor(0xF0C43A), 0.22, metallic: 0.88)
+        gold.emissiveColor = .init(color: UIColor(red: 0.96, green: 0.78, blue: 0.22, alpha: 1))
+        gold.emissiveIntensity = 0.4
+        let band = ModelEntity(mesh: RealityMesh.cylinder(height: 0.07, radius: 0.145), materials: [gold])
         band.name = "crownBand"
-        band.position.y = 0.028
+        band.position.y = 0.035
         root.addChild(band)
         for i in 0..<5 {
             let angle = Float(i) / 5 * 2 * .pi
-            let point = ModelEntity(mesh: .generateSphere(radius: 0.034), materials: [gold])
+            let point = ModelEntity(mesh: .generateSphere(radius: 0.040), materials: [gold])
             point.name = "crownPoint"
-            point.scale = SIMD3(0.72, 1.85, 0.72)
-            point.position = SIMD3(sin(angle) * 0.10, 0.09, cos(angle) * 0.10)
+            point.scale = SIMD3(0.75, 2.0, 0.75)
+            point.position = SIMD3(sin(angle) * 0.115, 0.11, cos(angle) * 0.115)
             root.addChild(point)
         }
         return root

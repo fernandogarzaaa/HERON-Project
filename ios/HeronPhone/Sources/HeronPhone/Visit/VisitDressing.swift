@@ -10,7 +10,9 @@ public enum VisitDressing {
     public static let bellyFrontZ: Float = 0.467
     public static let scarfTailZ: Float = 0.52
     public static let neckRadius: Float = 0.085
-    public static let scarfMinorRadius: Float = 0.060
+    /// Radial knit thickness. The old tube() path had no Y extent, so the collar read as a flat ring.
+    public static let scarfMinorRadius: Float = 0.058
+    public static let scarfMinorY: Float = 0.095
     /// Tube center sits just outside the neck so the wrap is visible and not a saucer.
     public static var scarfMajorRadius: Float { neckRadius + scarfMinorRadius }
 

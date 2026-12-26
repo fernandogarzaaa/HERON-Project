@@ -229,6 +229,33 @@ def heron_pattern(kind: str, color: tuple[int, int, int], seed: int):
     return albedo, height.astype(np.float32)
 
 
+def scarf_torus(major_x, major_z, minor_xz, minor_y, center, slices=48, sides=20):
+    """Chunky knit collar: circular in Y as well as XZ, unlike the flat tube() ring."""
+    verts, norms, uvs, faces = [], [], [], []
+    for i in range(slices):
+        u = i / slices * math.tau
+        cu, su = math.cos(u), math.sin(u)
+        for j in range(sides):
+            v = j / sides * math.tau
+            cv, sv = math.cos(v), math.sin(v)
+            x = center[0] + (major_x + minor_xz * cv) * cu
+            y = center[1] + minor_y * sv
+            z = center[2] + (major_z + minor_xz * cv) * su
+            verts.append((x, y, z))
+            norms.append((cv * cu, sv, cv * su))
+            uvs.append((i / slices, j / sides))
+    for i in range(slices):
+        for j in range(sides):
+            a = i * sides + j
+            b = ((i + 1) % slices) * sides + j
+            c = i * sides + (j + 1) % sides
+            d = ((i + 1) % slices) * sides + (j + 1) % sides
+            faces += [(a, b, c), (b, d, c)]
+    n = np.array(norms, np.float32)
+    n /= np.linalg.norm(n, axis=1, keepdims=True) + 1e-8
+    return np.array(verts, np.float32), n, np.array(uvs, np.float32), faces
+
+
 def build_heron() -> None:
     """Smooth DreamWorks heron. Face parts sit in front of the head so they never clip."""
     work = WORK / "heron_dreamworks"
@@ -336,14 +363,8 @@ def build_heron() -> None:
         base.write_mesh(stage, f"/Root/foot{tag}", *base.sphere(0.048, 12, 16, (1.15, 0.28, 1.15), (side * 0.10, 0.022, 0.05)), looks["leg"])
         for toe, dx in enumerate((-0.028, 0.0, 0.028)):
             base.write_mesh(stage, f"/Root/toe{tag}{toe}", *base.sphere(0.016, 8, 10, (1.0, 0.45, 1.6), (side * 0.10 + dx, 0.016, 0.11)), looks["leg"])
-    band, radii = [], []
-    for i in range(40):
-        a = i / 40 * math.tau
-        band.append((math.cos(a) * 0.145, 0.80, 0.03 + math.sin(a) * 0.128))
-        radii.append(0.060)
-    band.append(band[0])
-    radii.append(radii[0])
-    base.write_mesh(stage, "/Root/scarf", *base.tube(band, radii, 22), looks["scarf"])
+    # tube() offsets only in XZ, so a neck ring became a flat saucer. A torus keeps a tall knit cross-section.
+    base.write_mesh(stage, "/Root/scarf", *scarf_torus(0.143, 0.118, 0.058, 0.095, (0, 0.80, 0.03)), looks["scarf"])
     scarf_tail = base.UsdGeom.Xform.Define(stage, "/Root/scarfTail")
     scarf_tail.AddTranslateOp().Set(base.Gf.Vec3d(-0.06, 0.76, 0.52))
     local_tail = [(0.01 * math.sin(t * math.pi), -t * 0.30, 0.01 + 0.02 * t) for t in np.linspace(0, 1, 14)]
