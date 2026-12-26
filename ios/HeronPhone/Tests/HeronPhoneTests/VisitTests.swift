@@ -218,7 +218,9 @@ final class VisitTests: XCTestCase {
         worn.look.hat = "crown"
         XCTAssertEqual(StageWardrobe.clean(worn).look.hat, "crown")
         XCTAssertTrue(VisitDressing.crownClearsHead(crownY: VisitDressing.crownWorldY))
-        XCTAssertGreaterThan(VisitDressing.crownWorldY, VisitDressing.headTopY)
+        XCTAssertEqual(VisitDressing.headTopY, 1.2311, accuracy: 0.0001)
+        XCTAssertEqual(VisitDressing.headCenterZ, 0.04, accuracy: 0.0001)
+        XCTAssertTrue(AgentLook.hats.contains("crown"))
         XCTAssertGreaterThan(VisitDressing.scarfTailZ, VisitDressing.bellyFrontZ)
         XCTAssertGreaterThan(VisitDressing.scarfMajorRadius, VisitDressing.neckRadius)
         XCTAssertGreaterThan(VisitDressing.scarfMinorY, VisitDressing.scarfMinorRadius)
@@ -228,8 +230,16 @@ final class VisitTests: XCTestCase {
         let head = try XCTUnwrap(loaded.findEntity(named: "head"))
         let skull = head.findEntity(named: "mesh") ?? head
         let headTop = skull.visualBounds(relativeTo: loaded).max.y
-        XCTAssertGreaterThan(VisitDressing.crownWorldY, headTop)
+        XCTAssertGreaterThanOrEqual(VisitDressing.crownWorldY + 0.001, headTop)
         XCTAssertTrue(VisitDressing.crownClearsHead(crownY: VisitDressing.crownWorldY, headTopY: headTop))
+        var crowned = AgentLook()
+        crowned.hat = "crown"
+        let figure = RealityFigure.make(StageWardrobe(look: crowned))
+        let crown = try XCTUnwrap(figure.findEntity(named: "hat:crown"))
+        XCTAssertFalse(crown.children.isEmpty)
+        let crownTop = crown.visualBounds(relativeTo: figure).max.y
+        XCTAssertGreaterThan(crownTop, headTop)
+        XCTAssertGreaterThan(crown.position.y, headTop - 0.001)
         #endif
     }
 

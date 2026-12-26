@@ -1,7 +1,11 @@
-#if os(iOS) && canImport(RealityKit)
+#if (os(iOS) || os(macOS)) && canImport(RealityKit)
 import HeronAvatar
 import RealityKit
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 import os
 
 /// Loads the sculpted `heron_dreamworks.usdz` and tints it from `AgentLook` and the wardrobe finish.
@@ -29,7 +33,7 @@ enum RealityFigure {
             }
             // 534ee848 drew the hat by parenting it to the figure root in world space.
             // Parenting into the USD head, or keeping unbound preview materials, hid it.
-            hat.position = SIMD3(0, VisitDressing.crownWorldY, 0.04)
+            hat.position = SIMD3(0, VisitDressing.crownWorldY, VisitDressing.headCenterZ)
             paintVisibleHat(hat, wardrobe: wardrobe)
             root.addChild(hat)
         }
@@ -176,7 +180,7 @@ enum RealityFigure {
             material.baseColor = .init(tint: .white, texture: .init(texture))
             material.blending = .transparent(opacity: .init(scale: 1, texture: .init(texture)))
         } else {
-            material.baseColor = .init(tint: UIColor(white: 0.12, alpha: 0.28))
+            material.baseColor = .init(tint: Self.hatTint(white: 0.12, alpha: 0.28))
             material.blending = .transparent(opacity: 0.28)
         }
         let shadow = ModelEntity(mesh: .generatePlane(width: 0.72, depth: 0.46), materials: [material])
@@ -286,22 +290,32 @@ enum RealityFigure {
     private static func crown() -> Entity {
         let root = Entity()
         root.name = "crown"
-        var gold = solid(OfficeColor(0xF0C43A), 0.22, metallic: 0.88)
-        gold.emissiveColor = .init(color: UIColor(red: 0.96, green: 0.78, blue: 0.22, alpha: 1))
-        gold.emissiveIntensity = 0.4
-        let band = ModelEntity(mesh: RealityMesh.cylinder(height: 0.07, radius: 0.145), materials: [gold])
+        var gold = solid(OfficeColor(0xF0C43A), 0.18, metallic: 0.9)
+        gold.emissiveColor = .init(color: OfficeColor(0xF0C43A).platformColor)
+        gold.emissiveIntensity = 0.85
+        let band = ModelEntity(mesh: RealityMesh.cylinder(height: 0.08, radius: VisitDressing.crownRadius), materials: [gold])
         band.name = "crownBand"
-        band.position.y = 0.035
+        band.position.y = 0.04
         root.addChild(band)
         for i in 0..<5 {
             let angle = Float(i) / 5 * 2 * .pi
-            let point = ModelEntity(mesh: .generateSphere(radius: 0.040), materials: [gold])
+            let point = ModelEntity(mesh: .generateSphere(radius: 0.048), materials: [gold])
             point.name = "crownPoint"
-            point.scale = SIMD3(0.75, 2.0, 0.75)
-            point.position = SIMD3(sin(angle) * 0.115, 0.11, cos(angle) * 0.115)
+            point.scale = SIMD3(0.78, 2.3, 0.78)
+            point.position = SIMD3(sin(angle) * 0.13, 0.14, cos(angle) * 0.13)
             root.addChild(point)
         }
         return root
     }
+
+    #if canImport(UIKit)
+    private static func hatTint(white: CGFloat, alpha: CGFloat) -> UIColor {
+        UIColor(white: white, alpha: alpha)
+    }
+    #else
+    private static func hatTint(white: CGFloat, alpha: CGFloat) -> NSColor {
+        NSColor(white: white, alpha: alpha)
+    }
+    #endif
 }
 #endif

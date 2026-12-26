@@ -17,11 +17,11 @@ enum RealityOffice {
         for piece in built.pieces where piece.kind != "desk" && piece.kind != "table" && piece.kind != "lamp" {
             root.addChild(furniture(piece))
         }
-        root.addChild(timberWalls())
-        root.addChild(window())
+        root.addChild(styleWalls(plan.style))
+        root.addChild(window(style: plan.style))
         root.addChild(heroDesk())
         root.addChild(dressing())
-        if let dome = skyDome(night: night) { root.addChild(dome) }
+        if let dome = skyDome(night: night, style: plan.style) { root.addChild(dome) }
         return root
     }
 
@@ -33,11 +33,11 @@ enum RealityOffice {
         wall.position = SIMD3(0, 1.45, -4.6)
         root.addChild(floor)
         root.addChild(wall)
-        root.addChild(timberWalls())
+        root.addChild(styleWalls(plan.style))
         root.addChild(heroDesk())
-        root.addChild(window())
+        root.addChild(window(style: plan.style))
         root.addChild(dressing())
-        if let dome = skyDome(night: night) { root.addChild(dome) }
+        if let dome = skyDome(night: night, style: plan.style) { root.addChild(dome) }
         _ = plan
         return root
     }
@@ -59,26 +59,37 @@ enum RealityOffice {
         part.kind == "box" && part.numbers.count >= 6 && part.numbers[2] <= 0.04 && part.numbers[1] < 0.20 && part.numbers[4] > 0.2
     }
 
-    /// Warm horizontal timber below the sill, cream plaster above, covering the pale brick shell.
-    private static func timberWalls() -> Entity {
+    /// Lakeside is cream plaster and birch; City loft keeps timber wainscot and walnut.
+    private static func styleWalls(_ style: String) -> Entity {
         let group = Entity()
-        group.name = "timber-walls"
+        group.name = "style-walls:" + style
         let timber = textured(albedo: "wall_timber_albedo.jpg", normal: "wall_timber_normal.jpg", roughness: "wall_timber_roughness.jpg", metallic: 0.02)
-        let plaster = textured(albedo: "wall_plaster_albedo.jpg", normal: "wall_plaster_normal.jpg", roughness: "wall_plaster_roughness.jpg", metallic: 0.02)
+        var plaster = textured(albedo: "wall_plaster_albedo.jpg", normal: "wall_plaster_normal.jpg", roughness: "wall_plaster_roughness.jpg", metallic: 0.02)
+        var birch = textured(albedo: "floor_walnut_albedo.jpg", normal: "floor_walnut_normal.jpg", roughness: "floor_walnut_roughness.jpg", metallic: 0.03)
+        let lakeside = style == "lakeside"
+        if lakeside {
+            plaster.baseColor = .init(tint: UIColor(red: 0.96, green: 0.94, blue: 0.88, alpha: 1), texture: plaster.baseColor.texture)
+            birch.baseColor = .init(tint: UIColor(red: 0.86, green: 0.78, blue: 0.62, alpha: 1), texture: birch.baseColor.texture)
+        }
+        let wainscot = lakeside ? plaster : timber
+        let upper = plaster
+        let sill = lakeside ? birch : timber
         func slab(_ size: SIMD3<Float>, _ position: SIMD3<Float>, _ material: PhysicallyBasedMaterial) {
             let node = ModelEntity(mesh: .generateBox(size: size), materials: [material])
             node.position = position
             group.addChild(node)
         }
-        // Back wall, with the panoramic window left open between y=1.02 and y=2.48.
-        slab(SIMD3(14.2, 1.02, 0.06), SIMD3(0, 0.51, -4.52), timber)
-        slab(SIMD3(14.2, 0.44, 0.06), SIMD3(0, 2.70, -4.52), plaster)
-        slab(SIMD3(1.7, 1.50, 0.06), SIMD3(-6.15, 1.75, -4.52), timber)
-        slab(SIMD3(3.3, 1.50, 0.06), SIMD3(5.35, 1.75, -4.52), timber)
+        slab(SIMD3(14.2, 1.02, 0.06), SIMD3(0, 0.51, -4.52), wainscot)
+        slab(SIMD3(14.2, 0.44, 0.06), SIMD3(0, 2.70, -4.52), upper)
+        slab(SIMD3(1.7, 1.50, 0.06), SIMD3(-6.15, 1.75, -4.52), lakeside ? plaster : timber)
+        slab(SIMD3(3.3, 1.50, 0.06), SIMD3(5.35, 1.75, -4.52), lakeside ? plaster : timber)
         slab(SIMD3(1.15, 1.50, 0.06), SIMD3(-0.05, 1.75, -4.52), plaster)
-        // Left wall in warm plaster over timber wainscot.
-        slab(SIMD3(0.06, 1.02, 12.4), SIMD3(-6.92, 0.51, 0.4), timber)
-        slab(SIMD3(0.06, 1.90, 12.4), SIMD3(-6.92, 1.97, 0.4), plaster)
+        slab(SIMD3(0.06, 1.02, 12.4), SIMD3(-6.92, 0.51, 0.4), wainscot)
+        slab(SIMD3(0.06, 1.90, 12.4), SIMD3(-6.92, 1.97, 0.4), upper)
+        let rail = ModelEntity(mesh: .generateBox(size: SIMD3(8.9, 0.05, 0.14)), materials: [sill])
+        rail.position = SIMD3(-0.35, 0.98, -4.50)
+        rail.name = "style-sill"
+        group.addChild(rail)
         return group
     }
 
@@ -241,12 +252,13 @@ enum RealityOffice {
         return root
     }
 
-    private static func window() -> Entity {
+    private static func window(style: String) -> Entity {
         let group = Entity()
-        group.name = "window:lakeside"
+        group.name = "window:" + style
         if let url = VisitAssets.url("lakeside_window.jpg"), let texture = try? TextureResource.load(contentsOf: url) {
             var mat = UnlitMaterial()
-            mat.color = .init(tint: .white, texture: .init(texture))
+            let lakeside = style == "lakeside"
+            mat.color = .init(tint: lakeside ? UIColor(red: 0.92, green: 0.97, blue: 1, alpha: 1) : UIColor(red: 1, green: 0.90, blue: 0.72, alpha: 1), texture: .init(texture))
             let sky = ModelEntity(mesh: .generatePlane(width: 8.8, height: 1.52), materials: [mat])
             sky.position = SIMD3(-0.35, 1.76, -4.58)
             sky.name = "window-vista"
@@ -320,10 +332,18 @@ enum RealityOffice {
         return group
     }
 
-    private static func skyDome(night: Bool) -> Entity? {
+    private static func skyDome(night: Bool, style: String) -> Entity? {
         guard let url = VisitAssets.url("kloofendal_48d_partly_cloudy_puresky_1k.png"), let texture = try? TextureResource.load(contentsOf: url) else { return nil }
         var mat = UnlitMaterial()
-        mat.color = .init(tint: night ? UIColor(white: 0.72, alpha: 1) : .white, texture: .init(texture))
+        let tint: UIColor
+        if night {
+            tint = UIColor(white: 0.72, alpha: 1)
+        } else if style == "lakeside" {
+            tint = UIColor(red: 0.90, green: 0.96, blue: 1, alpha: 1)
+        } else {
+            tint = UIColor(red: 1, green: 0.88, blue: 0.70, alpha: 1)
+        }
+        mat.color = .init(tint: tint, texture: .init(texture))
         let sky = ModelEntity(mesh: .generateSphere(radius: 30), materials: [mat])
         sky.scale = SIMD3(-1, 1, 1)
         sky.name = "hdri-dome"

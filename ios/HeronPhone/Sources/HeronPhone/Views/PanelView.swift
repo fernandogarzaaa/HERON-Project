@@ -30,6 +30,8 @@ struct PanelView: View {
         AsTallAsNeeded(most: most) {
             if panel == .travel {
                 TravelPanel(visit: visit, show: { act(.tryVisit($0)) }, keep: { act(.keepVisit($0)) }, most: most)
+            } else if panel == .dressUp {
+                DressUpPanel(wardrobe: wardrobe, onVisitStage: onVisitStage, most: most, tryOn: { act(.tryWardrobe($0)) }, keep: { act(.keepWardrobe($0)) })
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) { content }
@@ -68,7 +70,7 @@ struct PanelView: View {
             }
         case .gather: GatherPanel(model: model, picked: picked, pick: { act(.gather($0)) }, show: { act(.show(.team($0))) })
         case .travel: EmptyView()
-        case .dressUp: DressUpPanel(wardrobe: wardrobe, onVisitStage: onVisitStage, tryOn: { act(.tryWardrobe($0)) }, keep: { act(.keepWardrobe($0)) })
+        case .dressUp: EmptyView()
         }
     }
 
