@@ -43,6 +43,8 @@ final class ShareTests: XCTestCase {
         let body = try ComputerLink.body(Outgoing("Look", things: [SharedThing(name: "a.jpg", data: Data([0xFF, 0xD8, 0xFF])), SharedThing(name: "n.txt", text: "hi"), SharedThing(link: XCTUnwrap(URL(string: "https://example.com/a?b=c")))]))
         let read = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
         XCTAssertEqual(read["attachments"] as? [[String: String]], [["name": "a.jpg", "data": "/9j/"], ["name": "n.txt", "text": "hi"], ["name": "example.com", "link": "https://example.com/a?b=c"]])
+        let foreign = try XCTUnwrap(JSONSerialization.jsonObject(with: ComputerLink.body(Outgoing("Pay", outside: true))) as? [String: Any])
+        XCTAssertEqual(foreign["outside"] as? Bool, true, "the computer marks the conversation")
         let plain = try XCTUnwrap(JSONSerialization.jsonObject(with: ComputerLink.body(Outgoing("Hi"))) as? [String: String])
         XCTAssertEqual(plain, ["message": "Hi"])
     }

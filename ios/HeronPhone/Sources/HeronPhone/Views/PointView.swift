@@ -101,8 +101,8 @@ struct PointView: View {
                         .clipShape(.rect(cornerRadius: 18)).accessibilityLabel("The picture")
                 }
                 AwayNote(model: model)
-                Button("Explain it") { ask("Explain this to me in plain words. Tell me what matters and whether I have to do something, and by when.") }.buttonStyle(WideButton())
-                Button("Deal with it") { ask("Take care of this for me. Tell me first what it is and what you will do, and ask me before you pay, send or sign anything.") }.buttonStyle(WideButton(quiet: true))
+                Button("Explain it") { ask("Explain this to me in plain words. Tell me what matters and whether I have to do something, and by when.") }.buttonStyle(WideButton()).disabled(isAway)
+                Button("Deal with it") { ask("Take care of this for me. Tell me first what it is and what you will do, and ask me before you pay, send or sign anything.") }.buttonStyle(WideButton(quiet: true)).disabled(isAway)
                 HStack(alignment: .bottom, spacing: 10) {
                     TextField("Or ask something else", text: $note, axis: .vertical)
                         .lineLimit(1...5).focused($typing)
@@ -112,7 +112,7 @@ struct PointView: View {
                         Image(systemName: "arrow.up").font(.body.weight(.bold)).frame(width: 46, height: 46)
                             .foregroundStyle(empty ? Look.ink2 : Look.onAccent).background(empty ? Look.raised : Look.accent, in: .circle)
                     }
-                    .disabled(empty).accessibilityLabel("Send")
+                    .disabled(empty || isAway).accessibilityLabel("Send")
                 }
                 if model.sending != nil { ProgressView("Sending").frame(maxWidth: .infinity) }
                 Button("Take another picture") { things = [] }.fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 44)
@@ -123,6 +123,7 @@ struct PointView: View {
         .scrollDismissesKeyboard(.interactively)
     }
 
+    private var isAway: Bool { model.status != .awake }
     private var empty: Bool { note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     private func ask(_ words: String) {

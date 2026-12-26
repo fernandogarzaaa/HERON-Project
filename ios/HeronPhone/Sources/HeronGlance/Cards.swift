@@ -31,15 +31,34 @@ public struct WorkCard: Codable, Hashable, Sendable {
     }
 
     private static let seal = Data("heron-card-v1".utf8)
-    private struct Sent: Decodable { var computer: String }
+    /// Which computer it is about, and when it was sealed, in seconds.
+    private struct Sent: Codable { var computer: String; var at: Double }
+    /// The computer says the same again long before this, so an older box says nothing about now.
+    static let lasts = 3_600.0
+    /// The clocks of the phone and the computer may differ a little.
+    static let ahead = 600.0
 
-    /// Open what the computer sent (src/server/phone_card.rs). The key belongs to this one card.
-    static func open(_ box: String, key: Data, computer: String) -> WorkCard? {
+    /// Open what the computer sent (src/server/phone_card.rs), or the app itself. The key belongs to this one card.
+    static func open(_ box: String, key: Data, computer: String, now: Date = .now) -> WorkCard? {
         guard key.count == 32, let bytes = Data(base64Encoded: box), let sealed = try? AES.GCM.SealedBox(combined: bytes),
               let plain = try? AES.GCM.open(sealed, using: SymmetricKey(data: key), authenticating: seal),
-              (try? JSONDecoder().decode(Sent.self, from: plain))?.computer == computer,
+              let sent = try? JSONDecoder().decode(Sent.self, from: plain), sent.computer == computer,
+              (-ahead...lasts).contains(now.timeIntervalSince1970 - sent.at),
               let card = try? JSONDecoder().decode(WorkCard.self, from: plain), (0...999).contains(card.working), (0...999).contains(card.waiting) else { return nil }
         return card
+    }
+
+    /// Seal it as the computer does.
+    func sealed(key: Data, computer: String, at now: Date = .now) -> String? {
+        struct Whole: Encodable {
+            let card: WorkCard, sent: Sent
+            func encode(to encoder: Encoder) throws {
+                try card.encode(to: encoder)
+                try sent.encode(to: encoder)
+            }
+        }
+        guard key.count == 32, let plain = try? JSONEncoder().encode(Whole(card: self, sent: Sent(computer: computer, at: now.timeIntervalSince1970))) else { return nil }
+        return try? AES.GCM.seal(plain, using: SymmetricKey(data: key), authenticating: Self.seal).combined?.base64EncodedString()
     }
 }
 
@@ -48,11 +67,10 @@ import ActivityKit
 
 /// The card for the agents' work. The app starts it. It changes it too while it is open, and after that the computer does.
 public struct WorkActivity: ActivityAttributes {
-    /// The app puts the card in as it is. From the computer it comes sealed, through the relay and Apple, as `box`.
+    /// Always sealed, from the app as well as from the computer, whose boxes come through the relay and Apple. So nothing
+    /// is shown that wasn't sealed with this card's key.
     public struct ContentState: Codable, Hashable, Sendable {
-        public var card: WorkCard?
         public var box: String?
-        public init(_ card: WorkCard) { self.card = card }
     }
 
     /// This phone's id at the computer.
@@ -66,8 +84,10 @@ public struct WorkActivity: ActivityAttributes {
         key = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
     }
 
-    /// Nil when the box can't be opened.
-    public func card(_ state: ContentState) -> WorkCard? { state.card ?? state.box.flatMap { WorkCard.open($0, key: key, computer: computer) } }
+    /// Nil when the box can't be opened, or is old.
+    public func card(_ state: ContentState) -> WorkCard? { state.box.flatMap { WorkCard.open($0, key: key, computer: computer) } }
+
+    public func state(_ card: WorkCard) -> ContentState { ContentState(box: card.sealed(key: key, computer: computer)) }
 }
 
 /// The card for a call. Only the app changes it: a call goes on only as long as the app runs.

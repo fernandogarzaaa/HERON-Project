@@ -3431,6 +3431,10 @@ use super::voice::MAX_SPEAK_CHARS;
         let today = h.json("GET", "/today", Value::Null).await;
         let due: Vec<&str> = today["due_tasks"].as_array().unwrap().iter().map(|t| t["title"].as_str().unwrap()).collect();
         assert!(due.contains(&"File the return") && !due.contains(&"Book the flight"), "{today}");
+        h.app.store.add_task_from("Pay the invoice", "", 1, Some("2000-01-01"), true).unwrap();
+        let today = h.json("GET", "/today", Value::Null).await;
+        let marks: Vec<(&str, bool)> = today["due_tasks"].as_array().unwrap().iter().map(|t| (t["title"].as_str().unwrap(), t["outside"].as_bool().unwrap())).collect();
+        assert!(marks.contains(&("Pay the invoice", true)) && marks.contains(&("File the return", false)), "{today}");
     }
 
     #[test]

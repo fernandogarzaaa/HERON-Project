@@ -370,15 +370,13 @@ public final class PhoneModel {
     }
 
     /// Have the computer keep the card on the Lock Screen up to date. False when it doesn't; the next change tries again.
-    func followCard(token: String, key: Data, names: Bool) async -> Bool {
-        guard let link, let relay = pushRelay, let address else { return false }
+    func followCard(token: String, key: Data, names: Bool) async -> (any HeronLink)? {
+        guard let link, let relay = pushRelay, let address else { return nil }
         do {
             try await link.follow(card: CardAddress(address: try await registerCard(relay, token, address), key: key, names: names))
-            return true
-        } catch { return false }
+            return link
+        } catch { return nil }
     }
-
-    func unfollowCard() async { try? await link?.follow(card: nil) }
 
     /// Go to what a tapped notification is about. False when its computer is no longer paired.
     public func open(_ target: PushTarget) async -> Bool {
@@ -635,13 +633,13 @@ public final class PhoneModel {
     }
 
     /// The conversation it went to, or nil when it did not go out.
-    private func deliver(_ words: String, _ things: [SharedThing], to agent: String?) async throws -> String? {
+    private func deliver(_ words: String, _ things: [SharedThing], to agent: String?, outside: Bool = false) async throws -> String? {
         let text = words.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, sending == nil, let link, mayTalk() else { return nil }
         let from = openID
         sending = text
         defer { sending = nil }
-        let id = try await link.send(Outgoing(text, session: from, agent: agent, things: things))
+        let id = try await link.send(Outgoing(text, session: from, agent: agent, things: things, outside: outside))
         if isCurrent(link), openID == from {
             openID = id
             await load(id)
@@ -649,14 +647,15 @@ public final class PhoneModel {
         return id
     }
 
-    /// Give an agent something to do in a conversation of its own. The lake shows how it goes.
+    /// Give an agent something to do in a conversation of its own. The lake shows how it goes. `outside`: the words may
+    /// not be the owner's.
     @discardableResult
-    public func give(_ job: String, with things: [SharedThing] = [], to agent: String) async -> Bool {
+    public func give(_ job: String, with things: [SharedThing] = [], to agent: String, outside: Bool = false) async -> Bool {
         let asked = chosen
         reply = nil
         await open(nil)
         do {
-            guard let id = try await deliver(job, things, to: agent == "heron" ? nil : agent) else { return false }
+            guard let id = try await deliver(job, things, to: agent == "heron" ? nil : agent, outside: outside) else { return false }
             if chosen == asked {
                 given[id] = agent
                 // A quick answer may be over already.

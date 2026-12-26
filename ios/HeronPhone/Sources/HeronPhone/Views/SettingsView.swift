@@ -87,9 +87,7 @@ struct SettingsView: View {
         }
         .modifier(Around(model: model))
         .sheet(isPresented: $approves) { ApproveSetup(model: model) }
-        .confirmationDialog("Forget this computer?", isPresented: Binding { forgets != nil } set: { if !$0 { forgets = nil } }, titleVisibility: .visible, presenting: forgets) { computer in
-            Button("Forget \(model.label(computer))", role: .destructive) { model.forget(computer.id) }
-        } message: { _ in Text("To use it from here again, pair it again.") }
+        .forgetting($forgets, model)
     }
 
     private var example: String { model.callable.first { $0.id != "heron" }?.name ?? "Willow" }

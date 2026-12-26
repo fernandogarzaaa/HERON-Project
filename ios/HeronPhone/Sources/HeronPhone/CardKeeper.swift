@@ -34,6 +34,10 @@ final class CardKeeper {
     private var token: String?
     /// The computer has the card's address and keeps it up to date.
     private var isFollowed = false
+    /// Where the computer was told to follow the card. The app may talk to another one by the time the card goes.
+    private var follower: (any HeronLink)?
+    /// The computer is being told to stop. It keeps one card for this phone, so the next one waits for that.
+    private var leaving: Task<Void, Never>?
     private var isTelling = false
     /// The owner swiped the card away. The next one comes with new work.
     private var isUnwanted = false
@@ -55,20 +59,20 @@ final class CardKeeper {
 
     /// What the app knows has changed. `isOpen`: iOS starts a card only while the app is on screen.
     func keep(_ model: PhoneModel, isOpen: Bool) {
-        if let work, work.attributes.computer != model.chosen { drop(model) }
-        guard showsWork else { return drop(model) }
+        if let work, work.attributes.computer != model.chosen { drop() }
+        guard showsWork else { return drop() }
         guard let card = model.workCard(names: names) else { return }
         if card.over {
             isUnwanted = false
-            return finishSoon(card, model)
+            return finishSoon(card)
         }
         ending?.cancel()
         ending = nil
         if let work {
-            if work.attributes.card(work.content.state) != card || work.activityState == .stale { Task { await work.update(content(card)) } }
-        } else if isOpen, card.working > 0, !isUnwanted, let computer = model.chosen, ActivityAuthorizationInfo().areActivitiesEnabled,
-                  let new = try? Activity.request(attributes: WorkActivity(computer: computer), content: content(card), pushType: .token) {
-            adopt(new)
+            if work.attributes.card(work.content.state) != card || work.activityState == .stale { Task { await work.update(content(card, for: work.attributes)) } }
+        } else if isOpen, card.working > 0, !isUnwanted, let computer = model.chosen, ActivityAuthorizationInfo().areActivitiesEnabled {
+            let about = WorkActivity(computer: computer)
+            if let new = try? Activity.request(attributes: about, content: content(card, for: about), pushType: .token) { adopt(new) }
         }
         tell(model)
     }
@@ -83,8 +87,8 @@ final class CardKeeper {
     func chose(_ model: PhoneModel) { opened(model) }
 
     /// Until the computer keeps the card up to date, it is old after a few minutes.
-    private func content(_ card: WorkCard) -> ActivityContent<WorkActivity.ContentState> {
-        ActivityContent(state: .init(card), staleDate: .now.addingTimeInterval(isFollowed ? 3600 : 600), relevanceScore: card.waiting > 0 ? 100 : 50)
+    private func content(_ card: WorkCard, for about: WorkActivity) -> ActivityContent<WorkActivity.ContentState> {
+        ActivityContent(state: about.state(card), staleDate: .now.addingTimeInterval(isFollowed ? 3600 : 600), relevanceScore: card.waiting > 0 ? 100 : 50)
     }
 
     private func adopt(_ card: Activity<WorkActivity>) {
@@ -103,8 +107,9 @@ final class CardKeeper {
                     guard let self, self.work?.id == card.id else { return }
                     // Taken away while it still said something: the owner doesn't want it.
                     if state == .dismissed, card.attributes.card(card.content.state)?.over != true { self.isUnwanted = true }
-                    (self.work, self.token) = (nil, nil)
-                    return
+                    // One that the computer ended is off its list already.
+                    if state == .ended { self.follower = nil }
+                    return self.forget()
                 }
             },
         ]
@@ -115,48 +120,55 @@ final class CardKeeper {
 
     /// Give the computer the card's address.
     func tell(_ model: PhoneModel) {
-        guard let work, let token, !isFollowed, !isTelling else { return }
+        guard let work, let token, !isFollowed, !isTelling, work.attributes.computer == model.chosen else { return }
         isTelling = true
         // The owner often locks the phone right after giving a job. iOS lets this be finished first.
         let time = UIApplication.running?.beginBackgroundTask() ?? .invalid
         Task {
-            let done = await model.followCard(token: token, key: work.attributes.key, names: names)
-            isTelling = false
-            if self.work?.id == work.id, self.token == token {
-                isFollowed = done
-                if done, let card = work.attributes.card(work.content.state) { await work.update(content(card)) }
+            await leaving?.value
+            let link = await model.followCard(token: token, key: work.attributes.key, names: names)
+            if self.work?.id == work.id {
+                if let link { follower = link }
+                if self.token == token {
+                    isFollowed = link != nil
+                    if isFollowed, let card = work.attributes.card(work.content.state) { await work.update(content(card, for: work.attributes)) }
+                }
+            } else {
+                // The card went away meanwhile.
+                try? await link?.follow(card: nil)
             }
+            isTelling = false
             UIApplication.running?.endBackgroundTask(time)
             // Apple gave the card another address meanwhile.
-            if self.token != token { tell(model) }
+            if self.token != token || self.work?.id != work.id { tell(model) }
         }
     }
 
     /// One agent often takes over from another, so it waits a little.
-    private func finishSoon(_ card: WorkCard, _ model: PhoneModel) {
+    private func finishSoon(_ card: WorkCard) {
         guard let work, ending == nil else { return }
         ending = Task { [weak self] in
             try? await Task.sleep(for: .seconds(12))
             guard !Task.isCancelled, let self, self.work?.id == work.id else { return }
             self.ending = nil
-            await work.end(ActivityContent(state: .init(card), staleDate: nil), dismissalPolicy: .after(.now.addingTimeInterval(600)))
-            self.forget(model)
+            await work.end(ActivityContent(state: work.attributes.state(card), staleDate: nil), dismissalPolicy: .after(.now.addingTimeInterval(600)))
+            self.forget()
         }
     }
 
     /// Take the card away now.
-    private func drop(_ model: PhoneModel) {
+    private func drop() {
         guard let work else { return }
         Self.finish(work)
-        forget(model)
+        forget()
     }
 
-    private func forget(_ model: PhoneModel) {
+    private func forget() {
         ending?.cancel()
-        let wasFollowed = isFollowed
-        (work, token, ending, isFollowed) = (nil, nil, nil, false)
+        let link = follower
+        (work, token, ending, isFollowed, follower) = (nil, nil, nil, false, nil)
         for watch in watches { watch.cancel() }
-        if wasFollowed { Task { await model.unfollowCard() } }
+        if let link { leaving = Task { try? await link.follow(card: nil) } }
     }
 
     private static func finish<A: ActivityAttributes>(_ card: Activity<A>) { Task { await card.end(nil, dismissalPolicy: .immediate) } }

@@ -24,6 +24,8 @@ struct LakeHome: View {
     @State private var world: LakeWorld?
     @State private var sky = LakeSky.now
     @State private var panel: Panel?
+    /// A task whose words may not be the owner's. They read all of it before Heron starts.
+    @State private var foreign: Today.Due?
     /// A place or a look that is only tried, until it is kept or the panel goes.
     @State private var tried: HeronPlace?
     @State private var fitting: Dressed?
@@ -400,16 +402,16 @@ struct LakeHome: View {
         }
     }
 
-    private func give(_ job: String, to id: String) {
+    private func give(_ job: String, to id: String, outside: Bool = false) {
         typing = false
         Buzz.tap()
         let shown = panel
         Task {
-            if await model.give(job, to: id) {
+            if await model.give(job, to: id, outside: outside) {
                 // The owner may have gone on to something else meanwhile.
                 if panel == shown { panel = .bot(id) }
                 if model.reply == nil { say("On it!", by: id) }
-            } else if words.isEmpty { words = job }
+            } else if words.isEmpty, !outside { words = job }
         }
     }
 
@@ -654,7 +656,7 @@ struct LakeHome: View {
                     quest(team.title ?? "Working together", team.busy ? "\(team.names) are on it" : "They wait for you") { panel = .team(team.id) }
                 }
                 ForEach(model.today.dueTasks.prefix(3), id: \.id) { task in
-                    quest(task.title, task.overdue ? "Overdue" : "Due today") { give("Help me get this done: \(task.title)", to: "heron") }
+                    quest(task.title, task.overdue ? "Overdue" : "Due today") { if task.isOwn { give(task.ask, to: "heron") } else { foreign = task } }
                 }
                 if !model.today.events.isEmpty {
                     quest("Plan my day", model.today.events.count == 1 ? model.today.events[0].title : "\(model.today.events.count) meetings") { give("Help me plan my day around the meetings I have today.", to: "heron") }
@@ -671,6 +673,12 @@ struct LakeHome: View {
         }
         .scrollClipDisabled()
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .alert("Start this task?", isPresented: Binding { foreign != nil } set: { if !$0 { foreign = nil } }, presenting: foreign) { task in
+            Button("Start") { give(task.ask, to: "heron", outside: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: { task in
+            Text("“\(task.title)”\n\nThese may not be your words. Heron treats them as coming from outside and asks before it changes or sends anything.")
+        }
     }
 
     private var keptQuest: some View {
