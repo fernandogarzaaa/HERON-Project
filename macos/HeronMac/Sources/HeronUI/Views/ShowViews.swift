@@ -323,7 +323,7 @@ private struct RepeatSheet: View {
             HStack {
                 Spacer()
                 Button("Cancel", action: onCancel).buttonStyle(HButtonStyle(.secondary)).keyboardShortcut(.cancelAction)
-                Button("Do it") { onRun(values.filter { !$0.value.isEmpty }) }.buttonStyle(HButtonStyle(.primary)).keyboardShortcut(.defaultAction)
+                Button("Do it") { onRun(values.filter { !$0.value.isEmpty }) }.buttonStyle(HButtonStyle(.primary))
             }
         }
         .padding(Spacing.s6)

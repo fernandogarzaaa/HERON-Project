@@ -437,6 +437,42 @@ mod tests {
         assert!(store.running_jobs().unwrap().is_empty() && mac.st.phones.jobs.lock().unwrap().going.is_empty());
     }
 
+    /// Phone "Run now" on a page watch looks at the page first. The follow-up job does not start
+    /// just because the phone asked.
+    #[tokio::test]
+    async fn run_now_from_a_phone_checks_a_page_watch_before_its_job() {
+        let mac = mac(vec![Message::assistant("Noted.")], |_| {}).await;
+        let phone = mac.pair().await;
+        let store = &mac.st.app.store;
+        let url = "https://phone-jobs.example/lamp";
+        crate::app::test_pages::serve(url, Ok("<title>Lamp</title><p>A lamp for your desk, and a good one</p>"));
+        let trigger = crate::schedule::parse_trigger(&format!("when {url} changes")).unwrap();
+        let id = store.add_trigger("Lamp", &trigger, "Note what changed", "").unwrap();
+        let path = format!("/jobs/{id}/run");
+        assert_eq!(phone.json("POST", &path, json!({})).await["started"], true);
+        until("the page was checked", || {
+            mac.st.app.page_state(&store.get_schedule(id).unwrap()).checked_at > 0 && mac.st.phones.jobs.lock().unwrap().going.is_empty()
+        })
+        .await;
+        assert!(store.schedule_job_runs(id, 5).unwrap().is_empty(), "the follow-up job waits until the page has changed");
+        assert!(store.get_schedule(id).unwrap().last_result.is_none());
+
+        crate::app::test_pages::serve(url, Ok("<title>Lamp</title><p>A lamp for your desk, and a good one</p><p>Now on sale</p>"));
+        assert_eq!(phone.json("POST", &path, json!({})).await["started"], true);
+        until("the watch's job ran after the page changed", || store.get_schedule(id).unwrap().last_result.is_some()).await;
+        assert_eq!(store.schedule_job_runs(id, 5).unwrap().len(), 1);
+
+        // Permission and ceiling checks still apply to a page watch.
+        store.set_schedule_enabled(id, false).unwrap();
+        assert_eq!(phone.send("POST", &path, json!({})).await.status(), 409, "it is off");
+        store.set_schedule_enabled(id, true).unwrap();
+        mac.st.app.set_paused(true);
+        assert_eq!(phone.send("POST", &path, json!({})).await.status(), 409, "Heron is paused");
+        mac.st.app.set_paused(false);
+        let own = store.add_trigger("Own lamp", &trigger, "Note what changed", "write_file:*").unwrap();
+        assert_eq!(phone.send("POST", &format!("/jobs/{own}/run"), json!({})).await.status(), 403);
+    }
+
     #[tokio::test]
     async fn going_on_with_a_job_whose_one_time_has_passed_counts_as_a_run_and_the_mac_hears_of_changes() {
         let mac = mac(vec![], |_| {}).await;
