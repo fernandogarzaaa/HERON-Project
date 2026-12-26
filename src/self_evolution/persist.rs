@@ -162,6 +162,18 @@ pub fn list_revisions(store: &Store) -> Result<Vec<SkillRevision>> {
     })
 }
 
+pub fn latest_active_revision(store: &Store, name: &str) -> Result<Option<SkillRevision>> {
+    store.with_conn(|conn| {
+        conn.query_row(
+            "SELECT id, proposal_id, name, previous_body, new_body, diff, applied_at, rolled_back_at FROM skill_revisions WHERE name=? AND rolled_back_at=0 ORDER BY applied_at DESC, id DESC LIMIT 1",
+            [name],
+            revision_from_row,
+        )
+        .optional()
+        .map_err(Into::into)
+    })
+}
+
 pub fn get_revision(store: &Store, id: &str) -> Result<Option<SkillRevision>> {
     store.with_conn(|conn| {
         conn.query_row(

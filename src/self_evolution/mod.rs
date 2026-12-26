@@ -266,8 +266,13 @@ pub fn rollback_revision(store: &Store, cfg: &Config, id: &str) -> Result<SkillR
     if revision.rolled_back_at != 0 {
         bail!("that skill revision is already rolled back");
     }
+    if let Some(latest) = persist::latest_active_revision(store, &revision.name)? {
+        if latest.id != revision.id {
+            bail!("a newer revision of that skill is still applied");
+        }
+    }
     if revision.previous_body.trim().is_empty() {
-        let _ = skills::remove(&cfg.skills_dir(), &revision.name);
+        skills::remove(&cfg.skills_dir(), &revision.name)?;
     } else {
         skills::write_or_replace(cfg, &revision.name, &revision.previous_body)?;
     }

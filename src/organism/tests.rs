@@ -154,12 +154,14 @@ async fn the_feedback_loop_verifies_a_step_and_records_an_unconfirmed_learning()
     let iterations = org.iterations(&run.id).unwrap();
     assert_eq!(iterations[0].verdict, "success");
     let memories = org.store.list_memories(None, 20).unwrap();
+    assert!(
+        memories.iter().all(|memory| !memory.content.contains("Verified for")),
+        "caller-supplied step output is not a verified memory: {memories:?}"
+    );
     assert!(memories
         .iter()
-        .any(|memory| memory.source == "organism" && !memory.confirmed));
-    assert!(memories
-        .iter()
-        .all(|memory| memory.source != "organism" || !memory.confirmed));
+        .any(|memory| memory.source == "outside" && !memory.confirmed));
+    assert!(memories.iter().all(|memory| !memory.confirmed));
 }
 
 #[tokio::test]

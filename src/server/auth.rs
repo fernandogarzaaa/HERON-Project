@@ -28,6 +28,21 @@ pub(super) fn approve_at_the_mac() -> super::ApiError {
     super::ApiError(StatusCode::FORBIDDEN, "Approve this at the Mac. Another device can allow only a local note or a file in the working folder, once, from a run that read no outside content.".into())
 }
 
+/// Privileged mutations stay on this computer, in Heron's own window.
+pub(super) fn owner_at_the_computer(
+    st: &super::ServerState,
+    peer: Option<axum::extract::ConnectInfo<std::net::SocketAddr>>,
+    headers: &HeaderMap,
+) -> std::result::Result<(), super::ApiError> {
+    if from_another_device(st, peer.as_ref()) {
+        return Err(super::ApiError(StatusCode::FORBIDDEN, "Approve this at the Mac.".into()));
+    }
+    if headers.contains_key(header::ORIGIN) || headers.contains_key("sec-fetch-site") {
+        return Err(super::ApiError(StatusCode::FORBIDDEN, "Approve this in the Heron window, not from a web page.".into()));
+    }
+    Ok(())
+}
+
 pub(super) fn constant_time_eq(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }

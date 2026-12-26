@@ -23,6 +23,50 @@ async fn organism_runs_start_and_tick_over_http() {
 }
 
 #[tokio::test]
+async fn caller_supplied_organism_output_is_never_verified_memory() {
+    let h = desk().await;
+    let body = json!({
+        "goal": "Ship the marker",
+        "acceptance": [{"id": "write-check", "description": "marker", "check": {"kind": "output_contains", "step": "write", "text": "marker"}}],
+        "steps": [{"id": "write", "tool": "read_file", "summary": "write", "effect": "local_read", "output": "marker is present"}]
+    });
+    let created = h.json("POST", "/organism/runs", body.clone()).await;
+    let id = created["id"].as_str().unwrap().to_string();
+    h.json("POST", &format!("/organism/runs/{id}/tick"), json!({})).await;
+    let driven = h.json("POST", "/organism/runs", body).await;
+    let drive_id = driven["id"].as_str().unwrap();
+    h.json("POST", &format!("/organism/runs/{drive_id}/drive"), json!({})).await;
+    crate::self_evolution::drive_active_runs(&h.app).await;
+    let memories = h.app.store.list_memories(None, 50).unwrap();
+    assert!(
+        memories.iter().all(|memory| !memory.content.contains("Verified for")),
+        "caller-supplied output must not become verified memory: {memories:?}"
+    );
+    assert!(memories.iter().all(|memory| !memory.confirmed || memory.source == "user"));
+}
+
+#[tokio::test]
+async fn organism_mutations_refuse_a_web_page() {
+    let h = desk().await;
+    let created = h.json("POST", "/organism/runs", json!({
+        "goal": "Hold",
+        "steps": [{"id": "write", "tool": "read_file", "summary": "write", "effect": "local_read", "output": "x"}]
+    })).await;
+    let id = created["id"].as_str().unwrap();
+    for (path, body) in [
+        ("/api/organism/runs", json!({"goal": "from a page"})),
+        (&format!("/api/organism/runs/{id}/tick"), json!({})),
+        (&format!("/api/organism/runs/{id}/drive"), json!({})),
+        (&format!("/api/organism/runs/{id}/pause"), json!({})),
+    ] {
+        let origin = h.request("POST", path, body.clone(), "x-heron-token: test-token\r\norigin: http://127.0.0.1:8080\r\n").await;
+        assert_eq!(origin.status, 403, "{path} with Origin");
+        let fetch = h.request("POST", path, body, "x-heron-token: test-token\r\nsec-fetch-site: same-origin\r\n").await;
+        assert_eq!(fetch.status, 403, "{path} with sec-fetch-site");
+    }
+}
+
+#[tokio::test]
 async fn consolidation_http_never_confirms_outside_memories() {
     let h = desk().await;
     let a = h.app.store.insert_memory("fact", "The user lives in Lisbon near the river", "", 0.5, "outside", None, false, "hash").unwrap();

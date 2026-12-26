@@ -39,6 +39,18 @@ async fn consolidation_proposes_duplicates_and_never_confirms_outside_content() 
 }
 
 #[tokio::test]
+async fn consolidation_reads_waiting_memories_even_when_confirmed_ones_fill_the_list() {
+    let (_dir, store, _cfg) = home();
+    for n in 0..30 {
+        store.insert_memory("fact", &format!("Confirmed fact number {n} about the owner"), "", 0.9, "user", None, true, "hash").unwrap();
+    }
+    waiting(&store, "The user lives in Lisbon near the river", "outside");
+    waiting(&store, "The user lives in Lisbon near the river bank", "outside");
+    let made = consolidate::run(&store).unwrap();
+    assert!(!made.is_empty(), "confirmed memories must not hide waiting ones");
+}
+
+#[tokio::test]
 async fn consolidation_detects_contradictions() {
     let (_dir, store, _cfg) = home();
     waiting(&store, "The user lives in Lisbon", "agent");
@@ -75,6 +87,31 @@ fn distillation_queues_repeated_signals_and_refuses_policy_loosening() {
     assert!(revision.diff.contains('+'));
     rollback_revision(&store, &cfg, &revision.id).unwrap();
     assert!(skills::find(&cfg.skills_dir(), &made[0].name).is_none());
+}
+
+#[test]
+fn rollback_refuses_an_older_revision_while_a_newer_one_is_applied() {
+    let (_dir, store, cfg) = home();
+    for _ in 0..2 {
+        signals::record(&store, Capture {
+            kind: SignalKind::UserReported,
+            location: "calendar".into(),
+            summary: "Always offer a 15 minute buffer before meetings".into(),
+            origin_tainted: false,
+            version: "test".into(),
+            commit: "test".into(),
+        }).unwrap();
+    }
+    let first = distill::run(&store, &cfg).unwrap();
+    approve_skill(&store, &cfg, &first[0].id).unwrap();
+    let second = distill::run(&store, &cfg).unwrap();
+    assert_eq!(second.len(), 1);
+    approve_skill(&store, &cfg, &second[0].id).unwrap();
+    let revisions = persist::list_revisions(&store).unwrap();
+    assert_eq!(revisions.len(), 2);
+    let older = revisions.iter().min_by_key(|r| (r.applied_at, r.id.clone())).unwrap();
+    let err = rollback_revision(&store, &cfg, &older.id).unwrap_err().to_string();
+    assert!(err.contains("newer revision"), "{err}");
 }
 
 #[test]

@@ -51,11 +51,7 @@ pub fn run(store: &Store) -> Result<Vec<MemoryProposal>> {
 }
 
 fn unconfirmed(store: &Store) -> Result<Vec<MemoryItem>> {
-    Ok(store
-        .list_memories(None, MAX_UNCONFIRMED)?
-        .into_iter()
-        .filter(|item| !item.confirmed)
-        .collect())
+    store.list_memories_filtered(None, Some(false), Some(MAX_UNCONFIRMED))
 }
 
 fn propose(cluster: &[&MemoryItem]) -> Option<MemoryProposal> {

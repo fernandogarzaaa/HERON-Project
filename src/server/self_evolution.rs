@@ -111,8 +111,11 @@ async fn rollback_revision(
     Path(id): Path<String>,
 ) -> super::ApiResult {
     owner_at_the_computer(&st, peer, &headers)?;
-    let revision = self_evolution::rollback_revision(&st.app.store, st.app.cfg().as_ref(), &id)?;
-    Ok(Json(json!({ "revision": revision })))
+    match self_evolution::rollback_revision(&st.app.store, st.app.cfg().as_ref(), &id) {
+        Ok(revision) => Ok(Json(json!({ "revision": revision }))),
+        Err(err) if err.to_string().contains("newer revision") => Err(super::ApiError(StatusCode::CONFLICT, err.to_string())),
+        Err(err) => Err(err.into()),
+    }
 }
 
 async fn list_scorecards(State(st): super::S) -> super::ApiResult {
@@ -171,11 +174,5 @@ fn owner_at_the_computer(
     peer: Option<axum::Extension<ConnectInfo<std::net::SocketAddr>>>,
     headers: &HeaderMap,
 ) -> std::result::Result<(), super::ApiError> {
-    if super::auth::from_another_device(st, peer.map(|p| p.0).as_ref()) {
-        return Err(super::ApiError(StatusCode::FORBIDDEN, "Approve this at the Mac.".into()));
-    }
-    if headers.contains_key(header::ORIGIN) || headers.contains_key("sec-fetch-site") {
-        return Err(super::ApiError(StatusCode::FORBIDDEN, "Approve this in the Heron window, not from a web page.".into()));
-    }
-    Ok(())
+    super::auth::owner_at_the_computer(st, peer.map(|p| p.0), headers)
 }
