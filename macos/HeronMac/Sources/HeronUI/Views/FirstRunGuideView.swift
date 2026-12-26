@@ -83,7 +83,7 @@ public struct FirstRunView: View {
         var s = GuideScene(mood: .idle, line: "", progress: Double(store.step.rawValue) / Double(FirstRunStore.Step.allCases.count - 1))
         switch store.step {
         case .hello:
-            s.line = "Hello! I'm Heron."
+            s.line = "Hello! I'm \(store.botNameShown)."
             s.mood = .speaking
         case .risks:
             s.line = "Read this first, please."
@@ -142,11 +142,29 @@ public struct FirstRunView: View {
                 TextField("Your first name", text: Bindable(store).ownerName).textFieldStyle(.roundedBorder).controlSize(.large)
                     .accessibilityLabel("Your name")
             }
+            VStack(alignment: .leading, spacing: Spacing.s2) {
+                SectionLabel("And what would you like to call me?")
+                TextField(FirstRunStore.defaultBotName, text: Bindable(store).botName).textFieldStyle(.roundedBorder).controlSize(.large)
+                    .accessibilityLabel("Your main bot's name")
+                    .accessibilityHint("Leave it as it is to keep \(store.savedBotName)")
+                HStack(spacing: Spacing.s2) {
+                    ForEach(FirstRunStore.botNameIdeas, id: \.self) { idea in
+                        let picked = store.botNameShown == idea
+                        Button(idea) { store.botName = idea }
+                            .buttonStyle(HButtonStyle(.secondary))
+                            .accessibilityLabel("Call me \(idea)")
+                            .accessibilityAddTraits(picked ? .isSelected : [])
+                    }
+                }
+                Text("The app is still called Heron. You can change my name later in Settings › Heron.")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                if let problem = store.botNameProblem { self.problem(problem) }
+            }
             HStack {
                 Spacer()
                 Button("Continue") {
                     model.keepOwnerName()
-                    store.continueFromHello()
+                    Task { if await model.keepBotName() { store.continueFromHello() } }
                 }
                 .buttonStyle(HButtonStyle(.primary)).keyboardShortcut(.defaultAction)
             }

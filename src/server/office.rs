@@ -216,7 +216,7 @@ fn office(st: &super::ServerState) -> Result<Value> {
     let clock = crate::brief::Clock::local_now();
     let today = store.finished_since(clock.day_start)?;
     let mut free = vec![];
-    let mut rows = vec![("heron".to_string(), "Heron".to_string(), crate::looks::heron(store), true, String::new())];
+    let mut rows = vec![("heron".to_string(), crate::agents::main_agent_name(store), crate::looks::heron(store), true, String::new())];
     rows.extend(agents.iter().map(|a| (a.id.clone(), a.name.clone(), a.look(), true, a.identity.title.clone())));
     rows.extend(guests.into_iter().map(|(id, name)| {
         let look = Look::from_seed(&name);

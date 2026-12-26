@@ -895,6 +895,17 @@ public final class FirstRunStore {
     public var ownerName = ""
     /// The name Heron already knows, so running setup again saves only a new one.
     @ObservationIgnored private var knownName = ""
+    /// What the user calls the main bot. It starts as the name the bot already has ("Heron" until someone changes it).
+    public var botName = FirstRunStore.defaultBotName
+    /// The main bot's saved name, so setup saves only a new one and an empty field keeps it.
+    public private(set) var savedBotName = FirstRunStore.defaultBotName
+    /// Why the main bot's name was not saved, shown under the field.
+    public private(set) var botNameProblem: String?
+    public static let defaultBotName = "Heron"
+    /// The same limit as Settings › Heron and the core.
+    public static let botNameLimit = 40
+    /// Names to pick with one click. Typing another name works too.
+    public static let botNameIdeas = ["Heron", "Pip", "Mochi", "Sunny", "Atlas"]
     public private(set) var notice: RiskNotice?
     public private(set) var sandboxOn = true
     public private(set) var providers: [ProviderStatus] = []
@@ -917,6 +928,34 @@ public final class FirstRunStore {
     }
 
     public func continueFromHello() { step = .risks }
+
+    /// Fills in the main bot's name from what the core has saved.
+    public func greetBot(_ name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        savedBotName = name.isEmpty ? Self.defaultBotName : name
+        botName = savedBotName
+        botNameProblem = nil
+    }
+
+    public func noteBotNameProblem(_ text: String?) { botNameProblem = text }
+
+    /// The name to save for the main bot, or nil when nothing changes: an empty field, the saved name again,
+    /// or a name over the limit.
+    public var botNameToSave: String? {
+        let name = botName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name != savedBotName, name.count <= Self.botNameLimit else { return nil }
+        return name
+    }
+
+    public var botNameIsTooLong: Bool { botName.trimmingCharacters(in: .whitespacesAndNewlines).count > Self.botNameLimit }
+
+    /// The main bot's name as the guide should say it: what is typed, or the saved name when the field is empty.
+    public var botNameShown: String {
+        let name = botName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? savedBotName : name
+    }
+
+    public func noteBotNameSaved(_ name: String) { savedBotName = name; botName = name }
 
     public func useAPIKeyInstead() { wantsAPIKey = true }
     public func useAnAppInstead() { wantsAPIKey = false }
