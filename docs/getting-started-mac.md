@@ -67,7 +67,10 @@ double-click.
 
 The first time Heron opens, it takes you through five short steps.
 
-1. **Say hello.** Type what Heron should call you.
+1. **Say hello.** Type what Heron should call you, and what you would like to call
+   your main bot. The bot starts as "Heron", and you can pick a name or type your
+   own; Continue keeps it as it is. The app itself stays Heron. You can change the
+   bot's name later in Settings › Heron.
 2. **Read the risks.** The research-preview risk notice lists each accepted risk
    by its ID (R-1 in this version) and tells you whether the sandbox is on. Read
    it, then accept it. Heron runs nothing until you do: no chat, no schedules,

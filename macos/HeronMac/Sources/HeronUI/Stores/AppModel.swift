@@ -423,6 +423,7 @@ public final class AppModel {
         if state != nil, !needsFirstRun, !showsRiskNoticeSheet, !preferences.sawWayAround { showsWayAround = true }
         if needsFirstRun {
             firstRun.greet(today.userFirstName, known: false)
+            firstRun.greetBot(agentName)
             await firstRun.load()
         } else {
             await loadAll()
@@ -434,6 +435,7 @@ public final class AppModel {
         firstRun.restart()
         firstJob.reset()
         firstRun.greet(today.userFirstName, known: true)
+        firstRun.greetBot(agentName)
         isRerunningSetup = true
         await firstRun.load()
         await refreshState()
@@ -455,6 +457,32 @@ public final class AppModel {
         guard !name.isEmpty, name != today.userFirstName else { return }
         preferences.ownerName = name
         today.userFirstName = name
+    }
+
+    /// Saves the name given to the main bot in the guide, through the same setting as Settings › Heron
+    /// (`POST /api/persona`), so it shows everywhere the bot's name does, on the paired iPhone too.
+    /// An empty field keeps the saved name. False, with the reason in the guide, when the name was not saved.
+    public func keepBotName() async -> Bool {
+        guard !firstRun.botNameIsTooLong else {
+            firstRun.noteBotNameProblem("Keep the name under \(FirstRunStore.botNameLimit) characters.")
+            return false
+        }
+        guard let name = firstRun.botNameToSave else {
+            firstRun.noteBotNameProblem(nil)
+            if firstRun.botName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { firstRun.botName = firstRun.savedBotName }
+            return true
+        }
+        do {
+            let saved = try await client.setPersona(name: name, text: nil)
+            firstRun.noteBotNameSaved(saved.name)
+            firstRun.noteBotNameProblem(nil)
+            await persona.load()
+            await agents.load()
+            return true
+        } catch {
+            firstRun.noteBotNameProblem("Heron couldn't save that name. \(describe(error))")
+            return false
+        }
     }
 
     /// The optional steps still open, in the guide's order.
