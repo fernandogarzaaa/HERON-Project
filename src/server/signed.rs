@@ -429,7 +429,7 @@ fn warnings(call: &AskedCall, now: &CallNow, again: bool) -> Vec<String> {
     match tool {
         "write_file" if now.target.as_deref().is_some_and(|t| t.is_file()) => out.push("This replaces everything that is in the file now.".into()),
         "forget" | "schedule_remove" => out.push("This deletes something Heron keeps for you.".into()),
-        "save_skill" | "save_automation" | "update_persona" | "request_evolution" | crate::own_settings::TOOL => out.push("This changes how Heron works from now on.".into()),
+        "save_skill" | "save_automation" | "update_persona" | "propose_team_bot" | "request_evolution" | crate::own_settings::TOOL => out.push("This changes how Heron works from now on.".into()),
         _ => {}
     }
     if crate::agents::LATER_WORK.contains(&tool) {

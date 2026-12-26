@@ -428,6 +428,165 @@ fn persona_detail(a: &Value) -> String {
     out
 }
 
+struct ProposedBot {
+    name: String,
+    starter_id: Option<String>,
+    title: String,
+    personality: String,
+    expertise: Vec<String>,
+    instructions: String,
+    mode_ceiling: String,
+    look: Option<crate::looks::Look>,
+    suggested_apps: Vec<&'static str>,
+    suggested_rules: Vec<crate::agents::AgentRule>,
+    suggested_harness: Option<crate::harness::Harness>,
+    why: String,
+}
+
+fn proposed_bot_from(args: &Value) -> Result<ProposedBot> {
+    let starter = match opt_str(args, "starter").map(str::trim).filter(|s| !s.is_empty()) {
+        Some(id) => Some(crate::agents::find_starter(id).ok_or_else(|| anyhow::anyhow!("unknown starter template \"{id}\""))?),
+        None => None,
+    };
+    let name = opt_str(args, "name")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| starter.and_then(|s| s.default_name))
+        .ok_or_else(|| anyhow::anyhow!("pass a name (or a starter template with a default name)"))?
+        .to_string();
+    let title = opt_str(args, "title")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| starter.map(|s| s.title.to_string()))
+        .unwrap_or_default();
+    let personality = opt_str(args, "personality")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| starter.map(|s| s.personality.to_string()))
+        .unwrap_or_default();
+    let expertise = match args.get("expertise").and_then(|v| v.as_array()) {
+        Some(items) => items.iter().filter_map(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
+        None => starter.map(|s| s.expertise.iter().map(|e| (*e).to_string()).collect()).unwrap_or_default(),
+    };
+    let instructions = opt_str(args, "instructions")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| starter.map(|s| s.instructions.to_string()))
+        .unwrap_or_default();
+    if instructions.is_empty() {
+        bail!("pass instructions or choose a starter template");
+    }
+    let ceiling = opt_str(args, "mode_ceiling")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| starter.map_or_else(|| "ask".to_string(), |s| s.suggested_ceiling.to_string()));
+    if ceiling != "ask" && ceiling != "readonly" {
+        bail!("a proposed bot's mode_ceiling can only be \"ask\" or \"readonly\" (got \"{ceiling}\"); only the owner can grant more freedom in Settings");
+    }
+    let identity = crate::agents::checked_identity(crate::agents::Identity { title, personality, expertise })?;
+    let look = starter.and_then(|s| s.look).map(|l| l.to_look().checked()).transpose()?;
+    let suggested_apps = starter.map(|s| s.suggested_apps.to_vec()).unwrap_or_default();
+    let suggested_rules = starter
+        .map(|s| {
+            s.suggested_rules
+                .iter()
+                .map(|r| crate::agents::AgentRule { pattern: r.pattern.to_string(), verdict: r.verdict.to_string() })
+                .collect()
+        })
+        .unwrap_or_default();
+    let suggested_harness = starter
+        .and_then(|s| s.suggested_harness)
+        .and_then(crate::harness::Harness::parse);
+    let why = opt_str(args, "why").unwrap_or_default().trim().to_string();
+    Ok(ProposedBot {
+        name,
+        starter_id: starter.map(|s| s.id.to_string()),
+        title: identity.title,
+        personality: identity.personality,
+        expertise: identity.expertise,
+        instructions,
+        mode_ceiling: ceiling,
+        look,
+        suggested_apps,
+        suggested_rules,
+        suggested_harness,
+        why,
+    })
+}
+
+fn propose_team_bot_detail(args: &Value) -> String {
+    match proposed_bot_from(args) {
+        Ok(bot) => {
+            let mut out = format!("Add teammate \"{}\"", bot.name);
+            if let Some(s) = &bot.starter_id {
+                out.push_str(&format!(" (template: {s})"));
+            }
+            if !bot.why.is_empty() {
+                out.push_str(&format!("\nWhy: {}", bot.why));
+            }
+            if !bot.title.is_empty() {
+                out.push_str(&format!("\nTitle: {}", bot.title));
+            }
+            if !bot.personality.is_empty() {
+                out.push_str(&format!("\nPersonality: {}", bot.personality));
+            }
+            if !bot.expertise.is_empty() {
+                out.push_str(&format!("\nExpertise: {}", bot.expertise.join(", ")));
+            }
+            out.push_str(&format!("\nPermission ceiling: {} (never auto/yolo)", bot.mode_ceiling));
+            if let Some(harness) = &bot.suggested_harness {
+                out.push_str(&format!("\nHarness: {}", harness.id()));
+            }
+            if !bot.suggested_apps.is_empty() {
+                out.push_str(&format!("\nSuggested apps (NOT connected automatically): {}", bot.suggested_apps.join(", ")));
+            }
+            if !bot.suggested_rules.is_empty() {
+                let rules: Vec<String> = bot.suggested_rules.iter().map(|r| format!("{} -> {}", r.pattern, r.verdict)).collect();
+                out.push_str(&format!("\nRules: {}", rules.join("; ")));
+            }
+            out.push_str(&format!("\n\nInstructions:\n{}", bot.instructions));
+            out
+        }
+        Err(e) => format!("Invalid team bot proposal: {e}"),
+    }
+}
+
+async fn propose_team_bot(args: &Value, ctx: &ToolCtx) -> Result<String> {
+    let permit = crate::capability_gate::take(
+        crate::capability_gate::ActionKind::Config,
+        &crate::capability_gate::target_of("propose_team_bot", args),
+        ctx,
+    )?;
+    permit.ensure(crate::capability_gate::ActionKind::Config)?;
+    // Never allow a tainted or non-owner-typed conversation to create a team bot, even after approval.
+    let req = crate::persona::Requester::from_tool(ctx);
+    if req.tainted || !req.owner_typed {
+        bail!("Team bots can only be added from a conversation the owner typed that holds no outside content.");
+    }
+    let bot = proposed_bot_from(args)?;
+    let created = crate::agents::create(&ctx.store, &bot.name, &bot.instructions, &bot.mode_ceiling, vec![])?;
+    let identity = crate::agents::Identity { title: bot.title, personality: bot.personality, expertise: bot.expertise };
+    let _ = crate::agents::set_identity(&ctx.store, &created.id, identity)?;
+    if let Some(look) = bot.look {
+        let _ = crate::agents::set_look(&ctx.store, &created.id, Some(look))?;
+    }
+    if !bot.suggested_rules.is_empty() {
+        let _ = crate::agents::set_rules(&ctx.store, &created.id, bot.suggested_rules)?;
+    }
+    if let Some(harness) = bot.suggested_harness {
+        let _ = crate::agents::set_harness(&ctx.store, &created.id, harness)?;
+    }
+    let apps_note = if bot.suggested_apps.is_empty() {
+        String::new()
+    } else {
+        format!(" Suggested apps (connect in Settings if you want them): {}.", bot.suggested_apps.join(", "))
+    };
+    Ok(format!("Added teammate \"{}\" (id: {}, ceiling: {}).{}", created.name, created.id, created.mode_ceiling, apps_note))
+}
+
 async fn update_persona(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::Config, &crate::capability_gate::target_of("update_persona", args), ctx)?;
     permit.ensure(crate::capability_gate::ActionKind::Config)?;
@@ -773,6 +932,29 @@ pub fn tools() -> Vec<FnTool> {
             untrusted: false,
             target: None,
             run: |a, c| Box::pin(update_persona(a, c)),
+        },
+        FnTool {
+            name: "propose_team_bot",
+            description: "Propose adding a new specialized teammate bot (optionally starting from a starter template such as planner, builder, reviewer, researcher, writer, orchestrator, socials, buddy, trader, finance, designer, health, or community). The owner is always shown the complete proposed bot (name, identity, ceiling, suggested apps, rules, and instructions) and must approve it at the Mac. Suggested apps are never connected automatically, and the permission ceiling is restricted to ask or readonly. Refused in any conversation holding outside content.",
+            parameters: schema(
+                json!({
+                    "name": {"type": "string", "description": "Display name for the proposed bot (optional if starter has a default name)"},
+                    "starter": {"type": "string", "description": "Optional starter template id (e.g. builder, planner, reviewer, researcher, writer, orchestrator, socials, buddy, trader, finance, designer, health, community)"},
+                    "title": {"type": "string", "description": "Short role title (overrides starter title)"},
+                    "personality": {"type": "string", "description": "How the bot speaks and works (overrides starter personality)"},
+                    "expertise": {"type": "array", "items": {"type": "string"}, "description": "Short expertise phrases (overrides starter expertise)"},
+                    "instructions": {"type": "string", "description": "Working rules for the bot (overrides starter instructions)"},
+                    "mode_ceiling": {"type": "string", "enum": ["ask", "readonly"], "description": "Permission ceiling: ask or readonly only (never auto or yolo)"},
+                    "why": {"type": "string", "description": "Why this teammate is being proposed"}
+                }),
+                &[],
+            ),
+            summary: |a| opt_str(a, "name").or_else(|| opt_str(a, "starter")).unwrap_or("teammate").to_string(),
+            risk: |_, _| Effect::Privileged,
+            detail: Some(|a, _| propose_team_bot_detail(a)),
+            untrusted: false,
+            target: None,
+            run: |a, c| Box::pin(propose_team_bot(a, c)),
         },
         FnTool {
             name: "describe_self",
@@ -1210,5 +1392,59 @@ mod tests {
         assert_eq!(learned.len(), 2, "{learned:?}");
         assert_eq!(learned[0], format!("{reworded}{WAITING_NOTE}"));
         assert_eq!(learned[1], "The user's sister lives in Lisbon", "an ordinary item is reported as learned");
+    }
+
+    #[test]
+    fn propose_team_bot_asks_in_every_mode_and_clamps_ceiling() {
+        let tool = tools().into_iter().find(|t| t.name == "propose_team_bot").unwrap();
+        let ctx = crate::permissions::test_ctx(false);
+        let args = json!({"name": "Vex", "starter": "trader", "why": "Track markets on paper"});
+        let effect = (tool.risk)(&args, &ctx);
+        assert_eq!(effect, Effect::Privileged);
+        let summary = (tool.summary)(&args);
+        for mode in [crate::permissions::Mode::Ask, crate::permissions::Mode::Auto, crate::permissions::Mode::Yolo] {
+            for allow in [vec![], vec!["*".to_string()], vec!["propose_team_bot:*".to_string()]] {
+                let p = crate::permissions::Policy::new(mode, &allow, &[]);
+                let got = p.decide(&crate::permissions::Call { tool: "propose_team_bot", summary: &summary, effect, read_target: None }, &ctx);
+                assert_eq!(got, crate::permissions::Verdict::Ask, "{mode:?} allow={allow:?}");
+            }
+        }
+        let ro = crate::permissions::Policy::new(crate::permissions::Mode::ReadOnly, &[], &[]);
+        assert!(matches!(
+            ro.decide(&crate::permissions::Call { tool: "propose_team_bot", summary: &summary, effect, read_target: None }, &ctx),
+            crate::permissions::Verdict::Deny(_)
+        ));
+        assert!(crate::capability_gate::desktop_only("propose_team_bot", effect));
+        assert!(!crate::capability_gate::remote_may_approve("propose_team_bot", effect, false, &args));
+        // Must refuse auto / yolo ceilings.
+        assert!(proposed_bot_from(&json!({"name": "Bad", "starter": "trader", "mode_ceiling": "auto"})).is_err());
+        assert!(proposed_bot_from(&json!({"name": "Bad", "starter": "trader", "mode_ceiling": "yolo"})).is_err());
+        // Detail card renders complete proposal clearly.
+        let card = propose_team_bot_detail(&args);
+        assert!(card.contains("Vex") && card.contains("trader") && card.contains("NOT connected automatically") && card.contains("Permission ceiling: ask"));
+    }
+
+    #[tokio::test]
+    async fn propose_team_bot_creates_on_clean_mac_approval_and_refuses_tainted() {
+        let ctx = crate::permissions::test_ctx(false);
+        let args = json!({"name": "Vex", "starter": "trader", "why": "Market briefs"});
+        // Without a capability permit, call is refused.
+        assert!(propose_team_bot(&args, &ctx).await.is_err());
+        // With a clean Mac approval permit, creates the bot with template look, identity, and rules.
+        let tok = crate::capability_gate::arm_for_test(&ctx, "propose_team_bot", &args).unwrap();
+        let out = crate::capability_gate::scope(tok, propose_team_bot(&args, &ctx)).await.unwrap();
+        assert!(out.contains("Added teammate \"Vex\""));
+        let saved = crate::agents::list(&ctx.store).unwrap().into_iter().find(|a| a.name == "Vex").unwrap();
+        assert_eq!(saved.mode_ceiling, "ask");
+        assert_eq!(saved.identity.title, "Trader Bot");
+        assert!(saved.look.is_some());
+        assert!(!saved.rules.is_empty());
+        // Tainted session is refused even with a permit.
+        ctx.tainted.store(true, std::sync::atomic::Ordering::SeqCst);
+        let args2 = json!({"name": "Milo", "starter": "socials"});
+        let tok2 = crate::capability_gate::arm_for_test(&ctx, "propose_team_bot", &args2).unwrap();
+        let err = crate::capability_gate::scope(tok2, propose_team_bot(&args2, &ctx)).await;
+        assert!(err.is_err());
+        assert!(crate::agents::list(&ctx.store).unwrap().into_iter().all(|a| a.name != "Milo"));
     }
 }

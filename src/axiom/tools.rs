@@ -78,6 +78,7 @@ const HINTS: &[(&str, &[&str])] = &[
     ("forget", &["forget", "delete", "memory", "wrong"]),
     ("recall_unconfirmed", &["remember", "memory", "unconfirmed", "email", "mail"]),
     ("update_persona", &["persona", "personality", "tone", "character", "voice", "behave", "formal", "casual"]),
+    ("propose_team_bot", &["team", "teammate", "bot", "template", "starter", "hire", "propose", "orchestrator", "agent", "specialist"]),
     ("request_evolution", &["evolve", "evolution", "improve", "yourself", "upgrade", "feature"]),
     ("camera_look", &["look", "camera", "webcam", "see", "hold", "holding", "pointing"]),
     ("page_check", &["page", "webpage", "website", "frontend", "css", "html", "button", "layout", "style", "localhost"]),

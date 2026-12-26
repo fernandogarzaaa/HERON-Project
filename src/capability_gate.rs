@@ -73,7 +73,7 @@ impl ActionKind {
             "computer_start" | "computer_act" | "computer_open_app" | "computer_stop" => Some(ActionKind::ComputerUse),
             "vm_exec" | "vm_gui" | "vm_task" => Some(ActionKind::VmExec),
             "request_evolution" => Some(ActionKind::SelfEvolution),
-            "save_skill" | "save_automation" | "update_persona" | crate::own_settings::TOOL => Some(ActionKind::Config),
+            "save_skill" | "save_automation" | "update_persona" | "propose_team_bot" | crate::own_settings::TOOL => Some(ActionKind::Config),
             other if other.starts_with("mcp__") => Some(ActionKind::McpTool),
             _ => None,
         }
@@ -284,7 +284,7 @@ pub fn desktop_only(tool: &str, effect: Effect) -> bool {
 }
 
 fn desktop_only_tool(tool: &str) -> bool {
-    DESKTOP_TOOLS.contains(&tool)
+    DESKTOP_TOOLS.contains(&tool) || tool == "propose_team_bot" || crate::mcp::is_financial_order_tool(tool)
 }
 
 /// Heron's own notes and tasks: what another device may add or change with a yes of its own. A list,
