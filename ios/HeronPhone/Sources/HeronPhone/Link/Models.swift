@@ -341,6 +341,79 @@ public struct HeronEvent: Decodable, Equatable, Sendable {
     }
 }
 
+
+/// Safe Mac settings mirrored on the phone: Heron's persona, general preferences, and read-only usage.
+public struct ComputerSettings: Decodable, Equatable, Sendable {
+    public struct Persona: Decodable, Equatable, Sendable {
+        public var name: String
+        public var text: String
+        public var isDefault: Bool
+        public var max: Int
+    }
+    public struct General: Decodable, Equatable, Sendable {
+        public var conversationsExpireAfterDays: Int
+        public var readRepliesAloud: Bool
+        public var autoMemory: Bool
+    }
+    public struct Usage: Decodable, Equatable, Sendable {
+        public struct Day: Decodable, Equatable, Sendable, Identifiable {
+            public var day: String
+            public var tokens: Int
+            public var id: String { day }
+        }
+        public struct ModelUsage: Decodable, Equatable, Sendable, Identifiable {
+            public var model: String
+            public var tokens: Int
+            public var id: String { model }
+        }
+        public struct Spending: Decodable, Equatable, Sendable {
+            public var today: Double
+            public var month: Double
+            public var dayLimit: Double?
+            public var monthLimit: Double?
+        }
+        public var todayTokens: Int
+        public var monthTokens: Int
+        public var dailyLimit: Int
+        public var monthlyLimit: Int
+        public var level: String
+        public var days: [Day]
+        public var models: [ModelUsage]
+        public var spending: Spending
+    }
+    public var persona: Persona
+    public var general: General
+    public var usage: Usage
+}
+
+/// Only safe Mac settings may be sent from the phone.
+public struct ComputerSettingsPatch: Encodable, Equatable, Sendable {
+    public var name: String?
+    public var personality: String?
+    public var resetPersonality: Bool?
+    public var conversationsExpireAfterDays: Int?
+    public var readRepliesAloud: Bool?
+    public var autoMemory: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case personality
+        case resetPersonality = "reset_personality"
+        case conversationsExpireAfterDays = "conversations_expire_after_days"
+        case readRepliesAloud = "read_replies_aloud"
+        case autoMemory = "auto_memory"
+    }
+
+    public init(name: String? = nil, personality: String? = nil, resetPersonality: Bool? = nil, conversationsExpireAfterDays: Int? = nil, readRepliesAloud: Bool? = nil, autoMemory: Bool? = nil) {
+        self.name = name
+        self.personality = personality
+        self.resetPersonality = resetPersonality
+        self.conversationsExpireAfterDays = conversationsExpireAfterDays
+        self.readRepliesAloud = readRepliesAloud
+        self.autoMemory = autoMemory
+    }
+}
+
 enum Wire {
     static func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T {
         let decoder = JSONDecoder()

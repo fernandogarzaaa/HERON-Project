@@ -456,6 +456,8 @@ struct LakeHome: View {
             } else {
                 Button { page = .settings } label: { StatusPill(model: model) }.accessibilityHint("Shows your computers and settings")
             }
+            Button { page = .settings } label: { Image(systemName: "gearshape").pill() }
+                .accessibilityLabel("Settings")
         }
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .padding(.horizontal, 14).padding(.top, 6)

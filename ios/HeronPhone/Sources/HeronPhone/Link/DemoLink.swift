@@ -114,6 +114,46 @@ public actor DemoLink: HeronLink {
         return quiet
     }
 
+    private var demoSettings = ComputerSettings(
+        persona: .init(name: "Heron", text: "Helpful, calm, and concise.", isDefault: true, max: 2000),
+        general: .init(conversationsExpireAfterDays: 0, readRepliesAloud: false, autoMemory: true),
+        usage: .init(
+            todayTokens: 1240,
+            monthTokens: 18420,
+            dailyLimit: 0,
+            monthlyLimit: 0,
+            level: "Normal",
+            days: [.init(day: "2026-12-26", tokens: 1240)],
+            models: [.init(model: "Demo model", tokens: 18420)],
+            spending: .init(today: 0.0, month: 0.0, dayLimit: nil, monthLimit: nil)
+        )
+    )
+
+    public func computerSettings() async throws -> ComputerSettings { demoSettings }
+
+    public func saveComputerSettings(_ patch: ComputerSettingsPatch) async throws -> ComputerSettings {
+        if let name = patch.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            demoSettings.persona.name = String(name.prefix(40))
+        }
+        if patch.resetPersonality == true {
+            demoSettings.persona.text = "Helpful, calm, and concise."
+            demoSettings.persona.isDefault = true
+        } else if let text = patch.personality {
+            demoSettings.persona.text = text
+            demoSettings.persona.isDefault = false
+        }
+        if let days = patch.conversationsExpireAfterDays {
+            demoSettings.general.conversationsExpireAfterDays = days
+        }
+        if let aloud = patch.readRepliesAloud {
+            demoSettings.general.readRepliesAloud = aloud
+        }
+        if let autoMem = patch.autoMemory {
+            demoSettings.general.autoMemory = autoMem
+        }
+        return demoSettings
+    }
+
     public func askRules() -> AskRules { rules }
 
     public func add(_ rule: NewRule) -> AskRules {

@@ -105,5 +105,30 @@ extension PhoneModel {
         settings.set((settings.stringArray(forKey: Self.unwantedKey(chosen)) ?? []) + [offer.id], forKey: Self.unwantedKey(chosen))
     }
 
+    // MARK: Safe Mac settings mirror
+
+    func loadComputerSettings() async {
+        guard let link = line else { return }
+        do {
+            let now = try await link.computerSettings()
+            if isCurrent(link) { computerSettings = now }
+        } catch {
+            if isCurrent(link) { problem = Self.describe(error) }
+        }
+    }
+
+    @discardableResult
+    func saveComputerSettings(_ patch: ComputerSettingsPatch) async -> Bool {
+        guard let link = line else { return false }
+        do {
+            let now = try await link.saveComputerSettings(patch)
+            if isCurrent(link) { computerSettings = now }
+            return true
+        } catch {
+            if isCurrent(link) { problem = Self.describe(error) }
+            return false
+        }
+    }
+
     static func forgetRules(_ computer: String, in settings: UserDefaults) { settings.removeObject(forKey: unwantedKey(computer)) }
 }

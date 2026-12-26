@@ -288,6 +288,7 @@ fn router(st: Arc<super::ServerState>) -> Router {
         .route("/jobs/{id}", post(super::phone_jobs::switch_job))
         .route("/jobs/{id}/run", post(super::phone_jobs::run_job))
         .route("/quiet-hours", get(super::phone_jobs::quiet_hours).post(super::phone_jobs::set_quiet_hours))
+        .route("/computer-settings", get(super::phone_settings::get).post(super::phone_settings::update))
         .route("/ask-rules", get(super::phone_jobs::ask_rules).post(super::phone_jobs::add_ask_rule))
         .route("/teams", get(super::team::list_for_phone).post(super::team::start_from_phone))
         .route("/teams/{id}", get(super::team::get_for_phone))

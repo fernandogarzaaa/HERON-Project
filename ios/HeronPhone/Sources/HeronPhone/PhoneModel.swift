@@ -88,6 +88,7 @@ public final class PhoneModel {
     var jobs: Jobs?
     var quietHours: QuietHours?
     var askRules: AskRules?
+    var computerSettings: ComputerSettings?
     /// A rule to offer, because the owner has just said no to something.
     var ruleOffer: RuleOffer?
     /// What went wrong last, for the screen to say.
@@ -218,7 +219,7 @@ public final class PhoneModel {
         (approving, digits) = (.off, nil)
         pages.follow(link)
         (voices, chosenVoices, cloning, packs) = ([], [:], nil, nil)
-        (jobs, quietHours, askRules, ruleOffer) = (nil, nil, nil, nil)
+        (jobs, quietHours, askRules, ruleOffer, computerSettings) = (nil, nil, nil, nil, nil)
         ring(nil)
         (heardAt, askedFor, address) = (nil, nil, nil)
         // Kept here too, so the place is right before the computer answers.
