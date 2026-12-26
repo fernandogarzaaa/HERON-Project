@@ -110,6 +110,15 @@ enum Cmd {
         /// Use the local neural model (needs a build with the `neural` feature; downloads it on first use)
         #[arg(long)]
         neural: bool,
+        /// Score a structured eval spec (JSON) from recorded outputs. No model is called.
+        #[arg(long, value_name = "FILE")]
+        spec: Option<std::path::PathBuf>,
+        /// Compare two eval summaries or stored run JSON files: baseline then candidate
+        #[arg(long, num_args = 2, value_names = ["BASELINE", "CANDIDATE"])]
+        diff: Option<Vec<std::path::PathBuf>>,
+        /// Judge calibration JSON: labelled items with human and judge verdicts
+        #[arg(long, value_name = "FILE")]
+        calibrate: Option<std::path::PathBuf>,
     },
     /// List recent conversations
     Sessions,
@@ -1410,6 +1419,42 @@ async fn main() {
     }
 }
 
+async fn eval_cmd(neural: bool, spec: Option<&std::path::Path>, diff: Option<&[std::path::PathBuf]>, calibrate: Option<&std::path::Path>, cfg: &Config) -> Result<()> {
+    if let Some(path) = spec {
+        let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        let spec: heron::eval_suite::EvalSpec = serde_json::from_str(&text)?;
+        let store = heron::store::Store::in_memory()?;
+        let run = heron::eval_suite::run_spec(&store, &spec)?;
+        println!("{}", serde_json::to_string_pretty(&run)?);
+        return Ok(());
+    }
+    if let Some(paths) = diff {
+        let baseline: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&paths[0])?)?;
+        let candidate: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&paths[1])?)?;
+        let diff = if baseline.get("tasks").is_some() {
+            heron::eval_suite::diff_summaries(&baseline, &candidate)?
+        } else {
+            let b: heron::eval_suite::EvalRun = serde_json::from_value(baseline)?;
+            let c: heron::eval_suite::EvalRun = serde_json::from_value(candidate)?;
+            heron::eval_suite::diff_runs(&b, &c)
+        };
+        println!("{}", serde_json::to_string_pretty(&diff)?);
+        return Ok(());
+    }
+    if let Some(path) = calibrate {
+        let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        let body: serde_json::Value = serde_json::from_str(&text)?;
+        let items = heron::eval_suite::labelled_from_json(&body)?;
+        println!("{}", serde_json::to_string_pretty(&heron::eval_suite::calibrate(&items).json())?);
+        return Ok(());
+    }
+    if neural && !heron::embed::neural_built_in() {
+        anyhow::bail!("this build does not include the neural memory model; build with `cargo build --features neural`");
+    }
+    let dir = if neural { Some(cfg.home.join("models")) } else { None };
+    heron::eval::run_memory_eval_with(dir).await.map(|report| println!("{}", report.summary()))
+}
+
 /// Run a command that needs no running Heron (`init`, `doctor`, `backup`, `restore`, `providers`,
 /// `crash-reports`, `eval`). `None` for every other command.
 async fn run_standalone(cfg: &Config, command: &Cmd) -> Option<Result<()>> {
@@ -1425,14 +1470,7 @@ async fn run_standalone(cfg: &Config, command: &Cmd) -> Option<Result<()>> {
         Cmd::Link => link(cfg),
         Cmd::CrashReports { action } => crash_reports_cmd(cfg, action.as_ref().unwrap_or(&CrashReportsCmd::List)).await,
         Cmd::Service { action } => service_cmd(cfg, action),
-        Cmd::Eval { neural } => {
-            if *neural && !heron::embed::neural_built_in() {
-                Err(anyhow::anyhow!("this build does not include the neural memory model; build with `cargo build --features neural`"))
-            } else {
-                let dir = if *neural { Some(cfg.home.join("models")) } else { None };
-                heron::eval::run_memory_eval_with(dir).await.map(|report| println!("{}", report.summary()))
-            }
-        }
+        Cmd::Eval { neural, spec, diff, calibrate } => eval_cmd(*neural, spec.as_deref(), diff.as_deref(), calibrate.as_deref(), cfg).await,
         _ => return None,
     })
 }

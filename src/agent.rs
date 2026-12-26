@@ -212,6 +212,7 @@ impl<F> Drop for FrameEnd<F> {
         if !self.finished {
             self.frame.end_dropped();
             let _ = crate::runs::finish(&self.frame.store, &self.frame.run_id, "cancelled");
+            crate::trace::end_run(&self.frame.store, &self.frame.run_id, "cancelled");
         }
         crate::journal::clear_cancel(&self.frame.run_id);
     }
@@ -225,6 +226,7 @@ pub async fn in_run<F: std::future::Future>(frame: RunFrame, fut: F) -> F::Outpu
     }
     let frame = Arc::new(frame);
     let _ = crate::runs::begin(&frame.store, &frame.run_id);
+    crate::trace::begin_run(&frame.store, &frame.run_id);
     let mut end = FrameEnd { frame: frame.clone(), fut: Some(Box::pin(fut)), finished: false };
     let out = RUN.scope(frame, std::future::poll_fn(|cx| end.fut.as_mut().expect("polled after it finished").as_mut().poll(cx))).await;
     end.fut = None;
@@ -232,6 +234,8 @@ pub async fn in_run<F: std::future::Future>(frame: RunFrame, fut: F) -> F::Outpu
     frame.end_finished().await;
     let status = if crate::journal::cancel_requested(&frame.run_id) { "cancelled" } else { "done" };
     let _ = crate::runs::finish(&frame.store, &frame.run_id, status);
+    crate::trace::end_run(&frame.store, &frame.run_id, status);
+    crate::trace::export_if_opted_in(&frame.store, &frame.run_id).await;
     end.finished = true;
     out
 }
@@ -1241,6 +1245,7 @@ impl Agent {
         }
         if let Some(run) = current_run() {
             let _ = crate::runs::identify(&self.store, &run.run_id, &session.id);
+            crate::trace::identify(&self.store, &run.run_id, &session.id);
         }
         // Said once a turn: which other account answers, and why.
         let mut stood_in: Option<String> = None;
@@ -1345,9 +1350,18 @@ impl Agent {
             let request = ChatRequest { messages, tools: offered.tools.clone(), model, max_tokens: budget.reply_tokens(self.cfg.llm.max_tokens) };
             let live = self.live_text(session, s);
             let on_delta = |t: &str| live.add(t);
+            let model_name = request.model.clone().unwrap_or_else(|| self.cfg.llm.model.clone());
+            let provider = self.llm.audit_identity().0;
+            let model_started = std::time::Instant::now();
+            let model_span = crate::trace::begin_model(&self.store, &session.id, &model_name, &provider);
             let (answered, cut) = crate::llm::cut::watch(self.llm.chat(if has_images { request.clone() } else { request }, &on_delta)).await;
             let resp = match answered {
-                Ok(resp) => resp,
+                Ok(resp) => {
+                    if let Some(span) = &model_span {
+                        crate::trace::end_model(&self.store, span, true, &resp.usage, model_started.elapsed().as_millis() as i64, None);
+                    }
+                    resp
+                }
                 // The provider cannot take the camera frame: drop it, say so, and ask again once
                 // without it. Settings › Model shows the note.
                 Err(e) if has_images && crate::link::look::is_vision_rejection(&format!("{e:#}")) => {
@@ -1359,9 +1373,27 @@ impl Agent {
                     messages.push(Self::system_message(system.clone(), cache_prefix));
                     messages.extend(session.messages.iter().cloned());
                     let model = if let Some(pin) = &pin { Some(pin.clone()) } else { route.model.clone().filter(|_| route.escalate_after.map(|n| step < n).unwrap_or(true)) };
-                    self.llm.chat(ChatRequest { messages, tools: offered.tools, model, max_tokens: budget.reply_tokens(self.cfg.llm.max_tokens) }, &on_delta).await?
+                    match self.llm.chat(ChatRequest { messages, tools: offered.tools, model, max_tokens: budget.reply_tokens(self.cfg.llm.max_tokens) }, &on_delta).await {
+                        Ok(resp) => {
+                            if let Some(span) = &model_span {
+                                crate::trace::end_model(&self.store, span, true, &resp.usage, model_started.elapsed().as_millis() as i64, None);
+                            }
+                            resp
+                        }
+                        Err(e) => {
+                            if let Some(span) = &model_span {
+                                crate::trace::end_model(&self.store, span, false, &crate::llm::Usage::default(), model_started.elapsed().as_millis() as i64, Some(&format!("{e:#}")));
+                            }
+                            return Err(e);
+                        }
+                    }
                 }
-                Err(e) => return Err(e),
+                Err(e) => {
+                    if let Some(span) = &model_span {
+                        crate::trace::end_model(&self.store, span, false, &crate::llm::Usage::default(), model_started.elapsed().as_millis() as i64, Some(&format!("{e:#}")));
+                    }
+                    return Err(e);
+                }
             };
             live.end();
             {
@@ -1725,6 +1757,12 @@ impl Agent {
             let gate = if risk.mutates() { crate::journal::pending_ask_again(&ctx.store, &ctx.cfg.home, &ctx.session_id, name, &args_hash) } else { None };
             let call_seen = Call { tool: name, summary: &summary, effect: risk, read_target: target.as_deref() };
             let verdict = self.policy.decide_narrowed(&call_seen, ctx, narrowing.as_ref());
+            let decision_label = match &verdict {
+                crate::permissions::Verdict::Allow => "allow",
+                crate::permissions::Verdict::Ask => "ask",
+                crate::permissions::Verdict::Deny(_) => "deny",
+            };
+            crate::trace::note_policy(&ctx.store, &ctx.session_id, name, decision_label, tainted, &audit_args);
             // A call that leaves out a field the tool cannot work without is stopped here, before
             // anyone is asked, so the owner never gets a card for something that cannot run. A call
             // the rules deny is still denied as such. A connected app's tools are left to the app.
@@ -1742,7 +1780,9 @@ impl Agent {
                 self.audit(&ctx.session_id, name, &audit_args, decision, reason, tainted);
                 note_network(&ctx.store, &ctx.session_id, &args, &summary, risk, false, 0);
                 sink(Event::ToolStart { id: call.id.clone(), name: name.into(), summary: preview(&summary, 160), risk });
-                sink(Event::ToolEnd { id: call.id.clone(), name: name.into(), ok: false, preview: shown });
+                crate::trace::begin_tool(&ctx.store, &ctx.session_id, &call.id, name, &audit_args, tainted);
+                sink(Event::ToolEnd { id: call.id.clone(), name: name.into(), ok: false, preview: shown.clone() });
+                crate::trace::end_tool(&ctx.store, &call.id, name, false, &shown, tainted);
             };
             let mut grant_after_call = false;
             let decision = match verdict {
@@ -1820,7 +1860,9 @@ impl Agent {
                             self.audit(&ctx.session_id, name, &audit_args, credential_decision(risk, "denied-by-user"), &reason, tainted);
                             note_network(&ctx.store, &ctx.session_id, &args, &summary, risk, false, 0);
                             sink(Event::ToolStart { id: call.id.clone(), name: name.into(), summary: preview(&summary, 160), risk });
+                            crate::trace::begin_tool(&ctx.store, &ctx.session_id, &call.id, name, &audit_args, tainted);
                             sink(Event::ToolEnd { id: call.id.clone(), name: name.into(), ok: false, preview: "Not allowed, so this was not done.".into() });
+                            crate::trace::end_tool(&ctx.store, &call.id, name, false, "Not allowed, so this was not done.", tainted);
                             return Done::clean(format!("Permission denied: {reason}. Do not retry or work around this; ask the user how they want to proceed."), Settled::Refused);
                         }
                     }
@@ -1861,6 +1903,7 @@ impl Agent {
             };
 
             sink(Event::ToolStart { id: call.id.clone(), name: name.into(), summary: preview(&summary, 160), risk });
+            crate::trace::begin_tool(&ctx.store, &ctx.session_id, &call.id, name, &audit_args, tainted);
             let limit = tool_limit(name, self.cfg.agent.tool_timeout_secs);
             let outcome = if risk.mutates() {
                 let frame = current_run();
@@ -1888,6 +1931,7 @@ impl Agent {
                         self.audit(&ctx.session_id, name, &audit_args, "journal-failed", &text, tainted);
                         self.sense_limitation(tainted, name, &text);
                         sink(Event::ToolEnd { id: call.id.clone(), name: name.into(), ok: false, preview: preview(&text, 200) });
+                        crate::trace::end_tool(&ctx.store, &call.id, name, false, &preview(&text, 200), tainted);
                         return Done::clean(format!("Error: {text}"), Settled::Failed);
                     }
                 }
@@ -1962,6 +2006,7 @@ impl Agent {
             // A command that ran and ended with an error is shown as failed, not as done.
             let shown_ok = ok && !(name == "shell" && crate::repeat::is_failure(name, &raw));
             sink(Event::ToolEnd { id: call.id.clone(), name: name.into(), ok: shown_ok, preview: preview(&text, 200) });
+            crate::trace::end_tool(&ctx.store, &call.id, name, shown_ok, &preview(&text, 200), ctx.tainted.load(std::sync::atomic::Ordering::SeqCst));
             Done { text, settled: if ok { Settled::Ran } else { Settled::Failed }, outside }
         })
     }

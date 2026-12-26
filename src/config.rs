@@ -40,6 +40,9 @@ pub struct Config {
     /// The built-in token saver. On by default; left out of `config.toml` while nothing was changed.
     #[serde(skip_serializing_if = "crate::axiom::AxiomConfig::is_default")]
     pub axiom: crate::axiom::AxiomConfig,
+    /// OpenTelemetry export. Left out of `config.toml` while traces stay on this computer.
+    #[serde(skip_serializing_if = "TraceConfig::is_default")]
+    pub trace: TraceConfig,
     #[serde(skip)]
     pub home: PathBuf,
     /// The standing rules as [`Config::read_saved`] read them from `config.toml`; None when these
@@ -95,6 +98,20 @@ pub struct ConversationsConfig {
 impl ConversationsConfig {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+}
+
+/// Trace export. Empty `otlp_endpoint` means traces stay on this computer.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TraceConfig {
+    /// OTLP/HTTP JSON collector. Empty (the default) makes no network call.
+    pub otlp_endpoint: String,
+}
+
+impl TraceConfig {
+    pub fn is_default(&self) -> bool {
+        self.otlp_endpoint.trim().is_empty()
     }
 }
 
@@ -634,6 +651,7 @@ impl Default for Config {
             evolution: EvolutionConfig::default(),
             inherit: InheritConfig::default(),
             axiom: crate::axiom::AxiomConfig::default(),
+            trace: TraceConfig::default(),
             home: default_home(),
             loaded_rules: None,
             revision: 0,
@@ -1109,6 +1127,9 @@ impl Config {
         if let Ok(v) = std::env::var("HERON_MODE") {
             cfg.permissions.mode = v;
             cfg.permissions.unrestricted = false; // this run is held to the mode it was given
+        }
+        if let Ok(v) = std::env::var("HERON_OTLP_ENDPOINT") {
+            cfg.trace.otlp_endpoint = v;
         }
         cfg.llm.align_key_env();
         Ok(cfg)
