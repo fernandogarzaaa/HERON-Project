@@ -113,21 +113,30 @@ async fn distillation_scorecards_rollback_and_timeline_over_http() {
     assert_eq!(proposal["status"], "pending");
     assert!(crate::skills::find(&h.app.cfg().skills_dir(), &name).is_none());
 
-    let approved = h.json("POST", &format!("/evolution/proposals/{id}/approve"), json!({})).await;
-    assert_eq!(approved["proposal"]["status"], "applied");
-    assert!(crate::skills::find(&h.app.cfg().skills_dir(), &name).is_some());
+    // Heron does not write skills on Windows.
+    #[cfg(windows)]
+    {
+        let refused = h.send("POST", &format!("/evolution/proposals/{id}/approve"), json!({})).await;
+        assert_eq!(refused.status, 400);
+    }
+    #[cfg(unix)]
+    {
+        let approved = h.json("POST", &format!("/evolution/proposals/{id}/approve"), json!({})).await;
+        assert_eq!(approved["proposal"]["status"], "applied");
+        assert!(crate::skills::find(&h.app.cfg().skills_dir(), &name).is_some());
+
+        let revisions = h.json("GET", "/evolution/revisions", Value::Null).await;
+        let revision_id = revisions["revisions"][0]["id"].as_str().unwrap().to_string();
+        let rolled = h.json("POST", &format!("/evolution/revisions/{revision_id}/rollback"), json!({})).await;
+        assert!(rolled["revision"]["rolled_back_at"].as_i64().unwrap() > 0);
+        assert!(crate::skills::find(&h.app.cfg().skills_dir(), &name).is_none());
+    }
 
     crate::self_evolution::scorecard::note_use(&h.app.store, "s1", &name).unwrap();
     crate::self_evolution::scorecard::note_done_check(&h.app.store, "s1", crate::done_check::Outcome::Passed);
     let card = h.json("GET", &format!("/evolution/scorecards/{name}"), Value::Null).await;
     assert_eq!(card["uses"], 1);
     assert_eq!(card["done_check_pass"], 1);
-
-    let revisions = h.json("GET", "/evolution/revisions", Value::Null).await;
-    let revision_id = revisions["revisions"][0]["id"].as_str().unwrap().to_string();
-    let rolled = h.json("POST", &format!("/evolution/revisions/{revision_id}/rollback"), json!({})).await;
-    assert!(rolled["revision"]["rolled_back_at"].as_i64().unwrap() > 0);
-    assert!(crate::skills::find(&h.app.cfg().skills_dir(), &name).is_none());
 
     let timeline = h.json("GET", "/evolution/timeline", Value::Null).await;
     assert!(timeline["items"].as_array().unwrap().iter().any(|item| item["kind"] == "skill_proposal" || item["kind"] == "evolution_signal"));
