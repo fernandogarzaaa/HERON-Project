@@ -1,5 +1,6 @@
 #if os(iOS) && canImport(RealityKit)
 import HeronAvatar
+import ImageIO
 import RealityKit
 import simd
 import SwiftUI
@@ -35,6 +36,7 @@ final class RealityVisitCanvas: UIView {
     private let root = AnchorEntity(world: .zero)
     private var figure = Entity()
     private var camera = Entity()
+    private let post = VisitPostProcess()
 
     init(visit: VisitPlace, wardrobe: StageWardrobe, night: Bool, still: Bool, typing: Bool, sheet: Bool) {
         super.init(frame: .zero)
@@ -47,9 +49,12 @@ final class RealityVisitCanvas: UIView {
             view.topAnchor.constraint(equalTo: topAnchor),
             view.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
-        view.environment.background = .color(.clear)
+        view.environment.background = .color(.black)
         view.scene.addAnchor(root)
         VisitShaders.prepare()
+        view.renderCallbacks.prepareWithDevice = { [weak self] device in self?.post.prepare(device) }
+        view.renderCallbacks.postProcess = { [weak self] context in self?.post.render(context) }
+        applyEnvironment()
         rebuild()
     }
 
@@ -66,7 +71,7 @@ final class RealityVisitCanvas: UIView {
 
     private func rebuild() {
         root.children.removeAll()
-        root.addChild(RealityLights.studio(night: night))
+        root.addChild(RealityLights.cinematic(night: night))
         switch visit.kind {
         case .lake:
             break
@@ -89,27 +94,67 @@ final class RealityVisitCanvas: UIView {
         camera = RealityLights.camera(for: visit, typing: typing, sheet: sheet)
         root.addChild(camera)
     }
+
+    private func applyEnvironment() {
+        if #available(iOS 18.0, *) {
+            Task { @MainActor in
+                guard let image = Self.hdriImage() else { return }
+                if let env = try? await EnvironmentResource(equirectangular: image) {
+                    view.environment.lighting.resource = env
+                    view.environment.background = .skybox(env)
+                }
+            }
+        }
+    }
+
+    private static func hdriImage() -> CGImage? {
+        let url = VisitAssets.url("shanghai_bund_1k.hdr") ?? VisitAssets.url("shanghai_bund_1k.png")
+        guard let url, let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }
 }
 
 /// A small idle breath so the figure is not frozen. Reduce Motion leaves it still.
 struct BreathingComponent: Component {}
 
 enum RealityLights {
-    static func studio(night: Bool) -> Entity {
+    static func cinematic(night: Bool) -> Entity {
         let group = Entity()
         let key = DirectionalLight()
-        key.light.intensity = night ? 1600 : 3400
-        key.light.color = UIColor(white: night ? 0.82 : 1, alpha: 1)
-        key.shadow = DirectionalLightComponent.Shadow(maximumDistance: 18, depthBias: 1.2)
-        key.look(at: .zero, from: SIMD3(4.2, 7.4, 6.2), relativeTo: nil)
+        key.light.intensity = night ? 2200 : 3800
+        key.light.color = UIColor(red: 1, green: 0.94, blue: 0.86, alpha: 1)
+        key.shadow = DirectionalLightComponent.Shadow(maximumDistance: 18, depthBias: 1.1)
+        key.look(at: .zero, from: SIMD3(4.6, 7.2, 5.4), relativeTo: nil)
         group.addChild(key)
 
-        let fill = DirectionalLight()
-        fill.light.intensity = night ? 600 : 1400
-        fill.light.color = UIColor(red: 0.75, green: 0.84, blue: 1, alpha: 1)
-        fill.look(at: .zero, from: SIMD3(-3.4, 3.2, -2.2), relativeTo: nil)
-        group.addChild(fill)
+        let rim = DirectionalLight()
+        rim.light.intensity = night ? 1600 : 2100
+        rim.light.color = UIColor(red: 0.45, green: 0.85, blue: 1, alpha: 1)
+        rim.look(at: SIMD3(0, 1.1, 1.6), from: SIMD3(-3.8, 2.6, -1.4), relativeTo: nil)
+        group.addChild(rim)
 
+        let cyan = PointLight()
+        cyan.light.intensity = 4500
+        cyan.light.color = UIColor(red: 0.25, green: 0.9, blue: 1, alpha: 1)
+        cyan.light.attenuationRadius = 7
+        cyan.position = SIMD3(-1.6, 1.4, 1.2)
+        group.addChild(cyan)
+
+        let amber = PointLight()
+        amber.light.intensity = 3800
+        amber.light.color = UIColor(red: 1, green: 0.62, blue: 0.28, alpha: 1)
+        amber.light.attenuationRadius = 6
+        amber.position = SIMD3(1.8, 1.1, 0.4)
+        group.addChild(amber)
+
+        let magenta = SpotLight()
+        magenta.light.intensity = 5200
+        magenta.light.color = UIColor(red: 1, green: 0.28, blue: 0.72, alpha: 1)
+        magenta.light.innerAngleInDegrees = 28
+        magenta.light.outerAngleInDegrees = 52
+        magenta.light.attenuationRadius = 8
+        magenta.look(at: SIMD3(0, 0.9, 1.8), from: SIMD3(2.4, 2.8, 3.6), relativeTo: nil)
+        group.addChild(magenta)
         return group
     }
 

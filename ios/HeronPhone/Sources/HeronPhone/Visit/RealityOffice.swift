@@ -4,7 +4,7 @@ import RealityKit
 import simd
 import UIKit
 
-/// Builds one of the seven Mac office styles as RealityKit entities with PBR materials.
+/// Mobile Office: planner layout, sculpted USDZ furniture, textured architecture, neon, and a night-city window.
 @MainActor
 enum RealityOffice {
     static func room(style: String, night: Bool) -> Entity {
@@ -13,73 +13,89 @@ enum RealityOffice {
         let root = Entity()
         root.name = "office:" + plan.style
         guard let built = planner.build(plan, rows: 2, night: night) else { return fallback(plan, night: night) }
-        root.addChild(RealityParts.entity(built.shell.parts.filter { $0.kind != "dome" }, name: "shell"))
+        root.addChild(shell(built.shell.parts.filter { $0.kind != "dome" }))
         for piece in built.pieces {
-            let node = RealityParts.entity(piece.parts, name: piece.id)
-            node.position = SIMD3(piece.x, piece.y, piece.z)
-            node.orientation = simd_quatf(angle: piece.yaw, axis: SIMD3(0, 1, 0))
-            node.scale = SIMD3(repeating: piece.scale)
-            root.addChild(node)
+            root.addChild(furniture(piece))
         }
         for live in built.shell.live where live.kind == "lamp" {
-            root.addChild(pendant(at: SIMD3(live.x ?? 0, live.y ?? 2.7, live.z ?? 0), night: night))
+            if let lamp = RealityFigure.load("cyber_lamp.usdz") {
+                lamp.position = SIMD3(live.x ?? 0, 0, live.z ?? 0)
+                lamp.name = "lamp"
+                root.addChild(lamp)
+            }
         }
-        root.addChild(window(night: night, view: plan.view))
+        root.addChild(window())
+        root.addChild(neon())
+        if let dome = skyDome(night: night) { root.addChild(dome) }
         return root
     }
 
-    /// When the planner cannot build, a furnished room of the same style still stands.
     private static func fallback(_ plan: OfficePlan, night: Bool) -> Entity {
         let root = Entity()
-        let floor = RealityParts.box(SIMD3(12, 0.08, 10), color: OfficeColor(css: plan.floorColor.hasPrefix("#") ? plan.floorColor : "#DDBE95"), finish: .wood)
+        let floor = texturedBox(SIMD3(12, 0.08, 10), albedo: "floor_walnut_albedo.jpg", normal: "floor_walnut_normal.jpg", roughness: "floor_walnut_roughness.jpg", metallic: 0.08)
         floor.position.y = -0.04
-        let wall = RealityParts.box(SIMD3(12, 2.9, 0.12), color: OfficeColor(css: plan.wallColor), finish: .ceramic)
+        let wall = texturedBox(SIMD3(12, 2.9, 0.12), albedo: "wall_concrete_albedo.jpg", normal: "wall_concrete_normal.jpg", roughness: "wall_concrete_roughness.jpg", metallic: 0.18)
         wall.position = SIMD3(0, 1.45, -4.6)
         root.addChild(floor)
         root.addChild(wall)
-        root.addChild(pendant(at: SIMD3(0, 2.7, -1), night: night))
-        root.addChild(window(night: night, view: plan.view))
+        if let desk = RealityFigure.load("cyber_desk.usdz") { desk.position = SIMD3(0, 0, -1.2); root.addChild(desk) }
+        if let lamp = RealityFigure.load("cyber_lamp.usdz") { lamp.position = SIMD3(0.6, 0.79, -1.2); root.addChild(lamp) }
+        root.addChild(window())
+        root.addChild(neon())
+        if let dome = skyDome(night: night) { root.addChild(dome) }
+        _ = plan
         return root
     }
 
-    /// Thin stem and a modest frosted shade near the ceiling. The Mac dome shade is left out.
-    private static func pendant(at: SIMD3<Float>, night: Bool) -> Entity {
-        let group = Entity()
-        group.name = "pendant"
-        let stem = ModelEntity(mesh: RealityMesh.cylinder(height: 0.42, radius: 0.008), materials: [VisitShaders.material(color: OfficeColor(0x4A5563), finish: .anodized)])
-        stem.position = SIMD3(at.x, 3.18, at.z)
-        let shade = ModelEntity(mesh: .generateSphere(radius: 0.11), materials: [VisitShaders.material(color: night ? OfficeColor(0xE8D2B0) : OfficeColor(0xF3E6D0), finish: .glass)])
-        shade.position = SIMD3(at.x, 2.92, at.z)
-        shade.scale = SIMD3(1.15, 0.72, 1.15)
-        let light = PointLight()
-        light.light.intensity = night ? 1800 : 2600
-        light.light.color = UIColor(red: 1, green: 0.90, blue: 0.78, alpha: 1)
-        light.light.attenuationRadius = 5
-        light.position = SIMD3(at.x, 2.86, at.z)
-        group.addChild(stem)
-        group.addChild(shade)
-        group.addChild(light)
-        return group
+    private static func shell(_ parts: [OfficePart]) -> Entity {
+        let root = Entity()
+        root.name = "shell"
+        for part in parts {
+            guard let node = RealityParts.solidKeep(part) else { continue }
+            let floor = part.numbers.count > 4 && part.numbers[4] < 0.2
+            applyTexture(node, floor: floor)
+            root.addChild(node)
+        }
+        return root
     }
 
-    /// Soft daylight pane, thin anodized mullions and a sill. Never a blown-out white box.
-    private static func window(night: Bool, view: String) -> Entity {
+    private static func furniture(_ piece: OfficeBuilt.Piece) -> Entity {
+        let node = Entity()
+        node.name = piece.id
+        node.position = SIMD3(piece.x, piece.y, piece.z)
+        node.orientation = simd_quatf(angle: piece.yaw, axis: SIMD3(0, 1, 0))
+        node.scale = SIMD3(repeating: piece.scale)
+        let file: String
+        switch piece.kind {
+        case "desk", "table", "lowtable", "hightable", "coffee": file = "cyber_desk.usdz"
+        case "armchair", "beanbag", "bench": file = "cyber_chair.usdz"
+        case "sofa": file = "cyber_sofa.usdz"
+        case "lamp": file = "cyber_lamp.usdz"
+        case "plant", "tree", "cactus", "flowers": file = "cyber_plant.usdz"
+        case "shelf", "wallshelf", "cooler", "arcade", "piano", "records", "easel": file = "cyber_shelf.usdz"
+        default: file = "cyber_shelf.usdz"
+        }
+        if let model = RealityFigure.load(file) { node.addChild(model) }
+        if piece.kind == "desk", let monitor = RealityFigure.load("cyber_monitor.usdz") {
+            monitor.position = SIMD3(0, 0.79, 0.05)
+            monitor.scale = SIMD3(repeating: 0.85)
+            node.addChild(monitor)
+        }
+        return node
+    }
+
+    private static func window() -> Entity {
         let group = Entity()
-        group.name = "window:" + view
-        let sky = ModelEntity(
-            mesh: .generatePlane(width: 8.8, height: 1.78),
-            materials: [UnlitMaterial(color: OfficeColor(css: night ? "#2A3C58" : "#B9D4E8").platformColor)]
-        )
-        sky.position = SIMD3(-0.35, 1.76, -4.78)
-        let horizon = ModelEntity(
-            mesh: .generatePlane(width: 8.8, height: 0.42),
-            materials: [UnlitMaterial(color: OfficeColor(css: night ? "#3A4A62" : "#E4EEF4").platformColor)]
-        )
-        horizon.position = SIMD3(-0.35, 1.18, -4.76)
-        let pane = RealityParts.box(SIMD3(8.6, 1.72, 0.018), color: night ? OfficeColor(0x8AA4C4) : OfficeColor(0xC5DCEC), finish: .glass)
+        group.name = "window:skyline"
+        if let url = VisitAssets.url("skyline_night.jpg"), let texture = try? TextureResource.load(contentsOf: url) {
+            var mat = UnlitMaterial()
+            mat.color = .init(tint: .white, texture: .init(texture))
+            let sky = ModelEntity(mesh: .generatePlane(width: 8.8, height: 1.78), materials: [mat])
+            sky.position = SIMD3(-0.35, 1.76, -4.78)
+            group.addChild(sky)
+        }
+        let pane = RealityParts.box(SIMD3(8.6, 1.72, 0.018), color: OfficeColor(0x8AA4C4), finish: .glass)
         pane.position = SIMD3(-0.35, 1.76, -4.62)
-        group.addChild(sky)
-        group.addChild(horizon)
         group.addChild(pane)
         let metal = OfficeColor(0x6A7380)
         for x: Float in [-4.4, -2.2, 0, 2.2, 4.4] {
@@ -90,17 +106,75 @@ enum RealityOffice {
         let rail = RealityParts.box(SIMD3(8.7, 0.035, 0.04), color: metal, finish: .anodized)
         rail.position = SIMD3(-0.35, 1.76, -4.58)
         group.addChild(rail)
-        let sill = RealityParts.box(SIMD3(8.9, 0.06, 0.16), color: OfficeColor(0xD8D2C8), finish: .ceramic)
+        let sill = texturedBox(SIMD3(8.9, 0.06, 0.16), albedo: "wall_concrete_albedo.jpg", normal: "wall_concrete_normal.jpg", roughness: "wall_concrete_roughness.jpg", metallic: 0.2)
         sill.position = SIMD3(-0.35, 0.90, -4.52)
         group.addChild(sill)
-        let head = RealityParts.box(SIMD3(8.9, 0.05, 0.08), color: metal, finish: .anodized)
-        head.position = SIMD3(-0.35, 2.64, -4.56)
-        group.addChild(head)
         return group
+    }
+
+    private static func neon() -> Entity {
+        let group = Entity()
+        group.name = "neon"
+        let strips: [(SIMD3<Float>, SIMD3<Float>, UIColor)] = [
+            (SIMD3(10.5, 0.025, 0.04), SIMD3(0, 2.82, -4.35), UIColor(red: 0.2, green: 0.9, blue: 1, alpha: 1)),
+            (SIMD3(10.5, 0.02, 0.03), SIMD3(0, 0.06, -4.2), UIColor(red: 1, green: 0.25, blue: 0.7, alpha: 1)),
+            (SIMD3(1.3, 0.015, 0.03), SIMD3(0.1, 0.74, 1.9), UIColor(red: 1, green: 0.7, blue: 0.25, alpha: 1)),
+        ]
+        for (size, at, color) in strips {
+            var mat = UnlitMaterial(color: color)
+            mat.blending = .transparent(opacity: 0.92)
+            let strip = ModelEntity(mesh: .generateBox(size: size), materials: [mat])
+            strip.position = at
+            group.addChild(strip)
+        }
+        return group
+    }
+
+    private static func skyDome(night: Bool) -> Entity? {
+        guard let url = VisitAssets.url("shanghai_bund_1k.png"), let texture = try? TextureResource.load(contentsOf: url) else { return nil }
+        var mat = UnlitMaterial()
+        mat.color = .init(tint: night ? UIColor(white: 0.72, alpha: 1) : .white, texture: .init(texture))
+        let sky = ModelEntity(mesh: .generateSphere(radius: 30), materials: [mat])
+        sky.scale = SIMD3(-1, 1, 1)
+        sky.name = "hdri-dome"
+        return sky
+    }
+
+    static func texturedBox(_ size: SIMD3<Float>, albedo: String, normal: String, roughness: String, metallic: Float) -> ModelEntity {
+        let node = ModelEntity(mesh: .generateBox(size: size), materials: [textured(albedo: albedo, normal: normal, roughness: roughness, metallic: metallic)])
+        return node
+    }
+
+    static func textured(albedo: String, normal: String, roughness: String, metallic: Float) -> PhysicallyBasedMaterial {
+        var mat = PhysicallyBasedMaterial()
+        if let url = VisitAssets.url(albedo), let texture = try? TextureResource.load(contentsOf: url) {
+            mat.baseColor = .init(tint: .white, texture: .init(texture))
+        }
+        if let url = VisitAssets.url(normal), let texture = try? TextureResource.load(contentsOf: url) {
+            mat.normal = .init(texture: .init(texture))
+        }
+        if let url = VisitAssets.url(roughness), let texture = try? TextureResource.load(contentsOf: url) {
+            mat.roughness = .init(texture: .init(texture))
+        } else {
+            mat.roughness = 0.4
+        }
+        mat.metallic = .init(floatLiteral: metallic)
+        return mat
+    }
+
+    private static func applyTexture(_ node: ModelEntity, floor: Bool) {
+        guard var model = node.model else { return }
+        model.materials = [textured(
+            albedo: floor ? "floor_walnut_albedo.jpg" : "wall_concrete_albedo.jpg",
+            normal: floor ? "floor_walnut_normal.jpg" : "wall_concrete_normal.jpg",
+            roughness: floor ? "floor_walnut_roughness.jpg" : "wall_concrete_roughness.jpg",
+            metallic: floor ? 0.06 : 0.16
+        )]
+        node.model = model
     }
 }
 
-/// Turns `room.js` parts into RealityKit meshes.
+/// Turns `room.js` parts into RealityKit meshes for the architectural shell.
 @MainActor
 enum RealityParts {
     static func entity(_ parts: [OfficePart], name: String) -> Entity {
@@ -114,6 +188,8 @@ enum RealityParts {
         let mesh = MeshResource.generateBox(size: size, cornerRadius: min(0.04, min(size.x, size.y, size.z) / 4))
         return ModelEntity(mesh: mesh, materials: [VisitShaders.material(color: color, finish: finish)])
     }
+
+    static func solidKeep(_ part: OfficePart) -> ModelEntity? { solid(part) }
 
     private static func solid(_ part: OfficePart) -> ModelEntity? {
         let n = part.numbers, finish = PBRFinish.inferred(kind: part.kind, color: part.color)

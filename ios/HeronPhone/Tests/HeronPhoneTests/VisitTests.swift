@@ -100,9 +100,19 @@ final class VisitTests: XCTestCase {
 
     func testMetalLibraryNamesEverySurface() {
         XCTAssertTrue(VisitMetal.isWhole)
-        XCTAssertEqual(VisitMetal.names.count, 5)
+        XCTAssertEqual(VisitMetal.names.count, 6)
         XCTAssertTrue(VisitMetal.source.contains("heronFrostedGlass"))
         XCTAssertTrue(VisitMetal.source.contains("heronAnodizedAluminum"))
         XCTAssertTrue(VisitMetal.source.contains("heronContactShadow"))
+        XCTAssertTrue(VisitMetal.source.contains("heronVisitPost"))
+        XCTAssertTrue(VisitMetal.source.contains("heronACES"))
+    }
+
+    func testVisitAssetsLoadFromTheBundle() throws {
+        for file in VisitAssets.required {
+            let url = try XCTUnwrap(VisitAssets.url(file), file)
+            let data = try Data(contentsOf: url)
+            XCTAssertFalse(data.isEmpty, file)
+        }
     }
 }

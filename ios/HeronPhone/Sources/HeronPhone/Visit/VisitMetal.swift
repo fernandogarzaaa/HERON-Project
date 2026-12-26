@@ -8,8 +8,9 @@ public enum VisitMetal {
     public static let woodName = "heronWarmWood"
     public static let ceramicName = "heronCeramic"
     public static let shadowName = "heronContactShadow"
+    public static let postName = "heronVisitPost"
 
-    public static let names = [frostName, aluminumName, woodName, ceramicName, shadowName]
+    public static let names = [frostName, aluminumName, woodName, ceramicName, shadowName, postName]
 
     /// One library: studio PBR surfaces and a soft contact shadow.
     public static let source = """
@@ -87,9 +88,48 @@ public enum VisitMetal {
         float d = length(p);
         opacity = saturate(1.0 - smoothstep(0.15, 1.0, d)) * 0.38;
     }
+
+    inline float3 heronACES(float3 x) {
+        const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
+        return saturate((x * (a * x + b)) / (x * (c * x + d) + e));
+    }
+
+    /// Bloom, ACES filmic tonemap, and a crisp cinematic grade. Reads the RealityKit frame and writes the display target.
+    kernel void heronVisitPost(texture2d<float, access::read> source [[texture(0)]],
+                               texture2d<float, access::write> target [[texture(1)]],
+                               uint2 gid [[thread_position_in_grid]]) {
+        if (gid.x >= target.get_width() || gid.y >= target.get_height()) return;
+        uint2 srcSize = uint2(source.get_width(), source.get_height());
+        uint2 src = uint2(min(gid.x * srcSize.x / max(target.get_width(), 1u), srcSize.x - 1),
+                          min(gid.y * srcSize.y / max(target.get_height(), 1u), srcSize.y - 1));
+        float3 color = source.read(src).rgb;
+        float3 bloom = float3(0.0);
+        float weight = 0.0;
+        for (int y = -3; y <= 3; y++) {
+            for (int x = -3; x <= 3; x++) {
+                uint2 p = uint2(clamp(int(src.x) + x, 0, int(srcSize.x) - 1),
+                                clamp(int(src.y) + y, 0, int(srcSize.y) - 1));
+                float3 s = source.read(p).rgb;
+                float luma = dot(s, float3(0.2126, 0.7152, 0.0722));
+                float bright = smoothstep(0.72, 1.15, luma);
+                float w = exp(-0.35 * float(x * x + y * y));
+                bloom += s * bright * w;
+                weight += w;
+            }
+        }
+        bloom /= max(weight, 0.001);
+        color += bloom * 0.55;
+        color = heronACES(color * 1.05);
+        float2 uv = (float2(gid) + 0.5) / float2(target.get_width(), target.get_height());
+        float2 vc = uv * 2.0 - 1.0;
+        float vig = saturate(1.0 - dot(vc, vc) * 0.18);
+        color *= vig;
+        color = mix(color, color * float3(0.92, 1.02, 1.08), 0.18);
+        target.write(float4(color, 1.0), gid);
+    }
     """
 
     public static var isWhole: Bool {
-        names.allSatisfy { source.contains($0) } && source.contains("[[visible]]")
+        names.allSatisfy { source.contains($0) } && source.contains("[[visible]]") && source.contains("kernel void heronVisitPost")
     }
 }
