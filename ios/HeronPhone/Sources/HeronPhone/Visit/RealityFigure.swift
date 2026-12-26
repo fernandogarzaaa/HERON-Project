@@ -112,8 +112,8 @@ enum RealityFigure {
 
     private static func contactShadow() -> ModelEntity {
         var material = PhysicallyBasedMaterial()
-        material.roughness = 1
-        material.metallic = 0
+        material.roughness = 1.0
+        material.metallic = 0.0
         material.opacityThreshold = nil
         if let url = VisitAssets.url("contact_shadow.png"), let texture = try? TextureResource.load(contentsOf: url) {
             material.baseColor = .init(tint: .white, texture: .init(texture))

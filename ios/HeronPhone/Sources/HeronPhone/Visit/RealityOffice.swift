@@ -159,7 +159,7 @@ enum RealityOffice {
         var glass = PhysicallyBasedMaterial()
         glass.baseColor = .init(tint: UIColor(red: 0.92, green: 0.96, blue: 1, alpha: 0.14))
         glass.roughness = 0.04
-        glass.metallic = 0
+        glass.metallic = 0.0
         glass.blending = .transparent(opacity: 0.14)
         glass.opacityThreshold = nil
         let pane = ModelEntity(mesh: .generateBox(size: SIMD3(8.6, 1.72, 0.012)), materials: [glass])
