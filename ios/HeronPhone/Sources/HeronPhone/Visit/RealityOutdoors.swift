@@ -20,7 +20,7 @@ enum RealityOutdoors {
 
         let sky = ModelEntity(
             mesh: .generateSphere(radius: 28),
-            materials: [UnlitMaterial(color: UIColor(OfficeColor(css: night ? "#1A2740" : floor.sky).platformColor))]
+            materials: [UnlitMaterial(color: OfficeColor(css: night ? "#1A2740" : floor.sky).platformColor)]
         )
         sky.scale = SIMD3(-1, 1, 1)
         root.addChild(sky)

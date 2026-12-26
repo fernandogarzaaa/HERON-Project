@@ -25,7 +25,7 @@ enum VisitShaders {
         if finish == .glass, let custom = custom(named: VisitMetal.frostName, color: color, finish: finish) { return custom }
         if finish == .anodized, let custom = custom(named: VisitMetal.aluminumName, color: color, finish: finish) { return custom }
         var pbr = PhysicallyBasedMaterial()
-        pbr.baseColor = .init(tint: UIColor(color.platformColor))
+        pbr.baseColor = .init(tint: color.platformColor)
         pbr.roughness = .init(floatLiteral: finish.roughness)
         pbr.metallic = .init(floatLiteral: finish.metallic)
         pbr.clearcoat = .init(floatLiteral: finish.clearcoat)
@@ -39,7 +39,7 @@ enum VisitShaders {
         do {
             let shader = CustomMaterial.SurfaceShader(named: named, in: library)
             var material = try CustomMaterial(surfaceShader: shader, lightingModel: .lit)
-            material.baseColor = .init(tint: UIColor(color.platformColor))
+            material.baseColor = .init(tint: color.platformColor)
             material.roughness = .init(floatLiteral: finish.roughness)
             material.metallic = .init(floatLiteral: finish.metallic)
             return material
