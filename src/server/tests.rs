@@ -898,6 +898,7 @@ use super::voice::MAX_SPEAK_CHARS;
         let who = json!({"title": "Garden keeper", "personality": "Patient.", "expertise": ["roses", "soil"]});
         assert_eq!(h.json("POST", "/agents/mango", json!({"identity": who})).await["identity"], who);
         assert_eq!(h.json("POST", "/agents/mango", json!({"instructions": "Keep notes."})).await["identity"], who, "an edit that leaves it out keeps it");
+
         for bad in [json!("a gardener"), json!({"expertise": "roses"}), json!({"title": "x".repeat(81)})] {
             assert_eq!(h.send("POST", "/agents/mango", json!({"instructions": "changed", "identity": bad})).await.status, 400);
         }
@@ -912,6 +913,24 @@ use super::voice::MAX_SPEAK_CHARS;
         let cleared = h.json("POST", "/agents/mango", json!({"model": ""})).await;
         assert_eq!(cleared["model"], Value::Null);
         assert_eq!(h.json("GET", "/agents", Value::Null).await[1]["model"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn the_main_bots_name_from_setup_is_listed_everywhere_it_is_shown() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let office_main = |v: &Value| v["agents"].as_array().unwrap().iter().find(|a| a["id"] == "heron").unwrap()["name"].clone();
+        assert_eq!(h.json("GET", "/agents", Value::Null).await[0]["name"], "Heron");
+        assert_eq!(office_main(&h.json("GET", "/office", Value::Null).await), "Heron");
+
+        // The first-run guide saves the name the same way Settings does.
+        assert_eq!(h.json("POST", "/persona", json!({"name": "Pip"})).await["name"], "Pip");
+        let agents = h.json("GET", "/agents", Value::Null).await;
+        assert_eq!((agents[0]["id"].as_str(), agents[0]["name"].as_str()), (Some("heron"), Some("Pip")));
+        assert_eq!(office_main(&h.json("GET", "/office", Value::Null).await), "Pip", "the iPhone reads the office list");
+        let looks = h.json("GET", "/looks", Value::Null).await;
+        assert_eq!(looks["looks"][0]["name"], "Pip");
+        assert_eq!(crate::agents::agent_label(&h.app.store, "heron"), "Pip");
+        assert_eq!(h.json("GET", "/persona", Value::Null).await["name"], "Pip");
     }
 
     #[tokio::test]

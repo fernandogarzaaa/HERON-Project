@@ -562,9 +562,19 @@ pub fn session_from(store: &Store, id: &str) -> Option<String> {
 
 pub fn agent_label(store: &Store, id: &str) -> String {
     if id.is_empty() || id == "heron" {
-        return "Heron".into();
+        return main_agent_name(store);
     }
-    list(store).ok().and_then(|all| all.into_iter().find(|a| a.id == id).map(|a| a.name)).unwrap_or_else(|| "Heron".into())
+    list(store).ok().and_then(|all| all.into_iter().find(|a| a.id == id).map(|a| a.name)).unwrap_or_else(|| main_agent_name(store))
+}
+
+/// The main bot's name, as the owner set it in setup or Settings `[agent] name`, or "Heron".
+/// The app itself is always Heron; only the bot carries this name.
+pub fn main_agent_name(store: &Store) -> String {
+    store
+        .live_app()
+        .map(|app| app.cfg().agent.name.trim().to_string())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "Heron".into())
 }
 
 /// Pick the agent and the thread for one typed message. An explicit agent wins over `@Name`.
