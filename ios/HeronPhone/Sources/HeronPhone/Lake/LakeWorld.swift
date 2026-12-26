@@ -78,8 +78,11 @@ final class LakeWorld {
     private let shine: CGFloat
     private var sky: LakeSky
     private var place = HeronPlace()
-    /// The pool of a place without a lake, and its edge.
+    /// Indoor rooms and outdoor floors stand here. The circular pool is never shown.
+    var stageGround = StageGround.water { didSet { if stageGround != oldValue { applyGround(); isStale = true } } }
+    /// The pool of a place without a lake, and its edge. Kept, and always hidden: scenes no longer stand on it.
     private let pool = SCNNode(), edge = SCNNode()
+    private let waterPlane = SCNNode(), shadePlane = SCNNode(), dryPlane = SCNNode()
     private struct Prop { let node: SCNNode; let size: Float; let height: Float; let floats: Bool; let since: Float }
     private var props: [Prop] = []
     let heron: LakeCharacter
@@ -186,7 +189,8 @@ final class LakeWorld {
         surface.lightingModel = .constant
         surface.transparent.contents = fade
         surface.writesToDepthBuffer = false
-        flat(surface, 3.4, 3, SIMD3(0, Self.water, 0), order: 1, opacity: 1)
+        waterPlane.addChildNode(flat(surface, 3.4, 3, SIMD3(0, Self.water, 0), order: 1, opacity: 1))
+        scene.rootNode.addChildNode(waterPlane)
         for (node, wide, deep, down, order) in [(edge, Self.shore.x + 0.17, Self.shore.y + 0.16, Float(0.004), -2), (pool, Self.shore.x, Self.shore.y, Float(0.002), -1)] {
             let disc = SCNCylinder(radius: 1, height: 0.001)
             disc.radialSegmentCount = 72
@@ -201,10 +205,19 @@ final class LakeWorld {
             node.isHidden = true
             scene.rootNode.addChildNode(node)
         }
+        let floorPaint = SCNMaterial()
+        floorPaint.lightingModel = .physicallyBased
+        floorPaint.roughness.contents = 0.42
+        floorPaint.metalness.contents = 0.04
+        floorPaint.diffuse.contents = OfficeColor(0xC8C2B6).platformColor
+        dryPlane.addChildNode(flat(floorPaint, 16, 18, SIMD3(0, 0.0, -4), order: -1, opacity: 1))
+        dryPlane.isHidden = true
+        scene.rootNode.addChildNode(dryPlane)
         let shade = SCNMaterial()
         shade.lightingModel = .shadowOnly
         shade.writesToDepthBuffer = false
-        flat(shade, 14, 22, SIMD3(0, Self.water + 0.002, -6), order: 2, opacity: 0.2)
+        shadePlane.addChildNode(flat(shade, 14, 22, SIMD3(0, Self.water + 0.002, -6), order: 2, opacity: 0.2))
+        scene.rootNode.addChildNode(shadePlane)
 
         for _ in 0..<16 {
             let node = Self.ringNode(.white, inner: 0.93)
@@ -230,7 +243,7 @@ final class LakeWorld {
         scene.rootNode.addChildNode(fish)
     }
 
-    private func flat(_ material: SCNMaterial, _ w: CGFloat, _ d: CGFloat, _ at: SIMD3<Float>, order: Int, opacity: CGFloat) {
+    private func flat(_ material: SCNMaterial, _ w: CGFloat, _ d: CGFloat, _ at: SIMD3<Float>, order: Int, opacity: CGFloat) -> SCNNode {
         let plane = SCNPlane(width: w, height: d)
         plane.materials = [material]
         let node = SCNNode(geometry: plane)
@@ -239,7 +252,21 @@ final class LakeWorld {
         node.renderingOrder = order
         node.opacity = opacity
         node.castsShadow = false
-        scene.rootNode.addChildNode(node)
+        return node
+    }
+
+    /// Water scenes keep the lake. Every other ground is a dry floor, never the circular pool.
+    private func applyGround() {
+        let water = stageGround.usesWater
+        waterPlane.isHidden = !water
+        shadePlane.isHidden = !water
+        dryPlane.isHidden = water
+        (pool.isHidden, edge.isHidden) = (true, true)
+        fish.isHidden = !water
+        if !water {
+            for ring in rings { ring.node.opacity = 0 }
+            for drop in drops { drop.node.isHidden = true }
+        }
     }
 
     private func placeHeron() {
@@ -278,10 +305,12 @@ final class LakeWorld {
             let a = OfficeColor(sky.colors[5]).rgb, b = OfficeColor(sky.colors[6]).rgb
             surface.diffuse.contents = OfficeColor(rgb: (a + b) / 2).platformColor
         } else { surface.diffuse.contents = OfficeColor(PlaceBook.shared.water(place, sky.rawValue).hex).platformColor }
-        (pool.isHidden, edge.isHidden) = (isLake, isLake)
+        applyGround()
         guard !isLake else { return }
-        pool.geometry?.firstMaterial?.diffuse.contents = surface.diffuse.contents
-        edge.geometry?.firstMaterial?.diffuse.contents = PlaceBook.shared.rim(place, sky.rawValue).map { OfficeColor($0.hex).platformColor }
+        let hour = sky.rawValue
+        if let hex = PlaceBook.shared.scenes[place.scene]?.colors[hour]?[6] ?? PlaceBook.shared.scenes[place.scene]?.colors["day"]?[6] {
+            dryPlane.childNodes.first?.geometry?.firstMaterial?.diffuse.contents = OfficeColor(css: hex).platformColor
+        }
     }
 
     // MARK: What it shows
@@ -351,8 +380,8 @@ final class LakeWorld {
     private static let ground: [SIMD4<Float>] = [SIMD4(-2.25, water, -6.4, 1.05), SIMD4(2.35, water, -6.2, 1.05), SIMD4(-0.95, water, -13.2, 1.5)]
     private static let air: [SIMD4<Float>] = [SIMD4(-1.55, 4.5, -8.5, 0.8), SIMD4(1.5, 4.9, -9.5, 0.8), SIMD4(0.1, 5.1, -11, 0.8)]
 
-    /// Water from shore to shore, and not only Heron's pool.
-    private var isLake: Bool { PlaceBook.shared.scenes[place.scene]?.isWater != false }
+    /// Water from shore to shore. Ground places and visits stand on a dry floor.
+    private var isLake: Bool { stageGround.usesWater && PlaceBook.shared.scenes[place.scene]?.isWater != false }
 
     /// Puts the owner's things around everyone.
     private func furnish(night: Bool, anew: Bool) {
@@ -512,8 +541,7 @@ final class LakeWorld {
         guard ray.y < -0.001 else { return false }
         let hit = eye + ray * ((Self.water - eye.y) / ray.y)
         guard hit.z > -16 else { return false }
-        let away = SIMD2(hit.x, hit.z - 0.05) / Self.shore
-        guard isLake || simd_length_squared(away) < 0.8 else { return false }
+        guard isLake else { return false }
         jump(SIMD2(hit.x, hit.z))
         return true
     }

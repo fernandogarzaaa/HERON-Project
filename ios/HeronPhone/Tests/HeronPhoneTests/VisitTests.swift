@@ -1,0 +1,99 @@
+import HeronAvatar
+import HeronPlaces
+import XCTest
+@testable import HeronPhone
+
+final class VisitTests: XCTestCase {
+    func testSevenOfficeRoomsMatchTheMacStyles() {
+        XCTAssertEqual(VisitCatalog.officeOrder, VisitCatalog.offices.map(\.id))
+        XCTAssertEqual(VisitCatalog.offices.count, 7)
+        XCTAssertEqual(Set(VisitCatalog.officeOrder), ["lakeside", "cabin", "loft", "garden", "seaside", "space", "snowday"])
+    }
+
+    @MainActor
+    func testOfficePlannerKnowsTheSameSevenRooms() {
+        let keys = OfficePlanner.shared.choices.styles.map(\.key)
+        XCTAssertEqual(Set(keys), Set(VisitCatalog.officeOrder))
+        for key in VisitCatalog.officeOrder {
+            let plan = OfficePlanner.shared.style(OfficePlanner.shared.first, key, furniture: true)
+            XCTAssertEqual(plan.style, key)
+            XCTAssertNotNil(OfficePlanner.shared.build(plan, rows: 2, night: false), key)
+        }
+    }
+
+    func testUnknownVisitsFallBackToTheLake() {
+        XCTAssertEqual(VisitCatalog.clean(VisitPlace(kind: .office, id: "attic")), .lake)
+        XCTAssertEqual(VisitCatalog.clean(VisitPlace(kind: .outdoor, id: "pool")), .lake)
+        XCTAssertEqual(VisitCatalog.clean(VisitPlace(kind: .office, id: "loft")), VisitPlace(kind: .office, id: "loft"))
+    }
+
+    func testGroundIsNeverTheCircularPool() {
+        XCTAssertFalse(StageGround.water.usesCircularPool)
+        XCTAssertFalse(StageGround.indoor.usesCircularPool)
+        XCTAssertFalse(StageGround.outdoor.usesCircularPool)
+        XCTAssertEqual(VisitCatalog.ground(visit: .lake, place: HeronPlace()), .water)
+        var snow = HeronPlace()
+        snow.scene = "snow"
+        XCTAssertEqual(VisitCatalog.ground(visit: .lake, place: snow), .outdoor)
+        XCTAssertEqual(VisitCatalog.ground(visit: VisitPlace(kind: .office, id: "cabin"), place: HeronPlace()), .indoor)
+        XCTAssertEqual(VisitCatalog.ground(visit: VisitPlace(kind: .outdoor, id: "deck"), place: HeronPlace()), .outdoor)
+        XCTAssertEqual(VisitCatalog.outdoors.count, 6)
+        XCTAssertTrue(VisitCatalog.outdoors.allSatisfy { $0.finish != .glass })
+    }
+
+    func testTravelAndDressUpSurviveARelaunch() throws {
+        let settings = UserDefaults(suiteName: "heron-visit-\(UUID().uuidString)")!
+        let computer = "mac-one"
+        XCTAssertEqual(VisitStore.loadVisit(computer: computer, settings: settings), .lake)
+        VisitStore.saveVisit(VisitPlace(kind: .office, id: "seaside"), computer: computer, settings: settings)
+        XCTAssertEqual(VisitStore.loadVisit(computer: computer, settings: settings).id, "seaside")
+
+        var worn = Wardrobe()
+        worn.look.hat = "cap"
+        worn.look.wear = "scarf"
+        worn.finish = .anodized
+        VisitStore.saveWardrobe(worn, computer: computer, settings: settings)
+        let again = VisitStore.loadWardrobe(computer: computer, settings: settings)
+        XCTAssertEqual(again.look.hat, "cap")
+        XCTAssertEqual(again.finish, .anodized)
+
+        VisitStore.saveVisit(VisitPlace(kind: .outdoor, id: "plaza"), computer: computer, settings: settings)
+        XCTAssertEqual(VisitStore.loadVisit(computer: computer, settings: settings).kind, .outdoor)
+        VisitStore.forget(computer: computer, settings: settings)
+        XCTAssertEqual(VisitStore.loadVisit(computer: computer, settings: settings), .lake)
+        XCTAssertEqual(VisitStore.loadWardrobe(computer: computer, settings: settings), Wardrobe())
+    }
+
+    func testWardrobeKeepsMacLookLists() throws {
+        var worn = Wardrobe()
+        worn.look.body = "dragon"
+        worn.look.hat = "not-a-hat"
+        worn.look.glasses = "round"
+        let clean = Wardrobe.clean(worn)
+        XCTAssertEqual(clean.look.hat, "none")
+        XCTAssertEqual(clean.look.glasses, "round")
+        let data = try JSONEncoder().encode(clean)
+        XCTAssertEqual(try JSONDecoder().decode(Wardrobe.self, from: data), clean)
+    }
+
+    func testPBRFinishesStayInRange() {
+        for finish in PBRFinish.allCases {
+            XCTAssertGreaterThanOrEqual(finish.roughness, 0)
+            XCTAssertLessThanOrEqual(finish.roughness, 1)
+            XCTAssertGreaterThanOrEqual(finish.metallic, 0)
+            XCTAssertLessThanOrEqual(finish.metallic, 1)
+        }
+        XCTAssertEqual(PBRFinish.glass.opacity, 0.28, accuracy: 0.001)
+        XCTAssertEqual(PBRFinish.anodized.metallic, 0.92, accuracy: 0.001)
+        XCTAssertEqual(PBRFinish.inferred(kind: "water", color: .sky), .glass)
+        XCTAssertEqual(PBRFinish.inferred(kind: "box", color: OfficeColor(0x4A5563)), .anodized)
+    }
+
+    func testMetalLibraryNamesEverySurface() {
+        XCTAssertTrue(VisitMetal.isWhole)
+        XCTAssertEqual(VisitMetal.names.count, 5)
+        XCTAssertTrue(VisitMetal.source.contains("heronFrostedGlass"))
+        XCTAssertTrue(VisitMetal.source.contains("heronAnodizedAluminum"))
+        XCTAssertTrue(VisitMetal.source.contains("heronContactShadow"))
+    }
+}

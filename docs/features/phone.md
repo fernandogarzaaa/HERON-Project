@@ -59,6 +59,22 @@ the weather, the colours and up to three things to put there, or describe a plac
 place is put together from drawn parts, so once made it works without a connection. The place is kept at your
 computer. A model is asked only when you describe something.
 
+A place whose floor is not water stands on a dry floor. Heron is no longer kept on a circular pool.
+
+## Take it somewhere
+
+The airplane button takes Heron to one of seven Mobile Office rooms, the same styles as the Mac office
+(Lakeside, Cabin, City loft, Garden room, Beach house, Space station, Snow day), or to a dry outdoor floor:
+stone terrace, oak deck, ceramic plaza, lawn, sand court or snow field. The lake stays one choice away.
+The room is drawn with RealityKit: studio light, frosted glass, anodized metal, wood and ceramic.
+The choice is kept on the phone for that computer.
+
+## Dress it up
+
+The shirt button changes Heron's look with the same lists as Change look, and a finish for the light:
+matte, satin, wood, ceramic, anodized or frosted glass. Keep saves the look at the computer, as Change look does,
+and keeps the finish on the phone.
+
 ## Someone new on the team
 
 Choose Add someone, then say who you need or start from a ready-made helper. You can change everything about them
