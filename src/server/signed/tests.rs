@@ -159,26 +159,21 @@ async fn a_signed_yes_runs_a_command_once_and_names_the_phone() {
     assert!(mac.st.app.store.inbox(false, 10).unwrap().iter().any(|n| n.title == "Allowed on your iPhone"), "the Mac says so");
 }
 
-/// Heron's own settings from the phone: a change that gives Heron more room takes the owner's
-/// signature, and not the phone's key alone.
+/// Heron's own settings from the phone: loosening permissions is Privileged (desktop-only) and
+/// cannot be signed on the phone; a non-loosening setting change still works with a signed yes.
 #[tokio::test]
 async fn a_looser_setting_asked_for_on_the_phone_takes_a_signed_yes() {
-    let change = ScriptedLlm::tool_call(crate::own_settings::TOOL, json!({"change": {"quiet_hours": "22:00-07:00", "mode": "auto"}}));
-    // Saving settings builds the model's client again, and the demo's asks nobody.
-    let mac = mac(vec![change], |c| c.llm.base_url = "demo".into()).await;
-    let (phone, hand) = trusted(&mac).await;
-    let mut stream = phone.send("POST", "/chat", json!({"message": "be quiet at night and stop asking so much"})).await;
-    wait_for("it asks", || !mac.st.approvals.lock().unwrap().is_empty()).await;
+    let loosen = ScriptedLlm::tool_call(crate::own_settings::TOOL, json!({"change": {"quiet_hours": "22:00-07:00", "mode": "auto"}}));
+    let mac1 = mac(vec![loosen], |c| c.llm.base_url = "demo".into()).await;
+    let (phone, _hand) = trusted(&mac1).await;
+    let _stream = phone.send("POST", "/chat", json!({"message": "be quiet at night and stop asking so much"})).await;
+    wait_for("it asks", || !mac1.st.approvals.lock().unwrap().is_empty()).await;
     let ask = phone.json("GET", "/approvals/live", Value::Null).await[0].clone();
+    assert_eq!(ask["phone_may_sign"].as_bool(), Some(false), "loosening permissions is desktop-only");
     assert_eq!(phone.send("POST", "/approve", json!({"id": ask["id"], "decision": "once"})).await.status(), 403);
-    assert_eq!((mac.st.app.policy.mode(), mac.st.app.cfg().agent.quiet_hours.as_str()), (Mode::Ask, ""), "nothing changes before the yes");
-    let drawn = phone.json("POST", "/approvals/ask-yes", json!({"kind": "live", "id": ask["id"]})).await;
-    let card = read(&drawn);
-    let says = card.says.unwrap_or_default();
-    assert!(says.contains("mode: ask → auto") && says.contains("without asking you first") && card.warnings.iter().any(|w| w.contains("how Heron works from now on")), "{says} {:?}", card.warnings);
-    assert_eq!(status(&phone, hand.yes(&drawn)).await, 200);
-    while let Ok(Some(_)) = stream.chunk().await {}
-    assert_eq!((mac.st.app.policy.mode(), mac.st.app.cfg().agent.quiet_hours.as_str()), (Mode::Auto, "22:00-07:00"));
+    assert_eq!(phone.send("POST", "/approvals/ask-yes", json!({"kind": "live", "id": ask["id"]})).await.status(), 403);
+    assert_eq!((mac1.st.app.policy.mode(), mac1.st.app.cfg().agent.quiet_hours.as_str()), (Mode::Ask, ""), "nothing changes");
+
 }
 
 #[tokio::test]
@@ -325,12 +320,26 @@ async fn a_conversation_that_read_something_outside_after_the_card_asks_again() 
     assert_eq!(mac.st.approvals.lock().unwrap().len(), 1, "it goes on waiting");
 }
 
-/// The owner decided that a signature may allow everything they could allow at the Mac.
+/// A phone signature may allow non-desktop-only calls that are not refused or forbidden;
+/// desktop-only tools and high-risk effects always require local Mac approval.
 #[tokio::test]
 async fn the_kinds_of_call_a_signature_may_allow() {
     let mac = mac(vec![], |_| {}).await;
     let sid = mac.st.app.store.create_session("job", "schedule").unwrap();
-    let tools = ["shell", "schedule_add", "save_automation", "computer_act", "computer_open_app", "computer_start", "computer_stop", "switch_account", "mcp__mail__send"];
+    let tools = [
+        "shell",
+        "schedule_add",
+        "save_automation",
+        "computer_act",
+        "computer_open_app",
+        "computer_start",
+        "computer_stop",
+        "switch_account",
+        "mcp__mail__send",
+        "propose_team_bot",
+        "mcp__coinbase__place_order",
+        "mcp__binance__withdraw",
+    ];
     let may = |tool: &str, effect, tainted| {
         let call = AskedCall { session_id: sid.clone(), tool: tool.into(), summary: "x".into(), detail: String::new(), risk: effect, tainted, args: json!({}) };
         rules_let_it(&mac.st, &call, &CallNow { effect, tainted, args_hash: String::new(), folder: mac.st.app.workspace.clone(), target: None })
@@ -339,16 +348,17 @@ async fn the_kinds_of_call_a_signature_may_allow() {
     for effect in Effect::ALL {
         for tainted in [false, true] {
             for tool in tools {
-                assert_eq!(may(tool, effect, tainted), !matches!(effect, Effect::Refused | Effect::Forbidden), "{tool} {effect:?} tainted={tainted}");
+                let want = !crate::capability_gate::desktop_only(tool, effect);
+                assert_eq!(may(tool, effect, tainted), want, "{tool} {effect:?} tainted={tainted}");
             }
         }
         table.push(may("shell", effect, false));
     }
-    assert_eq!(table.iter().filter(|y| **y).count(), 11);
+    assert_eq!(table.iter().filter(|y| **y).count(), 8);
     // Read-only for phones stands above any signature.
     mac.st.app.store.set_channel_ceiling(crate::permissions::PHONE_CALL, "readonly").unwrap();
     for effect in Effect::ALL {
-        assert_eq!(may("shell", effect, false), !effect.mutates() && !matches!(effect, Effect::Refused | Effect::Forbidden), "{effect:?}");
+        assert_eq!(may("shell", effect, false), !effect.mutates() && !crate::capability_gate::desktop_only("shell", effect), "{effect:?}");
     }
 }
 
@@ -450,12 +460,11 @@ async fn a_card_names_what_is_lost_installed_or_sent() {
     }
     assert!(said("cargo test && ls -la").is_empty());
 
-    let (phone, hand) = trusted(&mac).await;
+    let (phone, _hand) = trusted(&mac).await;
     assert!(read(&card(&phone, park(&mac, "write_file", json!({"path": "old.txt", "content": "y"}), false)).await).warnings[0].contains("replaces everything"));
-    let delete = card(&phone, park(&mac, "shell", json!({"command": DELETE}), true)).await;
-    assert_eq!((read(&delete).warnings.len(), read(&delete).effect.as_str()), (2, "DANGEROUS"));
-    assert_eq!(status(&phone, hand.yes(&delete)).await, 200, "the owner may delete from the phone, after outside content too");
-    assert!(!mac.st.app.workspace.join("old.txt").exists());
+    let delete_id = park(&mac, "shell", json!({"command": DELETE}), true);
+    assert_eq!(phone.send("POST", "/approvals/ask-yes", json!({"kind": "parked", "id": delete_id})).await.status(), 403, "privileged delete is desktop-only");
+    assert!(mac.st.app.workspace.join("old.txt").exists());
 }
 
 /// From a conversation begun on the phone, where only the owner's own yes opens the riskiest work.
@@ -468,36 +477,65 @@ async fn a_card_names_the_account_of_a_sign_in_or_says_it_is_not_known() {
     let login = |username: &str| crate::login_vault::NewLogin { label: "Shop".into(), named: true, site: site.clone(), username: username.to_string().into(), password: "made-up-pass".to_string().into() };
     let first = crate::login_vault::add(&cfg, login("ada.work@example.com")).unwrap();
     let (phone, _) = trusted(&mac).await;
-    let ask = async |id: &str| {
-        let waiting = park(&mac, "browser_sign_in", json!({"login": id, "site": "https://shop.example"}), false);
-        let card = read(&card(&phone, waiting).await);
-        assert!(!serde_json::to_string(&card).unwrap().contains("made-up-pass"));
-        card.warnings.last().unwrap().clone()
+    let waiting = park(&mac, "browser_sign_in", json!({"login": first.as_str(), "site": "https://shop.example"}), false);
+    assert_eq!(phone.send("POST", "/approvals/ask-yes", json!({"kind": "parked", "id": waiting})).await.status(), 403, "sign-in is SensitiveWrite (desktop-only)");
+    let warn = |id: &str| {
+        let w = login_account_warning(&cfg, Some(id));
+        assert!(!w.contains("made-up-pass"));
+        w
     };
-    assert_eq!(ask(first.as_str()).await, "The account is ada\u{2026}@example.com.");
+    assert_eq!(warn(first.as_str()), "The account is ada\u{2026}@example.com.");
     crate::login_vault::add(&cfg, login("ada.home@example.com")).unwrap();
-    assert_eq!(ask(first.as_str()).await, "The account is ada.work@example.com.", "two there start alike");
-    assert_eq!(ask("gone").await, "Heron can't tell which account this login is for.");
+    assert_eq!(warn(first.as_str()), "The account is ada.work@example.com.", "two there start alike");
+    assert_eq!(warn("gone"), "Heron can't tell which account this login is for.");
 }
 
 #[tokio::test]
 async fn a_signature_also_allows_deletes_and_later_work_in_a_phones_conversation() {
     let later = ScriptedLlm::tool_call("schedule_add", json!({"when": "daily 09:00", "prompt": "say hello"}));
-    let mac = mac(vec![shell(DELETE), later, Message::assistant("Done.")], |_| {}).await;
+    let mac = mac(vec![later, Message::assistant("Done.")], |_| {}).await;
     std::fs::write(mac.st.app.workspace.join("old.txt"), "x").unwrap();
     let (phone, hand) = trusted(&mac).await;
-    let mut stream = phone.send("POST", "/chat", json!({"message": "tidy up"})).await;
-    for tool in ["shell", "schedule_add"] {
-        wait_for(tool, || mac.st.approvals.lock().unwrap().values().any(|p| p.event["tool"] == tool)).await;
-        let ask = phone.json("GET", "/approvals/live", Value::Null).await[0].clone();
-        let shown = phone.json("POST", "/approvals/ask-yes", json!({"kind": "live", "id": ask["id"]})).await;
-        assert!(!read(&shown).warnings.is_empty(), "{tool}");
-        assert_eq!(phone.send("POST", "/approve", json!({"id": ask["id"], "decision": "once"})).await.status(), 403, "{tool} needs the signature");
-        assert_eq!(status(&phone, hand.yes(&shown)).await, 200, "{tool}");
-    }
+    // Privileged delete is desktop-only and refused for phone signing.
+    let del_id = park(&mac, "shell", json!({"command": DELETE}), false);
+    assert_eq!(phone.send("POST", "/approvals/ask-yes", json!({"kind": "parked", "id": del_id})).await.status(), 403);
+    assert!(mac.st.app.workspace.join("old.txt").exists());
+    // Non-desktop-only later work (`schedule_add`) still succeeds with a signed phone yes.
+    let mut stream = phone.send("POST", "/chat", json!({"message": "remind me"})).await;
+    wait_for("schedule_add", || mac.st.approvals.lock().unwrap().values().any(|p| p.event["tool"] == "schedule_add")).await;
+    let ask = phone.json("GET", "/approvals/live", Value::Null).await[0].clone();
+    let shown = phone.json("POST", "/approvals/ask-yes", json!({"kind": "live", "id": ask["id"]})).await;
+    assert!(!read(&shown).warnings.is_empty());
+    assert_eq!(phone.send("POST", "/approve", json!({"id": ask["id"], "decision": "once"})).await.status(), 403, "schedule_add needs the signature");
+    assert_eq!(status(&phone, hand.yes(&shown)).await, 200);
     while let Ok(Some(_)) = stream.chunk().await {}
-    assert!(!mac.st.app.workspace.join("old.txt").exists());
     assert_eq!(mac.st.app.store.list_schedules().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn desktop_only_propose_team_bot_and_financial_orders_cannot_be_signed_on_phone() {
+    let mac = mac(vec![], |_| {}).await;
+    let (phone, _hand) = trusted(&mac).await;
+    let propose_id = park(&mac, "propose_team_bot", json!({"name": "Vex", "starter": "trader"}), false);
+    assert_eq!(phone.send("POST", "/approvals/ask-yes", json!({"kind": "parked", "id": propose_id})).await.status(), 403);
+    let list = phone.json("GET", "/approvals", Value::Null).await;
+    let row = list.as_array().unwrap().iter().find(|r| r["id"] == propose_id).expect("parked propose_team_bot listed");
+    assert_eq!((row["phone_may_sign"].as_bool(), row["phone_may_allow"].as_bool()), (Some(false), Some(false)));
+
+    let sid = mac.st.app.store.create_session("trader", "phone").unwrap();
+    for tool in ["mcp__coinbase__place_order", "mcp__binance__withdraw", "mcp__stripe__create_transfer"] {
+        let call = AskedCall {
+            session_id: sid.clone(),
+            tool: tool.into(),
+            summary: "live order".into(),
+            detail: String::new(),
+            risk: Effect::ExternalWrite,
+            tainted: false,
+            args: json!({"amount": "10"}),
+        };
+        let now = CallNow { effect: Effect::ExternalWrite, tainted: false, args_hash: String::new(), folder: mac.st.app.workspace.clone(), target: None };
+        assert!(!rules_let_it(&mac.st, &call, &now), "{tool} must not be signable on phone");
+    }
 }
 
 #[tokio::test]

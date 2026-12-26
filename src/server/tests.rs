@@ -904,7 +904,19 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.json("GET", "/agents", Value::Null).await[1]["instructions"], "Keep notes.", "a refused identity changes nothing");
         assert_eq!(h.json("POST", "/agents/mango", json!({"identity": null})).await["identity"]["title"], "");
         let starters = h.json("GET", "/agent-starters", Value::Null).await;
-        assert!(starters.as_array().unwrap().iter().all(|s| s["title"].is_string() && s["instructions"].is_string()));
+        let starters_arr = starters.as_array().unwrap();
+        assert_eq!(starters_arr.len(), 13);
+        assert!(starters_arr.iter().all(|s| {
+            s["id"].is_string()
+                && s["title"].is_string()
+                && s["instructions"].is_string()
+                && s["look"].is_object()
+                && matches!(s["suggested_ceiling"].as_str(), Some("ask" | "readonly"))
+                && s["suggested_apps"].is_array()
+                && s["suggested_rules"].is_array()
+        }));
+        assert!(starters_arr.iter().any(|s| s["id"] == "trader" && s["default_name"] == "Vex"));
+        assert!(starters_arr.iter().any(|s| s["id"] == "orchestrator" && s["default_name"] == "Atlas"));
         assert_eq!(h.send("POST", "/agents/mango", json!({"model": "-rf"})).await.status, 400);
         assert_eq!(h.json("GET", "/agents", Value::Null).await[1]["model"], "claude-haiku", "a refused edit changes nothing");
         let changed = h.json("POST", "/agents/mango", json!({"model": " claude-opus "})).await;

@@ -470,6 +470,8 @@ impl Policy {
         let asks = self.ask.read().unwrap().iter().any(|(_, g)| g.is_match(&key))
             || tool == crate::link::look::TOOL
             || tool == "update_persona"
+            || tool == "propose_team_bot"
+            || crate::mcp::is_financial_order_tool(tool)
             || ((tool == crate::own_settings::TOOL || tool == "request_evolution") && effect == Effect::Privileged)
             || crate::login_broker::TOOLS.contains(&tool)
             || (effect == Effect::SensitiveWrite && (tool == "computer_act" || tool.starts_with("browser_")));
@@ -743,7 +745,11 @@ impl Policy {
         }
         // 6a. The owner approves every change to Heron's own persona, in every mode (D4).
         //     So does a change of settings that gives Heron more room (`own_settings::loosens`).
-        if tool == "update_persona" || (tool == crate::own_settings::TOOL && effect == Effect::Privileged) {
+        if tool == "update_persona"
+            || tool == "propose_team_bot"
+            || crate::mcp::is_financial_order_tool(tool)
+            || (tool == crate::own_settings::TOOL && effect == Effect::Privileged)
+        {
             return Verdict::Ask;
         }
         // The same goes for building and running a change to Heron's own code.

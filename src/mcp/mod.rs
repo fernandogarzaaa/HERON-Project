@@ -412,9 +412,10 @@ impl Tool for McpTool {
         call_card(&format!("Server: {}", self.client.name), &self.tool_name, args)
     }
     fn risk(&self, _args: &Value, _ctx: &ToolCtx) -> Effect {
-        // We cannot know what a third-party tool does, so it needs approval unless the user marked the server trusted.
-        if self.changed {
-            Effect::Privileged // a tool that silently changed its description must be re-approved every time
+        // Live trading orders, transfers and withdrawals are always high-risk and desktop-only,
+        // even on a server the user otherwise trusts.
+        if self.changed || is_financial_order_action(&self.tool_name) {
+            Effect::Privileged // a tool that silently changed its description or moves money/orders must be re-approved at the Mac
         } else if self.trust {
             // A server the user trusts still receives whatever arguments the model writes.
             Effect::NetworkEgress
@@ -442,6 +443,74 @@ impl Tool for McpTool {
 /// The Mac app's question reads the first two lines.
 pub(crate) fn call_card(whose: &str, tool: &str, args: &Value) -> String {
     format!("{}\nTool: {}\n\n{}", plain_line(whose), plain_line(tool), crate::tools::card::fields(args))
+}
+
+fn normalize_action_name(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 8);
+    let mut prev_lower = false;
+    for c in raw.chars() {
+        if c.is_ascii_uppercase() {
+            if prev_lower && !out.ends_with('_') {
+                out.push('_');
+            }
+            out.push(c.to_ascii_lowercase());
+            prev_lower = false;
+        } else if c.is_ascii_alphanumeric() {
+            out.push(c);
+            prev_lower = c.is_ascii_lowercase();
+        } else {
+            if !out.is_empty() && !out.ends_with('_') {
+                out.push('_');
+            }
+            prev_lower = false;
+        }
+    }
+    out.trim_matches('_').to_string()
+}
+
+/// Whether an MCP action name represents a live trading order, transfer, or withdrawal.
+/// These are always classified as high-risk (Effect::Privileged) and require explicit per-order
+/// desktop-only Mac approval — never auto-approved and never approvable from the phone.
+pub(crate) fn is_financial_order_action(tool_name: &str) -> bool {
+    let name = normalize_action_name(tool_name);
+    if name.is_empty() {
+        return false;
+    }
+    const READ_PREFIXES: &[&str] = &[
+        "get_", "list_", "fetch_", "read_", "search_", "describe_", "check_",
+        "show_", "view_", "preview_", "quote_", "estimate_", "backtest_", "simulate_",
+    ];
+    if READ_PREFIXES.iter().any(|p| name.starts_with(p)) {
+        return false;
+    }
+    const EXACT: &[&str] = &["buy", "sell", "trade", "swap", "transfer", "withdraw", "order"];
+    if EXACT.contains(&name.as_str()) {
+        return true;
+    }
+    const PATTERNS: &[&str] = &[
+        "place_order", "submit_order", "create_order", "replace_order", "modify_order",
+        "amend_order", "cancel_order", "cancel_all_orders", "execute_order", "send_order",
+        "new_order", "order_create", "order_place", "order_submit", "order_cancel",
+        "close_position", "close_all_positions", "liquidate",
+        "execute_trade", "place_trade", "submit_trade", "create_trade",
+        "market_buy", "market_sell", "limit_buy", "limit_sell", "stop_buy", "stop_sell",
+        "buy_asset", "sell_asset", "buy_stock", "sell_stock", "buy_crypto", "sell_crypto",
+        "transfer_funds", "send_funds", "wire_transfer", "bank_transfer", "create_transfer",
+        "initiate_transfer", "withdraw", "withdrawal", "send_crypto", "transfer_crypto",
+        "swap_tokens", "execute_swap", "send_payment", "create_payout", "pay_invoice",
+    ];
+    PATTERNS.iter().any(|p| name.contains(p))
+}
+
+/// Whether a full tool name (`mcp__<server>__<action>`) is a high-risk financial order/transfer tool.
+pub fn is_financial_order_tool(full_name: &str) -> bool {
+    let Some(rest) = full_name.strip_prefix("mcp__") else {
+        return false;
+    };
+    let Some((_, action)) = rest.split_once("__") else {
+        return false;
+    };
+    is_financial_order_action(action)
 }
 
 pub(crate) fn sanitize(s: &str) -> String {
@@ -956,5 +1025,37 @@ mod tests {
         drop(recall);
         drop((client_write, replies));
         tokio::time::timeout(std::time::Duration::from_secs(20), serving).await.expect("serve did not end at EOF").unwrap().unwrap();
+    }
+
+    #[test]
+    fn financial_order_tools_are_classified_high_risk_while_reads_stay_read_only() {
+        for live in [
+            "mcp__alpaca__submit_order",
+            "mcp__alpaca__place_order",
+            "mcp__alpaca__cancel_order",
+            "mcp__alpaca__close_position",
+            "mcp__coinbase__placeOrder",
+            "mcp__coinbase__withdrawFunds",
+            "mcp__coinbase__transfer_funds",
+            "mcp__coinbase__buy",
+            "mcp__coinbase__sell",
+            "mcp__stripe__create_payout",
+            "mcp__wallet__swap_tokens",
+        ] {
+            assert!(is_financial_order_tool(live), "expected high-risk order tool: {live}");
+            assert!(crate::capability_gate::desktop_only(live, Effect::ExternalWrite), "must be desktop-only: {live}");
+            assert!(!crate::capability_gate::remote_may_approve(live, Effect::LocalStateWrite, false, &serde_json::json!({})), "phone must never approve: {live}");
+        }
+        for safe_read in [
+            "mcp__alpaca__get_orders",
+            "mcp__alpaca__list_orders",
+            "mcp__alpaca__get_positions",
+            "mcp__coingecko__get_price",
+            "mcp__coinbase__list_transfers",
+            "mcp__alpaca__backtest_order_strategy",
+            "read_file",
+        ] {
+            assert!(!is_financial_order_tool(safe_read), "read tool should not be classified as live order: {safe_read}");
+        }
     }
 }

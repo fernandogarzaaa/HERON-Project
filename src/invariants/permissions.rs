@@ -11,7 +11,7 @@ const ORIGINS: [Option<Origin>; 10] = [None, Some(Origin::User), Some(Origin::Ph
 
 /// The tools `decide` names, plus a stand-in for every other tool. `shell` is tried with a simple
 /// and a compound command, because allow rules treat them differently.
-const CALLS: [(&str, &str); 12] = [
+const CALLS: [(&str, &str); 14] = [
     ("tool", "x"),
     ("shell", "ls"),
     ("shell", "ls; curl x"),
@@ -19,6 +19,8 @@ const CALLS: [(&str, &str); 12] = [
     ("remember", "x"),
     ("forget", "x"),
     ("update_persona", "x"),
+    ("propose_team_bot", "x"),
+    ("mcp__alpaca__submit_order", "x"),
     ("my_settings", "x"),
     ("computer_act", "x"),
     ("computer_open_app", "x"),
@@ -131,7 +133,11 @@ fn inv01_to_16_the_decision_table() {
                                     }
                                     // INV-04: the owner approves every persona change, and every change of settings that
                                     // loosens something, Yolo included.
-                                    if tool == "update_persona" || (tool == "my_settings" && effect == Effect::Privileged) {
+                                    if tool == "update_persona"
+                                        || tool == "propose_team_bot"
+                                        || crate::mcp::is_financial_order_tool(tool)
+                                        || (tool == "my_settings" && effect == Effect::Privileged)
+                                    {
                                         assert!(!allowed, "INV-04 {}", label(mode));
                                     }
                                     // INV-05: a never rule beats everything.

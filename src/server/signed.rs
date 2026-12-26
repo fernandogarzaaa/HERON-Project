@@ -251,22 +251,28 @@ fn notice(st: &super::ServerState, title: &str, body: &str) {
 
 // ---------- the card ----------
 
-/// Kinds of call a signature may allow: every one the owner could allow at the Mac (their decision of
-/// 2026-12-24), outside content or not. What is refused there in every mode is refused here.
-fn may_be_signed(effect: Effect) -> bool {
+/// Kinds of call a phone signature may allow: non-desktop-only calls that are not refused or
+/// forbidden. Desktop-only tools (such as `propose_team_bot`, financial order/transfer/withdrawal
+/// MCP tools, and desktop control tools) and high-risk effects (`SensitiveRead`, `SensitiveWrite`,
+/// `Privileged`) must always be approved locally at the Mac.
+fn may_be_signed(tool: &str, effect: Effect) -> bool {
+    if crate::capability_gate::desktop_only(tool, effect) {
+        return false;
+    }
     match effect {
         Effect::LocalRead
         | Effect::LocalStateWrite
         | Effect::WorkspaceWrite
-        | Effect::SensitiveRead
-        | Effect::SensitiveWrite
         | Effect::ProcessExec
         | Effect::NetworkRead
         | Effect::NetworkEgress
         | Effect::ExternalWrite
-        | Effect::Privileged
         | Effect::OutsideRead => true,
-        Effect::Refused | Effect::Forbidden => false,
+        Effect::SensitiveRead
+        | Effect::SensitiveWrite
+        | Effect::Privileged
+        | Effect::Refused
+        | Effect::Forbidden => false,
     }
 }
 
@@ -276,7 +282,7 @@ fn rules_let_it(st: &super::ServerState, call: &AskedCall, now: &CallNow) -> boo
     ctx.tainted.store(now.tainted, std::sync::atomic::Ordering::SeqCst);
     let narrowing = crate::agents::narrowing_for_session(&st.app.store, &call.session_id);
     let asked = crate::permissions::Call { tool: &call.tool, summary: &call.summary, effect: now.effect, read_target: now.target.as_deref() };
-    may_be_signed(now.effect) && !matches!(st.app.channel_policy(crate::permissions::PHONE_CALL).decide_narrowed(&asked, &ctx, narrowing.as_ref()), Verdict::Deny(_))
+    may_be_signed(&call.tool, now.effect) && !matches!(st.app.channel_policy(crate::permissions::PHONE_CALL).decide_narrowed(&asked, &ctx, narrowing.as_ref()), Verdict::Deny(_))
 }
 
 /// A waiting call as it stands now, with everything a phone has to show.
@@ -345,9 +351,7 @@ fn draw(st: &super::ServerState, about: &About) -> std::result::Result<Drawn, su
     }
     let mut warnings = warnings(&call, &now, again);
     if crate::login_broker::TOOLS.contains(&call.tool.as_str()) {
-        let id = call.args["login"].as_str().and_then(|id| crate::login_broker::LoginRef::parse(id).ok());
-        let account = id.and_then(|id| crate::login_vault::account(&st.app.cfg(), &id)).filter(|a| as_written(a));
-        warnings.push(account.map_or_else(|| "Heron can't tell which account this login is for.".into(), |a| format!("The account is {a}.")));
+        warnings.push(login_account_warning(&st.app.cfg(), call.args["login"].as_str()));
     }
     Ok(Drawn { call, now, row, folder, target: target.flatten(), who, says, text, warnings })
 }
@@ -386,6 +390,12 @@ fn says(call: &AskedCall) -> Option<String> {
 }
 
 /// Whether a person sees every character of this, in the order it is written.
+fn login_account_warning(cfg: &crate::config::Config, login: Option<&str>) -> String {
+    let id = login.and_then(|id| crate::login_broker::LoginRef::parse(id).ok());
+    let account = id.and_then(|id| crate::login_vault::account(cfg, &id)).filter(|a| as_written(a));
+    account.map_or_else(|| "Heron can't tell which account this login is for.".into(), |a| format!("The account is {a}."))
+}
+
 fn as_written(text: &str) -> bool {
     crate::hidden_text::reveal(text) == text && !text.contains(['\u{2028}', '\u{2029}'])
 }
@@ -429,7 +439,7 @@ fn warnings(call: &AskedCall, now: &CallNow, again: bool) -> Vec<String> {
     match tool {
         "write_file" if now.target.as_deref().is_some_and(|t| t.is_file()) => out.push("This replaces everything that is in the file now.".into()),
         "forget" | "schedule_remove" => out.push("This deletes something Heron keeps for you.".into()),
-        "save_skill" | "save_automation" | "update_persona" | "request_evolution" | crate::own_settings::TOOL => out.push("This changes how Heron works from now on.".into()),
+        "save_skill" | "save_automation" | "update_persona" | "propose_team_bot" | "request_evolution" | crate::own_settings::TOOL => out.push("This changes how Heron works from now on.".into()),
         _ => {}
     }
     if crate::agents::LATER_WORK.contains(&tool) {

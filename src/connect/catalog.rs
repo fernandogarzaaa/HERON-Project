@@ -93,6 +93,16 @@ pub const CATALOG: &[Entry] = &[
     open("huggingface", "Hugging Face", "Research", "https://huggingface.co/mcp", "Search public models, datasets and papers."),
     open("deepwiki", "DeepWiki", "Research", "https://mcp.deepwiki.com/mcp", "Ask questions about any public GitHub project."),
     open("exa", "Exa", "Research", "https://mcp.exa.ai/mcp", "Search the web for research."),
+    app("x-com", "X", "Social", "https://api.x.com/mcp", "Search posts, news and trends, and draft or publish with your approval."),
+    app("buffer", "Buffer", "Social", "https://mcp.buffer.com/mcp", "Draft, schedule and review posts across your social channels."),
+    app("meta-ads", "Meta Ads", "Social", "https://mcp.facebook.com/ads", "Inspect your Meta ad campaigns and performance."),
+    Entry { sign_in_site: "google.com", ..app("gmail", "Gmail", "Work", "https://gmailmcp.googleapis.com/mcp/v1", "Search your email and prepare drafts for your approval.") },
+    Entry { sign_in_site: "google.com", ..app("google-calendar", "Google Calendar", "Work", "https://calendarmcp.googleapis.com/mcp/v1", "Check your schedule and propose calendar changes.") },
+    app("slack", "Slack", "Work", "https://mcp.slack.com/mcp", "Search channels and messages, and send replies you approve."),
+    app("calendly", "Calendly", "Meetings", "https://mcp.calendly.com", "Check availability and manage your scheduling links."),
+    app("figma", "Figma", "Design", "https://mcp.figma.com/mcp", "Read your design files, frames and components."),
+    open("coingecko", "CoinGecko", "Markets", "https://mcp.api.coingecko.com/mcp", "Look up public crypto prices, market data and trends."),
+    app("coinbase", "Coinbase", "Markets", "https://agents.coinbase.com/mcp", "Check your Coinbase portfolio and prepare orders for Mac approval."),
 ];
 
 pub fn find(id: &str) -> Option<&'static Entry> {

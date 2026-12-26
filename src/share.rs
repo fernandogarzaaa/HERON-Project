@@ -98,7 +98,7 @@ struct Ready {
 // ---------- in a conversation that follows someone else's words ----------
 
 /// Work that would go on without this conversation's mark, or change Heron itself.
-const KEPT_OUT: [&str; 8] = [crate::reach::PLACE_JOB, crate::own_settings::TOOL, "schedule_add", "save_automation", "save_skill", "update_persona", "offer_work", "request_evolution"];
+const KEPT_OUT: [&str; 9] = [crate::reach::PLACE_JOB, crate::own_settings::TOOL, "schedule_add", "save_automation", "save_skill", "update_persona", "propose_team_bot", "offer_work", "request_evolution"];
 
 /// What a look at the owner's own things opens, asked for once in a conversation: its key, and its name on the card.
 fn private(call: &Call) -> Option<(String, String)> {

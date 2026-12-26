@@ -2762,6 +2762,7 @@ pub(crate) mod tests {
             ("upcoming_events", json!({"days": 2}), LocalRead),
             ("save_automation", json!({"name": "x"}), Privileged),
             ("update_persona", json!({"text": "x"}), Privileged),
+            ("propose_team_bot", json!({"name": "Vex", "starter": "trader"}), Privileged),
             ("describe_self", json!({}), LocalRead),
             ("my_settings", json!({}), LocalRead),
             ("my_settings", json!({"about": "voice"}), LocalRead),
