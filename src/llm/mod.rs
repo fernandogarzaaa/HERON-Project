@@ -302,6 +302,7 @@ impl SwappableLlm {
         *self.3.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let (provider, cli_version) = current.audit_identity();
         let mut answered_by = provider.clone();
+        let mut answered_cli = cli_version.clone();
         let shown = std::sync::atomic::AtomicBool::new(false);
         let forward = |text: &str| {
             shown.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -314,7 +315,8 @@ impl SwappableLlm {
                 let cfg = settings.read().unwrap().clone();
                 match crate::provider_failover::try_skip_cooling_primary(store, &cfg, &provider, req.clone(), &forward).await {
                     Some(Ok((resp, hop))) => {
-                        answered_by = hop;
+                        answered_by = hop.0;
+                        answered_cli = hop.1;
                         resp
                     }
                     Some(Err(failed)) => return Err(failed),
@@ -326,7 +328,8 @@ impl SwappableLlm {
                             }
                             match crate::provider_failover::try_after_failure(store, &cfg, &provider, req, &forward, &error).await {
                                 Some(Ok((resp, hop))) => {
-                                    answered_by = hop;
+                                    answered_by = hop.0;
+                                    answered_cli = hop.1;
                                     resp
                                 }
                                 Some(Err(failed)) => return Err(failed),
@@ -354,7 +357,7 @@ impl SwappableLlm {
             }
             crate::spend_guardrails::note_call(store, &answered_by, &resp.model, prompt, completion, "ok");
             if answered_by != provider {
-                *self.3.lock().unwrap_or_else(|e| e.into_inner()) = Some((answered_by.clone(), cli_version));
+                *self.3.lock().unwrap_or_else(|e| e.into_inner()) = Some((answered_by.clone(), answered_cli.clone()));
             }
             let (provider, _) = (answered_by, ());
             if let Some(host) = provider.strip_prefix("http:").or_else(|| provider.strip_prefix("anthropic:")) {

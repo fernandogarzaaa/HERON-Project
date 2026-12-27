@@ -328,7 +328,7 @@ pub async fn try_skip_cooling_primary(
     primary_name: &str,
     req: ChatRequest,
     on_delta: DeltaFn<'_>,
-) -> Option<Result<(ChatResponse, String)>> {
+) -> Option<Result<(ChatResponse, (String, String))>> {
     let failover = config(store).ok()?;
     if !failover.enabled || failover.chain.is_empty() || !in_cooldown(primary_name) {
         return None;
@@ -349,7 +349,7 @@ pub async fn try_after_failure(
     req: ChatRequest,
     on_delta: DeltaFn<'_>,
     error: &anyhow::Error,
-) -> Option<Result<(ChatResponse, String)>> {
+) -> Option<Result<(ChatResponse, (String, String))>> {
     let failover = config(store).ok()?;
     if !failover.enabled || failover.chain.is_empty() {
         return None;
@@ -369,7 +369,7 @@ async fn run_chain(
     on_delta: DeltaFn<'_>,
     reason: &str,
     failover: &FailoverConfig,
-) -> Result<(ChatResponse, String)> {
+) -> Result<(ChatResponse, (String, String))> {
     mark_cooldown(primary_name, failover.cooldown_secs);
     let mut last = anyhow::anyhow!("every fallback provider failed");
     let mut attempts = 0u32;
@@ -382,12 +382,6 @@ async fn run_chain(
             continue;
         }
         attempts += 1;
-        if !crate::spend_guardrails::is_local_model(&hop.provider, &hop.model) {
-            if let Err(e) = crate::spending::before(store, &hop.model) {
-                last = e;
-                continue;
-            }
-        }
         let client = match client_for(store, cfg, hop) {
             Ok(c) => c,
             Err(e) => {
@@ -395,6 +389,13 @@ async fn run_chain(
                 continue;
             }
         };
+        let identity = client.audit_identity();
+        if !crate::spend_guardrails::is_local_model(&identity.0, &hop.model) {
+            if let Err(e) = crate::spending::before(store, &hop.model) {
+                last = e;
+                continue;
+            }
+        }
         let mut next = req.clone();
         next.model = Some(hop.model.clone());
         let shown = std::sync::atomic::AtomicBool::new(false);
@@ -404,10 +405,15 @@ async fn run_chain(
         };
         match client.chat(next, &forward).await {
             Ok(resp) => {
-                let answered = canonical_provider(&hop.provider);
+                let answered = client.audit_identity();
                 let _ = record_event(
                     store,
-                    &FailoverEvent { from_provider: from.clone(), to_provider: answered.clone(), reason_code: reason.into(), ts: crate::util::now_ts() },
+                    &FailoverEvent {
+                        from_provider: from.clone(),
+                        to_provider: canonical_provider(&hop.provider),
+                        reason_code: reason.into(),
+                        ts: crate::util::now_ts(),
+                    },
                 );
                 return Ok((resp, answered));
             }
@@ -712,11 +718,11 @@ mod tests {
         let (provider, model): (String, String) = store
             .with_conn(|conn| Ok(conn.query_row("SELECT provider, model FROM spend_events ORDER BY id DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?)))?))
             .unwrap();
-        assert_eq!(provider, "http", "spend is credited to the provider that answered");
+        assert_eq!(provider, "http:127.0.0.1", "spend is credited to the provider that answered");
         assert_eq!(model, "local-ok", "spend is credited to the model that answered");
         let usage_model: String = store.with_conn(|conn| Ok(conn.query_row("SELECT model FROM usage ORDER BY day DESC LIMIT 1", [], |r| r.get(0))?)).unwrap();
         assert_eq!(usage_model, "local-ok");
-        assert_eq!(llm.audit_identity().0, "http", "the activity identity names the provider that answered");
+        assert_eq!(llm.audit_identity(), ("http:127.0.0.1".into(), String::new()), "the activity identity names the provider that answered");
         assert!(in_cooldown(&identity));
         let again = llm.chat(req(), &|_| {}).await.unwrap();
         assert!(again.message.text().contains("from fallback"));
@@ -773,6 +779,13 @@ mod tests {
         let local_hop = FallbackTarget { provider: "http".into(), model: "local-ok".into(), base_url: fallback_url.clone() };
         let bound = bind_hop(&store, &cfg, &local_hop).unwrap();
         assert_eq!(bound.api_key(), None, "a local hop does not receive the primary key");
+        let mut earlier = cfg.clone();
+        earlier.llm.key_saved_for.clear();
+        let err = bind_hop(&store, &earlier, &hop).unwrap_err();
+        assert!(err.to_string().contains("does not match the saved key"), "{err}");
+        let bound = bind_hop(&store, &earlier, &local_hop).unwrap();
+        assert_eq!(bound.api_key(), None, "move_to stamps the earlier saved key to the primary origin");
+        assert_eq!(bound.llm.key_saved_for, crate::accounts::origin(&primary_url).unwrap());
         let identity = format!("http:bind-{}", uuid::Uuid::new_v4().simple());
         let primary = Arc::new(BusyThenOk { hits: AtomicUsize::new(0), identity });
         let llm = live_client(&store, &cfg, primary.clone());
@@ -855,5 +868,56 @@ mod tests {
         assert!(chosen.to_string().contains("429"), "{chosen}");
         assert_eq!(fallback_hits.load(Ordering::SeqCst), 0, "a second opinion stays on the chosen model");
         assert_eq!(primary.hits.load(Ordering::SeqCst), 2);
+    }
+
+    async fn lan_ok() -> (String, String) {
+        use axum::{routing::post, Json, Router};
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(|| async {
+                Json(serde_json::json!({"model": "remote-ollama", "choices": [{"index": 0, "message": {"role": "assistant", "content": "from remote ollama"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 1000000, "completion_tokens": 1000000}}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let host = "172.30.0.2";
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (format!("http://{host}:{port}/v1"), host.into())
+    }
+
+    #[tokio::test]
+    async fn a_remote_ollama_hop_is_priced_and_records_the_answering_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::config::Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        let store = Store::in_memory().unwrap();
+        crate::risk_notice::accept_current(&store).unwrap();
+        crate::spend_guardrails::save_price(&store, "remote-ollama", Some(crate::spend_guardrails::TokenPrice { input: 1.0, output: 2.0 })).unwrap();
+        let (url, host) = lan_ok().await;
+        save_config(
+            &store,
+            FailoverConfig {
+                enabled: true,
+                chain: vec![FallbackTarget { provider: "ollama".into(), model: "remote-ollama".into(), base_url: url }],
+                max_attempts: 3,
+                cooldown_secs: 30,
+            },
+        )
+        .unwrap();
+        assert!(!crate::spend_guardrails::is_local_model(&format!("http:{host}"), "remote-ollama"));
+        assert!(!crate::spend_guardrails::is_local_model("http:remote.example", "ollama/llama3"));
+        let identity = format!("http:remote-ollama-{}", uuid::Uuid::new_v4().simple());
+        let primary = Arc::new(BusyThenOk { hits: AtomicUsize::new(0), identity });
+        let llm = live_client(&store, &cfg, primary.clone());
+        let resp = llm.chat(req(), &|_| {}).await.unwrap();
+        assert!(resp.message.text().contains("from remote ollama"), "{}", resp.message.text());
+        assert_eq!(llm.audit_identity(), (format!("http:{host}"), String::new()));
+        let (provider, cost): (String, f64) = store
+            .with_conn(|conn| Ok(conn.query_row("SELECT provider, estimated_cost_usd FROM spend_events ORDER BY id DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?)))?))
+            .unwrap();
+        assert_eq!(provider, format!("http:{host}"));
+        assert!(cost > 0.0, "a remote ollama hop is priced, not treated as local: {cost}");
+        let logged: String = store.with_conn(|conn| Ok(conn.query_row("SELECT host FROM egress_log WHERE surface='model' ORDER BY id DESC LIMIT 1", [], |r| r.get(0))?)).unwrap();
+        assert_eq!(logged, host);
     }
 }

@@ -152,16 +152,23 @@ fn published() -> &'static Published {
     P.get_or_init(|| serde_json::from_str(include_str!("prices.json")).expect("a fixed file"))
 }
 
+fn host_is_loopback(host: &str) -> bool {
+    let host = host.trim().trim_matches(['[', ']']).trim_end_matches('.').to_ascii_lowercase();
+    matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1")
+}
+
 /// True when this provider or model runs on this computer and is not billed per token.
+/// A hop identity such as `http:remote.example` is remote even when the hop was named ollama or mlx.
 pub fn is_local_model(provider: &str, model: &str) -> bool {
     let p = provider.trim().to_ascii_lowercase();
+    if let Some(host) = p.strip_prefix("http:").or_else(|| p.strip_prefix("anthropic:")) {
+        return host_is_loopback(host);
+    }
+    if host_is_loopback(&p) || crate::llm::endpoint_is_local(provider) {
+        return true;
+    }
     let m = model.trim().to_ascii_lowercase();
-    matches!(p.as_str(), "ollama" | "mlx" | "local")
-        || p.contains("localhost")
-        || p.contains("127.0.0.1")
-        || m.starts_with("ollama/")
-        || m.starts_with("mlx/")
-        || crate::llm::endpoint_is_local(provider)
+    matches!(p.as_str(), "ollama" | "mlx" | "local") || m.starts_with("ollama/") || m.starts_with("mlx/")
 }
 
 fn published_price(model: &str) -> Option<TokenPrice> {
@@ -527,6 +534,15 @@ mod tests {
         let s = store();
         assert_eq!(estimate_cost(&s, "ollama", "llama3", 1_000_000, 1_000_000).unwrap(), (0.0, true));
         assert_eq!(estimate_cost(&s, "mlx", "qwen", 10, 10).unwrap().0, 0.0);
+        assert!(is_local_model("http:127.0.0.1", "llama3"));
+        assert!(is_local_model("http:localhost", "llama3"));
+        assert!(is_local_model("http:[::1]", "llama3"));
+        assert!(is_local_model("http:::1", "llama3"));
+        assert!(!is_local_model("http:remote.example", "llama3"));
+        assert!(!is_local_model("http:remote.example", "ollama/llama3"));
+        let (remote, priced) = estimate_cost(&s, "http:remote.example", "gpt-4o-mini", 1_000_000, 1_000_000).unwrap();
+        assert!(priced);
+        assert!(remote > 0.0, "{remote}");
         let (cost, priced) = estimate_cost(&s, "openai", "gpt-4o-mini", 1_000_000, 1_000_000).unwrap();
         assert!(priced);
         assert!((cost - 0.75).abs() < 1e-9, "{cost}");
