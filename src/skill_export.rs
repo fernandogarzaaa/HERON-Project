@@ -331,21 +331,31 @@ fn markdown_for(card: &SkillCard) -> String {
 fn persist_card(store: &Store, cfg: &Config, card: &SkillCard) -> Result<()> {
     let text = markdown_for(card);
     crate::skills::validate_skill_size(&text)?;
-    let path = cfg.skills_dir().join(format!("{}.md", card.slug));
-    let previous = std::fs::read(&path).ok();
-    crate::skills::write_or_replace(cfg, &card.slug, &text)?;
-    if let Err(error) = store.kv_set(&card_key(&card.id), &serde_json::to_string(card)?) {
-        match previous {
-            Some(bytes) => {
-                let _ = crate::skills::write_or_replace(cfg, &card.slug, &String::from_utf8_lossy(&bytes));
+    // Windows skill file writes stay fail-closed. The card itself is kept in the store so the
+    // Mac and iPhone screens can still open and edit it.
+    #[cfg(unix)]
+    {
+        let path = cfg.skills_dir().join(format!("{}.md", card.slug));
+        let previous = std::fs::read(&path).ok();
+        crate::skills::write_or_replace(cfg, &card.slug, &text)?;
+        if let Err(error) = store.kv_set(&card_key(&card.id), &serde_json::to_string(card)?) {
+            match previous {
+                Some(bytes) => {
+                    let _ = crate::skills::write_or_replace(cfg, &card.slug, &String::from_utf8_lossy(&bytes));
+                }
+                None => {
+                    let _ = crate::skills::remove(&cfg.skills_dir(), &card.slug);
+                }
             }
-            None => {
-                let _ = crate::skills::remove(&cfg.skills_dir(), &card.slug);
-            }
+            return Err(error);
         }
-        return Err(error);
+        Ok(())
     }
-    Ok(())
+    #[cfg(not(unix))]
+    {
+        let _ = cfg;
+        store.kv_set(&card_key(&card.id), &serde_json::to_string(card)?)
+    }
 }
 
 /// Save a stored run as a skill card.
@@ -518,6 +528,7 @@ mod tests {
         assert_eq!(card.source_run_id, "turn:ok");
         assert!(!card.slug.is_empty());
         assert!(card.steps.contains("write_file"));
+        #[cfg(unix)]
         assert!(crate::skills::find(&cfg.skills_dir(), &card.slug).is_some());
         let listed = list_cards(&store).unwrap();
         assert_eq!(listed[0].id, card.id);
@@ -607,8 +618,11 @@ mod tests {
         assert_ne!(first.id, second.id);
         assert_eq!(get_card(&store, &first.id).unwrap().source_run_id, "turn:one");
         assert_eq!(get_card(&store, &second.id).unwrap().source_run_id, "turn:two");
-        assert!(crate::skills::find(&cfg.skills_dir(), &first.slug).is_some());
-        assert!(crate::skills::find(&cfg.skills_dir(), &second.slug).is_some());
+        #[cfg(unix)]
+        {
+            assert!(crate::skills::find(&cfg.skills_dir(), &first.slug).is_some());
+            assert!(crate::skills::find(&cfg.skills_dir(), &second.slug).is_some());
+        }
     }
 
     #[test]
