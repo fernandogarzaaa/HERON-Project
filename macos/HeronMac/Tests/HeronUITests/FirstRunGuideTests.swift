@@ -64,6 +64,63 @@ final class FirstRunGuideTests: XCTestCase {
         XCTAssertEqual(after, before + 1, "a name Heron knows is not saved again")
     }
 
+    // MARK: The main bot's name
+
+    func testTheMainBotStartsAsHeronAndAPickedNameIsSaved() async throws {
+        let (model, client, _) = try await makeModel(accepted: false)
+        await model.bootstrap()
+        model.stopEvents()
+        XCTAssertEqual(model.firstRun.botName, "Heron", "the field starts with the name the bot has, so Continue alone keeps it")
+        XCTAssertNil(model.firstRun.botNameToSave)
+
+        model.firstRun.botName = "Pip"
+        XCTAssertEqual(model.firstRun.botNameShown, "Pip")
+        let kept = await model.keepBotName()
+        XCTAssertTrue(kept)
+        model.firstRun.continueFromHello()
+        XCTAssertEqual(model.firstRun.step, .risks)
+        let persona = try await client.persona()
+        XCTAssertEqual(persona.name, "Pip")
+        XCTAssertEqual(persona.text, "Warm, brief and practical.", "only the name changes")
+        XCTAssertEqual(model.agentName, "Pip", "the name shows wherever the app says the bot's name")
+    }
+
+    func testAnEmptyBotNameKeepsTheSavedOneAndALongOneIsRefused() async throws {
+        let (model, client, _) = try await makeModel(accepted: false)
+        await model.bootstrap()
+        model.stopEvents()
+        _ = try await client.setPersona(name: "Mochi", text: nil)
+        await model.persona.load()
+        await model.runSetupAgain()
+        XCTAssertEqual(model.firstRun.botName, "Mochi", "running setup again starts from the saved name")
+
+        model.firstRun.botName = "   "
+        let keptEmpty = await model.keepBotName()
+        XCTAssertTrue(keptEmpty)
+        XCTAssertEqual(model.firstRun.botName, "Mochi")
+        var persona = try await client.persona()
+        XCTAssertEqual(persona.name, "Mochi")
+
+        model.firstRun.botName = String(repeating: "a", count: 41)
+        let keptLong = await model.keepBotName()
+        XCTAssertFalse(keptLong)
+        XCTAssertNotNil(model.firstRun.botNameProblem)
+        persona = try await client.persona()
+        XCTAssertEqual(persona.name, "Mochi")
+    }
+
+    func testSomeoneAlreadySetUpKeepsTheirBotName() async throws {
+        let (model, client, _) = try await makeModel()
+        _ = try await client.setPersona(name: "Sunny", text: nil)
+        try await client.setOnboarded()
+        await model.bootstrap()
+        model.stopEvents()
+        XCTAssertFalse(model.needsFirstRun)
+        let persona = try await client.persona()
+        XCTAssertEqual(persona.name, "Sunny", "the guide does not come back, and the name stays")
+        XCTAssertEqual(model.agentName, "Sunny")
+    }
+
     func testOnceTheJobIsDoneOrSkippedTheGuideDoesNotStartAgain() async throws {
         let (model, client, _) = try await makeModel()
         await model.firstRun.continueToNext()

@@ -72,7 +72,7 @@ struct InheritView: View {
 
     private var toolsLine: String {
         let read = store.readableTools, seen = store.unreadableTools
-        var line = read.isEmpty ? "No Codex or Claude Code sessions are on this Mac." : "On this Mac: \(read.formatted(.list(type: .and)))."
+        var line = read.isEmpty ? "No sessions of other AI tools are on this Mac." : "On this Mac: \(read.formatted(.list(type: .and)))."
         if !seen.isEmpty { line += " Heron can't read \(seen.formatted(.list(type: .and))) yet." }
         return line
     }
