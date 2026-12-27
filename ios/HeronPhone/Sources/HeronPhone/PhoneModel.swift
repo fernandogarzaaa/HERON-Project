@@ -1,6 +1,7 @@
 import Foundation
 import OSLog
 import HeronAvatar
+import HeronInspector
 import HeronPlaces
 import HeronPush
 import Observation
@@ -101,6 +102,7 @@ public final class PhoneModel {
     var evolutionScorecards: [SkillEvolutionScorecard] = []
     var evolutionLoaded = false
     var evolutionProblem: String?
+    private(set) var debugger: DebuggerStore?
     /// A rule to offer, because the owner has just said no to something.
     var ruleOffer: RuleOffer?
     /// What went wrong last, for the screen to say.
@@ -136,7 +138,18 @@ public final class PhoneModel {
     /// Conversations started from the lake, and who works in them.
     @ObservationIgnored private var given: [String: String] = [:]
     @ObservationIgnored private let connect: @Sendable (Computer) -> any HeronLink
-    @ObservationIgnored private var link: (any HeronLink)?
+    @ObservationIgnored private var link: (any HeronLink)? {
+        didSet {
+            // A detail screen or pending export may outlive the connection it belongs to.
+            debugger?.invalidate()
+            debugger = link.map { link in
+                DebuggerStore { [weak self] request in
+                    guard let self else { throw CancellationError() }
+                    return try await self.inspect(request, over: link)
+                }
+            }
+        }
+    }
     @ObservationIgnored private var listening: Task<Void, Never>?
     @ObservationIgnored private var fading: Task<Void, Never>?
     @ObservationIgnored private var lastSeq: Int?
@@ -321,6 +334,21 @@ public final class PhoneModel {
         resume()
     }
 
+    private func inspect(_ request: DebuggerRequest, over link: any HeronLink) async throws -> Data {
+        guard let store = debugger, isCurrent(link) else { throw CancellationError() }
+        do { return try await link.debugger(request) }
+        catch LinkError.notPaired(let why) {
+            if store === debugger { noLongerPaired(why) }
+            throw CancellationError()
+        }
+    }
+
+    private func noLongerPaired(_ why: String) {
+        debugger?.invalidate()
+        debugger = nil
+        status = .notPaired(why)
+    }
+
     /// One connection, from hello to its end. True when the computer answered.
     private func follow(_ link: any HeronLink) async -> Bool {
         var reached = false
@@ -345,7 +373,7 @@ public final class PhoneModel {
             for try await event in events { await take(event) }
         } catch {
             if Task.isCancelled { return reached }
-            if case LinkError.notPaired(let why) = error { status = .notPaired(why) } else { fade(Self.describe(error)) }
+            if case LinkError.notPaired(let why) = error { noLongerPaired(why) } else { fade(Self.describe(error)) }
         }
         return reached
     }

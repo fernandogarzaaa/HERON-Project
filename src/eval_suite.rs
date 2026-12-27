@@ -79,6 +79,19 @@ pub struct EvalRun {
 }
 
 impl EvalRun {
+    // Also apply this when opening a recording from an earlier version.
+    fn redacted(mut self) -> Self {
+        self.name = redact::text(&self.name);
+        for item in &mut self.results {
+            item.item_id = redact::text(&item.item_id);
+            item.error = item.error.as_deref().map(redact::text);
+            for score in &mut item.scores {
+                score.reason = redact::text(&score.reason);
+            }
+        }
+        self
+    }
+
     pub fn summary(&self) -> Value {
         json!({
             "id": self.id,
@@ -149,7 +162,7 @@ pub fn run_spec(store: &Store, spec: &EvalSpec) -> Result<EvalRun> {
     let passed = results.iter().filter(|r| r.passed && r.error.is_none()).count();
     let errors = results.iter().filter(|r| r.error.is_some()).count();
     let failed = results.len() - passed - errors;
-    let run = EvalRun { id: id.clone(), name: redact::text(&spec.name), started, ended: now_ts(), passed, failed, errors, results };
+    let run = EvalRun { id: id.clone(), name: spec.name.clone(), started, ended: now_ts(), passed, failed, errors, results }.redacted();
     store.kv_set(&rec_key(&id), &serde_json::to_string(&run)?)?;
     let mut dropped = Vec::new();
     store.kv_update(INDEX, |old| {
@@ -169,7 +182,7 @@ pub fn run_spec(store: &Store, spec: &EvalSpec) -> Result<EvalRun> {
 pub fn load_run(store: &Store, id: &str) -> Result<Option<EvalRun>> {
     match store.kv_read(&rec_key(id))? {
         None => Ok(None),
-        Some(text) => Ok(Some(serde_json::from_str(&text)?)),
+        Some(text) => Ok(Some(serde_json::from_str::<EvalRun>(&text)?.redacted())),
     }
 }
 
@@ -201,27 +214,38 @@ pub struct RegressionDiff {
 }
 
 /// Per-item comparison: a regression passed in the baseline and failed in the candidate.
-pub fn diff_runs(baseline: &EvalRun, candidate: &EvalRun) -> RegressionDiff {
+pub fn diff_runs(baseline: &EvalRun, candidate: &EvalRun) -> Result<RegressionDiff> {
+    fn index(run: &EvalRun) -> Result<std::collections::HashMap<&str, bool>> {
+        let mut rows = std::collections::HashMap::with_capacity(run.results.len());
+        for item in &run.results {
+            if item.item_id.trim().is_empty() || item.item_id.contains("[REDACTED]") || rows.insert(item.item_id.as_str(), item.passed).is_some() {
+                return Err(anyhow!("Give each eval item a unique, non-sensitive ID before comparing these runs."));
+            }
+        }
+        Ok(rows)
+    }
+    index(baseline)?;
+    let candidates = index(candidate)?;
     let mut regressions = Vec::new();
     let mut improvements = Vec::new();
     let mut unchanged = 0;
     for base in &baseline.results {
-        let Some(cand) = candidate.results.iter().find(|r| r.item_id == base.item_id) else { continue };
-        let delta = ItemDelta { item_id: base.item_id.clone(), baseline_passed: base.passed, candidate_passed: cand.passed };
-        match (base.passed, cand.passed) {
+        let Some(&passed) = candidates.get(base.item_id.as_str()) else { continue };
+        let delta = ItemDelta { item_id: base.item_id.clone(), baseline_passed: base.passed, candidate_passed: passed };
+        match (base.passed, passed) {
             (true, false) => regressions.push(delta),
             (false, true) => improvements.push(delta),
             _ => unchanged += 1,
         }
     }
-    RegressionDiff { baseline_id: baseline.id.clone(), candidate_id: candidate.id.clone(), regressions, improvements, unchanged }
+    Ok(RegressionDiff { baseline_id: baseline.id.clone(), candidate_id: candidate.id.clone(), regressions, improvements, unchanged })
 }
 
 /// Diff two Heron eval `summary.json` files from `eval/` (schema 1: tasks[].runs[].pass).
 pub fn diff_summaries(baseline: &Value, candidate: &Value) -> Result<RegressionDiff> {
     let base = summary_as_run("baseline", baseline)?;
     let cand = summary_as_run("candidate", candidate)?;
-    Ok(diff_runs(&base, &cand))
+    diff_runs(&base, &cand)
 }
 
 fn summary_as_run(id: &str, summary: &Value) -> Result<EvalRun> {
@@ -292,7 +316,7 @@ impl CalibrationReport {
             "recall": self.recall,
             "true_positive_rate": self.true_positive_rate,
             "true_negative_rate": self.true_negative_rate,
-            "kappa": self.kappa,
+            "kappa": (self.confusion.tp < self.n && self.confusion.tn < self.n).then_some(self.kappa),
             "confusion": {"tp": self.confusion.tp, "tn": self.confusion.tn, "fp": self.confusion.fp, "fn": self.confusion.fn_},
             "disagreements": self.disagreements,
             "advice": self.advice,
@@ -332,13 +356,13 @@ pub fn calibrate(items: &[Labelled]) -> CalibrationReport {
         }
         if item.human != item.judge {
             disagreements.push(json!({
-                "item_id": item.item_id,
+                "item_id": redact::text(&item.item_id),
                 "human": item.human,
                 "judge": item.judge,
                 "score": item.score,
                 "reason": item.reason.as_deref().map(redact::text),
                 "critique": item.critique.as_deref().map(redact::text),
-                "output": item.output.as_deref().map(|s| redact::text(&s.chars().take(400).collect::<String>())),
+                "output": item.output.as_deref().map(|s| redact::text(s).chars().take(400).collect::<String>()),
             }));
         }
     }
@@ -376,12 +400,15 @@ pub fn calibrate(items: &[Labelled]) -> CalibrationReport {
 /// Load labelled items from JSON: an array of `{item_id, human, judge}` or golden `{expected, judge}`.
 pub fn labelled_from_json(v: &Value) -> Result<Vec<Labelled>> {
     let arr = v.as_array().or_else(|| v.get("items").and_then(Value::as_array)).ok_or_else(|| anyhow!("calibration needs an array of labelled items"))?;
+    if arr.is_empty() {
+        return Err(anyhow!("calibration needs at least one labelled item"));
+    }
     let mut out = Vec::new();
     for (i, item) in arr.iter().enumerate() {
         let item_id = item.get("item_id").or_else(|| item.get("id")).and_then(Value::as_str).unwrap_or("").to_string();
         let item_id = if item_id.is_empty() { format!("item-{i}") } else { item_id };
-        let human = item.get("human").and_then(Value::as_bool).or_else(|| item.get("expected").and_then(human_verdict)).ok_or_else(|| anyhow!("{item_id}: no human label"))?;
-        let judge = item.get("judge").and_then(Value::as_bool).or_else(|| item.get("judge_pass").and_then(Value::as_bool)).ok_or_else(|| anyhow!("{item_id}: no judge label"))?;
+        let human = item.get("human").and_then(Value::as_bool).or_else(|| item.get("expected").and_then(human_verdict)).ok_or_else(|| anyhow!("item {} has no human label", i + 1))?;
+        let judge = item.get("judge").and_then(Value::as_bool).or_else(|| item.get("judge_pass").and_then(Value::as_bool)).ok_or_else(|| anyhow!("item {} has no judge label", i + 1))?;
         out.push(Labelled {
             item_id,
             human,
@@ -460,7 +487,7 @@ mod tests {
             ],
             scorers: vec![Scorer::ExactMatch],
         }).unwrap();
-        let diff = diff_runs(&baseline, &candidate);
+        let diff = diff_runs(&baseline, &candidate).unwrap();
         assert_eq!(diff.regressions.len(), 1);
         assert_eq!(diff.regressions[0].item_id, "a");
         assert_eq!(diff.improvements.len(), 1);

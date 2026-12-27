@@ -32,14 +32,16 @@ fn unix_nano(ms: i64) -> String {
     (ms.max(0) as u128 * 1_000_000).to_string()
 }
 
-fn otlp_span(trace: &RunTrace, span: &Span) -> Value {
+fn otlp_span(trace: &RunTrace, span: &Span, requested: Option<&str>) -> Value {
     let mut attributes = vec![
         attr_str("gen_ai.operation.name", &span.operation),
         attr_str("heron.span.kind", &span.kind),
     ];
     if let Some(model) = &span.model {
-        attributes.push(attr_str("gen_ai.request.model", model));
-        attributes.push(attr_str("gen_ai.response.model", model));
+        attributes.push(attr_str("gen_ai.request.model", requested.unwrap_or(model)));
+        if span.status == "ok" {
+            attributes.push(attr_str("gen_ai.response.model", model));
+        }
     }
     if let Some(provider) = &span.provider {
         attributes.push(attr_str("gen_ai.provider.name", provider));
@@ -63,14 +65,24 @@ fn otlp_span(trace: &RunTrace, span: &Span) -> Value {
         attributes.push(json!({"key": "heron.tainted", "value": {"boolValue": true}}));
     }
     if let Some(decision) = &span.decision {
-        attributes.push(attr_str("heron.policy.decision", decision));
+        let key = if span.kind == "llm" { "heron.routing.reason" } else { "heron.policy.decision" };
+        attributes.push(attr_str(key, decision));
+    }
+    if span.parent_id.is_none() {
+        if let Some(kind) = &trace.verification {
+            attributes.push(attr_str("heron.verification", kind));
+        }
     }
     // Message content is opt-in in the OTel spec. Heron stores a redacted preview on the local
     // span and never puts raw prompts on the exported attributes.
     if let Some(preview) = &span.preview {
         attributes.push(attr_str("heron.preview", preview));
     }
-    let status_code = if span.status == "error" { 2 } else { 1 };
+    let status_code = match span.status.as_str() {
+        "error" => 2,
+        "ok" => 1,
+        _ => 0,
+    };
     json!({
         "traceId": trace.otel_trace_id,
         "spanId": span.otel_span_id,
@@ -86,7 +98,10 @@ fn otlp_span(trace: &RunTrace, span: &Span) -> Value {
 
 /// One trace as an OTLP/HTTP JSON ExportTraceServiceRequest.
 pub fn to_otlp(trace: &RunTrace) -> Value {
-    let spans: Vec<Value> = trace.spans.iter().map(|s| otlp_span(trace, s)).collect();
+    let requests: std::collections::HashMap<_, _> = trace.steps.iter().filter_map(|step| {
+        Some((step.span_id.as_deref()?, step.input.as_ref()?.get("model")?.as_str()?))
+    }).collect();
+    let spans: Vec<Value> = trace.spans.iter().map(|s| otlp_span(trace, s, requests.get(s.id.as_str()).copied())).collect();
     let body = json!({
         "resourceSpans": [{
             "resource": {
@@ -167,6 +182,17 @@ mod tests {
         assert!(dumped.contains("gen_ai.request.model"), "{dumped}");
         assert!(!dumped.contains("supersecret99"), "{dumped}");
         assert_eq!(export_endpoint(""), None);
+    }
+
+    #[test]
+    fn an_unfinished_or_cancelled_span_is_not_a_success() {
+        let mut trace = RunTrace::fresh("turn:status");
+        for (state, code) in [("running", 0), ("cancelled", 0), ("ok", 1), ("error", 2)] {
+            trace.spans[0].status = state.into();
+            let body = to_otlp(&trace);
+            let root = &body["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
+            assert_eq!(root["status"]["code"], code, "{state}");
+        }
     }
 
     #[test]

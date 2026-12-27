@@ -256,7 +256,7 @@ mod tests {
         "agent.call_morning", "agent.call_morning_at", "agent.call_weekends", "agent.call_waiting", "agent.call_mail",
         "agent.proactive", "agent.proactive_allow", "agent.proactive_sources", "agent.egress", "agent.egress_allow", "agent.deny_local_ports", "agent.work_folders", "agent.ask_outside_sandbox", "agent.local_reviewer", "agent.wake_word",
         "agent.run_snapshots", "agent.agent_link", "agent.link_owner_verdict", "agent.espeak_path",
-        "permissions.mode", "permissions.daemon_mode", "permissions.allow", "permissions.unrestricted", "server.*", "mcp.trusted", "telegram.*", "computer.*", "evolution.*", "inherit.*",
+        "permissions.mode", "permissions.daemon_mode", "permissions.allow", "permissions.unrestricted", "permissions.unrestricted_for_secs", "permissions.unrestricted_until", "server.*", "mcp.trusted", "telegram.*", "computer.*", "evolution.*", "inherit.*",
         "trace.otlp_endpoint",
     ];
 

@@ -27,10 +27,31 @@ pub fn list_ids(store: &Store) -> Vec<String> {
 }
 
 pub fn begin(store: &Store, rec: &RunTrace) -> Result<()> {
-    if load(store, &rec.id)?.is_some() {
-        return Ok(());
+    if let Some(previous) = load(store, &rec.id)? {
+        if previous.ended_ms.is_none() {
+            return Ok(());
+        }
+        update(store, &rec.id, |trace| {
+            if trace.ended_ms.take().is_none() {
+                return;
+            }
+            trace.status = "running".into();
+            trace.verification = None;
+            if let Some(root) = trace.spans.iter_mut().find(|span| span.parent_id.is_none()) {
+                root.status = "running".into();
+                root.ended_ms = None;
+                root.latency_ms = None;
+            }
+            let mut resume = rec.steps[0].clone();
+            resume.seq = trace.steps.len() as u64;
+            resume.kind = "run_resumed".into();
+            resume.id = format!("{}:resume:{}", rec.id, resume.seq);
+            trace.steps.push(resume);
+            trace.step_count = trace.steps.len();
+        })?;
+    } else {
+        save(store, rec)?;
     }
-    save(store, rec)?;
     let mut dropped = Vec::new();
     store.kv_update(INDEX, |old| {
         let mut ids: Vec<String> = old.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();

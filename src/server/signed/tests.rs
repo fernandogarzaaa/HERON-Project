@@ -159,6 +159,22 @@ async fn a_signed_yes_runs_a_command_once_and_names_the_phone() {
     assert!(mac.st.app.store.inbox(false, 10).unwrap().iter().any(|n| n.title == "Allowed on your iPhone"), "the Mac says so");
 }
 
+#[tokio::test]
+async fn a_signed_card_uses_the_main_bots_chosen_name() {
+    let mac = mac(vec![shell("echo hi >> made.txt"), Message::assistant("Done.")], |c| {
+        c.permissions.mode = "yolo".into();
+        c.agent.name = "Wren".into();
+    })
+    .await;
+    let (phone, _) = trusted(&mac).await;
+    let mut stream = phone.send("POST", "/chat", json!({"message": "run it"})).await;
+    wait_for("it asks", || !mac.st.approvals.lock().unwrap().is_empty()).await;
+    let ask = phone.json("GET", "/approvals/live", Value::Null).await[0].clone();
+    let drawn = phone.json("POST", "/approvals/ask-yes", json!({"kind": "live", "id": ask["id"]})).await;
+    assert_eq!(read(&drawn).who, "Wren");
+    while stream.chunk().await.ok().flatten().is_some() {}
+}
+
 /// Heron's own settings from the phone: a change that gives Heron more room takes the owner's
 /// signature, and not the phone's key alone.
 #[tokio::test]

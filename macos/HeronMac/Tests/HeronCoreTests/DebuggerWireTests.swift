@@ -1,5 +1,5 @@
 import XCTest
-@testable import HeronCore
+@testable import HeronInspector
 
 final class DebuggerWireTests: XCTestCase {
     func testRunSummaryDecodesLiveRustShape() throws {
@@ -52,6 +52,7 @@ final class DebuggerWireTests: XCTestCase {
         {
           "id":"turn:dbg",
           "otel_trace_id":"tracehex",
+          "verification":"verified",
           "session_id":"sess",
           "title":"Read",
           "status":"done",
@@ -143,6 +144,8 @@ final class DebuggerWireTests: XCTestCase {
         """
         let run = try DebuggerWire.run(Data(json.utf8))
         XCTAssertEqual(run.otelTraceId, "tracehex")
+        XCTAssertEqual(run.verification, "verified")
+        XCTAssertEqual(run.summary.verification, "verified")
         XCTAssertEqual(run.spans[1].kind, "guardrail")
         XCTAssertEqual(run.spans[1].parentId, "turn:dbg:root")
         XCTAssertEqual(run.spans[1].decision, "allowed")
@@ -164,10 +167,11 @@ final class DebuggerWireTests: XCTestCase {
         XCTAssertEqual(steps.steps, [])
 
         let snapshot = try DebuggerWire.snapshot(Data("""
-        {"schema":1,"id":"turn:dbg","session_id":"sess","status":"done",
+        {"schema":1,"id":"turn:dbg","session_id":"sess","status":"done","verification":"ok",
          "started_ms":1,"ended_ms":2,"input_tokens":1,"output_tokens":1,"steps":[],"spans":[]}
         """.utf8))
         XCTAssertEqual(snapshot.schema, 1)
+        XCTAssertEqual(snapshot.verification, "ok")
         XCTAssertEqual(snapshot.sessionId, "sess")
 
         let replay = try DebuggerWire.replay(Data("""
@@ -244,6 +248,72 @@ final class DebuggerWireTests: XCTestCase {
         let diff = DebuggerRequest.evalDiff(id: "eval-2", baseline: "eval-1").wire
         XCTAssertEqual(diff.path, "/evals/eval-2/diff")
         XCTAssertEqual(diff.query, [URLQueryItem(name: "baseline", value: "eval-1")])
+    }
+
+    func testComparisonAndReplayEncodeEachSegmentOnceAndKeepQueryValuesSeparate() {
+        let diff = DebuggerRequest.runDiff(id: "turn:a/b?%+", baseline: "turn:old+id&x")
+        XCTAssertEqual(diff.wire.method, "GET")
+        XCTAssertEqual(diff.wire.path, "/debug/runs/turn:a%2Fb%3F%25%2B/diff")
+        XCTAssertEqual(diff.wire.query, [URLQueryItem(name: "baseline", value: "turn:old+id&x")])
+        XCTAssertNil(diff.body)
+        let replay = DebuggerRequest.evalReplay("eval/1")
+        XCTAssertEqual(replay.wire.method, "GET")
+        XCTAssertEqual(replay.wire.path, "/evals/eval%2F1/replay")
+        XCTAssertNil(replay.body)
+        let labels = Data(#"{"items":[{"human":true,"judge":false}]}"#.utf8)
+        let calibration = DebuggerRequest.calibrate(labels)
+        XCTAssertEqual(calibration.wire.method, "POST")
+        XCTAssertEqual(calibration.wire.path, "/evals/calibrate")
+        XCTAssertEqual(calibration.body, labels)
+    }
+
+    func testRunDiffKeepsCallMetadataAndMissingOutcomes() throws {
+        let diff = try DebuggerWire.runDiff(Data(#"""
+        {"baseline":{"id":"a","status":"running","latency_ms":null,"verification":null,"calls":[]},
+         "candidate":{"id":"b","status":"done","latency_ms":25,"verification":"verified","calls":[
+          {"seq":1,"kind":"model","name":"chat","requested_model":"quick","requested_provider":"home","model":"small","provider":"local","status":"ok","latency_ms":20,"tainted":false},
+          {"seq":2,"kind":"tool","name":"read_file","decision":"allowed","status":"ok","latency_ms":5,"tainted":true}
+         ]}}
+        """#.utf8))
+        XCTAssertNil(diff.baseline.verification)
+        XCTAssertNil(diff.baseline.latencyMs)
+        XCTAssertEqual(diff.candidate.latencyMs, 25)
+        XCTAssertEqual(diff.candidate.verification, "verified")
+        XCTAssertEqual(diff.candidate.calls.map(\.seq), [1, 2])
+        XCTAssertEqual(diff.candidate.calls[0].requestedModel, "quick")
+        XCTAssertEqual(diff.candidate.calls[0].requestedProvider, "home")
+        XCTAssertNil(diff.candidate.calls[1].requestedProvider)
+        XCTAssertEqual(diff.candidate.calls[0].provider, "local")
+        XCTAssertEqual(diff.candidate.calls[0].model, "small")
+        XCTAssertEqual(diff.candidate.calls[1].latencyMs, 5)
+        XCTAssertTrue(diff.candidate.calls[1].tainted)
+        XCTAssertEqual(diff.candidate.calls[1].decision, "allowed")
+    }
+
+    func testStoredEvalReplayIncludesScoresAndTiming() throws {
+        let replay = try DebuggerWire.evalReplay(Data(#"""
+        {"id":"e","replayed":true,"results":[{"item_id":"i","passed":false,"latency_ms":8,
+         "scores":[{"name":"contains","value":0,"passed":false,"reason":"missing"}]}]}
+        """#.utf8))
+        XCTAssertTrue(replay.replayed)
+        XCTAssertEqual(replay.results.first?.latencyMs, 8)
+        XCTAssertEqual(replay.results.first?.scores.first?.passed, false)
+    }
+
+    func testCalibrationDecodesUndefinedRatesAndFalseNegatives() throws {
+        let report = try DebuggerWire.calibration(Data(#"""
+        {"n":1,"agreement":0,"recall":0,"precision":null,"true_positive_rate":0,"true_negative_rate":null,
+         "kappa":null,"confusion":{"tp":0,"tn":0,"fp":0,"fn":1},"advice":["Review the result."],
+         "disagreements":[{"item_id":"row","human":true,"judge":false,"output":"sample"}]}
+        """#.utf8))
+        XCTAssertNil(report.kappa)
+        XCTAssertNil(report.precision)
+        XCTAssertEqual(report.truePositiveRate, 0)
+        XCTAssertNil(report.trueNegativeRate)
+        XCTAssertEqual(report.confusion.fn, 1)
+        XCTAssertEqual(report.disagreements.first?.itemId, "row")
+        XCTAssertEqual(report.disagreements.first?.human, true)
+        XCTAssertEqual(report.disagreements.first?.judge, false)
     }
 
     private func span(id: String, parent: String?, started: Int64) -> DebuggerSpan {

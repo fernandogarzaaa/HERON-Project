@@ -1,5 +1,6 @@
 import Foundation
 import HeronAvatar
+import HeronInspector
 import HeronPlaces
 
 /// A made-up computer, to try the app without one. Nothing leaves the phone.
@@ -140,6 +141,14 @@ public actor DemoLink: HeronLink {
     public func evolutionProposals() async throws -> EvolutionProposalList { EvolutionProposalList() }
     public func evolutionRevisions() async throws -> [SkillEvolutionRevision] { [] }
     public func evolutionScorecards() async throws -> [SkillEvolutionScorecard] { [] }
+
+    public func debugger(_ request: DebuggerRequest) async throws -> Data {
+        switch request {
+        case .listRuns: return Data(#"{"runs":[]}"#.utf8)
+        case .listEvals: return Data(#"{"evals":[]}"#.utf8)
+        default: throw LinkError.refused("Pair a computer to inspect its runs or calibrate a judge.")
+        }
+    }
 
     public func saveComputerSettings(_ patch: ComputerSettingsPatch) async throws -> ComputerSettings {
         if let name = patch.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {

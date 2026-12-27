@@ -332,7 +332,7 @@ fn draw(st: &super::ServerState, about: &About) -> std::result::Result<Drawn, su
     }
     let who = match bot {
         Some(bot) => bot,
-        None => crate::agents::bound_agent(store, &call.session_id)?.map_or_else(|| "Heron".into(), |a| a.name),
+        None => crate::agents::bound_agent(store, &call.session_id)?.map_or_else(|| crate::agents::main_agent_name(store), |a| a.name),
     };
     let says = st.app.tools.get(&call.tool).and_then(|_| says(&call));
     if says.as_deref().is_some_and(|s| !as_written(s) || s.chars().count() > MAX_SAYS_CHARS) || crate::tools::card::is_cut(&call.detail) {
@@ -375,7 +375,7 @@ fn draw_job(st: &super::ServerState, id: i64) -> std::result::Result<Drawn, supe
     let warnings = if allowed.is_empty() { vec![] } else { vec!["This job has permissions of its own. What they cover happens without another question.".to_string()] };
     let now = CallNow { effect: Effect::ProcessExec, tainted: false, args_hash: crate::journal::args_hash(&args), folder, target: None };
     let call = AskedCall { session_id: String::new(), tool: "run_job".into(), summary: job.name, detail: String::new(), risk: now.effect, tainted: false, args };
-    Ok(Drawn { call, now, row: String::new(), folder: shown, target: None, who: "Heron".into(), says: None, text, warnings })
+    Ok(Drawn { call, now, row: String::new(), folder: shown, target: None, who: crate::agents::main_agent_name(&st.app.store), says: None, text, warnings })
 }
 
 /// Heron's own words about a tool's call: the longer text of the Mac's card, and the short one when the longer one

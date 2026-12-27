@@ -200,6 +200,11 @@ pub trait Llm: Send + Sync {
         bail!("embeddings not supported by this provider")
     }
 
+    /// The provider selected before any account has to stand in for it.
+    fn requested_provider(&self) -> String {
+        self.audit_identity().0
+    }
+
     /// Which model acts, for the activity log: `(provider, cli_version)`.
     fn audit_identity(&self) -> (String, String) {
         ("unknown".into(), String::new())
@@ -262,6 +267,9 @@ impl Llm for SwappableLlm {
             crate::risk_notice::check(store)?;
         }
         self.current().embed(texts).await
+    }
+    fn requested_provider(&self) -> String {
+        self.current().requested_provider()
     }
     fn audit_identity(&self) -> (String, String) {
         standby::identity().filter(|_| self.2.get().is_some()).unwrap_or_else(|| self.current().audit_identity())
