@@ -111,94 +111,57 @@ struct LakeHome: View {
     private var bots: [Worker] { model.workers.filter { $0.id != "heron" && $0.saved } }
 
     var body: some View {
+        lakeSheets
+    }
+
+    private var lakeLook: some View {
         lake
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .foregroundStyle(Look.ink)
-        .preferredColorScheme(isDark ? .dark : .light)
-        .animation(still ? nil : .easeInOut(duration: 0.28), value: typing)
-        .onAppear(perform: open)
-        .task {
-            try? await Task.sleep(for: .seconds(1.5))
-            warmsUp = true
-            try? await Task.sleep(for: .seconds(1))
-            warmsUp = false
-        }
-        .task {
-            // The sky follows the hour.
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(60))
-                if sky != .now { sky = .now }
-            }
-        }
-        .onChange(of: shown) { sync() }
-        .onChange(of: panel) { old, _ in
-            if old == .travel {
-                visitPlace = VisitTravel.kept(saved: visitPlace, tried: triedVisit)
-                if let id = model.chosen { VisitStore.saveVisit(visitPlace, computer: id, settings: AppGroup.settings) }
-            }
-            (tried, fitting, called, picked, triedVisit, triedWardrobe) = (nil, nil, nil, [], nil, nil)
-            // What was said on the lake stays behind when it changes.
-            if team != nil { said = nil }
-            aim(); sync(); next()
-        }
-        .onChange(of: inCall) { aim(); sync(); next() }
-        .onChange(of: call.isOn) { _, on in
-            Buzz.tap()
-            if !on, let note = call.note { model.problem = note }
-        }
-        .onChange(of: call.note) { _, note in
-            // A call that never began says why here, because its screen never came up.
-            if let note, !call.isOn { model.problem = note }
-        }
-        .onChange(of: model.catches, initial: true) { next() }
-        .onChange(of: typing) {
-            next()
-            aim()
-        }
-        .onChange(of: call.agent) { aim() }
-        .task(id: call.isOn) {
-            while !Task.isCancelled {
-                VisitVoice.setVoiceAmplitude(visitSpeechLevel)
-                try? await Task.sleep(for: .milliseconds(33))
-            }
-        }
-        .onChange(of: page) {
-            world?.isCovered = page != nil
-            if page != .pages { model.pages.first = nil }
-            next()
-        }
-        .onChange(of: model.needs) { checkPanel() }
-        .onChange(of: model.chosen) {
-            (panel, said) = (nil, nil)
-            if let id = model.chosen {
-                visitPlace = VisitStore.loadVisit(computer: id, settings: AppGroup.settings)
-                wardrobe = VisitStore.loadWardrobe(computer: id, settings: AppGroup.settings)
-            }
-        }
-        .onChange(of: shownVisit) { sync() }
-        .onChange(of: shownWardrobe) { sync() }
-        .onChange(of: model.reply) { _, reply in
-            guard let reply, !inCall else { return }
-            say(reply.text, by: reply.agent, for: nil)
-            world?.greet(reply.agent)
-        }
-        .onChange(of: model.pages.arrived) { _, made in
-            guard made != nil, page == nil, !inCall else { return }
-            Buzz.joy()
-            say(Self.ready, by: "heron", for: 8)
-        }
-        .onChange(of: model.teamSaid) { _, now in
-            guard let now, !inCall, panel == .team(now.session) else { return }
-            say(now.text, by: now.character, for: nil)
-        }
-        .onChange(of: showsNeeds, initial: true) { _, now in
-            guard now else { return }
-            showsNeeds = false
-            let asked = model.needs.first { $0.id == model.askedFor }
-            model.askedFor = nil
-            if let need = asked ?? model.needs.first { openAsk(model.asker(need)?.id ?? "heron") }
-        }
-        .sheet(item: $page, content: pageSheet)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .foregroundStyle(Look.ink)
+            .preferredColorScheme(isDark ? .dark : .light)
+            .animation(still ? nil : .easeInOut(duration: 0.28), value: typing)
+    }
+
+    private var lakeLife: some View {
+        lakeLook
+            .onAppear(perform: open)
+            .task { await warmPanel() }
+            .task { await followHour() }
+            .task(id: call.isOn) { await followSpeech() }
+    }
+
+    private var lakeVisitChanges: some View {
+        lakeLife
+            .onChange(of: shown) { sync() }
+            .onChange(of: panel) { old, _ in closePanel(old) }
+            .onChange(of: shownVisit) { sync() }
+            .onChange(of: shownWardrobe) { sync() }
+            .onChange(of: typing) { typingChanged() }
+            .onChange(of: page) { pageChanged() }
+    }
+
+    private var lakeCallChanges: some View {
+        lakeVisitChanges
+            .onChange(of: inCall) { aim(); sync(); next() }
+            .onChange(of: call.isOn) { _, on in callChanged(on) }
+            .onChange(of: call.note) { _, note in callNoteChanged(note) }
+            .onChange(of: call.agent) { aim() }
+            .onChange(of: model.catches, initial: true) { next() }
+            .onChange(of: model.needs) { checkPanel() }
+            .onChange(of: model.chosen) { computerChanged() }
+    }
+
+    private var lakeTalkChanges: some View {
+        lakeCallChanges
+            .onChange(of: model.reply) { _, reply in replyArrived(reply) }
+            .onChange(of: model.pages.arrived) { _, made in pageArrived(made) }
+            .onChange(of: model.teamSaid) { _, now in teamSaid(now) }
+            .onChange(of: showsNeeds, initial: true) { _, now in needsShown(now) }
+    }
+
+    private var lakeSheets: some View {
+        lakeTalkChanges
+            .sheet(item: $page, content: pageSheet)
     }
 
     /// Split out of `body` so the iOS compiler can type-check the lake, visit stage, and chrome separately.
@@ -251,6 +214,93 @@ struct LakeHome: View {
 
     @ViewBuilder private var feathersOverlay: some View {
         if let feathers { Feathers(fall: feathers).id(feathers.id).ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true) }
+    }
+
+    private func warmPanel() async {
+        try? await Task.sleep(for: .seconds(1.5))
+        warmsUp = true
+        try? await Task.sleep(for: .seconds(1))
+        warmsUp = false
+    }
+
+    private func followHour() async {
+        // The sky follows the hour.
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(60))
+            if sky != .now { sky = .now }
+        }
+    }
+
+    private func followSpeech() async {
+        while !Task.isCancelled {
+            VisitVoice.setVoiceAmplitude(visitSpeechLevel)
+            try? await Task.sleep(for: .milliseconds(33))
+        }
+    }
+
+    private func closePanel(_ old: Panel?) {
+        if old == .travel {
+            visitPlace = VisitTravel.kept(saved: visitPlace, tried: triedVisit)
+            if let id = model.chosen { VisitStore.saveVisit(visitPlace, computer: id, settings: AppGroup.settings) }
+        }
+        (tried, fitting, called, picked, triedVisit, triedWardrobe) = (nil, nil, nil, [], nil, nil)
+        // What was said on the lake stays behind when it changes.
+        if team != nil { said = nil }
+        aim(); sync(); next()
+    }
+
+    private func typingChanged() {
+        next()
+        aim()
+    }
+
+    private func pageChanged() {
+        world?.isCovered = page != nil
+        if page != .pages { model.pages.first = nil }
+        next()
+    }
+
+    private func callChanged(_ on: Bool) {
+        Buzz.tap()
+        if !on, let note = call.note { model.problem = note }
+    }
+
+    private func callNoteChanged(_ note: String?) {
+        // A call that never began says why here, because its screen never came up.
+        if let note, !call.isOn { model.problem = note }
+    }
+
+    private func computerChanged() {
+        (panel, said) = (nil, nil)
+        if let id = model.chosen {
+            visitPlace = VisitStore.loadVisit(computer: id, settings: AppGroup.settings)
+            wardrobe = VisitStore.loadWardrobe(computer: id, settings: AppGroup.settings)
+        }
+    }
+
+    private func replyArrived(_ reply: PhoneModel.Reply?) {
+        guard let reply, !inCall else { return }
+        say(reply.text, by: reply.agent, for: nil)
+        world?.greet(reply.agent)
+    }
+
+    private func pageArrived(_ made: LittlePage?) {
+        guard made != nil, page == nil, !inCall else { return }
+        Buzz.joy()
+        say(Self.ready, by: "heron", for: 8)
+    }
+
+    private func teamSaid(_ now: PhoneModel.TeamSaid?) {
+        guard let now, !inCall, panel == .team(now.session) else { return }
+        say(now.text, by: now.character, for: nil)
+    }
+
+    private func needsShown(_ now: Bool) {
+        guard now else { return }
+        showsNeeds = false
+        let asked = model.needs.first { $0.id == model.askedFor }
+        model.askedFor = nil
+        if let need = asked ?? model.needs.first { openAsk(model.asker(need)?.id ?? "heron") }
     }
 
     @ViewBuilder private func pageSheet(_ page: Page) -> some View {
