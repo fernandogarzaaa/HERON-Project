@@ -16,9 +16,18 @@ public_key=$3
 work=$(mktemp -d "${TMPDIR:-/tmp}/sparkle-verify.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
-printf '%s' "$public_key" | base64 --decode > "$work/pub.raw"
+# GNU coreutils `base64 --decode`; macOS/BSD `base64 -D`.
+b64decode() {
+  if printf 'Zg==' | base64 --decode >/dev/null 2>&1; then
+    base64 --decode
+  else
+    base64 -D
+  fi
+}
+
+printf '%s' "$public_key" | b64decode > "$work/pub.raw"
 [ "$(wc -c < "$work/pub.raw" | tr -d ' ')" = 32 ] || { echo "the public key is not 32 bytes of base64" >&2; exit 1; }
-printf '%s' "$signature" | base64 --decode > "$work/sig.raw"
+printf '%s' "$signature" | b64decode > "$work/sig.raw"
 [ "$(wc -c < "$work/sig.raw" | tr -d ' ')" = 64 ] || { echo "the signature is not 64 bytes of base64" >&2; exit 1; }
 
 # SubjectPublicKeyInfo for Ed25519 (RFC 8410): a fixed 12-byte prefix, then the 32-byte key.

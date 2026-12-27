@@ -3,15 +3,17 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
-work=$(mktemp -d)
+work=$(mktemp -d "${TMPDIR:-/tmp}/release-feed.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 fail() { echo "$1" >&2; exit 1; }
 feed() { bash "$root/packaging/macos/sparkle-feed.sh" "$@"; }
+# GNU `base64` wraps and uses `-w0`; macOS/BSD `base64` wraps and has no `-w`. Strip newlines on both.
+b64() { base64 | tr -d '\n'; }
 
 openssl genpkey -algorithm ed25519 -out "$work/key.pem"
-PUBLIC_KEY=$(openssl pkey -in "$work/key.pem" -pubout -outform DER | tail -c 32 | base64)
+PUBLIC_KEY=$(openssl pkey -in "$work/key.pem" -pubout -outform DER | tail -c 32 | b64)
 echo "an update" > "$work/app.zip"
-SIGNATURE=$(openssl pkeyutl -sign -inkey "$work/key.pem" -rawin -in "$work/app.zip" | base64 -w0)
+SIGNATURE=$(openssl pkeyutl -sign -inkey "$work/key.pem" -rawin -in "$work/app.zip" | b64)
 export PUBLIC_KEY SIGNATURE
 
 git init -q --bare "$work/origin.git"
@@ -36,6 +38,7 @@ chmod +x "$work/origin.git/hooks/pre-receive"
 git remote set-url origin "$work/nowhere.git"
 ! feed write v9.0.2 "$work/app.zip" lost.xml >/dev/null 2>&1 || fail "wrote a feed without reading the one there is"
 mkdir "$work/bin"
+# shellcheck disable=SC2016 # the fake git script must keep these expansions
 printf '#!/bin/sh\n[ "$1" != fetch ] || exit 1\nexec %s "$@"\n' "$(command -v git)" > "$work/bin/git"
 chmod +x "$work/bin/git"
 git remote set-url origin "$work/origin.git"
@@ -50,6 +53,7 @@ echo "another file" > "$work/changed.zip"
 mkdir -p "$work/Heron.app/Contents"
 touch "$work/Heron.app/Contents/Info.plist"
 sed "s|/usr/libexec/PlistBuddy|$work/plist|" "$root/packaging/macos/sparkle-sign.sh" > "$work/sign.sh"
+# shellcheck disable=SC2016 # PlistBuddy stand-in prints the exported public key
 printf '#!/bin/sh\necho "$PUBLIC_KEY"\n' > "$work/plist"
 chmod +x "$work/plist"
 ! SPARKLE_ED_PRIVATE_KEY='' GITHUB_OUTPUT="$work/output" bash "$work/sign.sh" "$work/app.zip" "$work/Heron.app" 2> "$work/said" || fail "went on without the private key"
