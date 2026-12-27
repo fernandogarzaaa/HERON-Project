@@ -16,8 +16,8 @@ public struct LivingWorldWidget: Widget {
     }
 }
 
-struct LivingWorldEntry: TimelineEntry {
-    let date: Date
+public struct LivingWorldEntry: TimelineEntry {
+    public let date: Date
     let snapshot: LivingWorldSnapshot
 }
 
@@ -37,12 +37,12 @@ struct LivingWorldProvider: TimelineProvider {
     }
 }
 
-public struct LivingWorldWidgetView: View {
+struct LivingWorldWidgetView: View {
     let entry: LivingWorldEntry
 
-    public init(entry: LivingWorldEntry) { self.entry = entry }
+    init(entry: LivingWorldEntry) { self.entry = entry }
 
-    public var body: some View {
+    var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Heron").font(.caption).foregroundStyle(.secondary)
             Text(entry.snapshot.headline).font(.headline)
