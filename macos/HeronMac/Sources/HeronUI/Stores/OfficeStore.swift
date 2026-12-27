@@ -63,10 +63,7 @@ public final class OfficeStore {
             await load()
             await room.load()
             await visit.load()
-            if visit.wardrobe.look == AgentLook(), let heron = now.agents.first(where: { $0.id == "heron" }) {
-                visit.wardrobe.look = heron.look
-                visit.wardrobe.finish = visit.record.finish
-            }
+            syncHeronLook()
             try? await Task.sleep(for: .seconds(20))
         }
     }
@@ -78,7 +75,11 @@ public final class OfficeStore {
         switch event.kind {
         case .agentVoice, .teamSaid: return
         case .visitChanged:
-            Task { await visit.load() }
+            Task {
+                await visit.load()
+                await load()
+                syncHeronLook()
+            }
         default: break
         }
         // A reply arrives in many pieces. Only the first one is news.
@@ -119,6 +120,13 @@ public final class OfficeStore {
             mannerFailure = (id, describe(error))
             if let i = now.agents.firstIndex(where: { $0.id == id }) { now.agents[i].manner = old }
         }
+    }
+
+    /// Keep the visit figure on Heron's saved look, including a change made on the phone.
+    private func syncHeronLook() {
+        guard let heron = now.agents.first(where: { $0.id == "heron" }) else { return }
+        visit.wardrobe.look = heron.look
+        visit.wardrobe.finish = visit.record.finish
     }
 
     /// The office with a described look on its agent, before it is kept.

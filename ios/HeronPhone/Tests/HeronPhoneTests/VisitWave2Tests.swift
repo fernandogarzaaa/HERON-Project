@@ -77,6 +77,23 @@ final class VisitWave2Tests: XCTestCase {
         XCTAssertEqual(again.fedCount, 1)
     }
 
+    func testVisitChangedUpdatesLiveVisitRecord() async throws {
+        let demo = DemoLink()
+        let computer = Computer(id: "one", name: "one", hosts: ["one.local"], port: 7879, fingerprint: "A", key: "k")
+        let settings = UserDefaults(suiteName: "heron-wave2-live-\(UUID().uuidString)")!
+        let model = PhoneModel(vault: MemoryVault([computer]), settings: settings, connect: { _ in demo })
+        model.choose("one")
+        model.resume()
+        for _ in 0..<500 where model.status != .awake { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.status, .awake)
+        _ = try await demo.keepVisit(VisitRecord(visit: VisitPlace(kind: .office, id: "loft"), finish: .ceramic, care: VisitCare(lastFedAt: 4, favoriteTreat: "berry-tart", fedCount: 2)))
+        await model.take(HeronEvent("visit_changed"))
+        XCTAssertEqual(model.visitRecord.visit.id, "loft")
+        XCTAssertEqual(model.visitRecord.finish, .ceramic)
+        XCTAssertEqual(model.visitRecord.fedCount, 2)
+        XCTAssertEqual(model.visitRecord.favoriteTreat, "berry-tart")
+    }
+
     func testVoicePollRunsOnlyWhileACallIsLive() {
         XCTAssertEqual(VisitSpeechPoll.intervalMs, 33)
         XCTAssertFalse(VisitSpeechPoll.shouldPoll(callIsOn: false))

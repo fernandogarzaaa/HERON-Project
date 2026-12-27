@@ -48,6 +48,7 @@ public final class VisitActing {
 
     public func tick(dt: Float) {
         guard let figure, !still else { return }
+        let dt = min(max(dt, 0), 0.05)
         time += dt
         eat = max(0, eat - dt * 0.85)
         curious = max(0, curious - dt * 0.35)

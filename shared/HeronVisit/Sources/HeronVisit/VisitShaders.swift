@@ -45,7 +45,12 @@ public enum VisitShaders {
         pbr.metallic = .init(floatLiteral: 0)
         pbr.clearcoat = .init(floatLiteral: 0.08)
         pbr.specular = .init(floatLiteral: finish.specular)
-        pbr.emissiveIntensity = finish.rim * 0.15
+        // Warm golden rim and subsurface feather warmth. emissiveIntensity alone stays black without a colour.
+        pbr.emissiveColor = .init(color: VisitPaint.rgb(1, 0.84, 0.48))
+        pbr.emissiveIntensity = max(finish.rim, finish.subsurface) * 0.35
+        if #available(iOS 18.0, macOS 15.0, *) {
+            pbr.sheen = .init(tint: VisitPaint.rgb(1, 0.86, 0.62, CGFloat(0.25 + finish.subsurface * 0.5)))
+        }
         return pbr
     }
 

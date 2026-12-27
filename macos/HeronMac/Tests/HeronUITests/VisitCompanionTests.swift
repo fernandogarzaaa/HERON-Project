@@ -33,6 +33,8 @@ final class VisitCompanionTests: XCTestCase {
             case .keepVisit(let data):
                 let record = try JSONDecoder().decode(VisitRecord.self, from: data)
                 return try JSONEncoder().encode(["visit": record])
+            case .wear:
+                return Data(#"{"id":"heron","name":"Heron","look":{"hat":"crown"}}"#.utf8)
             case .feed(let treat, let at):
                 return Data(#"{"visit":{"visit":{"kind":"outdoor","id":"terrace"},"finish":"wood","lastFedAt":\#(at),"favoriteTreat":"\#(treat)","fedCount":1}}"#.utf8)
             default:
@@ -52,6 +54,7 @@ final class VisitCompanionTests: XCTestCase {
         XCTAssertEqual(store.feedTick, 1)
         let asked = await sent.all
         XCTAssertTrue(asked.contains { if case .keepVisit = $0 { true } else { false } })
+        XCTAssertTrue(asked.contains { if case .wear(agent: "heron", _) = $0 { true } else { false } })
         XCTAssertTrue(asked.contains { if case .feed = $0 { true } else { false } })
     }
 

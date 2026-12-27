@@ -39,11 +39,11 @@ struct MacVisitControls: View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             Button("Lake") { Task { await store.travel(.lake) } }
             Text("Mobile Office").font(HeronFont.callout).foregroundStyle(theme.ink2)
-            chipRow(VisitCatalog.offices.map(\.id), titles: Dictionary(uniqueKeysWithValues: VisitCatalog.offices.map { ($0.id, $0.name) })) { id in
+            chipRow(VisitCatalog.offices.map(\.id), titles: Dictionary(uniqueKeysWithValues: VisitCatalog.offices.map { ($0.id, $0.name) }), on: store.record.visit.kind == .office ? store.record.visit.id : "") { id in
                 Task { await store.travel(VisitPlace(kind: .office, id: id)) }
             }
             Text("Outdoor floors").font(HeronFont.callout).foregroundStyle(theme.ink2)
-            chipRow(VisitCatalog.outdoors.map(\.id), titles: Dictionary(uniqueKeysWithValues: VisitCatalog.outdoors.map { ($0.id, $0.name) })) { id in
+            chipRow(VisitCatalog.outdoors.map(\.id), titles: Dictionary(uniqueKeysWithValues: VisitCatalog.outdoors.map { ($0.id, $0.name) }), on: store.record.visit.kind == .outdoor ? store.record.visit.id : "") { id in
                 Task { await store.travel(VisitPlace(kind: .outdoor, id: id)) }
             }
         }
@@ -96,17 +96,16 @@ struct MacVisitControls: View {
     private func labeled(_ title: String, _ values: [String], _ on: String, pick: @escaping (String) -> Void) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(HeronFont.callout).foregroundStyle(theme.ink2)
-            chipRow(values, titles: Dictionary(uniqueKeysWithValues: values.map { ($0, $0 == "none" ? "None" : $0.capitalized) }), pick: pick)
-                .opacity(values.contains(on) ? 1 : 1)
+            chipRow(values, titles: Dictionary(uniqueKeysWithValues: values.map { ($0, $0 == "none" ? "None" : $0.capitalized) }), on: on, pick: pick)
         }
     }
 
-    private func chipRow(_ ids: [String], titles: [String: String], pick: @escaping (String) -> Void) -> some View {
+    private func chipRow(_ ids: [String], titles: [String: String], on: String, pick: @escaping (String) -> Void) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack {
                 ForEach(ids, id: \.self) { id in
                     Button(titles[id] ?? id) { pick(id) }
-                        .buttonStyle(HButtonStyle(.secondary))
+                        .buttonStyle(HButtonStyle(id == on ? .primary : .secondary))
                 }
             }
         }

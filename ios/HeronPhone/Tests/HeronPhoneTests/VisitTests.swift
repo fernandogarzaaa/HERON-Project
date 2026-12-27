@@ -111,10 +111,8 @@ final class VisitTests: XCTestCase {
 
     func testMetalLibraryNamesEverySurface() {
         XCTAssertTrue(VisitMetal.isWhole)
-        XCTAssertEqual(VisitMetal.names.count, 7)
-        XCTAssertTrue(VisitMetal.source.contains("heronDreamWorksFeather"))
-        XCTAssertTrue(VisitMetal.source.contains("heronFresnelRim"))
-        XCTAssertTrue(VisitMetal.source.contains("heronFeatherWarmth"))
+        XCTAssertEqual(VisitMetal.names.count, 6)
+        XCTAssertFalse(VisitMetal.source.contains("heronDreamWorksFeather"))
         XCTAssertTrue(VisitMetal.source.contains("heronFrostedGlass"))
         XCTAssertTrue(VisitMetal.source.contains("heronAnodizedAluminum"))
         XCTAssertTrue(VisitMetal.source.contains("heronContactShadow"))

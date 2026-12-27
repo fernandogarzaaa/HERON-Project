@@ -16,8 +16,13 @@ pub(super) async fn set_visit(State(st): S, Json(b): Json<Value>) -> ApiResult {
     let Some(raw) = b.get("visit") else {
         return Err(bad("Say which visit."));
     };
-    let stage = serde_json::from_value::<VisitStage>(raw.clone())
+    let mut stage = serde_json::from_value::<VisitStage>(raw.clone())
         .map_err(|_| bad("That visit is not one Heron can keep."))?;
+    // Feeding counters belong to POST /visit/feed. A Travel or finish save must not wipe them.
+    let current = visit::saved(&st.app.store);
+    stage.last_fed_at = current.last_fed_at;
+    stage.favorite_treat = current.favorite_treat;
+    stage.fed_count = current.fed_count;
     let saved = visit::save(&st.app.store, stage)
         .map_err(|_| bad("That visit is not one Heron can keep."))?;
     told(&st, &saved);

@@ -1831,6 +1831,36 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn visit_saves_keep_feeding_and_tell_the_apps() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        h.json("POST", "/visit/feed", json!({"treat": "golden-fish", "at": 8.0})).await;
+        let mut bus = h.app.events.subscribe(None);
+        let kept = h
+            .json(
+                "POST",
+                "/visit",
+                json!({"visit": {"visit": {"kind": "office", "id": "loft"}, "finish": "ceramic", "fedCount": 0, "favoriteTreat": "", "lastFedAt": 0}}),
+            )
+            .await;
+        assert_eq!(kept["visit"]["visit"]["id"].as_str(), Some("loft"));
+        assert_eq!(kept["visit"]["finish"].as_str(), Some("ceramic"));
+        assert_eq!(kept["visit"]["fedCount"].as_u64(), Some(1));
+        assert_eq!(kept["visit"]["favoriteTreat"].as_str(), Some("golden-fish"));
+        assert_eq!(kept["visit"]["lastFedAt"].as_f64(), Some(8.0));
+        let seen = bus_events(&mut bus, "visit_changed").await;
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert_eq!(seen[0]["visit"]["fedCount"].as_u64(), Some(1));
+
+        let mut bus = h.app.events.subscribe(None);
+        let fed = h.json("POST", "/visit/feed", json!({"treat": "berry-tart", "at": 12.0})).await;
+        assert_eq!(fed["visit"]["fedCount"].as_u64(), Some(2));
+        assert_eq!(fed["visit"]["visit"]["id"].as_str(), Some("loft"));
+        let seen = bus_events(&mut bus, "visit_changed").await;
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert_eq!(seen[0]["visit"]["favoriteTreat"].as_str(), Some("berry-tart"));
+    }
+
+    #[tokio::test]
     async fn the_office_shows_what_a_team_is_really_doing() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let gpt = scripted(vec![Message { content: Some("Writing it.".into()), ..write("a.txt", "a") }, Message::assistant("Saved.\n```team\n{\"finish\": true}\n```")]);

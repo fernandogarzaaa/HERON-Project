@@ -139,6 +139,7 @@ struct LakeHome: View {
             .onChange(of: panel) { old, _ in closePanel(old) }
             .onChange(of: shownVisit) { sync() }
             .onChange(of: shownWardrobe) { sync() }
+            .onChange(of: model.visitRecord) { _, record in applyVisit(record) }
             .onChange(of: typing) { typingChanged() }
             .onChange(of: page) { pageChanged() }
     }
@@ -304,14 +305,16 @@ struct LakeHome: View {
 
     private func pullVisit() async {
         await model.pullVisit()
-        visitPlace = model.visitRecord.visit
-        wardrobe = VisitSync.wardrobe(look: wardrobe, record: model.visitRecord)
-        if wardrobe.look == AgentLook() { wardrobe.look = model.look(of: "heron") }
-        care = model.visitRecord.care
-        if wardrobe.look.hat == "none", wardrobe.look.glasses == "none" {
-            wardrobe.look = model.look(of: "heron")
-            wardrobe.finish = model.visitRecord.finish
-        }
+        applyVisit(model.visitRecord)
+    }
+
+    /// A live `visit_changed` updates the lake copies the stage actually draws.
+    private func applyVisit(_ record: VisitRecord) {
+        visitPlace = record.visit
+        wardrobe = VisitSync.wardrobe(look: wardrobe, record: record)
+        wardrobe.look = model.look(of: "heron")
+        wardrobe.finish = record.finish
+        care = record.care
     }
 
     private func replyArrived(_ reply: PhoneModel.Reply?) {

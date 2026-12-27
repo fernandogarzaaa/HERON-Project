@@ -1,5 +1,6 @@
 #if canImport(RealityKit)
 import AppKit
+import Combine
 import HeronVisit
 import RealityKit
 import SwiftUI
@@ -31,8 +32,11 @@ final class MacVisitCanvas: NSView {
     private var figure = Entity()
     private var camera = Entity()
     private let acting = VisitActing()
+    private var update: Cancellable?
     private var fedTick = 0
     private var snack: Entity?
+    private var sparkles: [(entity: ModelEntity, age: Float)] = []
+    private var snackAge: Float = 0
 
     init(visit: VisitPlace, wardrobe: StageWardrobe, still: Bool) {
         super.init(frame: .zero)
@@ -49,6 +53,13 @@ final class MacVisitCanvas: NSView {
         view.scene.addAnchor(root)
         VisitShaders.prepare()
         rebuild()
+        update = view.scene.subscribe(to: SceneEvents.Update.self) { [weak self] event in
+            self?.tick(Float(event.deltaTime))
+        }
+    }
+
+    deinit {
+        update?.cancel()
     }
 
     @available(*, unavailable)
@@ -76,12 +87,38 @@ final class MacVisitCanvas: NSView {
         prop.position = figure.position + SIMD3(0.02, 0.42, 0.38)
         root.addChild(prop)
         snack = prop
+        snackAge = 0
         acting.eatTreat()
         if !still { sparkle() }
         acting.lookCurious()
     }
 
+    private func tick(_ dt: Float) {
+        let dt = min(max(dt, 0), 0.05)
+        acting.tick(dt: dt)
+        if let snack {
+            snackAge += dt
+            snack.position.y += dt * 0.01
+            if snackAge > 1.4 || snack.position.y > figure.position.y + 0.72 {
+                snack.removeFromParent()
+                self.snack = nil
+            }
+        }
+        for i in sparkles.indices {
+            sparkles[i].age += dt
+            sparkles[i].entity.position.y += dt * 0.18
+            sparkles[i].entity.scale = SIMD3(repeating: max(0.05, 1 - sparkles[i].age / 0.9))
+        }
+        sparkles.removeAll { puff in
+            guard puff.age >= 0.9 else { return false }
+            puff.entity.removeFromParent()
+            return true
+        }
+    }
+
     private func rebuild() {
+        sparkles.removeAll()
+        snack = nil
         root.children.removeAll()
         root.addChild(VisitLighting.rig())
         switch visit.kind {
@@ -107,7 +144,9 @@ final class MacVisitCanvas: NSView {
         for i in 0..<10 {
             let puff = ModelEntity(mesh: .generateSphere(radius: 0.014), materials: [UnlitMaterial(color: VisitPaint.rgb(1, 0.86, 0.45))])
             puff.position = figure.position + SIMD3(Float(i) * 0.035 - 0.16, 0.55, 0.22)
+            puff.name = "sparkle"
             root.addChild(puff)
+            sparkles.append((puff, 0))
         }
     }
 }

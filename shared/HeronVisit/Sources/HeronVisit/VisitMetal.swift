@@ -9,9 +9,8 @@ public enum VisitMetal {
     public static let ceramicName = "heronCeramic"
     public static let shadowName = "heronContactShadow"
     public static let postName = "heronVisitPost"
-    public static let featherName = "heronDreamWorksFeather"
 
-    public static let names = [frostName, aluminumName, woodName, ceramicName, shadowName, postName, featherName]
+    public static let names = [frostName, aluminumName, woodName, ceramicName, shadowName, postName]
 
     /// One library: studio PBR surfaces and a soft contact shadow.
     public static let source = """
@@ -82,32 +81,6 @@ public enum VisitMetal {
         clearcoat = 0.62;
     }
 
-    /// Warm golden Fresnel rim: brighter at grazing angles, like Octane feature-film wrap.
-    inline float heronFresnelRim(float3 normal, float3 view, float power) {
-        float ndotv = saturate(dot(normalize(normal), normalize(view)));
-        return pow(1.0 - ndotv, power);
-    }
-
-    /// Soft subsurface feather warmth: cream light bleeds through thin plumage.
-    inline float3 heronFeatherWarmth(float3 base, float wrap) {
-        float3 cream = float3(1.0, 0.86, 0.62);
-        return mix(base, base * cream, saturate(wrap) * 0.35);
-    }
-
-    /// DreamWorks feather: satin plumage, golden rim, and a little subsurface warmth.
-    [[visible]]
-    void heronDreamWorksFeather(float3 world, thread float3 &base, thread float &roughness, thread float &metallic, thread float &opacity, thread float &clearcoat) {
-        float nap = heronNoise(world.xy * 22.0) * 0.06;
-        float3 slate = float3(0.36, 0.44, 0.53);
-        float3 warm = heronFeatherWarmth(slate, 0.55 + nap);
-        float rim = heronFresnelRim(float3(0.0, 0.2, 1.0), float3(0.15, 0.35, 1.0), 2.4);
-        base = mix(warm, float3(1.0, 0.84, 0.48), rim * 0.28);
-        roughness = 0.58 + nap;
-        metallic = 0.0;
-        opacity = 1.0;
-        clearcoat = 0.10;
-    }
-
     /// Soft contact shadow: darker toward the feet, gone at the edge.
     [[visible]]
     void heronContactShadow(float2 uv, thread float &opacity) {
@@ -157,6 +130,6 @@ public enum VisitMetal {
     """
 
     public static var isWhole: Bool {
-        names.allSatisfy { source.contains($0) } && source.contains("[[visible]]") && source.contains("kernel void heronVisitPost") && source.contains("heronFresnelRim") && source.contains("heronFeatherWarmth")
+        names.allSatisfy { source.contains($0) } && source.contains("[[visible]]") && source.contains("kernel void heronVisitPost")
     }
 }

@@ -52,6 +52,7 @@ final class RealityVisitCanvas: UIView {
     private var motes: [ModelEntity] = []
     private var fedTick = 0
     private var snack: Entity?
+    private var sparkles: [(entity: ModelEntity, age: Float)] = []
 
     init(visit: VisitPlace, wardrobe: StageWardrobe, night: Bool, still: Bool, typing: Bool, sheet: Bool, tapped: @escaping () -> Void) {
         self.tapped = tapped
@@ -110,6 +111,8 @@ final class RealityVisitCanvas: UIView {
     private func rebuild() {
         root.children.removeAll()
         motes.removeAll()
+        sparkles.removeAll()
+        snack = nil
         root.addChild(VisitLighting.rig())
         switch visit.kind {
         case .lake:
@@ -154,6 +157,16 @@ final class RealityVisitCanvas: UIView {
             snack.position.y += dt * 0.01
             if snack.position.y > figure.position.y + 0.72 { snack.removeFromParent(); self.snack = nil }
         }
+        for i in sparkles.indices {
+            sparkles[i].age += dt
+            sparkles[i].entity.position.y += dt * 0.18
+            sparkles[i].entity.scale = SIMD3(repeating: max(0.05, 1 - sparkles[i].age / 0.9))
+        }
+        sparkles.removeAll { puff in
+            guard puff.age >= 0.9 else { return false }
+            puff.entity.removeFromParent()
+            return true
+        }
     }
 
     private func treatProp(_ treat: VisitTreat) -> ModelEntity {
@@ -175,6 +188,7 @@ final class RealityVisitCanvas: UIView {
             puff.position = figure.position + SIMD3(Float(i) * 0.035 - 0.16, 0.55 + Float(i % 3) * 0.04, 0.22)
             puff.name = "sparkle"
             root.addChild(puff)
+            sparkles.append((puff, 0))
         }
     }
 
@@ -208,7 +222,9 @@ final class RealityVisitCanvas: UIView {
         for i in 0..<8 {
             let puff = ModelEntity(mesh: .generateSphere(radius: 0.02), materials: [UnlitMaterial(color: UIColor(red: 1, green: 0.86, blue: 0.45, alpha: 0.8))])
             puff.position = figure.position + SIMD3(Float(i) * 0.04 - 0.14, 0.2, 0.1)
+            puff.name = "sparkle"
             root.addChild(puff)
+            sparkles.append((puff, 0))
         }
     }
 
