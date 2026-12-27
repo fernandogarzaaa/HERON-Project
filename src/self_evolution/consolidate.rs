@@ -14,16 +14,22 @@ use std::collections::{BTreeSet, HashSet};
 const CLUSTER: f32 = 0.55;
 const DUPLICATE: f32 = 0.85;
 const MAX_UNCONFIRMED: usize = 200;
+const MAX_PROPOSALS: usize = 32;
 
-/// Cluster unconfirmed memories and queue proposals. Existing pending proposals for the same
+/// Cluster unconfirmed memories and queue proposals. Existing proposals for the same
 /// memories are left alone. Confirmed memories are not rewritten.
 pub fn run(store: &Store) -> Result<Vec<MemoryProposal>> {
-    let waiting = unconfirmed(store)?;
+    let mut waiting = unconfirmed(store)?;
+    waiting.sort_by_key(|item| item.id);
     let already = persist::pending_memory_ids(store)?;
     let already: HashSet<i64> = already.into_iter().collect();
+    let seen = existing_clusters(store)?;
     let mut made = Vec::new();
     let mut used = HashSet::new();
     for (i, left) in waiting.iter().enumerate() {
+        if made.len() >= MAX_PROPOSALS {
+            break;
+        }
         if used.contains(&left.id) || already.contains(&left.id) {
             continue;
         }
@@ -39,6 +45,14 @@ pub fn run(store: &Store) -> Result<Vec<MemoryProposal>> {
         if cluster.len() < 2 {
             continue;
         }
+        cluster.sort_by_key(|item| item.id);
+        let ids: Vec<i64> = cluster.iter().map(|item| item.id).collect();
+        if seen.contains(&ids) {
+            for item in &cluster {
+                used.insert(item.id);
+            }
+            continue;
+        }
         for item in &cluster {
             used.insert(item.id);
         }
@@ -50,12 +64,23 @@ pub fn run(store: &Store) -> Result<Vec<MemoryProposal>> {
     Ok(made)
 }
 
+fn existing_clusters(store: &Store) -> Result<HashSet<Vec<i64>>> {
+    let mut seen = HashSet::new();
+    for proposal in persist::list_memory_proposals(store)? {
+        let mut ids = proposal.memory_ids;
+        ids.sort_unstable();
+        seen.insert(ids);
+    }
+    Ok(seen)
+}
+
 fn unconfirmed(store: &Store) -> Result<Vec<MemoryItem>> {
     store.list_memories_filtered(None, Some(false), Some(MAX_UNCONFIRMED))
 }
 
 fn propose(cluster: &[&MemoryItem]) -> Option<MemoryProposal> {
-    let ids: Vec<i64> = cluster.iter().map(|item| item.id).collect();
+    let mut ids: Vec<i64> = cluster.iter().map(|item| item.id).collect();
+    ids.sort_unstable();
     let outside = cluster.iter().any(|item| item.outside || memory::is_outside(&item.source));
     let origin_tainted = outside || cluster.iter().any(|item| item.source == "outside" || item.source == "organism");
     let duplicate = cluster.windows(2).all(|pair| {

@@ -13,6 +13,9 @@ pub fn sessions(dir: &Path, since: i64) -> Vec<SessionFile> {
         if !kind.is_file() || entry.path().extension().is_none_or(|e| e != "json") {
             continue;
         }
+        if super::guard::secret(&entry.path()) {
+            continue;
+        }
         let Ok(meta) = entry.metadata() else { continue };
         let changed = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
         if changed < since {

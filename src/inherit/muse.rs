@@ -41,14 +41,22 @@ pub fn read_db(path: &Path, id: &str) -> Result<Option<Parsed>> {
     let root = path.parent().unwrap_or(path);
     let sessions = root.join("sessions");
     let mut found = None;
-    let mut stack = vec![sessions];
-    while let Some(dir) = stack.pop() {
+    let mut stack = vec![(sessions, 0usize)];
+    let mut left = super::MAX_ENTRIES;
+    while let Some((dir, depth)) = stack.pop() {
+        if depth > super::guard::MAX_DEPTH || left == 0 {
+            continue;
+        }
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for entry in entries.flatten() {
+            if left == 0 {
+                break;
+            }
+            left -= 1;
             let Ok(kind) = entry.file_type() else { continue };
             if kind.is_dir() {
-                if entry.file_name() != "subagent" {
-                    stack.push(entry.path());
+                if entry.file_name() != "subagent" && depth < super::guard::MAX_DEPTH {
+                    stack.push((entry.path(), depth + 1));
                 }
             } else if kind.is_file() && entry.file_name() == "session.jsonl" && entry.path().parent().and_then(|p| p.file_name()).is_some_and(|n| n == id) {
                 found = Some(entry.path());

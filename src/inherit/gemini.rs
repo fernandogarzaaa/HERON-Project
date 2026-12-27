@@ -58,7 +58,7 @@ fn jsonl(path: &Path) -> Result<Option<Parsed>> {
 fn start(doc: &Value, path: &Path) -> Parsed {
     let mut out = Parsed { id: s(doc, "sessionId").into(), title: s(doc, "summary").trim().into(), ..Default::default() };
     if let Some(root) = path.parent().and_then(Path::parent).map(|p| p.join(".project_root")) {
-        if let Ok(cwd) = std::fs::read_to_string(root) {
+        if let Ok(cwd) = read::text_file(&root) {
             out.cwd = cwd.trim().into();
         }
     }

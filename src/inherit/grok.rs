@@ -8,12 +8,12 @@ use serde_json::Value;
 use std::path::Path;
 
 pub fn sessions(root: &Path, since: i64) -> Vec<SessionFile> {
-    if root.file_name().is_some_and(|n| n == "data.sqlite") || root.extension().is_some_and(|e| e == "sqlite") {
+    if super::guard::regular_file(root) && (root.file_name().is_some_and(|n| n == "data.sqlite") || root.extension().is_some_and(|e| e == "sqlite")) {
         return super::cursor::sessions(root, since).unwrap_or_default();
     }
     let home = if root.join("sessions").is_dir() || root.join("agent-host-daemon").is_dir() { root.to_path_buf() } else { root.parent().unwrap_or(root).to_path_buf() };
     let host = home.join("agent-host-daemon").join("data.sqlite");
-    let mut out = if host.is_file() { super::cursor::sessions(&host, since).unwrap_or_default() } else { vec![] };
+    let mut out = if super::guard::regular_file(&host) { super::cursor::sessions(&host, since).unwrap_or_default() } else { vec![] };
     let root = if root.join("sessions").is_dir() { root.join("sessions") } else { root.to_path_buf() };
     let mut left = MAX_ENTRIES;
     let Ok(groups) = std::fs::read_dir(&root) else { return out };
@@ -37,16 +37,12 @@ pub fn sessions(root: &Path, since: i64) -> Vec<SessionFile> {
                 continue;
             }
             let dir = session.path();
-            let marker = ["updates.jsonl", "summary.json", "chat_history.jsonl"].into_iter().map(|n| dir.join(n)).find(|p| p.is_file());
+            let marker = ["updates.jsonl", "summary.json", "chat_history.jsonl"].into_iter().map(|n| dir.join(n)).find(|p| super::guard::regular_file(p) && !super::guard::secret(p));
             let Some(marker) = marker else { continue };
-            let Ok(meta) = std::fs::symlink_metadata(&marker) else { continue };
-            if !meta.is_file() {
-                continue;
-            }
-            let changed = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+            let Some((changed, size)) = super::guard::stamp(&marker) else { continue };
             if changed >= since {
                 let id = session.file_name().to_string_lossy().into_owned();
-                out.push(SessionFile { path: dir, session: id, changed, size: meta.len() });
+                out.push(SessionFile { path: dir, session: id, changed, size });
             }
         }
     }
@@ -61,7 +57,7 @@ pub fn read(dir: &Path, session: &str) -> Result<Option<Parsed>> {
     if dir.extension().is_some_and(|e| e == "sqlite") {
         return super::cursor::read(dir, session);
     }
-    anyhow::ensure!(std::fs::symlink_metadata(dir)?.is_dir(), "not a folder");
+    anyhow::ensure!(super::guard::regular_dir(dir), "not a folder");
     let mut out = Parsed::default();
     if let Ok(summary) = read::json_file(&dir.join("summary.json")) {
         let info = &summary["info"];
@@ -81,13 +77,13 @@ pub fn read(dir: &Path, session: &str) -> Result<Option<Parsed>> {
     }
     if out.cwd.is_empty() {
         if let Some(group) = dir.parent() {
-            if let Ok(cwd) = std::fs::read_to_string(group.join(".cwd")) {
+            if let Ok(cwd) = read::text_file(&group.join(".cwd")) {
                 out.cwd = cwd.trim().into();
             }
         }
     }
-    let log = if dir.join("updates.jsonl").is_file() { dir.join("updates.jsonl") } else { dir.join("chat_history.jsonl") };
-    if log.is_file() {
+    let log = if super::guard::regular_file(&dir.join("updates.jsonl")) { dir.join("updates.jsonl") } else { dir.join("chat_history.jsonl") };
+    if super::guard::regular_file(&log) {
         conversation(&mut out, &log)?;
     }
     Ok(Some(out))

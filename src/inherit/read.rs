@@ -91,12 +91,25 @@ pub fn finish(found: Option<Parsed>) -> Result<Option<Parsed>> {
     if out.id.is_empty() || (out.first_request.is_none() && out.summary.is_empty()) {
         return Ok(None);
     }
+    redact_parsed(&mut out);
     if out.title.is_empty() {
         let first = out.first_request.as_ref().map(|t| t.text.as_str()).unwrap_or("");
         out.title = first.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("Summarized session").to_string();
     }
-    out.title = crate::util::preview(&crate::util::redact_secrets(&out.title), 100);
+    out.title = crate::util::preview(&super::redact::text(&out.title), 100);
     Ok(Some(out))
+}
+
+fn redact_parsed(out: &mut Parsed) {
+    out.title = super::redact::text(&out.title);
+    out.summary = super::redact::text(&out.summary);
+    out.cwd = super::redact::text(&out.cwd);
+    if let Some(first) = out.first_request.as_mut() {
+        first.text = super::redact::text(&first.text);
+    }
+    for turn in &mut out.turns {
+        turn.text = super::redact::text(&turn.text);
+    }
 }
 
 /// Read a Codex or Claude Code JSON Lines file.
@@ -111,7 +124,7 @@ pub fn jsonl(path: &Path, format: Format) -> Result<Option<Parsed>> {
 }
 
 pub fn lines(path: &Path) -> Result<Lines<impl BufRead>> {
-    anyhow::ensure!(std::fs::symlink_metadata(path)?.is_file(), "not a file");
+    super::guard::openable(path)?;
     let file = std::fs::File::open(path)?;
     let raw: Box<dyn Read> = if path.extension().is_some_and(|e| e == "zst") { Box::new(ruzstd::decoding::StreamingDecoder::new(BufReader::new(file))?) } else { Box::new(file) };
     Ok(Lines { from: BufReader::with_capacity(256 * 1024, raw.take(MAX_FILE)), buf: vec![] })
@@ -119,20 +132,17 @@ pub fn lines(path: &Path) -> Result<Lines<impl BufRead>> {
 
 /// One JSON value, read whole. A larger file is left out. Links are not followed.
 pub fn json_file(path: &Path) -> Result<Value> {
-    anyhow::ensure!(std::fs::symlink_metadata(path)?.is_file(), "not a file");
-    let mut raw = vec![];
-    std::fs::File::open(path)?.take(MAX_JSON + 1).read_to_end(&mut raw)?;
-    anyhow::ensure!(raw.len() as u64 <= MAX_JSON, "too large");
-    Ok(serde_json::from_slice(&raw)?)
+    Ok(serde_json::from_slice(&super::guard::bytes(path)?)?)
 }
 
 /// Bytes of a file, with the same size cap as a JSON session.
 pub fn bytes(path: &Path) -> Result<Vec<u8>> {
-    anyhow::ensure!(std::fs::symlink_metadata(path)?.is_file(), "not a file");
-    let mut raw = vec![];
-    std::fs::File::open(path)?.take(MAX_JSON + 1).read_to_end(&mut raw)?;
-    anyhow::ensure!(raw.len() as u64 <= MAX_JSON, "too large");
-    Ok(raw)
+    super::guard::bytes(path)
+}
+
+/// Text of a regular session file, with the shared size cap. Links are not followed.
+pub fn text_file(path: &Path) -> Result<String> {
+    super::guard::text(path)
 }
 
 /// Text of Gemini-style content: a string, a `{text}` part, or a list of those.
@@ -150,8 +160,6 @@ pub fn safe_id(raw: &str) -> String {
     let id: String = raw.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
     id.trim_matches('_').chars().take(80).collect()
 }
-
-const MAX_JSON: u64 = 256 * 1024 * 1024;
 
 pub struct Lines<R> {
     from: R,

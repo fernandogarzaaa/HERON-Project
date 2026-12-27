@@ -15,16 +15,21 @@ mod desktop;
 pub mod directive;
 mod gemini;
 mod grok;
+mod guard;
+mod ingest;
 mod muse;
 mod opencode;
 mod qodo;
 mod read;
+mod redact;
 mod registry;
 pub mod route;
 mod sqlite;
 mod t3;
 mod windsurf;
 mod zed;
+
+pub use ingest::{run as ingest, Report as IngestReport};
 
 use crate::config::Config;
 use crate::util::now_ts;
@@ -228,6 +233,9 @@ pub(crate) fn walk(dir: &Path, source: &Source, since: i64) -> Vec<SessionFile> 
                 step(&entry.path(), level + 1, source, since, left, out);
             } else if kind.is_file() && level == source.depth {
                 let name = entry.file_name().to_string_lossy().into_owned();
+                if guard::secret(&entry.path()) {
+                    continue;
+                }
                 if !name.starts_with(&source.prefix) || (!source.suffixes.is_empty() && !source.suffixes.iter().any(|s| name.ends_with(s.as_str()))) {
                     continue;
                 }
@@ -287,7 +295,7 @@ pub fn brief(d: &Detail) -> String {
     if !summary.is_empty() {
         facts.push(format!("The tool's own summary of the earlier part:\n{summary}"));
     }
-    let record = crate::util::redact_secrets(&format!("{}\n\n{history}", facts.join("\n")));
+    let record = redact::text(&format!("{}\n\n{history}", facts.join("\n")));
     let (why, then) = if f.stop == Stop::Finished {
         ("I had a session in another AI tool and want to go on with it here.", "Ask me what comes next. Don't start on anything yet.")
     } else {
