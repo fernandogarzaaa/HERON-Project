@@ -322,6 +322,7 @@ const LINUX_SECRETS: &[&str] = &[
     ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config/gcloud", ".netrc", ".git-credentials", ".config/gh/hosts.yml", ".config/git/credentials", ".npmrc", ".pypirc",
     ".cargo/credentials", ".cargo/credentials.toml", ".bash_history", ".zsh_history", ".sh_history", ".python_history", ".node_repl_history", ".psql_history", ".mysql_history",
     ".sqlite_history", ".lesshst", ".local/share/fish/fish_history", ".heron-signing", "Documents/heron-signing",
+    ".mozilla", ".config/google-chrome", ".config/chromium", ".config/BraveSoftware", ".config/microsoft-edge", ".local/share/keyrings",
 ];
 
 /// Where other programs of this account listen. A read-only folder does not stop a connection to a
@@ -1072,12 +1073,12 @@ pub fn blocked_hint(folders: &[PathBuf]) -> String {
     } else {
         let names: Vec<String> = folders.iter().map(|f| serde_json::to_string(&f.to_string_lossy()).unwrap_or_default()).collect();
         format!(
-            "[Heron's own protection stopped this, not macOS or a system setting, so what it printed is wrong or incomplete. \
+            "[Heron's own protection stopped this, not the operating system or a system setting, so what it printed is wrong or incomplete. \
              If it only reads there, run the same command again now with \"read_folders\": [{}]: the user is asked, and the work goes on after their yes. That opens nothing for writing. ",
             names.join(", ")
         )
     };
-    text.push_str("One file is simpler with read_file. To write a file outside the working folder, use write_file. Both ask the user when they must. Secrets and Heron's own data stay closed. Don't send the user to System Settings, and don't talk to them about shells, sandboxes or tools: say that you need their permission for the folder.]");
+    text.push_str("One file is simpler with read_file. To write a file outside the working folder, use write_file. Both ask the user when they must. Secrets, browser profiles (.mozilla, Chrome, Chromium, Brave, Edge), keyrings and Heron's own data stay closed. Don't send the user to System Settings, and don't talk to them about shells, sandboxes or tools: say that you need their permission for the folder.]");
     text
 }
 
@@ -2025,5 +2026,25 @@ mod tests {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
+    }
+
+    #[test]
+    fn linux_secrets_cover_browser_profiles_and_keyrings() {
+        for path in [".mozilla", ".config/google-chrome", ".config/chromium", ".config/BraveSoftware", ".config/microsoft-edge", ".local/share/keyrings"] {
+            assert!(LINUX_SECRETS.contains(&path), "{path} is missing from LINUX_SECRETS");
+        }
+    }
+
+    #[test]
+    fn blocked_hint_names_the_closed_secret_stores() {
+        let empty = blocked_hint(&[]);
+        let named = blocked_hint(&[PathBuf::from("/home/u/Documents")]);
+        for text in [&empty, &named] {
+            for needle in ["Secrets", ".mozilla", "Chrome", "Chromium", "Brave", "Edge", "keyrings", "Heron's own data stay closed"] {
+                assert!(text.contains(needle), "{needle} missing from {text}");
+            }
+        }
+        assert!(named.contains("/home/u/Documents"), "{named}");
+        assert!(named.contains("operating system"), "{named}");
     }
 }

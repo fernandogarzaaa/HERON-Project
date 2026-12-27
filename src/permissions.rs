@@ -273,6 +273,8 @@ pub struct Policy {
     /// Unrestricted mode (see [`Policy::unbound`]). Only the app's live policy is ever given it. Every
     /// policy made for a channel, a phone, a room, a job or Heron's own work starts without.
     unrestricted: RwLock<bool>,
+    /// Unix time when unrestricted mode ends. 0 means no timed end (tests, or not yet stamped).
+    unrestricted_until: RwLock<i64>,
 }
 
 /// The four tools that read files. Their "always" answer is a folder grant, never the whole tool.
@@ -359,7 +361,7 @@ impl Narrowing {
 impl Policy {
     pub fn new(mode: Mode, allow: &[String], deny: &[String]) -> Self {
         let (rejected, kept): (Vec<String>, Vec<String>) = allow.iter().cloned().partition(|r| unloadable(r).is_some());
-        Policy { mode: RwLock::new(mode), allow: RwLock::new(compile(&kept)), deny: RwLock::new(compile(deny)), ask: RwLock::new(vec![]), rejected: RwLock::new(rejected), standing: vec![], review: RwLock::new(false), spoken: false, phone: false, unrestricted: RwLock::new(false) }
+        Policy { mode: RwLock::new(mode), allow: RwLock::new(compile(&kept)), deny: RwLock::new(compile(deny)), ask: RwLock::new(vec![]), rejected: RwLock::new(rejected), standing: vec![], review: RwLock::new(false), spoken: false, phone: false, unrestricted: RwLock::new(false), unrestricted_until: RwLock::new(0) }
     }
 
     /// The same policy, with ask rules loaded. An ask rule forces [`Verdict::Ask`] in every mode.
@@ -427,13 +429,26 @@ impl Policy {
         *self.review.write().unwrap() = on;
     }
 
-    /// Whether the owner has unrestricted mode on.
+    /// Whether the owner has unrestricted mode on, and its timed end has not passed.
     pub fn unrestricted(&self) -> bool {
-        *self.unrestricted.read().unwrap()
+        if !*self.unrestricted.read().unwrap() {
+            return false;
+        }
+        let until = *self.unrestricted_until.read().unwrap();
+        until == 0 || crate::util::now_ts() < until
     }
 
     pub fn set_unrestricted(&self, on: bool) {
         *self.unrestricted.write().unwrap() = on;
+    }
+
+    /// Stamp when unrestricted mode ends. 0 leaves it without a timed end.
+    pub fn set_unrestricted_until(&self, until: i64) {
+        *self.unrestricted_until.write().unwrap() = until;
+    }
+
+    pub fn unrestricted_until(&self) -> i64 {
+        *self.unrestricted_until.read().unwrap()
     }
 
     /// Whether this run is unrestricted: the owner turned the mode on, and this is a conversation they

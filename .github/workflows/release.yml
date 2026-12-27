@@ -9,6 +9,8 @@ on:
     tags: ["v*"]
 permissions:
   contents: read
+# Uncomment after the owner creates the GitHub Environment named `release`:
+# environment: release
 
 jobs:
   source:
@@ -33,7 +35,7 @@ jobs:
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "target=$target" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ steps.resolve.outputs.target }}
           fetch-depth: 0
@@ -102,7 +104,7 @@ jobs:
             [[ "$(sha256sum "$file")" == "$(grep -F "  $file" macos-build.txt)" ]] || { echo "::error::$file is not the file that was built"; exit 1; }
           done
           { echo "sha256<<END"; sha256sum Heron-macos-universal.dmg Heron-macos-universal.zip; echo END; } >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: macos
           path: |
@@ -114,15 +116,17 @@ jobs:
   macos:
     needs: [source, mac-files]
     runs-on: macos-latest
+    # Uncomment after the owner creates the GitHub Environment named `release`:
+    # environment: release
     outputs:
       # Sparkle (docs/designs/sparkle-updater.md).
       sparkle_signature: ${{ steps.sparkle.outputs.signature }}
       sparkle_public_key: ${{ steps.sparkle.outputs.public_key }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.source.outputs.target }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: macos
           path: dist
@@ -148,7 +152,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.source.outputs.target }}
           fetch-depth: 0
@@ -171,7 +175,7 @@ jobs:
     needs: source
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.source.outputs.target }}
       - run: rustup update stable && rustup default stable
@@ -184,7 +188,7 @@ jobs:
         run: |
           if (!(Test-Path "dist/Heron-windows-x64.zip")) { throw "Windows ZIP missing" }
           if (!(Test-Path "dist/Heron-Setup-windows-x64.exe")) { throw "Windows installer missing" }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows
           path: |
@@ -196,7 +200,7 @@ jobs:
     needs: source
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.source.outputs.target }}
       - run: rustup update stable && rustup default stable
@@ -205,7 +209,7 @@ jobs:
       - name: Linux installer smoke test
         run: bash tests/linux-install-smoke.sh
       - run: ./packaging/linux/build.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: linux
           path: dist/Heron-linux-x64.tar.gz
@@ -217,10 +221,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.source.outputs.target }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: release-files
           merge-multiple: true
@@ -280,10 +284,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.source.outputs.target }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: macos
           path: release-files
