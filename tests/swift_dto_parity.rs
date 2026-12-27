@@ -44,6 +44,8 @@ const CLIENT_ONLY: &[(&str, &str)] = &[
     ("CoreSettings", "connections"),
     ("CoreSettings", "awareness"),
     ("CoreSettings", "phoneConnected"),
+    // Filled from `unrestricted_mode.expires_at` or `remaining_secs`, not a CoreState JSON field of its own.
+    ("CoreState", "unrestrictedUntil"),
 ];
 
 /// Public structs in Models.swift that are not one JSON object.

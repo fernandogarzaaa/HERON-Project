@@ -51,7 +51,6 @@ public enum CoreWire {
         let heard = UnrestrictedHeard(mode: d.unrestrictedMode, unrestricted: d.unrestricted, until: d.unrestrictedUntil)
         state.unrestricted = heard.active
         state.unrestrictedUntil = heard.until
-        state.unrestrictedRemainingSecs = heard.remainingSecs
         return state
     }
 

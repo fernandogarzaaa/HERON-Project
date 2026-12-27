@@ -91,7 +91,10 @@ final class ModelDecodingTests: XCTestCase {
         let shaped = try CoreWire.state(Data(#"{"name":"Heron","version":"1","model":"m","mode":"ask","workspace":"/w","paused":false,"waiting":0,"unread":0,"memories":0,"onboarded":true,"risk_notice_accepted":true,"sandbox":"seatbelt","has_key":true,"unrestricted":true,"unrestricted_mode":{"active":true,"expires_at":1800003600,"remaining_secs":3600,"expired":false}}"#.utf8))
         XCTAssertTrue(shaped.unrestricted)
         XCTAssertEqual(shaped.unrestrictedUntil, Date(timeIntervalSince1970: 1_800_003_600))
-        XCTAssertEqual(shaped.unrestrictedRemainingSecs, 3600)
+
+        let remainingOnly = try CoreWire.state(Data(#"{"name":"Heron","version":"1","model":"m","mode":"ask","workspace":"/w","paused":false,"waiting":0,"unread":0,"memories":0,"onboarded":true,"risk_notice_accepted":true,"sandbox":"seatbelt","has_key":true,"unrestricted_mode":{"active":true,"expires_at":null,"remaining_secs":120,"expired":false}}"#.utf8))
+        XCTAssertTrue(remainingOnly.unrestricted)
+        XCTAssertNotNil(remainingOnly.unrestrictedUntil)
 
         let expired = try CoreWire.state(Data(#"{"name":"Heron","version":"1","model":"m","mode":"ask","workspace":"/w","paused":false,"waiting":0,"unread":0,"memories":0,"onboarded":true,"risk_notice_accepted":true,"sandbox":"seatbelt","has_key":true,"unrestricted":false,"unrestricted_mode":{"active":false,"expires_at":1,"remaining_secs":0,"expired":true}}"#.utf8))
         XCTAssertFalse(expired.unrestricted)

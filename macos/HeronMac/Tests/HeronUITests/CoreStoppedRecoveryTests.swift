@@ -45,8 +45,9 @@ final class CoreStoppedRecoveryTests: XCTestCase {
         try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 200)], ofItemAtPath: newer.path)
 
         let found = try XCTUnwrap(CoreStoppedRecovery.parse(details: "The pre-upgrade snapshot is missing, so this schema downgrade cannot go on.", defaultBackups: folder))
-        XCTAssertEqual(found.restoreCommand, "heron restore \(CoreStoppedRecovery.shellQuote(newer.path))")
-        XCTAssertEqual(found.backupsFolder, folder)
+        let resolved = newer.standardizedFileURL.resolvingSymlinksInPath()
+        XCTAssertEqual(found.restoreCommand, "heron restore \(CoreStoppedRecovery.shellQuote(resolved.path))")
+        XCTAssertEqual(found.backupsFolder.standardizedFileURL.resolvingSymlinksInPath(), folder.standardizedFileURL.resolvingSymlinksInPath())
         XCTAssertFalse(try XCTUnwrap(found.restoreCommand).contains("<"))
         XCTAssertFalse(try XCTUnwrap(found.restoreCommand).contains("heron-before-upgrade.db'"))
     }

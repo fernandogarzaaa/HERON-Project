@@ -39,15 +39,16 @@ public struct CoreStoppedRecovery: Equatable, Sendable {
 
     private static func command(in details: String, folder: URL) -> String? {
         if let path = concretePath(in: details) { return restore(path) }
-        if let snapshot = newestSnapshot(in: folder) { return restore(snapshot.path) }
+        if let snapshot = newestSnapshot(in: folder) {
+            return restore(snapshot.standardizedFileURL.resolvingSymlinksInPath().path)
+        }
         return nil
     }
 
-    /// A real file path named after `heron restore`, or a `.db` path in the details. Placeholders and a bare `heron restore` are not concrete.
+    /// A snapshot path named right after `heron restore`. The live `heron.db` and `<...>` placeholders are not accepted.
     private static func concretePath(in details: String) -> String? {
         if let named = firstMatch(details, #"`heron restore\s+([^`]+)`"#), let path = concrete(named) { return path }
         if let named = firstMatch(details, #"heron restore\s+("[^"]+"|'[^']+'|\S+)"#), let path = concrete(named) { return path }
-        if let file = firstMatch(details, #"((?:/|~)[^\s`"'<>]+\.db)"#) { return (file as NSString).expandingTildeInPath }
         return nil
     }
 
@@ -57,8 +58,12 @@ public struct CoreStoppedRecovery: Equatable, Sendable {
             path = String(path.dropFirst().dropLast())
         }
         guard !path.isEmpty, !path.contains("<"), !path.contains(">") else { return nil }
-        guard path.hasPrefix("/") || path.hasPrefix("~") || path.hasSuffix(".db") else { return nil }
-        return (path as NSString).expandingTildeInPath
+        let expanded = (path as NSString).expandingTildeInPath
+        let name = (expanded as NSString).lastPathComponent
+        let inBackups = expanded.contains("/backups/")
+        let snapshot = name.hasPrefix("heron-before-upgrade-") && name.hasSuffix(".db")
+        guard snapshot || (inBackups && name.hasSuffix(".db") && name != "heron.db") else { return nil }
+        return expanded
     }
 
     private static func restore(_ path: String) -> String {

@@ -275,6 +275,7 @@ struct CoreStoppedCard: View {
     let details: String
     let onRestart: () -> Void
     @Environment(\.heronTheme) private var theme
+    @Environment(\.heronURLOpener) private var opener
     @State private var folderProblem: String?
 
     var body: some View {
@@ -319,9 +320,9 @@ struct CoreStoppedCard: View {
     /// Opens the backups folder, or Heron's data folder when that folder is not there yet. Nil when one of them opened.
     private func openBackups(_ folder: URL) -> String? {
         let files = FileManager.default
-        if files.fileExists(atPath: folder.path), NSWorkspace.shared.open(folder) { return nil }
+        if files.fileExists(atPath: folder.path), opener.open(folder) { return nil }
         let home = folder.deletingLastPathComponent()
-        if files.fileExists(atPath: home.path), NSWorkspace.shared.open(home) { return nil }
+        if files.fileExists(atPath: home.path), opener.open(home) { return nil }
         return "The backups folder could not be opened. It is at \(folder.path)."
     }
 }
