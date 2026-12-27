@@ -229,16 +229,14 @@ fn internal(err: anyhow::Error) -> GateFailure {
     GateFailure { status: 400, message: format!("{err:#}") }
 }
 
-/// The copy from before this upgrade, if `heron.db` is already on disk. An existing snapshot is
-/// reused; otherwise one is saved beside the database. An in-memory store, or a home with no
-/// database yet, leaves the path empty and rollback looks again.
+/// A fresh copy of `heron.db` from just before this upgrade, saved in `backups/`. An older
+/// `heron-before-upgrade-from-v{schema}-*.db` is left where it is: reusing it would drop rows
+/// written since that earlier copy. An in-memory store, or a home with no database yet, leaves
+/// the path empty and rollback looks again.
 fn snapshot_before_upgrade(store: &Store, paths: &EvolutionPaths, schema: i64) -> String {
     let db = paths.home.join("heron.db");
     if !db.exists() {
         return String::new();
-    }
-    if let Some(found) = crate::store::find_pre_upgrade_snapshot(&db, schema) {
-        return found.display().to_string();
     }
     let dir = crate::store::backup_dir(&db);
     if std::fs::create_dir_all(&dir).is_err() {
@@ -583,5 +581,46 @@ mod tests {
         assert_eq!(outcome, Some(crate::evolution::health::BootOutcome::RolledBack { reason: "store damaged".into() }));
         assert_eq!(std::fs::read(paths.bundle.join("Contents/marker")).unwrap(), b"old");
         assert_eq!(crate::evolution::persist::get_candidate(&store, &candidate.id).unwrap().unwrap().status, CandidateStatus::RolledBack);
+    }
+
+    #[test]
+    fn a_fresh_pre_upgrade_snapshot_is_taken_even_when_an_older_one_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let db = home.join("heron.db");
+        let schema = crate::store::SCHEMA_VERSION;
+        let store = Store::open(&db).unwrap();
+        store.add_task("Older row", "", 2, None).unwrap();
+        let backups = crate::store::backup_dir(&db);
+        std::fs::create_dir_all(&backups).unwrap();
+        let older = backups.join(format!("heron-before-upgrade-from-v{schema}-20200101-000000.db"));
+        store.backup(Some(&older)).unwrap();
+        store.add_task("Newer row", "", 2, None).unwrap();
+
+        let paths = EvolutionPaths { home: home.clone(), repo: dir.path().join("repo"), bundle: home.join("evolution/current/Heron.app") };
+        let taken = snapshot_before_upgrade(&store, &paths, schema);
+        assert!(!taken.is_empty(), "a snapshot path is recorded");
+        assert_ne!(taken, older.display().to_string(), "the older snapshot is not reused");
+        assert!(older.exists(), "the older snapshot is left in place");
+        let fresh = Path::new(&taken);
+        assert!(fresh.exists());
+        assert!(fresh.file_name().unwrap().to_string_lossy().starts_with(&format!("heron-before-upgrade-from-v{schema}-")));
+        let titles: Vec<String> = crate::store::Store::peek(fresh, |conn| {
+            let mut st = conn.prepare("SELECT title FROM tasks ORDER BY id")?;
+            let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(titles, ["Older row", "Newer row"]);
+        let older_titles: Vec<String> = crate::store::Store::peek(&older, |conn| {
+            let mut st = conn.prepare("SELECT title FROM tasks ORDER BY id")?;
+            let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(older_titles, ["Older row"]);
     }
 }

@@ -102,10 +102,13 @@ pub fn read_sentinel(path: &Path) -> Result<Option<PendingUpgrade>> {
 /// started. When an earlier start of it was marked and never finished, put the version before back now,
 /// because this one may stop at the same place. Says whether it did.
 pub fn note_start(paths: &EvolutionPaths) -> Result<bool> {
-    let Some(mut pending) = read_sentinel(&paths.sentinel())? else { return Ok(false) };
+    Ok(note_start_detailed(paths)?.0)
+}
+
+fn note_start_detailed(paths: &EvolutionPaths) -> Result<(bool, Option<String>)> {
+    let Some(mut pending) = read_sentinel(&paths.sentinel())? else { return Ok((false, None)) };
     if pending.restored {
-        restore_db_for_previous(paths, &pending)?;
-        return Ok(false);
+        return Ok((false, restore_db_for_previous(paths, &pending)?));
     }
     let known = Path::new(&pending.known_good);
     let put_back = pending.boot_attempted && known.exists();
@@ -113,14 +116,13 @@ pub fn note_start(paths: &EvolutionPaths) -> Result<bool> {
         super::apply::restore_known_good(known, Path::new(&pending.previous_bundle))?;
         pending.restored = true;
         write_sentinel(&paths.sentinel(), &pending)?;
-        restore_db_for_previous(paths, &pending)?;
-        return Ok(true);
+        return Ok((true, restore_db_for_previous(paths, &pending)?));
     } else if !pending.boot_attempted {
         pending.boot_attempted = true;
         pending.attempt_pid = Some(std::process::id());
     }
     write_sentinel(&paths.sentinel(), &pending)?;
-    Ok(put_back)
+    Ok((put_back, None))
 }
 
 /// `note_start` for this home, unless another Heron is running on it: that one may be starting now.
@@ -133,48 +135,15 @@ pub fn note_start_on_boot(cfg: &crate::config::Config) {
     if lock.try_lock().is_err() {
         return;
     }
-    match note_start(&paths) {
-        Ok(true) => {
-            let extra = restored_db_log(&paths);
+    match note_start_detailed(&paths) {
+        Ok((true, note)) => {
+            let extra = note.map(|note| format!(" {note}")).unwrap_or_default();
             eprintln!("heron: the new version did not finish starting, so the version before is in place again. Quit Heron and open it again.{extra}");
         }
-        Ok(false) => {
-            let extra = restored_db_log(&paths);
-            if !extra.is_empty() {
-                eprintln!("heron:{extra}");
-            }
-        }
+        Ok((false, Some(note))) => eprintln!("heron: {note}"),
+        Ok((false, None)) => {}
         Err(err) => eprintln!("heron: the start of the new version could not be noted: {err:#}"),
     }
-}
-
-fn restored_db_log(paths: &EvolutionPaths) -> String {
-    let Ok(Some(pending)) = read_sentinel(&paths.sentinel()) else { return String::new() };
-    if pending.previous_schema_version <= 0 {
-        return String::new();
-    }
-    let db = paths.home.join("heron.db");
-    let Ok(Some(found)) = crate::store::peek_user_version(&db) else { return String::new() };
-    if found != pending.previous_schema_version {
-        return String::new();
-    }
-    let Some(kept) = newest_before_restore(&db) else { return String::new() };
-    format!(" The database was restored to schema {}. The newer database was kept at {}.", pending.previous_schema_version, kept.display())
-}
-
-fn newest_before_restore(db: &Path) -> Option<std::path::PathBuf> {
-    let dir = crate::store::backup_dir(db);
-    let mut copies: Vec<(std::time::SystemTime, std::path::PathBuf)> = std::fs::read_dir(dir)
-        .ok()?
-        .filter_map(|entry| entry.ok())
-        .filter(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            name.starts_with("heron-before-restore-") && name.ends_with(".db")
-        })
-        .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
-        .collect();
-    copies.sort();
-    copies.pop().map(|(_, path)| path)
 }
 
 pub fn reconcile(paths: &EvolutionPaths, store: &Store, probe: &dyn HealthProbe, now: i64) -> Result<Option<BootOutcome>> {
