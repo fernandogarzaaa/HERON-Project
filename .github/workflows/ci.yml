@@ -25,7 +25,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+          # Full history so `git diff base...head` can see both SHAs. A numeric 0 is
+          # falsy in Actions expressions, so this cannot be gated with `&& 0 || 1`.
+          fetch-depth: 0
       - id: paths
         name: Changed paths
         env:
