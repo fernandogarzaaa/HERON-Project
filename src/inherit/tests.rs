@@ -8,7 +8,7 @@ fn setup() -> (tempfile::TempDir, Config) {
     cfg.inherit.enabled = true;
     std::fs::create_dir_all(&cfg.home).unwrap();
     let root = |n: &str| dir.path().join(n).to_string_lossy().into_owned();
-    let changes = format!("[[source]]\nid = \"codex\"\nroots = [{:?}]\n[[source]]\nid = \"claude\"\nroots = [{:?}]\n", root("codex"), root("claude"));
+    let changes: String = ["codex", "claude", "claude-desktop", "opencode", "kilo", "cline", "cline-db", "muse", "muse-index", "cursor", "cursor-ide", "grok", "copilot-chat", "copilot-empty", "t3", "qodo", "axiom", "gemini", "aider", "windsurf", "continue", "zed", "copilot"].map(|id| format!("[[source]]\nid = {id:?}\nroots = [{:?}]\n", root(id))).concat();
     std::fs::write(cfg.home.join(directive::OVERRIDE_FILE), changes).unwrap();
     (dir, cfg)
 }
@@ -267,4 +267,432 @@ fn a_summarized_session_keeps_its_summary() {
     let text = brief(&find(&cfg, "claude:c1").unwrap().unwrap());
     assert!(text.contains("We chose SQLite") && text.contains("Start on it") && text.contains("Ask me what comes next"), "{text}");
     assert!(!crate::util::without_untrusted(&text).contains("SQLite"), "the summary is quoted too");
+}
+
+// ---------------- OpenCode and Kilo Code ----------------
+
+/// The tables OpenCode 1.19.6 and Kilo Code 7.11.3 make, with the columns that are read.
+fn opencode_db(dir: &tempfile::TempDir, below: &str) -> rusqlite::Connection {
+    let path = dir.path().join(below);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE session (id text PRIMARY KEY, parent_id text, directory text NOT NULL, title text NOT NULL, revert text, time_updated integer NOT NULL, time_archived integer);
+         CREATE TABLE message (id text PRIMARY KEY, session_id text NOT NULL, time_updated integer NOT NULL, data text NOT NULL);
+         CREATE TABLE part (id text PRIMARY KEY, message_id text NOT NULL, session_id text NOT NULL, time_updated integer NOT NULL, data text NOT NULL);",
+    )
+    .unwrap();
+    db
+}
+
+fn opencode_session(db: &rusqlite::Connection, id: &str, title: &str, messages: &[(Value, Vec<Value>)]) {
+    let now = now_ts() * 1000;
+    db.execute("INSERT INTO session VALUES (?1, NULL, '/work/shop', ?2, NULL, ?3, NULL)", (id, title, now)).unwrap();
+    for (i, (message, parts)) in messages.iter().enumerate() {
+        let mid = format!("msg_{id}_{i:03}");
+        db.execute("INSERT INTO message VALUES (?1, ?2, ?3, ?4)", (&mid, id, now, message.to_string())).unwrap();
+        for (j, part) in parts.iter().enumerate() {
+            db.execute("INSERT INTO part VALUES (?1, ?2, ?3, ?4, ?5)", (format!("prt_{id}_{i:03}_{j:03}"), &mid, id, now, part.to_string())).unwrap();
+        }
+    }
+}
+
+fn oc_asks(text: &str) -> (Value, Vec<Value>) {
+    (json!({"role": "user", "time": {"created": 1_798_207_301_032_i64}, "summary": {"diffs": []}}), vec![json!({"type": "text", "text": text})])
+}
+/// `with` holds what the end of the turn adds: `finish`, `error` or `summary`.
+fn oc_says(text: &str, with: Value) -> (Value, Vec<Value>) {
+    let mut message = json!({"role": "assistant", "modelID": "gpt-6", "providerID": "openai", "time": {"created": 1_798_207_301_000_i64, "completed": 1_798_207_302_000_i64}});
+    message.as_object_mut().unwrap().extend(with.as_object().unwrap().clone());
+    (message, vec![json!({"type": "step-start", "snapshot": "c5"}), json!({"type": "text", "text": text})])
+}
+fn oc_error(name: &str, data: Value) -> (Value, Vec<Value>) {
+    oc_says("", json!({"error": {"name": name, "data": data}}))
+}
+
+#[test]
+fn opencode_and_kilo_sessions_are_read_from_their_database() {
+    let (dir, cfg) = setup();
+    for (id, below) in [("opencode", "opencode/opencode.db"), ("kilo", "kilo/kilo.db")] {
+        let db = opencode_db(&dir, below);
+        let mut works = oc_says("On it.", json!({"finish": "tool-calls"}));
+        works.1.push(json!({"type": "tool", "tool": "write", "state": {"status": "completed", "input": {"filePath": "src/cart.rs", "content": "x"}}}));
+        works.1.push(json!({"type": "tool", "tool": "edit", "state": {"status": "error", "input": {"filePath": "src/refused.rs"}}}));
+        works.1.push(json!({"type": "patch", "files": ["/work/shop/src/page.rs"]}));
+        let mut asks = oc_asks("Add a cart page");
+        asks.1.push(json!({"type": "text", "text": "Called the Read tool", "synthetic": true}));
+        opencode_session(&db, "ses_one", "New session - 2026-12-25T14:01:54.114Z", &[asks, works, oc_error("APIError", json!({"message": "You've hit your usage limit.", "statusCode": 429, "responseHeaders": {"retry-after": "600"}}))]);
+        drop(db);
+        let f = list(&cfg).unwrap().into_iter().find(|f| f.key == format!("{id}:ses_one")).unwrap();
+        assert_eq!((f.title.as_str(), f.folder.as_str(), f.model.as_str(), f.provider), ("Add a cart page", "/work/shop", "gpt-6", "openai"));
+        assert_eq!(f.stop, Stop::Limited { resets_at: Some(1_798_207_902), detail: "You've hit your usage limit.".into() });
+        let d = find(&cfg, &f.key).unwrap().unwrap();
+        assert_eq!(d.parsed.files.iter().map(|p| p.replace('\\', "/")).collect::<Vec<_>>(), ["/work/shop/src/cart.rs", "/work/shop/src/page.rs"]);
+        let turns: Vec<_> = d.parsed.turns.iter().map(|t| (t.user, t.text.as_str(), t.at.as_str())).collect();
+        assert_eq!(turns, [(true, "Add a cart page", "2026-12-25T14:01:41Z"), (false, "On it.", "2026-12-25T14:01:41Z")]);
+    }
+}
+
+#[test]
+fn how_an_opencode_session_ended() {
+    let (dir, cfg) = setup();
+    let db = opencode_db(&dir, "opencode/opencode.db");
+    let failed = |m: &str| Stop::Failed { detail: m.into() };
+    let cases = [
+        ("done", oc_says("Done.", json!({"finish": "stop"})), Stop::Finished),
+        ("long", oc_says("Done", json!({"finish": "length"})), Stop::Finished),
+        ("refused", oc_says("", json!({"finish": "content-filter"})), Stop::Refused),
+        ("filtered", oc_error("ContentFilterError", json!({"message": "no"})), Stop::Refused),
+        ("aborted", oc_error("MessageAbortedError", json!({"message": "Aborted"})), Stop::Interrupted),
+        ("broken", oc_error("APIError", json!({"message": "bad request here", "statusCode": 400})), failed("bad request here")),
+        ("nameless", oc_error("UnknownError", json!({})), failed("UnknownError")),
+        ("credit", oc_error("APIError", json!({"message": "Payment required", "statusCode": 402})), Stop::Limited { resets_at: None, detail: "Payment required".into() }),
+        ("quota", oc_error("UnknownError", json!({"message": "You exceeded your current quota"})), Stop::Limited { resets_at: None, detail: "You exceeded your current quota".into() }),
+        ("open", oc_says("Reading", json!({})), Stop::Running),
+        ("asked", oc_asks("and one more thing"), Stop::Running),
+    ];
+    for (id, last, _) in &cases {
+        opencode_session(&db, id, "T", &[oc_asks("Add a cart page"), last.clone()]);
+    }
+    let all = list(&cfg).unwrap();
+    for (id, _, stop) in &cases {
+        assert_eq!(all.iter().find(|f| f.key == format!("opencode:{id}")).unwrap().stop, *stop, "{id}");
+    }
+    // The end of a turn touches the message alone, and is still seen.
+    db.execute("UPDATE message SET data = json_set(data, '$.finish', 'stop'), time_updated = time_updated + 5 WHERE session_id = 'open'", []).unwrap();
+    assert_eq!(list(&cfg).unwrap().iter().find(|f| f.key == "opencode:open").unwrap().stop, Stop::Finished);
+}
+
+#[test]
+fn an_opencode_session_keeps_its_summary_and_drops_what_was_undone() {
+    let (dir, cfg) = setup();
+    let db = opencode_db(&dir, "opencode/opencode.db");
+    let done = || oc_says("Done.", json!({"finish": "stop"}));
+    let compacts = (json!({"role": "user"}), vec![json!({"type": "compaction", "auto": false})]);
+    opencode_session(&db, "sum", "T", &[oc_asks("one"), done(), compacts, oc_says("The cart page is built.", json!({"summary": true, "finish": "stop"}))]);
+    opencode_session(&db, "undo", "T", &[oc_asks("one"), done(), oc_asks("two"), oc_error("MessageAbortedError", json!({}))]);
+    db.execute("UPDATE session SET revert = '{\"messageID\":\"msg_undo_002\"}' WHERE id = 'undo'", []).unwrap();
+    let get = |key: &str| find(&cfg, key).unwrap().unwrap();
+    let sum = get("opencode:sum");
+    assert_eq!((sum.parsed.summary.as_str(), sum.parsed.turns.len(), &sum.found.stop), ("The cart page is built.", 2, &Stop::Finished));
+    let undo = get("opencode:undo");
+    assert_eq!((undo.parsed.turns.len(), &undo.found.stop), (2, &Stop::Finished));
+}
+
+#[test]
+fn an_opencode_database_is_left_as_it_was() {
+    let (dir, cfg) = setup();
+    let folder = dir.path().join("opencode");
+    let db = opencode_db(&dir, "opencode/opencode.db");
+    db.pragma_update(None, "journal_mode", "WAL").unwrap();
+    opencode_session(&db, "main", "T", &[oc_asks("one")]);
+    opencode_session(&db, "sub", "T", &[oc_asks("one")]);
+    opencode_session(&db, "gone", "T", &[oc_asks("one")]);
+    opencode_session(&db, "herons", "T", &[oc_asks("one")]);
+    db.execute_batch("UPDATE session SET parent_id = 'main' WHERE id = 'sub'; UPDATE session SET time_archived = 1 WHERE id = 'gone'; UPDATE session SET directory = '/tmp/heron-cli-x' WHERE id = 'herons'").unwrap();
+    // While the tool is open, what is only in its log is read too.
+    assert_eq!(only(&cfg).key, "opencode:main");
+    drop(db);
+    let names = || {
+        let mut all: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        all.sort();
+        all
+    };
+    let before = std::fs::read(folder.join("opencode.db")).unwrap();
+    assert_eq!(names(), ["opencode.db"]);
+    assert_eq!(only(&cfg).key, "opencode:main");
+    assert_eq!(names(), ["opencode.db"], "no side files are made");
+    assert!(std::fs::read(folder.join("opencode.db")).unwrap() == before);
+    // Another version's tables, or no database at all, hide nothing else.
+    std::fs::write(folder.join("opencode.db"), "not a database").unwrap();
+    assert_eq!(list(&cfg).unwrap().len(), 0);
+}
+
+// ---------------- Cline ----------------
+
+/// The two files Cline 3.0.77 keeps for a session.
+fn write_cline(dir: &tempfile::TempDir, id: &str, status: &str, interactive: bool, messages: Value) -> PathBuf {
+    let folder = dir.path().join("cline/sessions").join(id);
+    std::fs::create_dir_all(&folder).unwrap();
+    let run = json!({"version": 1, "session_id": id, "status": status, "interactive": interactive, "provider": "anthropic", "model": "claude-opus", "cwd": "/work/shop", "prompt": "Add a cart page", "started_at": "2026-12-25T14:07:59Z", "metadata": {"git": {"branch": "main"}, "title": "Cart page"}});
+    std::fs::write(folder.join(format!("{id}.json")), run.to_string()).unwrap();
+    let path = folder.join(format!("{id}.messages.json"));
+    std::fs::write(&path, json!({"version": 1, "agent": "lead", "sessionId": id, "messages": messages}).to_string()).unwrap();
+    path
+}
+fn cl(role: &str, block: Value, about: Value) -> Value {
+    json!({"id": "m", "role": role, "content": [block], "ts": 1_798_207_301_032_i64, "metadata": about})
+}
+fn cl_text(role: &str, text: &str) -> Value {
+    cl(role, json!({"type": "text", "text": text}), json!({}))
+}
+fn cl_asks() -> Value {
+    cl_text("user", "<user_input mode=\"act\">Add a cart page</user_input>")
+}
+fn cl_error(text: &str) -> Value {
+    cl("assistant", json!({"type": "text", "text": text}), json!({"displayOnly": true, "displayRole": "error"}))
+}
+
+#[test]
+fn a_cline_session_is_read_from_its_two_files() {
+    let (dir, cfg) = setup();
+    let edits = cl("assistant", json!({"type": "tool_use", "id": "1", "name": "editor", "input": {"path": "/work/shop/cart.rs"}}), json!({}));
+    let result = cl("user", json!({"type": "tool_result", "tool_use_id": "1", "content": "ok"}), json!({}));
+    let submits = cl("assistant", json!({"type": "tool_use", "id": "2", "name": "submit_and_exit", "input": {"summary": "The page is there."}}), json!({}));
+    write_cline(&dir, "1798207747279_qy5qz", "completed", false, json!([cl_asks(), cl_text("user", "[SYSTEM] This run is not complete until you call a tool."), edits, result.clone(), submits, result]));
+    let f = only(&cfg);
+    assert_eq!((f.key.as_str(), f.title.as_str(), f.folder.as_str(), f.branch.as_str(), f.provider, &f.stop), ("cline:1798207747279_qy5qz", "Cart page", "/work/shop", "main", "anthropic", &Stop::Finished));
+    let d = find(&cfg, &f.key).unwrap().unwrap();
+    assert_eq!(d.parsed.files.len(), 1);
+    assert_eq!(d.parsed.turns.iter().map(|t| (t.user, t.text.as_str())).collect::<Vec<_>>(), [(true, "Add a cart page"), (false, "The page is there.")]);
+}
+
+#[test]
+fn how_a_cline_session_ended() {
+    let (dir, cfg) = setup();
+    let says = || cl_text("assistant", "Done.");
+    let quota = "You exceeded your current quota, please check your plan and billing details.";
+    let cases = [
+        ("answered", "running", true, json!([cl_asks(), says()]), Stop::Finished),
+        ("closed", "cancelled", true, json!([cl_asks(), says()]), Stop::Finished),
+        ("killed", "cancelled", false, json!([cl_asks(), says()]), Stop::Interrupted),
+        ("working", "running", true, json!([cl_asks()]), Stop::Running),
+        ("stopped", "cancelled", true, json!([cl_asks()]), Stop::Interrupted),
+        ("early", "failed", false, json!([]), Stop::Interrupted),
+        ("limit", "failed", false, json!([cl_asks(), cl_error(quota)]), Stop::Limited { resets_at: None, detail: quota.into() }),
+        ("error", "failed", false, json!([cl_asks(), cl_error("bad request here")]), Stop::Failed { detail: "bad request here".into() }),
+        ("retried", "completed", true, json!([cl_asks(), cl_error("bad request here"), cl_asks(), says()]), Stop::Finished),
+    ];
+    for (id, status, interactive, messages, _) in &cases {
+        write_cline(&dir, id, status, *interactive, messages.clone());
+    }
+    let sub = write_cline(&dir, "helper", "completed", false, json!([cl_asks(), says()]));
+    std::fs::write(&sub, std::fs::read_to_string(&sub).unwrap().replace("\"lead\"", "\"reviewer\"")).unwrap();
+    let all = list(&cfg).unwrap();
+    assert_eq!(all.len(), cases.len(), "a subagent's session is not the owner's");
+    for (id, _, _, _, stop) in &cases {
+        assert_eq!(all.iter().find(|f| f.key == format!("cline:{id}")).unwrap().stop, *stop, "{id}");
+    }
+}
+
+// ---------------- Registry and the other local tools ----------------
+
+#[test]
+fn the_registry_lists_every_reader_and_skips_missing_folders() {
+    assert_eq!(super::registry::ALL.len(), 17);
+    let (_dir, cfg) = setup();
+    assert!(list(&cfg).unwrap().is_empty());
+    let tools = tools(&cfg.home).unwrap();
+    for id in ["codex", "claude", "claude-desktop", "opencode", "kilo", "cline", "muse", "cursor", "grok", "copilot-chat", "t3", "qodo", "axiom", "gemini", "aider", "windsurf", "continue", "zed"] {
+        assert!(tools.iter().any(|t| t.id == id && t.readable), "{id}");
+    }
+    assert!(tools.iter().any(|t| t.id == "copilot" && !t.readable));
+}
+
+#[test]
+fn a_gemini_session_is_read_from_json_lines() {
+    let (dir, cfg) = setup();
+    let folder = dir.path().join("gemini/tmp/shop/chats");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(dir.path().join("gemini/tmp/shop/.project_root"), "/work/shop").unwrap();
+    let path = folder.join("session-2026-12-25T14-01-abcd1234.jsonl");
+    std::fs::write(&path, lines(&[
+        json!({"sessionId": "abcd1234-aaaa-bbbb-cccc-ddddeeeeffff", "projectHash": "x", "kind": "main"}),
+        json!({"id": "1", "timestamp": "2026-12-25T14:01:41Z", "type": "user", "content": [{"text": "Add a cart page"}]}),
+        json!({"$set": {"lastUpdated": "2026-12-25T14:01:42Z"}}),
+        json!({"id": "2", "timestamp": "2026-12-25T14:01:43Z", "type": "gemini", "model": "gemini-3", "content": [{"text": "Done."}], "toolCalls": [{"name": "write_file", "args": {"file_path": "/work/shop/cart.rs"}}]}),
+    ])).unwrap();
+    let f = only(&cfg);
+    assert_eq!((f.key.as_str(), f.folder.as_str(), f.model.as_str(), f.provider, &f.stop), ("gemini:abcd1234-aaaa-bbbb-cccc-ddddeeeeffff", "/work/shop", "gemini-3", "google", &Stop::Finished));
+    assert_eq!(find(&cfg, &f.key).unwrap().unwrap().parsed.files, ["/work/shop/cart.rs"]);
+}
+
+#[test]
+fn a_continue_session_is_read_from_its_json() {
+    let (dir, cfg) = setup();
+    let folder = dir.path().join("continue/sessions");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("sessions.json"), "[]").unwrap();
+    std::fs::write(folder.join("sess-1.json"), json!({"sessionId": "sess-1", "title": "Cart", "workspaceDirectory": "/work/shop", "history": [{"message": {"role": "user", "content": "Add a cart page"}}, {"message": {"role": "assistant", "content": "Done."}}]}).to_string()).unwrap();
+    let f = only(&cfg);
+    assert_eq!((f.key.as_str(), f.title.as_str(), f.folder.as_str(), &f.stop), ("continue:sess-1", "Cart", "/work/shop", &Stop::Finished));
+}
+
+#[test]
+fn a_cursor_transcript_is_read_and_a_subagent_is_left_out() {
+    let (dir, cfg) = setup();
+    let folder = dir.path().join("cursor/projects/work-shop/agent-transcripts/c0ffee00-1111-2222-3333-444444444444");
+    std::fs::create_dir_all(folder.join("subagents")).unwrap();
+    let body = lines(&[
+        json!({"role": "user", "message": {"content": [{"type": "text", "text": "<user_query>\nAdd a cart page</user_query>"}]}}),
+        json!({"role": "assistant", "message": {"content": [{"type": "text", "text": "Done."}, {"type": "tool_use", "name": "Write", "input": {"path": "/work/shop/cart.rs"}}]}}),
+        json!({"type": "turn_ended", "status": "success"}),
+    ]);
+    std::fs::write(folder.join("c0ffee00-1111-2222-3333-444444444444.jsonl"), &body).unwrap();
+    std::fs::write(folder.join("subagents/helper.jsonl"), &body).unwrap();
+    let f = only(&cfg);
+    assert_eq!((f.key.as_str(), f.title.as_str(), &f.stop), ("cursor:c0ffee00-1111-2222-3333-444444444444", "Add a cart page", &Stop::Finished));
+}
+
+#[test]
+fn a_grok_session_is_read_from_its_folder() {
+    let (dir, cfg) = setup();
+    let folder = dir.path().join("grok/sessions/%2Fwork%2Fshop/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("summary.json"), json!({"info": {"id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "cwd": "/work/shop"}, "generated_title": "Cart page", "current_model_id": "grok-4"}).to_string()).unwrap();
+    std::fs::write(folder.join("updates.jsonl"), lines(&[
+        json!({"params": {"update": {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "Add a cart page"}}}}),
+        json!({"params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Done."}}}}),
+        json!({"params": {"update": {"sessionUpdate": "turn_completed"}}}),
+    ])).unwrap();
+    let f = only(&cfg);
+    assert_eq!((f.key.as_str(), f.title.as_str(), f.folder.as_str(), f.model.as_str(), &f.stop), ("grok:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "Cart page", "/work/shop", "grok-4", &Stop::Finished));
+}
+
+#[test]
+fn a_muse_session_is_read_from_its_log() {
+    let (dir, cfg) = setup();
+    let folder = dir.path().join("muse/sessions/2026/12/25/muse-1");
+    std::fs::create_dir_all(folder.join("subagent/child")).unwrap();
+    std::fs::write(folder.join("session.jsonl"), lines(&[
+        json!({"stream": {"kind": "session", "id": "muse-1"}, "payload_type": "runtime.session.metadata", "payload": {"workspace_root": "/work/shop"}, "recorded_at": 1_798_207_301_000_000_i64}),
+        json!({"stream": {"kind": "session", "id": "muse-1"}, "payload_type": "session.name.changed", "payload": {"new_name": "Cart page"}, "recorded_at": 1_798_207_301_000_000_i64}),
+        json!({"stream": {"kind": "session", "id": "muse-1"}, "payload_type": "runtime.session", "payload": {"kind": "run", "event": {"kind": "started", "prompt": "Add a cart page"}}, "recorded_at": 1_798_207_301_000_000_i64}),
+        json!({"stream": {"kind": "session", "id": "muse-1"}, "payload_type": "runtime.session", "payload": {"kind": "run", "event": {"kind": "assistant_message_committed", "text": "Done."}}, "recorded_at": 1_798_207_302_000_000_i64}),
+    ])).unwrap();
+    std::fs::write(folder.join("subagent/child/session.jsonl"), "{}\n").unwrap();
+    let f = only(&cfg);
+    assert_eq!((f.key.as_str(), f.title.as_str(), f.folder.as_str(), &f.stop), ("muse:muse-1", "Cart page", "/work/shop", &Stop::Finished));
+}
+
+#[test]
+fn an_aider_history_file_lists_each_started_chat() {
+    let (dir, cfg) = setup();
+    std::fs::create_dir_all(dir.path().join("aider")).unwrap();
+    std::fs::write(dir.path().join("aider/.aider.chat.history.md"), "# aider chat started at 2026-12-25 14:01:54\n#### Add a cart page\n\nDone.\n").unwrap();
+    let f = only(&cfg);
+    assert!(f.key.starts_with("aider:a"), "{}", f.key);
+    assert_eq!((f.title.as_str(), f.folder.as_str(), &f.stop), ("Add a cart page", dir.path().join("aider").to_string_lossy().as_ref(), &Stop::Finished));
+    assert!(find(&cfg, &f.key).unwrap().is_some());
+}
+
+#[test]
+fn a_windsurf_cascade_file_is_opened_and_read() {
+    let (dir, cfg) = setup();
+    let folder = dir.path().join("windsurf/cascade");
+    std::fs::create_dir_all(&folder).unwrap();
+    let plain = super::windsurf::encode_for_test("cascade-1", "Cart page", "/work/shop", &[("Add a cart page", "Done.")]);
+    std::fs::write(folder.join("cascade-1.pb"), super::windsurf::seal_for_test(&plain)).unwrap();
+    let f = only(&cfg);
+    assert_eq!((f.key.as_str(), f.title.as_str(), f.folder.as_str(), &f.stop), ("windsurf:cascade-1", "Cart page", "/work/shop", &Stop::Finished));
+}
+
+#[test]
+fn a_zed_thread_is_read_from_its_database() {
+    let (dir, cfg) = setup();
+    let folder = dir.path().join("zed/threads");
+    std::fs::create_dir_all(&folder).unwrap();
+    let db = rusqlite::Connection::open(folder.join("threads.db")).unwrap();
+    db.execute_batch("CREATE TABLE threads (id TEXT PRIMARY KEY, summary TEXT NOT NULL, updated_at TEXT NOT NULL, data_type TEXT NOT NULL, data BLOB NOT NULL, parent_id TEXT, folder_paths TEXT);").unwrap();
+    let body = json!({"title": "Cart page", "messages": [{"User": {"content": [{"Text": "Add a cart page"}]}}, {"Agent": {"content": [{"Text": "Done."}]}}]}).to_string();
+    db.execute("INSERT INTO threads VALUES ('zed-1', 'Cart page', '2026-12-25T14:01:54+00:00', 'json', ?1, NULL, '/work/shop')", [body.as_bytes()]).unwrap();
+    db.execute("INSERT INTO threads VALUES ('zed-sub', 'Sub', '2026-12-25T14:01:54+00:00', 'json', ?1, 'zed-1', '/work/shop')", [body.as_bytes()]).unwrap();
+    drop(db);
+    let f = only(&cfg);
+    assert_eq!((f.key.as_str(), f.title.as_str(), f.folder.as_str(), &f.stop), ("zed:zed-1", "Cart page", "/work/shop", &Stop::Finished));
+}
+
+#[test]
+fn an_opencode_v2_store_is_read_from_session_v2() {
+    let (dir, cfg) = setup();
+    let path = dir.path().join("opencode/opencode.db");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE session_v2 (id text PRIMARY KEY, parent_id text, directory text NOT NULL, title text, revert text, model text, time_updated integer NOT NULL, time_archived integer);
+         CREATE TABLE session_message (id text PRIMARY KEY, session_id text NOT NULL, type text NOT NULL, seq integer NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL);",
+    ).unwrap();
+    let now = now_ts() * 1000;
+    db.execute("INSERT INTO session_v2 VALUES ('ses_v2', NULL, '/work/shop', 'Cart page', NULL, '{\"id\":\"gpt-6\",\"providerID\":\"openai\"}', ?1, NULL)", [now]).unwrap();
+    db.execute("INSERT INTO session_message VALUES ('m1', 'ses_v2', 'user', 1, ?1, ?1, ?2)", (now, json!({"text": "Add a cart page", "time": {"created": now}}).to_string())).unwrap();
+    db.execute("INSERT INTO session_message VALUES ('m2', 'ses_v2', 'assistant', 2, ?1, ?1, ?2)", (now, json!({"time": {"created": now}, "content": [{"type": "text", "text": "Done."}], "finish": "stop"}).to_string())).unwrap();
+    drop(db);
+    let f = only(&cfg);
+    assert_eq!((f.key.as_str(), f.title.as_str(), f.folder.as_str(), f.model.as_str(), &f.stop), ("opencode:ses_v2", "Cart page", "/work/shop", "gpt-6", &Stop::Finished));
+}
+
+#[test]
+fn a_copilot_chat_session_is_read_from_its_store() {
+    let (dir, cfg) = setup();
+    let path = dir.path().join("copilot-chat/session-store.db");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE sessions (id text PRIMARY KEY, cwd text, branch text, summary text, updated_at text); CREATE TABLE turns (session_id text, turn_index integer, user_message text, assistant_response text, timestamp text);").unwrap();
+    db.execute("INSERT INTO sessions VALUES ('chat-1', '/work/shop', 'main', 'Cart page', '2026-12-25T14:01:54Z')", []).unwrap();
+    db.execute("INSERT INTO turns VALUES ('chat-1', 0, 'Add a cart page', 'Done.', '2026-12-25T14:01:54Z')", []).unwrap();
+    drop(db);
+    let f = only(&cfg);
+    assert_eq!((f.key.as_str(), f.title.as_str(), f.folder.as_str(), f.branch.as_str(), &f.stop), ("copilot-chat:chat-1", "Cart page", "/work/shop", "main", &Stop::Finished));
+}
+
+#[test]
+fn a_claude_desktop_record_is_listed_and_a_deleted_one_is_not() {
+    let (dir, cfg) = setup();
+    let folder = dir.path().join("claude-desktop/claude-code-sessions/org/user");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("local_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.json"), json!({"sessionId": "local_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "title": "Cart page", "cwd": "/work/shop", "model": "claude-opus", "initialMessage": "Add a cart page"}).to_string()).unwrap();
+    std::fs::write(folder.join("deleted_bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee.json"), json!({"sessionId": "deleted_x", "title": "Gone", "initialMessage": "no"}).to_string()).unwrap();
+    let f = only(&cfg);
+    assert_eq!((f.tool.as_str(), f.title.as_str(), f.folder.as_str()), ("Claude Desktop", "Cart page", "/work/shop"));
+}
+
+#[test]
+fn a_t3_thread_is_read_from_statev2() {
+    let (dir, cfg) = setup();
+    let path = dir.path().join("t3/statev2.sqlite");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE projection_threads (thread_id text PRIMARY KEY, title text, model text, branch text, worktree_path text, updated_at text, deleted_at text); CREATE TABLE projection_thread_messages (thread_id text, role text, text text, created_at text);").unwrap();
+    db.execute("INSERT INTO projection_threads VALUES ('t3-1', 'Cart page', 'opus', 'main', '/work/shop', '2026-12-25T14:01:54Z', NULL)", []).unwrap();
+    db.execute("INSERT INTO projection_thread_messages VALUES ('t3-1', 'user', 'Add a cart page', '2026-12-25T14:01:54Z')", []).unwrap();
+    db.execute("INSERT INTO projection_thread_messages VALUES ('t3-1', 'assistant', 'Done.', '2026-12-25T14:01:55Z')", []).unwrap();
+    drop(db);
+    let f = only(&cfg);
+    assert_eq!((f.key.as_str(), f.title.as_str(), f.folder.as_str(), f.branch.as_str(), &f.stop), ("t3:t3-1", "Cart page", "/work/shop", "main", &Stop::Finished));
+}
+
+#[test]
+fn a_qodo_thread_is_read_from_its_history_file() {
+    let (dir, cfg) = setup();
+    let folder = dir.path().join("qodo/history");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("abc.json"), json!({"threads": [{"id": "q1", "focusedFile": "/work/shop/cart.rs", "git": {"branch": "main"}}], "messages": [{"threadID": "q1", "role": "user", "userInput": "Add a cart page"}, {"threadID": "q1", "role": "assistant", "content": "Done."}]}).to_string()).unwrap();
+    let f = only(&cfg);
+    assert_eq!((f.key.as_str(), f.folder.as_str(), f.branch.as_str(), &f.stop), ("qodo:q1", "/work/shop", "main", &Stop::Finished));
+}
+
+#[test]
+fn an_axiom_journal_file_is_read() {
+    let (dir, cfg) = setup();
+    let folder = dir.path().join("axiom/journal");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("2026-12-25.jsonl"), lines(&[json!({"role": "user", "text": "Remember the cart page", "cwd": "/work/shop"})])).unwrap();
+    let f = only(&cfg);
+    assert_eq!((f.key.as_str(), f.folder.as_str()), ("axiom:2026-12-25", "/work/shop"));
+}
+
+#[test]
+fn secret_files_are_never_opened() {
+    let (dir, cfg) = setup();
+    std::fs::create_dir_all(dir.path().join("continue/sessions")).unwrap();
+    std::fs::write(dir.path().join("continue/sessions/auth.json"), json!({"sessionId": "nope", "history": [{"message": {"role": "user", "content": "secret"}}]}).to_string()).unwrap();
+    std::fs::write(dir.path().join("continue/sessions/.env"), "TOKEN=x").unwrap();
+    std::fs::write(dir.path().join("continue/sessions/keys.key"), "secret").unwrap();
+    assert!(list(&cfg).unwrap().is_empty());
+}
+
+#[test]
+fn missing_tool_folders_are_skipped_without_failing_the_list() {
+    let (_dir, cfg) = setup();
+    assert!(list(&cfg).unwrap().is_empty());
 }

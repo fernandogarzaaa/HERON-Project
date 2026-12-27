@@ -1,0 +1,165 @@
+//! Muse Code keeps each session as `session.jsonl` under a day folder. A subagent's log sits in
+//! `subagent/` and is left out.
+
+use super::read::{self, s, End, Parsed};
+use super::sqlite::{self, open};
+use super::{SessionFile, Stop, TurnText, MAX_FILES};
+use anyhow::Result;
+use serde_json::Value;
+use std::path::Path;
+
+/// Sessions listed in `session-index.db`. The transcript itself stays in `session.jsonl`.
+pub fn sessions_db(path: &Path, since: i64) -> Result<Vec<SessionFile>> {
+    let db = open(path)?;
+    if !sqlite::has_table(&db, "sessions") {
+        return Ok(vec![]);
+    }
+    let mut rows = db.prepare("SELECT * FROM sessions")?;
+    let cols: Vec<String> = rows.column_names().map(|c| c.to_string()).collect();
+    let id_at = cols.iter().position(|c| c == "id" || c == "session_id").unwrap_or(0);
+    let time_at = cols.iter().position(|c| c.contains("updated") || c.contains("time"));
+    let mut out = vec![];
+    let mut found = rows.query([])?;
+    while let Some(row) = found.next()? {
+        let id: String = row.get::<_, String>(id_at).or_else(|_| row.get::<_, i64>(id_at).map(|n| n.to_string())).unwrap_or_default();
+        if id.is_empty() {
+            continue;
+        }
+        let changed = time_at.and_then(|i| row.get::<_, i64>(i).ok()).map(|n| if n > 1_000_000_000_000 { n / 1000 } else { n }).unwrap_or(0);
+        if changed >= since || changed == 0 {
+            out.push(SessionFile { path: path.to_path_buf(), session: id, changed, size: changed.max(0) as u64 });
+        }
+    }
+    out.sort_by_key(|f| std::cmp::Reverse(f.changed));
+    if since > 0 {
+        out.truncate(MAX_FILES);
+    }
+    Ok(out)
+}
+
+pub fn read_db(path: &Path, id: &str) -> Result<Option<Parsed>> {
+    let root = path.parent().unwrap_or(path);
+    let sessions = root.join("sessions");
+    let mut found = None;
+    let mut stack = vec![sessions];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_dir() {
+                if entry.file_name() != "subagent" {
+                    stack.push(entry.path());
+                }
+            } else if kind.is_file() && entry.file_name() == "session.jsonl" && entry.path().parent().and_then(|p| p.file_name()).is_some_and(|n| n == id) {
+                found = Some(entry.path());
+            }
+        }
+    }
+    match found {
+        Some(file) => read(&file),
+        None => Ok(None),
+    }
+}
+
+pub fn read(path: &Path) -> Result<Option<Parsed>> {
+    if path.components().any(|c| c.as_os_str() == "subagent") {
+        return Ok(None);
+    }
+    let mut out = Parsed { id: path.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), ..Default::default() };
+    let mut lines = read::lines(path)?;
+    while let Some(r) = lines.next()? {
+        if s(&r, "record_type") == "retained_frame" || r.get("children").is_some() {
+            for child in r["children"].as_array().into_iter().flatten() {
+                if let Ok(inner) = serde_json::from_str::<Value>(s(child, "record_json")) {
+                    record(&mut out, &inner);
+                }
+            }
+            continue;
+        }
+        record(&mut out, &r);
+    }
+    Ok(Some(out))
+}
+
+fn record(out: &mut Parsed, r: &Value) {
+    let stream = &r["stream"];
+    if s(stream, "kind") == "session" && out.id.is_empty() {
+        out.id = s(stream, "id").into();
+    }
+    if s(stream, "kind") != "session" && !s(stream, "id").is_empty() && s(stream, "id") != out.id {
+        return;
+    }
+    let payload = &r["payload"];
+    let at = recorded(r["recorded_at"].as_i64());
+    match s(r, "payload_type") {
+        "runtime.session.metadata" => {
+            if !s(payload, "workspace_root").is_empty() {
+                out.cwd = s(payload, "workspace_root").into();
+            }
+        }
+        "runtime.session.route_facts" => {
+            if out.cwd.is_empty() && !s(payload, "cwd").is_empty() {
+                out.cwd = s(payload, "cwd").into();
+            }
+        }
+        "session.workspace_branch.observed" => {
+            if out.cwd.is_empty() && !s(payload, "workspace_root").is_empty() {
+                out.cwd = s(payload, "workspace_root").into();
+            }
+            if !s(payload, "branch").is_empty() {
+                out.branch = s(payload, "branch").into();
+            }
+        }
+        "session.name.changed" => {
+            if !s(payload, "new_name").is_empty() {
+                out.title = s(payload, "new_name").trim().into();
+            }
+        }
+        "runtime.session" => event(out, payload, &at),
+        _ => {}
+    }
+}
+
+fn event(out: &mut Parsed, payload: &Value, at: &str) {
+    if s(payload, "kind") != "run" {
+        return;
+    }
+    let event = &payload["event"];
+    match s(event, "kind") {
+        "started" => {
+            let prompt = s(event, "prompt").trim();
+            if prompt.is_empty() {
+                return;
+            }
+            out.end = End::Open;
+            out.push(TurnText { user: true, text: prompt.into(), at: at.into() });
+        }
+        "assistant_message_committed" => {
+            let text = s(event, "text").trim();
+            out.end = End::Ended(Stop::Finished);
+            if !text.is_empty() {
+                out.push(TurnText { user: false, text: text.into(), at: at.into() });
+            }
+        }
+        "assistant_tool_calls_committed" => {
+            out.end = End::Open;
+            for call in event["tool_calls"].as_array().into_iter().flatten() {
+                if matches!(s(call, "name"), "write_file" | "edit_file") {
+                    if let Ok(args) = serde_json::from_str::<Value>(s(call, "args")) {
+                        out.file(s(&args, "path"));
+                    }
+                }
+            }
+        }
+        "failed" | "error" => {
+            let detail = crate::util::preview(s(event, "message"), 200);
+            out.end = End::Ended(if super::read::limited(&detail, None) { Stop::Limited { resets_at: None, detail } } else { Stop::Failed { detail } });
+        }
+        "cancelled" | "interrupted" => out.end = End::Ended(Stop::Interrupted),
+        _ => {}
+    }
+}
+
+fn recorded(us: Option<i64>) -> String {
+    us.and_then(chrono::DateTime::from_timestamp_micros).map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)).unwrap_or_default()
+}
