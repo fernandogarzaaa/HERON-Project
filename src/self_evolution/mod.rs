@@ -259,11 +259,7 @@ pub fn approve_skill(store: &Store, cfg: &Config, id: &str) -> Result<SkillPropo
         applied_at: crate::util::now_ts(),
         rolled_back_at: 0,
     };
-    if let Err(err) = persist::insert_revision(store, &revision) {
-        restore_skill(cfg, &proposal.name, prior.as_deref())?;
-        return Err(err);
-    }
-    if let Err(err) = persist::set_skill_proposal_status(store, id, ProposalStatus::Pending, ProposalStatus::Applied, crate::util::now_ts()) {
+    if let Err(err) = persist::commit_applied_revision(store, &revision, id, crate::util::now_ts()) {
         restore_skill(cfg, &proposal.name, prior.as_deref())?;
         return Err(err);
     }

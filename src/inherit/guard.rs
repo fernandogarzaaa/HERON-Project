@@ -49,10 +49,12 @@ pub fn openable(path: &Path) -> Result<()> {
 /// Bytes of a regular file, with the shared size cap. Links are not followed.
 pub fn bytes(path: &Path) -> Result<Vec<u8>> {
     openable(path)?;
+    let file = std::fs::File::open(path)?;
+    let meta = file.metadata()?;
+    anyhow::ensure!(meta.is_file(), "not a file");
+    anyhow::ensure!(meta.len() <= MAX_BYTES, "too large");
     let mut raw = vec![];
-    std::fs::File::open(path)?
-        .take(MAX_BYTES + 1)
-        .read_to_end(&mut raw)?;
+    file.take(MAX_BYTES + 1).read_to_end(&mut raw)?;
     anyhow::ensure!(raw.len() as u64 <= MAX_BYTES, "too large");
     Ok(raw)
 }

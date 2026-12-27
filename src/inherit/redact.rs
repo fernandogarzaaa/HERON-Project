@@ -16,7 +16,7 @@ fn extra() -> &'static [Regex] {
             r"rk_(?:live|test)_[A-Za-z0-9]{16,}",
             r"xai-[A-Za-z0-9]{20,}",
             r"xox[baprs]-[A-Za-z0-9\-]{10,}",
-            r"(?i)(?:basic)\s+[A-Za-z0-9_\-\.=+/]{8,}",
+            r"(?i)authorization\s*:\s*basic\s+[A-Za-z0-9+/=]{8,}",
             r"(?i)[a-z][a-z0-9+.\-]*://[^/\s:]+:[^/\s@]+@",
             r#"(?i)(?:^|[\s"'])(?:export\s+)?[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL)[A-Z0-9_]*\s*=\s*\S+"#,
         ]
@@ -70,5 +70,18 @@ mod tests {
             assert!(!clean.contains("xoxb-1234567890"), "{sample} -> {clean}");
         }
         assert_eq!(text("the lake is calm"), "the lake is calm");
+    }
+
+    #[test]
+    fn basic_auth_is_redacted_only_in_an_authorization_header() {
+        assert_eq!(text("basic authentication"), "basic authentication");
+        assert_eq!(text("basic configuration"), "basic configuration");
+        assert_eq!(text("basic implementation"), "basic implementation");
+        assert_eq!(text("basic structure"), "basic structure");
+        let header = format!("Authorization: Basic {}", "dXNlcjpwYXNz");
+        let clean = text(&header);
+        assert!(!clean.contains("dXNlcjpwYXNz"), "{clean}");
+        let bearer = text("Authorization: Bearer abcdefghijklmnopqrstuvwxyz");
+        assert!(!bearer.contains("abcdefghijklmnopqrstuvwxyz"), "{bearer}");
     }
 }

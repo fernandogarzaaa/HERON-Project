@@ -2,7 +2,7 @@
 //! project. Heron looks only in the folders the directive names, never across the rest of the disk.
 
 use super::read::{safe_id, End, Parsed};
-use super::{SessionFile, Stop, TurnText, MAX_FILES};
+use super::{SessionFile, Stop, TurnText, MAX_ENTRIES, MAX_FILES};
 use anyhow::Result;
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -15,7 +15,12 @@ pub fn sessions(root: &Path, since: i64) -> Vec<SessionFile> {
     if super::guard::regular_file(root) && root.file_name().is_some_and(|n| n == NAME) {
         files.push(root.to_path_buf());
     } else if let Ok(entries) = std::fs::read_dir(root) {
+        let mut left = MAX_ENTRIES;
         for entry in entries.flatten() {
+            if left == 0 {
+                break;
+            }
+            left -= 1;
             let Ok(kind) = entry.file_type() else { continue };
             if kind.is_file() && entry.file_name() == NAME {
                 files.push(entry.path());

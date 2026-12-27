@@ -6,7 +6,7 @@ use std::path::Path;
 
 /// Open the tool's database without changing it.
 pub fn open(path: &Path) -> Result<Connection> {
-    anyhow::ensure!(std::fs::symlink_metadata(path)?.is_file(), "not a file");
+    super::guard::openable(path)?;
     // Without a write-ahead log everything is in the one file. `immutable` then keeps SQLite from
     // making its two side files in the tool's folder. With a log, SQLite has to join in as a reader.
     let mut log = path.as_os_str().to_owned();

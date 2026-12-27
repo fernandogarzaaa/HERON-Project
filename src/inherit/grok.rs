@@ -11,10 +11,10 @@ pub fn sessions(root: &Path, since: i64) -> Vec<SessionFile> {
     if super::guard::regular_file(root) && (root.file_name().is_some_and(|n| n == "data.sqlite") || root.extension().is_some_and(|e| e == "sqlite")) {
         return super::cursor::sessions(root, since).unwrap_or_default();
     }
-    let home = if root.join("sessions").is_dir() || root.join("agent-host-daemon").is_dir() { root.to_path_buf() } else { root.parent().unwrap_or(root).to_path_buf() };
+    let home = if super::guard::regular_dir(&root.join("sessions")) || super::guard::regular_dir(&root.join("agent-host-daemon")) { root.to_path_buf() } else { root.parent().unwrap_or(root).to_path_buf() };
     let host = home.join("agent-host-daemon").join("data.sqlite");
     let mut out = if super::guard::regular_file(&host) { super::cursor::sessions(&host, since).unwrap_or_default() } else { vec![] };
-    let root = if root.join("sessions").is_dir() { root.join("sessions") } else { root.to_path_buf() };
+    let root = if super::guard::regular_dir(&root.join("sessions")) { root.join("sessions") } else { root.to_path_buf() };
     let mut left = MAX_ENTRIES;
     let Ok(groups) = std::fs::read_dir(&root) else { return out };
     for group in groups.flatten() {

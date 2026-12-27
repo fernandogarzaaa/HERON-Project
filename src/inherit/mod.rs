@@ -110,6 +110,8 @@ pub struct Found {
     pub stop: Stop,
     /// Unix time of the last change to the session.
     pub last_activity: i64,
+    /// Backing file size in bytes, or 0 when the reader has no file stamp.
+    pub size: u64,
 }
 
 /// A session with the text a brief needs.
@@ -266,7 +268,7 @@ fn open(source: &Source, format: Format, file: &SessionFile, now: i64) -> Option
         End::Open => Stop::Interrupted,
         End::Ended(stop) => stop.clone(),
     };
-    let found = Found { key: format!("{}:{}", source.id, parsed.id), tool: source.name.clone(), provider: format.provider(&parsed.vendor), title: parsed.title.clone(), folder: parsed.cwd.clone(), branch: parsed.branch.clone(), model: parsed.model.clone(), stop, last_activity: file.changed };
+    let found = Found { key: format!("{}:{}", source.id, parsed.id), tool: source.name.clone(), provider: format.provider(&parsed.vendor), title: parsed.title.clone(), folder: parsed.cwd.clone(), branch: parsed.branch.clone(), model: parsed.model.clone(), stop, last_activity: file.changed, size: file.size };
     Some(Detail { found, parsed })
 }
 

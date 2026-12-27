@@ -50,7 +50,7 @@ pub fn run(store: &Store, cfg: &Config) -> Result<Report> {
         );
         if let Some(raw) = store.kv_get(&wm_key) {
             if let Ok(mark) = serde_json::from_str::<Mark>(&raw) {
-                if mark.changed == found.last_activity {
+                if mark.changed == found.last_activity && mark.size == found.size {
                     report.skipped += 1;
                     continue;
                 }
@@ -71,7 +71,7 @@ pub fn run(store: &Store, cfg: &Config) -> Result<Report> {
                 &wm_key,
                 &serde_json::to_string(&Mark {
                     changed: found.last_activity,
-                    size: body.len() as u64,
+                    size: found.size,
                     hash,
                 })?,
             )?;
@@ -85,7 +85,7 @@ pub fn run(store: &Store, cfg: &Config) -> Result<Report> {
             &wm_key,
             &serde_json::to_string(&Mark {
                 changed: found.last_activity,
-                size: body.len() as u64,
+                size: found.size,
                 hash,
             })?,
         )?;

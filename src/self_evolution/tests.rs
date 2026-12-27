@@ -165,6 +165,33 @@ fn rollback_refuses_an_older_revision_while_a_newer_one_is_applied() {
 // Heron does not write skills on Windows.
 #[cfg(unix)]
 #[test]
+fn a_failed_skill_promotion_leaves_disk_and_database_unchanged() {
+    let (_dir, store, cfg) = home();
+    for _ in 0..2 {
+        signals::record(&store, Capture {
+            kind: SignalKind::UserReported,
+            location: "calendar".into(),
+            summary: "Always offer a 15 minute buffer before meetings".into(),
+            origin_tainted: false,
+            version: "test".into(),
+            commit: "test".into(),
+        }).unwrap();
+    }
+    let made = distill::run(&store, &cfg).unwrap();
+    store.with_conn(|conn| {
+        conn.execute_batch("CREATE TRIGGER fail_skill_apply BEFORE UPDATE OF status ON skill_proposals WHEN NEW.status = 'applied' BEGIN SELECT RAISE(ABORT, 'blocked'); END;")?;
+        Ok(())
+    }).unwrap();
+    let err = approve_skill(&store, &cfg, &made[0].id).unwrap_err().to_string();
+    assert!(!err.is_empty(), "{err}");
+    assert!(persist::list_revisions(&store).unwrap().is_empty(), "a failed promotion must not leave a revision row");
+    assert_eq!(persist::get_skill_proposal(&store, &made[0].id).unwrap().unwrap().status, ProposalStatus::Pending);
+    assert!(skills::find(&cfg.skills_dir(), &made[0].name).is_none(), "the skill file is restored");
+}
+
+// Heron does not write skills on Windows.
+#[cfg(unix)]
+#[test]
 fn rollback_refuses_a_skill_that_changed_after_it_was_applied() {
     let (_dir, store, cfg) = home();
     for _ in 0..2 {

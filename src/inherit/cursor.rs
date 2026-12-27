@@ -40,6 +40,9 @@ fn ide_tree(root: &Path, since: i64) -> Result<Vec<SessionFile>> {
                 break;
             }
             left -= 1;
+            if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue;
+            }
             let db = entry.path().join("state.vscdb");
             if super::guard::regular_file(&db) {
                 out.extend(ide(&db, since).unwrap_or_default());
@@ -245,7 +248,10 @@ fn reconstruct_project(encoded: &str) -> String {
 
 fn existing_path(absolute: bool, rest: &str) -> Option<String> {
     let parts: Vec<&str> = rest.split('-').filter(|p| !p.is_empty()).collect();
-    if parts.is_empty() {
+    if parts.is_empty() || parts.len() > 64 {
+        return None;
+    }
+    if parts.iter().any(|part| *part == "." || *part == ".." || part.contains('/') || part.contains('\\')) {
         return None;
     }
     let mut built = if absolute { std::path::PathBuf::from("/") } else { std::path::PathBuf::new() };

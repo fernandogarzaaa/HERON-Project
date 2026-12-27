@@ -749,6 +749,25 @@ fn ingest_is_idempotent_and_keeps_outside_trust() {
 }
 
 #[test]
+fn ingest_rereads_a_session_appended_in_the_same_second() {
+    let (dir, cfg) = setup();
+    let path = write_codex(&dir, ID, &[meta(ID, json!("cli")), started(), said(true, "Remember the cart page plan"), limit_error()]);
+    let store = crate::store::Store::in_memory().unwrap();
+    let first = ingest(&store, &cfg).unwrap();
+    assert_eq!(first.saved, 1, "{first:?}");
+    let stamp = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let extra = lines(&[said(true, "Also add a receipt printer"), said(false, "Added.")]);
+    let mut body = std::fs::read_to_string(&path).unwrap();
+    body.push_str(&extra);
+    std::fs::write(&path, body).unwrap();
+    std::fs::File::options().write(true).open(&path).unwrap().set_modified(stamp).unwrap();
+    let second = ingest(&store, &cfg).unwrap();
+    assert_eq!(second.skipped, 0, "{second:?}");
+    assert!(second.saved >= 1, "{second:?}");
+    assert!(store.list_memories(None, 20).unwrap().len() >= 2);
+}
+
+#[test]
 fn identical_session_text_from_two_tools_is_stored_once() {
     let (dir, cfg) = setup();
     write_codex(&dir, ID, &[meta(ID, json!("cli")), started(), said(true, "Same words from two tools"), limit_error()]);

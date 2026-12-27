@@ -7,7 +7,7 @@
 
 use super::read::{self, limited, s, End, Parsed};
 use super::sqlite::{self, open};
-use super::{SessionFile, Stop, TurnText, MAX_FILES};
+use super::{SessionFile, Stop, TurnText, MAX_ENTRIES, MAX_FILES};
 use anyhow::Result;
 use rusqlite::OptionalExtension;
 use serde_json::Value;
@@ -66,7 +66,12 @@ fn list_v2(db: &rusqlite::Connection, path: &Path, since: i64) -> Result<Vec<Ses
 fn diff_files(dir: &Path, since: i64) -> Vec<SessionFile> {
     let mut out = vec![];
     let Ok(entries) = std::fs::read_dir(dir) else { return out };
+    let mut left = MAX_ENTRIES;
     for entry in entries.flatten() {
+        if left == 0 {
+            break;
+        }
+        left -= 1;
         let Ok(kind) = entry.file_type() else { continue };
         if !kind.is_file() || super::guard::secret(&entry.path()) {
             continue;
