@@ -13,6 +13,8 @@ final class UnrestrictedNoticeTests: XCTestCase {
         XCTAssertEqual(UnrestrictedCopy.bannerText(now: now), UnrestrictedCopy.banner)
         XCTAssertEqual(UnrestrictedCopy.bannerText(until: now.addingTimeInterval(90 * 60), now: now),
                        "\(UnrestrictedCopy.banner) 1 h 30 min left.")
+        XCTAssertEqual(UnrestrictedCopy.bannerText(until: Date(timeIntervalSince1970: 1_800_003_600), now: Date(timeIntervalSince1970: 1_800_000_000)),
+                       "\(UnrestrictedCopy.banner) 1 h left.")
         XCTAssertEqual(UnrestrictedCopy.bannerText(until: now.addingTimeInterval(45), now: now),
                        "\(UnrestrictedCopy.banner) less than a minute left.")
         XCTAssertEqual(UnrestrictedCopy.remaining(20 * 60), "20 min")

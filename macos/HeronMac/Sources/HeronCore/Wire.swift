@@ -42,13 +42,49 @@ public enum CoreWire {
             var name: String; var version: String; var model: String; var modelLabel: String?; var mode: String; var workspace: String
             var paused: Bool; var waiting: Int; var unread: Int; var memories: Int; var onboarded: Bool
             var riskNoticeAccepted: Bool; var sandbox: String; var hasKey: Bool; var unrestricted: Bool?
+            var unrestrictedMode: UnrestrictedModeDTO?; var unrestrictedUntil: Double?
         }
         let d = try decode(DTO.self, data)
         var state = CoreState(name: d.name, version: d.version, model: d.model, modelLabel: d.modelLabel, mode: try mode(d.mode), workspace: d.workspace,
                          paused: d.paused, waiting: d.waiting, unread: d.unread, memories: d.memories, onboarded: d.onboarded,
                          riskNoticeAccepted: d.riskNoticeAccepted, sandbox: d.sandbox, hasKey: d.hasKey)
-        state.unrestricted = d.unrestricted ?? false
+        let heard = UnrestrictedHeard(mode: d.unrestrictedMode, unrestricted: d.unrestricted, until: d.unrestrictedUntil)
+        state.unrestricted = heard.active
+        state.unrestrictedUntil = heard.until
+        state.unrestrictedRemainingSecs = heard.remainingSecs
         return state
+    }
+
+    /// PR #411 reports `unrestricted_mode: { active, expires_at, remaining_secs, expired }`. Older cores send only the boolean.
+    struct UnrestrictedModeDTO: Decodable {
+        var active: Bool?
+        var expiresAt: Double?
+        var remainingSecs: Int?
+        var expired: Bool?
+    }
+
+    struct UnrestrictedHeard {
+        var active: Bool
+        var until: Date?
+        var remainingSecs: Int?
+
+        init(mode: UnrestrictedModeDTO?, unrestricted: Bool?, until: Double?) {
+            if let mode {
+                active = mode.active == true && mode.expired != true
+                remainingSecs = mode.remainingSecs
+                if let expires = mode.expiresAt, expires > 0 {
+                    self.until = Date(timeIntervalSince1970: expires)
+                } else if let remaining = mode.remainingSecs, remaining > 0 {
+                    self.until = Date().addingTimeInterval(TimeInterval(remaining))
+                } else {
+                    self.until = until.map { Date(timeIntervalSince1970: $0) }
+                }
+            } else {
+                active = unrestricted ?? false
+                remainingSecs = nil
+                self.until = until.map { Date(timeIntervalSince1970: $0) }
+            }
+        }
     }
 
     static func mode(_ name: String) throws -> PermissionMode {
@@ -631,6 +667,7 @@ public enum CoreWire {
             var organismMaxIterations: Int?
             var modelTrouble: String?; var switchAccounts: Bool?
             var workFolders: [String]?; var askOutsideSandbox: Bool?; var unrestricted: Bool?
+            var unrestrictedMode: UnrestrictedModeDTO?; var unrestrictedUntil: Double?
         }
         let d = try decode(DTO.self, data)
         struct Awareness: Decodable { var enabled: Bool }
@@ -654,7 +691,7 @@ public enum CoreWire {
         settings.switchAccounts = d.switchAccounts
         settings.workFolders = d.workFolders ?? []
         settings.askOutsideSandbox = d.askOutsideSandbox ?? false
-        settings.unrestricted = d.unrestricted ?? false
+        settings.unrestricted = UnrestrictedHeard(mode: d.unrestrictedMode, unrestricted: d.unrestricted, until: d.unrestrictedUntil).active
         return settings
     }
 

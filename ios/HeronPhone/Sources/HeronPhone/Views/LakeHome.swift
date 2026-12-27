@@ -166,7 +166,12 @@ struct LakeHome: View {
 
     private var lakeSheets: some View {
         lakeTalkChanges
-            .sheet(item: $page, content: pageSheet)
+            .sheet(item: $page) { page in
+                pageSheet(page)
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        if UnrestrictedNotice.isVisible(model.unrestricted) { unrestrictedBanner }
+                    }
+            }
     }
 
     /// Split out of `body` so the iOS compiler can type-check the lake, visit stage, and chrome separately.

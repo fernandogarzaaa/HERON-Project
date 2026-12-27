@@ -3,8 +3,8 @@ import HeronCore
 
 /// What the "core stopped" card offers when the details are a schema downgrade or a missing snapshot.
 public struct CoreStoppedRecovery: Equatable, Sendable {
-    /// The command to put a saved copy back, as the details named it or a fallback.
-    public var restoreCommand: String
+    /// A concrete `heron restore '/path/….db'` command, or nil when no real snapshot is known.
+    public var restoreCommand: String?
     /// The folder to open, from the details when they named one.
     public var backupsFolder: URL
 
@@ -24,24 +24,57 @@ public struct CoreStoppedRecovery: Equatable, Sendable {
         return CoreStoppedRecovery(restoreCommand: command(in: details, folder: folder), backupsFolder: folder)
     }
 
-    private static func command(in details: String, folder: URL) -> String {
-        if let named = firstMatch(details, #"`(heron restore[^`]*)`"#) { return named }
-        if let named = firstMatch(details, #"(heron restore(?:\s+(?:"[^"]+"|'[^']+'|\S+))?)"#) {
-            let trimmed = named.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed != "heron restore" { return trimmed }
+    /// Newest `heron-before-upgrade-*.db` in `folder`, if the folder is there and holds one.
+    public static func newestSnapshot(in folder: URL) -> URL? {
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles])) ?? []
+        return files
+            .filter { $0.lastPathComponent.hasPrefix("heron-before-upgrade-") && $0.pathExtension == "db" }
+            .max { left, right in
+                let a = (try? left.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                let b = (try? right.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                if a != b { return a < b }
+                return left.lastPathComponent < right.lastPathComponent
+            }
+    }
+
+    private static func command(in details: String, folder: URL) -> String? {
+        if let path = concretePath(in: details) { return restore(path) }
+        if let snapshot = newestSnapshot(in: folder) { return restore(snapshot.path) }
+        return nil
+    }
+
+    /// A real file path named after `heron restore`, or a `.db` path in the details. Placeholders and a bare `heron restore` are not concrete.
+    private static func concretePath(in details: String) -> String? {
+        if let named = firstMatch(details, #"`heron restore\s+([^`]+)`"#), let path = concrete(named) { return path }
+        if let named = firstMatch(details, #"heron restore\s+("[^"]+"|'[^']+'|\S+)"#), let path = concrete(named) { return path }
+        if let file = firstMatch(details, #"((?:/|~)[^\s`"'<>]+\.db)"#) { return (file as NSString).expandingTildeInPath }
+        return nil
+    }
+
+    private static func concrete(_ raw: String) -> String? {
+        var path = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if (path.hasPrefix("\"") && path.hasSuffix("\"")) || (path.hasPrefix("'") && path.hasSuffix("'")) {
+            path = String(path.dropFirst().dropLast())
         }
-        if let file = firstMatch(details, #"((?:/|~)[^\s`"]+\.db)"#) {
-            return "heron restore \(quote(file))"
-        }
-        let fallback = folder.appendingPathComponent("heron-before-upgrade.db").path
-        return details.lowercased().contains("heron restore") ? "heron restore" : "heron restore \(quote(fallback))"
+        guard !path.isEmpty, !path.contains("<"), !path.contains(">") else { return nil }
+        guard path.hasPrefix("/") || path.hasPrefix("~") || path.hasSuffix(".db") else { return nil }
+        return (path as NSString).expandingTildeInPath
+    }
+
+    private static func restore(_ path: String) -> String {
+        "heron restore \(shellQuote(path))"
+    }
+
+    /// Single quotes, so a pasted command cannot redirect or split on spaces.
+    static func shellQuote(_ path: String) -> String {
+        "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
     private static func backupsPath(in details: String) -> URL? {
-        if let path = firstMatch(details, #"((?:/|~)[^\s`"]+/backups)\b"#) {
+        if let path = firstMatch(details, #"((?:/|~)[^\s`"'<>]+/backups)\b"#) {
             return URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
         }
-        if let file = firstMatch(details, #"((?:/|~)[^\s`"]+/backups/[^\s`"]+)"#) {
+        if let file = firstMatch(details, #"((?:/|~)[^\s`"'<>]+/backups/[^\s`"'<>]+)"#) {
             return URL(fileURLWithPath: (file as NSString).expandingTildeInPath).deletingLastPathComponent()
         }
         return nil
@@ -53,9 +86,5 @@ public struct CoreStoppedRecovery: Equatable, Sendable {
         guard let match = regex.firstMatch(in: text, range: range), match.numberOfRanges > 1,
               let found = Range(match.range(at: 1), in: text) else { return nil }
         return String(text[found])
-    }
-
-    private static func quote(_ path: String) -> String {
-        path.contains(where: \.isWhitespace) ? "\"\(path)\"" : path
     }
 }

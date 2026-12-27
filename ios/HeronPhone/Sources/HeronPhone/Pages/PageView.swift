@@ -115,7 +115,7 @@ struct PageView: View {
             WishField(prompt: "Tell Heron what to change", label: "Send", words: $words, busy: asking, off: model.status != .awake) {
                 let wish = words
                 words = ""
-                send("Heron is on it. The page changes here when it's done.") {
+                send(PhoneModel.pageChanging(model.name(of: "heron"))) {
                     let went = await model.changePage(page.id, wish)
                     if !went, words.isEmpty { words = wish }
                     return went

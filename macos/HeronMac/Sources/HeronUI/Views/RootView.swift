@@ -150,7 +150,7 @@ struct MainView: View {
             }
             // No dismiss button: it stays for as long as the mode does.
             if UnrestrictedCopy.showsBanner(unrestricted: model.state?.unrestricted) {
-                BannerView(kind: .error, text: UnrestrictedCopy.bannerText(),
+                BannerView(kind: .error, text: UnrestrictedCopy.bannerText(until: model.state?.unrestrictedUntil),
                            actionTitle: "Turn off", action: { Task { await model.endUnrestricted() } },
                            secondaryTitle: "Settings", secondaryAction: { model.openSettings(.permissions); openSettings() })
             }
@@ -283,8 +283,11 @@ struct CoreStoppedCard: View {
             Label("Heron's core stopped", systemImage: "exclamationmark.triangle").font(HeronFont.title3).foregroundStyle(theme.danger)
             Text("It stopped again within a minute of restarting, so Heron isn't trying again on its own. Your conversations and settings are safe.")
                 .foregroundStyle(theme.ink)
-            if let recovery {
-                Text(recovery.restoreCommand).font(.system(.body, design: .monospaced)).foregroundStyle(theme.ink).textSelection(.enabled)
+            if let command = recovery?.restoreCommand {
+                Text(command).font(.system(.body, design: .monospaced)).foregroundStyle(theme.ink).textSelection(.enabled)
+            } else if recovery != nil {
+                Text("Open the backups folder and restore a heron-before-upgrade copy with heron restore and that file's path.")
+                    .foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
             }
             HStack {
                 Button("Restart Heron's core", action: onRestart).buttonStyle(HButtonStyle(.primary))
@@ -292,11 +295,13 @@ struct CoreStoppedCard: View {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(details, forType: .string)
                 }.buttonStyle(HButtonStyle(.secondary))
-                if let recovery {
+                if let command = recovery?.restoreCommand {
                     Button("Copy restore command") {
                         NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(recovery.restoreCommand, forType: .string)
+                        NSPasteboard.general.setString(command, forType: .string)
                     }.buttonStyle(HButtonStyle(.secondary))
+                }
+                if let recovery {
                     Button("Open Backups Folder") {
                         folderProblem = openBackups(recovery.backupsFolder)
                     }.buttonStyle(HButtonStyle(.secondary))

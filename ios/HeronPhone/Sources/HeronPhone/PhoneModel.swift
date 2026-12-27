@@ -1183,7 +1183,11 @@ public final class PhoneModel {
     }
 
     private func follow(_ hello: Hello) {
-        unrestricted = hello.unrestricted == true
+        if let mode = hello.unrestrictedMode {
+            unrestricted = mode.active && mode.expired != true
+        } else {
+            unrestricted = hello.unrestricted == true
+        }
         unrestrictedUntil = hello.unrestrictedUntil.map { Date(timeIntervalSince1970: $0) }
         follow(hello.approving ?? .off)
         // A computer too old to say which key it means has the only one there is.
@@ -1267,6 +1271,9 @@ public final class PhoneModel {
 
     /// What the lake says while the main bot is working.
     public static func onIt(_ name: String) -> String { "\(name) is on it" }
+
+    /// What a page says after the owner asks for a change.
+    public static func pageChanging(_ name: String) -> String { "\(onIt(name)). The page changes here when it's done." }
 
     /// Two computers with one name are told apart by where they are.
     public func label(_ computer: Computer) -> String {

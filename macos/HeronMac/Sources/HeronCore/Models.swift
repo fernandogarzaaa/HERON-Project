@@ -306,6 +306,10 @@ public struct CoreState: Sendable, Equatable {
     public var hasKey: Bool
     /// Unrestricted mode: in conversations typed on this Mac nothing asks, and commands run without the sandbox.
     public var unrestricted: Bool = false
+    /// When unrestricted mode ends, if the core said so.
+    public var unrestrictedUntil: Date?
+    /// Seconds left in unrestricted mode, if the core said so.
+    public var unrestrictedRemainingSecs: Int?
 
     /// On macOS the sandbox is on when the core reports anything but `none`.
     public var sandboxOn: Bool { sandbox != "none" }

@@ -42,6 +42,8 @@ final class MainBotNameTests: XCTestCase {
         XCTAssertEqual(model.callable.map(\.name), ["Pip"])
         XCTAssertEqual(model.name(of: "heron"), "Pip")
         XCTAssertEqual(PhoneModel.onIt(model.name(of: "heron")), "Pip is on it")
+        XCTAssertEqual(PhoneModel.pageChanging(model.name(of: "heron")), "Pip is on it. The page changes here when it's done.")
+        XCTAssertEqual("\(model.name(of: "heron")) needs your answer", "Pip needs your answer")
         XCTAssertNotEqual(model.name(of: "heron"), "Heron")
     }
 

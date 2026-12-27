@@ -63,4 +63,21 @@ final class UnrestrictedNoticeTests: XCTestCase {
         XCTAssertNil(old.unrestricted)
         XCTAssertFalse(UnrestrictedNotice.isVisible(old.unrestricted))
     }
+
+    func testHelloReadsTheUnrestrictedModeObjectAndTheLegacyUntilField() throws {
+        let shaped = try Wire.decode(Hello.self, Data(#"{"computer":"Mac","hosts":[],"ready":true,"unrestricted":true,"unrestricted_mode":{"active":true,"expires_at":1800003600,"remaining_secs":3600,"expired":false}}"#.utf8))
+        XCTAssertEqual(shaped.unrestricted, true)
+        XCTAssertEqual(shaped.unrestrictedUntil, 1_800_003_600)
+        XCTAssertEqual(shaped.unrestrictedMode?.remainingSecs, 3600)
+        XCTAssertTrue(UnrestrictedNotice.isVisible(shaped.unrestricted))
+
+        let expired = try Wire.decode(Hello.self, Data(#"{"computer":"Mac","hosts":[],"ready":true,"unrestricted_mode":{"active":false,"expires_at":1,"remaining_secs":0,"expired":true}}"#.utf8))
+        XCTAssertEqual(expired.unrestricted, false)
+        XCTAssertFalse(UnrestrictedNotice.isVisible(expired.unrestricted))
+
+        let legacy = try Wire.decode(Hello.self, Data(#"{"computer":"Mac","hosts":[],"ready":true,"unrestricted":true,"unrestricted_until":1800003600}"#.utf8))
+        XCTAssertEqual(legacy.unrestricted, true)
+        XCTAssertEqual(legacy.unrestrictedUntil, 1_800_003_600)
+        XCTAssertNil(legacy.unrestrictedMode)
+    }
 }
