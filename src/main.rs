@@ -1437,7 +1437,7 @@ async fn eval_cmd(neural: bool, spec: Option<&std::path::Path>, diff: Option<&[s
         } else {
             let b: heron::eval_suite::EvalRun = serde_json::from_value(baseline)?;
             let c: heron::eval_suite::EvalRun = serde_json::from_value(candidate)?;
-            heron::eval_suite::diff_runs(&b, &c)
+            heron::eval_suite::diff_runs(&b, &c)?
         };
         println!("{}", serde_json::to_string_pretty(&diff)?);
         return Ok(());

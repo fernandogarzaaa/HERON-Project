@@ -586,8 +586,14 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     let sink = st.app.sink_for(&sid, &run_id);
     let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.folder_for(&sid).unwrap_or_else(|_| st.app.workspace.clone()), st.app.store.clone(), sink.clone());
     st.app.snapshot_run(&run_id).await;
-    let turned = super::inherit::run_turn(&st, &agent, &mut session, &message, &sink, &run_id, matches!(turn, Turn::Typed | Turn::Borrowed | Turn::Phone | Turn::Spoken | Turn::PhoneCall | Turn::Piece));
-    let outcome = crate::agent::in_run(frame, turned).await;
+    let attended = matches!(turn, Turn::Typed | Turn::Borrowed | Turn::Phone | Turn::Spoken | Turn::PhoneCall | Turn::Piece);
+    let outcome = crate::agent::in_run(frame, async {
+        let result = super::inherit::run_turn(&st, &agent, &mut session, &message, &sink, &run_id, attended).await;
+        if result.is_err() {
+            crate::agent::note_turn_failure(&session);
+        }
+        result
+    }).await;
     drop(asked);
     if turn == Turn::PullRequest {
         // Before the conversation is free, so nothing written after this can go out with the fix.

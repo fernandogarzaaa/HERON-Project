@@ -26,6 +26,10 @@ what it is really doing: at work, waiting for you, or at rest. Tap one to see it
 - Allowing or refusing something earns nothing, and a day without jobs loses nothing.
 - Vibration can be switched off in Settings, and with Reduce Motion the lake is calm.
 
+## Agent debugger
+
+In **Settings → Heron on your Mac → Agent debugger**, inspect the paired computer's recorded runs and evals. Compare two runs, replay saved steps or scores, or check the judge against your labels. Replay never repeats a tool call. See [the debugger guide](agent-debugger.md) for exports and calibration.
+
 ## Little pages
 
 Say "a checklist for the trip" under Your pages (in the catch book) and Heron makes it: a list to tick off, a plan,
@@ -400,3 +404,5 @@ Before an upload to Apple, go through [app-review.md](../app-review.md).
 The name people see is `APP_NAME` in `ios/Heron/Signing.xcconfig`.
 
 Not there yet: writing in team chats from the phone.
+
+AI use runs on your own provider account. No credits are included.

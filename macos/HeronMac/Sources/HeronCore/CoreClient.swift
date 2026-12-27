@@ -1,3 +1,4 @@
+import HeronInspector
 import Foundation
 
 /// The app's runtime client: `URLSession` over the core's loopback API, with the `x-heron-token` header on
@@ -183,7 +184,13 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     public func debugger(_ request: DebuggerRequest) async throws -> Data {
         let wire = request.wire
-        return try await send(wire.method, wire.path, query: wire.query)
+        let body = try request.body.map { data in
+            guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw CoreError.failed("Expected a set of labelled examples.")
+            }
+            return object
+        }
+        return try await send(wire.method, wire.path, query: wire.query, body: body)
     }
 
     // MARK: Transport

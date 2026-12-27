@@ -314,6 +314,7 @@ fn router(st: Arc<super::ServerState>) -> Router {
         .route("/ring/{id}", post(super::owner_call::end_at_phone))
         .route("/sessions", get(super::chat::list_sessions))
         .route("/sessions/{id}", get(super::chat::get_session))
+        .merge(super::debug::phone_routes())
         .route("/events", get(events))
         .route("/chat", post(chat).layer(axum::extract::DefaultBodyLimit::max(crate::senses::MAX_BODY_BYTES)))
         .route("/cancel", post(super::chat::cancel))
