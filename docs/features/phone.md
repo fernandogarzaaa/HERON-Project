@@ -18,6 +18,8 @@ On the phone you can:
 
 Home is a lake. Heron and your agents stand in it as the 3D characters they have at the Mac, and each does only
 what it is really doing: at work, waiting for you, or at rest. Tap one to see its job, talk to it or call it.
+The visit office follows the local hour and weather, and its desk, mug, paper plane and cards open real actions.
+See [Living 3D world](living-world.md).
 
 - **Catches.** When a job finishes, the one who did it brings it out of the water and it goes into the catch book.
   Only jobs that ran to their end count, and jobs from before are in the book without a show.

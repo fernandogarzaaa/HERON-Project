@@ -1,6 +1,6 @@
 # The office
 
-The office is a small 3D room where your agents are characters. Each one shows
+The office is a small 3D room where your agents are characters. The loft lights follow the local hour and the day's weather; see [Living 3D world](living-world.md). Each one shows
 what that agent is really doing, and you can change how each one looks.
 
 Open **Office** in the sidebar, in the Mac app or the browser. The Mac app draws

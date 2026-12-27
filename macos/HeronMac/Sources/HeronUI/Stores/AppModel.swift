@@ -3,6 +3,7 @@ import HeronInspector
 import Observation
 import HeronAvatar
 import HeronCore
+import HeronPlaces
 
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
     case today, chat, artifacts, inbox, memory, tasks, schedules, followUps, bills, activity, agents, office, sessions, shown, jobs, runs, evolution, debugger, calls, plugins, passwords
@@ -162,6 +163,10 @@ public final class AppModel {
     public let persona: PersonaStore
     public let firstRun: FirstRunStore
     public let firstJob: FirstJobStore
+    /// Co-working focus timer on the Office page, kept locally when the daemon is away.
+    public let focus: FocusSessionStore
+    /// Last spoken or shown morning briefing, including the offline fallback.
+    public var briefingNote: String?
 
     public var selection: Destination = .today
     public var settingsTab: SettingsTab = .general
@@ -283,6 +288,7 @@ public final class AppModel {
         persona = PersonaStore(client: client)
         firstRun = FirstRunStore(client: client)
         firstJob = FirstJobStore(client: client, chat: chat)
+        focus = FocusSessionStore(defaults: preferences.defaults)
         watch.onSwitched = { [weak self] in Task { await self?.offers.load() } }
         watch.isHeronPaused = { [weak self] in self?.paused ?? false }
         chat.startInCopy = { [weak self] words in try await self?.copies.startIfAsked(for: words) }
@@ -934,6 +940,51 @@ public final class AppModel {
     public func newConversation() {
         chat.startNewConversation()
         selection = .chat
+    }
+
+    /// Office props and the living-world bar. Every action lands on a real page or the Quick Ask panel.
+    public func runOfficeProp(_ action: OfficePropAction) {
+        switch action {
+        case .newChat:
+            newConversation()
+        case .quickAsk:
+            Task { await quick.open() }
+        case .focusTimer:
+            switch focus.phase {
+            case .idle, .finished: focus.start()
+            case .focusing, .breakTime: focus.pause()
+            case .paused: focus.resume()
+            }
+            selection = .office
+        case .takeBreak:
+            focus.takeBreak()
+            selection = .office
+        case .inbox:
+            selection = .inbox
+        case .schedules:
+            selection = .schedules
+        case .morningBriefing:
+            Task { await speakMorningBriefing() }
+        }
+    }
+
+    /// Speaks today's briefing. If the voice cannot play, the words stay on the Office page.
+    public func speakMorningBriefing() async {
+        if today.summary == nil { await today.load() }
+        let summary = today.summary
+        let briefing = MorningBriefing.compose(
+            owner: preferences.ownerName.isEmpty ? today.userFirstName : preferences.ownerName,
+            events: summary?.events.map(\.title) ?? [],
+            tasks: summary?.dueTasks.map(\.title) ?? [],
+            mail: summary?.newMail ?? 0,
+            waiting: summary?.waiting ?? waitingCount
+        )
+        briefingNote = briefing.spoken
+        selection = .office
+        await audio.speak(briefing.spoken)
+        if audio.fallbackReason != nil {
+            briefingNote = briefing.spoken
+        }
     }
 
     /// "New schedule": the core creates schedules from a described request, so this opens a new

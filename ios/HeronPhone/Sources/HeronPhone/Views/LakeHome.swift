@@ -200,7 +200,9 @@ struct LakeHome: View {
 
     @ViewBuilder private var visitStage: some View {
         if shownVisit.usesReality {
-            RealityVisitStage(visit: shownVisit, wardrobe: shownWardrobe, night: isDark, still: still, typing: typing, sheet: panel != nil, feedTick: feedTick, treat: lastTreat, tapped: { tapped(nil) })
+            RealityVisitStage(visit: shownVisit, wardrobe: shownWardrobe, night: isDark, still: still, typing: typing, sheet: panel != nil, feedTick: feedTick, treat: lastTreat,
+                              weather: model.lakeWeather ?? (place.air == "rain" ? "rain" : place.air == "snow" ? "snow" : nil),
+                              speechLevel: { visitSpeechLevel }, tapped: { tapped(nil) }, onProp: runOfficeProp)
                 .ignoresSafeArea()
                 .transition(.opacity)
         }
@@ -271,7 +273,8 @@ struct LakeHome: View {
             return
         }
         while !Task.isCancelled {
-            VisitVoice.setVoiceAmplitude(visitSpeechLevel)
+            // The Reality visit stage samples speech on its own frame tick, so this poll must not overwrite it.
+            if !shownVisit.usesReality { VisitVoice.setVoiceAmplitude(visitSpeechLevel) }
             try? await Task.sleep(for: .milliseconds(VisitSpeechPoll.intervalMs))
         }
         VisitVoice.setVoiceAmplitude(0)
@@ -669,6 +672,10 @@ struct LakeHome: View {
                 .accessibilityLabel("Dress it up")
             Button { panel = panel == .feed ? nil : .feed } label: { Image(systemName: "fork.knife").hudIcon() }
                 .accessibilityLabel("Feed treat")
+            Button { toggleFocus() } label: { Image(systemName: "timer").hudIcon() }
+                .accessibilityLabel(PhoneFocus.shared.session.phase == .focusing ? "Pause focus" : "Start focus")
+            Button { speakBriefing() } label: { Image(systemName: "sun.max").hudIcon() }
+                .accessibilityLabel("Voice Morning Briefing")
             Spacer(minLength: 4)
             if call.isOn {
                 Button { call.isSmall = false; panel = nil } label: {
@@ -1057,6 +1064,42 @@ struct LakeHome: View {
                 if panel == .newBot { visit(id) }
             }
         }
+    }
+
+    private func runOfficeProp(_ action: OfficePropAction) {
+        switch action {
+        case .newChat, .quickAsk:
+            openAsk("heron")
+        case .focusTimer:
+            toggleFocus()
+        case .takeBreak:
+            PhoneFocus.shared.takeBreak()
+            say("Take a short break.", by: "heron")
+        case .inbox:
+            openAsk("heron")
+        case .schedules:
+            page = .jobs
+        case .morningBriefing:
+            speakBriefing()
+        }
+    }
+
+    private func toggleFocus() {
+        let focus = PhoneFocus.shared
+        switch focus.session.phase {
+        case .idle, .finished: focus.start()
+        case .focusing, .breakTime: focus.pause()
+        case .paused: focus.resume()
+        }
+        focus.publish(waiting: model.needs.count)
+        say(focus.session.phase == .focusing ? "Focus with me. \(focus.session.clock)" : focus.session.clock, by: "heron")
+    }
+
+    private func speakBriefing() {
+        let words = PhoneBriefing.compose(model: model)
+        PhoneFocus.shared.publish(briefing: words, waiting: model.needs.count)
+        say(words, by: "heron", for: 8)
+        PhoneSpeech.say(words)
     }
 }
 

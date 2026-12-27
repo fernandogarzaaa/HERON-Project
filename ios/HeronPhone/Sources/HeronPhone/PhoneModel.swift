@@ -61,6 +61,8 @@ public final class PhoneModel {
     public private(set) var looks: [String: AgentLook] = [:]
     /// Where everyone lives.
     public private(set) var place = HeronPlace()
+    /// Today's lake weather, when the computer said it. Nil keeps the golden-hour fallback.
+    public private(set) var lakeWeather: String?
     /// Travel, finish, and feeding for the visit stage. Kept on the phone, and on the computer when it can.
     public private(set) var visitRecord = VisitRecord()
     /// Chats of several bots. Nil from a computer too old to have them here.
@@ -240,6 +242,7 @@ public final class PhoneModel {
         chosen = id
         link = id == Self.demoID ? DemoLink() : computers.first { $0.id == id }.map(connect)
         (status, today, workers, conversations, needs, answering) = (.connecting, Today(), [], [], [], [])
+        lakeWeather = nil
         (openID, transcript, sending, live, lastSeq, pushRelay) = (nil, nil, nil, [:], nil, nil)
         (finished, knowsFinished, looks, steps, catches, reply, given) = (Finished(), false, [:], [:], [], nil, [:])
         (teams, teamSaid) = (nil, nil)
@@ -443,8 +446,9 @@ public final class PhoneModel {
         async let looks = try? link.looks()
         async let place = try? link.place()
         async let chosenVoices = try? link.chosenVoices()
+        async let lakeWeather = try? link.lakeWeather()
         async let hello = try? link.hello()
-        let got = await (today, workers, conversations, needs, looks, place, chosenVoices, hello)
+        let got = await (today, workers, conversations, needs, looks, place, chosenVoices, lakeWeather, hello)
         guard isCurrent(link) else { return }
         if let v = got.0 { self.today = v }
         if let v = got.1 { meet(v) }
@@ -453,7 +457,8 @@ public final class PhoneModel {
         if let v = got.4 { self.looks = v }
         if let v = got.5 { live(in: v) }
         if let v = got.6 { self.chosenVoices = v }
-        if let v = got.7 { follow(v) }
+        if let v = got.7 { self.lakeWeather = v }
+        if let v = got.8 { follow(v) }
         await pullVisit()
         await loadRinging()
         await loadFinished()
