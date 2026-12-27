@@ -322,6 +322,7 @@ fn router(st: Arc<super::ServerState>) -> Router {
         .route("/approvals/yes", post(super::signed::yes))
         .route("/approve", post(approve))
         .merge(super::artifacts::phone_routes())
+        .merge(super::self_evolution::phone_routes())
         .layer(middleware::from_fn_with_state(st.clone(), only_paired));
     let pairing = Router::new().route("/pair", post(pair)).layer(axum::extract::DefaultBodyLimit::max(4096));
     Router::new().nest("/api", paired.merge(pairing)).layer(middleware::from_fn(no_web_pages)).with_state(st)
@@ -692,13 +693,13 @@ pub(super) mod tests {
     async fn the_door_serves_a_paired_phone_and_only_what_is_meant_for_one() {
         let mac = mac(vec![], |_| {}).await;
         let phone = mac.pair().await;
-        for path in ["/phone", "/teams", "/today", "/office", "/jobs/finished", "/jobs", "/quiet-hours", "/ask-rules", "/looks", "/place", "/team/starters", "/team/models", "/voices", "/voices/packs", "/voices/chosen", "/voices/clones", "/sessions", "/approvals", "/approvals/live", "/artifacts"] {
+        for path in ["/phone", "/teams", "/today", "/office", "/jobs/finished", "/jobs", "/quiet-hours", "/ask-rules", "/looks", "/place", "/team/starters", "/team/models", "/voices", "/voices/packs", "/voices/chosen", "/voices/clones", "/sessions", "/approvals", "/approvals/live", "/artifacts", "/evolution/timeline", "/memory/timeline", "/evolution/proposals", "/evolution/scorecards"] {
             assert_eq!(phone.send("GET", path, Value::Null).await.status(), 200, "{path}");
             for key in ["", "mac-token", "x"] {
                 assert_eq!(mac.call("GET", path, key, Value::Null).await.status(), 401, "{path} with {key:?}");
             }
         }
-        for (method, path) in [("GET", "/settings"), ("POST", "/settings"), ("POST", "/mode"), ("GET", "/grants"), ("GET", "/phones"), ("POST", "/phones/pair"), ("DELETE", "/phones/x"), ("GET", "/agents"), ("POST", "/agents"), ("POST", "/agents/x"), ("DELETE", "/agents/x"), ("DELETE", "/team/bots/x"), ("POST", "/team/bots/x"), ("POST", "/team/models"), ("POST", "/team/models/x"), ("DELETE", "/team/models/x"), ("GET", "/accounts"), ("POST", "/accounts"), ("POST", "/accounts/x"), ("POST", "/accounts/x/login"), ("POST", "/tasks"), ("POST", "/schedules"), ("GET", "/logins"), ("POST", "/sessions/x"), ("DELETE", "/sessions/x"), ("POST", "/undo"), ("GET", "/audit"), ("DELETE", "/ask-rules"), ("DELETE", "/jobs/1"), ("GET", "/jobs/1"), ("GET", "/nevers"), ("POST", "/unrestricted"), ("DELETE", "/artifacts/1"), ("POST", "/artifacts/1/restore"), ("GET", "/artifacts/1/export")] {
+        for (method, path) in [("GET", "/settings"), ("POST", "/settings"), ("POST", "/mode"), ("GET", "/grants"), ("GET", "/phones"), ("POST", "/phones/pair"), ("DELETE", "/phones/x"), ("GET", "/agents"), ("POST", "/agents"), ("POST", "/agents/x"), ("DELETE", "/agents/x"), ("DELETE", "/team/bots/x"), ("POST", "/team/bots/x"), ("POST", "/team/models"), ("POST", "/team/models/x"), ("DELETE", "/team/models/x"), ("GET", "/accounts"), ("POST", "/accounts"), ("POST", "/accounts/x"), ("POST", "/accounts/x/login"), ("POST", "/tasks"), ("POST", "/schedules"), ("GET", "/logins"), ("POST", "/sessions/x"), ("DELETE", "/sessions/x"), ("POST", "/undo"), ("GET", "/audit"), ("DELETE", "/ask-rules"), ("DELETE", "/jobs/1"), ("GET", "/jobs/1"), ("GET", "/nevers"), ("POST", "/unrestricted"), ("DELETE", "/artifacts/1"), ("POST", "/artifacts/1/restore"), ("GET", "/artifacts/1/export"), ("POST", "/evolution/proposals/x/approve"), ("POST", "/evolution/idle-pass"), ("POST", "/organism/runs"), ("POST", "/organism/runs/x/tick"), ("POST", "/organism/runs/x/drive")] {
             let status = phone.send(method, path, if method == "GET" { Value::Null } else { json!({}) }).await.status().as_u16();
             assert!(status == 404 || status == 405, "{method} {path} answered {status}");
         }
@@ -1285,6 +1286,25 @@ pub(super) mod tests {
         assert!(first.contains("\"verdict\""), "{first}");
         wait_for("it asks", || !mac.st.approvals.lock().unwrap().is_empty()).await;
         assert!(!mac.st.app.workspace.join("a.txt").exists());
+    }
+
+    /// Words said on a paired phone's call are the person on the call, not audio at the desk: the
+    /// model is not handed them as "heard at the desk". They stay outside content all the same.
+    #[tokio::test]
+    async fn a_call_from_the_phone_is_not_labelled_as_heard_at_the_desk() {
+        let mac = mac(vec![Message::assistant("Sure."), Message::assistant("Yes.")], |c| c.agent.agent_link = false).await;
+        let phone = mac.pair().await;
+        for text in ["Yeah, can you check my emails?", "Yes"] {
+            let said = json!({"text": text, "source": "desk", "call": true, "utterance": {"start_ms": 1, "end_ms": 2}, "heron_speaking": false});
+            let stream = phone.send("POST", "/voice/utterance", said).await.text().await.unwrap();
+            assert!(stream.contains(r#""verdict":"outside""#), "{stream}");
+        }
+        let sessions = mac.st.app.store.sessions_by_origin("talk").unwrap();
+        assert_eq!(sessions.len(), 1, "{sessions:?}");
+        let sid = &sessions[0].0;
+        assert!(mac.st.app.store.kv_get(&format!("tainted:{sid}")).is_some(), "a phone call's conversation stays tainted");
+        let said: Vec<String> = mac.st.app.store.load_messages(sid).unwrap().iter().filter(|m| m.role == "user").map(|m| m.text().to_string()).collect();
+        assert_eq!(said, ["Yeah, can you check my emails?", "Yes"]);
     }
 
     #[tokio::test]

@@ -821,6 +821,7 @@ impl App {
     /// Build with an explicit store and model (tests, embedding).
     pub async fn assemble(cfg: Config, workspace: PathBuf, store: Store, llm: Arc<dyn Llm>) -> Result<App> {
         let mut cfg = cfg;
+        crate::trace::configure_export(&cfg.trace.otlp_endpoint);
         // What this one last read of `config.toml` is what its policy is built from below, not a read
         // made after startup's waits: a rule revoked meanwhile is then taken out at the first reload.
         // Settings not read from the file (no file yet, or built in memory) start from no rules, as
@@ -2969,6 +2970,7 @@ impl App {
         if let Err(e) = crate::link::archive_idle_sessions(&self.store, crate::util::now_ts(), &self.runs) {
             eprintln!("heron: idle conversations heard at the desk could not be archived: {e:#}");
         }
+        crate::self_evolution::background_tick(self).await;
         for note in crate::alerts::health_notices(&self.store, crate::util::now_ts(), gap, self.paused()) {
             let _ = self.store.add_inbox(&note.title, &note.body);
             self.notify(&self.cfg(), &note.title, &note.body, note.kind, crate::alerts::priority_of(&note.title));

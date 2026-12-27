@@ -1195,6 +1195,10 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func addAgent(name: String) async throws -> NamedAgent {
+        try await addAgent(name: name, instructions: nil, modeCeiling: nil, identity: nil, look: nil)
+    }
+
+    public func addAgent(name: String, instructions: String?, modeCeiling: PermissionMode?, identity: AgentIdentity?, look: AgentLook?) async throws -> NamedAgent {
         try with { d in
             let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
             let id = NamedAgent.id(from: trimmed)
@@ -1204,7 +1208,9 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
             if d.namedAgents.contains(where: { $0.id == id }) {
                 throw CoreError.failed("An agent already uses that name.")
             }
-            let agent = NamedAgent(id: id, name: trimmed, callNames: [trimmed], instructions: "", modeCeiling: .ask, voice: .kokoroDefault)
+            _ = look
+            let ceiling = (modeCeiling ?? .ask).clamped(to: d.mode)
+            let agent = NamedAgent(id: id, name: trimmed, callNames: [trimmed], instructions: instructions ?? "", modeCeiling: ceiling, voice: .kokoroDefault, identity: identity ?? AgentIdentity())
             d.namedAgents.append(agent)
             return agent
         }

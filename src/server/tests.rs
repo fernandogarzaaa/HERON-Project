@@ -8,6 +8,7 @@
     mod show;
     mod pieces;
     mod move_backup;
+    mod debug;
     use super::*;
 use super::channels::TELEGRAM_CREDENTIAL_TRANSITION;
 use super::voice::MAX_SPEAK_CHARS;
@@ -20,6 +21,7 @@ use super::voice::MAX_SPEAK_CHARS;
     mod files;
     mod artifacts;
     mod plugins;
+    mod self_evolution;
 
     #[test]
     fn switching_provider_drops_the_old_cli_s_model() {
@@ -905,7 +907,19 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.json("GET", "/agents", Value::Null).await[1]["instructions"], "Keep notes.", "a refused identity changes nothing");
         assert_eq!(h.json("POST", "/agents/mango", json!({"identity": null})).await["identity"]["title"], "");
         let starters = h.json("GET", "/agent-starters", Value::Null).await;
-        assert!(starters.as_array().unwrap().iter().all(|s| s["title"].is_string() && s["instructions"].is_string()));
+        let starters_arr = starters.as_array().unwrap();
+        assert_eq!(starters_arr.len(), 13);
+        assert!(starters_arr.iter().all(|s| {
+            s["id"].is_string()
+                && s["title"].is_string()
+                && s["instructions"].is_string()
+                && s["look"].is_object()
+                && matches!(s["suggested_ceiling"].as_str(), Some("ask" | "readonly"))
+                && s["suggested_apps"].is_array()
+                && s["suggested_rules"].is_array()
+        }));
+        assert!(starters_arr.iter().any(|s| s["id"] == "trader" && s["default_name"] == "Vex"));
+        assert!(starters_arr.iter().any(|s| s["id"] == "orchestrator" && s["default_name"] == "Atlas"));
         assert_eq!(h.send("POST", "/agents/mango", json!({"model": "-rf"})).await.status, 400);
         assert_eq!(h.json("GET", "/agents", Value::Null).await[1]["model"], "claude-haiku", "a refused edit changes nothing");
         let changed = h.json("POST", "/agents/mango", json!({"model": " claude-opus "})).await;
@@ -2305,6 +2319,27 @@ use super::voice::MAX_SPEAK_CHARS;
         h.send("DELETE", "/link/enrollment", Value::Null).await;
         h.send("POST", "/presence", at(0.99, &version)).await;
         assert!(!owner(&h), "no enrollment, no owner");
+    }
+
+    /// The Mac's own microphone keeps its label: Talk and hands-free desk turns that are not verified
+    /// are still wrapped as heard at the desk, and their conversation stays tainted.
+    #[tokio::test]
+    async fn the_macs_own_microphone_is_still_heard_at_the_desk() {
+        let h = harness(scripted(vec![Message::assistant("Here."), Message::assistant("Here.")]), true, |cfg| cfg.agent.agent_link = true).await;
+        for source in ["talk", "desk"] {
+            let events = h.send("POST", "/voice/utterance", utterance(source, if source == "desk" { "Heron, what's on my calendar" } else { "what's on my calendar" }, None)).await.events().all().await;
+            assert_eq!(events[0]["verdict"], json!("outside"), "{source}: {events:?}");
+        }
+        let mut checked = 0;
+        for origin in ["talk", "desk"] {
+            for (sid, _) in h.app.store.sessions_by_origin(origin).unwrap() {
+                assert!(h.app.store.kv_get(&format!("tainted:{sid}")).is_some(), "{origin} stays tainted");
+                let first = h.app.store.load_messages(&sid).unwrap().into_iter().find(|m| m.role == "user").unwrap();
+                assert!(first.text().contains("<untrusted_content source=\"heard at the desk\">"), "{origin}: {:?}", first.text());
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 2);
     }
 
     #[tokio::test]
@@ -3901,7 +3936,7 @@ use super::voice::MAX_SPEAK_CHARS;
         let day = root.join("sessions/2026/12/22");
         std::fs::create_dir_all(&day).unwrap();
         let none = h.dir.path().join("none");
-        std::fs::write(h.app.cfg().home.join(crate::inherit::directive::OVERRIDE_FILE), format!("[[source]]\nid = \"codex\"\nroots = [{:?}]\n[[source]]\nid = \"claude\"\nroots = [{:?}]\n", root.to_string_lossy(), none.to_string_lossy())).unwrap();
+        std::fs::write(h.app.cfg().home.join(crate::inherit::directive::OVERRIDE_FILE), [("codex", &root), ("claude", &none), ("claude-desktop", &none), ("opencode", &none), ("kilo", &none), ("cline", &none), ("cline-db", &none), ("muse", &none), ("muse-index", &none), ("cursor", &none), ("cursor-ide", &none), ("grok", &none), ("copilot-chat", &none), ("copilot-empty", &none), ("t3", &none), ("qodo", &none), ("axiom", &none), ("gemini", &none), ("aider", &none), ("windsurf", &none), ("continue", &none), ("zed", &none), ("copilot", &none)].map(|(id, at)| format!("[[source]]\nid = {id:?}\nroots = [{:?}]\n", at.to_string_lossy())).concat()).unwrap();
         let file = day.join("rollout-2026-12-22T09-00-00-s1.jsonl");
         let records = [
             json!({"type": "session_meta", "payload": {"id": "s1", "cwd": "/work/shop", "source": "cli"}}),

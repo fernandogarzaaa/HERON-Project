@@ -154,12 +154,14 @@ async fn the_feedback_loop_verifies_a_step_and_records_an_unconfirmed_learning()
     let iterations = org.iterations(&run.id).unwrap();
     assert_eq!(iterations[0].verdict, "success");
     let memories = org.store.list_memories(None, 20).unwrap();
+    assert!(
+        memories.iter().all(|memory| !memory.content.contains("Verified for")),
+        "caller-supplied step output is not a verified memory: {memories:?}"
+    );
     assert!(memories
         .iter()
-        .any(|memory| memory.source == "organism" && !memory.confirmed));
-    assert!(memories
-        .iter()
-        .all(|memory| memory.source != "organism" || !memory.confirmed));
+        .any(|memory| memory.source == "outside" && !memory.confirmed));
+    assert!(memories.iter().all(|memory| !memory.confirmed));
 }
 
 #[tokio::test]
@@ -252,6 +254,11 @@ async fn crossing_the_context_threshold_hands_off_and_keeps_the_run() {
         .iter()
         .any(|step| step.id == "write"));
     assert_eq!(run.outputs["write"], "marker is present");
+    let memories = org.store.list_memories(None, 40).unwrap();
+    assert!(
+        memories.iter().all(|memory| !memory.content.contains("Verified step") && !memory.tags.contains("organism,verified")),
+        "caller-supplied handoff output is not verified memory: {memories:?}"
+    );
     let messages = org.store.load_messages(&run.session_id).unwrap();
     assert!(messages
         .iter()
@@ -368,11 +375,19 @@ async fn the_http_routes_tick_and_list_a_handoff() {
     )
     .unwrap();
     let id = created["id"].as_str().unwrap();
-    // A step only repeats the output it was given, so nobody starts or advances a run from outside.
-    for (path, status) in [("/organism/runs".to_string(), 405), (format!("/organism/runs/{id}/tick"), 404)] {
-        let refused = client.post(url(&path)).header("x-heron-token", "test-token").json(&json!({"goal": "x"})).send().await.unwrap();
-        assert_eq!(refused.status(), status, "{path}");
-    }
+    let started = send(
+        reqwest::Method::POST,
+        "/organism/runs",
+        json!({
+            "goal": "Ship the marker over HTTP",
+            "acceptance": [{"id": "write-check", "description": "marker", "check": {"kind": "output_contains", "step": "write", "text": "marker"}}],
+            "steps": [{"id": "write", "tool": "read_file", "summary": "write", "effect": "local_read", "output": "marker is present"}]
+        }),
+    )
+    .await;
+    let started_id = started["id"].as_str().unwrap();
+    let ticked_http = send(reqwest::Method::POST, &format!("/organism/runs/{started_id}/tick"), json!({})).await;
+    assert_eq!(ticked_http["status"], "completed");
     let ticked = routes::tick(&org, id).await.unwrap();
     assert_eq!(ticked["status"], "completed");
     let handoffs = send(
