@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The iPhone lake and the names to call use the main bot's chosen name, including "Pip is on it" instead of a leftover "Heron".
+- While unrestricted mode is on, the Mac window and a paired iPhone both keep a red notice. The phone cannot turn the mode off; Settings says it stays on the Mac. The computer's hello to a paired phone now says whether the mode is on.
+- A page edit on the iPhone stays after a save that failed for a reason other than a lost connection, such as a full relay or a refusal, and Try again sends it again.
+- When Heron's core stops because the database is from a newer version, or a pre-upgrade snapshot is missing, the Mac card shows the `heron restore` command with Copy, and Open Backups Folder.
+
 - The Mac office and the iPhone visit stage share the same DreamWorks companion. Travel, Dress-Up finish, and feeding write through the daemon and show up live on the other app. The Mac office page has Take it somewhere, Dress it up, and Feed treat.
 - The iPhone visit stage can feed Heron a Golden Fish, Espresso Bean, Berry Tart, or Warm Croissant. Feeding keeps `lastFedAt`, `favoriteTreat`, and `fedCount`, plays a peck and hop with sparkles unless Reduce Motion is on, and Travel, Dress-Up finish, and feeding sync with a paired computer while the phone still works offline. Non-Heron bodies and every hat, glasses, and wear have their own DreamWorks meshes. The 33 ms call-amplitude poll runs only during a live call. Visit feathers pick up a warm golden rim and soft subsurface warmth ([docs/features/phone.md](docs/features/phone.md)).
 

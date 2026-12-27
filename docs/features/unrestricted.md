@@ -55,7 +55,7 @@ Keep a backup of what matters, and turn the mode off when you're done.
 **Turning it on.** In the Mac app, Settings › Permissions › Unrestricted mode. You
 read what changes, tick a box and confirm with Touch ID or your Mac's password.
 Without the Mac app, set `unrestricted = true` under `[permissions]` in `config.toml`
-and start Heron again. A red line stays at the top of the window while it is on.
+and start Heron again. A red line stays at the top of the Mac window while it is on, and a paired iPhone shows the same notice. The phone cannot turn the mode off.
 
 **Turning it off.** Press **Turn off** in that line, or choose any permission mode.
 Heron in a terminal that is already open follows with your next message.

@@ -111,7 +111,10 @@ extension PhoneModel {
         guard let link = line else { return }
         do {
             let now = try await link.computerSettings()
-            if isCurrent(link) { computerSettings = now }
+            if isCurrent(link) {
+                computerSettings = now
+                rememberMainBot(now.persona.name)
+            }
         } catch {
             if isCurrent(link) { problem = Self.describe(error) }
         }
@@ -122,7 +125,10 @@ extension PhoneModel {
         guard let link = line else { return false }
         do {
             let now = try await link.saveComputerSettings(patch)
-            if isCurrent(link) { computerSettings = now }
+            if isCurrent(link) {
+                computerSettings = now
+                rememberMainBot(now.persona.name)
+            }
             return true
         } catch {
             if isCurrent(link) { problem = Self.describe(error) }

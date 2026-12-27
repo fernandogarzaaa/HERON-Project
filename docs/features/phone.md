@@ -12,6 +12,7 @@ On the phone you can:
 - see every job in one list, pause one or run it now,
 - set your quiet hours, and have Heron ask you first about more things.
 - let Heron use your calendar, reminders, contacts and location, each only if you switch it on.
+- see a red notice while unrestricted mode is on at the Mac. Turning it off stays on the Mac.
 
 ## The lake
 
@@ -32,7 +33,8 @@ Say "a checklist for the trip" under Your pages (in the catch book) and Heron ma
 or a designed page. The ones you keep float on the lake as paper boats, the newest two of them, and a tap opens one.
 
 - Tick lines, change them, or add your own. What you do is kept on the computer, and shows at the Mac too. If Heron
-  changed the page meanwhile, both changes stay. Without a connection your ticks wait on the open app.
+  changed the page meanwhile, both changes stay. Without a connection your ticks wait on the open app. If a save
+  is refused, the ticks stay on the page and Try again sends them again.
 - "Tell Heron what to change" and "Keep it up to date" are ordinary messages to Heron, in the words you can read in
   the conversation. A repeating job asks for your yes before it starts.
 - A designed page runs no code and loads nothing. Its links show where they go and ask first.

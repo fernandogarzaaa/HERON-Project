@@ -22,6 +22,10 @@ public struct Hello: Decodable, Equatable, Sendable {
     public var relay: Relay?
     /// Whether the computer can mark a job whose words may come from outside.
     public var marksOutside: Bool?
+    /// True while unrestricted mode is on at the computer. Nil from a computer too old to say.
+    public var unrestricted: Bool? = nil
+    /// When unrestricted mode ends, if the computer ever times it. Nil while it stays on until someone turns it off.
+    public var unrestrictedUntil: Double? = nil
 }
 
 /// How far the owner is with letting this phone allow things. `waiting` is for six digits to be typed at the computer.
