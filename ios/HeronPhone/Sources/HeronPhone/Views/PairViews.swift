@@ -17,10 +17,11 @@ struct PairView: View {
         ZStack(alignment: .bottom) {
             LakeStage(world: world, sky: sky, place: HeronPlace(), still: still) { if $0 != nil { world?.greet("heron") } }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall = $0 }
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 12) {
                 Text("Hello, I'm Heron.").font(Look.title)
                 Text("I live on your computer. Pair this phone with it, and you can give me jobs, call me and answer my questions from anywhere.")
                 Text("Get \(AppName.text) on your computer first. Then open Settings there, then Phone, and choose Pair a phone.").font(.subheadline).foregroundStyle(Look.ink2)
+                if let problem = model.problem { Text(problem).font(.subheadline).foregroundStyle(Look.danger) }
                 PairButtons(model: model)
                 Button("Look around first") { model.choose(PhoneModel.demoID) }.buttonStyle(WideButton(quiet: true))
                 Link("Privacy policy", destination: Web.privacy).font(.footnote).frame(maxWidth: .infinity, minHeight: 44)

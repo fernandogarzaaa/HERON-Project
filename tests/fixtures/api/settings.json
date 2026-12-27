@@ -203,6 +203,12 @@
   "secret_storage": "macOS Keychain",
   "switch_accounts": true,
   "unrestricted": false,
+  "unrestricted_mode": {
+    "active": false,
+    "expired": false,
+    "expires_at": null,
+    "remaining_secs": 0
+  },
   "urgent_senders": [],
   "voice_engine": "system",
   "voice_id": "system",

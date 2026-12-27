@@ -1,3 +1,4 @@
+import HeronInspector
 import Foundation
 
 /// Everything the app asks of the core. The views and stores talk only to this protocol; U4a backs it
@@ -7,7 +8,7 @@ public protocol CoreClientProtocol: Sendable {
     func intelligence(_ request: IntelligenceRequest) async throws -> Data
     /// Evolution v1 candidates and v2 timeline, proposals, revisions, scorecards, and desktop passes (`EvolutionRequest` names the routes).
     func evolution(_ request: EvolutionRequest) async throws -> Data
-    /// Agent-run debugger, OTLP JSON, and stored evals. These routes stay on this Mac (`DebuggerRequest` names them).
+    /// Recorded runs, stored evals and judge calibration.
     func debugger(_ request: DebuggerRequest) async throws -> Data
     /// Bot teams and the model accounts they run on (`TeamRequest` names the routes).
     func teams(_ request: TeamRequest) async throws -> Data

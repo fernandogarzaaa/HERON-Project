@@ -7,7 +7,7 @@ use crate::accounts::{self, maker, plain, shown, Account};
 use crate::config::Config;
 
 /// Where the words of a bot on this account go. None: they stay on this computer. A server is not named by its address.
-fn company(provider: &str, base_url: &str) -> Option<String> {
+pub(super) fn company(provider: &str, base_url: &str) -> Option<String> {
     let name = accounts::company(provider, base_url)?;
     let is_host = url::Url::parse(base_url.trim()).is_ok_and(|u| u.host_str() == Some(name.as_str()));
     Some(if is_host { "a service you set up".into() } else { name })

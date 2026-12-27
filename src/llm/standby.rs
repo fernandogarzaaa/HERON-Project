@@ -440,6 +440,9 @@ impl Llm for OnAccount {
     async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
         self.own.embed(texts).await
     }
+    fn requested_provider(&self) -> String {
+        self.own.requested_provider()
+    }
     fn audit_identity(&self) -> (String, String) {
         identity().unwrap_or_else(|| self.own.audit_identity())
     }

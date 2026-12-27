@@ -366,6 +366,11 @@ pub async fn start_endpoint(app: Arc<App>, bind: &str, port: u16) -> Result<Star
 /// A Heron on a server (`heron serve --server`): loopback only, always the same port, and a token kept
 /// in the Heron folder, so a link through ssh works again after a restart.
 pub async fn start_server(app: Arc<App>, port: u16) -> Result<Started> {
+    app.sync_unrestricted_window()?;
+    if app.policy.unrestricted() {
+        anyhow::bail!("Unrestricted mode stays off while Heron is running as a server. Turn it off, then start the server again.");
+    }
+    app.mark_hosted_server();
     let token = kept_token(&app.cfg().home)?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.with_context(|| format!("port {port} is in use on this computer"))?;
     start_on(app, listener, token).await

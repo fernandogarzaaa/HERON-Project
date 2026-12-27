@@ -160,6 +160,9 @@ pub fn unified_diff(before: &str, after: &str) -> String {
 
 /// Run consolidation and distillation. Never confirms memories or writes skills.
 pub fn idle_pass(store: &Store, cfg: &Config) -> Result<IdleReport> {
+    if cfg.inherit.enabled {
+        let _ = crate::inherit::ingest(store, cfg);
+    }
     let memories = consolidate::run(store)?;
     let skills = distill::run(store, cfg)?;
     store.kv_set(LAST_IDLE, &crate::util::now_ts().to_string())?;
@@ -240,7 +243,12 @@ pub fn approve_skill(store: &Store, cfg: &Config, id: &str) -> Result<SkillPropo
     if distill::loosens_policy(&proposal.body) {
         bail!("that skill proposal would loosen security policy");
     }
+    let prior = current_skill_text(cfg, &proposal.name);
     skills::write_or_replace(cfg, &proposal.name, &proposal.body)?;
+    if let Err(err) = verify_skill_text(cfg, &proposal.name, &proposal.body) {
+        restore_skill(cfg, &proposal.name, prior.as_deref())?;
+        return Err(err);
+    }
     let revision = SkillRevision {
         id: new_id(),
         proposal_id: proposal.id.clone(),
@@ -251,9 +259,32 @@ pub fn approve_skill(store: &Store, cfg: &Config, id: &str) -> Result<SkillPropo
         applied_at: crate::util::now_ts(),
         rolled_back_at: 0,
     };
-    persist::insert_revision(store, &revision)?;
-    persist::set_skill_proposal_status(store, id, ProposalStatus::Pending, ProposalStatus::Applied, crate::util::now_ts())?;
+    if let Err(err) = persist::commit_applied_revision(store, &revision, id, crate::util::now_ts()) {
+        restore_skill(cfg, &proposal.name, prior.as_deref())?;
+        return Err(err);
+    }
     persist::get_skill_proposal(store, id)?.ok_or_else(|| persist::missing("that skill proposal"))
+}
+
+fn current_skill_text(cfg: &Config, name: &str) -> Option<String> {
+    std::fs::read_to_string(cfg.skills_dir().join(format!("{name}.md"))).ok()
+}
+
+fn verify_skill_text(cfg: &Config, name: &str, expected: &str) -> Result<()> {
+    if current_skill_text(cfg, name).unwrap_or_default() != expected {
+        bail!("the skill file did not match the approved text");
+    }
+    Ok(())
+}
+
+fn restore_skill(cfg: &Config, name: &str, prior: Option<&str>) -> Result<()> {
+    match prior {
+        Some(body) if !body.trim().is_empty() => skills::write_or_replace(cfg, name, body),
+        _ => {
+            let _ = skills::remove(&cfg.skills_dir(), name)?;
+            Ok(())
+        }
+    }
 }
 
 pub fn reject_skill(store: &Store, id: &str) -> Result<SkillProposal> {
@@ -270,6 +301,13 @@ pub fn rollback_revision(store: &Store, cfg: &Config, id: &str) -> Result<SkillR
         if latest.id != revision.id {
             bail!("a newer revision of that skill is still applied");
         }
+    }
+    if let Some(current) = current_skill_text(cfg, &revision.name) {
+        if current != revision.new_body {
+            bail!("that skill changed after this revision was applied");
+        }
+    } else if !revision.new_body.trim().is_empty() {
+        bail!("that skill is no longer on disk");
     }
     if revision.previous_body.trim().is_empty() {
         skills::remove(&cfg.skills_dir(), &revision.name)?;

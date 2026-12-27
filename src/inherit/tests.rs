@@ -696,3 +696,142 @@ fn missing_tool_folders_are_skipped_without_failing_the_list() {
     let (_dir, cfg) = setup();
     assert!(list(&cfg).unwrap().is_empty());
 }
+
+#[test]
+fn qodo_does_not_open_a_credential_file() {
+    let (dir, cfg) = setup();
+    let folder = dir.path().join("qodo/history");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("credentials.json"), json!({"threads": [{"id": "nope"}], "messages": [{"threadID": "nope", "role": "user", "userInput": "secret"}]}).to_string()).unwrap();
+    std::fs::write(folder.join("abc.json"), json!({"threads": [{"id": "q1", "focusedFile": "/work/shop/cart.rs", "git": {"branch": "main"}}], "messages": [{"threadID": "q1", "role": "user", "userInput": "Add a cart page"}, {"threadID": "q1", "role": "assistant", "content": "Done."}]}).to_string()).unwrap();
+    let f = only(&cfg);
+    assert_eq!(f.key, "qodo:q1");
+}
+
+#[test]
+fn a_malformed_qodo_file_is_skipped_and_the_rest_are_listed() {
+    let (dir, cfg) = setup();
+    let folder = dir.path().join("qodo/history");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("bad.json"), "{not json").unwrap();
+    std::fs::write(folder.join("abc.json"), json!({"threads": [{"id": "q1", "focusedFile": "/work/shop/cart.rs"}], "messages": [{"threadID": "q1", "role": "user", "userInput": "Add a cart page"}]}).to_string()).unwrap();
+    assert_eq!(only(&cfg).key, "qodo:q1");
+}
+
+#[test]
+fn parsed_session_text_is_redacted_before_it_is_quoted() {
+    let (dir, cfg) = setup();
+    write_codex(&dir, ID, &[meta(ID, json!("cli")), started(), said(true, "use sk-abcdefghijklmnopqrstuvwxyz1234 and OPENAI_API_KEY=secretvalue99"), limit_error()]);
+    let detail = find(&cfg, &format!("codex:{ID}")).unwrap().unwrap();
+    let text = detail.parsed.turns.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join("\n");
+    assert!(!text.contains("sk-abcdef"), "{text}");
+    assert!(!text.contains("secretvalue99"), "{text}");
+    let brief = brief(&detail);
+    assert!(!brief.contains("sk-abcdef") && !brief.contains("secretvalue99"), "{brief}");
+}
+
+#[test]
+fn ingest_is_idempotent_and_keeps_outside_trust() {
+    let (dir, cfg) = setup();
+    write_codex(&dir, ID, &[meta(ID, json!("cli")), started(), said(true, "Remember the cart page plan"), said(false, "Saved."), limit_error()]);
+    let store = crate::store::Store::in_memory().unwrap();
+    let first = ingest(&store, &cfg).unwrap();
+    assert_eq!(first.saved, 1, "{first:?}");
+    let memories = store.list_memories(None, 20).unwrap();
+    assert_eq!(memories.len(), 1);
+    assert!(!memories[0].confirmed);
+    assert_eq!(memories[0].source, "outside");
+    assert!(memories[0].outside);
+    let second = ingest(&store, &cfg).unwrap();
+    assert_eq!(second.saved, 0, "{second:?}");
+    assert!(second.skipped >= 1, "{second:?}");
+    assert_eq!(store.list_memories(None, 20).unwrap().len(), 1);
+}
+
+#[test]
+fn ingest_rereads_a_session_appended_in_the_same_second() {
+    let (dir, cfg) = setup();
+    let path = write_codex(&dir, ID, &[meta(ID, json!("cli")), started(), said(true, "Remember the cart page plan"), limit_error()]);
+    let store = crate::store::Store::in_memory().unwrap();
+    let first = ingest(&store, &cfg).unwrap();
+    assert_eq!(first.saved, 1, "{first:?}");
+    let stamp = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let extra = lines(&[said(true, "Also add a receipt printer"), said(false, "Added.")]);
+    let mut body = std::fs::read_to_string(&path).unwrap();
+    body.push_str(&extra);
+    std::fs::write(&path, body).unwrap();
+    std::fs::File::options().write(true).open(&path).unwrap().set_modified(stamp).unwrap();
+    let second = ingest(&store, &cfg).unwrap();
+    assert_eq!(second.skipped, 0, "{second:?}");
+    assert!(second.saved >= 1, "{second:?}");
+    assert!(store.list_memories(None, 20).unwrap().len() >= 2);
+}
+
+#[test]
+fn identical_session_text_from_two_tools_is_stored_once() {
+    let (dir, cfg) = setup();
+    write_codex(&dir, ID, &[meta(ID, json!("cli")), started(), said(true, "Same words from two tools"), limit_error()]);
+    write_claude(&dir, "-work-app/c1.jsonl", &[claude_user("Same words from two tools")]);
+    let store = crate::store::Store::in_memory().unwrap();
+    let report = ingest(&store, &cfg).unwrap();
+    assert_eq!(store.list_memories(None, 20).unwrap().len(), 1, "{report:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn aider_does_not_follow_a_history_symlink() {
+    let (dir, cfg) = setup();
+    std::fs::create_dir_all(dir.path().join("aider")).unwrap();
+    let outside = dir.path().join("outside.md");
+    std::fs::write(&outside, "# aider chat started at 2026-12-25 14:01:54\n#### Secret work\n\nDone.\n").unwrap();
+    std::os::unix::fs::symlink(&outside, dir.path().join("aider/.aider.chat.history.md")).unwrap();
+    assert!(list(&cfg).unwrap().is_empty());
+}
+
+#[test]
+fn cursor_keeps_hyphens_when_the_reconstructed_path_is_missing() {
+    let (dir, cfg) = setup();
+    let folder = dir.path().join("cursor/projects/work-shop/agent-transcripts/c0ffee00-1111-2222-3333-444444444444");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("c0ffee00-1111-2222-3333-444444444444.jsonl"), lines(&[
+        json!({"role": "user", "message": {"content": [{"type": "text", "text": "<user_query>\nAdd a cart page</user_query>"}]}}),
+        json!({"role": "assistant", "message": {"content": [{"type": "text", "text": "Done."}]}}),
+        json!({"type": "turn_ended", "status": "success"}),
+    ])).unwrap();
+    assert_eq!(only(&cfg).folder, "work-shop");
+}
+
+#[test]
+fn cursor_rebuilds_a_hyphenated_folder_when_the_real_path_exists() {
+    let (dir, cfg) = setup();
+    let real = dir.path().join("hyphen-shop");
+    std::fs::create_dir_all(&real).unwrap();
+    let encoded = real.to_string_lossy().replace(['\\', '/'], "-").replace(':', "");
+    let encoded = format!("-{}", encoded.trim_start_matches('-'));
+    let folder = dir.path().join("cursor/projects").join(&encoded).join("agent-transcripts/c0ffee00-1111-2222-3333-444444444444");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("c0ffee00-1111-2222-3333-444444444444.jsonl"), lines(&[
+        json!({"role": "user", "message": {"content": [{"type": "text", "text": "<user_query>\nAdd a cart page</user_query>"}]}}),
+        json!({"role": "assistant", "message": {"content": [{"type": "text", "text": "Done."}]}}),
+        json!({"type": "turn_ended", "status": "success"}),
+    ])).unwrap();
+    assert_eq!(only(&cfg).folder, real.to_string_lossy());
+}
+
+#[test]
+fn muse_index_walk_stops_at_the_depth_cap() {
+    let (dir, cfg) = setup();
+    let db_path = dir.path().join("muse-index/session-index.db");
+    std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+    let db = rusqlite::Connection::open(&db_path).unwrap();
+    db.execute_batch("CREATE TABLE sessions (id TEXT PRIMARY KEY, updated_at INTEGER NOT NULL);").unwrap();
+    db.execute("INSERT INTO sessions VALUES ('deep-1', ?1)", [now_ts()]).unwrap();
+    drop(db);
+    let mut deep = dir.path().join("muse-index/sessions");
+    for n in 0..12 {
+        deep = deep.join(format!("d{n}"));
+    }
+    std::fs::create_dir_all(deep.join("deep-1")).unwrap();
+    std::fs::write(deep.join("deep-1/session.jsonl"), "{}\n").unwrap();
+    assert!(list(&cfg).unwrap().iter().all(|f| f.key != "muse-index:deep-1" && f.key != "muse:deep-1"));
+}

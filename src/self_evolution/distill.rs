@@ -15,7 +15,8 @@ const REPEAT: i64 = 2;
 
 /// Queue skill and preference proposals from repeated signals. Does not write a skill file.
 pub fn run(store: &Store, cfg: &Config) -> Result<Vec<SkillProposal>> {
-    let signals = evolution::signals::list(store)?;
+    let mut signals = evolution::signals::list(store)?;
+    signals.sort_by(|a, b| a.id.cmp(&b.id));
     let pending = persist::pending_skill_names(store)?;
     let mut made = Vec::new();
     for signal in signals {

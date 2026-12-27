@@ -94,12 +94,13 @@ public struct DebuggerRunSummary: Codable, Equatable, Sendable, Identifiable {
     public var spanCount: Int
     public var stepCount: Int
     public var otelTraceId: String
+    public var verification: String?
 
     enum CodingKeys: String, CodingKey {
         case id
         case sessionId = "session_id"
         case title
-        case status
+        case status, verification
         case startedMs = "started_ms"
         case endedMs = "ended_ms"
         case inputTokens = "input_tokens"
@@ -194,6 +195,7 @@ public struct DebuggerRunTrace: Codable, Equatable, Sendable, Identifiable {
     public var outputTokens: UInt64
     public var spanCount: Int
     public var stepCount: Int
+    public var verification: String?
     public var spans: [DebuggerSpan]
     public var steps: [DebuggerStep]
 
@@ -208,13 +210,14 @@ public struct DebuggerRunTrace: Codable, Equatable, Sendable, Identifiable {
         case outputTokens = "output_tokens"
         case spanCount = "span_count"
         case stepCount = "step_count"
-        case spans, steps
+        case verification, spans, steps
     }
 
     public var summary: DebuggerRunSummary {
         DebuggerRunSummary(id: id, sessionId: sessionId, title: title, status: status, startedMs: startedMs,
                            endedMs: endedMs, inputTokens: inputTokens, outputTokens: outputTokens,
-                           spanCount: spanCount, stepCount: stepCount, otelTraceId: otelTraceId)
+                           spanCount: spanCount, stepCount: stepCount, otelTraceId: otelTraceId,
+                           verification: verification)
     }
 }
 
@@ -250,9 +253,10 @@ public struct DebuggerSnapshot: Codable, Equatable, Sendable {
     public var outputTokens: UInt64
     public var steps: [DebuggerStep]
     public var spans: [DebuggerSpan]
+    public var verification: String?
 
     enum CodingKeys: String, CodingKey {
-        case schema, id
+        case schema, id, verification
         case sessionId = "session_id"
         case status
         case startedMs = "started_ms"
@@ -366,6 +370,86 @@ public struct DebuggerEvalDiff: Codable, Equatable, Sendable {
     }
 }
 
+public struct DebuggerRunDiff: Codable, Equatable, Sendable {
+    public let baseline: DebuggerRunSide
+    public let candidate: DebuggerRunSide
+}
+
+public struct DebuggerRunSide: Codable, Equatable, Sendable {
+    public let id: String
+    public let status: String
+    public let latencyMs: Int64?
+    public let verification: String?
+    public let calls: [DebuggerCall]
+
+    enum CodingKeys: String, CodingKey {
+        case id, status, verification, calls
+        case latencyMs = "latency_ms"
+    }
+}
+
+public struct DebuggerCall: Codable, Equatable, Sendable, Identifiable {
+    public let seq: UInt64
+    public let kind: String
+    public let name: String
+    public let requestedModel: String?
+    public let requestedProvider: String?
+    public let model: String?
+    public let provider: String?
+    public let decision: String?
+    public let status: String
+    public let latencyMs: Int64?
+    public let tainted: Bool
+    public var id: UInt64 { seq }
+
+    enum CodingKeys: String, CodingKey {
+        case seq, kind, name, model, provider, decision, status, tainted
+        case requestedModel = "requested_model"
+        case requestedProvider = "requested_provider"
+        case latencyMs = "latency_ms"
+    }
+}
+
+public struct DebuggerEvalReplay: Codable, Equatable, Sendable {
+    public let id: String
+    public let replayed: Bool
+    public let results: [DebuggerEvalItemResult]
+}
+
+public struct DebuggerCalibration: Codable, Equatable, Sendable {
+    public struct Confusion: Codable, Equatable, Sendable {
+        public let tp, tn, fp, fn: Int
+    }
+
+    public struct Disagreement: Codable, Equatable, Sendable {
+        public let itemId: String
+        public let human: Bool
+        public let judge: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case itemId = "item_id"
+            case human, judge
+        }
+    }
+
+    public let n: Int
+    public let agreement: Double
+    public let precision: Double?
+    public let recall: Double?
+    public let truePositiveRate: Double?
+    public let trueNegativeRate: Double?
+    public let kappa: Double?
+    public let confusion: Confusion
+    public let disagreements: [Disagreement]
+    public let advice: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case n, agreement, precision, recall, kappa, confusion, disagreements, advice
+        case truePositiveRate = "true_positive_rate"
+        case trueNegativeRate = "true_negative_rate"
+    }
+}
+
 /// Nested span row for the waterfall. Depth 0 is a root (`parent_id` missing or unknown).
 public struct DebuggerSpanNode: Equatable, Sendable, Identifiable {
     public var span: DebuggerSpan
@@ -423,7 +507,7 @@ public enum DebuggerBadge {
     }
 }
 
-/// Read-only Mac routes from PR #398. Paths keep `:` in run and step ids (`turn:dbg`).
+/// Paths contain encoded segments. Each transport encodes the query values once.
 public enum DebuggerRequest: Sendable, Equatable {
     case listRuns
     case run(String)
@@ -432,10 +516,18 @@ public enum DebuggerRequest: Sendable, Equatable {
     case step(runId: String, stepId: String)
     case snapshot(String)
     case replay(String)
+    case runDiff(id: String, baseline: String)
     case otlp(String)
     case listEvals
     case eval(String)
     case evalDiff(id: String, baseline: String)
+    case evalReplay(String)
+    case calibrate(Data)
+
+    public var body: Data? {
+        if case .calibrate(let labels) = self { return labels }
+        return nil
+    }
 
     public var wire: (method: String, path: String, query: [URLQueryItem]) {
         switch self {
@@ -447,9 +539,13 @@ public enum DebuggerRequest: Sendable, Equatable {
             return ("GET", "/debug/runs/\(segment(runId))/steps/\(segment(stepId))", [])
         case .snapshot(let id): return ("GET", "/debug/runs/\(segment(id))/snapshot", [])
         case .replay(let id): return ("GET", "/debug/runs/\(segment(id))/replay", [])
+        case .runDiff(let id, let baseline):
+            return ("GET", "/debug/runs/\(segment(id))/diff", [URLQueryItem(name: "baseline", value: baseline)])
         case .otlp(let id): return ("GET", "/traces/\(segment(id))/otlp", [])
         case .listEvals: return ("GET", "/evals", [])
         case .eval(let id): return ("GET", "/evals/\(segment(id))", [])
+        case .evalReplay(let id): return ("GET", "/evals/\(segment(id))/replay", [])
+        case .calibrate: return ("POST", "/evals/calibrate", [])
         case .evalDiff(let id, let baseline):
             return ("GET", "/evals/\(segment(id))/diff", [URLQueryItem(name: "baseline", value: baseline)])
         }
@@ -502,6 +598,18 @@ public enum DebuggerWire {
 
     public static func evalDiff(_ data: Data) throws -> DebuggerEvalDiff {
         try decoder().decode(DebuggerEvalDiff.self, from: data)
+    }
+
+    public static func runDiff(_ data: Data) throws -> DebuggerRunDiff {
+        try decoder().decode(DebuggerRunDiff.self, from: data)
+    }
+
+    public static func evalReplay(_ data: Data) throws -> DebuggerEvalReplay {
+        try decoder().decode(DebuggerEvalReplay.self, from: data)
+    }
+
+    public static func calibration(_ data: Data) throws -> DebuggerCalibration {
+        try decoder().decode(DebuggerCalibration.self, from: data)
     }
 
     public static func prettyJSON(_ data: Data) throws -> String {

@@ -391,4 +391,17 @@ mod tests {
         assert_eq!(d.complexity, Complexity::Standard);
         assert_eq!(d.model, None);
     }
+
+    #[test]
+    fn inherited_outside_words_do_not_choose_the_deep_tier() {
+        let mut tainted = inputs("refactor the parser and write tests");
+        tainted.tainted = true;
+        tainted.typed = false;
+        let a = decide(&cfg(), &tainted);
+        let b = decide(&cfg(), &tainted);
+        assert_eq!(a, b);
+        assert_ne!(a.model.as_deref(), Some("deep"));
+        assert_eq!(a.harness, Harness::Heron);
+        assert_eq!(a.risk, Risk::Tainted);
+    }
 }

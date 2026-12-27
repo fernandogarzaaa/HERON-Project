@@ -2,7 +2,7 @@
 //! project. Heron looks only in the folders the directive names, never across the rest of the disk.
 
 use super::read::{safe_id, End, Parsed};
-use super::{SessionFile, Stop, TurnText, MAX_FILES};
+use super::{SessionFile, Stop, TurnText, MAX_ENTRIES, MAX_FILES};
 use anyhow::Result;
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -12,33 +12,34 @@ const START: &str = "# aider chat started at ";
 
 pub fn sessions(root: &Path, since: i64) -> Vec<SessionFile> {
     let mut files = vec![];
-    if root.is_file() && root.file_name().is_some_and(|n| n == NAME) {
+    if super::guard::regular_file(root) && root.file_name().is_some_and(|n| n == NAME) {
         files.push(root.to_path_buf());
     } else if let Ok(entries) = std::fs::read_dir(root) {
+        let mut left = MAX_ENTRIES;
         for entry in entries.flatten() {
+            if left == 0 {
+                break;
+            }
+            left -= 1;
             let Ok(kind) = entry.file_type() else { continue };
             if kind.is_file() && entry.file_name() == NAME {
                 files.push(entry.path());
             }
         }
         let nested = root.join(NAME);
-        if nested.is_file() {
+        if super::guard::regular_file(&nested) {
             files.push(nested);
         }
     }
     let mut out = vec![];
     for path in files {
-        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
-        if !meta.is_file() {
-            continue;
-        }
-        let changed = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+        let Some((changed, size)) = super::guard::stamp(&path) else { continue };
         if changed < since {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let Ok(text) = super::read::text_file(&path) else { continue };
         for (i, _) in starts(&text) {
-            out.push(SessionFile { path: path.clone(), session: id_of(&path, i), changed, size: meta.len() });
+            out.push(SessionFile { path: path.clone(), session: id_of(&path, i), changed, size });
         }
     }
     out.sort_by_key(|f| std::cmp::Reverse(f.changed));
@@ -49,8 +50,7 @@ pub fn sessions(root: &Path, since: i64) -> Vec<SessionFile> {
 }
 
 pub fn read(path: &Path, session: &str) -> Result<Option<Parsed>> {
-    anyhow::ensure!(std::fs::symlink_metadata(path)?.is_file(), "not a file");
-    let text = std::fs::read_to_string(path)?;
+    let text = super::read::text_file(path)?;
     let blocks = starts(&text);
     let Some((_, body)) = blocks.iter().find(|(i, _)| id_of(path, *i) == session) else { return Ok(None) };
     let mut out = Parsed { id: session.into(), cwd: path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(), ..Default::default() };

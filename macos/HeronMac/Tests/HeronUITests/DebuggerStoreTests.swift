@@ -1,4 +1,5 @@
 import XCTest
+import HeronInspector
 @testable import HeronCore
 @testable import HeronUI
 
@@ -116,12 +117,392 @@ final class DebuggerStoreTests: XCTestCase {
         XCTAssertEqual(store.filteredRuns.map(\.status), ["done"])
     }
 
+    func testCompareRunsAndReplayEvalWithoutExecutingANewEval() async {
+        let store = DebuggerStore(fetch: { try FakeDebugger.handle($0) })
+        await store.selectRun("turn:dbg")
+        store.baselineRunId = "turn:old"
+        await store.loadRunDiff()
+        XCTAssertEqual(store.runDiff?.baseline.id, "turn:old")
+        XCTAssertEqual(store.runDiff?.candidate.id, "turn:dbg")
+        XCTAssertEqual(store.runDiff?.candidate.latencyMs, 120)
+        await store.selectEval("eval-cand")
+        await store.loadEvalReplay()
+        XCTAssertEqual(store.evalReplay?.results.first?.itemId, "a")
+        XCTAssertEqual(store.evalReplay?.results.first?.passed, false)
+        XCTAssertEqual(store.runDiff?.candidate.id, "turn:dbg")
+        await store.selectEval("eval-base")
+        XCTAssertNil(store.evalReplay)
+        XCTAssertNil(store.evalDiff)
+    }
+
+    func testCalibrationAcceptsAnArrayOrEnvelopeAndExportsOnlyReportFields() async throws {
+        let store = DebuggerStore(fetch: { request in
+            guard case .calibrate(let body) = request else { throw CoreError.notFound }
+            let rows = try JSONSerialization.jsonObject(with: body) as? [String: [[String: Any]]]
+            XCTAssertEqual(rows?["items"]?.first?["human"] as? Bool, true)
+            XCTAssertEqual(rows?["items"]?.first?["judge"] as? Bool, false)
+            XCTAssertNil(rows?["items"]?.first?["output"])
+            return try FakeDebugger.handle(request)
+        })
+        let rows = #"[{"item_id":"a","human":true,"judge":false,"output":"private-input"}]"#
+        for text in ["  \n\(rows)", "{\"items\":\(rows)}"] {
+            store.calibrationInput = text
+            await store.calibrate()
+            XCTAssertNil(store.calibrationError)
+            XCTAssertEqual(store.calibration?.confusion.fn, 1)
+            let export = try await store.export(.calibration)
+            XCTAssertTrue(store.isCurrent(export))
+            XCTAssertEqual(try DebuggerWire.calibration(Data(export.text.utf8)), store.calibration)
+            XCTAssertFalse(export.text.contains("private-"))
+            XCTAssertFalse(export.text.contains("\"items\""))
+            store.calibrationInput = "[]"
+            XCTAssertNil(store.calibrationJSON)
+            XCTAssertFalse(store.isCurrent(export))
+            await store.calibrate()
+            XCTAssertNotNil(store.calibrationError)
+            XCTAssertNil(store.calibration)
+        }
+    }
+
+    func testCalibrationSendsOnlyCanonicalLabelsEvenForNestedGoldenExamples() async {
+        let store = DebuggerStore { request in
+            guard case .calibrate(let body) = request else { throw CoreError.notFound }
+            let sent = try JSONSerialization.jsonObject(with: body) as? NSDictionary
+            XCTAssertEqual(sent, ["items":[["item_id":"a", "human":true, "judge":false]]] as NSDictionary)
+            return try FakeDebugger.handle(request)
+        }
+        for input in [
+            #"[{"id":"a","expected":{"pass":true,"output":"unused"},"judge_pass":false}]"#,
+            #"[{"item_id":"a","human":true,"expected":"unused","judge":false}]"#
+        ] {
+            store.calibrationInput = input
+            await store.calibrate()
+            XCTAssertNil(store.calibrationError)
+        }
+    }
+
+    func testChangingTabsRetiresThePendingClipboardWrite() async throws {
+        let held = PendingDebugger()
+        let store = DebuggerStore { request in
+            if case .snapshot = request { return try await held.fetch(request) }
+            return try FakeDebugger.handle(request)
+        }
+        await store.selectRun("turn:dbg")
+        let export = Task { try await store.export(.snapshot) }
+        let pending = await held.next()
+        store.tab = .evals
+        pending.succeed()
+        do {
+            _ = try await export.value
+            XCTFail("Leaving the run must cancel its pending export.")
+        } catch is CancellationError {}
+        XCTAssertNil(store.snapshotJSON)
+        XCTAssertTrue(store.exportNote.isEmpty)
+    }
+
+    func testReselectingTheFirstRunIgnoresBothLateSuccessAndLateError() async {
+        let held = PendingDebugger()
+        let store = DebuggerStore(fetch: { try await held.fetch($0) })
+        let firstA = Task { await store.selectRun("turn:dbg") }
+        let old = await held.next()
+        let second = Task { await store.selectRun("turn:other") }
+        let middle = await held.next()
+        let lastA = Task { await store.selectRun("turn:dbg") }
+        let latest = await held.next()
+        latest.reply.resume(returning: Data(FakeDebugger.runJSON.replacingOccurrences(of: "Read the note", with: "Latest").utf8))
+        await lastA.value
+        middle.reply.resume(throwing: CoreError.failed("old failure"))
+        old.succeed()
+        await second.value
+        await firstA.value
+        XCTAssertEqual(store.selectedRun?.title, "Latest")
+        XCTAssertEqual(store.runState, .loaded)
+        XCTAssertNil(store.detailError)
+    }
+
+    func testChangingRunImmediatelyClearsStepReplayComparisonAndPendingExport() async throws {
+        let held = PendingDebugger()
+        let store = DebuggerStore(fetch: { request in
+            switch request {
+            case .run("turn:other"), .step, .replay, .runDiff: return try await held.fetch(request)
+            default: return try FakeDebugger.handle(request)
+            }
+        })
+        await store.selectRun("turn:dbg")
+        let saved = try await store.export(.snapshot)
+        let step = Task { await store.selectStep("turn:dbg:step:1") }
+        let stepReply = await held.next()
+        let replay = Task { await store.loadReplay() }
+        let replayReply = await held.next()
+        store.baselineRunId = "older"
+        let diff = Task { await store.loadRunDiff() }
+        let diffReply = await held.next()
+        let selection = Task { await store.selectRun("turn:other") }
+        let runReply = await held.next()
+        XCTAssertNil(store.selectedRun)
+        XCTAssertTrue(store.steps.isEmpty)
+        XCTAssertTrue(store.spans.isEmpty)
+        XCTAssertNil(store.selectedStepId)
+        XCTAssertNil(store.snapshotJSON)
+        XCTAssertFalse(store.isCurrent(saved))
+        stepReply.reply.resume(throwing: CoreError.notFound)
+        replayReply.succeed()
+        diffReply.succeed()
+        await step.value
+        await replay.value
+        await diff.value
+        XCTAssertNil(store.selectedStep)
+        XCTAssertNil(store.replay)
+        XCTAssertNil(store.runDiff)
+        XCTAssertNil(store.detailError)
+        runReply.reply.resume(returning: Data(FakeDebugger.runJSON.replacingOccurrences(of: "turn:dbg", with: "turn:other").utf8))
+        await selection.value
+        XCTAssertEqual(store.selectedRun?.id, "turn:other")
+    }
+
+    func testChangingEitherBaselineRevokesOnlyItsOwnRequest() async {
+        let held = PendingDebugger()
+        let store = DebuggerStore(fetch: { request in
+            switch request {
+            case .runDiff, .evalDiff: return try await held.fetch(request)
+            default: return try FakeDebugger.handle(request)
+            }
+        })
+        await store.selectRun("turn:dbg")
+        await store.selectEval("eval-cand")
+        store.baselineRunId = "original"
+        store.baselineEvalId = "eval-base"
+        let run = Task { await store.loadRunDiff() }
+        let runReply = await held.next()
+        let eval = Task { await store.loadEvalDiff() }
+        let evalReply = await held.next()
+        store.baselineRunId = "different"
+        store.baselineRunId = "original"
+        runReply.succeed()
+        await run.value
+        XCTAssertNil(store.runDiff)
+        XCTAssertEqual(store.runDiffState, .idle)
+        XCTAssertEqual(store.evalDiffState, .loading)
+        store.baselineEvalId = "another"
+        evalReply.reply.resume(throwing: CoreError.notFound)
+        await eval.value
+        XCTAssertNil(store.evalDiff)
+        XCTAssertEqual(store.evalDiffState, .idle)
+    }
+
+    func testRefreshingAnEvalPreservesItsDraftButSelectingAnotherRevokesTheReplayAndLabels() async {
+        let held = PendingDebugger()
+        let store = DebuggerStore(fetch: { request in
+            if case .evalReplay = request { return try await held.fetch(request) }
+            return try FakeDebugger.handle(request)
+        })
+        await store.selectEval("eval-cand")
+        store.calibrationInput = "draft"
+        await store.refresh()
+        XCTAssertEqual(store.calibrationInput, "draft")
+        let replay = Task { await store.loadEvalReplay() }
+        let pending = await held.next()
+        await store.selectEval("eval-base")
+        pending.succeed()
+        await replay.value
+        XCTAssertEqual(store.selectedEvalId, "eval-base")
+        XCTAssertNil(store.evalReplay)
+        XCTAssertEqual(store.calibrationInput, "")
+    }
+
+    func testStepFailureKeepsOnlyTheMatchingEmbeddedStep() async {
+        let store = DebuggerStore(fetch: { request in
+            if case .step = request { throw CoreError.notFound }
+            return try FakeDebugger.handle(request)
+        })
+        await store.selectRun("turn:dbg")
+        await store.selectStep("turn:dbg:step:1")
+        XCTAssertEqual(store.selectedStep?.decision, "allowed")
+        XCTAssertNotNil(store.stepState.error)
+        await store.selectStep("missing")
+        XCTAssertNil(store.selectedStep)
+        XCTAssertNotNil(store.stepState.error)
+    }
+
+    func testEditingLabelsAndFailedRetryBothRetireThePreviousReport() async throws {
+        let held = PendingDebugger()
+        let store = DebuggerStore(fetch: { try await held.fetch($0) })
+        let labels = #"[{"item_id":"a","human":true,"judge":false}]"#
+        store.calibrationInput = labels
+        let old = Task { await store.calibrate() }
+        let oldReply = await held.next()
+        store.calibrationInput = ""
+        store.calibrationInput = labels
+        oldReply.succeed()
+        await old.value
+        XCTAssertNil(store.calibration)
+        let current = Task { await store.calibrate() }
+        let currentReply = await held.next()
+        currentReply.succeed()
+        await current.value
+        let export = try await store.export(.calibration)
+        let retry = Task { await store.calibrate() }
+        let failure = await held.next()
+        XCTAssertFalse(store.isCurrent(export))
+        failure.reply.resume(throwing: CoreError.failed("Calibration unavailable"))
+        await retry.value
+        XCTAssertEqual(store.calibrationError, "Calibration unavailable")
+        XCTAssertNil(store.calibrationJSON)
+        do {
+            _ = try await store.export(.calibration)
+            XCTFail("A failed retry must not export a previous report.")
+        } catch {
+            XCTAssertFalse(error is CancellationError)
+        }
+    }
+
+    func testRefreshPublishesBothListsTogetherAndPreservesNewSelection() async {
+        let held = PendingDebugger()
+        let store = DebuggerStore(fetch: { request in
+            switch request {
+            case .listEvals: return try await held.fetch(request)
+            case .run("new"): return Data(FakeDebugger.runJSON.replacingOccurrences(of: "turn:dbg", with: "new").utf8)
+            default: return try FakeDebugger.handle(request)
+            }
+        })
+        let failed = Task { await store.load() }
+        let missing = await held.next()
+        missing.reply.resume(throwing: CoreError.failed("Evals unavailable"))
+        await failed.value
+        XCTAssertEqual(store.loadError, "Evals unavailable")
+        XCTAssertTrue(store.runs.isEmpty)
+        XCTAssertTrue(store.evals.isEmpty)
+
+        let earlier = Task { await store.refresh() }
+        let old = await held.next()
+        let refreshing = Task { await store.refresh() }
+        let latest = await held.next()
+        await store.selectRun("new")
+        latest.succeed()
+        await refreshing.value
+        old.reply.resume(throwing: CoreError.notFound)
+        await earlier.value
+        XCTAssertEqual(store.selectedRun?.id, "new")
+        XCTAssertEqual(store.runs.map(\.id), ["turn:dbg"])
+        XCTAssertEqual(store.evals.count, 2)
+        XCTAssertEqual(store.loadState, .loaded)
+        XCTAssertNil(store.loadError)
+    }
+
+    func testInvalidatedComputerCannotFinishOrPresentAnExportForTheSameRun() async throws {
+        let held = PendingDebugger()
+        let previous = DebuggerStore(fetch: { request in
+            if case .otlp = request { return try await held.fetch(request) }
+            return try FakeDebugger.handle(request)
+        })
+        await previous.load()
+        await previous.selectRun("turn:dbg")
+        let awaitingSave = try await previous.export(.snapshot)
+        let active = DebuggerStore(fetch: { try FakeDebugger.handle($0) })
+        await active.selectRun("turn:dbg")
+        var writes: [String] = []
+        func save(_ export: DebuggerExport, to store: DebuggerStore) {
+            if store.isCurrent(export) { writes.append(export.filename) }
+        }
+        save(awaitingSave, to: active)
+        let exportTask = Task { try await previous.export(.otlp) }
+        let reply = await held.next()
+        previous.invalidate()
+        reply.succeed()
+        do {
+            _ = try await exportTask.value
+            XCTFail("The earlier computer must not provide bytes after invalidation.")
+        } catch is CancellationError {
+            previous.failExport(CancellationError())
+        }
+        save(awaitingSave, to: previous)
+        XCTAssertTrue(writes.isEmpty)
+        save(try await active.export(.snapshot), to: active)
+        XCTAssertEqual(writes, ["heron-snapshot-turn_dbg.json"])
+        await previous.load()
+        await previous.selectRun("turn:dbg")
+        XCTAssertNil(previous.selectedRun)
+        XCTAssertTrue(previous.runs.isEmpty)
+        XCTAssertTrue(previous.evals.isEmpty)
+        XCTAssertNil(previous.otlpJSON)
+        XCTAssertNil(previous.exportError)
+    }
+
+    func testUnexpectedResponseIDsNeverReplaceSelectedDataOrReachExports() async {
+        let store = DebuggerStore(fetch: { request in
+            switch request {
+            case .runDiff: return try FakeDebugger.handle(.runDiff(id: "other", baseline: "baseline"))
+            case .evalDiff: return try FakeDebugger.handle(.evalDiff(id: "eval-cand", baseline: "eval-base"))
+            case .snapshot, .otlp:
+                let data = try FakeDebugger.handle(request)
+                return Data(String(decoding: data, as: UTF8.self)
+                    .replacingOccurrences(of: "turn:dbg", with: "other")
+                    .replacingOccurrences(of: "tracehex", with: "other").utf8)
+            default: return try FakeDebugger.handle(request)
+            }
+        })
+        await store.selectRun("wrong")
+        XCTAssertNil(store.selectedRun)
+        XCTAssertNotNil(store.runState.error)
+        await store.selectRun("turn:dbg")
+        store.baselineRunId = "baseline"
+        await store.loadRunDiff()
+        XCTAssertNil(store.runDiff)
+        XCTAssertNotNil(store.runDiffState.error)
+        await store.selectEval("eval-cand")
+        store.baselineEvalId = "wrong"
+        await store.loadEvalDiff()
+        XCTAssertNil(store.evalDiff)
+        XCTAssertNotNil(store.evalDiffState.error)
+        for kind in [DebuggerExportKind.snapshot, .otlp] {
+            do {
+                _ = try await store.export(kind)
+                XCTFail("Reject an export from a different run.")
+            } catch {
+                XCTAssertFalse(error is CancellationError)
+            }
+        }
+        XCTAssertNil(store.snapshotJSON)
+        XCTAssertNil(store.otlpJSON)
+    }
+
     func testDebuggerDestinationSitsInTheSidebarWithoutAShortcut() {
         XCTAssertTrue(Destination.behindTheScenes.contains(.debugger))
         XCTAssertEqual(Destination.debugger.title, "Debugger")
         XCTAssertEqual(Destination.debugger.symbol, "ladybug")
         XCTAssertNil(Destination.debugger.shortcutDigit)
         XCTAssertEqual(Destination.runs.shortcutDigit, 9)
+    }
+}
+
+private actor PendingDebugger {
+    struct Pending: Sendable {
+        let request: DebuggerRequest
+        let reply: CheckedContinuation<Data, Error>
+
+        func succeed() {
+            reply.resume(with: Result { try FakeDebugger.handle(request) })
+        }
+    }
+
+    private var pending: [Pending] = []
+    private var waiting: CheckedContinuation<Pending, Never>?
+
+    func fetch(_ request: DebuggerRequest) async throws -> Data {
+        try await withCheckedThrowingContinuation { reply in
+            let call = Pending(request: request, reply: reply)
+            if let waiting {
+                self.waiting = nil
+                waiting.resume(returning: call)
+            } else {
+                pending.append(call)
+            }
+        }
+    }
+
+    func next() async -> Pending {
+        if !pending.isEmpty { return pending.removeFirst() }
+        return await withCheckedContinuation { waiting = $0 }
     }
 }
 
@@ -143,10 +524,9 @@ private enum FakeDebugger {
             """#.utf8)
         case .run:
             return Data(runJSON.utf8)
-        case .spans:
-            return Data(#"{"id":"turn:dbg","otel_trace_id":"tracehex","status":"done","spans":\#(spansJSON)}"#.utf8)
-        case .steps:
-            return Data(#"{"id":"turn:dbg","steps":\#(stepsJSON)}"#.utf8)
+        case .spans, .steps:
+            XCTFail("Steps and spans come from the selected run.")
+            throw CoreError.notFound
         case .step:
             return Data(policyStep.utf8)
         case .snapshot:
@@ -154,12 +534,26 @@ private enum FakeDebugger {
         case .replay:
             return Data(#"{"id":"turn:dbg","replayed":true,"steps":[{"seq":0,"kind":"run_started","name":"run","status":"ok","latency_ms":0,"tainted":false,"decision":null}]}"#.utf8)
         case .otlp:
-            return Data(#"{"resourceSpans":[{"scopeSpans":[{"spans":[{"name":"invoke_agent"}]}]}]}"#.utf8)
+            return Data(#"{"resourceSpans":[{"scopeSpans":[{"spans":[{"traceId":"tracehex","name":"invoke_agent"}]}]}]}"#.utf8)
         case .eval(let id):
             if id == "eval-cand" {
                 return Data(#"{"id":"eval-cand","name":"cand","started":12,"ended":13,"passed":1,"failed":1,"errors":0,"results":[{"item_id":"a","passed":false,"scores":[{"name":"exact_match","value":0.0,"passed":false,"reason":"output differs from expected"}],"latency_ms":4,"error":null}]}"#.utf8)
             }
             return Data(#"{"id":"eval-base","name":"base","started":10,"ended":11,"passed":2,"failed":0,"errors":0,"results":[]}"#.utf8)
+        case .runDiff(let id, let baseline):
+            return Data(#"""
+            {"baseline":{"id":"\#(baseline)","status":"done","latency_ms":32,"calls":[]},
+             "candidate":{"id":"\#(id)","status":"done","latency_ms":120,"verification":"verified","calls":[]}}
+            """#.utf8)
+        case .evalReplay(let id):
+            return Data(#"{"id":"\#(id)","replayed":true,"results":[{"item_id":"a","passed":false,"scores":[],"latency_ms":4}]}"#.utf8)
+        case .calibrate:
+            return Data(#"""
+            {"n":1,"agreement":0,"recall":0,"precision":null,"true_positive_rate":0,"true_negative_rate":null,
+             "kappa":0,"confusion":{"tp":0,"tn":0,"fp":0,"fn":1},"advice":["Review."],
+             "items":[{"id":"private-input"}],
+             "disagreements":[{"item_id":"a","human":true,"judge":false,"reason":"private-reason","output":"private-output"}]}
+            """#.utf8)
         case .evalDiff:
             return Data(#"{"baseline_id":"eval-base","candidate_id":"eval-cand","regressions":[{"item_id":"a","baseline_passed":true,"candidate_passed":false}],"improvements":[{"item_id":"b","baseline_passed":false,"candidate_passed":true}],"unchanged":0}"#.utf8)
         }

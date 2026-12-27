@@ -1,5 +1,6 @@
 import Foundation
 import HeronAvatar
+import HeronInspector
 import HeronPlaces
 
 /// Everything the phone asks of a computer.
@@ -97,12 +98,19 @@ public protocol HeronLink: Sendable {
     func add(_ rule: NewRule) async throws -> AskRules
     func computerSettings() async throws -> ComputerSettings
     func saveComputerSettings(_ patch: ComputerSettingsPatch) async throws -> ComputerSettings
+    func debugger(_ request: DebuggerRequest) async throws -> Data
     /// Read-only Evolution and Memory studio. Approving, rejecting, and rolling back stay on the Mac.
     func evolutionTimeline() async throws -> [EvolutionTimelineItem]
     func memoryTimeline() async throws -> [EvolutionTimelineItem]
     func evolutionProposals() async throws -> EvolutionProposalList
     func evolutionRevisions() async throws -> [SkillEvolutionRevision]
     func evolutionScorecards() async throws -> [SkillEvolutionScorecard]
+    /// Sessions other AI tools keep on the computer. `all` includes finished ones.
+    func inheritedSessions(all: Bool) async throws -> InheritedSessions
+    /// Nil leaves that switch as it is.
+    func setInherit(enabled: Bool?, onLimit: InheritedSessions.OnLimit?) async throws -> InheritSwitch
+    /// Continues a session in a new conversation. `account` is a model account's id, or "settings".
+    func continueInherited(key: String, account: String?, copy: Bool) async throws -> ContinuedSession
     /// Say how to notify this phone, or with nil that it takes no notifications.
     func notify(at address: PushAddress?) async throws
     /// Say how to keep this phone's Lock Screen card up to date, or with nil that there is none.
@@ -129,11 +137,15 @@ public extension HeronLink {
     func add(_ rule: NewRule) async throws -> AskRules { throw LinkError.tooOld }
     func computerSettings() async throws -> ComputerSettings { throw LinkError.tooOld }
     func saveComputerSettings(_ patch: ComputerSettingsPatch) async throws -> ComputerSettings { throw LinkError.tooOld }
+    func debugger(_ request: DebuggerRequest) async throws -> Data { throw LinkError.tooOld }
     func evolutionTimeline() async throws -> [EvolutionTimelineItem] { throw LinkError.tooOld }
     func memoryTimeline() async throws -> [EvolutionTimelineItem] { throw LinkError.tooOld }
     func evolutionProposals() async throws -> EvolutionProposalList { throw LinkError.tooOld }
     func evolutionRevisions() async throws -> [SkillEvolutionRevision] { throw LinkError.tooOld }
     func evolutionScorecards() async throws -> [SkillEvolutionScorecard] { throw LinkError.tooOld }
+    func inheritedSessions(all: Bool) async throws -> InheritedSessions { throw LinkError.tooOld }
+    func setInherit(enabled: Bool?, onLimit: InheritedSessions.OnLimit?) async throws -> InheritSwitch { throw LinkError.tooOld }
+    func continueInherited(key: String, account: String?, copy: Bool) async throws -> ContinuedSession { throw LinkError.tooOld }
     func follow(card: CardAddress?) async throws {}
     func report(_ answer: PhoneAnswer) async throws {}
     func visit() async throws -> VisitRecord { throw LinkError.tooOld }
@@ -217,8 +229,26 @@ public actor ComputerLink: HeronLink {
 
     static func request(_ address: Address, _ path: String, query: [URLQueryItem] = [], method: String? = nil, key: String, body: Data? = nil) -> URLRequest {
         var parts = URLComponents()
-        (parts.scheme, parts.host, parts.port, parts.path) = ("https", address.host, address.port, "/api" + path)
+        parts.path = "/api" + path
         if !query.isEmpty { parts.queryItems = query }
+        return request(address, parts, method: method, key: key, body: body)
+    }
+
+    static func request(_ address: Address, debugger: DebuggerRequest, key: String) -> URLRequest {
+        let wire = debugger.wire
+        var parts = URLComponents()
+        parts.percentEncodedPath = "/api" + wire.path
+        if !wire.query.isEmpty {
+            parts.queryItems = wire.query
+            // The server reads a literal plus in a query as a space.
+            parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        }
+        return request(address, parts, method: wire.method, key: key, body: debugger.body)
+    }
+
+    private static func request(_ address: Address, _ target: URLComponents, method: String?, key: String, body: Data?) -> URLRequest {
+        var parts = target
+        (parts.scheme, parts.host, parts.port) = ("https", address.host, address.port)
         // Hosts are checked when a link is read and when the computer sends new ones.
         var request = URLRequest(url: parts.url ?? URL(string: "https://invalid.invalid")!)
         if !key.isEmpty { request.setValue(key, forHTTPHeaderField: "x-heron-token") }
@@ -306,13 +336,25 @@ public actor ComputerLink: HeronLink {
         return data
     }
 
-    func call(_ path: String, body: Data? = nil) async throws -> Data {
-        let request = Self.request(try await address(), path, key: computer.key, body: body)
+    func call(_ path: String, query: [URLQueryItem] = [], body: Data? = nil) async throws -> Data {
+        let request = Self.request(try await address(), path, query: query, key: computer.key, body: body)
         do { return try await Self.fetch(request, session) } catch LinkError.unreachable {
             // The phone may have changed networks. Only a question is safe to ask twice.
             good = nil
             guard body == nil else { throw LinkError.unreachable }
-            return try await Self.fetch(Self.request(try await address(), path, key: computer.key), session)
+            return try await Self.fetch(Self.request(try await address(), path, query: query, key: computer.key), session)
+        }
+    }
+
+    public func debugger(_ request: DebuggerRequest) async throws -> Data {
+        func send() async throws -> Data {
+            let urlRequest = Self.request(try await address(), debugger: request, key: computer.key)
+            return try await Self.fetch(urlRequest, session)
+        }
+        do { return try await send() } catch LinkError.unreachable {
+            good = nil
+            guard request.wire.method == "GET" else { throw LinkError.unreachable }
+            return try await send()
         }
     }
 
@@ -615,6 +657,26 @@ extension ComputerLink {
 extension ComputerLink {
     public func computerSettings() async throws -> ComputerSettings {
         try await get(ComputerSettings.self, "/computer-settings")
+    }
+
+    public func inheritedSessions(all: Bool) async throws -> InheritedSessions {
+        let query = all ? [URLQueryItem(name: "all", value: "true")] : []
+        return try Wire.decode(InheritedSessions.self, try await call("/inherit", query: query))
+    }
+
+    public func setInherit(enabled: Bool?, onLimit: InheritedSessions.OnLimit?) async throws -> InheritSwitch {
+        var body: [String: Any] = [:]
+        if let enabled { body["enabled"] = enabled }
+        if let onLimit { body["on_limit"] = onLimit.rawValue }
+        let data = try JSONSerialization.data(withJSONObject: body)
+        return try Wire.decode(InheritSwitch.self, try await call("/inherit", body: data))
+    }
+
+    public func continueInherited(key: String, account: String?, copy: Bool) async throws -> ContinuedSession {
+        var body: [String: Any] = ["key": key]
+        if let account { body["account"] = account }
+        if copy { body["copy"] = true }
+        return try Wire.decode(ContinuedSession.self, try await call("/inherit/continue", body: try JSONSerialization.data(withJSONObject: body)))
     }
 
     public func saveComputerSettings(_ patch: ComputerSettingsPatch) async throws -> ComputerSettings {

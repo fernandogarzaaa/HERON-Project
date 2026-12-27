@@ -5,20 +5,7 @@ use super::read::{limited, s, text_of, End, Parsed};
 use super::sqlite::{self, open};
 use super::{SessionFile, Stop, TurnText, MAX_FILES};
 use anyhow::Result;
-use serde_json::Value;
-use std::io::Read;
 use std::path::Path;
-
-/// Each file is one JSON value, read whole. A larger one is left out.
-const MAX_FILE: u64 = 256 * 1024 * 1024;
-
-fn json(path: &Path) -> Result<Value> {
-    anyhow::ensure!(std::fs::symlink_metadata(path)?.is_file(), "not a file");
-    let mut raw = vec![];
-    std::fs::File::open(path)?.take(MAX_FILE + 1).read_to_end(&mut raw)?;
-    anyhow::ensure!(raw.len() as u64 <= MAX_FILE, "too large");
-    Ok(serde_json::from_slice(&raw)?)
-}
 
 /// Sessions listed in `~/.cline/data/db/sessions.db`. Subagents are left out.
 pub fn sessions_db(path: &Path, since: i64) -> Result<Vec<SessionFile>> {
@@ -59,7 +46,7 @@ pub fn read_db(path: &Path, id: &str) -> Result<Option<Parsed>> {
     let file = messages.filter(|p| !p.is_empty()).map(std::path::PathBuf::from).or_else(|| {
         path.parent().and_then(Path::parent).map(|root| root.join("sessions").join(id).join(format!("{id}.messages.json")))
     });
-    if let Some(file) = file.filter(|p| p.is_file()) {
+    if let Some(file) = file.filter(|p| super::guard::regular_file(p) && !super::guard::secret(p)) {
         if let Some(mut parsed) = read(&file)? {
             if parsed.cwd.is_empty() {
                 parsed.cwd = cwd;
@@ -84,12 +71,12 @@ pub fn read(path: &Path) -> Result<Option<Parsed>> {
     if path.extension().is_some_and(|e| e == "db") {
         anyhow::bail!("use read_db");
     }
-    let said = json(path)?;
+    let said = super::read::json_file(path)?;
     if !matches!(s(&said, "agent"), "" | "lead") {
         return Ok(None);
     }
     let name = path.to_string_lossy();
-    let run = json(Path::new(&format!("{}.json", name.strip_suffix(".messages.json").unwrap_or(&name))))?;
+    let run = super::read::json_file(Path::new(&format!("{}.json", name.strip_suffix(".messages.json").unwrap_or(&name))))?;
     let mut out = Parsed {
         id: s(&run, "session_id").into(),
         title: s(&run["metadata"], "title").trim().into(),

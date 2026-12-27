@@ -1,16 +1,24 @@
 //! Qodo keeps each workspace's history as `~/.qodo/history/<sha>.json`, with threads and messages.
 
 use super::read::{self, s, End, Parsed};
-use super::{SessionFile, Stop, TurnText, MAX_FILES};
+use super::{SessionFile, Stop, TurnText, MAX_ENTRIES, MAX_FILES};
 use anyhow::Result;
 use std::path::Path;
 
 pub fn sessions(dir: &Path, since: i64) -> Vec<SessionFile> {
     let mut out = vec![];
     let Ok(entries) = std::fs::read_dir(dir) else { return out };
+    let mut left = MAX_ENTRIES;
     for entry in entries.flatten() {
+        if left == 0 {
+            break;
+        }
+        left -= 1;
         let Ok(kind) = entry.file_type() else { continue };
         if !kind.is_file() || entry.path().extension().is_none_or(|e| e != "json") {
+            continue;
+        }
+        if super::guard::secret(&entry.path()) {
             continue;
         }
         let Ok(meta) = entry.metadata() else { continue };

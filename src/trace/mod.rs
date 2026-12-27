@@ -3,9 +3,13 @@
 //! Every write goes through [`redact`] so a key, a token or a password never lands in a span, a
 //! snapshot or an OTLP export. Collectors are not contacted unless the owner names an endpoint.
 
+pub mod diff;
 pub mod otel;
 pub mod redact;
 mod store;
+
+#[cfg(test)]
+mod recording_tests;
 
 use crate::agent::current_run;
 use crate::llm::Usage;
@@ -88,6 +92,9 @@ pub struct RunTrace {
     pub session_id: String,
     pub title: String,
     pub status: String,
+    /// Only the post-turn verdict kind. Its summary can contain the owner's check command.
+    #[serde(default)]
+    pub verification: Option<String>,
     pub started_ms: i64,
     pub ended_ms: Option<i64>,
     pub input_tokens: u64,
@@ -109,6 +116,7 @@ impl RunTrace {
             otel_trace_id,
             session_id: String::new(),
             title: String::new(),
+            verification: None,
             status: "running".into(),
             started_ms: now,
             ended_ms: None,
@@ -165,6 +173,7 @@ impl RunTrace {
             "session_id": self.session_id,
             "title": self.title,
             "status": self.status,
+            "verification": self.verification,
             "started_ms": self.started_ms,
             "ended_ms": self.ended_ms,
             "input_tokens": self.input_tokens,
@@ -191,6 +200,7 @@ impl RunTrace {
             "id": self.id,
             "session_id": self.session_id,
             "status": self.status,
+            "verification": self.verification,
             "started_ms": self.started_ms,
             "ended_ms": self.ended_ms,
             "input_tokens": self.input_tokens,
@@ -211,7 +221,7 @@ fn with_run(f: impl FnOnce(&str)) {
     }
 }
 
-/// Open a trace for this run. A second start leaves the one already there.
+/// Open a trace or continue a completed workflow that reused its journal ID.
 pub fn begin_run(store: &Store, run_id: &str) {
     let rec = RunTrace::fresh(run_id);
     let _ = store::begin(store, &rec);
@@ -231,6 +241,10 @@ pub fn identify(store: &Store, run_id: &str, session_id: &str) {
 }
 
 pub fn end_run(store: &Store, run_id: &str, status: &str) {
+    finish_run(store, run_id, status, None, false);
+}
+
+pub(crate) fn finish_run(store: &Store, run_id: &str, status: &str, verification: Option<String>, tainted: bool) {
     let now = now_ms();
     let status = match status {
         "cancelled" => "cancelled",
@@ -242,11 +256,26 @@ pub fn end_run(store: &Store, run_id: &str, status: &str) {
             return;
         }
         rec.status = status.into();
+        rec.verification = verification;
         rec.ended_ms = Some(now);
+        let tainted = tainted || rec.spans.iter().any(|s| s.tainted);
+        // A dropped future cannot close its call. Keep its request and never invent a reply.
+        let interrupted = if status == "error" { "error" } else { "cancelled" };
+        for span in rec.spans.iter_mut().filter(|s| s.parent_id.is_some() && s.ended_ms.is_none()) {
+            span.status = interrupted.into();
+            span.ended_ms = Some(now);
+            span.latency_ms = Some((now - span.started_ms).max(0));
+        }
+        for step in rec.steps.iter_mut().filter(|s| s.ended_ms.is_none()) {
+            step.status = interrupted.into();
+            step.ended_ms = Some(now);
+            step.latency_ms = Some((now - step.started_ms).max(0));
+        }
         if let Some(root) = rec.spans.iter_mut().find(|s| s.parent_id.is_none()) {
-            root.status = if status == "error" { "error".into() } else { "ok".into() };
+            root.status = if status == "done" { "ok".into() } else { status.into() };
+            root.tainted = tainted;
             root.ended_ms = Some(now);
-            root.latency_ms = Some(now - root.started_ms);
+            root.latency_ms = Some((now - root.started_ms).max(0));
             root.usage = Some(UsageView {
                 prompt_tokens: rec.input_tokens,
                 completion_tokens: rec.output_tokens,
@@ -255,7 +284,7 @@ pub fn end_run(store: &Store, run_id: &str, status: &str) {
         }
         let seq = rec.steps.len() as u64;
         rec.steps.push(Step {
-            id: format!("{run_id}:end"),
+            id: if rec.steps.iter().any(|s| s.kind == "run_finished") { format!("{run_id}:end:{seq}") } else { format!("{run_id}:end") },
             seq,
             kind: "run_finished".into(),
             name: "run".into(),
@@ -263,7 +292,7 @@ pub fn end_run(store: &Store, run_id: &str, status: &str) {
             ended_ms: Some(now),
             latency_ms: Some(0),
             status: status.into(),
-            tainted: rec.spans.iter().any(|s| s.tainted),
+            tainted,
             decision: None,
             model: None,
             provider: None,
@@ -344,12 +373,20 @@ pub fn note_policy(store: &Store, session_id: &str, tool: &str, decision: &str, 
 
 /// A model call started. Returns the span id so [`end_model`] can close it.
 pub fn begin_model(store: &Store, session_id: &str, model: &str, provider: &str) -> Option<String> {
+    begin_routed_model(store, session_id, model, provider, None, false)
+}
+
+pub(crate) fn begin_routed_model(store: &Store, session_id: &str, model: &str, provider: &str, reason: Option<&str>, tainted: bool) -> Option<String> {
     let run = current_run()?;
     identify(store, &run.run_id, session_id);
     let now = now_ms();
-    let span_id = format!("{}:llm:{}", run.run_id, now);
-    let _ = store::update(store, &run.run_id, |rec| {
+    let model = redact::text(model);
+    let provider = redact::text(provider);
+    let decision = reason.map(redact::text);
+    let mut opened = None;
+    store::update(store, &run.run_id, |rec| {
         let seq = next_seq(rec);
+        let span_id = format!("{}:llm:{seq}", run.run_id);
         let (parent_id, parent_otel) = root_ids(rec);
         rec.spans.push(Span {
             id: span_id.clone(),
@@ -362,12 +399,12 @@ pub fn begin_model(store: &Store, session_id: &str, model: &str, provider: &str)
             status: "running".into(),
             started_ms: now,
             ended_ms: None,
-            model: Some(model.into()),
-            provider: Some(provider.into()),
+            model: Some(model.clone()),
+            provider: Some(provider.clone()),
             tool: None,
             usage: None,
-            decision: None,
-            tainted: false,
+            decision: decision.clone(),
+            tainted,
             preview: None,
             error: None,
             latency_ms: None,
@@ -381,10 +418,10 @@ pub fn begin_model(store: &Store, session_id: &str, model: &str, provider: &str)
             ended_ms: None,
             latency_ms: None,
             status: "running".into(),
-            tainted: false,
-            decision: None,
-            model: Some(model.into()),
-            provider: Some(provider.into()),
+            tainted,
+            decision,
+            model: Some(model.clone()),
+            provider: Some(provider.clone()),
             usage: None,
             input: Some(json!({"model": model, "provider": provider})),
             output: None,
@@ -393,19 +430,33 @@ pub fn begin_model(store: &Store, session_id: &str, model: &str, provider: &str)
         });
         rec.span_count = rec.spans.len();
         rec.step_count = rec.steps.len();
-    });
-    Some(span_id)
+        opened = Some(span_id);
+    }).ok()?;
+    opened
 }
 
 pub fn end_model(store: &Store, span_id: &str, ok: bool, usage: &Usage, latency_ms: i64, error: Option<&str>) {
+    finish_model(store, span_id, ok, usage, latency_ms, error, None);
+}
+
+pub(crate) fn finish_model(store: &Store, span_id: &str, ok: bool, usage: &Usage, latency_ms: i64, error: Option<&str>, answered: Option<(&str, &str)>) {
     let Some(run) = current_run() else { return };
+    // Keep the request in step.input. The model or account that answered can differ after fallback.
+    let answered = answered.map(|(model, provider)| (redact::text(model), redact::text(provider)));
     let now = now_ms();
     let usage_view = UsageView::from(usage);
     let error = error.map(redact::text);
     let _ = store::update(store, &run.run_id, |rec| {
+        if rec.ended_ms.is_some() {
+            return;
+        }
         rec.input_tokens += usage.prompt_tokens;
         rec.output_tokens += usage.completion_tokens;
         if let Some(span) = rec.spans.iter_mut().find(|s| s.id == span_id) {
+            if let Some((model, provider)) = &answered {
+                span.model = Some(model.clone());
+                span.provider = Some(provider.clone());
+            }
             span.status = if ok { "ok".into() } else { "error".into() };
             span.ended_ms = Some(now);
             span.latency_ms = Some(latency_ms);
@@ -413,6 +464,10 @@ pub fn end_model(store: &Store, span_id: &str, ok: bool, usage: &Usage, latency_
             span.error = error.clone();
         }
         if let Some(step) = rec.steps.iter_mut().rev().find(|s| s.span_id.as_deref() == Some(span_id) && s.kind == "llm_request") {
+            if let Some((model, provider)) = answered {
+                step.model = Some(model);
+                step.provider = Some(provider);
+            }
             step.kind = "llm_response".into();
             step.status = if ok { "ok".into() } else { "error".into() };
             step.ended_ms = Some(now);
@@ -425,14 +480,35 @@ pub fn end_model(store: &Store, span_id: &str, ok: bool, usage: &Usage, latency_
 }
 
 pub fn begin_tool(store: &Store, session_id: &str, call_id: &str, name: &str, args_preview: &str, tainted: bool) {
+    start_tool(store, session_id, call_id, name, args_preview, tainted);
+}
+
+/// Providers can reuse a call ID. Pair this invocation with its own step even across parallel reads.
+pub(crate) struct ToolSpan<'a> {
+    store: &'a Store,
+    name: &'a str,
+    seq: Option<u64>,
+}
+
+impl ToolSpan<'_> {
+    pub(crate) fn finish(self, ok: bool, preview: &str, tainted: bool) {
+        if let Some(seq) = self.seq {
+            finish_tool(self.store, self.name, ok, preview, tainted, |step| step.seq == seq);
+        }
+    }
+}
+
+pub(crate) fn start_tool<'a>(store: &'a Store, session_id: &str, call_id: &str, name: &'a str, args_preview: &str, tainted: bool) -> ToolSpan<'a> {
+    let mut span = ToolSpan { store, name, seq: None };
     with_run(|run_id| {
         identify(store, run_id, session_id);
         let now = now_ms();
         let preview = redact::text(args_preview);
-        let _ = store::update(store, run_id, |rec| {
+        let call_id = redact::text(call_id);
+        let saved = store::update(store, run_id, |rec| {
             let seq = next_seq(rec);
             let (parent_id, parent_otel) = root_ids(rec);
-            let span_id = format!("{run_id}:tool:{call_id}");
+            let span_id = format!("{run_id}:tool:{seq}");
             rec.spans.push(Span {
                 id: span_id.clone(),
                 otel_span_id: otel::span_id_for(run_id, name, seq),
@@ -475,36 +551,44 @@ pub fn begin_tool(store: &Store, session_id: &str, call_id: &str, name: &str, ar
             });
             rec.span_count = rec.spans.len();
             rec.step_count = rec.steps.len();
+            span.seq = Some(seq);
         });
+        if saved.is_err() {
+            span.seq = None;
+        }
     });
+    span
 }
 
 pub fn end_tool(store: &Store, call_id: &str, name: &str, ok: bool, preview: &str, tainted: bool) {
+    let call_id = redact::text(call_id);
+    finish_tool(store, name, ok, preview, tainted, |step| {
+        step.input.as_ref().and_then(|input| input["call_id"].as_str()) == Some(call_id.as_str())
+    });
+}
+
+fn finish_tool(store: &Store, name: &str, ok: bool, preview: &str, tainted: bool, matches: impl Fn(&Step) -> bool) {
     let Some(run) = current_run() else { return };
     let now = now_ms();
     let preview = redact::text(preview);
-    let span_id = format!("{}:tool:{call_id}", run.run_id);
     let _ = store::update(store, &run.run_id, |rec| {
-        if let Some(span) = rec.spans.iter_mut().find(|s| s.id == span_id) {
-            span.status = if ok { "ok".into() } else { "error".into() };
-            span.ended_ms = Some(now);
-            span.latency_ms = Some(now - span.started_ms);
-            span.tainted = tainted;
-            span.preview = Some(preview.clone());
-            if !ok {
-                span.error = Some(preview.clone());
-            }
+        let Some(step) = rec.steps.iter_mut().rev().find(|s| s.kind == "tool_call" && s.ended_ms.is_none() && s.name == name && matches(s)) else { return };
+        step.kind = "tool_result".into();
+        step.status = if ok { "ok".into() } else { "error".into() };
+        step.ended_ms = Some(now);
+        step.latency_ms = Some((now - step.started_ms).max(0));
+        step.tainted |= tainted;
+        step.output = Some(json!({"ok": ok, "preview": preview, "tool": name}));
+        if !ok {
+            step.error = Some(preview.clone());
         }
-        if let Some(step) = rec.steps.iter_mut().rev().find(|s| s.span_id.as_deref() == Some(span_id.as_str())) {
-            step.kind = "tool_result".into();
-            step.status = if ok { "ok".into() } else { "error".into() };
-            step.ended_ms = Some(now);
-            step.latency_ms = step.ended_ms.zip(Some(step.started_ms)).map(|(e, s)| e - s);
-            step.tainted = tainted;
-            step.output = Some(json!({"ok": ok, "preview": preview, "tool": name}));
-            if !ok {
-                step.error = Some(preview.clone());
-            }
+        if let Some(span) = rec.spans.iter_mut().find(|s| Some(s.id.as_str()) == step.span_id.as_deref()) {
+            span.status.clone_from(&step.status);
+            span.ended_ms = step.ended_ms;
+            span.latency_ms = step.latency_ms;
+            span.tainted = step.tainted;
+            span.preview = Some(preview);
+            span.error.clone_from(&step.error);
         }
     });
 }

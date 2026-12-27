@@ -15,16 +15,21 @@ mod desktop;
 pub mod directive;
 mod gemini;
 mod grok;
+mod guard;
+mod ingest;
 mod muse;
 mod opencode;
 mod qodo;
 mod read;
+mod redact;
 mod registry;
 pub mod route;
 mod sqlite;
 mod t3;
 mod windsurf;
 mod zed;
+
+pub use ingest::{run as ingest, Report as IngestReport};
 
 use crate::config::Config;
 use crate::util::now_ts;
@@ -105,6 +110,8 @@ pub struct Found {
     pub stop: Stop,
     /// Unix time of the last change to the session.
     pub last_activity: i64,
+    /// Backing file size in bytes, or 0 when the reader has no file stamp.
+    pub size: u64,
 }
 
 /// A session with the text a brief needs.
@@ -228,6 +235,9 @@ pub(crate) fn walk(dir: &Path, source: &Source, since: i64) -> Vec<SessionFile> 
                 step(&entry.path(), level + 1, source, since, left, out);
             } else if kind.is_file() && level == source.depth {
                 let name = entry.file_name().to_string_lossy().into_owned();
+                if guard::secret(&entry.path()) {
+                    continue;
+                }
                 if !name.starts_with(&source.prefix) || (!source.suffixes.is_empty() && !source.suffixes.iter().any(|s| name.ends_with(s.as_str()))) {
                     continue;
                 }
@@ -258,7 +268,7 @@ fn open(source: &Source, format: Format, file: &SessionFile, now: i64) -> Option
         End::Open => Stop::Interrupted,
         End::Ended(stop) => stop.clone(),
     };
-    let found = Found { key: format!("{}:{}", source.id, parsed.id), tool: source.name.clone(), provider: format.provider(&parsed.vendor), title: parsed.title.clone(), folder: parsed.cwd.clone(), branch: parsed.branch.clone(), model: parsed.model.clone(), stop, last_activity: file.changed };
+    let found = Found { key: format!("{}:{}", source.id, parsed.id), tool: source.name.clone(), provider: format.provider(&parsed.vendor), title: parsed.title.clone(), folder: parsed.cwd.clone(), branch: parsed.branch.clone(), model: parsed.model.clone(), stop, last_activity: file.changed, size: file.size };
     Some(Detail { found, parsed })
 }
 
@@ -287,7 +297,7 @@ pub fn brief(d: &Detail) -> String {
     if !summary.is_empty() {
         facts.push(format!("The tool's own summary of the earlier part:\n{summary}"));
     }
-    let record = crate::util::redact_secrets(&format!("{}\n\n{history}", facts.join("\n")));
+    let record = redact::text(&format!("{}\n\n{history}", facts.join("\n")));
     let (why, then) = if f.stop == Stop::Finished {
         ("I had a session in another AI tool and want to go on with it here.", "Ask me what comes next. Don't start on anything yet.")
     } else {
