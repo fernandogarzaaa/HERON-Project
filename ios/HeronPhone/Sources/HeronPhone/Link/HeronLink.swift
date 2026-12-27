@@ -1,5 +1,6 @@
 import Foundation
 import HeronAvatar
+import HeronInspector
 import HeronPlaces
 
 /// Everything the phone asks of a computer.
@@ -97,6 +98,7 @@ public protocol HeronLink: Sendable {
     func add(_ rule: NewRule) async throws -> AskRules
     func computerSettings() async throws -> ComputerSettings
     func saveComputerSettings(_ patch: ComputerSettingsPatch) async throws -> ComputerSettings
+    func debugger(_ request: DebuggerRequest) async throws -> Data
     /// Read-only Evolution and Memory studio. Approving, rejecting, and rolling back stay on the Mac.
     func evolutionTimeline() async throws -> [EvolutionTimelineItem]
     func memoryTimeline() async throws -> [EvolutionTimelineItem]
@@ -129,6 +131,7 @@ public extension HeronLink {
     func add(_ rule: NewRule) async throws -> AskRules { throw LinkError.tooOld }
     func computerSettings() async throws -> ComputerSettings { throw LinkError.tooOld }
     func saveComputerSettings(_ patch: ComputerSettingsPatch) async throws -> ComputerSettings { throw LinkError.tooOld }
+    func debugger(_ request: DebuggerRequest) async throws -> Data { throw LinkError.tooOld }
     func evolutionTimeline() async throws -> [EvolutionTimelineItem] { throw LinkError.tooOld }
     func memoryTimeline() async throws -> [EvolutionTimelineItem] { throw LinkError.tooOld }
     func evolutionProposals() async throws -> EvolutionProposalList { throw LinkError.tooOld }
@@ -217,8 +220,26 @@ public actor ComputerLink: HeronLink {
 
     static func request(_ address: Address, _ path: String, query: [URLQueryItem] = [], method: String? = nil, key: String, body: Data? = nil) -> URLRequest {
         var parts = URLComponents()
-        (parts.scheme, parts.host, parts.port, parts.path) = ("https", address.host, address.port, "/api" + path)
+        parts.path = "/api" + path
         if !query.isEmpty { parts.queryItems = query }
+        return request(address, parts, method: method, key: key, body: body)
+    }
+
+    static func request(_ address: Address, debugger: DebuggerRequest, key: String) -> URLRequest {
+        let wire = debugger.wire
+        var parts = URLComponents()
+        parts.percentEncodedPath = "/api" + wire.path
+        if !wire.query.isEmpty {
+            parts.queryItems = wire.query
+            // The server reads a literal plus in a query as a space.
+            parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        }
+        return request(address, parts, method: wire.method, key: key, body: debugger.body)
+    }
+
+    private static func request(_ address: Address, _ target: URLComponents, method: String?, key: String, body: Data?) -> URLRequest {
+        var parts = target
+        (parts.scheme, parts.host, parts.port) = ("https", address.host, address.port)
         // Hosts are checked when a link is read and when the computer sends new ones.
         var request = URLRequest(url: parts.url ?? URL(string: "https://invalid.invalid")!)
         if !key.isEmpty { request.setValue(key, forHTTPHeaderField: "x-heron-token") }
@@ -313,6 +334,18 @@ public actor ComputerLink: HeronLink {
             good = nil
             guard body == nil else { throw LinkError.unreachable }
             return try await Self.fetch(Self.request(try await address(), path, key: computer.key), session)
+        }
+    }
+
+    public func debugger(_ request: DebuggerRequest) async throws -> Data {
+        func send() async throws -> Data {
+            let urlRequest = Self.request(try await address(), debugger: request, key: computer.key)
+            return try await Self.fetch(urlRequest, session)
+        }
+        do { return try await send() } catch LinkError.unreachable {
+            good = nil
+            guard request.wire.method == "GET" else { throw LinkError.unreachable }
+            return try await send()
         }
     }
 

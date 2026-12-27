@@ -50,7 +50,7 @@ fn assignment() -> &'static Regex {
             r#"|'[^']*(?:password|passwd|secret|token|api[_-]?key|authorization|private[_-]?key|credentials?|cookie)[^']*'"#,
             r#"|(?:[A-Za-z][A-Za-z0-9]*[_-])*(?:password|passwd|secret|token|api[_-]?key|authorization|private[_-]?key|credentials?|cookie)(?:[_-][A-Za-z0-9]+)*)"#,
             r#"(?P<sep>\s*[:=]\s*)"#,
-            r#"(?P<val>(?:Bearer|Basic)\s+[^\s,;]+|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^"'\s,;}{\]]+)"#,
+            r#"(?P<val>\[REDACTED\]|(?:Bearer|Basic)\s+[^\s,;]+|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^"'\s,;}{\]]+)"#,
         ))
         .unwrap()
     })
@@ -79,14 +79,13 @@ fn redact_embedded_json(s: &str) -> String {
 }
 
 fn redact_plain(s: &str) -> String {
-    // Known token shapes first, so a later key/value pass cannot split `Bearer <token>`.
-    let mut out = crate::util::redact_secrets(s);
-    out = pem_block().replace_all(&out, "[REDACTED]").into_owned();
+    // The general token filter stops at whitespace, even inside a quoted assignment.
+    let mut out = pem_block().replace_all(s, "[REDACTED]").into_owned();
     out = auth_scheme().replace_all(&out, "[REDACTED]").into_owned();
     out = redact_embedded_json(&out);
-    assignment()
-        .replace_all(&out, |caps: &regex::Captures| format!("{}{}{}[REDACTED]", &caps["pre"], &caps["key"], &caps["sep"]))
-        .into_owned()
+    let out = assignment()
+        .replace_all(&out, |caps: &regex::Captures| format!("{}{}{}[REDACTED]", &caps["pre"], &caps["key"], &caps["sep"]));
+    crate::util::redact_secrets(&out)
 }
 
 fn shorten(s: &str) -> String {
@@ -111,6 +110,12 @@ pub fn text(s: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_saved_preview_can_be_redacted_again_when_read() {
+        let clean = text("token=private-marker");
+        assert_eq!(text(&clean), clean);
+    }
 
     #[test]
     fn keys_and_inline_secrets_are_removed() {

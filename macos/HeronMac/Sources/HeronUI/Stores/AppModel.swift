@@ -1,4 +1,5 @@
 import Foundation
+import HeronInspector
 import Observation
 import HeronAvatar
 import HeronCore
@@ -262,7 +263,7 @@ public final class AppModel {
         plugins = PluginsStore(client: client, open: { urlOpener.open($0) })
         runs = RunsStore(client: client)
         evolution = EvolutionStore(client: client, poster: notifier)
-        debugger = DebuggerStore(client: client)
+        debugger = DebuggerStore { try await client.debugger($0) }
         organism = OrganismStore()
         quick = QuickStore(client: client, preferences: self.preferences, source: quickSource)
         // One engine for Heron's voice and for Talk: the echo canceller needs to know what is playing.

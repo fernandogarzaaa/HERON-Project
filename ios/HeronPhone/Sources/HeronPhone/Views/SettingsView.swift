@@ -27,6 +27,7 @@ struct SettingsView: View {
                     NavigationLink { MacModelsView(model: model) } label: { Label("Models", systemImage: "cpu") }
                     NavigationLink { MacGeneralView(model: model) } label: { Label("General", systemImage: "slider.horizontal.3") }
                     NavigationLink { MacUsageView(model: model) } label: { Label("Usage", systemImage: "chart.bar") }
+                    NavigationLink { PhoneDebuggerView(model: model) } label: { Label("Agent debugger", systemImage: "ladybug") }
                     NavigationLink { EvolutionTimelineView(model: model) } label: { Label("Memory & Evolution", systemImage: "brain") }
                 } header: { Text("Heron on your Mac") } footer: {
                     Text("Permissions, connections, API keys, subscriptions, and VM settings stay on your Mac. Approvals and rollbacks happen there too.")
