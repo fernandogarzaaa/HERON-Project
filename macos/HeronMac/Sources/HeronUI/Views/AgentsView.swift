@@ -71,12 +71,24 @@ struct AgentsView: View {
     private var addRow: some View {
         VStack(alignment: .leading, spacing: Spacing.s3) {
             if !store.starters.isEmpty {
-                Text("Start from a template").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
+                HStack(spacing: Spacing.s2) {
+                    Text("Start from a template").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
+                    Spacer(minLength: Spacing.s2)
+                    if store.selectedStarter != nil {
+                        Button("Clear") { store.clearStarter() }
+                            .buttonStyle(HButtonStyle(.secondary))
+                            .accessibilityLabel("Clear template")
+                    }
+                }
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .top, spacing: Spacing.s2) {
                         ForEach(store.starters) { starter in
                             starterChip(starter, selected: store.selectedStarter?.id == starter.id) {
-                                store.choose(starter)
+                                if store.selectedStarter?.id == starter.id {
+                                    store.clearStarter()
+                                } else {
+                                    store.choose(starter)
+                                }
                             }
                         }
                     }

@@ -43,6 +43,34 @@ final class AgentStarterStoreTests: XCTestCase {
         XCTAssertEqual(store.draftCeiling, .readonly)
     }
 
+    func testApplyingAnAskStarterDoesNotRaiseAReadonlyAgent() async throws {
+        let client = makeClient()
+        let mango = try await client.addAgent(name: "Mango")
+        _ = try await client.editAgent(id: mango.id, instructions: "", ceiling: .readonly)
+        let store = AgentsStore(client: client)
+        await store.load()
+        store.beginEdit(try XCTUnwrap(store.agents.first { $0.id == "mango" }), desktop: .ask)
+        XCTAssertEqual(store.draftCeiling, .readonly)
+        let planner = try decode(#"{"id":"planner","title":"VA & Planner","personality":"Calm.","expertise":["planning"],"instructions":"Plan the day.","default_name":"Juniper","suggested_ceiling":"ask"}"#)
+        store.start(from: planner)
+        XCTAssertEqual(store.draftCeiling, .readonly, "a read-only agent stays read-only")
+        XCTAssertEqual(store.draftTitle, "VA & Planner")
+    }
+
+    func testClearingAStarterReturnsToABlankCustomBot() throws {
+        let store = AgentsStore(client: makeClient())
+        let vex = try decode(#"{"id":"trader","title":"Trader Bot","personality":"Careful.","expertise":["markets"],"instructions":"Paper first.","default_name":"Vex","suggested_ceiling":"ask"}"#)
+        store.choose(vex)
+        XCTAssertEqual(store.selectedStarter?.id, "trader")
+        store.clearStarter()
+        XCTAssertNil(store.selectedStarter)
+        XCTAssertEqual(store.newName, "")
+        store.noteNameTyped("Mango")
+        store.choose(vex)
+        store.clearStarter()
+        XCTAssertEqual(store.newName, "Mango", "a name the owner typed stays after clearing the template")
+    }
+
     func testAddingFromAStarterSavesIdentityAndASafeCeiling() async throws {
         let client = makeClient()
         let store = AgentsStore(client: client)

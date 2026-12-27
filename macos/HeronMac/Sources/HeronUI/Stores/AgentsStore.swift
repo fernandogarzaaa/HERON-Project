@@ -73,6 +73,7 @@ public final class AgentsStore {
 
     public func clearStarter() {
         selectedStarter = nil
+        if !nameEdited { newName = "" }
     }
 
     public func add(desktop: PermissionMode = .ask) async {
@@ -83,13 +84,21 @@ public final class AgentsStore {
         }
         do {
             let created = try await client.addAgent(name: name)
-            if let starter = selectedStarter {
-                try await apply(starter, to: created, desktop: desktop)
+            do {
+                if let starter = selectedStarter {
+                    try await apply(starter, to: created, desktop: desktop)
+                }
+                newName = ""
+                nameEdited = false
+                selectedStarter = nil
+                saveError = nil
+            } catch {
+                // The agent already exists. Keep the list in step even if the template could not be applied.
+                newName = ""
+                nameEdited = false
+                selectedStarter = nil
+                saveError = describe(error)
             }
-            newName = ""
-            nameEdited = false
-            selectedStarter = nil
-            saveError = nil
             await load()
         } catch {
             saveError = describe(error)
@@ -131,7 +140,9 @@ public final class AgentsStore {
         draftExpertise = starter.expertise.joined(separator: ", ")
         draftInstructions = starter.instructions
         if let ceiling = starter.safeSuggestedCeiling {
-            draftCeiling = ceiling
+            // Only narrow or keep the ceiling the agent already has. A read-only agent stays read-only.
+            let current = agents.first { $0.id == editingID }?.modeCeiling ?? draftCeiling
+            draftCeiling = ceiling.clamped(to: current)
         }
     }
 
