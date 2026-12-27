@@ -16,4 +16,4 @@ A limitation or a correction that happens more than once can become a skill or p
 
 ## Timeline
 
-`GET /api/evolution/timeline` and `GET /api/memory/timeline` list the same items for the Mac and, on a paired phone, for reading. Approve, reject, and rollback stay at the Mac.
+`GET /api/evolution/timeline` and `GET /api/memory/timeline` list the same items for the Mac and, on a paired phone, for reading. The Mac app's Evolution page shows the timeline, proposals, revisions, and scorecards, and can approve, reject, roll back, or start an idle pass, consolidation, distillation, or persistent run. A paired iPhone shows the same lists from Settings › Memory & Evolution and cannot approve, reject, or roll back. Approve, reject, and rollback stay at the Mac.

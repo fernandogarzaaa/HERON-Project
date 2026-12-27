@@ -134,7 +134,7 @@ public final class AppModel {
     /// Connected apps and plugins.
     public let plugins: PluginsStore
     public let runs: RunsStore
-    /// Self-evolution: sensed limitations and owner-accepted upgrades.
+    /// Self-evolution: sensed limitations, owner-accepted upgrades, and the Memory & Evolution studio.
     public let evolution: EvolutionStore
     /// Persistent-run continuity: context pressure, handoffs, and the feedback loop.
     public let organism: OrganismStore

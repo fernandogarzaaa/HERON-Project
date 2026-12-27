@@ -627,6 +627,18 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         case .signals: return Data(#"{"signals":[]}"#.utf8)
         case .candidates: return Data(#"{"candidates":[]}"#.utf8)
         case .history: return Data(#"{"history":[]}"#.utf8)
+        case .timeline, .memoryTimeline: return Data(#"{"items":[]}"#.utf8)
+        case .proposals: return Data(#"{"memory":[],"skills":[]}"#.utf8)
+        case .proposal: return Data(#"{"kind":"memory","proposal":{"id":"","kind":"","status":"pending","memory_ids":[],"summary":"","detail":{},"origin_tainted":false,"outside":false,"created_at":0,"decided_at":0}}"#.utf8)
+        case .approveProposal, .rejectProposal: return Data(#"{"kind":"memory","proposal":{"id":"","kind":"","status":"approved","memory_ids":[],"summary":"","detail":{},"origin_tainted":false,"outside":false,"created_at":0,"decided_at":0}}"#.utf8)
+        case .revisions: return Data(#"{"revisions":[]}"#.utf8)
+        case .revision, .rollbackRevision: return Data(#"{"revision":{"id":"","proposal_id":"","name":"","previous_body":"","new_body":"","diff":"","applied_at":0,"rolled_back_at":0}}"#.utf8)
+        case .scorecards: return Data(#"{"scorecards":[]}"#.utf8)
+        case .scorecard: return Data(#"{"name":"","uses":0,"successes":0,"failures":0,"done_check_pass":0,"done_check_fail":0,"undo_count":0,"updated_at":0,"done_check_pass_rate":0}"#.utf8)
+        case .idlePass: return Data(#"{"memory_proposals":[],"skill_proposals":[]}"#.utf8)
+        case .consolidate, .distill: return Data(#"{"proposals":[]}"#.utf8)
+        case .organismRuns: return Data(#"{"runs":[]}"#.utf8)
+        case .createOrganismRun: return Data(#"{"id":"","goal":"","status":"active","stop_reason":"","iteration":0,"created_at":0,"updated_at":0}"#.utf8)
         default: return Data(#"{"candidate":{"id":"","title":"","diagnosis":"","proposed_plan":"","diff_patch":"","fence_verdict":"deny","status":"Proposed","approval_nonce":"","approval_diff_hash":"","approval_expires_at":0,"origin_tainted":false,"research_tainted":true,"regression_test_summary":"","rollback_reason":"","references":[]}}"#.utf8)
         }
     }

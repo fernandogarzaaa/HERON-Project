@@ -532,7 +532,8 @@ struct SidebarView: View {
         case .tasks:
             if model.tasks.openCount > 0 { plain(model.tasks.openCount) }
         case .evolution:
-            if model.evolution.readyCount > 0 { plain(model.evolution.readyCount) }
+            let n = model.evolution.readyCount + model.evolution.pendingProposalCount
+            if n > 0 { plain(n) }
         default: EmptyView()
         }
     }

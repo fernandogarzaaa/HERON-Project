@@ -99,6 +99,35 @@ public enum EvolutionRequest: Sendable {
     case diagnose
     case accept(EvolutionAccept)
     case reject(String)
+    /// `GET /api/evolution/timeline` → `{ "items": [...] }`
+    case timeline
+    /// `GET /api/memory/timeline` → `{ "items": [...] }`
+    case memoryTimeline
+    /// `GET /api/evolution/proposals` → `{ "memory": [...], "skills": [...] }`
+    case proposals
+    case proposal(String)
+    /// `POST /api/evolution/proposals/{id}/approve`. `keepId` is `keep_id` for a memory proposal.
+    case approveProposal(id: String, keepId: Int64?)
+    /// `POST /api/evolution/proposals/{id}/reject`
+    case rejectProposal(String)
+    /// `GET /api/evolution/revisions` → `{ "revisions": [...] }`
+    case revisions
+    case revision(String)
+    /// `POST /api/evolution/revisions/{id}/rollback`
+    case rollbackRevision(String)
+    /// `GET /api/evolution/scorecards` → `{ "scorecards": [...] }`
+    case scorecards
+    case scorecard(String)
+    /// `POST /api/evolution/idle-pass`
+    case idlePass
+    /// `POST /api/evolution/consolidate` → `{ "proposals": [MemoryProposal] }`
+    case consolidate
+    /// `POST /api/evolution/distill` → `{ "proposals": [SkillProposal] }`
+    case distill
+    /// `GET /api/organism/runs` → `{ "runs": [...] }`
+    case organismRuns
+    /// `POST /api/organism/runs` with `{ "goal": ... }`
+    case createOrganismRun(goal: String)
 
     public var wire: (method: String, path: String, body: Data?) {
         func segment(_ value: String) -> String {
@@ -114,6 +143,28 @@ public enum EvolutionRequest: Sendable {
             return ("POST", "/evolution/candidates/\(segment(body.approvalId))/accept", try? JSONSerialization.data(withJSONObject: json))
         case .reject(let id):
             return ("POST", "/evolution/candidates/\(segment(id))/reject", Data("{}".utf8))
+        case .timeline: return ("GET", "/evolution/timeline", nil)
+        case .memoryTimeline: return ("GET", "/memory/timeline", nil)
+        case .proposals: return ("GET", "/evolution/proposals", nil)
+        case .proposal(let id): return ("GET", "/evolution/proposals/\(segment(id))", nil)
+        case .approveProposal(let id, let keepId):
+            var json: [String: Any] = [:]
+            if let keepId { json["keep_id"] = keepId }
+            return ("POST", "/evolution/proposals/\(segment(id))/approve", try? JSONSerialization.data(withJSONObject: json))
+        case .rejectProposal(let id):
+            return ("POST", "/evolution/proposals/\(segment(id))/reject", Data("{}".utf8))
+        case .revisions: return ("GET", "/evolution/revisions", nil)
+        case .revision(let id): return ("GET", "/evolution/revisions/\(segment(id))", nil)
+        case .rollbackRevision(let id):
+            return ("POST", "/evolution/revisions/\(segment(id))/rollback", Data("{}".utf8))
+        case .scorecards: return ("GET", "/evolution/scorecards", nil)
+        case .scorecard(let name): return ("GET", "/evolution/scorecards/\(segment(name))", nil)
+        case .idlePass: return ("POST", "/evolution/idle-pass", Data("{}".utf8))
+        case .consolidate: return ("POST", "/evolution/consolidate", Data("{}".utf8))
+        case .distill: return ("POST", "/evolution/distill", Data("{}".utf8))
+        case .organismRuns: return ("GET", "/organism/runs", nil)
+        case .createOrganismRun(let goal):
+            return ("POST", "/organism/runs", try? JSONSerialization.data(withJSONObject: ["goal": goal]))
         }
     }
 }

@@ -1,0 +1,84 @@
+import XCTest
+@testable import HeronCore
+
+final class SelfEvolutionModelTests: XCTestCase {
+    func testTimelineDecodesFullAndEmptyPayloads() throws {
+        let full = Data(#"""
+        {"items":[{"id":"memory_proposal:p1","kind":"memory_proposal","at":1700000000,"title":"Two waiting memories say the same thing.","status":"pending","tainted":true,"detail":{"proposal":{"id":"p1"}}}]}
+        """#.utf8)
+        let items = try SelfEvolutionWire.timeline(full)
+        XCTAssertEqual(items.count, 1)
+        XCTAssertEqual(items[0].id, "memory_proposal:p1")
+        XCTAssertEqual(items[0].kind, "memory_proposal")
+        XCTAssertEqual(items[0].at, 1_700_000_000)
+        XCTAssertTrue(items[0].tainted)
+        XCTAssertTrue(items[0].isMemory)
+
+        XCTAssertEqual(try SelfEvolutionWire.timeline(Data("{}".utf8)), [])
+        XCTAssertEqual(try SelfEvolutionWire.timeline(Data(#"{"items":[]}"#.utf8)), [])
+        let partial = try SelfEvolutionWire.timeline(Data(#"{"items":[{}]}"#.utf8))
+        XCTAssertEqual(partial[0].id, "")
+        XCTAssertEqual(partial[0].kind, "")
+        XCTAssertFalse(partial[0].tainted)
+    }
+
+    func testProposalsRevisionsAndScorecardsDecodeFullAndMinimal() throws {
+        let proposals = try SelfEvolutionWire.proposals(Data(#"""
+        {"memory":[{"id":"m1","kind":"duplicate","status":"pending","memory_ids":[1,2],"summary":"Keep one","detail":{"keep_id":1},"origin_tainted":false,"outside":true,"created_at":10,"decided_at":0}],
+         "skills":[{"id":"s1","kind":"skill","status":"pending","name":"buffer","title":"Offer a buffer","body":"Always offer 15 minutes.","diff":"+buffer","previous_body":"","signal_ids":["sig"],"origin_tainted":false,"created_at":11,"decided_at":0}]}
+        """#.utf8))
+        XCTAssertEqual(proposals.memory[0].keepId, 1)
+        XCTAssertEqual(proposals.memory[0].memoryIds, [1, 2])
+        XCTAssertTrue(proposals.memory[0].outside)
+        XCTAssertEqual(proposals.skills[0].diff, "+buffer")
+        XCTAssertTrue(proposals.skills[0].isPending)
+
+        let empty = try SelfEvolutionWire.proposals(Data("{}".utf8))
+        XCTAssertEqual(empty.memory, [])
+        XCTAssertEqual(empty.skills, [])
+
+        let revisions = try SelfEvolutionWire.revisions(Data(#"{"revisions":[{"id":"r1","proposal_id":"s1","name":"buffer","previous_body":"","new_body":"x","diff":"+x","applied_at":12,"rolled_back_at":0}]}"#.utf8))
+        XCTAssertEqual(revisions[0].name, "buffer")
+        XCTAssertFalse(revisions[0].isRolledBack)
+        XCTAssertEqual(try SelfEvolutionWire.revisions(Data("{}".utf8)), [])
+
+        let cards = try SelfEvolutionWire.scorecards(Data(#"{"scorecards":[{"name":"buffer","uses":2,"successes":1,"failures":1,"done_check_pass":1,"done_check_fail":1,"undo_count":0,"updated_at":13,"done_check_pass_rate":0.5}]}"#.utf8))
+        XCTAssertEqual(cards[0].doneCheckPassRate, 0.5)
+        XCTAssertEqual(try SelfEvolutionWire.scorecards(Data(#"{"scorecards":[{}]}"#.utf8))[0].uses, 0)
+    }
+
+    func testIdlePassConsolidateDistillAndOrganismRunDecode() throws {
+        let idle = try SelfEvolutionWire.idlePass(Data(#"{"memory_proposals":[],"skill_proposals":[]}"#.utf8))
+        XCTAssertTrue(idle.memoryProposals.isEmpty)
+        XCTAssertTrue(try SelfEvolutionWire.idlePass(Data("{}".utf8)).skillProposals.isEmpty)
+
+        XCTAssertEqual(try SelfEvolutionWire.memoryProposals(Data(#"{"proposals":[]}"#.utf8)), [])
+        XCTAssertEqual(try SelfEvolutionWire.skillProposals(Data("{}".utf8)), [])
+
+        let run = try SelfEvolutionWire.organismRun(Data(#"{"id":"run1","goal":"Ship","status":"active","stop_reason":"","iteration":0,"created_at":1,"updated_at":1}"#.utf8))
+        XCTAssertEqual(run.goal, "Ship")
+        XCTAssertEqual(try SelfEvolutionWire.organismRuns(Data("{}".utf8)), [])
+        let partial = try SelfEvolutionWire.organismRun(Data("{}".utf8))
+        XCTAssertEqual(partial.id, "")
+        XCTAssertEqual(partial.status, "")
+    }
+
+    func testStudioRoutesMatchTheLiveHandlers() {
+        XCTAssertEqual(EvolutionRequest.timeline.wire.path, "/evolution/timeline")
+        XCTAssertEqual(EvolutionRequest.memoryTimeline.wire.path, "/memory/timeline")
+        XCTAssertEqual(EvolutionRequest.proposals.wire.path, "/evolution/proposals")
+        XCTAssertEqual(EvolutionRequest.revisions.wire.path, "/evolution/revisions")
+        XCTAssertEqual(EvolutionRequest.scorecards.wire.path, "/evolution/scorecards")
+        XCTAssertEqual(EvolutionRequest.idlePass.wire.method, "POST")
+        XCTAssertEqual(EvolutionRequest.idlePass.wire.path, "/evolution/idle-pass")
+        XCTAssertEqual(EvolutionRequest.consolidate.wire.path, "/evolution/consolidate")
+        XCTAssertEqual(EvolutionRequest.distill.wire.path, "/evolution/distill")
+        XCTAssertEqual(EvolutionRequest.organismRuns.wire.path, "/organism/runs")
+        XCTAssertEqual(EvolutionRequest.createOrganismRun(goal: "Ship").wire.path, "/organism/runs")
+        let approve = EvolutionRequest.approveProposal(id: "m1", keepId: 4).wire
+        XCTAssertEqual(approve.path, "/evolution/proposals/m1/approve")
+        XCTAssertTrue(String(decoding: approve.body ?? Data(), as: UTF8.self).contains("\"keep_id\":4"))
+        XCTAssertEqual(EvolutionRequest.rejectProposal("m1").wire.path, "/evolution/proposals/m1/reject")
+        XCTAssertEqual(EvolutionRequest.rollbackRevision("r1").wire.path, "/evolution/revisions/r1/rollback")
+    }
+}
