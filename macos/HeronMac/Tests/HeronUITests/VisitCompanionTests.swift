@@ -58,6 +58,28 @@ final class VisitCompanionTests: XCTestCase {
         XCTAssertTrue(asked.contains { if case .feed = $0 { true } else { false } })
     }
 
+    func test_aFailedLookSaveStaysVisibleAfterTheFinishIsKept() async throws {
+        let client = PreviewCoreClient(endpoint: CoreEndpoint(port: 1, token: "t", backgroundOwner: true, version: "test"), now: Date(timeIntervalSince1970: 1_795_003_200))
+        client.interceptOffice { request in
+            switch request {
+            case .wear:
+                throw CoreError.failed("the look was not saved")
+            case .keepVisit(let data):
+                let record = try JSONDecoder().decode(VisitRecord.self, from: data)
+                return try JSONEncoder().encode(["visit": record])
+            default:
+                return nil
+            }
+        }
+        let store = VisitCompanionStore(client: client)
+        var worn = StageWardrobe()
+        worn.look.hat = "crown"
+        worn.finish = .anodized
+        await store.dress(worn)
+        XCTAssertEqual(store.failure, "the look was not saved")
+        XCTAssertEqual(store.wardrobe.finish, .anodized)
+    }
+
     func test_aFailedVisitLoadSurfacesTheError() async throws {
         let client = PreviewCoreClient(endpoint: CoreEndpoint(port: 1, token: "t", backgroundOwner: true, version: "test"), now: Date(timeIntervalSince1970: 1_795_003_200))
         client.interceptOffice { request in

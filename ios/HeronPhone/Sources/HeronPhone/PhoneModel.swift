@@ -552,8 +552,8 @@ public final class PhoneModel {
         case "team_tasks":
             await loadTeams()
         case "visit_changed":
-            await pullVisit()
             if let link, let looks = try? await link.looks(), isCurrent(link) { self.looks = looks }
+            await pullVisit()
         case "run_end":
             if id == openID { await load(id) }
             if team(id) != nil { await loadTeams() }

@@ -140,6 +140,7 @@ struct LakeHome: View {
             .onChange(of: shownVisit) { sync() }
             .onChange(of: shownWardrobe) { sync() }
             .onChange(of: model.visitRecord) { _, record in applyVisit(record) }
+            .onChange(of: model.looks) { _, _ in wardrobe.look = model.look(of: "heron") }
             .onChange(of: typing) { typingChanged() }
             .onChange(of: page) { pageChanged() }
     }
@@ -999,9 +1000,9 @@ struct LakeHome: View {
             wardrobe = StageWardrobe.clean(next)
             triedWardrobe = nil
             fitting = nil
-            persistVisit()
             Task {
-                if await !model.wear(wardrobe.look, agent: "heron") { return }
+                _ = await model.wear(wardrobe.look, agent: "heron")
+                persistVisit()
             }
             Buzz.joy()
             if panel == .dressUp { panel = nil }

@@ -54,15 +54,16 @@ public final class VisitCompanionStore {
 
     public func dress(_ next: StageWardrobe) async {
         wardrobe = StageWardrobe.clean(next)
+        var wearFailure: String?
         do {
             _ = try await client.office(.wear(agent: "heron", wardrobe.look))
-            failure = nil
         } catch {
-            failure = describe(error)
+            wearFailure = describe(error)
         }
         var record = self.record
         record.finish = wardrobe.finish
         await keep(record)
+        if let wearFailure { failure = wearFailure }
     }
 
     public func feed(_ treat: VisitTreat) async {

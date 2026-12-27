@@ -1802,8 +1802,11 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.json("GET", "/agents", Value::Null).await[1]["instructions"], "SECRET PLAN");
         assert_eq!(h.json("POST", "/looks/mango", json!({"look": null, "instructions": "x"})).await["look"], before["looks"][1]["look"]);
         assert_eq!(h.json("GET", "/agents", Value::Null).await[1]["instructions"], "SECRET PLAN", "nothing but the look changes here");
+        let mut bus = h.app.events.subscribe(None);
         h.json("POST", "/looks/heron", json!({"look": {"wear": "none"}})).await;
         assert_eq!(h.json("GET", "/looks", Value::Null).await["looks"][0]["look"]["wear"], "none");
+        let seen = bus_events(&mut bus, "visit_changed").await;
+        assert_eq!(seen.len(), 1, "{seen:?}");
         for (path, body, status) in [("/looks/mango", json!({}), 400), ("/looks/mango", json!({"look": {"hat": "saucepan"}}), 400), ("/looks/nobody", json!({"look": null}), 404), ("/looks/nobody/describe", json!({"words": "x"}), 404), ("/looks/mango/describe", json!({"words": " "}), 400), ("/looks/mango/describe", json!({"words": "x".repeat(601)}), 400)] {
             assert_eq!(h.send("POST", path, body).await.status, status, "{path}");
         }
