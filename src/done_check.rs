@@ -144,6 +144,7 @@ pub fn last(store: &Store, session_id: &str) -> Option<Receipt> {
 
 pub(crate) fn note(store: &Store, session_id: &str, receipt: &Receipt) {
     let _ = save(store, &result_key(session_id), Some(receipt));
+    crate::self_evolution::scorecard::note_done_check(store, session_id, receipt.outcome);
 }
 
 #[cfg(test)]

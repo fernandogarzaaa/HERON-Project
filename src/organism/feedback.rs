@@ -284,10 +284,11 @@ pub async fn advance(org: &Organism, id: &str) -> Result<PersistentRun, Organism
         detail,
         created_at: now_ts(),
     })?;
+    // Caller-supplied step output is not a tool result. It must not become a verified memory.
     if executed {
         if let Some(step) = run.steps.get(index) {
             if step.status == StepStatus::Done {
-                remember_verified(org, &run, &observation).await?;
+                remember_unexecuted(org, &run, &observation).await?;
             }
         }
     } else if verdict == FeedbackVerdict::Error {
@@ -598,13 +599,16 @@ async fn settle(org: &Organism, run: &mut PersistentRun) {
     }
 }
 
-async fn remember_verified(
+async fn remember_unexecuted(
     org: &Organism,
     run: &PersistentRun,
     observation: &str,
 ) -> Result<(), OrganismError> {
-    let text = format!("Verified for {}: {observation}", run.goal);
-    super::memory_sync::record_learning(org, run.tainted, &text, run.tainted).await
+    let text = format!(
+        "Unverified step output for {}: {observation}",
+        run.goal
+    );
+    super::memory_sync::record_learning(org, true, &text, true).await
 }
 
 async fn remember_limitation(

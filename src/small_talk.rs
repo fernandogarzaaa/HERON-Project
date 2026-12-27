@@ -224,9 +224,9 @@ mod tests {
         let store = Store::in_memory().unwrap();
         for starter in &crate::agents::STARTERS {
             let expected = match starter.id {
-                "planner" => Manner::Calm,
+                "planner" | "orchestrator" => Manner::Calm,
                 "builder" => Manner::Dry,
-                "reviewer" => Manner::Careful,
+                "reviewer" | "trader" | "finance" => Manner::Careful,
                 "researcher" => Manner::Curious,
                 _ => Manner::Cheerful,
             };

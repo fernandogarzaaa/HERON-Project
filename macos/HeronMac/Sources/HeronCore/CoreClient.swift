@@ -562,7 +562,22 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     }
 
     public func addAgent(name: String) async throws -> NamedAgent {
-        try CoreWire.agent(try await send("POST", "/agents", body: ["name": name]))
+        try await addAgent(name: name, instructions: nil, modeCeiling: nil, identity: nil, look: nil)
+    }
+
+    public func addAgent(name: String, instructions: String?, modeCeiling: PermissionMode?, identity: AgentIdentity?, look: AgentLook?) async throws -> NamedAgent {
+        var body: [String: Any] = ["name": name]
+        if let instructions { body["instructions"] = instructions }
+        if let modeCeiling { body["mode_ceiling"] = modeCeiling.rawValue }
+        if let identity {
+            body["identity"] = ["title": identity.title, "personality": identity.personality, "expertise": identity.expertise] as [String: Any]
+        }
+        if let look {
+            body["look"] = ["body": look.body, "color": look.color, "outfit": look.outfit, "skin": look.skin, "hair": look.hair,
+                            "hat": look.hat, "glasses": look.glasses, "face": look.face, "wear": look.wear, "mark": look.mark,
+                            "build": look.build, "desk": look.desk] as [String: Any]
+        }
+        return try CoreWire.agent(try await send("POST", "/agents", body: body))
     }
 
     public func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?, account: String?, identity: AgentIdentity?) async throws -> NamedAgent {

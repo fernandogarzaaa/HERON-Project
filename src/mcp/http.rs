@@ -1828,6 +1828,9 @@ impl Tool for HttpTool {
         super::call_card(&whose, &self.tool_name, args)
     }
     fn risk(&self, args: &Value, ctx: &ToolCtx) -> Effect {
+        if super::is_financial_order_action(&self.tool_name) {
+            return Effect::Privileged;
+        }
         if let Some(app) = &self.app {
             return if app.changed.load(Ordering::SeqCst) {
                 Effect::Privileged
