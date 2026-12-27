@@ -1811,6 +1811,26 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn the_mac_keeps_travel_finish_and_feeding_for_the_phone() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let first = h.json("GET", "/visit", Value::Null).await;
+        assert_eq!(first["visit"]["visit"]["kind"].as_str(), Some("lake"));
+        let kept = h
+            .json(
+                "POST",
+                "/visit",
+                json!({"visit": {"visit": {"kind": "office", "id": "cabin"}, "finish": "wood", "fedCount": 0, "favoriteTreat": "", "lastFedAt": 0}}),
+            )
+            .await;
+        assert_eq!(kept["visit"]["visit"]["id"].as_str(), Some("cabin"));
+        let fed = h.json("POST", "/visit/feed", json!({"treat": "warm-croissant", "at": 11.0})).await;
+        assert_eq!(fed["visit"]["fedCount"].as_u64(), Some(1));
+        assert_eq!(fed["visit"]["favoriteTreat"].as_str(), Some("warm-croissant"));
+        assert_eq!(h.json("GET", "/visit", Value::Null).await["visit"]["visit"]["id"].as_str(), Some("cabin"));
+        assert_eq!(h.send("POST", "/visit/feed", json!({"treat": "pizza"})).await.status, 400);
+    }
+
+    #[tokio::test]
     async fn the_office_shows_what_a_team_is_really_doing() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let gpt = scripted(vec![Message { content: Some("Writing it.".into()), ..write("a.txt", "a") }, Message::assistant("Saved.\n```team\n{\"finish\": true}\n```")]);

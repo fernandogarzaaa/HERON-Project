@@ -1,17 +1,21 @@
-#if os(iOS) && canImport(RealityKit)
+#if (os(iOS) || os(macOS)) && canImport(RealityKit)
 import RealityKit
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 /// Warm sunlit lighting that follows the local clock.
 @MainActor
-enum VisitLighting {
-    static func rig(hour: Int = Calendar.current.component(.hour, from: Date())) -> Entity {
+public enum VisitLighting {
+    public static func rig(hour: Int = Calendar.current.component(.hour, from: Date())) -> Entity {
         let day = VisitDaylight.at(hour: hour)
         let group = Entity()
         group.name = "lights"
         let key = DirectionalLight()
         key.light.intensity = day == .evening ? 1800 : 4200
-        key.light.color = UIColor(red: 1, green: CGFloat(0.86 + 0.12 * day.keyWarmth), blue: CGFloat(0.68 + 0.22 * day.keyWarmth), alpha: 1)
+        key.light.color = VisitPaint.rgb( 1,  CGFloat(0.86 + 0.12 * day.keyWarmth),  CGFloat(0.68 + 0.22 * day.keyWarmth),  1)
         key.shadow = DirectionalLightComponent.Shadow(maximumDistance: 18, depthBias: 1.1)
         let elev = day.sunElevation * .pi / 180
         key.look(at: SIMD3(0, 0.8, 1.2), from: SIMD3(3.4, 2.2 + sin(elev) * 6, 4.8), relativeTo: nil)
@@ -19,13 +23,13 @@ enum VisitLighting {
 
         let fill = DirectionalLight()
         fill.light.intensity = day == .midday ? 1600 : 1100
-        fill.light.color = UIColor(red: 1, green: 0.94, blue: 0.86, alpha: 1)
+        fill.light.color = VisitPaint.rgb( 1,  0.94,  0.86,  1)
         fill.look(at: SIMD3(0, 1, 1.4), from: SIMD3(-3.2, 2.4, 2.2), relativeTo: nil)
         group.addChild(fill)
 
         let lamp = PointLight()
         lamp.light.intensity = 1200 + day.lampGlow * 3800
-        lamp.light.color = UIColor(red: 1, green: 0.82, blue: 0.55, alpha: 1)
+        lamp.light.color = VisitPaint.rgb( 1,  0.82,  0.55,  1)
         lamp.light.attenuationRadius = 5
         lamp.position = SIMD3(0.55, 1.15, -1.1)
         group.addChild(lamp)
@@ -33,13 +37,13 @@ enum VisitLighting {
         // Warm golden rim from behind the shoulder, so feathers pick up a film-light edge.
         let rim = DirectionalLight()
         rim.light.intensity = day == .evening ? 900 : 1600
-        rim.light.color = UIColor(red: 1, green: 0.84, blue: 0.52, alpha: 1)
+        rim.light.color = VisitPaint.rgb( 1,  0.84,  0.52,  1)
         rim.look(at: SIMD3(0, 0.9, 1.2), from: SIMD3(-2.4, 2.8, -1.6), relativeTo: nil)
         group.addChild(rim)
         return group
     }
 
-    static func camera(visit: VisitPlace, typing: Bool, sheet: Bool, closeUp: Bool) -> (eye: SIMD3<Float>, aim: SIMD3<Float>, fov: Float) {
+    public static func camera(visit: VisitPlace, typing: Bool, sheet: Bool, closeUp: Bool) -> (eye: SIMD3<Float>, aim: SIMD3<Float>, fov: Float) {
         let stand = visit.kind == .office ? SIMD3<Float>(0.02, 0, 1.28) : SIMD3<Float>(0, 0, 0.35)
         let fov: Float = visit.kind == .office ? 40 : 36
         if typing {

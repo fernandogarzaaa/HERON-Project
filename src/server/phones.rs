@@ -14,7 +14,7 @@ const FIRST_PORT: u16 = if cfg!(test) { 0 } else { 7879 };
 /// app's own work orders (computer use, virtual machines, speech) are not among them.
 const PHONE_EVENTS: &[&str] = &[
     "text", "tool_start", "tool_end", "call_card", "notice", "message_taken", "model", "usage", "session", "run_end", "done", "error", "cancelled", "waiting", "approval", "approval_resolved", "approval_parked", "learned", "notification", "team_message",
-    "team_said", "team_tasks", "team_turn", "agent_voice", "artifact_changed", "phone_paired", "phone_removed", "phone_approving", "ring", "ring_end",
+    "team_said", "team_tasks", "team_turn", "agent_voice", "artifact_changed", "visit_changed", "phone_paired", "phone_removed", "phone_approving", "ring", "ring_end",
 ];
 
 struct Open {

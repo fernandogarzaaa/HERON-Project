@@ -19,6 +19,12 @@ public enum OfficeRequest: Sendable, Equatable {
     case arrange(plan: Data)
     /// Asks the owner's model to turn words into a change to the room `plan`. Saves nothing.
     case redecorate(words: String, plan: Data)
+    /// Travel, Dress-Up finish, and feeding (`GET /api/visit`).
+    case visit
+    /// Saves Travel, finish, and feeding.
+    case keepVisit(Data)
+    /// Gives Heron a treat.
+    case feed(treat: String, at: Double)
 
     var wire: (method: String, path: String, body: IntelligenceJSON?) {
         switch self {
@@ -33,6 +39,9 @@ public enum OfficeRequest: Sendable, Equatable {
         case .room: return ("GET", "/office/room", nil)
         case let .arrange(plan): return ("POST", "/office/room", .object(["plan": Self.json(plan)]))
         case let .redecorate(words, plan): return ("POST", "/office/room/describe", .object(["words": .string(words), "plan": Self.json(plan)]))
+        case .visit: return ("GET", "/visit", nil)
+        case let .keepVisit(data): return ("POST", "/visit", .object(["visit": Self.json(data)]))
+        case let .feed(treat, at): return ("POST", "/visit/feed", .object(["treat": .string(treat), "at": .number(at)]))
         }
     }
 

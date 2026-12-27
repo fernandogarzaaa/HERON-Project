@@ -245,6 +245,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(habits::routes())
         .merge(money::routes())
         .merge(looks::routes())
+        .merge(visit::routes())
         .merge(office::routes())
         .merge(schedules::routes())
         .merge(recap::routes())

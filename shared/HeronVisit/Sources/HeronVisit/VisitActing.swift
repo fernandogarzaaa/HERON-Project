@@ -1,10 +1,10 @@
-#if os(iOS) && canImport(RealityKit)
+#if (os(iOS) || os(macOS)) && canImport(RealityKit)
 import RealityKit
 import simd
 
 /// 60 fps character acting: breath, blinks, eye darts, brows, lean-in, look-at, hop, springs, lip-sync.
 @MainActor
-final class VisitActing {
+public final class VisitActing {
     private weak var figure: Entity?
     private var trail = VisitTrail()
     private var time: Float = 0
@@ -15,36 +15,38 @@ final class VisitActing {
     private var standY: Float = 0
     private var eat: Float = 0
     private var curious: Float = 0
-    var typing = false
-    var still = false
+    public var typing = false
+    public var still = false
 
-    func bind(_ figure: Entity) {
+    public init() {}
+
+    public func bind(_ figure: Entity) {
         self.figure = figure
         standY = figure.position.y
         time = 0
     }
 
-    func celebrate() {
+    public func celebrate() {
         hopVel = 1.8
     }
 
     /// Joyful peck and hop after a treat. Reduce Motion leaves the figure still.
-    func eatTreat() {
+    public func eatTreat() {
         guard !still else { return }
         eat = 1
         hopVel = 2.1
         curious = 0
     }
 
-    func lookCurious() {
+    public func lookCurious() {
         curious = 1
     }
 
-    func lookToward(_ point: SIMD2<Float>) {
+    public func lookToward(_ point: SIMD2<Float>) {
         look = SIMD2(min(1, max(-1, point.x)), min(1, max(-1, point.y)))
     }
 
-    func tick(dt: Float) {
+    public func tick(dt: Float) {
         guard let figure, !still else { return }
         time += dt
         eat = max(0, eat - dt * 0.85)

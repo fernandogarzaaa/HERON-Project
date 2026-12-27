@@ -3,23 +3,27 @@ import Foundation
 import HeronAvatar
 import Metal
 
-#if os(iOS) && canImport(RealityKit)
+#if (os(iOS) || os(macOS)) && canImport(RealityKit)
 import RealityKit
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 #endif
 
 /// Compiles the embedded Metal library once. Drawing uses PBR numbers from `PBRFinish`.
-enum VisitShaders {
+public enum VisitShaders {
     private static var library: MTLLibrary?
-    private(set) static var compiled = false
+    public private(set) static var compiled = false
 
-    static func prepare() {
+    public static func prepare() {
         guard library == nil, let device = MTLCreateSystemDefaultDevice() else { return }
         library = try? device.makeLibrary(source: VisitMetal.source, options: nil)
         compiled = library != nil
     }
 
-    #if os(iOS) && canImport(RealityKit)
+    #if (os(iOS) || os(macOS)) && canImport(RealityKit)
     static func material(color: OfficeColor, finish: PBRFinish) -> any Material {
         prepare()
         if finish == .glass, let custom = custom(named: VisitMetal.frostName, color: color, finish: finish) { return custom }

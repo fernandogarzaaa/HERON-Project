@@ -551,6 +551,8 @@ public final class PhoneModel {
             if id == openID { await load(id) }
         case "team_tasks":
             await loadTeams()
+        case "visit_changed":
+            await pullVisit()
         case "run_end":
             if id == openID { await load(id) }
             if team(id) != nil { await loadTeams() }

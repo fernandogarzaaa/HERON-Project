@@ -11,6 +11,7 @@ public final class OfficeStore {
     public private(set) var loadState: LoadState = .idle
     public let looks: LooksStore
     public let room: OfficeRoomStore
+    public let visit: VisitCompanionStore
     public var pickedID: String?
 
     /// Why a way of talking was not saved, for the agent it belongs to.
@@ -25,6 +26,7 @@ public final class OfficeStore {
         self.client = client
         self.looks = looks ?? LooksStore(client: client)
         room = OfficeRoomStore(client: client)
+        visit = VisitCompanionStore(client: client)
     }
 
     public var picked: OfficeNow.Agent? { now.agents.first { $0.id == pickedID } }
@@ -60,6 +62,11 @@ public final class OfficeStore {
         while !Task.isCancelled {
             await load()
             await room.load()
+            await visit.load()
+            if visit.wardrobe.look == AgentLook(), let heron = now.agents.first(where: { $0.id == "heron" }) {
+                visit.wardrobe.look = heron.look
+                visit.wardrobe.finish = visit.record.finish
+            }
             try? await Task.sleep(for: .seconds(20))
         }
     }
@@ -70,6 +77,8 @@ public final class OfficeStore {
         // Who speaks reaches the page through `AgentsStore.voices`. The core's answer stays the same.
         switch event.kind {
         case .agentVoice, .teamSaid: return
+        case .visitChanged:
+            Task { await visit.load() }
         default: break
         }
         // A reply arrives in many pieces. Only the first one is news.

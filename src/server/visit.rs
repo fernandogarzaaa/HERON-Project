@@ -7,6 +7,10 @@ pub(super) async fn get_visit(State(st): S) -> ApiResult {
     Ok(Json(json!({ "visit": visit::saved(&st.app.store) })))
 }
 
+fn told(st: &ServerState, stage: &crate::visit::VisitStage) {
+    st.app.events.publish("", "", json!({"type": "visit_changed", "visit": stage}));
+}
+
 /// Save Travel, finish, and feeding counters. Looks stay on `/looks`.
 pub(super) async fn set_visit(State(st): S, Json(b): Json<Value>) -> ApiResult {
     let Some(raw) = b.get("visit") else {
@@ -16,6 +20,7 @@ pub(super) async fn set_visit(State(st): S, Json(b): Json<Value>) -> ApiResult {
         .map_err(|_| bad("That visit is not one Heron can keep."))?;
     let saved = visit::save(&st.app.store, stage)
         .map_err(|_| bad("That visit is not one Heron can keep."))?;
+    told(&st, &saved);
     Ok(Json(json!({ "visit": saved })))
 }
 
@@ -30,7 +35,14 @@ pub(super) async fn feed(State(st): S, Json(b): Json<Value>) -> ApiResult {
         .unwrap_or_else(|| crate::util::now_ts() as f64);
     let saved = visit::feed(&st.app.store, treat, at)
         .map_err(|_| bad("That treat is not one Heron can eat."))?;
+    told(&st, &saved);
     Ok(Json(json!({ "visit": saved })))
+}
+
+pub(super) fn routes() -> Router<Arc<ServerState>> {
+    Router::new()
+        .route("/visit", get(get_visit).post(set_visit))
+        .route("/visit/feed", post(feed))
 }
 
 #[cfg(test)]
@@ -103,4 +115,5 @@ mod tests {
             Some("outdoor")
         );
     }
+
 }

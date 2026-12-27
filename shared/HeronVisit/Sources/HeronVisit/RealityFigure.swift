@@ -11,10 +11,10 @@ import os
 /// Loads the sculpted `heron_dreamworks.usdz` and tints it from `AgentLook` and the wardrobe finish.
 /// If the USDZ cannot load, a native PBR heron is built so the visit stage is never empty.
 @MainActor
-enum RealityFigure {
+public enum RealityFigure {
     private static let log = Logger(subsystem: "HeronPhone", category: "VisitAssets")
 
-    static func make(_ wardrobe: StageWardrobe) -> Entity {
+    public static func make(_ wardrobe: StageWardrobe) -> Entity {
         let root = Entity()
         root.name = "heron"
         let heronBody = wardrobe.look.body == "heron" || wardrobe.look.body.isEmpty
@@ -127,7 +127,7 @@ enum RealityFigure {
     }
 
     /// Applies Dress-Up color and `PBRFinish` to the USDZ figure and any later wardrobe pass.
-    static func paint(_ entity: Entity, wardrobe: StageWardrobe, force: OfficeColor? = nil) {
+    public static func paint(_ entity: Entity, wardrobe: StageWardrobe, force: OfficeColor? = nil) {
         paint(entity, wardrobe: wardrobe, force: force, inherited: entity.name)
     }
 

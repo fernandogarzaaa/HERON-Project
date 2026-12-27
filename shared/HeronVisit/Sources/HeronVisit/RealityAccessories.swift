@@ -87,10 +87,12 @@ enum RealityAccessories {
             root.addChild(ball("shadeR", 0.05, SIMD3(1.15, 0.7, 0.22), SIMD3(0.072, 0, 0), solid(OfficeColor(0x1A1C20), 0.18)))
             root.addChild(ball("shadeBridge", 0.012, SIMD3(2.0, 0.35, 0.35), .zero, frame))
         case "goggles":
-            root.addChild(cyl("goggleL", 0.04, 0.055, SIMD3(-0.07, 0, 0), frame))
-            root.children.last?.orientation = simd_quatf(angle: .pi / 2, axis: SIMD3(1, 0, 0))
-            root.addChild(cyl("goggleR", 0.04, 0.055, SIMD3(0.07, 0, 0), frame))
-            root.children.last?.orientation = simd_quatf(angle: .pi / 2, axis: SIMD3(1, 0, 0))
+            let goggleL = cyl("goggleL", 0.04, 0.055, SIMD3(-0.07, 0, 0), frame)
+            goggleL.orientation = simd_quatf(angle: .pi / 2, axis: SIMD3(1, 0, 0))
+            root.addChild(goggleL)
+            let goggleR = cyl("goggleR", 0.04, 0.055, SIMD3(0.07, 0, 0), frame)
+            goggleR.orientation = simd_quatf(angle: .pi / 2, axis: SIMD3(1, 0, 0))
+            root.addChild(goggleR)
             root.addChild(ball("goggleLensL", 0.04, SIMD3(1, 1, 0.2), SIMD3(-0.07, 0, 0.02), lens))
             root.addChild(ball("goggleLensR", 0.04, SIMD3(1, 1, 0.2), SIMD3(0.07, 0, 0.02), lens))
         case "monocle":

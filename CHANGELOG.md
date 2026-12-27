@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The Mac office and the iPhone visit stage share the same DreamWorks companion. Travel, Dress-Up finish, and feeding write through the daemon and show up live on the other app. The Mac office page has Take it somewhere, Dress it up, and Feed treat.
 - The iPhone visit stage can feed Heron a Golden Fish, Espresso Bean, Berry Tart, or Warm Croissant. Feeding keeps `lastFedAt`, `favoriteTreat`, and `fedCount`, plays a peck and hop with sparkles unless Reduce Motion is on, and Travel, Dress-Up finish, and feeding sync with a paired computer while the phone still works offline. Non-Heron bodies and every hat, glasses, and wear have their own DreamWorks meshes. The 33 ms call-amplitude poll runs only during a live call. Visit feathers pick up a warm golden rim and soft subsurface warmth ([docs/features/phone.md](docs/features/phone.md)).
 
 - Smart auto-routing. When a cheaper or stronger model is set, Heron picks one from the request, whether the conversation holds outside content, the token allowance and whether tools are likely. Outside content cannot choose the stronger model. Auto harness choice stays on Heron's own agent unless the turn is a hard typed request on a matching signed-in account. See [docs/features/smart-routing.md](docs/features/smart-routing.md).

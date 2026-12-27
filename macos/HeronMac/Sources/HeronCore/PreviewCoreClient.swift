@@ -502,6 +502,20 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         case let .wear(agent, look):
             let row: IntelligenceJSON = .object(["id": .string(agent), "name": .string(agent), "look": (look ?? AgentLook()).json])
             return try JSONEncoder().encode(row)
+        case .visit:
+            return Data(#"{"visit":{"visit":{"kind":"lake","id":"lake"},"finish":"satin","lastFedAt":0,"favoriteTreat":"","fedCount":0}}"#.utf8)
+        case .keepVisit(let data):
+            return try JSONEncoder().encode(["visit": JSONDecoder().decode(IntelligenceJSON.self, from: data)])
+        case let .feed(treat, at):
+            return try JSONEncoder().encode(IntelligenceJSON.object([
+                "visit": .object([
+                    "visit": .object(["kind": .string("lake"), "id": .string("lake")]),
+                    "finish": .string("satin"),
+                    "lastFedAt": .number(at),
+                    "favoriteTreat": .string(treat),
+                    "fedCount": .number(1),
+                ]),
+            ]))
         }
     }
 
