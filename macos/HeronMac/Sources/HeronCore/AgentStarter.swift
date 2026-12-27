@@ -68,6 +68,17 @@ public struct AgentStarter: Sendable, Equatable, Identifiable {
         }
     }
 
+    /// Instructions with recommended skills appended, matching the phone create path. Skills already named are left as they are.
+    public var instructionsWithSkills: String {
+        let named = skills.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard !named.isEmpty else { return instructions }
+        if instructions.contains("Recommended skills:") || named.allSatisfy({ instructions.contains($0) }) {
+            return instructions
+        }
+        let line = "Recommended skills: \(named.joined(separator: ", "))"
+        return instructions.isEmpty ? line : "\(instructions)\n\n\(line)"
+    }
+
     /// The name to put in the field. A name the owner already typed is left alone.
     public static func prefilledName(current: String, userEdited: Bool, defaultName: String?) -> String {
         if userEdited { return current }

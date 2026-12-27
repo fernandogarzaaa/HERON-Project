@@ -83,35 +83,20 @@ public final class AgentsStore {
             return
         }
         do {
-            let created = try await client.addAgent(name: name)
-            do {
-                if let starter = selectedStarter {
-                    try await apply(starter, to: created, desktop: desktop)
-                }
-                newName = ""
-                nameEdited = false
-                selectedStarter = nil
-                saveError = nil
-            } catch {
-                // The agent already exists. Keep the list in step even if the template could not be applied.
-                newName = ""
-                nameEdited = false
-                selectedStarter = nil
-                saveError = describe(error)
+            if let starter = selectedStarter {
+                let ceiling = (starter.safeSuggestedCeiling ?? .ask).clamped(to: desktop)
+                let identity = AgentIdentity(title: starter.title, personality: starter.personality, expertise: starter.expertise)
+                _ = try await client.addAgent(name: name, instructions: starter.instructionsWithSkills, modeCeiling: ceiling, identity: identity, look: starter.look)
+            } else {
+                _ = try await client.addAgent(name: name)
             }
+            newName = ""
+            nameEdited = false
+            selectedStarter = nil
+            saveError = nil
             await load()
         } catch {
             saveError = describe(error)
-        }
-    }
-
-    /// Writes the starter's identity, instructions, look and a safe ceiling. Suggested apps stay unconnected.
-    private func apply(_ starter: AgentStarter, to agent: NamedAgent, desktop: PermissionMode) async throws {
-        let ceiling = (starter.safeSuggestedCeiling ?? .ask).clamped(to: desktop)
-        let identity = AgentIdentity(title: starter.title, personality: starter.personality, expertise: starter.expertise)
-        _ = try await client.editAgent(id: agent.id, instructions: starter.instructions, ceiling: ceiling, voice: nil, model: nil, account: nil, identity: identity)
-        if let look = starter.look {
-            _ = try await client.office(.wear(agent: agent.id, look))
         }
     }
 
@@ -138,11 +123,11 @@ public final class AgentsStore {
         draftTitle = starter.title
         draftPersonality = starter.personality
         draftExpertise = starter.expertise.joined(separator: ", ")
-        draftInstructions = starter.instructions
+        draftInstructions = starter.instructionsWithSkills
         if let ceiling = starter.safeSuggestedCeiling {
-            // Only narrow or keep the ceiling the agent already has. A read-only agent stays read-only.
-            let current = agents.first { $0.id == editingID }?.modeCeiling ?? draftCeiling
-            draftCeiling = ceiling.clamped(to: current)
+            // Only narrow or keep the saved ceiling and the unsaved draft. A read-only draft stays read-only.
+            let saved = agents.first { $0.id == editingID }?.modeCeiling ?? draftCeiling
+            draftCeiling = ceiling.clamped(to: saved).clamped(to: draftCeiling)
         }
     }
 

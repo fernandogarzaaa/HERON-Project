@@ -88,8 +88,18 @@ final class AgentStarterTests: XCTestCase {
         XCTAssertEqual(AgentStarter.clampedCeiling("auto"), .ask)
         XCTAssertEqual(AgentStarter.clampedCeiling("yolo"), .ask)
         XCTAssertEqual(AgentStarter.clampedCeiling("YOLO"), .ask)
+        XCTAssertEqual(AgentStarter.clampedCeiling("full"), .ask)
+        XCTAssertEqual(AgentStarter.clampedCeiling("allow"), .ask)
+        XCTAssertEqual(AgentStarter.clampedCeiling("something_else"), .ask)
         XCTAssertNil(AgentStarter.clampedCeiling(nil))
         XCTAssertNil(AgentStarter.clampedCeiling(""))
+    }
+
+    func testSkillsAreAppendedToInstructionsOnce() {
+        let starter = AgentStarter(id: "researcher", title: "Research", personality: "Curious.", expertise: ["sources"], instructions: "Look things up.", skills: ["research/brief", "research/compare"])
+        XCTAssertEqual(starter.instructionsWithSkills, "Look things up.\n\nRecommended skills: research/brief, research/compare")
+        let already = AgentStarter(id: "researcher", title: "Research", personality: "Curious.", expertise: ["sources"], instructions: "Look things up.\n\nRecommended skills: research/brief, research/compare", skills: ["research/brief"])
+        XCTAssertEqual(already.instructionsWithSkills, already.instructions)
     }
 
     func testPrefillLeavesAUserTypedNameAlone() {

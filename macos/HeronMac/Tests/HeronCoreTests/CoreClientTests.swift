@@ -497,6 +497,7 @@ final class CoreClientTests: XCTestCase {
         let added = try await client.addAgent(name: "Mango")
         XCTAssertEqual(added.id, "mango")
         XCTAssertEqual(try body(StubProtocol.seen[1])["name"] as? String, "Mango")
+        XCTAssertNil(try body(StubProtocol.seen[1])["mode_ceiling"], "a plain add still sends only the name")
         let edited = try await client.editAgent(id: "mango", instructions: "Garden notes.", ceiling: .readonly)
         XCTAssertEqual(edited.modeCeiling, .readonly)
         let edit = try body(StubProtocol.seen[2])
@@ -506,6 +507,23 @@ final class CoreClientTests: XCTestCase {
         try await client.archiveAgent(id: "mango")
         XCTAssertEqual(StubProtocol.seen[3].method, "DELETE")
         XCTAssertEqual(StubProtocol.seen[3].path, "/api/agents/mango")
+    }
+
+    func testCreatingAnAgentCanSendInstructionsCeilingIdentityAndLook() async throws {
+        let one = #"{"id":"sage","name":"Sage","call_names":["Sage"],"instructions":"Stay read-only.","mode_ceiling":"readonly","voice":{"engine":"kokoro","voice_id":"af_heart"}}"#
+        let client = makeClient { seen in
+            seen.method == "POST" && seen.path == "/api/agents" ? .init(200, json: one) : .init(404)
+        }
+        var look = AgentLook()
+        look.body = "rabbit"
+        let added = try await client.addAgent(name: "Sage", instructions: "Stay read-only.", modeCeiling: .readonly, identity: AgentIdentity(title: "QA", personality: "Kind.", expertise: ["security"]), look: look)
+        XCTAssertEqual(added.modeCeiling, .readonly)
+        let sent = try body(try XCTUnwrap(StubProtocol.seen.first))
+        XCTAssertEqual(sent["name"] as? String, "Sage")
+        XCTAssertEqual(sent["instructions"] as? String, "Stay read-only.")
+        XCTAssertEqual(sent["mode_ceiling"] as? String, "readonly")
+        XCTAssertEqual((sent["identity"] as? [String: Any])?["title"] as? String, "QA")
+        XCTAssertEqual((sent["look"] as? [String: Any])?["body"] as? String, "rabbit")
     }
 
     func test_editingAnAgentSendsItsModelOnlyWhenAsked() async throws {

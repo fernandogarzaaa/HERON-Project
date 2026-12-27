@@ -126,10 +126,13 @@ struct NewBot: View {
                 Text(ceiling == "readonly" ? "Ceiling: read only" : "Ceiling: asks first").font(.footnote).foregroundStyle(Look.ink2)
             }
             if let harness = starter.suggestedHarness, !harness.isEmpty {
-                Text("Harness hint: \(harness)").font(.footnote).foregroundStyle(Look.ink2)
+                Text("Suggested harness (preview): \(harness)").font(.footnote).foregroundStyle(Look.ink2)
+            }
+            if let room = starter.roomStyle?.trimmingCharacters(in: .whitespacesAndNewlines), !room.isEmpty {
+                Text("Office room: \(room.capitalized)").font(.footnote).foregroundStyle(Look.ink2)
             }
             if !starter.suggestedRules.isEmpty {
-                Text("Rules: \(starter.suggestedRules.map(\.line).joined(separator: ", "))").font(.footnote).foregroundStyle(Look.ink2)
+                Text("Suggested rules (preview): \(starter.suggestedRules.map(\.line).joined(separator: ", "))").font(.footnote).foregroundStyle(Look.ink2)
             }
             if !starter.suggestedApps.isEmpty {
                 Text("Suggested apps — connect later: \(starter.suggestedApps.joined(separator: ", "))").font(.footnote).foregroundStyle(Look.ink2)

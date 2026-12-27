@@ -38,9 +38,24 @@ final class AgentStarterStoreTests: XCTestCase {
         XCTAssertEqual(store.draftCeiling, .readonly)
         let loose = try decode(#"{"id":"builder","title":"Dev Bot","personality":"Direct.","expertise":["code"],"instructions":"Ship small.","suggested_ceiling":"yolo"}"#)
         store.start(from: loose)
-        XCTAssertEqual(store.draftCeiling, .ask)
+        XCTAssertEqual(store.draftCeiling, .readonly, "an unsaved read-only draft is not raised back to ask")
         store.draftCeiling = store.draftCeiling.clamped(to: .readonly)
         XCTAssertEqual(store.draftCeiling, .readonly)
+    }
+
+    func testApplyingAnAskStarterKeepsAnUnsavedReadonlyDraft() async throws {
+        let client = makeClient()
+        _ = try await client.addAgent(name: "Mango")
+        let store = AgentsStore(client: client)
+        await store.load()
+        store.beginEdit(try XCTUnwrap(store.agents.first { $0.id == "mango" }), desktop: .ask)
+        XCTAssertEqual(store.draftCeiling, .ask)
+        let sage = try decode(#"{"id":"reviewer","title":"QA & Security Auditor","personality":"Sceptical.","expertise":["security"],"instructions":"Stay read-only.","suggested_ceiling":"readonly"}"#)
+        store.start(from: sage)
+        XCTAssertEqual(store.draftCeiling, .readonly)
+        let planner = try decode(#"{"id":"planner","title":"VA & Planner","personality":"Calm.","expertise":["planning"],"instructions":"Plan the day.","suggested_ceiling":"ask"}"#)
+        store.start(from: planner)
+        XCTAssertEqual(store.draftCeiling, .readonly, "applying an ask starter onto an unsaved readonly draft keeps readonly")
     }
 
     func testApplyingAnAskStarterDoesNotRaiseAReadonlyAgent() async throws {
@@ -85,5 +100,30 @@ final class AgentStarterStoreTests: XCTestCase {
         XCTAssertEqual(saved.modeCeiling, .readonly)
         XCTAssertEqual(store.newName, "")
         XCTAssertNil(store.selectedStarter)
+    }
+
+    func testAtomicCreateFromAReadonlyStarterPersistsCeilingAndSkills() async throws {
+        let client = makeClient()
+        let store = AgentsStore(client: client)
+        await store.load()
+        let scout = try decode(#"{"id":"researcher","title":"Research & Analyst","personality":"Curious.","expertise":["sources"],"instructions":"Look things up.","default_name":"Scout","look":{"body":"dog","color":"cream"},"skills":["research/brief","research/compare"],"suggested_ceiling":"readonly"}"#)
+        store.choose(scout)
+        await store.add(desktop: .ask)
+        XCTAssertNil(store.saveError)
+        let saved = try XCTUnwrap(store.agents.first { $0.id == "scout" })
+        XCTAssertEqual(saved.modeCeiling, .readonly)
+        XCTAssertEqual(saved.instructions, "Look things up.\n\nRecommended skills: research/brief, research/compare")
+        XCTAssertEqual(saved.identity.title, "Research & Analyst")
+    }
+
+    func testAFailedCreateLeavesTheListUnchanged() async throws {
+        let client = makeClient()
+        let store = AgentsStore(client: client)
+        await store.load()
+        let before = store.agents.map(\.id)
+        store.noteNameTyped("Heron")
+        await store.add(desktop: .ask)
+        XCTAssertNotNil(store.saveError)
+        XCTAssertEqual(store.agents.map(\.id), before)
     }
 }

@@ -83,6 +83,9 @@ final class StarterTests: XCTestCase {
         XCTAssertEqual(Starter.clampedCeiling("ask"), "ask")
         XCTAssertEqual(Starter.clampedCeiling("auto"), "ask")
         XCTAssertEqual(Starter.clampedCeiling("yolo"), "ask")
+        XCTAssertEqual(Starter.clampedCeiling("full"), "ask")
+        XCTAssertEqual(Starter.clampedCeiling("allow"), "ask")
+        XCTAssertEqual(Starter.clampedCeiling("something_else"), "ask")
         XCTAssertNil(Starter.clampedCeiling(nil))
     }
 }

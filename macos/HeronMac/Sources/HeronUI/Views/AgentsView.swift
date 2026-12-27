@@ -142,11 +142,15 @@ struct AgentsView: View {
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
             if let harness = starter.suggestedHarness, !harness.isEmpty {
-                Text("Harness hint: \(harness)")
+                Text("Suggested harness (preview): \(harness)")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2)
+            }
+            if let room = starter.roomStyle?.trimmingCharacters(in: .whitespacesAndNewlines), !room.isEmpty {
+                Text("Office room: \(room.capitalized)")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
             if !starter.suggestedRules.isEmpty {
-                Text("Rules: \(starter.suggestedRules.map(\.line).joined(separator: ", "))")
+                Text("Suggested rules (preview): \(starter.suggestedRules.map(\.line).joined(separator: ", "))")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
                     .fixedSize(horizontal: false, vertical: true)
             }
