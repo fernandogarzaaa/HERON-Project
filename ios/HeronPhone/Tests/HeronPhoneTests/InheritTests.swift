@@ -20,15 +20,15 @@ final class InheritTests: XCTestCase {
 
     func testDemoLinkDiscoversAndContinuesSessions() async throws {
         let demo = DemoLink()
-        var found = await demo.inheritedSessions(all: true)
+        var found = try await demo.inheritedSessions(all: true)
         XCTAssertFalse(found.enabled)
         XCTAssertTrue(found.sessions.isEmpty)
         XCTAssertEqual(found.tools.filter(\.present).map(\.name), ["Claude Code", "Codex", "Cursor", "OpenCode", "Cline"])
-        let switched = await demo.setInherit(enabled: true, onLimit: .ask)
+        let switched = try await demo.setInherit(enabled: true, onLimit: .ask)
         XCTAssertTrue(switched.enabled)
-        found = await demo.inheritedSessions(all: true)
+        found = try await demo.inheritedSessions(all: true)
         XCTAssertEqual(found.sessions.count, 4)
-        let unfinished = await demo.inheritedSessions(all: false)
+        let unfinished = try await demo.inheritedSessions(all: false)
         XCTAssertEqual(unfinished.sessions.map(\.key), ["claude:1", "codex:2", "cline:4"])
         let begun = try await demo.continueInherited(key: "claude:1", account: nil, copy: false)
         XCTAssertEqual(begun.sessionId, "demo-inherit-claude-1")
@@ -74,6 +74,36 @@ final class InheritTests: XCTestCase {
         XCTAssertNil(store.found)
         await store.discover()
         XCTAssertEqual(store.error, "Update Heron on your computer to do this from here.")
+    }
+
+    func testAFailedImportKeepsItsErrorAfterASuccessfulReload() async throws {
+        let one = Computer(id: "one", name: "one", hosts: ["one.local"], port: 7879, fingerprint: String(repeating: "AB", count: 32), key: "k")
+        let link = FailImportLink()
+        let model = PhoneModel(vault: MemoryVault([one]), connect: { _ in link })
+        let store = PhoneInheritStore(model: model)
+        await store.load()
+        await store.discover()
+        XCTAssertTrue(store.isOn)
+        await store.importSessions(from: "Claude Code")
+        let kept = store.error
+        XCTAssertEqual(kept, "No other model account can take over now.")
+        XCTAssertEqual(store.summary, "Imported 0 from Claude Code. Skipped 1.")
+        await store.load()
+        let afterReload = store.error
+        XCTAssertNil(afterReload, "an explicit reload may clear a stale error")
+        await store.importSessions(from: "Claude Code")
+        let preserved = store.error
+        XCTAssertEqual(preserved, "No other model account can take over now.")
+    }
+
+    func testAFailedDiscoveryDoesNotLookLikeAnEmptyImport() async {
+        let one = Computer(id: "one", name: "one", hosts: ["one.local"], port: 7879, fingerprint: String(repeating: "AB", count: 32), key: "k")
+        let model = PhoneModel(vault: MemoryVault([one]), connect: { _ in FailDiscoverLink() })
+        let store = PhoneInheritStore(model: model)
+        await store.importSessions()
+        let kept = store.error
+        XCTAssertEqual(kept, "Your computer doesn't answer. Check that it is awake and online, and that Heron is open there.")
+        XCTAssertNil(store.summary)
     }
 
     func testStartersSurfaceTheComputerError() async {
@@ -133,4 +163,87 @@ private actor OldLink: HeronLink {
     func notify(at address: PushAddress?) {}
     func rest() {}
     nonisolated func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error> { AsyncThrowingStream { $0.finish() } }
+}
+
+/// Lists sessions, then refuses to continue one. A later list still succeeds.
+private actor FailImportLink: HeronLink {
+    func hello() -> Hello { Hello(computer: "one", hosts: [], ready: true) }
+    func today() -> Today { Today() }
+    func workers() -> [Worker] { [] }
+    func conversations() -> [Conversation] { [] }
+    func transcript(_ id: String) throws -> Transcript { throw LinkError.unreachable }
+    func needs() -> [Need] { [] }
+    func answer(_ need: Need, allow: Bool) {}
+    func looks() -> [String: AgentLook] { [:] }
+    func wear(_ look: AgentLook, agent: String) {}
+    func describe(_ words: String, agent: String, from look: AgentLook) throws -> Fitting { throw LinkError.unreachable }
+    func place() -> HeronPlace { HeronPlace() }
+    func settle(in place: HeronPlace) {}
+    func imagine(_ words: String, from place: HeronPlace) throws -> ImaginedPlace { throw LinkError.unreachable }
+    func starters() -> [Starter] { [] }
+    func drawUp(_ words: String, from draft: BotDraft?) throws -> DrawnBot { throw LinkError.unreachable }
+    func add(_ bot: BotDraft) throws -> String { throw LinkError.unreachable }
+    func teams() -> [TeamChat] { [] }
+    func startTeam(_ job: String, bots: [String]) throws -> String { throw LinkError.unreachable }
+    func models() throws -> ModelMenu { throw LinkError.unreachable }
+    func models(of account: String) throws -> [String] { throw LinkError.unreachable }
+    func switchModel(of bot: String, to pick: ModelPick) {}
+    func speak(_ text: String, agent: String) -> Data? { nil }
+    func voices() -> [Voice] { [] }
+    func chosenVoices() -> [String: Voice] { [:] }
+    func choose(_ voice: Voice, agent: String) throws -> Voice { throw LinkError.unreachable }
+    func sample(_ voice: Voice) -> Data? { nil }
+    func cloning() throws -> Cloning { throw LinkError.unreachable }
+    func voicePacks() throws -> VoicePacks { throw LinkError.unreachable }
+    func download(_ want: VoicePacks.Want) throws -> VoicePacks { throw LinkError.unreachable }
+    func cancelDownload() {}
+    func remove(_ want: VoicePacks.Want) throws -> VoicePacks { throw LinkError.unreachable }
+    func startClone(_ name: String, mine: Bool) throws -> Reading { throw LinkError.unreachable }
+    func read(_ reading: Reading, page: Int, sound: Data) throws -> Voice? { throw LinkError.unreachable }
+    func stopClone() {}
+    func deleteClone(_ id: String) {}
+    func say(_ said: Said) throws -> AsyncThrowingStream<HeronEvent, Error> { throw LinkError.unreachable }
+    func send(_ message: Outgoing) throws -> String { throw LinkError.unreachable }
+    func start(_ job: PlaceJob) {}
+    func stop(_ session: String) {}
+    func pages() -> [LittlePage] { [] }
+    func page(_ id: Int) throws -> PageReading { throw LinkError.unreachable }
+    func change(page id: Int, base: Int, content: String) throws -> Int { throw LinkError.unreachable }
+    func keep(page id: Int, _ kept: Bool) {}
+    func notify(at address: PushAddress?) {}
+    func rest() {}
+    nonisolated func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error> { AsyncThrowingStream { $0.finish() } }
+
+    func inheritedSessions(all: Bool) async throws -> InheritedSessions {
+        InheritedSessions(enabled: true, days: 14, onLimit: .auto, tools: [
+            .init(id: "claude", name: "Claude Code", present: true, readable: true),
+        ], sessions: [
+            InheritedSession(key: "claude:1", tool: "Claude Code", title: "Fix the login", folder: "", branch: "", model: "", stop: .init(why: "interrupted", resetsAt: nil, detail: nil), lastActivity: 1),
+        ])
+    }
+
+    func setInherit(enabled: Bool?, onLimit: InheritedSessions.OnLimit?) async throws -> InheritSwitch {
+        InheritSwitch(enabled: enabled ?? true, onLimit: onLimit ?? .auto)
+    }
+
+    func continueInherited(key: String, account: String?, copy: Bool) async throws -> ContinuedSession {
+        throw LinkError.refused("No other model account can take over now.")
+    }
+}
+
+/// A computer that cannot list sessions.
+private actor FailDiscoverLink: HeronLink {
+    func hello() -> Hello { Hello(computer: "one", hosts: [], ready: true) }
+    func today() -> Today { Today() }
+    func workers() -> [Worker] { [] }
+    func conversations() -> [Conversation] { [] }
+    func transcript(_ id: String) throws -> Transcript { throw LinkError.unreachable }
+    func needs() -> [Need] { [] }
+    func answer(_ need: Need, allow: Bool) {}
+    func notify(at address: PushAddress?) {}
+    func rest() {}
+    nonisolated func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error> { AsyncThrowingStream { $0.finish() } }
+    func inheritedSessions(all: Bool) async throws -> InheritedSessions { throw LinkError.unreachable }
+    func send(_ message: Outgoing) throws -> String { throw LinkError.unreachable }
+    func stop(_ session: String) {}
 }

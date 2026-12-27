@@ -12,6 +12,7 @@ struct MacPersonaView: View {
     @State private var loaded = false
     @State private var isSaving = false
     @State private var saved = false
+    @State private var saveProblem: String?
     @State private var confirmReset = false
 
     private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -52,8 +53,8 @@ struct MacPersonaView: View {
                         Label("Saved on your Mac", systemImage: "checkmark.circle.fill")
                             .foregroundStyle(Look.ok)
                     }
-                    if let problem = model.problem, !saved {
-                        Text(problem).foregroundStyle(Look.danger)
+                    if let saveProblem, !saved {
+                        Text(saveProblem).foregroundStyle(Look.danger)
                     }
 
                     if !isDefault {
@@ -89,22 +90,28 @@ struct MacPersonaView: View {
     private func save() async {
         isSaving = true
         saved = false
+        saveProblem = nil
         let ok = await model.saveComputerSettings(ComputerSettingsPatch(name: trimmedName, personality: text))
         isSaving = false
         if ok {
             sync()
             saved = true
+        } else {
+            saveProblem = model.problem
         }
     }
 
     private func reset() async {
         isSaving = true
         saved = false
+        saveProblem = nil
         let ok = await model.saveComputerSettings(ComputerSettingsPatch(resetPersonality: true))
         isSaving = false
         if ok {
             sync()
             saved = true
+        } else {
+            saveProblem = model.problem
         }
     }
 }

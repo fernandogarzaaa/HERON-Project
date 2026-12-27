@@ -509,12 +509,12 @@ public actor DemoLink: HeronLink {
 // MARK: Session inheritance (demo)
 
 extension DemoLink {
-    public func inheritedSessions(all: Bool) -> InheritedSessions {
+    public func inheritedSessions(all: Bool) async throws -> InheritedSessions {
         let sessions = inheritEnabled ? DemoLink.demoSessions.filter { all || $0.stop.why != "finished" } : []
         return InheritedSessions(enabled: inheritEnabled, days: 14, onLimit: inheritOnLimit, tools: DemoLink.demoTools, sessions: sessions)
     }
 
-    public func setInherit(enabled: Bool?, onLimit: InheritedSessions.OnLimit?) -> InheritSwitch {
+    public func setInherit(enabled: Bool?, onLimit: InheritedSessions.OnLimit?) async throws -> InheritSwitch {
         if let enabled { inheritEnabled = enabled }
         if let onLimit { inheritOnLimit = onLimit }
         return InheritSwitch(enabled: inheritEnabled, onLimit: inheritOnLimit)

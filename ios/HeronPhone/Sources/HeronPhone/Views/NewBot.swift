@@ -51,9 +51,13 @@ struct NewBot: View {
     private func loadStarters() async {
         loadingStarters = true
         startersProblem = nil
+        let previous = model.problem
         starters = await model.starters()
         loadingStarters = false
-        if starters.isEmpty { startersProblem = model.problem }
+        if starters.isEmpty {
+            startersProblem = model.problem
+            if model.problem != previous { model.problem = previous }
+        }
     }
 
     private func make(_ words: String) async -> String? {

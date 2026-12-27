@@ -41,7 +41,7 @@ final class PhoneInheritStore {
         (discovered?.sessions ?? found?.sessions ?? []).filter { $0.canContinue && (source == nil || $0.tool == source) }
     }
 
-    func load() async {
+    func load(clearError: Bool = true) async {
         guard let link = model.line else {
             error = "This phone is not paired with a computer."
             return
@@ -49,7 +49,7 @@ final class PhoneInheritStore {
         loading = found == nil
         do {
             found = try await link.inheritedSessions(all: showsFinished)
-            error = nil
+            if clearError { error = nil }
         } catch {
             self.error = PhoneModel.describe(error)
         }
@@ -101,6 +101,10 @@ final class PhoneInheritStore {
         error = nil
         summary = nil
         if discovered == nil { await discover() }
+        if discovered == nil {
+            await load(clearError: false)
+            return
+        }
         let wanted = importable(from: source)
         var imported = 0
         var skipped = (discovered?.sessions ?? []).filter { (source == nil || $0.tool == source) && !$0.canContinue }.count
@@ -116,7 +120,7 @@ final class PhoneInheritStore {
         }
         continuing = nil
         summary = "Imported \(imported) from \(source ?? "every source"). Skipped \(skipped)."
-        await load()
+        await load(clearError: error == nil)
         await discover()
     }
 
