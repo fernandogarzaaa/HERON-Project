@@ -25,6 +25,8 @@ pub mod artifacts;
 mod intelligence;
 #[cfg(test)]
 mod invariants;
+#[cfg(test)]
+mod measurement;
 pub use intelligence::{all_satisfied, Immutable, TaskBusy};
 
 pub use migrations::SCHEMA_VERSION;

@@ -9,6 +9,8 @@ pub mod redact;
 mod store;
 
 #[cfg(test)]
+mod listing_tests;
+#[cfg(test)]
 mod recording_tests;
 
 use crate::agent::current_run;

@@ -6,6 +6,7 @@
     mod share;
     #[cfg(unix)]
     mod show;
+    mod launch;
     mod pieces;
     mod move_backup;
     mod debug;

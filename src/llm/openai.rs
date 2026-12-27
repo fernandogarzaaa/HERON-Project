@@ -410,6 +410,41 @@ mod tests {
         HttpLlm::from_config(&cfg).unwrap()
     }
 
+    #[tokio::test]
+    async fn first_and_next_reply_from_a_local_model() -> Result<()> {
+        use axum::{routing::post, Json, Router};
+        use std::time::Instant;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let mut cfg = Config::default();
+        cfg.llm.base_url = format!("http://{}", listener.local_addr()?);
+        cfg.llm.model = "fixture".into();
+        cfg.llm.max_retries = 0;
+        cfg.llm.fallback_models.clear();
+        let router = Router::new().route("/chat/completions", post(|Json(body): Json<Value>| async move {
+            assert_eq!(body["model"], "fixture");
+            let answer = body["messages"][0]["content"].as_str().unwrap();
+            Json(json!({"choices":[{"message":{"role":"assistant","content":answer},"finish_reason":"stop"}]}))
+        }));
+        let serving = tokio::spawn(async move { axum::serve(listener, router).await });
+        let start = Instant::now();
+        let model = HttpLlm::from_config(&cfg)?;
+        assert!(model.api_key.set(None).is_ok());
+        let setup = start.elapsed();
+        let mut latencies = [Duration::ZERO; 2];
+        for (text, latency) in ["first", "second"].into_iter().zip(&mut latencies) {
+            let request = ChatRequest { messages: vec![Message::user(text)], ..Default::default() };
+            let request_start = Instant::now();
+            let response = model.chat(request, &|_| {}).await?;
+            *latency = request_start.elapsed();
+            assert_eq!(response.message.text(), text);
+        }
+        serving.abort();
+        println!("MODEL_REPLY setup_us={} first_us={} next_us={}",
+                 setup.as_micros(), latencies[0].as_micros(), latencies[1].as_micros());
+        Ok(())
+    }
+
     #[test]
     fn pictures_and_recordings_go_as_their_own_parts() {
         let part = |mime: &str| crate::llm::ImagePart { mime: mime.into(), data: vec![1, 2, 3] };
