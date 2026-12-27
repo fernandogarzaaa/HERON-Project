@@ -643,6 +643,15 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
+    public func debugger(_ request: DebuggerRequest) async throws -> Data {
+        switch request {
+        case .listRuns: return Data(#"{"runs":[]}"#.utf8)
+        case .listEvals: return Data(#"{"evals":[]}"#.utf8)
+        case .run, .spans, .steps, .step, .snapshot, .replay, .otlp, .eval, .evalDiff:
+            throw CoreError.failed("The preview keeps no debugger traces.")
+        }
+    }
+
     public func state() async throws -> CoreState {
         let hook = lock.withLock { () -> (@Sendable () async -> Void)? in
             let hook = beforeStateReturns

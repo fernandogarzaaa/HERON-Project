@@ -4,13 +4,14 @@ import HeronAvatar
 import HeronCore
 
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
-    case today, chat, artifacts, inbox, memory, tasks, schedules, followUps, bills, activity, agents, office, sessions, shown, jobs, runs, evolution, calls, plugins, passwords
+    case today, chat, artifacts, inbox, memory, tasks, schedules, followUps, bills, activity, agents, office, sessions, shown, jobs, runs, evolution, debugger, calls, plugins, passwords
     public var id: String { rawValue }
     public var title: String {
         switch self {
         case .sessions: "AI sessions"
         case .shown: "Show Heron"
         case .followUps: "Follow-ups"
+        case .debugger: "Debugger"
         default: rawValue.capitalized
         }
     }
@@ -33,6 +34,7 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         case .jobs: "briefcase"
         case .runs: "list.bullet.indent"
         case .evolution: "arrow.triangle.2.circlepath"
+        case .debugger: "ladybug"
         case .calls: "video"
         case .passwords: "key"
         case .plugins: "puzzlepiece.extension"
@@ -42,7 +44,7 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
     public static let everyday: [Destination] = [.today, .chat, .artifacts, .inbox, .memory, .tasks, .schedules, .followUps, .bills]
     public static let behindTheScenes: [Destination] = allCases.filter { !everyday.contains($0) }
     /// Pages reached from the sidebar and the Go menu only.
-    private static let unnumbered: Set<Destination> = [.artifacts, .followUps, .bills, .office, .sessions, .shown, .jobs, .evolution, .calls, .plugins, .passwords]
+    private static let unnumbered: Set<Destination> = [.artifacts, .followUps, .bills, .office, .sessions, .shown, .jobs, .evolution, .debugger, .calls, .plugins, .passwords]
     /// ⌘1 to ⌘9 for nine of the pages.
     public var shortcutDigit: Int? {
         guard !Self.unnumbered.contains(self) else { return nil }
@@ -136,6 +138,8 @@ public final class AppModel {
     public let runs: RunsStore
     /// Self-evolution: sensed limitations, owner-accepted upgrades, and the Memory & Evolution studio.
     public let evolution: EvolutionStore
+    /// Agent-run traces, OTel export, and stored evals. These routes stay on this Mac.
+    public let debugger: DebuggerStore
     /// Persistent-run continuity: context pressure, handoffs, and the feedback loop.
     public let organism: OrganismStore
     /// The panel a shortcut opens over any app.
@@ -258,6 +262,7 @@ public final class AppModel {
         plugins = PluginsStore(client: client, open: { urlOpener.open($0) })
         runs = RunsStore(client: client)
         evolution = EvolutionStore(client: client, poster: notifier)
+        debugger = DebuggerStore(client: client)
         organism = OrganismStore()
         quick = QuickStore(client: client, preferences: self.preferences, source: quickSource)
         // One engine for Heron's voice and for Talk: the echo canceller needs to know what is playing.
@@ -916,6 +921,7 @@ public final class AppModel {
         case .jobs: await jobs.load()
         case .runs: await runs.load()
         case .evolution: await evolution.load()
+        case .debugger: await debugger.load()
         case .calls:
             await calls.load()
             await followUps.load()
