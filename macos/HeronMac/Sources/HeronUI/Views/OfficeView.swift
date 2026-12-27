@@ -41,7 +41,8 @@ struct OfficeView: View {
         ZStack(alignment: .topTrailing) {
             if store.visit.record.visit.usesReality {
                 MacVisitStage(visit: store.visit.record.visit, wardrobe: store.visit.wardrobe, still: reduceMotion, feedTick: store.visit.feedTick, treat: store.visit.lastTreat,
-                              weather: model.lake.day?.weather, speech: model.audio.mouth(at: CACurrentMediaTime())?.open ?? 0,
+                              weather: model.lake.day?.weather,
+                              speechLevel: { model.audio.mouth(at: CACurrentMediaTime())?.open ?? 0 },
                               onProp: { model.runOfficeProp($0) })
             } else {
                 OfficeSceneView(now: store.shown.hearing(model.agents.voices), picked: store.pickedID, cardWidth: cardWidth, plan: room.plan, hands: hands,

@@ -949,7 +949,11 @@ public final class AppModel {
         case .quickAsk:
             Task { await quick.open() }
         case .focusTimer:
-            if focus.phase == .idle || focus.phase == .finished { focus.start() }
+            switch focus.phase {
+            case .idle, .finished: focus.start()
+            case .focusing, .breakTime: focus.pause()
+            case .paused: focus.resume()
+            }
             selection = .office
         case .takeBreak:
             focus.takeBreak()

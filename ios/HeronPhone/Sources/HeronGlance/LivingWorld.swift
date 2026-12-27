@@ -1,6 +1,7 @@
 import Foundation
 
-/// What the Home Screen widget and the Lock Screen card may say about focus and the morning. No job titles.
+/// What the Home Screen widget and the Lock Screen card may say about focus and the morning.
+/// Job titles, calendar lines and file names never go in here: a widget can be seen on a locked phone.
 public struct LivingWorldSnapshot: Codable, Equatable, Sendable {
     public var phase: String
     public var remaining: Int

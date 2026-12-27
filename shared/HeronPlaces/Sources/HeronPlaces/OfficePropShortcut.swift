@@ -15,12 +15,13 @@ public enum OfficePropAction: String, Equatable, Sendable, CaseIterable {
 public enum OfficePropShortcut {
     /// Walks a hit name, including parents such as `hero-desk` and `walnut-desk`.
     public static func action(for name: String?) -> OfficePropAction? {
-        guard let raw = name?.lowercased(), !raw.isEmpty else { return nil }
+        guard var raw = name?.lowercased(), !raw.isEmpty else { return nil }
+        if raw.hasPrefix("piece:") { raw = String(raw.dropFirst(6)) }
         if matches(raw, ["macbook", "hero-desk", "walnut-desk", "desk", "lid"]) { return .newChat }
-        if matches(raw, ["coffee_mug", "coffee", "mug", "mug-steam"]) { return .focusTimer }
-        if matches(raw, ["paper_airplane", "airplane", "airplane-halo"]) { return .inbox }
-        if matches(raw, ["task-card", "notebook", "calendar", "board", "shelf"]) { return .schedules }
-        if matches(raw, ["lamp"]) { return .morningBriefing }
+        if matches(raw, ["coffee_mug", "mug", "mug-steam"]) { return .focusTimer }
+        if matches(raw, ["paper_airplane", "airplane-halo"]) { return .inbox }
+        if matches(raw, ["task-card", "notebook", "calendar", "board"]) { return .schedules }
+        if matches(raw, ["lamp", "desk_lamp"]) { return .morningBriefing }
         return nil
     }
 
@@ -44,7 +45,8 @@ public enum OfficePropShortcut {
         }
     }
 
+    /// Exact names only, so a longer unrelated node cannot steal a shortcut.
     private static func matches(_ name: String, _ keys: [String]) -> Bool {
-        keys.contains { name == $0 || name.contains($0) }
+        keys.contains(name)
     }
 }

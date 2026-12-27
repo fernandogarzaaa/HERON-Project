@@ -11,6 +11,7 @@ struct LivingWorldBar: View {
             HStack(spacing: Spacing.s2) {
                 Text(model.focus.clock).font(HeronFont.title3).monospacedDigit().foregroundStyle(theme.ink)
                 Text(model.focus.cue.mood.capitalized).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                Text(model.focus.cue.posture.capitalized).font(HeronFont.callout).foregroundStyle(theme.ink2)
                 Spacer(minLength: 8)
                 focusButtons
             }

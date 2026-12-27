@@ -89,7 +89,11 @@ final class LivingWorldTests: XCTestCase {
         XCTAssertEqual(OfficePropShortcut.action(for: "task-card"), .schedules)
         XCTAssertEqual(OfficePropShortcut.action(for: "lamp"), .morningBriefing)
         XCTAssertEqual(OfficePropShortcut.action(along: ["mesh", "hero-desk"]), .newChat)
+        XCTAssertEqual(OfficePropShortcut.action(for: "piece:desk"), .newChat)
         XCTAssertNil(OfficePropShortcut.action(for: "heron"))
+        XCTAssertNil(OfficePropShortcut.action(for: "desktop-icon"))
+        XCTAssertNil(OfficePropShortcut.action(for: "mugshot"))
+        XCTAssertNil(OfficePropShortcut.action(for: "lampshade"))
         XCTAssertNil(OfficePropShortcut.action(for: nil))
         for action in OfficePropAction.allCases {
             XCTAssertFalse(OfficePropShortcut.title(for: action).isEmpty, action.rawValue)

@@ -19,17 +19,21 @@ struct RealityVisitStage: UIViewRepresentable {
     var feedTick = 0
     var treat: VisitTreat?
     var weather: String? = nil
-    var speech: Float = 0
+    var speechLevel: () -> Float = { 0 }
     var tapped: () -> Void = {}
     var onProp: (OfficePropAction) -> Void = { _ in }
 
     func makeUIView(context: Context) -> RealityVisitCanvas {
-        RealityVisitCanvas(visit: visit, wardrobe: wardrobe, night: night, still: still, typing: typing, sheet: sheet, tapped: tapped)
+        let canvas = RealityVisitCanvas(visit: visit, wardrobe: wardrobe, night: night, still: still, typing: typing, sheet: sheet, tapped: tapped)
+        canvas.onProp = onProp
+        canvas.speechLevel = speechLevel
+        return canvas
     }
 
     func updateUIView(_ view: RealityVisitCanvas, context: Context) {
         view.onProp = onProp
-        view.show(visit: visit, wardrobe: wardrobe, night: night, still: still, typing: typing, sheet: sheet, weather: weather, speech: speech)
+        view.speechLevel = speechLevel
+        view.show(visit: visit, wardrobe: wardrobe, night: night, still: still, typing: typing, sheet: sheet, weather: weather)
         view.serve(treat: treat, tick: feedTick)
         view.tapped = tapped
     }
@@ -47,7 +51,7 @@ final class RealityVisitCanvas: UIView {
     var tapped: () -> Void
     var onProp: (OfficePropAction) -> Void = { _ in }
     private var weather: String?
-    private var speech: Float = 0
+    var speechLevel: () -> Float = { 0 }
     private var smoother = LipSyncSmoother()
     private var air = PlaceAtmosphere.goldenFallback
     private let root = AnchorEntity(world: .zero)
@@ -93,10 +97,10 @@ final class RealityVisitCanvas: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("RealityVisitCanvas is made in code") }
 
-    func show(visit: VisitPlace, wardrobe: StageWardrobe, night: Bool, still: Bool, typing: Bool, sheet: Bool, weather: String? = nil, speech: Float = 0) {
+    func show(visit: VisitPlace, wardrobe: StageWardrobe, night: Bool, still: Bool, typing: Bool, sheet: Bool, weather: String? = nil) {
         let next = PlaceAtmosphere.live(weather: weather)
-        let changed = visit != self.visit || wardrobe != self.wardrobe || night != self.night || next != air
-        (self.weather, self.speech, self.air) = (weather, speech, next)
+        let changed = visit != self.visit || wardrobe != self.wardrobe || night != self.night || next != air || still != self.still
+        (self.weather, self.air) = (weather, next)
         let framed = typing != self.typing || sheet != self.sheet
         let dressed = wardrobe != self.wardrobe
         (self.visit, self.wardrobe, self.night, self.still, self.typing, self.sheet) = (visit, wardrobe, night, still, typing, sheet)
@@ -153,8 +157,9 @@ final class RealityVisitCanvas: UIView {
     }
 
     private func tick(_ dt: Float) {
-        smoother.step(level: speech, dt: dt)
-        if speech > 0 { VisitVoice.setVoiceAmplitude(smoother.open) }
+        let level = speechLevel()
+        smoother.step(level: level, dt: dt)
+        VisitVoice.setVoiceAmplitude(smoother.open)
         acting.tick(dt: dt)
         let target = VisitLighting.camera(visit: visit, typing: typing, sheet: sheet, closeUp: closeUp)
         let k = min(1, dt * 4.2)
@@ -163,13 +168,15 @@ final class RealityVisitCanvas: UIView {
         camera.look(at: aim, from: eye, relativeTo: nil)
         if let lens = camera as? PerspectiveCamera { lens.camera.fieldOfViewInDegrees = target.fov }
         let rain = air.particles == .rain
-        for (i, mote) in motes.enumerated() {
-            if rain {
-                mote.position.y -= dt * (0.55 + Float(i % 5) * 0.08)
-                if mote.position.y < 0.2 { mote.position.y = 2.3 }
-            } else {
-                mote.position.y += dt * (0.04 + Float(i % 5) * 0.01)
-                if mote.position.y > 2.4 { mote.position.y = 0.3 }
+        if !still {
+            for (i, mote) in motes.enumerated() {
+                if rain {
+                    mote.position.y -= dt * (0.55 + Float(i % 5) * 0.08)
+                    if mote.position.y < 0.2 { mote.position.y = 2.3 }
+                } else {
+                    mote.position.y += dt * (0.04 + Float(i % 5) * 0.01)
+                    if mote.position.y > 2.4 { mote.position.y = 0.3 }
+                }
             }
         }
         if let plane = root.findEntity(named: "paper_airplane") {
@@ -231,7 +238,7 @@ final class RealityVisitCanvas: UIView {
     }
 
     private func addMotes() {
-        guard air.particles != .none else { return }
+        guard !still, air.particles != .none else { return }
         let rain = air.particles == .rain
         for i in 0..<(rain ? 28 : 18) {
             let mote = ModelEntity(

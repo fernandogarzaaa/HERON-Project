@@ -52,5 +52,44 @@ final class LivingWorldPhoneTests: XCTestCase {
         XCTAssertEqual(OfficePropShortcut.action(for: "coffee_mug"), .focusTimer)
         XCTAssertEqual(OfficePropShortcut.action(for: "paper_airplane"), .inbox)
         XCTAssertEqual(OfficePropShortcut.action(for: "task-card"), .schedules)
+        XCTAssertNil(OfficePropShortcut.action(for: "desktop-icon"))
+    }
+
+    func testPublishKeepsBriefingAndWaitingAcrossTicksAndPause() {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "living-focus-\(UUID().uuidString)")
+        let store = LivingWorldStore(folder: folder)
+        let focus = PhoneFocus.shared
+        focus.store = store
+        focus.reset()
+        focus.publish(briefing: "Good morning. Design review.", waiting: 3)
+        XCTAssertEqual(store.read()?.briefing, "Morning briefing")
+        XCTAssertEqual(store.read()?.waiting, 3)
+        focus.start()
+        focus.step()
+        XCTAssertEqual(focus.lastSnapshot.briefing, "Morning briefing")
+        XCTAssertEqual(focus.lastSnapshot.waiting, 3)
+        XCTAssertEqual(store.read()?.waiting, 3)
+        focus.pause()
+        XCTAssertEqual(store.read()?.briefing, "Morning briefing")
+        XCTAssertEqual(store.read()?.waiting, 3)
+        focus.resume()
+        focus.step()
+        XCTAssertEqual(store.read()?.briefing, "Morning briefing")
+        XCTAssertEqual(store.read()?.waiting, 3)
+        focus.reset()
+        XCTAssertEqual(store.read()?.waiting, 3, "reset keeps the last inbox count")
+    }
+
+    func testHearAppliesACompanionFocusWire() {
+        let focus = PhoneFocus.shared
+        focus.reset()
+        var remote = FocusSession()
+        remote.start()
+        remote.tick()
+        focus.hear(remote.wire)
+        XCTAssertEqual(focus.session.phase, .focusing)
+        XCTAssertEqual(focus.session.remaining, remote.remaining)
+        XCTAssertEqual(focus.session.cue.posture, "desk")
+        focus.reset()
     }
 }

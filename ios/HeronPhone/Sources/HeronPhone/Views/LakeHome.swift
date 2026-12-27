@@ -196,7 +196,8 @@ struct LakeHome: View {
     @ViewBuilder private var visitStage: some View {
         if shownVisit.usesReality {
             RealityVisitStage(visit: shownVisit, wardrobe: shownWardrobe, night: isDark, still: still, typing: typing, sheet: panel != nil, feedTick: feedTick, treat: lastTreat,
-                              weather: place.air == "rain" ? "rain" : place.air == "snow" ? "snow" : nil, speech: visitSpeechLevel, tapped: { tapped(nil) }, onProp: runOfficeProp)
+                              weather: model.lakeWeather ?? (place.air == "rain" ? "rain" : place.air == "snow" ? "snow" : nil),
+                              speechLevel: { visitSpeechLevel }, tapped: { tapped(nil) }, onProp: runOfficeProp)
                 .ignoresSafeArea()
                 .transition(.opacity)
         }
@@ -243,7 +244,8 @@ struct LakeHome: View {
             return
         }
         while !Task.isCancelled {
-            VisitVoice.setVoiceAmplitude(visitSpeechLevel)
+            // The Reality visit stage samples speech on its own frame tick, so this poll must not overwrite it.
+            if !shownVisit.usesReality { VisitVoice.setVoiceAmplitude(visitSpeechLevel) }
             try? await Task.sleep(for: .milliseconds(VisitSpeechPoll.intervalMs))
         }
         VisitVoice.setVoiceAmplitude(0)
@@ -1060,7 +1062,7 @@ struct LakeHome: View {
         case .focusing, .breakTime: focus.pause()
         case .paused: focus.resume()
         }
-        focus.publish(briefing: PhoneBriefing.compose(model: model), waiting: model.needs.count)
+        focus.publish(waiting: model.needs.count)
         say(focus.session.phase == .focusing ? "Focus with me. \(focus.session.clock)" : focus.session.clock, by: "heron")
     }
 

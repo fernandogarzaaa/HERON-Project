@@ -26,6 +26,10 @@ final class LivingWorldMacTests: XCTestCase {
         model.runOfficeProp(.focusTimer)
         XCTAssertEqual(model.selection, .office)
         XCTAssertEqual(model.focus.phase, .focusing)
+        model.runOfficeProp(.focusTimer)
+        XCTAssertEqual(model.focus.phase, .paused, "the mug pauses a running session")
+        model.runOfficeProp(.focusTimer)
+        XCTAssertEqual(model.focus.phase, .focusing, "the mug resumes a paused session")
         model.focus.pause()
         XCTAssertEqual(model.focus.phase, .paused)
         model.focus.resume()
@@ -34,6 +38,11 @@ final class LivingWorldMacTests: XCTestCase {
         XCTAssertEqual(model.focus.phase, .idle)
         model.runOfficeProp(.takeBreak)
         XCTAssertEqual(model.focus.phase, .breakTime)
+        var remote = FocusSession()
+        remote.start()
+        model.focus.hear(remote.wire)
+        XCTAssertEqual(model.focus.phase, .focusing)
+        XCTAssertEqual(model.focus.cue.posture, "desk")
     }
 
     func testMorningBriefingFallsBackToShownWords() async throws {

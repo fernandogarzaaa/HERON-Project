@@ -48,7 +48,7 @@ public struct LivingWorldWidgetView: View {
             Text(entry.snapshot.headline).font(.headline)
             Text(entry.snapshot.mood.capitalized).font(.caption)
             if !entry.snapshot.briefing.isEmpty {
-                Text(entry.snapshot.briefing).font(.caption2).lineLimit(3)
+                Text("Morning briefing").font(.caption2)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)

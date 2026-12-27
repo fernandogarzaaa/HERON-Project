@@ -15,16 +15,20 @@ struct MacVisitStage: NSViewRepresentable {
     var feedTick = 0
     var treat: VisitTreat?
     var weather: String? = nil
-    var speech: Float = 0
+    var speechLevel: () -> Float = { 0 }
     var onProp: (OfficePropAction) -> Void = { _ in }
 
     func makeNSView(context: Context) -> MacVisitCanvas {
-        MacVisitCanvas(visit: visit, wardrobe: wardrobe, still: still)
+        let canvas = MacVisitCanvas(visit: visit, wardrobe: wardrobe, still: still)
+        canvas.onProp = onProp
+        canvas.speechLevel = speechLevel
+        return canvas
     }
 
     func updateNSView(_ view: MacVisitCanvas, context: Context) {
         view.onProp = onProp
-        view.show(visit: visit, wardrobe: wardrobe, still: still, weather: weather, speech: speech)
+        view.speechLevel = speechLevel
+        view.show(visit: visit, wardrobe: wardrobe, still: still, weather: weather)
         view.serve(treat: treat, tick: feedTick)
     }
 }
@@ -35,9 +39,9 @@ final class MacVisitCanvas: NSView {
     private var wardrobe = StageWardrobe()
     private var still = false
     private var weather: String?
-    private var speech: Float = 0
     private var smoother = LipSyncSmoother()
     var onProp: (OfficePropAction) -> Void = { _ in }
+    var speechLevel: () -> Float = { 0 }
     private let root = AnchorEntity(world: .zero)
     private var figure = Entity()
     private var camera = Entity()
@@ -76,12 +80,18 @@ final class MacVisitCanvas: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("MacVisitCanvas is made in code") }
 
-    func show(visit: VisitPlace, wardrobe: StageWardrobe, still: Bool, weather: String?, speech: Float) {
+    func show(visit: VisitPlace, wardrobe: StageWardrobe, still: Bool, weather: String?) {
         let next = PlaceAtmosphere.live(weather: weather)
-        let changed = visit != self.visit || wardrobe != self.wardrobe || next != air
-        (self.visit, self.wardrobe, self.still, self.weather, self.speech) = (visit, wardrobe, still, weather, speech)
+        let changed = visit != self.visit || wardrobe != self.wardrobe || next != air || still != self.still
+        (self.visit, self.wardrobe, self.still, self.weather) = (visit, wardrobe, still, weather)
         acting.still = still
         if changed { rebuild() }
+    }
+
+    /// The ARView fills this canvas, so clicks must land here before prop hit-testing can run.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        return hit === view ? self : hit
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -124,7 +134,7 @@ final class MacVisitCanvas: NSView {
 
     private func tick(_ dt: Float) {
         let dt = min(max(dt, 0), 0.05)
-        smoother.step(level: speech, dt: dt)
+        smoother.step(level: speechLevel(), dt: dt)
         VisitVoice.setVoiceAmplitude(smoother.open)
         acting.tick(dt: dt)
         if let snack {
@@ -145,7 +155,7 @@ final class MacVisitCanvas: NSView {
             puff.entity.removeFromParent()
             return true
         }
-        driftMotes(dt)
+        if !still { driftMotes(dt) }
     }
 
     private func rebuild() {
@@ -199,7 +209,7 @@ final class MacVisitCanvas: NSView {
     }
 
     private func addMotes() {
-        guard air.particles != .none else { return }
+        guard !still, air.particles != .none else { return }
         let rain = air.particles == .rain
         for i in 0..<(rain ? 28 : 16) {
             let mote = ModelEntity(

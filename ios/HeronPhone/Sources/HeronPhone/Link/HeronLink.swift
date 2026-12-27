@@ -146,6 +146,8 @@ public extension HeronLink {
     func follow(card: CardAddress?) async throws {}
     func report(_ answer: PhoneAnswer) async throws {}
     func visit() async throws -> VisitRecord { throw LinkError.tooOld }
+    /// Today's lake weather name, such as `rain` or `clouds`. Nil when the computer is too old to say.
+    func lakeWeather() async throws -> String? { nil }
     func keepVisit(_ record: VisitRecord) async throws -> VisitRecord { throw LinkError.tooOld }
     func feed(_ treat: VisitTreat, at: Double) async throws -> VisitRecord { throw LinkError.tooOld }
     func start(_ job: PlaceJob) async throws { _ = try await send(Outgoing(job.words, agent: job.agent == "heron" ? nil : job.agent)) }
@@ -452,6 +454,8 @@ public actor ComputerLink: HeronLink {
     private struct Offer: Decodable { var models: [String] }
 
     public func place() async throws -> HeronPlace { try await get(Home.self, "/place").place }
+    private struct LakeAir: Decodable { var weather: String }
+    public func lakeWeather() async throws -> String? { try await get(LakeAir.self, "/lake").weather }
     public func settle(in place: HeronPlace) async throws { _ = try await call("/place", body: JSONEncoder().encode(Home(place: place))) }
 
     private struct VisitHome: Codable { var visit: VisitRecord }

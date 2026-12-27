@@ -6,14 +6,32 @@ import HeronPlaces
 #if canImport(AppIntents)
 import AppIntents
 #endif
+#if canImport(WidgetKit) && os(iOS)
+import WidgetKit
+#endif
 
 /// Local focus session on the phone, with a snapshot the widgets read. Demo and offline stay on this phone.
 @MainActor
 final class PhoneFocus {
     static let shared = PhoneFocus()
     private(set) var session = FocusSession()
+    private(set) var lastSnapshot = LivingWorldSnapshot.quiet
+    private var briefing = ""
+    private var waiting = 0
     private var ticking: Task<Void, Never>?
     var onChange: () -> Void = {}
+    var store: LivingWorldStore? = LivingWorldStore()
+
+    init() {
+        if let kept = store?.read() {
+            lastSnapshot = kept
+            briefing = kept.briefing
+            waiting = kept.waiting
+            session.apply(FocusWire(phase: FocusPhase(rawValue: kept.phase) ?? .idle, remaining: kept.remaining,
+                                    workSeconds: FocusDuration.pomodoro.workSeconds, breakSeconds: FocusDuration.pomodoro.breakSeconds))
+            if session.phase == .focusing || session.phase == .breakTime { run() }
+        }
+    }
 
     func start() {
         session.start()
@@ -41,26 +59,39 @@ final class PhoneFocus {
         publish()
     }
 
+    /// One clock step, used by the timer and by tests.
+    func step() {
+        session.tick()
+        publish()
+    }
+
     private func run() {
         ticking?.cancel()
         ticking = Task { [weak self] in
             while let self, !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled else { return }
-                self.session.tick()
-                self.publish()
+                self.step()
                 if self.session.phase == .idle || self.session.phase == .paused || self.session.phase == .finished { return }
             }
         }
     }
 
-    func publish(briefing: String = "", waiting: Int = 0) {
+    /// `briefing` and `waiting` stay until a caller passes new values. A tick never clears them.
+    /// The App Group snapshot keeps a generic briefing line, never calendar or task titles.
+    func publish(briefing: String? = nil, waiting: Int? = nil) {
+        if let briefing { self.briefing = briefing.isEmpty ? "" : "Morning briefing" }
+        if let waiting { self.waiting = waiting }
         let snapshot = LivingWorldSnapshot(phase: session.phase.rawValue, remaining: session.remaining, clock: session.clock,
-                                           mood: session.cue.mood, briefing: briefing, waiting: waiting)
-        _ = LivingWorldStore()?.write(snapshot)
+                                           mood: session.cue.mood, briefing: self.briefing, waiting: self.waiting)
+        lastSnapshot = snapshot
+        _ = store?.write(snapshot)
         onChange()
         #if os(iOS)
         LivingWorldCards.keep(snapshot)
+        #endif
+        #if canImport(WidgetKit) && os(iOS)
+        WidgetCenter.shared.reloadAllTimelines()
         #endif
     }
 }
@@ -94,6 +125,7 @@ public struct PhoneStartFocusIntent: AppIntent {
     public static var title: LocalizedStringResource = "Start Focus Session"
     public static var description = IntentDescription("Starts a 25-minute focus session with Heron.")
     public static var openAppWhenRun = true
+    public static var authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
     public init() {}
     @MainActor
     public func perform() async throws -> some IntentResult {
@@ -107,6 +139,7 @@ public struct PhoneMorningBriefingIntent: AppIntent {
     public static var title: LocalizedStringResource = "Morning Briefing"
     public static var description = IntentDescription("Shows today's morning briefing.")
     public static var openAppWhenRun = true
+    public static var authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
     public init() {}
     @MainActor
     public func perform() async throws -> some IntentResult & ProvidesDialog {
@@ -119,6 +152,8 @@ public struct PhoneMorningBriefingIntent: AppIntent {
 public struct PhoneCheckInboxIntent: AppIntent {
     public static var title: LocalizedStringResource = "Check Inbox"
     public static var description = IntentDescription("Says how many things wait for your answer.")
+    public static var openAppWhenRun = true
+    public static var authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
     public init() {}
     @MainActor
     public func perform() async throws -> some IntentResult & ProvidesDialog {
@@ -133,6 +168,7 @@ public struct PhoneAskHeronIntent: AppIntent {
     public static var title: LocalizedStringResource = "Ask Heron"
     public static var description = IntentDescription("Opens Heron to ask something.")
     public static var openAppWhenRun = true
+    public static var authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
     public init() {}
     @MainActor
     public func perform() async throws -> some IntentResult {
