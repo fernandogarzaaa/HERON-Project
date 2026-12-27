@@ -115,6 +115,12 @@ fn valid_name(name: &str) -> bool {
         && name != "."
         && name != ".."
         && !name.chars().any(char::is_control)
+        && !name.chars().any(|c| c == '/' || c == '\\')
+}
+
+/// Whether `name` is a skill file name this loader would accept.
+pub fn name_ok(name: &str) -> bool {
+    valid_name(name)
 }
 
 fn within_skills_directory(root: &Path, path: &Path) -> bool {
@@ -537,6 +543,27 @@ pub(crate) fn write(cfg: &crate::config::Config, name: &str, body: &str) -> anyh
     let filename = std::ffi::OsString::from(format!("{name}.md"));
     let existed = validate_entry_capacity(&dir, &filename)?;
     anyhow::ensure!(!existed, "a skill with this name is already there");
+    let mut file = open_skill_for_write(&dir, &filename, &root)?;
+    file.write_all(body.as_bytes())?;
+    file.sync_all()?;
+    Ok(())
+}
+
+/// Write a skill the owner approved, replacing one of the same name. The same directory checks as
+/// [`write`] apply: no symlink root, no write outside the inventory.
+pub(crate) fn write_or_replace(cfg: &crate::config::Config, name: &str, body: &str) -> anyhow::Result<()> {
+    use std::io::Write as _;
+    anyhow::ensure!(name_ok(name), "invalid skill name");
+    validate_skill_size(body)?;
+    cfg.ensure_home()?;
+    let dir = cfg.skills_dir();
+    if !dir.exists() {
+        std::fs::create_dir_all(&dir)?;
+    }
+    let _lock = lock_skill_writes(&cfg.home)?;
+    let root = validate_skills_root(&dir)?;
+    let filename = std::ffi::OsString::from(format!("{name}.md"));
+    let _ = validate_entry_capacity(&dir, &filename)?;
     let mut file = open_skill_for_write(&dir, &filename, &root)?;
     file.write_all(body.as_bytes())?;
     file.sync_all()?;
