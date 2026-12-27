@@ -65,9 +65,9 @@ struct PanelRow<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) { LazyHStack(alignment: .top, spacing: spacing, content: content).padding(.horizontal, 20).padding(.vertical, 3) }
+        ScrollView(.horizontal, showsIndicators: false) { LazyHStack(alignment: .top, spacing: spacing, content: content).padding(.horizontal, 16).padding(.vertical, 3) }
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, -20)
+            .padding(.horizontal, -16)
     }
 }
 
