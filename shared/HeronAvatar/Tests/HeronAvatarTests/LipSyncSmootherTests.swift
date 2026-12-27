@@ -11,12 +11,13 @@ final class LipSyncSmootherTests: XCTestCase {
 
     func testLoudSpeechOpensTheBeakAndSettles() {
         var smoother = LipSyncSmoother()
-        for _ in 0..<20 { smoother.step(level: 1, dt: 1 / 60) }
+        // The critically damped spring needs about half a second at 60 fps to pass 0.7.
+        for _ in 0..<30 { smoother.step(level: 1, dt: 1 / 60) }
         XCTAssertGreaterThan(smoother.open, 0.7)
         XCTAssertGreaterThan(smoother.head, 0.2)
         XCTAssertGreaterThan(smoother.crest, 0.1)
         XCTAssertEqual(smoother.beakAngle, smoother.open * 0.18, accuracy: 0.0001)
-        for _ in 0..<40 { smoother.step(level: 0, dt: 1 / 60) }
+        for _ in 0..<60 { smoother.step(level: 0, dt: 1 / 60) }
         XCTAssertLessThan(smoother.open, 0.15)
     }
 
