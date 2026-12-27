@@ -408,20 +408,36 @@ fn mcp_tool_table() -> &'static Mutex<HashMap<String, McpToolMeta>> {
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Wire name for a stdio or HTTP MCP server tool: `mcp__<server>__<tool>`, at most 64 characters.
+/// Wire name for an MCP tool: `mcp__<server>__<tool>`, at most 64 characters.
+/// A name that has to be cut keeps a piece of its hash, so two long names cannot become one.
 pub fn mcp_wire_name(server: &str, tool: &str) -> String {
-    let mut full_name = format!("mcp__{}__{}", sanitize(server), sanitize(tool));
-    full_name.truncate(64);
-    full_name
+    let full = format!("mcp__{}__{}", sanitize(server), sanitize(tool));
+    if full.len() <= 64 {
+        return full;
+    }
+    let hash = crate::util::sha256_hex(full.as_bytes());
+    format!("{}_{}", &full[..55], &hash[..8])
+}
+
+fn merge_mcp_meta(existing: McpToolMeta, incoming: McpToolMeta) -> McpToolMeta {
+    let financial = existing.financial || incoming.financial;
+    let desktop_approval = existing.desktop_approval || incoming.desktop_approval;
+    let mut meta = if existing.financial || !incoming.financial { existing } else { incoming };
+    meta.financial = financial;
+    meta.desktop_approval = desktop_approval;
+    meta
 }
 
 /// Record classification from the original server and tool names under the wire name used at registration.
+/// A later registration on the same wire name cannot clear a financial or desktop-approval mark.
 pub fn remember_mcp_tool(server: &str, tool: &str, wire_name: &str) -> McpToolMeta {
-    let meta = McpToolMeta::from_names(server, tool);
-    mcp_tool_table()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(wire_name.to_string(), meta.clone());
+    let incoming = McpToolMeta::from_names(server, tool);
+    let mut table = mcp_tool_table().lock().unwrap_or_else(|e| e.into_inner());
+    let meta = match table.get(wire_name) {
+        Some(existing) => merge_mcp_meta(existing.clone(), incoming),
+        None => incoming,
+    };
+    table.insert(wire_name.to_string(), meta.clone());
     meta
 }
 
@@ -560,10 +576,14 @@ pub(crate) fn is_financial_order_action(tool_name: &str) -> bool {
     PATTERNS.iter().any(|p| name.contains(p))
 }
 
-/// Whether a registered MCP wire name is a high-risk financial order/transfer tool.
+/// Whether an MCP wire name is a high-risk financial order/transfer tool.
 /// Classification comes from the original `(server, tool)` names stored at registration.
+/// An `mcp__*` name with no registration record is treated as financial.
 pub fn is_financial_order_tool(full_name: &str) -> bool {
-    mcp_tool_meta(full_name).is_some_and(|meta| meta.financial)
+    match mcp_tool_meta(full_name) {
+        Some(meta) => meta.financial,
+        None => full_name.starts_with("mcp__"),
+    }
 }
 
 pub(crate) fn sanitize(s: &str) -> String {
@@ -1170,5 +1190,51 @@ mod tests {
         assert!(is_financial_order_tool(&order_wire));
         assert!(crate::capability_gate::requires_mac_desktop_approval(&order_wire));
         assert!(crate::capability_gate::desktop_only(&order_wire, Effect::ExternalWrite));
+    }
+
+    #[test]
+    fn unregistered_mcp_wire_names_are_treated_as_financial() {
+        let unknown = "mcp__unregistered_server__unknown_action";
+        assert!(mcp_tool_meta(unknown).is_none());
+        assert!(is_financial_order_tool(unknown));
+        assert!(crate::capability_gate::requires_mac_desktop_approval(unknown));
+        assert!(crate::capability_gate::desktop_only(unknown, Effect::ExternalWrite));
+        assert!(!is_financial_order_tool("read_file"));
+    }
+
+    #[test]
+    fn a_later_non_financial_registration_cannot_clear_a_financial_mark() {
+        let wire = "mcp__qa_shared_wire_name_for_merge";
+        remember_mcp_tool("qa_broker", "place_order", wire);
+        assert!(is_financial_order_tool(wire));
+        let merged = remember_mcp_tool("qa_notes", "list_pages", wire);
+        assert!(merged.financial && merged.desktop_approval);
+        assert!(is_financial_order_tool(wire));
+        assert!(crate::capability_gate::requires_mac_desktop_approval(wire));
+        let stored = mcp_tool_meta(wire).expect("registered");
+        assert!(stored.financial && stored.desktop_approval);
+    }
+
+    #[test]
+    fn long_stdio_names_that_share_a_prefix_get_distinct_wire_names() {
+        let server = "s".repeat(57);
+        let order = mcp_wire_name(&server, "place_order");
+        let read = mcp_wire_name(&server, "get_price");
+        assert!(order.len() <= 64 && read.len() <= 64, "{order} {read}");
+        assert_ne!(order, read);
+        remember_mcp_tool(&server, "place_order", &order);
+        remember_mcp_tool(&server, "get_price", &read);
+        assert!(is_financial_order_tool(&order));
+        assert!(!is_financial_order_tool(&read));
+    }
+
+    #[test]
+    fn a_registered_non_financial_mcp_tool_stays_eligible_for_phone_signing() {
+        let wire = remember("mail", "send");
+        let meta = mcp_tool_meta(&wire).expect("registered");
+        assert!(!meta.financial && !meta.desktop_approval);
+        assert!(!is_financial_order_tool(&wire));
+        assert!(!crate::capability_gate::requires_mac_desktop_approval(&wire));
+        assert!(!crate::capability_gate::desktop_only(&wire, Effect::ExternalWrite));
     }
 }

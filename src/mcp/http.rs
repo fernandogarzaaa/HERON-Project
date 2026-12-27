@@ -12,7 +12,7 @@
 use super::budget::{Book, Limits};
 use super::oauth::{self, Pending, TokenSet};
 use crate::connect::site;
-use super::{mcp_wire_name, remember_mcp_tool, sanitize, Attached, McpLaunch, McpToolMeta};
+use super::{mcp_tool_meta, mcp_wire_name, remember_mcp_tool, Attached, McpLaunch, McpToolMeta};
 use crate::config::{Config, McpServerConfig};
 use crate::permissions::Effect;
 use crate::tools::{Tool, ToolCtx, ToolRegistry};
@@ -1975,12 +1975,7 @@ const APP_TOOLS: usize = 200;
 /// `mcp__app__tool`, at most 64 characters. A name that has to be cut keeps a piece of its hash, so
 /// two long names cannot become one.
 fn app_tool_name(app: &str, tool: &str) -> String {
-    let full = format!("mcp__{}__{}", sanitize(app), sanitize(tool));
-    if full.len() <= 64 {
-        return full;
-    }
-    let hash = crate::util::sha256_hex(full.as_bytes());
-    format!("{}_{}", &full[..55], &hash[..8])
+    mcp_wire_name(app, tool)
 }
 
 /// List an app's tools over a client that is already open.
@@ -2001,6 +1996,10 @@ pub(super) async fn app_tools(
         let full_name = app_tool_name(app, name);
         // The name is shown where the owner decides, so it can only be a name.
         if !tool_name_ok(name) || notes.iter().any(|note| note.full_name == full_name) {
+            continue;
+        }
+        // A wire name already recorded for a different (server, tool) pair stays with that registration.
+        if mcp_tool_meta(&full_name).is_some_and(|existing| existing.server != app || existing.tool != name) {
             continue;
         }
         let meta = remember_mcp_tool(app, name, &full_name);

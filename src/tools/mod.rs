@@ -239,6 +239,8 @@ impl ToolRegistry {
     }
 
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
+        // Built-in, stdio, and HTTP server tools are listed here. Connected-app tools are asked for
+        // only when no listed tool already owns the name, so an app cannot replace that registration.
         self.tools.iter().find(|t| t.name() == name).cloned().or_else(|| self.apps.as_ref()?.tool(name))
     }
 
