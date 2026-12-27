@@ -51,7 +51,7 @@ final class VisitWave2Tests: XCTestCase {
     }
 
     func testSyncFallsBackToThePhoneWhenTheComputerCannotKeepAVisit() {
-        let local = VisitRecord(visit: VisitPlace(kind: .outdoor, id: "terrace"), finish: .wood, care: VisitCare(fedCount: 2, favoriteTreat: "espresso-bean"))
+        let local = VisitRecord(visit: VisitPlace(kind: .outdoor, id: "terrace"), finish: .wood, care: VisitCare(favoriteTreat: "espresso-bean", fedCount: 2))
         let remote = VisitRecord(visit: VisitPlace(kind: .office, id: "cabin"), finish: .glass)
         XCTAssertEqual(VisitSync.fallback(local: local, remote: remote, failed: false).visit.id, "cabin")
         XCTAssertEqual(VisitSync.fallback(local: local, remote: remote, failed: true).visit.id, "terrace")
@@ -63,17 +63,17 @@ final class VisitWave2Tests: XCTestCase {
         XCTAssertEqual(synced.finish, .glass)
     }
 
-    func testDemoComputerKeepsTravelFinishAndFeeding() async {
+    func testDemoComputerKeepsTravelFinishAndFeeding() async throws {
         let demo = DemoLink()
         var record = VisitRecord(visit: VisitPlace(kind: .office, id: "seaside"), finish: .anodized)
-        record = await demo.keepVisit(record)
+        record = try await demo.keepVisit(record)
         XCTAssertEqual(record.visit.id, "seaside")
         XCTAssertEqual(record.finish, .anodized)
-        let fed = await demo.feed(.goldenFish, at: 5)
+        let fed = try await demo.feed(.goldenFish, at: 5)
         XCTAssertEqual(fed.fedCount, 1)
         XCTAssertEqual(fed.favoriteTreat, "golden-fish")
         XCTAssertEqual(fed.visit.id, "seaside")
-        let again = await demo.visit()
+        let again = try await demo.visit()
         XCTAssertEqual(again.fedCount, 1)
     }
 
