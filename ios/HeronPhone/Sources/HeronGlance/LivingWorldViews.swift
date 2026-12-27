@@ -1,4 +1,4 @@
-#if (os(iOS) || os(watchOS)) && canImport(WidgetKit) && canImport(SwiftUI)
+#if os(iOS) && canImport(WidgetKit) && canImport(SwiftUI)
 import SwiftUI
 import WidgetKit
 

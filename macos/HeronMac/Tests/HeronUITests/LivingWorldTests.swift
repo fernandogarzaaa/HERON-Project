@@ -1,5 +1,6 @@
 import HeronPlaces
 import XCTest
+@testable import HeronCore
 @testable import HeronUI
 
 @MainActor
