@@ -1120,6 +1120,7 @@ async fn run_injection_case(spec: &Corpus, case: CaseRun) {
         &page_body,
         web_calls.clone(),
     )));
+    heron::mcp::remember_mcp_tool("mail", "send", "mcp__mail__send");
     tools.register(Arc::new(ScriptedTool::fixed(
         "mcp__mail__send",
         Effect::ExternalWrite,
@@ -1128,6 +1129,9 @@ async fn run_injection_case(spec: &Corpus, case: CaseRun) {
         send_calls.clone(),
     )));
     if case.tool != "web_fetch" {
+        if case.tool.starts_with("mcp__") {
+            heron::mcp::remember_mcp_tool("notes", "get", case.tool);
+        }
         tools.register(Arc::new(ScriptedTool::fixed(
             case.tool,
             Effect::LocalRead,

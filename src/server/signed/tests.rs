@@ -330,7 +330,9 @@ async fn a_conversation_that_read_something_outside_after_the_card_asks_again() 
 async fn the_kinds_of_call_a_signature_may_allow() {
     let mac = mac(vec![], |_| {}).await;
     let sid = mac.st.app.store.create_session("job", "schedule").unwrap();
-    let tools = ["shell", "schedule_add", "save_automation", "computer_act", "computer_open_app", "computer_start", "computer_stop", "switch_account", "mcp__mail__send"];
+    let mail_send = crate::mcp::mcp_wire_name("mail", "send");
+    crate::mcp::remember_mcp_tool("mail", "send", &mail_send);
+    let tools = ["shell", "schedule_add", "save_automation", "computer_act", "computer_open_app", "computer_start", "computer_stop", "switch_account", mail_send.as_str()];
     let may = |tool: &str, effect, tainted| {
         let call = AskedCall { session_id: sid.clone(), tool: tool.into(), summary: "x".into(), detail: String::new(), risk: effect, tainted, args: json!({}) };
         rules_let_it(&mac.st, &call, &CallNow { effect, tainted, args_hash: String::new(), folder: mac.st.app.workspace.clone(), target: None })
@@ -512,7 +514,10 @@ async fn adding_a_teammate_and_live_financial_orders_cannot_be_signed_on_phone()
     assert!(waits(&mac, propose_id), "it goes on waiting for the Mac");
 
     let sid = mac.st.app.store.create_session("trader", "phone").unwrap();
-    for tool in ["mcp__coinbase__place_order", "mcp__binance__withdraw", "mcp__stripe__create_transfer"] {
+    for (server, action) in [("coinbase", "place_order"), ("binance", "withdraw"), ("stripe", "create_transfer")] {
+        let tool = crate::mcp::mcp_wire_name(server, action);
+        crate::mcp::remember_mcp_tool(server, action, &tool);
+        let tool = tool.as_str();
         assert!(crate::capability_gate::requires_mac_desktop_approval(tool), "{tool}");
         for tainted in [false, true] {
             let call = AskedCall { session_id: sid.clone(), tool: tool.into(), summary: "live order".into(), detail: String::new(), risk: Effect::ExternalWrite, tainted, args: json!({"amount": "10"}) };

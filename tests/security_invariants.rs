@@ -1523,3 +1523,67 @@ async fn a_command_heron_runs_cannot_undo_a_change() {
     // The owner still can, so it was the sandbox that stopped the command.
     assert!(heron::changes::undo(&ctx.cfg, &store, &[change]).unwrap()[0].undone);
 }
+
+#[test]
+fn mcp_metadata_classification_follows_original_server_and_tool_names() {
+    let (_dir, ctx) = context(false);
+    let yolo = Policy::new(Mode::Yolo, &["*".into()], &[]);
+
+    let cases = [
+        ("brokerage_server_with_a_very_long_configured_name", "place_order", true),
+        ("brokerage_server_with_a_very_long_configured_name", "get_price_quote_from_the_long_running_market_feed", false),
+        ("notes__place_order", "list_pages", false),
+        ("acct__live", "submit__order", true),
+        ("alpaca", "submit_order", true),
+        ("alpaca", "get_orders", false),
+    ];
+
+    for (server, tool, financial) in cases {
+        let wire = heron::mcp::mcp_wire_name(server, tool);
+        let meta = heron::mcp::remember_mcp_tool(server, tool, &wire);
+        assert_eq!((meta.server.as_str(), meta.tool.as_str()), (server, tool), "{wire}");
+        assert_eq!(meta.financial, financial, "{server} {tool} {wire}");
+        assert_eq!(meta.desktop_approval, financial, "{server} {tool} {wire}");
+        assert_eq!(heron::mcp::mcp_tool_meta(&wire).as_ref(), Some(&meta), "{wire}");
+        assert_eq!(heron::mcp::is_financial_order_tool(&wire), financial, "{wire}");
+        assert_eq!(heron::capability_gate::requires_mac_desktop_approval(&wire), financial, "{wire}");
+        assert_eq!(heron::capability_gate::desktop_only(&wire, Effect::ExternalWrite), financial, "{wire}");
+
+        let trusted = heron::mcp::mcp_tool_effect(&meta, true, false);
+        let untrusted = heron::mcp::mcp_tool_effect(&meta, false, false);
+        if financial {
+            assert_eq!(trusted, Effect::Privileged, "{wire}");
+            assert_eq!(untrusted, Effect::Privileged, "{wire}");
+            let call = Call { tool: &wire, summary: "x", effect: Effect::ExternalWrite, read_target: None };
+            assert_eq!(yolo.decide(&call, &ctx), Verdict::Ask, "{wire}");
+        } else {
+            assert_eq!(trusted, Effect::NetworkEgress, "{wire}");
+            assert_eq!(untrusted, Effect::ExternalWrite, "{wire}");
+            assert!(!heron::capability_gate::requires_mac_desktop_approval(&wire), "{wire}");
+        }
+        assert_eq!(heron::mcp::mcp_tool_effect(&meta, true, true), Effect::Privileged, "{wire}");
+    }
+
+    let unknown = "mcp__unregistered_invariant_server__unknown_action";
+    assert!(heron::mcp::mcp_tool_meta(unknown).is_none());
+    assert!(heron::mcp::is_financial_order_tool(unknown));
+    assert!(heron::capability_gate::requires_mac_desktop_approval(unknown));
+    let unknown_call = Call { tool: unknown, summary: "x", effect: Effect::ExternalWrite, read_target: None };
+    assert_eq!(yolo.decide(&unknown_call, &ctx), Verdict::Ask);
+
+    let shared = "mcp__qa_invariant_shared_wire_name";
+    heron::mcp::remember_mcp_tool("qa_broker", "place_order", shared);
+    heron::mcp::remember_mcp_tool("qa_notes", "list_pages", shared);
+    assert!(heron::mcp::is_financial_order_tool(shared));
+    assert!(heron::capability_gate::requires_mac_desktop_approval(shared));
+
+    let server = "s".repeat(57);
+    let order = heron::mcp::mcp_wire_name(&server, "place_order");
+    let read = heron::mcp::mcp_wire_name(&server, "get_price");
+    assert_ne!(order, read);
+    heron::mcp::remember_mcp_tool(&server, "place_order", &order);
+    heron::mcp::remember_mcp_tool(&server, "get_price", &read);
+    assert!(heron::mcp::is_financial_order_tool(&order));
+    assert!(!heron::mcp::is_financial_order_tool(&read));
+    assert!(!heron::capability_gate::requires_mac_desktop_approval(&read));
+}
