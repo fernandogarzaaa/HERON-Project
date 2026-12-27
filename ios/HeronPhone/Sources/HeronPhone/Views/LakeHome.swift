@@ -111,30 +111,7 @@ struct LakeHome: View {
     private var bots: [Worker] { model.workers.filter { $0.id != "heron" && $0.saved } }
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            // The first panel takes a moment to be laid out. That happens here, behind the lake, and not while the camera moves.
-            if warmsUp { PanelView(model: model, panel: .bot("heron"), most: size.height * 0.5, act: { _ in }).accessibilityHidden(true) }
-            LakeStage(world: world, sky: hour, place: place, still: still, tapped: tapped)
-                .opacity(shownVisit.usesReality ? 0 : 1)
-                .allowsHitTesting(!shownVisit.usesReality)
-                .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0; aim() }
-            if shownVisit.usesReality {
-                RealityVisitStage(visit: shownVisit, wardrobe: shownWardrobe, night: isDark, still: still, typing: typing, sheet: panel != nil, tapped: { tapped(nil) })
-                    .ignoresSafeArea()
-                    .transition(.opacity)
-            }
-            if !inCall {
-                if panel == nil, LakeKeyboard.showsMarks(typing: typing) { marks } else if let circle { tags(circle) }
-                if panel == nil, LakeKeyboard.showsMarks(typing: typing) { sails }
-                bubble
-                foot
-                hud.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            } else {
-                CallView(call: call, needs: model.needs(of: call.agent).count) { openAsk(call.agent) }
-            }
-            if let flight { PageFlight(from: flight, to: CGPoint(x: 44, y: 90)).ignoresSafeArea().allowsHitTesting(false) }
-            if let feathers { Feathers(fall: feathers).id(feathers.id).ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true) }
-        }
+        lake
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundStyle(Look.ink)
         .preferredColorScheme(isDark ? .dark : .light)
@@ -221,20 +198,74 @@ struct LakeHome: View {
             model.askedFor = nil
             if let need = asked ?? model.needs.first { openAsk(model.asker(need)?.id ?? "heron") }
         }
-        .sheet(item: $page) { page in
-            switch page {
-            case .conversation: ConversationView(model: model)
-            case .settings: SettingsView(model: model, cards: cards, read: read)
-            case .pages: PagesView(model: model, read: read)
-            case .jobs: JobsView(model: model, read: read, ask: openAsk)
-            case .kept: KeptView(model: model)
-            case .point:
-                let id = focus ?? "heron"
-                PointView(model: model, agent: id) {
-                    self.page = nil
-                    panel = .bot(id)
-                    if model.reply == nil { say("Let me look.", by: id) }
-                }
+        .sheet(item: $page, content: pageSheet)
+    }
+
+    /// Split out of `body` so the iOS compiler can type-check the lake, visit stage, and chrome separately.
+    private var lake: some View {
+        ZStack(alignment: .bottom) {
+            warmupPanel
+            lakeStage
+            visitStage
+            lakeChrome
+            flightOverlay
+            feathersOverlay
+        }
+    }
+
+    @ViewBuilder private var warmupPanel: some View {
+        // The first panel takes a moment to be laid out. That happens here, behind the lake, and not while the camera moves.
+        if warmsUp { PanelView(model: model, panel: .bot("heron"), most: size.height * 0.5, act: { _ in }).accessibilityHidden(true) }
+    }
+
+    private var lakeStage: some View {
+        LakeStage(world: world, sky: hour, place: place, still: still, tapped: tapped)
+            .opacity(shownVisit.usesReality ? 0 : 1)
+            .allowsHitTesting(!shownVisit.usesReality)
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0; aim() }
+    }
+
+    @ViewBuilder private var visitStage: some View {
+        if shownVisit.usesReality {
+            RealityVisitStage(visit: shownVisit, wardrobe: shownWardrobe, night: isDark, still: still, typing: typing, sheet: panel != nil, tapped: { tapped(nil) })
+                .ignoresSafeArea()
+                .transition(.opacity)
+        }
+    }
+
+    @ViewBuilder private var lakeChrome: some View {
+        if !inCall {
+            if panel == nil, LakeKeyboard.showsMarks(typing: typing) { marks } else if let circle { tags(circle) }
+            if panel == nil, LakeKeyboard.showsMarks(typing: typing) { sails }
+            bubble
+            foot
+            hud.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        } else {
+            CallView(call: call, needs: model.needs(of: call.agent).count) { openAsk(call.agent) }
+        }
+    }
+
+    @ViewBuilder private var flightOverlay: some View {
+        if let flight { PageFlight(from: flight, to: CGPoint(x: 44, y: 90)).ignoresSafeArea().allowsHitTesting(false) }
+    }
+
+    @ViewBuilder private var feathersOverlay: some View {
+        if let feathers { Feathers(fall: feathers).id(feathers.id).ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true) }
+    }
+
+    @ViewBuilder private func pageSheet(_ page: Page) -> some View {
+        switch page {
+        case .conversation: ConversationView(model: model)
+        case .settings: SettingsView(model: model, cards: cards, read: read)
+        case .pages: PagesView(model: model, read: read)
+        case .jobs: JobsView(model: model, read: read, ask: openAsk)
+        case .kept: KeptView(model: model)
+        case .point:
+            let id = focus ?? "heron"
+            PointView(model: model, agent: id) {
+                self.page = nil
+                panel = .bot(id)
+                if model.reply == nil { say("Let me look.", by: id) }
             }
         }
     }
