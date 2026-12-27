@@ -317,7 +317,33 @@ fn bind_hop(store: &Store, base: &crate::config::Config, hop: &FallbackTarget) -
 }
 
 fn client_for(store: &Store, base: &crate::config::Config, hop: &FallbackTarget) -> Result<Arc<dyn Llm>> {
+    #[cfg(test)]
+    if let Some(fake) = test_hops::get(&hop.base_url) {
+        return Ok(fake);
+    }
     crate::llm::build(&bind_hop(store, base, hop)?)
+}
+
+#[cfg(test)]
+mod test_hops {
+    use super::*;
+
+    fn map() -> &'static Mutex<HashMap<String, Arc<dyn Llm>>> {
+        static MAP: OnceLock<Mutex<HashMap<String, Arc<dyn Llm>>>> = OnceLock::new();
+        MAP.get_or_init(Default::default)
+    }
+
+    pub fn set(url: &str, llm: Arc<dyn Llm>) {
+        map().lock().unwrap_or_else(|e| e.into_inner()).insert(url.into(), llm);
+    }
+
+    pub fn get(url: &str) -> Option<Arc<dyn Llm>> {
+        map().lock().unwrap_or_else(|e| e.into_inner()).get(url).cloned()
+    }
+
+    pub fn clear(url: &str) {
+        map().lock().unwrap_or_else(|e| e.into_inner()).remove(url);
+    }
 }
 
 /// Skip a cooling primary and try the chain. `None` means the primary should still be called
@@ -870,19 +896,25 @@ mod tests {
         assert_eq!(primary.hits.load(Ordering::SeqCst), 2);
     }
 
-    async fn lan_ok() -> (String, String) {
-        use axum::{routing::post, Json, Router};
-        let app = Router::new().route(
-            "/v1/chat/completions",
-            post(|| async {
-                Json(serde_json::json!({"model": "remote-ollama", "choices": [{"index": 0, "message": {"role": "assistant", "content": "from remote ollama"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 1000000, "completion_tokens": 1000000}}))
-            }),
-        );
-        let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let host = "172.30.0.2";
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        (format!("http://{host}:{port}/v1"), host.into())
+    struct RemoteHop {
+        hits: AtomicUsize,
+        identity: String,
+        cli_version: String,
+    }
+
+    #[async_trait]
+    impl Llm for RemoteHop {
+        async fn chat(&self, _req: ChatRequest, _on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
+            self.hits.fetch_add(1, Ordering::SeqCst);
+            Ok(ChatResponse {
+                message: Message::assistant("from remote ollama"),
+                usage: Usage { prompt_tokens: 1_000_000, completion_tokens: 1_000_000, ..Default::default() },
+                model: "remote-ollama".into(),
+            })
+        }
+        fn audit_identity(&self) -> (String, String) {
+            (self.identity.clone(), self.cli_version.clone())
+        }
     }
 
     #[tokio::test]
@@ -893,12 +925,15 @@ mod tests {
         let store = Store::in_memory().unwrap();
         crate::risk_notice::accept_current(&store).unwrap();
         crate::spend_guardrails::save_price(&store, "remote-ollama", Some(crate::spend_guardrails::TokenPrice { input: 1.0, output: 2.0 })).unwrap();
-        let (url, host) = lan_ok().await;
+        let host = format!("remote-{}.example", uuid::Uuid::new_v4().simple());
+        let url = format!("https://{host}/v1");
+        let hop = Arc::new(RemoteHop { hits: AtomicUsize::new(0), identity: format!("http:{host}"), cli_version: "cli-remote".into() });
+        super::test_hops::set(&url, hop.clone());
         save_config(
             &store,
             FailoverConfig {
                 enabled: true,
-                chain: vec![FallbackTarget { provider: "ollama".into(), model: "remote-ollama".into(), base_url: url }],
+                chain: vec![FallbackTarget { provider: "ollama".into(), model: "remote-ollama".into(), base_url: url.clone() }],
                 max_attempts: 3,
                 cooldown_secs: 30,
             },
@@ -906,12 +941,16 @@ mod tests {
         .unwrap();
         assert!(!crate::spend_guardrails::is_local_model(&format!("http:{host}"), "remote-ollama"));
         assert!(!crate::spend_guardrails::is_local_model("http:remote.example", "ollama/llama3"));
+        let (remote_cost, priced) = crate::spend_guardrails::estimate_cost(&store, "http:remote.example", "remote-ollama", 1_000_000, 1_000_000).unwrap();
+        assert!(priced && remote_cost > 0.0, "{remote_cost}");
         let identity = format!("http:remote-ollama-{}", uuid::Uuid::new_v4().simple());
         let primary = Arc::new(BusyThenOk { hits: AtomicUsize::new(0), identity });
         let llm = live_client(&store, &cfg, primary.clone());
         let resp = llm.chat(req(), &|_| {}).await.unwrap();
+        super::test_hops::clear(&url);
         assert!(resp.message.text().contains("from remote ollama"), "{}", resp.message.text());
-        assert_eq!(llm.audit_identity(), (format!("http:{host}"), String::new()));
+        assert_eq!(hop.hits.load(Ordering::SeqCst), 1);
+        assert_eq!(llm.audit_identity(), (format!("http:{host}"), "cli-remote".into()));
         let (provider, cost): (String, f64) = store
             .with_conn(|conn| Ok(conn.query_row("SELECT provider, estimated_cost_usd FROM spend_events ORDER BY id DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?)))?))
             .unwrap();
