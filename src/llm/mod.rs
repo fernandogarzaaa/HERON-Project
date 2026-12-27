@@ -218,14 +218,19 @@ pub trait Llm: Send + Sync {
 }
 
 /// Lets the app replace the model client at runtime (e.g. after the user changes settings).
-pub struct SwappableLlm(std::sync::RwLock<std::sync::Arc<dyn Llm>>, std::sync::OnceLock<crate::store::Store>, std::sync::OnceLock<LiveSettings>);
+pub struct SwappableLlm(
+    std::sync::RwLock<std::sync::Arc<dyn Llm>>,
+    std::sync::OnceLock<crate::store::Store>,
+    std::sync::OnceLock<LiveSettings>,
+    std::sync::Mutex<Option<(String, String)>>,
+);
 
 /// The owner's settings as they are at any moment.
 pub type LiveSettings = std::sync::Arc<std::sync::RwLock<std::sync::Arc<Config>>>;
 
 impl SwappableLlm {
     pub fn new(inner: std::sync::Arc<dyn Llm>) -> Self {
-        SwappableLlm(std::sync::RwLock::new(inner), std::sync::OnceLock::new(), std::sync::OnceLock::new())
+        SwappableLlm(std::sync::RwLock::new(inner), std::sync::OnceLock::new(), std::sync::OnceLock::new(), std::sync::Mutex::new(None))
     }
     /// Keep a record of every call (tokens per day and model) in this store.
     pub fn meter(&self, store: crate::store::Store) {
@@ -235,8 +240,14 @@ impl SwappableLlm {
     pub fn stand_by(&self, settings: LiveSettings) {
         let _ = self.2.set(settings);
     }
+    /// Meter calls and attach live failover settings, the same path the app uses for Settings.
+    pub fn meter_and_stand_by(&self, store: crate::store::Store, cfg: crate::config::Config) {
+        self.meter(store);
+        self.stand_by(std::sync::Arc::new(std::sync::RwLock::new(std::sync::Arc::new(cfg))));
+    }
     pub fn swap(&self, inner: std::sync::Arc<dyn Llm>) {
         *self.0.write().unwrap() = inner;
+        *self.3.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
     fn current(&self) -> std::sync::Arc<dyn Llm> {
         self.0.read().unwrap().clone()
@@ -272,6 +283,9 @@ impl Llm for SwappableLlm {
         self.current().requested_provider()
     }
     fn audit_identity(&self) -> (String, String) {
+        if let Some(answered) = self.3.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            return answered;
+        }
         standby::identity().filter(|_| self.2.get().is_some()).unwrap_or_else(|| self.current().audit_identity())
     }
 }
@@ -293,7 +307,48 @@ impl SwappableLlm {
         if let (Some(store), Some(model)) = (self.1.get(), &billed) {
             crate::spending::before(store, model)?;
         }
-        let mut resp = current.chat(req, on_delta).await?;
+        *self.3.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let (provider, cli_version) = current.audit_identity();
+        let mut answered_by = provider.clone();
+        let mut answered_cli = cli_version.clone();
+        let shown = std::sync::atomic::AtomicBool::new(false);
+        let forward = |text: &str| {
+            shown.store(true, std::sync::atomic::Ordering::Relaxed);
+            on_delta(text);
+        };
+        // A named model, or a second opinion, stays on the client the owner picked.
+        let pinned = req.model.as_deref().is_some_and(|m| !m.trim().is_empty()) || standby::stays_on_chosen();
+        let mut resp = match (pinned, self.1.get(), self.2.get()) {
+            (false, Some(store), Some(settings)) => {
+                let cfg = settings.read().unwrap().clone();
+                match crate::provider_failover::try_skip_cooling_primary(store, &cfg, &provider, req.clone(), &forward).await {
+                    Some(Ok((resp, hop))) => {
+                        answered_by = hop.0;
+                        answered_cli = hop.1;
+                        resp
+                    }
+                    Some(Err(failed)) => return Err(failed),
+                    None => match current.chat(req.clone(), &forward).await {
+                        Ok(resp) => resp,
+                        Err(error) => {
+                            if shown.load(std::sync::atomic::Ordering::Relaxed) {
+                                return Err(error);
+                            }
+                            match crate::provider_failover::try_after_failure(store, &cfg, &provider, req, &forward, &error).await {
+                                Some(Ok((resp, hop))) => {
+                                    answered_by = hop.0;
+                                    answered_cli = hop.1;
+                                    resp
+                                }
+                                Some(Err(failed)) => return Err(failed),
+                                None => return Err(error),
+                            }
+                        }
+                    },
+                }
+            }
+            _ => current.chat(req, on_delta).await?,
+        };
         // Callers enforce their own limits from the figures on the reply, so an estimate has to be
         // put there as well as in the record; otherwise a provider that reports nothing is never
         // counted against the background allowance.
@@ -304,10 +359,15 @@ impl SwappableLlm {
         if let Some(store) = self.1.get().filter(|_| resp.model != "demo") {
             let (prompt, completion) = (resp.usage.prompt_tokens, resp.usage.completion_tokens);
             let _ = store.record_usage(&crate::usage::day_key(chrono::Local::now().date_naive()), &resp.model, prompt, completion);
-            if let Some(asked) = &billed {
+            let asked = if answered_by != provider { Some(resp.model.clone()) } else { billed.clone() };
+            if let Some(asked) = &asked {
                 let _ = crate::spending::after(store, asked, &resp.model, &resp.usage);
             }
-            let (provider, _) = self.current().audit_identity();
+            crate::spend_guardrails::note_call(store, &answered_by, &resp.model, prompt, completion, "ok");
+            if answered_by != provider {
+                *self.3.lock().unwrap_or_else(|e| e.into_inner()) = Some((answered_by.clone(), answered_cli.clone()));
+            }
+            let (provider, _) = (answered_by, ());
             if let Some(host) = provider.strip_prefix("http:").or_else(|| provider.strip_prefix("anthropic:")) {
                 let bytes = (rough_prompt.saturating_mul(4) + resp.message.text().len()) as i64;
                 crate::egress::record(store, crate::egress::Note { host, surface: "model", agent: "", session_id: "", bytes, allowed: true, approval_id: "" });

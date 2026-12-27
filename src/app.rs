@@ -2054,6 +2054,10 @@ impl App {
     /// A refusal that is waiting for approval counts as done. `run` is the job's `job_runs` row,
     /// when it has one; all of the job's work runs inside its run frame.
     async fn run_job(&self, job: &crate::store::Schedule, run: Option<i64>, event: Option<String>, attended: bool) -> RunStatus {
+        crate::spend_guardrails::as_routine(format!("schedule:{}", job.id), self.run_job_scoped(job, run, event, attended)).await
+    }
+
+    async fn run_job_scoped(&self, job: &crate::store::Schedule, run: Option<i64>, event: Option<String>, attended: bool) -> RunStatus {
         let run_id = match run {
             Some(id) => format!("job:{id}"),
             None => format!("job:{}:{}", job.id, crate::events::new_run_id()),

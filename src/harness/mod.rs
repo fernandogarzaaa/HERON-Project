@@ -177,7 +177,7 @@ impl Seat {
     pub fn open(&self) -> Result<Arc<dyn Llm>> {
         let plain = CliLlm::from_config(self.cfg.clone(), Some(self.store.clone()))?;
         let metered = SwappableLlm::new(Arc::new(HarnessLlm::new(self.harness, plain)?));
-        metered.meter(self.store.clone());
+        metered.meter_and_stand_by(self.store.clone(), (*self.cfg).clone());
         Ok(Arc::new(crate::llm::standby::OnAccount { own: Arc::new(metered), cfg: self.cfg.clone(), settings: self.settings.clone(), main: self.main.clone(), store: self.store.clone() }))
     }
 }
