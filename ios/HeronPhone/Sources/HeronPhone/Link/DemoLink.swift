@@ -196,6 +196,7 @@ public actor DemoLink: HeronLink {
     }
 
     public func place() -> HeronPlace { home }
+    public func lakeWeather() async throws -> String? { "clear" }
     public func settle(in place: HeronPlace) { home = place }
 
     public func visit() async throws -> VisitRecord { stage }

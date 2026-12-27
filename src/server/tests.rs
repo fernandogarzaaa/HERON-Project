@@ -9,6 +9,7 @@
     mod pieces;
     mod move_backup;
     mod debug;
+    mod guardrails;
     use super::*;
 use super::channels::TELEGRAM_CREDENTIAL_TRANSITION;
 use super::voice::MAX_SPEAK_CHARS;

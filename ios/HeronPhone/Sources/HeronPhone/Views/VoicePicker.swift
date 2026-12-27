@@ -93,10 +93,10 @@ struct VoicePicker: View {
             await model.followDownload()
         }
         .onChange(of: sheet) { sample.stop() }
-        .onChange(of: sheet != nil || sample.now != nil) { _, uses in model.usesVoices = uses }
+        .onChange(of: sheet != nil || sample.now != nil) { _, uses in model.voicePickerBusy = uses }
         .onDisappear {
             sample.stop()
-            model.usesVoices = false
+            model.voicePickerBusy = false
         }
         .sheet(item: $sheet) { sheet in
             switch sheet {

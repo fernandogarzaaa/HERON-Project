@@ -22,6 +22,6 @@ let package = Package(
         .target(name: "HeronPush"),
         .target(name: "HeronGlance"),
         .target(name: "HeronPhone", dependencies: ["HeronPush", "HeronGlance", .product(name: "HeronAvatar", package: "HeronAvatar"), .product(name: "HeronPlaces", package: "HeronPlaces"), .product(name: "HeronPractice", package: "HeronPractice"), .product(name: "HeronVisit", package: "HeronVisit"), .product(name: "HeronInspector", package: "HeronInspector")], resources: [.copy("Voices")]),
-        .testTarget(name: "HeronPhoneTests", dependencies: ["HeronPhone", "HeronPush", "HeronGlance", .product(name: "HeronAvatar", package: "HeronAvatar"), .product(name: "HeronPractice", package: "HeronPractice"), .product(name: "HeronVisit", package: "HeronVisit"), .product(name: "HeronInspector", package: "HeronInspector")]),
+        .testTarget(name: "HeronPhoneTests", dependencies: ["HeronPhone", "HeronPush", "HeronGlance", .product(name: "HeronAvatar", package: "HeronAvatar"), .product(name: "HeronPlaces", package: "HeronPlaces"), .product(name: "HeronPractice", package: "HeronPractice"), .product(name: "HeronVisit", package: "HeronVisit"), .product(name: "HeronInspector", package: "HeronInspector")]),
     ]
 )

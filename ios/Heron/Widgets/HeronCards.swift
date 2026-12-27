@@ -209,6 +209,27 @@ private struct Figure: View {
     }
 }
 
+/// Focus session on the Lock Screen and in the Dynamic Island. The snapshot stays on the phone.
+struct FocusCardWidget: Widget {
+    var body: some WidgetConfiguration {
+        ActivityConfiguration(for: HeronLiveActivityAttributes.self) { context in
+            LivingWorldLockScreen(state: HeronLiveActivityState(headline: context.state.headline, clock: context.state.clock, mood: context.state.mood))
+        } dynamicIsland: { context in
+            DynamicIsland {
+                DynamicIslandExpandedRegion(.leading) { Text("Heron").font(.caption) }
+                DynamicIslandExpandedRegion(.trailing) { Text(context.state.clock).monospacedDigit() }
+                DynamicIslandExpandedRegion(.bottom) { Text(context.state.headline).frame(maxWidth: .infinity, alignment: .leading) }
+            } compactLeading: {
+                Image(systemName: "timer").accessibilityLabel(context.state.headline)
+            } compactTrailing: {
+                Text(context.state.clock).monospacedDigit()
+            } minimal: {
+                Image(systemName: "timer").accessibilityLabel(context.state.headline)
+            }
+        }
+    }
+}
+
 /// How long it has been going. iOS counts by itself, so this needs no news.
 private struct Clock: View {
     let since: Date

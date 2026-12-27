@@ -3,6 +3,7 @@ import HeronInspector
 import Observation
 import HeronAvatar
 import HeronCore
+import HeronPlaces
 import HeronPractice
 
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
@@ -165,6 +166,10 @@ public final class AppModel {
     public let persona: PersonaStore
     public let firstRun: FirstRunStore
     public let firstJob: FirstJobStore
+    /// Co-working focus timer on the Office page, kept locally when the daemon is away.
+    public let focus: FocusSessionStore
+    /// Last spoken or shown morning briefing, including the offline fallback.
+    public var briefingNote: String?
 
     public var selection: Destination = .today
     public var settingsTab: SettingsTab = .general
@@ -225,9 +230,9 @@ public final class AppModel {
     ///   - callDesk: what a call from Heron sees of this Mac and rings with. Without one it rings without a sound.
     public init(client: any CoreClientProtocol, preferences: DisplayPreferences? = nil,
                 userFirstName: String? = nil, notifier: (any NotificationPosting)? = nil, watchProbe: (any WatchProbe)? = nil, showProbe: (any ShowProbe)? = nil, quickSource: (any QuickSource)? = nil,
-                audio: AudioOut? = nil, capture: (any TalkCapture)? = nil, voiceWatcher: (any SessionWatching)? = nil, link: AgentLinkStore? = nil,
+                audio: AudioOut? = nil, capture: (any TalkCapture)? = nil, link: AgentLinkStore? = nil,
                 callDesk: (any CallDesk)? = nil, urlOpener: URLOpener = URLOpener(), keepWorkingSystem: (any KeepWorkingSystem)? = nil,
-                now: @escaping () -> Date = Date.init) {
+                voiceWatcher: (any SessionWatching)? = nil, now: @escaping () -> Date = Date.init) {
         self.client = client
         self.notifier = notifier
         let preferences = preferences ?? DisplayPreferences()
@@ -303,6 +308,7 @@ public final class AppModel {
         persona = PersonaStore(client: client)
         firstRun = FirstRunStore(client: client)
         firstJob = FirstJobStore(client: client, chat: chat)
+        focus = FocusSessionStore(defaults: preferences.defaults)
         watch.onSwitched = { [weak self] in Task { await self?.offers.load() } }
         watch.isHeronPaused = { [weak self] in self?.paused ?? false }
         chat.startInCopy = { [weak self] words in try await self?.copies.startIfAsked(for: words) }
@@ -964,6 +970,64 @@ public final class AppModel {
         guard !practice.isActive else { return }
         chat.startNewConversation()
         selection = .chat
+    }
+
+    /// Office props and the living-world bar. Every action lands on a real page or the Quick Ask panel.
+    public func runOfficeProp(_ action: OfficePropAction) {
+        guard !incoming.isTalking() else {
+            actionError = "Finish the current conversation before using the Office."
+            return
+        }
+        switch action {
+        case .newChat:
+            newConversation()
+        case .quickAsk:
+            Task { await quick.open() }
+        case .focusTimer:
+            switch focus.phase {
+            case .idle, .finished: focus.start()
+            case .focusing, .breakTime: focus.pause()
+            case .paused: focus.resume()
+            }
+            selection = .office
+        case .takeBreak:
+            focus.takeBreak()
+            selection = .office
+        case .inbox:
+            selection = .inbox
+        case .schedules:
+            selection = .schedules
+        case .morningBriefing:
+            Task { await speakMorningBriefing() }
+        }
+    }
+
+    /// Speaks today's briefing. If the voice cannot play, the words stay on the Office page.
+    @discardableResult
+    public func speakMorningBriefing() async -> String {
+        let busy = "Finish the current conversation before playing the briefing."
+        guard !incoming.isTalking() else {
+            briefingNote = busy
+            return busy
+        }
+        selection = .office
+        briefingNote = nil
+        await today.load()
+        let summary = today.summary
+        let briefing = MorningBriefing.compose(
+            owner: preferences.ownerName.isEmpty ? today.userFirstName : preferences.ownerName,
+            events: summary?.events.map(\.title) ?? [],
+            tasks: summary?.dueTasks.map(\.title) ?? [],
+            mail: summary?.newMail ?? 0,
+            waiting: summary?.waiting ?? waitingCount
+        )
+        guard !incoming.isTalking() else {
+            briefingNote = busy
+            return busy
+        }
+        briefingNote = briefing.spoken
+        await audio.speak(briefing.spoken)
+        return briefing.spoken
     }
 
     /// "New schedule": the core creates schedules from a described request, so this opens a new

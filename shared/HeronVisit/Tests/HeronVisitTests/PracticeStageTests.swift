@@ -6,6 +6,30 @@ import XCTest
 
 final class PracticeStageTests: XCTestCase {
     @MainActor
+    func testChangingSpeakersKeepsOneRehearsalAndNoOfficeShortcuts() throws {
+        var look = StageWardrobe()
+        look.look.body = "bear"
+        let stage = PracticeStage(wardrobe: look, still: false, voice: { 0 })
+        let show = stage.makeCoordinator()
+        show.show(stage)
+        let room = try XCTUnwrap(show.root.findEntity(named: "practice"))
+        let first = try XCTUnwrap(show.root.findEntity(named: "head"))
+        let lens = try XCTUnwrap(show.root.children.compactMap { $0 as? PerspectiveCamera }.first)
+        XCTAssertLessThan(lens.camera.fieldOfViewInDegrees, 85)
+        XCTAssertGreaterThan(lens.position.z, first.position(relativeTo: show.root).z)
+        show.show(PracticeStage(wardrobe: look, still: true, voice: { 0.8 }))
+        XCTAssertTrue(show.root.findEntity(named: "head") === first)
+        look.look.body = "owl"
+        show.show(PracticeStage(wardrobe: look, still: false, voice: { 0.5 }))
+        let second = try XCTUnwrap(show.root.findEntity(named: "head"))
+        XCTAssertFalse(first === second)
+        XCTAssertTrue(show.root.findEntity(named: "practice") === room)
+        XCTAssertEqual(show.root.children.count, 4)
+        XCTAssertNil(show.root.findEntity(named: "coffee_mug"))
+        XCTAssertNil(show.root.findEntity(named: "paper_airplane"))
+    }
+
+    @MainActor
     func testEachSpeakerOpensAVisibleMouthAndReturnsToItsOwnPose() async throws {
         let speakers = [
             ("bear", "scarf", "none"), ("person", "none", "none"), ("owl", "bowtie", "round"),

@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import HeronCore
+import HeronPlaces
 import HeronUI
 
 /// The app's runtime: the bundled core, and the client that follows it across restarts.
@@ -83,6 +84,16 @@ struct HeronApp: App {
         poster?.onOffer = { id, answer in Task { await model.answerNotification(suggestion: id, answer) } }
         runtime.start(model: model)
         TalkHotKeyInstaller.install { Task { await model.voice.toggle() } }
+        LivingWorldBridge.startFocusHandler = { model.runOfficeProp(.focusTimer) }
+        LivingWorldBridge.briefingHandler = {
+            await model.speakMorningBriefing()
+            return model.briefingNote ?? MorningBriefing.compose().spoken
+        }
+        LivingWorldBridge.inboxHandler = {
+            model.selection = .inbox
+            let waiting = model.waitingCount
+            return waiting == 0 ? "Nothing needs your answer." : waiting == 1 ? "One thing needs your answer." : "\(waiting) things need your answer."
+        }
         callPanel = IncomingCallPanel(model: model)
         _model = State(initialValue: model)
         updates = AppUpdates.startIfConfigured()

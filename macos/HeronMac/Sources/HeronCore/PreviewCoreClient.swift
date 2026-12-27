@@ -1,6 +1,6 @@
 import HeronInspector
-import Foundation
 import HeronPractice
+import Foundation
 
 /// One `setSandbox` call the preview client saw (a test hook).
 public struct PreviewSandboxRequest: Sendable, Equatable {

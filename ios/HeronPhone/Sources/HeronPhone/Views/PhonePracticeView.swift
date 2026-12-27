@@ -1,6 +1,7 @@
 #if os(iOS)
 import Combine
 import HeronPractice
+import HeronVisit
 import SwiftUI
 import UIKit
 
@@ -8,7 +9,6 @@ struct PhonePracticeView: View {
     let model: PhoneModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var still
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         NavigationStack {
@@ -28,9 +28,9 @@ struct PhonePracticeView: View {
                                 .padding(.horizontal)
                         }
                         PracticeRoomView(store: store) { person in
-                            RealityVisitStage(visit: VisitPlace(kind: .office, id: "lakeside"),
-                                              wardrobe: StageWardrobe(look: person.look, finish: .matte),
-                                              night: scheme == .dark, still: still, practiceVoice: { store.mouthLevel })
+                            PracticeStage(wardrobe: StageWardrobe(look: person.look, finish: .matte), still: still) {
+                                store.mouthLevel
+                            }
                         }
                         .id(ObjectIdentifier(store))
                         .onDisappear { store.suspend() }
@@ -47,6 +47,7 @@ struct PhonePracticeView: View {
             }
         }
         .interactiveDismissDisabled(model.isPracticing)
+        .onChange(of: model.chosen) { dismiss() }
         .modifier(Around(model: model))
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
             model.practice?.suspend()

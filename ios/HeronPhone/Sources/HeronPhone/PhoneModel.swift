@@ -50,12 +50,7 @@ public final class PhoneModel {
     public private(set) var computers: [Computer] = []
     /// The chosen computer's id. Nil before anything is paired.
     public private(set) var chosen: String?
-    public private(set) var status = Status.connecting {
-        didSet {
-            if case .notPaired = status { clearPractice() }
-            else if status != .awake { practice?.suspend() }
-        }
-    }
+    public private(set) var status = Status.connecting
 
     public private(set) var today = Today()
     public private(set) var workers: [Worker] = []
@@ -67,6 +62,8 @@ public final class PhoneModel {
     public private(set) var looks: [String: AgentLook] = [:]
     /// Where everyone lives.
     public private(set) var place = HeronPlace()
+    /// Today's lake weather, when the computer said it. Nil keeps the golden-hour fallback.
+    public private(set) var lakeWeather: String?
     /// Travel, finish, and feeding for the visit stage. Kept on the phone, and on the computer when it can.
     public private(set) var visitRecord = VisitRecord()
     /// Chats of several bots. Nil from a computer too old to have them here.
@@ -251,6 +248,7 @@ public final class PhoneModel {
         chosen = id
         link = id == Self.demoID ? DemoLink() : computers.first { $0.id == id }.map(connect)
         (status, today, workers, conversations, needs, answering) = (.connecting, Today(), [], [], [], [])
+        lakeWeather = nil
         (openID, transcript, sending, live, lastSeq, pushRelay) = (nil, nil, nil, [:], nil, nil)
         (finished, knowsFinished, looks, steps, catches, reply, given) = (Finished(), false, [:], [:], [], nil, [:])
         (teams, teamSaid) = (nil, nil)
@@ -315,7 +313,11 @@ public final class PhoneModel {
             var wait = 1.0
             while !Task.isCancelled {
                 guard let self else { return }
-                if await self.follow(link) { wait = 1 }
+                if await self.follow(link) {
+                    guard !Task.isCancelled, self.isCurrent(link) else { return }
+                    self.practice?.suspend()
+                    wait = 1
+                }
                 if case .notPaired = self.status { return }
                 try? await Task.sleep(for: .seconds(wait))
                 wait = min(wait * 2, 30)
@@ -325,10 +327,10 @@ public final class PhoneModel {
 
     /// The app is out of sight: hang up. The computer goes on working.
     public func pause() {
-        practice?.suspend()
         fading?.cancel()
         listening?.cancel()
         listening = nil
+        practice?.suspend()
         reach.hangUp()
         // The relay's addresses end after some weeks, so each time the app opens a new one is sent.
         if let chosen { enrolled.remove(chosen) }
@@ -363,6 +365,8 @@ public final class PhoneModel {
     private func noLongerPaired(_ why: String) {
         debugger?.invalidate()
         debugger = nil
+        listening?.cancel()
+        clearPractice()
         status = .notPaired(why)
     }
 
@@ -374,12 +378,13 @@ public final class PhoneModel {
             guard !Task.isCancelled else { return true }
             reached = true
             note(hello)
+            // A different computer may own the next timeout while this one loads.
+            let fading = self.fading
             // Listening first, so nothing that happens while the rest loads is missed.
             let events = link.events(since: lastSeq)
             await refresh()
-            guard !Task.isCancelled, isCurrent(link) else { return reached }
-            if case .notPaired = status { return reached }
             fading?.cancel()
+            try Task.checkCancellation()
             status = .awake
             pushRelay = hello.pushRelay
             follow(hello)
@@ -393,7 +398,6 @@ public final class PhoneModel {
             Task { await enrol() }
             Task { await sendKept() }
             for try await event in events { await take(event) }
-            if !Task.isCancelled, isCurrent(link) { practice?.suspend() }
         } catch {
             if Task.isCancelled { return reached }
             if case LinkError.notPaired(let why) = error { noLongerPaired(why) } else { fade(Self.describe(error)) }
@@ -409,6 +413,7 @@ public final class PhoneModel {
         fading = Task { [weak self, chosen] in
             try? await Task.sleep(for: .seconds(4))
             guard !Task.isCancelled, let self, self.chosen == chosen, self.status == .awake else { return }
+            self.practice?.suspend()
             self.status = .away(why)
         }
     }
@@ -464,8 +469,9 @@ public final class PhoneModel {
         async let looks = try? link.looks()
         async let place = try? link.place()
         async let chosenVoices = try? link.chosenVoices()
+        async let lakeWeather = try? link.lakeWeather()
         async let hello = try? link.hello()
-        let got = await (today, workers, conversations, needs, looks, place, chosenVoices, hello)
+        let got = await (today, workers, conversations, needs, looks, place, chosenVoices, lakeWeather, hello)
         guard isCurrent(link) else { return }
         if let v = got.0 { self.today = v }
         if let v = got.1 { meet(v) }
@@ -474,7 +480,8 @@ public final class PhoneModel {
         if let v = got.4 { self.looks = v }
         if let v = got.5 { live(in: v) }
         if let v = got.6 { self.chosenVoices = v }
-        if let v = got.7 { follow(v) }
+        if let v = got.7 { self.lakeWeather = v }
+        if let v = got.8 { follow(v) }
         await pullVisit()
         await loadRinging()
         await loadFinished()
@@ -914,7 +921,7 @@ public final class PhoneModel {
         guard isCurrent(link), practice != nil else { throw CancellationError() }
         guard status == .awake else { throw LinkError.unreachable }
         if access != .history, !mayTalk() { throw LinkError.refused("Choose which AI may read your words before practicing.") }
-        if access == .start, usesVoices || practiceBusy() {
+        if access == .start, voicePickerBusy || practiceBusy() {
             throw LinkError.refused("End the call or voice preview, then try again.")
         }
     }
@@ -985,7 +992,8 @@ public final class PhoneModel {
     public private(set) var cloning: Cloning?
     public private(set) var packs: VoicePacks?
     /// A voice is played or recorded, or a sheet about voices is open.
-    var usesVoices = false
+    var voicePickerBusy = false
+    var usesVoices: Bool { voicePickerBusy || isPracticing }
     /// The owner's Personal Voices on this phone, once iOS lets the app see them.
     public internal(set) var personalVoices: [Voice] = []
 

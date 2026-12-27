@@ -249,12 +249,12 @@ final class PhonePracticeTests: XCTestCase {
         XCTAssertFalse(store.isActive)
         XCTAssertNotNil(store.note)
         model.practiceBusy = { false }
-        model.usesVoices = true
+        model.voicePickerBusy = true
         await store.start(.text)
         XCTAssertFalse(store.isActive)
         let refused = await link.requests
         XCTAssertEqual(refused, [.room])
-        model.usesVoices = false
+        model.voicePickerBusy = false
         await store.start(.text)
         XCTAssertTrue(store.isOn)
     }
@@ -497,6 +497,7 @@ extension PhonePracticeTests {
         let store = try await ready(model)
         await store.start(.text)
         XCTAssertTrue(model.isPracticing)
+        XCTAssertTrue(model.usesVoices)
         let call = PhoneCall(model)
         await call.start("heron")
         XCTAssertFalse(call.isOn)

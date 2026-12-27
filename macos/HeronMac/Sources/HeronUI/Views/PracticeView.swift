@@ -24,9 +24,9 @@ struct PracticeView: View {
                 if snapshotMode || !AvatarPicture.canDraw {
                     AgentPortrait(look: person.look, size: 152)
                 } else {
-                    MacVisitStage(visit: VisitPlace(kind: .office, id: "lakeside"),
-                                  wardrobe: StageWardrobe(look: person.look, finish: .matte), still: still,
-                                  practiceVoice: { model.practice.mouthLevel })
+                    PracticeStage(wardrobe: StageWardrobe(look: person.look, finish: .matte), still: still) {
+                        model.practice.mouthLevel
+                    }
                 }
             }
         }

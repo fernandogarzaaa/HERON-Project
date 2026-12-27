@@ -167,6 +167,8 @@ mod apps_api;
 mod plugins_api;
 mod recipes_api;
 mod recap;
+mod spend_api;
+mod skill_cards;
 type S = State<Arc<ServerState>>;
 type ApiResult = std::result::Result<Json<Value>, ApiError>;
 pub struct ApiError(StatusCode, String);
@@ -275,6 +277,8 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(inherit::routes())
         .route("/self", get(persona_api::get_self))
         .merge(intelligence_api::routes())
+        .merge(spend_api::routes())
+        .merge(skill_cards::routes())
         .layer(middleware::from_fn_with_state(state.clone(), auth::auth));
     let router = Router::new()
         .route("/", get(|| async { ([(header::CACHE_CONTROL, "no-store"), (header::HeaderName::from_static("content-security-policy"), "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'")], Html(INDEX_HTML)) }))

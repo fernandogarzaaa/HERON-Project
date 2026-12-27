@@ -154,6 +154,8 @@ public extension HeronLink {
     func practice(_ request: PracticeRequest) async throws -> Data { throw LinkError.tooOld }
     func practiceSpeech(_ text: String, as person: PracticePerson) async throws -> Data? { nil }
     func visit() async throws -> VisitRecord { throw LinkError.tooOld }
+    /// Today's lake weather name, such as `rain` or `clouds`. Nil when the computer is too old to say.
+    func lakeWeather() async throws -> String? { nil }
     func keepVisit(_ record: VisitRecord) async throws -> VisitRecord { throw LinkError.tooOld }
     func feed(_ treat: VisitTreat, at: Double) async throws -> VisitRecord { throw LinkError.tooOld }
     func start(_ job: PlaceJob) async throws { _ = try await send(Outgoing(job.words, agent: job.agent == "heron" ? nil : job.agent)) }
@@ -462,6 +464,29 @@ public actor ComputerLink: HeronLink {
 
     public func finished() async throws -> Finished { try await get(Finished.self, "/jobs/finished") }
 
+    static func request(_ address: Address, practice: PracticeRequest, key: String) throws -> URLRequest {
+        let wire = try practice.wire
+        var parts = URLComponents()
+        parts.percentEncodedPath = "/api" + wire.path
+        var result = request(address, parts, method: wire.method, key: key, body: wire.body)
+        result.timeoutInterval = practice.timeout
+        return result
+    }
+
+    public func practice(_ request: PracticeRequest) async throws -> Data {
+        func send() async throws -> Data {
+            let outgoing = try Self.request(await address(), practice: request, key: computer.key)
+            try Task.checkCancellation()
+            return try await Self.fetch(outgoing, session)
+        }
+        do { return try await send() } catch LinkError.unreachable {
+            good = nil
+            // A start or turn may already have reached the computer.
+            guard try request.wire.method == "GET" else { throw LinkError.unreachable }
+            return try await send()
+        }
+    }
+
     public func looks() async throws -> [String: AgentLook] {
         Dictionary(try await get(Wardrobe.self, "/looks").looks.map { ($0.id, $0.look) }) { first, _ in first }
     }
@@ -490,30 +515,9 @@ public actor ComputerLink: HeronLink {
     private struct Offer: Decodable { var models: [String] }
 
     public func place() async throws -> HeronPlace { try await get(Home.self, "/place").place }
+    private struct LakeAir: Decodable { var weather: String }
+    public func lakeWeather() async throws -> String? { try await get(LakeAir.self, "/lake").weather }
     public func settle(in place: HeronPlace) async throws { _ = try await call("/place", body: JSONEncoder().encode(Home(place: place))) }
-
-    static func request(_ address: Address, practice: PracticeRequest, key: String) throws -> URLRequest {
-        let wire = try practice.wire
-        var parts = URLComponents()
-        parts.percentEncodedPath = "/api" + wire.path
-        var result = request(address, parts, method: wire.method, key: key, body: wire.body)
-        result.timeoutInterval = practice.timeout
-        return result
-    }
-
-    public func practice(_ request: PracticeRequest) async throws -> Data {
-        func send() async throws -> Data {
-            let outgoing = try Self.request(await address(), practice: request, key: computer.key)
-            try Task.checkCancellation()
-            return try await Self.fetch(outgoing, session)
-        }
-        do { return try await send() } catch LinkError.unreachable {
-            good = nil
-            // A start or turn may already have reached the computer.
-            guard try request.wire.method == "GET" else { throw LinkError.unreachable }
-            return try await send()
-        }
-    }
 
     private struct VisitHome: Codable { var visit: VisitRecord }
     private struct TreatGift: Encodable { var treat: String; var at: Double }

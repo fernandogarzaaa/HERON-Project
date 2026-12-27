@@ -69,5 +69,21 @@ struct CallShortcuts: AppShortcutsProvider {
             "Call \(\.$agent) in \(.applicationName)",
             "Start a call with \(\.$agent) in \(.applicationName)",
         ], shortTitle: "Call an Agent", systemImageName: "person.wave.2.fill")
+        AppShortcut(intent: PhoneAskHeronIntent(), phrases: [
+            "Ask \(.applicationName)",
+            "Ask \(.applicationName) something",
+        ], shortTitle: "Ask Heron", systemImageName: "bird")
+        AppShortcut(intent: PhoneStartFocusIntent(), phrases: [
+            "Start a focus session with \(.applicationName)",
+            "Focus with \(.applicationName)",
+        ], shortTitle: "Start Focus Session", systemImageName: "timer")
+        AppShortcut(intent: PhoneMorningBriefingIntent(), phrases: [
+            "Morning briefing from \(.applicationName)",
+            "Brief me with \(.applicationName)",
+        ], shortTitle: "Morning Briefing", systemImageName: "sun.max")
+        AppShortcut(intent: PhoneCheckInboxIntent(), phrases: [
+            "Check \(.applicationName) inbox",
+            "What needs me in \(.applicationName)",
+        ], shortTitle: "Check Inbox", systemImageName: "tray")
     }
 }

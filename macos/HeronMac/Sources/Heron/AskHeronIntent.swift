@@ -1,6 +1,7 @@
 import AppIntents
 import Foundation
 import HeronCore
+import HeronUI
 
 /// "Ask Heron" for Siri and the Shortcuts app. The system launches this app to run it, and the
 /// intent uses the core the app already started. The token stays in memory. It is not written down.
@@ -26,6 +27,24 @@ struct HeronShortcuts: AppShortcutsProvider {
             phrases: ["Ask \(.applicationName)", "Ask \(.applicationName) to do something"],
             shortTitle: "Ask Heron",
             systemImageName: "bird"
+        )
+        AppShortcut(
+            intent: StartFocusIntent(),
+            phrases: ["Start a focus session with \(.applicationName)", "Focus with \(.applicationName)"],
+            shortTitle: "Start Focus Session",
+            systemImageName: "timer"
+        )
+        AppShortcut(
+            intent: MorningBriefingIntent(),
+            phrases: ["Morning briefing from \(.applicationName)", "Brief me with \(.applicationName)"],
+            shortTitle: "Morning Briefing",
+            systemImageName: "sun.max"
+        )
+        AppShortcut(
+            intent: CheckInboxIntent(),
+            phrases: ["Check \(.applicationName) inbox", "What needs me in \(.applicationName)"],
+            shortTitle: "Check Inbox",
+            systemImageName: "tray"
         )
     }
 }

@@ -226,7 +226,11 @@ final class MacPracticeTests: XCTestCase {
         XCTAssertFalse(model.voice.microphoneIsOn)
         model.newConversation()
         model.go(.chat)
+        model.runOfficeProp(.focusTimer)
         XCTAssertEqual(model.selection, .practice)
+        await model.speakMorningBriefing()
+        XCTAssertEqual(model.selection, .practice)
+        XCTAssertTrue(model.briefingNote?.contains("Finish") == true)
         await room.store.end()
     }
 

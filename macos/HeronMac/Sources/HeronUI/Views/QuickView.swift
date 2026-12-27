@@ -260,10 +260,12 @@ struct QuickSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             SectionLabel("Quick Heron")
+            Toggle("Open Quick Ask from any app", isOn: Binding(get: { quick.hotKeyEnabled }, set: { quick.setHotKeyEnabled($0) }))
             Picker("Open from any app with", selection: Binding(get: { quick.shortcut }, set: { quick.choose($0) })) {
                 ForEach(QuickShortcut.allCases) { Text($0.label).tag($0) }
             }
             .frame(maxWidth: 320)
+            .disabled(!quick.hotKeyEnabled)
             Text("Select text in any app and press the keys. Heron sees only what you selected, and sends it only when you ask something.")
                 .font(HeronFont.callout).foregroundStyle(theme.ink2)
             if let error = quick.shortcutError { Text(error).font(HeronFont.callout).foregroundStyle(theme.danger) }
