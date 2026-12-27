@@ -325,7 +325,8 @@ impl SwappableLlm {
         if let Some(store) = self.1.get().filter(|_| resp.model != "demo") {
             let (prompt, completion) = (resp.usage.prompt_tokens, resp.usage.completion_tokens);
             let _ = store.record_usage(&crate::usage::day_key(chrono::Local::now().date_naive()), &resp.model, prompt, completion);
-            if let Some(asked) = &billed {
+            let asked = if answered_by != provider { Some(resp.model.clone()) } else { billed.clone() };
+            if let Some(asked) = &asked {
                 let _ = crate::spending::after(store, asked, &resp.model, &resp.usage);
             }
             crate::spend_guardrails::note_call(store, &answered_by, &resp.model, prompt, completion, "ok");

@@ -145,6 +145,19 @@ async fn save_run_as_skill_and_export_round_trip() {
         )
         .await;
     assert_eq!(forged.status, 400);
+
+    let before = crate::skill_export::list_cards(&h.app.store).unwrap().len();
+    let mismatch = h
+        .send(
+            "POST",
+            "/skill-cards/from-run",
+            json!({"run_id": "turn:skill", "run": {"id": "turn:other", "title": "Plan the week", "status": "done", "origin": "user", "session_id": sid}}),
+        )
+        .await;
+    assert_eq!(mismatch.status, 400);
+    let body = mismatch.json().await;
+    assert!(body["error"].as_str().unwrap_or("").contains("do not match"), "{body}");
+    assert_eq!(crate::skill_export::list_cards(&h.app.store).unwrap().len(), before);
 }
 
 #[tokio::test]

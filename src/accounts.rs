@@ -407,6 +407,16 @@ pub fn client(cfg: &Config, store: &Store) -> Result<Arc<dyn Llm>> {
     Ok(Arc::new(llm))
 }
 
+/// A client that talks only to this account. No standby switch and no provider failover, so a
+/// key probe cannot be answered by another account.
+pub(crate) fn probe_client(cfg: &Config, store: &Store) -> Result<Arc<dyn Llm>> {
+    #[cfg(test)]
+    if let Some(fake) = test_clients::get(&cfg.llm.account) {
+        return Ok(fake);
+    }
+    crate::llm::build_with_store(cfg, Some(store))
+}
+
 /// The maker's name as the owner knows it. A server of the owner's own is not named.
 pub fn maker(provider: &str, base_url: &str) -> String {
     if let Some(spec) = spec_for(provider) {
@@ -560,7 +570,7 @@ async fn answers(cfg: &Config, store: &Store, account: &Account) -> Result<()> {
     let mut cfg = config_for(cfg, account, None);
     cfg.llm.max_retries = 0;
     let request = crate::llm::ChatRequest { messages: vec![crate::llm::Message::user("Reply with the word ready.")], ..Default::default() };
-    match crate::spending::as_bot(format!("account:{}", account.id), client(&cfg, store)?.chat(request, &|_| {})).await {
+    match crate::spending::as_bot(format!("account:{}", account.id), probe_client(&cfg, store)?.chat(request, &|_| {})).await {
         Ok(_) => Ok(()),
         // The owner's own spending limit says nothing about the key.
         Err(e) if crate::spending::is_stop(&e) => Ok(()),
@@ -866,5 +876,58 @@ mod tests {
         crate::agents::set_account(&store, &ada.id, "").unwrap();
         remove(&cfg, &store, &a.id).unwrap();
         assert_eq!(cfg.secret(&secret_name(&a.id)), None);
+    }
+
+    async fn keyed_server(accept_key: Option<&'static str>, reply: &'static str, refuse: axum::http::StatusCode) -> String {
+        use axum::{routing::post, Json, Router};
+        let answer = move |headers: axum::http::HeaderMap| async move {
+            let ok = match accept_key {
+                None => true,
+                Some(want) => headers.get("authorization").and_then(|v| v.to_str().ok()) == Some(&format!("Bearer {want}")),
+            };
+            if ok {
+                Ok(Json(serde_json::json!({"model": "m", "choices": [{"index": 0, "message": {"role": "assistant", "content": reply}, "finish_reason": "stop"}]})))
+            } else {
+                Err((refuse, "busy or bad key"))
+            }
+        };
+        let app = Router::new().route("/v1/chat/completions", post(answer));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        url
+    }
+
+    #[tokio::test]
+    async fn a_key_probe_does_not_fail_over_to_another_account() {
+        let (_d, mut cfg, store) = home();
+        crate::risk_notice::accept_current(&store).unwrap();
+        crate::provider_failover::clear_cooldowns();
+        let candidate = keyed_server(Some("good"), "ready", axum::http::StatusCode::TOO_MANY_REQUESTS).await;
+        let other = keyed_server(None, "from standby", axum::http::StatusCode::UNAUTHORIZED).await;
+        crate::provider_failover::save_config(
+            &store,
+            crate::provider_failover::FailoverConfig {
+                enabled: true,
+                chain: vec![crate::provider_failover::FallbackTarget { provider: "http".into(), model: "m".into(), base_url: other }],
+                max_attempts: 3,
+                cooldown_secs: 30,
+            },
+        )
+        .unwrap();
+        cfg.llm.provider = "http".into();
+        cfg.llm.base_url = candidate;
+        cfg.llm.model = "m".into();
+        cfg.llm.max_retries = 0;
+        cfg.store_api_key("wrong").unwrap();
+        let request = crate::llm::ChatRequest { messages: vec![crate::llm::Message::user("Reply with the word ready.")], ..Default::default() };
+        let err = probe_client(&cfg, &store).unwrap().chat(request.clone(), &|_| {}).await.unwrap_err();
+        assert!(err.to_string().contains("429"), "{err}");
+        assert!(!err.to_string().contains("from standby"), "{err}");
+        let live = client(&cfg, &store).unwrap().chat(request, &|_| {}).await.unwrap();
+        assert_eq!(live.message.text(), "from standby");
+        cfg.store_api_key("good").unwrap();
+        let ok = probe_client(&cfg, &store).unwrap().chat(crate::llm::ChatRequest { messages: vec![crate::llm::Message::user("hi")], ..Default::default() }, &|_| {}).await.unwrap();
+        assert_eq!(ok.message.text(), "ready");
     }
 }

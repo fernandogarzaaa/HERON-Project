@@ -44,6 +44,8 @@ pub(super) async fn save_from_run(State(st): S, headers: HeaderMap, Json(body): 
         (Some(id), Some(mut run)) => {
             if run.id.is_empty() {
                 run.id = id;
+            } else if run.id != id {
+                return Err(bad("The run id and the run summary id do not match."));
             }
             skill_export::save_summary(&st.app.store, &cfg, run)
         }
