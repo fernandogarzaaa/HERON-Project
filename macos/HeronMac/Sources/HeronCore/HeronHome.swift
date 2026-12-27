@@ -7,6 +7,18 @@ import Foundation
 public enum HeronHome {
     public static let variable = "HERON_HOME"
 
+    /// The data folder this copy of Heron uses: `HERON_HOME`, or `~/.heron`.
+    public static func folder(environment: [String: String] = ProcessInfo.processInfo.environment,
+                              userHome: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
+        separate(environment: environment, userHome: userHome) ?? userHome.appendingPathComponent(".heron", isDirectory: true)
+    }
+
+    /// Where copies of the database are kept, beside the data folder.
+    public static func backupsFolder(environment: [String: String] = ProcessInfo.processInfo.environment,
+                                     userHome: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
+        folder(environment: environment, userHome: userHome).appendingPathComponent("backups", isDirectory: true)
+    }
+
     /// `HERON_HOME`, when it names another folder than `~/.heron`. nil for the usual Heron.
     public static func separate(environment: [String: String] = ProcessInfo.processInfo.environment,
                                 userHome: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL? {

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The iPhone lake and the names to call use the main bot's chosen name, including "Pip is on it" instead of a leftover "Heron".
+- While unrestricted mode is on, the Mac window and a paired iPhone both keep a red notice. The phone cannot turn the mode off; Settings says it stays on the Mac. The computer's hello to a paired phone now says whether the mode is on, and when it ends.
+- A page edit on the iPhone stays after a save that failed for a reason other than a lost connection, such as a full relay or a refusal, and Try again sends it again.
+- When Heron's core stops because the database is from a newer version, or a pre-upgrade snapshot is missing, the Mac card shows a concrete `heron restore` command with Copy when a real snapshot path is known, and Open Backups Folder either way.
+
 AI use runs on your own provider account. No credits are included.
 
 - The Mac Office and the iPhone visit stage follow local time of day and weather: dawn, morning, golden hour, dusk and night change the loft lights and sky, rain falls instead of dust, and a missing weather reading keeps the golden-hour fallback. Office props open New Chat, Focus, Inbox, Schedules or the morning briefing. A shared focus timer runs on both apps, the beak follows voice amplitude, and Voice Morning Briefing speaks the day. Mac Quick Ask has a Settings switch, Siri and Shortcuts can ask, focus, brief or check the inbox, and a Home Screen widget plus Lock Screen card can show the focus clock ([docs/features/living-world.md](docs/features/living-world.md)).

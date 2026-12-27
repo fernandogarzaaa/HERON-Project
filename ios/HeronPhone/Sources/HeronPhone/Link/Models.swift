@@ -22,6 +22,58 @@ public struct Hello: Decodable, Equatable, Sendable {
     public var relay: Relay?
     /// Whether the computer can mark a job whose words may come from outside.
     public var marksOutside: Bool?
+    /// True while unrestricted mode is on at the computer. Nil from a computer too old to say.
+    public var unrestricted: Bool? = nil
+    /// When unrestricted mode ends, if the computer ever times it. Nil while it stays on until someone turns it off.
+    public var unrestrictedUntil: Double? = nil
+    /// PR #411's status object. Nil from a core that still sends only the boolean.
+    public var unrestrictedMode: UnrestrictedModeStatus? = nil
+
+    public init(computer: String, hosts: [String], ready: Bool, pushRelay: URL? = nil, approving: Approving? = nil,
+                approveSalt: Data? = nil, approveKey: Data? = nil, ai: [String]? = nil, relay: Relay? = nil,
+                marksOutside: Bool? = nil, unrestricted: Bool? = nil, unrestrictedUntil: Double? = nil,
+                unrestrictedMode: UnrestrictedModeStatus? = nil) {
+        (self.computer, self.hosts, self.ready, self.pushRelay, self.approving) = (computer, hosts, ready, pushRelay, approving)
+        (self.approveSalt, self.approveKey, self.ai, self.relay, self.marksOutside) = (approveSalt, approveKey, ai, relay, marksOutside)
+        (self.unrestricted, self.unrestrictedUntil, self.unrestrictedMode) = (unrestricted, unrestrictedUntil, unrestrictedMode)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        computer = try c.decode(String.self, forKey: .computer)
+        hosts = try c.decode([String].self, forKey: .hosts)
+        ready = try c.decode(Bool.self, forKey: .ready)
+        pushRelay = try c.decodeIfPresent(URL.self, forKey: .pushRelay)
+        approving = try c.decodeIfPresent(Approving.self, forKey: .approving)
+        approveSalt = try c.decodeIfPresent(Data.self, forKey: .approveSalt)
+        approveKey = try c.decodeIfPresent(Data.self, forKey: .approveKey)
+        ai = try c.decodeIfPresent([String].self, forKey: .ai)
+        relay = try c.decodeIfPresent(Relay.self, forKey: .relay)
+        marksOutside = try c.decodeIfPresent(Bool.self, forKey: .marksOutside)
+        unrestrictedMode = try c.decodeIfPresent(UnrestrictedModeStatus.self, forKey: .unrestrictedMode)
+        let legacy = try c.decodeIfPresent(Bool.self, forKey: .unrestricted)
+        unrestricted = unrestrictedMode.map { $0.active && $0.expired != true } ?? legacy
+        if let expires = unrestrictedMode?.expiresAt, expires > 0 {
+            unrestrictedUntil = expires
+        } else if let remaining = unrestrictedMode?.remainingSecs, remaining > 0 {
+            unrestrictedUntil = Date().timeIntervalSince1970 + Double(remaining)
+        } else {
+            unrestrictedUntil = try c.decodeIfPresent(Double.self, forKey: .unrestrictedUntil)
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case computer, hosts, ready, pushRelay, approving, approveSalt, approveKey, ai, relay, marksOutside
+        case unrestricted, unrestrictedUntil, unrestrictedMode
+    }
+}
+
+/// What PR #411 reports about unrestricted mode.
+public struct UnrestrictedModeStatus: Decodable, Equatable, Sendable {
+    public var active: Bool
+    public var expiresAt: Double?
+    public var remainingSecs: Int?
+    public var expired: Bool?
 }
 
 /// How far the owner is with letting this phone allow things. `waiting` is for six digits to be typed at the computer.

@@ -77,6 +77,10 @@ public final class PhoneModel {
     public let pages = PagesModel()
     /// Heron and the bots of the chosen computer. Only their names are remembered, so they are known before it answers.
     public private(set) var callable = PhoneModel.onlyHeron
+    /// True while unrestricted mode is on at the chosen computer.
+    public private(set) var unrestricted = false
+    /// When unrestricted mode ends, if the computer said so.
+    public private(set) var unrestrictedUntil: Date?
     /// The needs being answered right now.
     public private(set) var answering: Set<String> = []
 
@@ -246,6 +250,7 @@ public final class PhoneModel {
         pages.follow(link)
         (voices, chosenVoices, cloning, packs) = ([], [:], nil, nil)
         (jobs, quietHours, askRules, ruleOffer, computerSettings) = (nil, nil, nil, nil, nil)
+        (unrestricted, unrestrictedUntil) = (false, nil)
         (evolutionTimeline, memoryTimeline, evolutionProposals, evolutionRevisions, evolutionScorecards) = ([], [], EvolutionProposalList(), [], [])
         (evolutionLoaded, evolutionProblem) = (false, nil)
         ring(nil)
@@ -283,6 +288,7 @@ public final class PhoneModel {
         if let next = left.first { choose(next.id); resume() } else {
             pause()
             (chosen, link, kept, callable) = (nil, nil, [], Self.onlyHeron)
+            (unrestricted, unrestrictedUntil) = (false, nil)
             pages.follow(nil)
         }
     }
@@ -441,7 +447,8 @@ public final class PhoneModel {
         async let place = try? link.place()
         async let chosenVoices = try? link.chosenVoices()
         async let lakeWeather = try? link.lakeWeather()
-        let got = await (today, workers, conversations, needs, looks, place, chosenVoices, lakeWeather)
+        async let hello = try? link.hello()
+        let got = await (today, workers, conversations, needs, looks, place, chosenVoices, lakeWeather, hello)
         guard isCurrent(link) else { return }
         if let v = got.0 { self.today = v }
         if let v = got.1 { meet(v) }
@@ -451,6 +458,7 @@ public final class PhoneModel {
         if let v = got.5 { live(in: v) }
         if let v = got.6 { self.chosenVoices = v }
         if let v = got.7 { self.lakeWeather = v }
+        if let v = got.8 { follow(v) }
         await pullVisit()
         await loadRinging()
         await loadFinished()
@@ -485,7 +493,11 @@ public final class PhoneModel {
         heardAt = .now
     }
 
-    private static let onlyHeron = [Callable(id: "heron", name: "Heron")]
+    /// The main bot before the computer has said its name. "Heron" is the name it starts with.
+    static func defaultCallable(named name: String = "Heron") -> [Callable] {
+        [Callable(id: "heron", name: name.isEmpty ? "Heron" : name)]
+    }
+    private static let onlyHeron = defaultCallable()
     private static func namesKey(_ computer: String) -> String { "names-\(computer)" }
 
     private func meet(_ now: [Worker]) {
@@ -494,6 +506,19 @@ public final class PhoneModel {
         guard !names.isEmpty, names != callable, let chosen else { return }
         callable = names
         settings.set(try? JSONEncoder().encode(names), forKey: Self.namesKey(chosen))
+    }
+
+    /// Keep the main bot's chosen name on the callable list, even before the office list arrives.
+    func rememberMainBot(_ name: String) {
+        let named = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !named.isEmpty else { return }
+        if let i = callable.firstIndex(where: { $0.id == "heron" }) {
+            guard callable[i].name != named else { return }
+            callable[i].name = named
+        } else {
+            callable.insert(Callable(id: "heron", name: named), at: 0)
+        }
+        if let chosen { settings.set(try? JSONEncoder().encode(callable), forKey: Self.namesKey(chosen)) }
     }
 
     private func loadTeams() async {
@@ -1191,6 +1216,12 @@ public final class PhoneModel {
     }
 
     private func follow(_ hello: Hello) {
+        if let mode = hello.unrestrictedMode {
+            unrestricted = mode.active && mode.expired != true
+        } else {
+            unrestricted = hello.unrestricted == true
+        }
+        unrestrictedUntil = hello.unrestrictedUntil.map { Date(timeIntervalSince1970: $0) }
         follow(hello.approving ?? .off)
         // A computer too old to say which key it means has the only one there is.
         guard let key = hello.approveKey, let computer = computers.first(where: { $0.id == chosen }) else { return }
@@ -1264,7 +1295,18 @@ public final class PhoneModel {
         await loadNeeds()
     }
 
-    public func name(of agent: String) -> String { workers.first { $0.id == agent }?.name ?? callable.first { $0.id == agent }?.name ?? "Heron" }
+    public func name(of agent: String) -> String {
+        workers.first { $0.id == agent }?.name
+            ?? callable.first { $0.id == agent }?.name
+            ?? (agent == "heron" ? computerSettings?.persona.name : nil)
+            ?? "Heron"
+    }
+
+    /// What the lake says while the main bot is working.
+    public static func onIt(_ name: String) -> String { "\(name) is on it" }
+
+    /// What a page says after the owner asks for a change.
+    public static func pageChanging(_ name: String) -> String { "\(onIt(name)). The page changes here when it's done." }
 
     /// Two computers with one name are told apart by where they are.
     public func label(_ computer: Computer) -> String {
@@ -1275,7 +1317,7 @@ public final class PhoneModel {
     }
 
     /// The agent behind a need, by name.
-    public func who(_ need: Need) -> String { need.bot ?? asker(need)?.name ?? "Heron" }
+    public func who(_ need: Need) -> String { need.bot ?? asker(need)?.name ?? name(of: "heron") }
 
     func asker(_ need: Need) -> Worker? {
         // A team's bots share one chat, so there the name says who it is.
