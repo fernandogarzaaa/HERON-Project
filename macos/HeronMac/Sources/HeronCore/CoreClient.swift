@@ -181,6 +181,11 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         return try await send(wire.method, wire.path, body: body)
     }
 
+    public func debugger(_ request: DebuggerRequest) async throws -> Data {
+        let wire = request.wire
+        return try await send(wire.method, wire.path, query: wire.query)
+    }
+
     // MARK: Transport
 
     /// Longer than any approved action may run in the core (its tool timeout).

@@ -7,6 +7,8 @@ public protocol CoreClientProtocol: Sendable {
     func intelligence(_ request: IntelligenceRequest) async throws -> Data
     /// Evolution v1 candidates and v2 timeline, proposals, revisions, scorecards, and desktop passes (`EvolutionRequest` names the routes).
     func evolution(_ request: EvolutionRequest) async throws -> Data
+    /// Agent-run debugger, OTLP JSON, and stored evals. These routes stay on this Mac (`DebuggerRequest` names them).
+    func debugger(_ request: DebuggerRequest) async throws -> Data
     /// Bot teams and the model accounts they run on (`TeamRequest` names the routes).
     func teams(_ request: TeamRequest) async throws -> Data
     /// Agents in video calls (`CallRequest` names the routes).
@@ -330,6 +332,10 @@ public struct ChatStart: Sendable, Equatable {
 public extension CoreClientProtocol {
     func evolution(_ request: EvolutionRequest) async throws -> Data {
         throw CoreError.failed("This client does not support evolution.")
+    }
+
+    func debugger(_ request: DebuggerRequest) async throws -> Data {
+        throw CoreError.failed("This client does not support the agent debugger.")
     }
 
     // A client that doesn't know the browser handoff or saved logins: nobody is waiting, and there are none.

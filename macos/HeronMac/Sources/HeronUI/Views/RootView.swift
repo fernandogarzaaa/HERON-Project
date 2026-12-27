@@ -315,6 +315,7 @@ struct DestinationView: View {
         case .jobs: JobsView(model: model)
         case .runs: RunsView(model: model)
         case .evolution: EvolutionView(model: model)
+        case .debugger: DebuggerView(model: model)
         case .calls: CallsView(model: model)
         case .passwords: PasswordsView(model: model)
         case .plugins: PluginsView(model: model)
