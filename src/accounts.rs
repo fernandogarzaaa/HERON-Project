@@ -902,7 +902,6 @@ mod tests {
     async fn a_key_probe_does_not_fail_over_to_another_account() {
         let (_d, mut cfg, store) = home();
         crate::risk_notice::accept_current(&store).unwrap();
-        crate::provider_failover::clear_cooldowns();
         let candidate = keyed_server(Some("good"), "ready", axum::http::StatusCode::TOO_MANY_REQUESTS).await;
         let other = keyed_server(None, "from standby", axum::http::StatusCode::UNAUTHORIZED).await;
         crate::provider_failover::save_config(

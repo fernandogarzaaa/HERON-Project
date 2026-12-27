@@ -248,11 +248,6 @@ fn mark_cooldown(provider: &str, secs: u64) {
     map.insert(canonical_provider(provider), Instant::now() + Duration::from_secs(secs));
 }
 
-#[cfg(test)]
-pub fn clear_cooldowns() {
-    cooldowns().0.lock().unwrap_or_else(|e| e.into_inner()).clear();
-}
-
 /// A stand-in client for tests and for a configured hop.
 pub struct NamedLlm {
     pub name: String,
@@ -524,7 +519,6 @@ mod tests {
 
     #[tokio::test]
     async fn fails_over_from_429_to_the_secondary_and_then_to_ollama() {
-        clear_cooldowns();
         let store = Store::in_memory().unwrap();
         let (primary, _) = hop("openai-fo", Some("[gpt] 429 Too Many Requests from https://api.openai.com/v1: rate limited"));
         let (secondary, sec) = hop("anthropic-fo", Some("[claude] 503 Service Unavailable from https://api.anthropic.com: down"));
@@ -545,7 +539,6 @@ mod tests {
 
     #[tokio::test]
     async fn auth_errors_are_not_failed_over() {
-        clear_cooldowns();
         let store = Store::in_memory().unwrap();
         let (primary, pri) = hop("openai-auth", Some("[gpt] 401 Unauthorized from https://api.openai.com/v1: invalid api key"));
         let (secondary, sec) = hop("ollama-auth", None);
@@ -559,7 +552,6 @@ mod tests {
 
     #[tokio::test]
     async fn cooldown_skips_a_provider_that_just_failed() {
-        clear_cooldowns();
         let store = Store::in_memory().unwrap();
         let (primary, pri) = hop("openai-cool", Some("[gpt] 429 Too Many Requests from https://api.openai.com/v1: rate limited"));
         let (local, loc) = hop("mlx-cool", None);
@@ -614,6 +606,7 @@ mod tests {
 
     struct BusyThenOk {
         hits: AtomicUsize,
+        identity: String,
     }
 
     #[async_trait]
@@ -623,7 +616,7 @@ mod tests {
             bail!("[bot] 429 Too Many Requests from https://api.example: rate limited");
         }
         fn audit_identity(&self) -> (String, String) {
-            ("http:api.example".into(), String::new())
+            (self.identity.clone(), String::new())
         }
     }
 
@@ -649,7 +642,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_bot_account_client_fails_over_on_429_and_credits_the_answering_provider() {
-        clear_cooldowns();
         let dir = tempfile::tempdir().unwrap();
         let cfg = crate::config::Config { home: dir.path().join("home"), ..Default::default() };
         cfg.ensure_home().unwrap();
@@ -666,7 +658,8 @@ mod tests {
             },
         )
         .unwrap();
-        let primary = Arc::new(BusyThenOk { hits: AtomicUsize::new(0) });
+        let identity = format!("http:bot-failover-{}", uuid::Uuid::new_v4().simple());
+        let primary = Arc::new(BusyThenOk { hits: AtomicUsize::new(0), identity: identity.clone() });
         let llm = live_client(&store, &cfg, primary.clone());
         let resp = llm.chat(req(), &|_| {}).await.unwrap();
         assert!(resp.message.text().contains("from fallback"), "{}", resp.message.text());
@@ -675,7 +668,7 @@ mod tests {
         assert!(report.utc.calls >= 1, "{report:?}");
         let provider: String = store.with_conn(|conn| Ok(conn.query_row("SELECT provider FROM spend_events ORDER BY id DESC LIMIT 1", [], |r| r.get(0))?)).unwrap();
         assert_eq!(provider, "http", "spend is credited to the provider that answered");
-        assert!(in_cooldown("http:api.example"));
+        assert!(in_cooldown(&identity));
         let again = llm.chat(req(), &|_| {}).await.unwrap();
         assert!(again.message.text().contains("from fallback"));
         assert_eq!(primary.hits.load(Ordering::SeqCst), 1, "cooldown skips the rate-limited primary");
