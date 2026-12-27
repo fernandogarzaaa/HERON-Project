@@ -99,7 +99,7 @@ struct PagesView: View {
                 Face(look: model.look(of: "heron"), size: 40)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(wish).fontWeight(.semibold).lineLimit(2)
-                    Text(needs.isEmpty ? model.live[session]?.doing ?? "Heron is on it" : "Heron needs your answer").font(.subheadline).foregroundStyle(Look.ink2).lineLimit(1)
+                    Text(needs.isEmpty ? model.live[session]?.doing ?? PhoneModel.onIt(model.name(of: "heron")) : "\(model.name(of: "heron")) needs your answer").font(.subheadline).foregroundStyle(Look.ink2).lineLimit(1)
                 }
                 Spacer(minLength: 0)
                 if needs.isEmpty { ProgressView() }

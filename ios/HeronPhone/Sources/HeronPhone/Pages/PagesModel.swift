@@ -41,6 +41,13 @@ public final class OpenPage: Identifiable {
         if !edits.isEmpty { save() }
     }
 
+    /// Send the edits again after a save that failed without losing them.
+    public func retry() {
+        guard !edits.isEmpty else { return }
+        problem = nil
+        save()
+    }
+
     public func change(_ edit: PageEdit) {
         guard reading != nil else { return }
         problem = nil
@@ -87,9 +94,10 @@ public final class OpenPage: Identifiable {
                     if tries > 4 { return waits = true }
                 }
             } catch {
-                edits.removeAll()
+                // Keep the edits: a full relay, a refusal or a conflict that keeps coming is not a reason to throw the work away.
                 waits = false
                 problem = PhoneModel.describe(error)
+                return
             }
         }
         waits = false

@@ -31,8 +31,20 @@ private actor ShelfLink: HeronLink {
         reads += 1
         return reading
     }
+    /// The next save fails this way, and the one after that goes through.
+    var failSave: LinkError?
+    /// Every save fails this way until it is cleared.
+    var failEverySave: LinkError?
+    func failNextSave(_ error: LinkError) { failSave = error }
+    func failSaves(_ error: LinkError?) { failEverySave = error }
+
     func change(page id: Int, base: Int, content: String) throws -> Int {
         guard answers else { throw LinkError.unreachable }
+        if let failEverySave { throw failEverySave }
+        if let failSave {
+            self.failSave = nil
+            throw failSave
+        }
         guard base == reading.artifact.version else { throw LinkError.changed }
         saves += 1
         write(content)
@@ -138,6 +150,44 @@ final class PagesTests: XCTestCase {
         await link.set(answers: true)
         await pages.load()
         await until("saved") { page.edits.isEmpty && !page.waits }
+        let kept = await link.reading.content
+        XCTAssertEqual(kept, "- [x] Tram")
+    }
+
+    func testUnsavedEditsStayAfterASaveThatIsNotAConflictOrALostConnection() async throws {
+        let (link, _, page) = try await shelf(.document, "- [ ] Tram")
+        await link.failNextSave(.relayFull(until: Date().addingTimeInterval(60)))
+        page.change(.tick("Tram", nth: 0, true))
+        await until("the relay said no") { page.problem != nil }
+        XCTAssertEqual(page.edits.count, 1, "the tick is still waiting")
+        XCTAssertEqual(page.content, "- [x] Tram")
+        XCTAssertFalse(page.waits)
+        page.retry()
+        await until("saved after the retry") { page.edits.isEmpty && page.problem == nil }
+        let afterRelay = await link.reading.content
+        XCTAssertEqual(afterRelay, "- [x] Tram")
+
+        await link.failNextSave(.refused("This page is locked."))
+        page.change(.tick("Tram", nth: 0, false))
+        await until("refused") { page.problem != nil }
+        XCTAssertEqual(page.edits.count, 1)
+        XCTAssertEqual(page.content, "- [ ] Tram")
+        page.retry()
+        await until("saved after the refusal") { page.edits.isEmpty }
+        let afterRefusal = await link.reading.content
+        XCTAssertEqual(afterRefusal, "- [ ] Tram")
+    }
+
+    func testAConflictThatKeepsComingDoesNotWipeTheEdits() async throws {
+        let (link, _, page) = try await shelf(.document, "- [ ] Tram")
+        await link.failSaves(.changed)
+        page.change(.tick("Tram", nth: 0, true))
+        await until("gave up") { page.problem != nil }
+        XCTAssertEqual(page.edits.count, 1, "the tick is still there to retry")
+        XCTAssertEqual(page.content, "- [x] Tram")
+        await link.failSaves(nil)
+        page.retry()
+        await until("saved after the conflict ended") { page.edits.isEmpty && page.problem == nil }
         let kept = await link.reading.content
         XCTAssertEqual(kept, "- [x] Tram")
     }

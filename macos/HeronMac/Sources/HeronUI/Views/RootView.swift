@@ -78,6 +78,7 @@ struct MainView: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
     @Environment(\.heronURLOpener) private var opener
+    @Environment(\.openSettings) private var openSettings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showsLearnMore = false
 
@@ -148,9 +149,10 @@ struct MainView: View {
                     }
             }
             // No dismiss button: it stays for as long as the mode does.
-            if model.state?.unrestricted == true {
-                BannerView(kind: .error, text: UnrestrictedCopy.banner,
-                           actionTitle: "Turn off", action: { Task { await model.endUnrestricted() } })
+            if UnrestrictedCopy.showsBanner(unrestricted: model.state?.unrestricted) {
+                BannerView(kind: .error, text: UnrestrictedCopy.bannerText(until: model.state?.unrestrictedUntil),
+                           actionTitle: "Turn off", action: { Task { await model.endUnrestricted() } },
+                           secondaryTitle: "Settings", secondaryAction: { model.openSettings(.permissions); openSettings() })
             }
             if let block = model.voice.block {
                 BannerView(kind: .warning, text: block.message, actionTitle: block.actionTitle, action: {
@@ -273,23 +275,55 @@ struct CoreStoppedCard: View {
     let details: String
     let onRestart: () -> Void
     @Environment(\.heronTheme) private var theme
+    @Environment(\.heronURLOpener) private var opener
+    @State private var folderProblem: String?
 
     var body: some View {
+        let recovery = CoreStoppedRecovery.parse(details: details)
         VStack(alignment: .leading, spacing: Spacing.s2) {
             Label("Heron's core stopped", systemImage: "exclamationmark.triangle").font(HeronFont.title3).foregroundStyle(theme.danger)
             Text("It stopped again within a minute of restarting, so Heron isn't trying again on its own. Your conversations and settings are safe.")
                 .foregroundStyle(theme.ink)
+            if let command = recovery?.restoreCommand {
+                Text(command).font(.system(.body, design: .monospaced)).foregroundStyle(theme.ink).textSelection(.enabled)
+            } else if recovery != nil {
+                Text("Open the backups folder and restore a heron-before-upgrade copy with heron restore and that file's path.")
+                    .foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 Button("Restart Heron's core", action: onRestart).buttonStyle(HButtonStyle(.primary))
                 Button("Copy details") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(details, forType: .string)
                 }.buttonStyle(HButtonStyle(.secondary))
+                if let command = recovery?.restoreCommand {
+                    Button("Copy restore command") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(command, forType: .string)
+                    }.buttonStyle(HButtonStyle(.secondary))
+                }
+                if let recovery {
+                    Button("Open Backups Folder") {
+                        folderProblem = openBackups(recovery.backupsFolder)
+                    }.buttonStyle(HButtonStyle(.secondary))
+                }
+            }
+            if let folderProblem {
+                Text(folderProblem).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(Spacing.s4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(theme.dangerSoft)
+    }
+
+    /// Opens the backups folder, or Heron's data folder when that folder is not there yet. Nil when one of them opened.
+    private func openBackups(_ folder: URL) -> String? {
+        let files = FileManager.default
+        if files.fileExists(atPath: folder.path), opener.open(folder) { return nil }
+        let home = folder.deletingLastPathComponent()
+        if files.fileExists(atPath: home.path), opener.open(home) { return nil }
+        return "The backups folder could not be opened. It is at \(folder.path)."
     }
 }
 

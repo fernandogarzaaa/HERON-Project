@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The iPhone lake and the names to call use the main bot's chosen name, including "Pip is on it" instead of a leftover "Heron".
+- While unrestricted mode is on, the Mac window and a paired iPhone both keep a red notice. The phone cannot turn the mode off; Settings says it stays on the Mac. The computer's hello to a paired phone now says whether the mode is on, and when it ends.
+- A page edit on the iPhone stays after a save that failed for a reason other than a lost connection, such as a full relay or a refusal, and Try again sends it again.
+- When Heron's core stops because the database is from a newer version, or a pre-upgrade snapshot is missing, the Mac card shows a concrete `heron restore` command with Copy when a real snapshot path is known, and Open Backups Folder either way.
+
 AI use runs on your own provider account. No credits are included.
 
 - The Mac office and the iPhone visit stage share the same DreamWorks companion. Travel, Dress-Up finish, and feeding write through the daemon and show up live on the other app. The Mac office page has Take it somewhere, Dress it up, and Feed treat.

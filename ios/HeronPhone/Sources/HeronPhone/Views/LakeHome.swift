@@ -166,7 +166,12 @@ struct LakeHome: View {
 
     private var lakeSheets: some View {
         lakeTalkChanges
-            .sheet(item: $page, content: pageSheet)
+            .sheet(item: $page) { page in
+                pageSheet(page)
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        if UnrestrictedNotice.isVisible(model.unrestricted) { unrestrictedBanner }
+                    }
+            }
     }
 
     /// Split out of `body` so the iOS compiler can type-check the lake, visit stage, and chrome separately.
@@ -207,10 +212,34 @@ struct LakeHome: View {
             if panel == nil, LakeKeyboard.showsMarks(typing: typing) { sails }
             bubble
             foot
-            hud.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            VStack(spacing: 8) {
+                hud
+                if UnrestrictedNotice.isVisible(model.unrestricted) { unrestrictedBanner }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         } else {
-            CallView(call: call, needs: model.needs(of: call.agent).count) { openAsk(call.agent) }
+            VStack(spacing: 8) {
+                if UnrestrictedNotice.isVisible(model.unrestricted) { unrestrictedBanner }
+                CallView(call: call, needs: model.needs(of: call.agent).count) { openAsk(call.agent) }
+            }
         }
+    }
+
+    private var unrestrictedBanner: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.shield.fill").foregroundStyle(Look.danger)
+            Text(UnrestrictedNotice.text(until: model.unrestrictedUntil)).font(.subheadline.weight(.semibold)).foregroundStyle(Look.ink).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button("Settings") { page = .settings }.font(.subheadline.weight(.semibold))
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .background(Look.dangerSoft, in: .rect(cornerRadius: 14))
+        .padding(.horizontal, 8)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(UnrestrictedNotice.text(until: model.unrestrictedUntil))
+        .accessibilityHint("Opens settings")
+        .accessibilityAddTraits(.isButton)
+        .onTapGesture { page = .settings }
     }
 
     @ViewBuilder private var flightOverlay: some View {
@@ -891,7 +920,7 @@ struct LakeHome: View {
                 ForEach(waiting, id: \.id) { one in quest("\(one.name) has a question", one.about) { openAsk(one.id) } }
                 if !model.kept.isEmpty { keptQuest }
                 if let heron = model.workers.first(where: { $0.id == "heron" }), heron.isBusy, model.needs(of: "heron").isEmpty {
-                    quest(model.title(of: heron.sessionId) ?? heron.detail ?? "Working", "Heron is on it") { visit("heron") }
+                    quest(model.title(of: heron.sessionId) ?? heron.detail ?? "Working", PhoneModel.onIt(heron.name)) { visit("heron") }
                 }
                 if let next = model.jobs?.next.first(where: { $0.next != nil }), let at = next.next {
                     quest("Your jobs", "\(next.name), \(JobWords.moment(at))") { page = .jobs }

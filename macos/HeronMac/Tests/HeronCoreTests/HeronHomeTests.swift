@@ -9,6 +9,11 @@ final class HeronHomeTests: XCTestCase {
         HeronHome.separate(environment: path.map { ["HERON_HOME": $0] } ?? [:], userHome: userHome)
     }
 
+    func testTheBackupsFolderFollowsTheActiveHeronHome() {
+        XCTAssertEqual(HeronHome.backupsFolder(environment: [:], userHome: userHome).path, "/Users/sam/.heron/backups")
+        XCTAssertEqual(HeronHome.backupsFolder(environment: ["HERON_HOME": "/Users/sam/HeronTest/data"], userHome: userHome).path, "/Users/sam/HeronTest/data/backups")
+    }
+
     func testOnlyAnotherFolderCountsAsSeparate() {
         XCTAssertNil(separate(nil))
         XCTAssertNil(separate(""))

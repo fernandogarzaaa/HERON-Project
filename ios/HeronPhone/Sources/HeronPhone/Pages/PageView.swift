@@ -104,13 +104,18 @@ struct PageView: View {
     private var foot: some View {
         VStack(alignment: .leading, spacing: 8) {
             if page.waits { note("Not saved yet. That happens when your computer answers again.", Look.ink2) }
-            if page.reading != nil, let problem = page.problem { note(problem, Look.danger) }
+            if page.reading != nil, let problem = page.problem {
+                note(problem, Look.danger)
+                if !page.edits.isEmpty {
+                    Button("Try again") { page.retry() }.font(.subheadline.weight(.semibold))
+                }
+            }
             if let problem = model.pages.problem { note(problem, Look.danger) }
             if let asked { note(asked, Look.ink2) }
             WishField(prompt: "Tell Heron what to change", label: "Send", words: $words, busy: asking, off: model.status != .awake) {
                 let wish = words
                 words = ""
-                send("Heron is on it. The page changes here when it's done.") {
+                send(PhoneModel.pageChanging(model.name(of: "heron"))) {
                     let went = await model.changePage(page.id, wish)
                     if !went, words.isEmpty { words = wish }
                     return went
