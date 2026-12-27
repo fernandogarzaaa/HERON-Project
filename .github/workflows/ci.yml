@@ -85,13 +85,20 @@ jobs:
         with:
           shared-key: "ci-test"
       - name: Tests
+        if: runner.os != 'Windows'
         run: cargo test --locked
         env:
           # Also drive the machine's real browser (Chrome or Edge) against a local test site.
-          # Windows stays off so Edge startup does not stretch that job.
-          HERON_TEST_BROWSER: ${{ runner.os != 'Windows' && '1' || '' }}
+          HERON_TEST_BROWSER: "1"
           # On macOS a Seatbelt test that cannot run fails instead of skipping.
           HERON_REQUIRE_SEATBELT: ${{ runner.os == 'macOS' && '1' || '' }}
+      - name: Tests
+        if: runner.os == 'Windows'
+        run: cargo test --locked
+        env:
+          # Leave HERON_TEST_BROWSER unset. An empty value is still "set", and some tests
+          # then treat it as a browser path and fail with "program path has no file name".
+          HERON_REQUIRE_SEATBELT: ""
       - name: Real Claude Code and Codex in the lead
         if: runner.os == 'macOS'
         # The published programs inside Heron's sandbox, against a stand-in for their servers. No account is used.
