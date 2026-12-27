@@ -48,8 +48,15 @@ test_package ios/HeronPhone HeronPhoneTests
         | {udid, os: $os} ]
     | max_by(.os).udid // error("No compatible iPhone simulator. Install an iOS runtime and create an iPhone in Xcode.")
   ')
-  xcodebuild -scheme HeronPhone-Package -destination "platform=iOS Simulator,id=$phone" \
-    -parallel-testing-enabled NO -resultBundlePath "$tmp/phone.xcresult" -quiet CODE_SIGNING_ALLOWED=NO test
+  if ! xcodebuild -scheme HeronPhone-Package -destination "platform=iOS Simulator,id=$phone" \
+    -parallel-testing-enabled NO -resultBundlePath "$tmp/phone.xcresult" CODE_SIGNING_ALLOWED=NO test; then
+    echo "iPhone Simulator tests failed" >&2
+    if [[ -e $tmp/phone.xcresult ]]; then
+      xcrun xcresulttool get test-results tests --path "$tmp/phone.xcresult" |
+        jq -r '.testNodes[] | .. | objects | select(.nodeType == "Test Case" and .result != "Passed") | "\(.result) \(.nodeIdentifier)"' >&2 || true
+    fi
+    exit 1
+  fi
 )
 
 xcrun xcresulttool get test-results tests --path "$tmp/phone.xcresult" |
