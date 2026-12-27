@@ -42,6 +42,7 @@ public actor DemoLink: HeronLink {
     private var chosen = DemoVoices.first.compactMapValues { id in DemoVoices.all.first { $0.id == id } }
     private var team = [("heron", "Heron"), ("willow", "Willow"), ("mango", "Mango"), ("reed", "Reed")]
     private var home = HeronPlace()
+    private var stage = VisitRecord()
     private var crews: [TeamChat] = []
     private var talks: [String: Task<Void, Never>] = [:]
     private var minds: [String: ModelPick] = ["willow": ModelPick(account: "chatgpt")]
@@ -184,6 +185,16 @@ public actor DemoLink: HeronLink {
 
     public func place() -> HeronPlace { home }
     public func settle(in place: HeronPlace) { home = place }
+
+    public func visit() async throws -> VisitRecord { stage }
+    public func keepVisit(_ record: VisitRecord) async throws -> VisitRecord {
+        stage = VisitRecord.clean(record)
+        return stage
+    }
+    public func feed(_ treat: VisitTreat, at: Double) async throws -> VisitRecord {
+        stage.care = stage.care.fed(treat, at: at)
+        return stage
+    }
 
     public func imagine(_ words: String, from place: HeronPlace) -> ImaginedPlace {
         var made = place.moved(to: PlaceBook.sceneOrder.filter { $0 != place.scene }.randomElement() ?? place.scene)

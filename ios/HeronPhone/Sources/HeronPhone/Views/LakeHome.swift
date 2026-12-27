@@ -8,7 +8,7 @@ import SwiftUI
 /// The whole app after pairing: Heron and the bots on their lake, and what they are really doing. Everything else comes up over it.
 struct LakeHome: View {
     /// What the panel at the bottom shows.
-    enum Panel: Equatable { case bot(String), ask(String), outfits(String), voice(String), caught(PhoneModel.Catch), hat(PhoneModel.Catch), book, everyone, place, newBot, mind(String), team(String), gather, travel, dressUp }
+    enum Panel: Equatable { case bot(String), ask(String), outfits(String), voice(String), caught(PhoneModel.Catch), hat(PhoneModel.Catch), book, everyone, place, newBot, mind(String), team(String), gather, travel, dressUp, feed }
     /// What opens over the lake.
     enum Page: String, Identifiable {
         case conversation, settings, point, kept, jobs, pages
@@ -34,6 +34,9 @@ struct LakeHome: View {
     @State private var triedVisit: VisitPlace?
     @State private var wardrobe = StageWardrobe()
     @State private var triedWardrobe: StageWardrobe?
+    @State private var care = VisitCare()
+    @State private var feedTick = 0
+    @State private var lastTreat: VisitTreat?
     /// Who is picked for a new team, and the name of the bot in a team's chat that the next message is for.
     @State private var picked: [String] = []
     @State private var called: String?
@@ -74,7 +77,7 @@ struct LakeHome: View {
     /// The panel has a box for words of its own.
     private var isMaking: Bool {
         switch panel {
-        case .outfits, .place, .newBot, .mind, .gather, .travel, .dressUp: true
+        case .outfits, .place, .newBot, .mind, .gather, .travel, .dressUp, .feed: true
         default: false
         }
     }
@@ -85,7 +88,7 @@ struct LakeHome: View {
         case .bot(let id), .ask(let id), .outfits(let id), .voice(let id), .mind(let id): id
         case .caught(let done), .hat(let done): done.job.agent
         case .dressUp: "heron"
-        case .book, .everyone, .place, .newBot, .team, .gather, .travel, nil: nil
+        case .book, .everyone, .place, .newBot, .team, .gather, .travel, .feed, nil: nil
         }
     }
 
@@ -136,6 +139,8 @@ struct LakeHome: View {
             .onChange(of: panel) { old, _ in closePanel(old) }
             .onChange(of: shownVisit) { sync() }
             .onChange(of: shownWardrobe) { sync() }
+            .onChange(of: model.visitRecord) { _, record in applyVisit(record) }
+            .onChange(of: model.looks) { _, _ in wardrobe.look = model.look(of: "heron") }
             .onChange(of: typing) { typingChanged() }
             .onChange(of: page) { pageChanged() }
     }
@@ -190,7 +195,7 @@ struct LakeHome: View {
 
     @ViewBuilder private var visitStage: some View {
         if shownVisit.usesReality {
-            RealityVisitStage(visit: shownVisit, wardrobe: shownWardrobe, night: isDark, still: still, typing: typing, sheet: panel != nil, tapped: { tapped(nil) })
+            RealityVisitStage(visit: shownVisit, wardrobe: shownWardrobe, night: isDark, still: still, typing: typing, sheet: panel != nil, feedTick: feedTick, treat: lastTreat, tapped: { tapped(nil) })
                 .ignoresSafeArea()
                 .transition(.opacity)
         }
@@ -232,16 +237,21 @@ struct LakeHome: View {
     }
 
     private func followSpeech() async {
+        guard VisitSpeechPoll.shouldPoll(callIsOn: call.isOn) else {
+            VisitVoice.setVoiceAmplitude(0)
+            return
+        }
         while !Task.isCancelled {
             VisitVoice.setVoiceAmplitude(visitSpeechLevel)
-            try? await Task.sleep(for: .milliseconds(33))
+            try? await Task.sleep(for: .milliseconds(VisitSpeechPoll.intervalMs))
         }
+        VisitVoice.setVoiceAmplitude(0)
     }
 
     private func closePanel(_ old: Panel?) {
         if old == .travel {
             visitPlace = VisitTravel.kept(saved: visitPlace, tried: triedVisit)
-            if let id = model.chosen { VisitStore.saveVisit(visitPlace, computer: id, settings: AppGroup.settings) }
+            persistVisit()
         }
         (tried, fitting, called, picked, triedVisit, triedWardrobe) = (nil, nil, nil, [], nil, nil)
         // What was said on the lake stays behind when it changes.
@@ -275,7 +285,37 @@ struct LakeHome: View {
         if let id = model.chosen {
             visitPlace = VisitStore.loadVisit(computer: id, settings: AppGroup.settings)
             wardrobe = VisitStore.loadWardrobe(computer: id, settings: AppGroup.settings)
+            care = VisitStore.loadCare(computer: id, settings: AppGroup.settings)
         }
+        Task { await pullVisit() }
+    }
+
+    private func persistVisit() {
+        guard let id = model.chosen else { return }
+        let record = VisitRecord(visit: visitPlace, finish: wardrobe.finish, care: care)
+        VisitStore.saveVisit(visitPlace, computer: id, settings: AppGroup.settings)
+        VisitStore.saveWardrobe(wardrobe, computer: id, settings: AppGroup.settings)
+        VisitStore.saveCare(care, computer: id, settings: AppGroup.settings)
+        Task {
+            if await !model.keepVisit(record) { return }
+            visitPlace = model.visitRecord.visit
+            wardrobe.finish = model.visitRecord.finish
+            care = model.visitRecord.care
+        }
+    }
+
+    private func pullVisit() async {
+        await model.pullVisit()
+        applyVisit(model.visitRecord)
+    }
+
+    /// A live `visit_changed` updates the lake copies the stage actually draws.
+    private func applyVisit(_ record: VisitRecord) {
+        visitPlace = record.visit
+        wardrobe = VisitSync.wardrobe(look: wardrobe, record: record)
+        wardrobe.look = model.look(of: "heron")
+        wardrobe.finish = record.finish
+        care = record.care
     }
 
     private func replyArrived(_ reply: PhoneModel.Reply?) {
@@ -333,8 +373,10 @@ struct LakeHome: View {
         if let id = model.chosen {
             visitPlace = VisitStore.loadVisit(computer: id, settings: AppGroup.settings)
             wardrobe = VisitStore.loadWardrobe(computer: id, settings: AppGroup.settings)
+            care = VisitStore.loadCare(computer: id, settings: AppGroup.settings)
             if wardrobe.look == AgentLook() { wardrobe.look = model.look(of: "heron") }
         }
+        Task { await pullVisit() }
         sync()
         aim()
     }
@@ -381,10 +423,11 @@ struct LakeHome: View {
 
     /// Speech openness for the visit-stage beak. The lake mouth already follows the same call.
     private var visitSpeechLevel: Float {
-        guard shownVisit.usesReality, call.isOn else { return 0 }
-        if call.phase == .speaking, let mouth = call.mouth(at: CACurrentMediaTime()) { return mouth.open }
-        if call.phase == .hearing || call.phase == .listening { return call.ownerLevel ?? 0 }
-        return 0
+        let level: Float
+        if call.phase == .speaking, let mouth = call.mouth(at: CACurrentMediaTime()) { level = mouth.open }
+        else if call.phase == .hearing || call.phase == .listening { level = call.ownerLevel ?? 0 }
+        else { level = 0 }
+        return VisitSpeechPoll.amplitude(callIsOn: call.isOn, visitUsesReality: shownVisit.usesReality, level: level)
     }
 
     private func mood(_ worker: Worker?, id: String) -> LakeMood {
@@ -594,7 +637,9 @@ struct LakeHome: View {
                 .accessibilityLabel("Take it somewhere").accessibilityValue(shownVisit.title)
             Button { panel = panel == .dressUp ? nil : .dressUp } label: { Image(systemName: "tshirt").hudIcon() }
                 .accessibilityLabel("Dress it up")
-            Spacer(minLength: 6)
+            Button { panel = panel == .feed ? nil : .feed } label: { Image(systemName: "fork.knife").hudIcon() }
+                .accessibilityLabel("Feed treat")
+            Spacer(minLength: 4)
             if call.isOn {
                 Button { call.isSmall = false; panel = nil } label: {
                     HStack(spacing: 6) { Image(systemName: "phone.fill").foregroundStyle(Look.ok); Text(call.name).lineLimit(1).truncationMode(.tail); Text(call.startedAt, style: .timer).monospacedDigit() }.hudChip()
@@ -611,7 +656,7 @@ struct LakeHome: View {
         }
         .frame(maxWidth: .infinity)
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-        .padding(.horizontal, 10).padding(.top, 6)
+        .padding(.horizontal, 8).padding(.top, 6)
     }
 
     private struct Placed: Identifiable, Equatable {
@@ -787,7 +832,7 @@ struct LakeHome: View {
     private var foot: some View {
         VStack(spacing: 0) {
             if let panel {
-                PanelView(model: model, panel: panel, most: size.height * (typing ? 0.3 : typeSize.isAccessibilitySize ? 0.7 : panel == .travel || panel == .dressUp ? 0.52 : 0.5), called: called, picked: picked, visit: visitPlace, wardrobe: shownWardrobe, onVisitStage: shownVisit.usesReality, act: act).id(panel == .gather || team != nil ? "team" : focus ?? "none")
+                PanelView(model: model, panel: panel, most: size.height * (typing ? 0.3 : typeSize.isAccessibilitySize ? 0.7 : panel == .travel || panel == .dressUp || panel == .feed ? 0.52 : 0.5), called: called, picked: picked, visit: visitPlace, wardrobe: shownWardrobe, care: care, onVisitStage: shownVisit.usesReality, act: act).id(panel == .gather || team != nil ? "team" : focus ?? "none")
                     .frame(maxWidth: .infinity)
                     // The old one is gone at once, so two panels are never read through each other.
                     .transition(still ? .opacity : .asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity.animation(.easeOut(duration: 0.1))))
@@ -945,7 +990,7 @@ struct LakeHome: View {
         case .keepVisit(let next):
             visitPlace = VisitCatalog.clean(next)
             triedVisit = nil
-            if let id = model.chosen { VisitStore.saveVisit(visitPlace, computer: id, settings: AppGroup.settings) }
+            persistVisit()
             Buzz.joy()
             if panel == .travel { panel = nil }
         case .tryWardrobe(let next):
@@ -955,10 +1000,22 @@ struct LakeHome: View {
             wardrobe = StageWardrobe.clean(next)
             triedWardrobe = nil
             fitting = nil
-            if let id = model.chosen { VisitStore.saveWardrobe(wardrobe, computer: id, settings: AppGroup.settings) }
-            Task { _ = await model.wear(wardrobe.look, agent: "heron") }
+            Task {
+                _ = await model.wear(wardrobe.look, agent: "heron")
+                persistVisit()
+            }
             Buzz.joy()
             if panel == .dressUp { panel = nil }
+        case .feed(let treat):
+            lastTreat = treat
+            feedTick += 1
+            Task {
+                if await model.feedHeron(treat) {
+                    care = model.visitRecord.care
+                    Buzz.joy()
+                }
+            }
+            if panel == .feed { panel = nil }
         case .callOn(let name): called = name
         case .gather(let who): picked = who
         case .hire(let bot, let pick):

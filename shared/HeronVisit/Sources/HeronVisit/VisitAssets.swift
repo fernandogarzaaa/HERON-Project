@@ -51,9 +51,15 @@ public enum VisitAssets {
     public static func url(_ file: String) -> URL? {
         let name = (file as NSString).deletingPathExtension
         let ext = (file as NSString).pathExtension
-        return Bundle.module.url(forResource: name, withExtension: ext, subdirectory: subdirectory)
-            ?? Bundle.module.url(forResource: name, withExtension: ext, subdirectory: "Assets3D")
-            ?? Bundle.module.url(forResource: name, withExtension: ext)
+        let bundles = [Bundle.module, Bundle.main] + Bundle.allBundles
+        for bundle in bundles {
+            if let url = bundle.url(forResource: name, withExtension: ext, subdirectory: subdirectory)
+                ?? bundle.url(forResource: name, withExtension: ext, subdirectory: "Assets3D")
+                ?? bundle.url(forResource: name, withExtension: ext) {
+                return url
+            }
+        }
+        return nil
     }
 
     public static func data(_ file: String) -> Data? {

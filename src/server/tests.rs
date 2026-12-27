@@ -1802,12 +1802,65 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.json("GET", "/agents", Value::Null).await[1]["instructions"], "SECRET PLAN");
         assert_eq!(h.json("POST", "/looks/mango", json!({"look": null, "instructions": "x"})).await["look"], before["looks"][1]["look"]);
         assert_eq!(h.json("GET", "/agents", Value::Null).await[1]["instructions"], "SECRET PLAN", "nothing but the look changes here");
+        let mut bus = h.app.events.subscribe(None);
         h.json("POST", "/looks/heron", json!({"look": {"wear": "none"}})).await;
         assert_eq!(h.json("GET", "/looks", Value::Null).await["looks"][0]["look"]["wear"], "none");
+        let seen = bus_events(&mut bus, "visit_changed").await;
+        assert_eq!(seen.len(), 1, "{seen:?}");
         for (path, body, status) in [("/looks/mango", json!({}), 400), ("/looks/mango", json!({"look": {"hat": "saucepan"}}), 400), ("/looks/nobody", json!({"look": null}), 404), ("/looks/nobody/describe", json!({"words": "x"}), 404), ("/looks/mango/describe", json!({"words": " "}), 400), ("/looks/mango/describe", json!({"words": "x".repeat(601)}), 400)] {
             assert_eq!(h.send("POST", path, body).await.status, status, "{path}");
         }
         assert_eq!(llm.requests.lock().unwrap().len(), 3, "a refused request never reaches the model");
+    }
+
+    #[tokio::test]
+    async fn the_mac_keeps_travel_finish_and_feeding_for_the_phone() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let first = h.json("GET", "/visit", Value::Null).await;
+        assert_eq!(first["visit"]["visit"]["kind"].as_str(), Some("lake"));
+        let kept = h
+            .json(
+                "POST",
+                "/visit",
+                json!({"visit": {"visit": {"kind": "office", "id": "cabin"}, "finish": "wood", "fedCount": 0, "favoriteTreat": "", "lastFedAt": 0}}),
+            )
+            .await;
+        assert_eq!(kept["visit"]["visit"]["id"].as_str(), Some("cabin"));
+        let fed = h.json("POST", "/visit/feed", json!({"treat": "warm-croissant", "at": 11.0})).await;
+        assert_eq!(fed["visit"]["fedCount"].as_u64(), Some(1));
+        assert_eq!(fed["visit"]["favoriteTreat"].as_str(), Some("warm-croissant"));
+        assert_eq!(h.json("GET", "/visit", Value::Null).await["visit"]["visit"]["id"].as_str(), Some("cabin"));
+        assert_eq!(h.send("POST", "/visit/feed", json!({"treat": "pizza"})).await.status, 400);
+    }
+
+    #[tokio::test]
+    async fn visit_saves_keep_feeding_and_tell_the_apps() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        h.json("POST", "/visit/feed", json!({"treat": "golden-fish", "at": 8.0})).await;
+        let mut bus = h.app.events.subscribe(None);
+        let kept = h
+            .json(
+                "POST",
+                "/visit",
+                json!({"visit": {"visit": {"kind": "office", "id": "loft"}, "finish": "ceramic", "fedCount": 0, "favoriteTreat": "", "lastFedAt": 0}}),
+            )
+            .await;
+        assert_eq!(kept["visit"]["visit"]["id"].as_str(), Some("loft"));
+        assert_eq!(kept["visit"]["finish"].as_str(), Some("ceramic"));
+        assert_eq!(kept["visit"]["fedCount"].as_u64(), Some(1));
+        assert_eq!(kept["visit"]["favoriteTreat"].as_str(), Some("golden-fish"));
+        assert_eq!(kept["visit"]["lastFedAt"].as_f64(), Some(8.0));
+        let seen = bus_events(&mut bus, "visit_changed").await;
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert_eq!(seen[0]["visit"]["fedCount"].as_u64(), Some(1));
+
+        let mut bus = h.app.events.subscribe(None);
+        let fed = h.json("POST", "/visit/feed", json!({"treat": "berry-tart", "at": 12.0})).await;
+        assert_eq!(fed["visit"]["fedCount"].as_u64(), Some(2));
+        assert_eq!(fed["visit"]["visit"]["id"].as_str(), Some("loft"));
+        let seen = bus_events(&mut bus, "visit_changed").await;
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert_eq!(seen[0]["visit"]["favoriteTreat"].as_str(), Some("berry-tart"));
     }
 
     #[tokio::test]

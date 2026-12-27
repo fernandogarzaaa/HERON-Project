@@ -1,11 +1,15 @@
-#if os(iOS) && canImport(RealityKit)
+#if (os(iOS) || os(macOS)) && canImport(RealityKit)
 import RealityKit
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 /// Sunlit terrace: warm flagstone, a turquoise lake, a limestone balustrade, and a golden-hour sky.
 @MainActor
-enum RealityOutdoors {
-    static func floor(_ floor: OutdoorFloor, night: Bool) -> Entity {
+public enum RealityOutdoors {
+    public static func floor(_ floor: OutdoorFloor, night: Bool) -> Entity {
         let root = Entity()
         root.name = "outdoor:" + floor.id
         let stone = floor.id == "deck" ? "floor_walnut" : "floor_flagstone"
@@ -20,7 +24,7 @@ enum RealityOutdoors {
         root.addChild(ground)
 
         var water = PhysicallyBasedMaterial()
-        water.baseColor = .init(tint: UIColor(red: 36 / 255, green: 155 / 255, blue: 176 / 255, alpha: 1))
+        water.baseColor = .init(tint: VisitPaint.rgb( 36 / 255,  155 / 255,  176 / 255,  1))
         water.roughness = 0.04
         water.metallic = 0.08
         water.clearcoat = 0.9
@@ -52,14 +56,14 @@ enum RealityOutdoors {
 
         if let skyURL = VisitAssets.url("golden_hour_sky.jpg"), let texture = try? TextureResource.load(contentsOf: skyURL) {
             var mat = UnlitMaterial()
-            mat.color = .init(tint: night ? UIColor(white: 0.55, alpha: 1) : .white, texture: .init(texture))
+            mat.color = .init(tint: night ? VisitPaint.white( 0.55,  1) : .white, texture: .init(texture))
             let sky = ModelEntity(mesh: .generateSphere(radius: 28), materials: [mat])
             sky.scale = SIMD3(-1, 1, 1)
             sky.name = "golden-sky"
             root.addChild(sky)
         } else if let skyURL = VisitAssets.url("kloofendal_48d_partly_cloudy_puresky_1k.png"), let texture = try? TextureResource.load(contentsOf: skyURL) {
             var mat = UnlitMaterial()
-            mat.color = .init(tint: night ? UIColor(white: 0.55, alpha: 1) : UIColor(red: 1, green: 0.86, blue: 0.62, alpha: 1), texture: .init(texture))
+            mat.color = .init(tint: night ? VisitPaint.white( 0.55,  1) : VisitPaint.rgb( 1,  0.86,  0.62,  1), texture: .init(texture))
             let sky = ModelEntity(mesh: .generateSphere(radius: 28), materials: [mat])
             sky.scale = SIMD3(-1, 1, 1)
             sky.name = "hdri-dome"
@@ -73,10 +77,10 @@ enum RealityOutdoors {
         let tree = Entity()
         tree.name = "shore-pine"
         var bark = PhysicallyBasedMaterial()
-        bark.baseColor = .init(tint: UIColor(red: 0.28, green: 0.20, blue: 0.14, alpha: 1))
+        bark.baseColor = .init(tint: VisitPaint.rgb( 0.28,  0.20,  0.14,  1))
         bark.roughness = 0.9
         var needles = PhysicallyBasedMaterial()
-        needles.baseColor = .init(tint: UIColor(red: 0.14, green: 0.32, blue: 0.20, alpha: 1))
+        needles.baseColor = .init(tint: VisitPaint.rgb( 0.14,  0.32,  0.20,  1))
         needles.roughness = 0.88
         let trunk = ModelEntity(mesh: RealityMesh.cylinder(height: 0.55, radius: 0.035), materials: [bark])
         trunk.position.y = 0.28

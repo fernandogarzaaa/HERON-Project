@@ -1,13 +1,17 @@
-#if os(iOS) && canImport(RealityKit)
+#if (os(iOS) || os(macOS)) && canImport(RealityKit)
 import HeronAvatar
 import RealityKit
 import simd
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 /// Mobile Office: planner layout, warm USDZ furniture, honey-oak floors, and a sunlit lakeside window.
 @MainActor
-enum RealityOffice {
-    static func room(style: String, night: Bool) -> Entity {
+public enum RealityOffice {
+    public static func room(style: String, night: Bool) -> Entity {
         let planner = OfficePlanner.shared
         let plan = planner.style(planner.first, VisitCatalog.office(style) == nil ? "lakeside" : style, furniture: true)
         let root = Entity()
@@ -68,8 +72,8 @@ enum RealityOffice {
         var birch = textured(albedo: "floor_walnut_albedo.jpg", normal: "floor_walnut_normal.jpg", roughness: "floor_walnut_roughness.jpg", metallic: 0.03)
         let lakeside = style == "lakeside"
         if lakeside {
-            plaster.baseColor = .init(tint: UIColor(red: 0.96, green: 0.94, blue: 0.88, alpha: 1), texture: plaster.baseColor.texture)
-            birch.baseColor = .init(tint: UIColor(red: 0.86, green: 0.78, blue: 0.62, alpha: 1), texture: birch.baseColor.texture)
+            plaster.baseColor = .init(tint: VisitPaint.rgb( 0.96,  0.94,  0.88,  1), texture: plaster.baseColor.texture)
+            birch.baseColor = .init(tint: VisitPaint.rgb( 0.86,  0.78,  0.62,  1), texture: birch.baseColor.texture)
         }
         let wainscot = lakeside ? plaster : timber
         let upper = plaster
@@ -166,7 +170,7 @@ enum RealityOffice {
         let group = Entity()
         group.name = "paper_airplane"
         group.position = SIMD3(0.38, 1.12, 0.22)
-        var gold = UnlitMaterial(color: UIColor(red: 1, green: 0.84, blue: 0.28, alpha: 1))
+        var gold = UnlitMaterial(color: VisitPaint.rgb( 1,  0.84,  0.28,  1))
         gold.blending = .opaque
         if let plane = RealityFigure.load("paper_airplane.usdz") {
             plane.scale *= 1.45
@@ -178,7 +182,7 @@ enum RealityOffice {
             group.addChild(body)
             group.addChild(wing)
         }
-        var haloMat = UnlitMaterial(color: UIColor(red: 1, green: 0.82, blue: 0.32, alpha: 0.28))
+        var haloMat = UnlitMaterial(color: VisitPaint.rgb( 1,  0.82,  0.32,  0.28))
         haloMat.blending = .transparent(opacity: 0.28)
         let halo = ModelEntity(mesh: .generateSphere(radius: 0.16), materials: [haloMat])
         halo.name = "airplane-halo"
@@ -197,7 +201,7 @@ enum RealityOffice {
             (SIMD3(0.094, 0.904, 0.144), 0.012),
         ]
         for (position, radius) in wisps {
-            var steamMat = UnlitMaterial(color: UIColor(white: 1, alpha: 0.22))
+            var steamMat = UnlitMaterial(color: VisitPaint.white( 1,  0.22))
             steamMat.blending = .transparent(opacity: .init(floatLiteral: 0.22))
             let steam = ModelEntity(mesh: .generateSphere(radius: radius), materials: [steamMat])
             steam.position = position
@@ -248,14 +252,14 @@ enum RealityOffice {
         let root = Entity()
         root.name = "macbook"
         var aluminum = PhysicallyBasedMaterial()
-        aluminum.baseColor = .init(tint: UIColor(white: 0.78, alpha: 1))
+        aluminum.baseColor = .init(tint: VisitPaint.white( 0.78,  1))
         aluminum.metallic = 0.85
         aluminum.roughness = 0.28
         let base = ModelEntity(mesh: .generateBox(size: SIMD3(0.30, 0.012, 0.21), cornerRadius: 0.004), materials: [aluminum])
         base.position.y = 0.006
         var screen = PhysicallyBasedMaterial()
-        screen.baseColor = .init(tint: UIColor(red: 1, green: 0.84, blue: 0.62, alpha: 1))
-        screen.emissiveColor = .init(color: UIColor(red: 1, green: 0.78, blue: 0.48, alpha: 1))
+        screen.baseColor = .init(tint: VisitPaint.rgb( 1,  0.84,  0.62,  1))
+        screen.emissiveColor = .init(color: VisitPaint.rgb( 1,  0.78,  0.48,  1))
         screen.emissiveIntensity = 0.45
         screen.roughness = 0.2
         let lid = ModelEntity(mesh: .generateBox(size: SIMD3(0.30, 0.19, 0.008), cornerRadius: 0.003), materials: [screen])
@@ -274,14 +278,14 @@ enum RealityOffice {
         if let url = VisitAssets.url("lakeside_window.jpg"), let texture = try? TextureResource.load(contentsOf: url) {
             var mat = UnlitMaterial()
             let lakeside = style == "lakeside"
-            mat.color = .init(tint: lakeside ? UIColor(red: 0.92, green: 0.97, blue: 1, alpha: 1) : UIColor(red: 1, green: 0.90, blue: 0.72, alpha: 1), texture: .init(texture))
+            mat.color = .init(tint: lakeside ? VisitPaint.rgb( 0.92,  0.97,  1,  1) : VisitPaint.rgb( 1,  0.90,  0.72,  1), texture: .init(texture))
             let sky = ModelEntity(mesh: .generatePlane(width: 8.8, height: 1.52), materials: [mat])
             sky.position = SIMD3(-0.35, 1.76, -4.58)
             sky.name = "window-vista"
             group.addChild(sky)
         }
         var glass = PhysicallyBasedMaterial()
-        glass.baseColor = .init(tint: UIColor(red: 0.96, green: 0.98, blue: 1, alpha: 0.05))
+        glass.baseColor = .init(tint: VisitPaint.rgb( 0.96,  0.98,  1,  0.05))
         glass.roughness = 0.02
         glass.metallic = 0.0
         glass.blending = .transparent(opacity: 0.05)
@@ -292,7 +296,7 @@ enum RealityOffice {
         group.addChild(pane)
         for i in 0..<4 {
             var beam = UnlitMaterial()
-            beam.color = .init(tint: UIColor(red: 1, green: 0.86, blue: 0.55, alpha: 0.16))
+            beam.color = .init(tint: VisitPaint.rgb( 1,  0.86,  0.55,  0.16))
             beam.blending = .transparent(opacity: 0.16)
             let ray = ModelEntity(mesh: .generatePlane(width: 0.18, height: 2.4), materials: [beam])
             ray.position = SIMD3(-1.4 + Float(i) * 0.55, 1.35, -3.6 + Float(i) * 0.15)
@@ -337,7 +341,7 @@ enum RealityOffice {
         }
         for i in 0..<3 {
             var glass = PhysicallyBasedMaterial()
-            glass.baseColor = .init(tint: UIColor(white: 1, alpha: 0.28))
+            glass.baseColor = .init(tint: VisitPaint.white( 1,  0.28))
             glass.roughness = 0.12
             glass.blending = .transparent(opacity: 0.35)
             let card = ModelEntity(mesh: .generateBox(size: SIMD3(0.42, 0.26, 0.012), cornerRadius: 0.02), materials: [glass])
@@ -351,13 +355,13 @@ enum RealityOffice {
     private static func skyDome(night: Bool, style: String) -> Entity? {
         guard let url = VisitAssets.url("kloofendal_48d_partly_cloudy_puresky_1k.png"), let texture = try? TextureResource.load(contentsOf: url) else { return nil }
         var mat = UnlitMaterial()
-        let tint: UIColor
+        let tint: VisitTint
         if night {
-            tint = UIColor(white: 0.72, alpha: 1)
+            tint = VisitPaint.white( 0.72,  1)
         } else if style == "lakeside" {
-            tint = UIColor(red: 0.90, green: 0.96, blue: 1, alpha: 1)
+            tint = VisitPaint.rgb( 0.90,  0.96,  1,  1)
         } else {
-            tint = UIColor(red: 1, green: 0.88, blue: 0.70, alpha: 1)
+            tint = VisitPaint.rgb( 1,  0.88,  0.70,  1)
         }
         mat.color = .init(tint: tint, texture: .init(texture))
         let sky = ModelEntity(mesh: .generateSphere(radius: 30), materials: [mat])

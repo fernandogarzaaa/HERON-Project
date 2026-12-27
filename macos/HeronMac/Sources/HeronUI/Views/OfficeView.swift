@@ -1,6 +1,7 @@
 import SwiftUI
 import HeronAvatar
 import HeronCore
+import HeronVisit
 
 /// The Office page: the agents as characters in their room, each one doing what it is really doing. A chosen agent gets a
 /// card over the room, to read what it does, answer it, open its chat or change its look.
@@ -36,7 +37,15 @@ struct OfficeView: View {
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            OfficeSceneView(now: store.shown.hearing(model.agents.voices), picked: store.pickedID, cardWidth: cardWidth, plan: room.plan, hands: hands) { store.pickedID = $0 }
+            if store.visit.record.visit.usesReality {
+                MacVisitStage(visit: store.visit.record.visit, wardrobe: store.visit.wardrobe, still: reduceMotion, feedTick: store.visit.feedTick, treat: store.visit.lastTreat)
+            } else {
+                OfficeSceneView(now: store.shown.hearing(model.agents.voices), picked: store.pickedID, cardWidth: cardWidth, plan: room.plan, hands: hands) { store.pickedID = $0 }
+            }
+            MacVisitControls(store: store.visit)
+                .frame(maxWidth: 720)
+                .padding(Spacing.s4)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             if room.isEditing {
                 OfficeDecorator(room: room)
                     .frame(width: Self.cardWidth)

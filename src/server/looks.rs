@@ -76,6 +76,8 @@ pub(super) async fn wear(State(st): S, Path(id): Path<String>, Json(b): Json<Val
         crate::agents::set_look(&st.app.store, &id, look)?;
     }
     let (name, look) = whose(&st, &id)?;
+    let stage = crate::visit::saved(&st.app.store);
+    st.app.events.publish("", "", json!({"type": "visit_changed", "visit": stage}));
     Ok(Json(row(&id, &name, look)))
 }
 

@@ -14,7 +14,7 @@ const FIRST_PORT: u16 = if cfg!(test) { 0 } else { 7879 };
 /// app's own work orders (computer use, virtual machines, speech) are not among them.
 const PHONE_EVENTS: &[&str] = &[
     "text", "tool_start", "tool_end", "call_card", "notice", "message_taken", "model", "usage", "session", "run_end", "done", "error", "cancelled", "waiting", "approval", "approval_resolved", "approval_parked", "learned", "notification", "team_message",
-    "team_said", "team_tasks", "team_turn", "agent_voice", "artifact_changed", "phone_paired", "phone_removed", "phone_approving", "ring", "ring_end",
+    "team_said", "team_tasks", "team_turn", "agent_voice", "artifact_changed", "visit_changed", "phone_paired", "phone_removed", "phone_approving", "ring", "ring_end",
 ];
 
 struct Open {
@@ -297,6 +297,8 @@ fn router(st: Arc<super::ServerState>) -> Router {
         .route("/looks/{id}/describe", post(super::looks::describe))
         .route("/place", get(super::places::get_place).post(super::places::set_place))
         .route("/place/describe", post(super::places::describe))
+        .route("/visit", get(super::visit::get_visit).post(super::visit::set_visit))
+        .route("/visit/feed", post(super::visit::feed))
         .route("/team/starters", get(super::agents::list_starters))
         .route("/team/bots", post(super::phone_team::add))
         .route("/team/bots/describe", post(super::phone_team::describe))
@@ -693,7 +695,7 @@ pub(super) mod tests {
     async fn the_door_serves_a_paired_phone_and_only_what_is_meant_for_one() {
         let mac = mac(vec![], |_| {}).await;
         let phone = mac.pair().await;
-        for path in ["/phone", "/teams", "/today", "/office", "/jobs/finished", "/jobs", "/quiet-hours", "/ask-rules", "/looks", "/place", "/team/starters", "/team/models", "/voices", "/voices/packs", "/voices/chosen", "/voices/clones", "/sessions", "/approvals", "/approvals/live", "/artifacts", "/evolution/timeline", "/memory/timeline", "/evolution/proposals", "/evolution/scorecards"] {
+        for path in ["/phone", "/teams", "/today", "/office", "/jobs/finished", "/jobs", "/quiet-hours", "/ask-rules", "/looks", "/place", "/visit", "/team/starters", "/team/models", "/voices", "/voices/packs", "/voices/chosen", "/voices/clones", "/sessions", "/approvals", "/approvals/live", "/artifacts", "/evolution/timeline", "/memory/timeline", "/evolution/proposals", "/evolution/scorecards"] {
             assert_eq!(phone.send("GET", path, Value::Null).await.status(), 200, "{path}");
             for key in ["", "mac-token", "x"] {
                 assert_eq!(mac.call("GET", path, key, Value::Null).await.status(), 401, "{path} with {key:?}");

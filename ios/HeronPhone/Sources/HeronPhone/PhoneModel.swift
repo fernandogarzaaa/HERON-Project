@@ -60,6 +60,8 @@ public final class PhoneModel {
     public private(set) var looks: [String: AgentLook] = [:]
     /// Where everyone lives.
     public private(set) var place = HeronPlace()
+    /// Travel, finish, and feeding for the visit stage. Kept on the phone, and on the computer when it can.
+    public private(set) var visitRecord = VisitRecord()
     /// Chats of several bots. Nil from a computer too old to have them here.
     public private(set) var teams: [TeamChat]?
     public private(set) var teamSaid: TeamSaid?
@@ -416,6 +418,7 @@ public final class PhoneModel {
         if let v = got.4 { self.looks = v }
         if let v = got.5 { live(in: v) }
         if let v = got.6 { self.chosenVoices = v }
+        await pullVisit()
         await loadRinging()
         await loadFinished()
         await pages.load()
@@ -548,6 +551,9 @@ public final class PhoneModel {
             if id == openID { await load(id) }
         case "team_tasks":
             await loadTeams()
+        case "visit_changed":
+            if let link, let looks = try? await link.looks(), isCurrent(link) { self.looks = looks }
+            await pullVisit()
         case "run_end":
             if id == openID { await load(id) }
             if team(id) != nil { await loadTeams() }
@@ -974,6 +980,70 @@ public final class PhoneModel {
         do { return try await link.imagine(words, from: place) } catch {
             if isCurrent(link) { problem = Self.describe(error) }
             return nil
+        }
+    }
+
+    /// Load Travel, finish, and feeding from the computer. Offline and older computers keep the phone's copy.
+    public func pullVisit() async {
+        guard let chosen else { return }
+        let local = VisitStore.loadRecord(computer: chosen, settings: settings)
+        visitRecord = local
+        guard let link else { return }
+        do {
+            let remote = try await link.visit()
+            guard isCurrent(link) else { return }
+            visitRecord = VisitSync.fallback(local: local, remote: remote, failed: false)
+            VisitStore.saveRecord(visitRecord, computer: chosen, settings: settings)
+        } catch {
+            visitRecord = VisitSync.fallback(local: local, remote: nil, failed: true)
+            if (error as? LinkError) == .tooOld { return }
+            if isCurrent(link), !isDemo { problem = Self.describe(error) }
+        }
+    }
+
+    /// Keep Travel, finish, and feeding. True when the computer kept it, or when this phone is offline or in demo.
+    @discardableResult
+    public func keepVisit(_ record: VisitRecord) async -> Bool {
+        guard let chosen else { return false }
+        let clean = VisitRecord.clean(record)
+        visitRecord = clean
+        VisitStore.saveRecord(clean, computer: chosen, settings: settings)
+        guard let link else { return true }
+        do {
+            let saved = try await link.keepVisit(clean)
+            guard isCurrent(link) else { return true }
+            visitRecord = VisitRecord.clean(saved)
+            VisitStore.saveRecord(visitRecord, computer: chosen, settings: settings)
+            return true
+        } catch {
+            if (error as? LinkError) == .tooOld { return true }
+            if isCurrent(link) { problem = Self.describe(error) }
+            return false
+        }
+    }
+
+    /// Give Heron a treat. True when the count is kept.
+    @discardableResult
+    public func feedHeron(_ treat: VisitTreat, at: Double = Date().timeIntervalSince1970) async -> Bool {
+        guard let chosen else { return false }
+        var next = visitRecord
+        next.care = next.care.fed(treat, at: at)
+        visitRecord = next
+        VisitStore.saveRecord(next, computer: chosen, settings: settings)
+        guard let link else { return true }
+        do {
+            let saved = try await link.feed(treat, at: at)
+            guard isCurrent(link) else { return true }
+            visitRecord = VisitRecord.clean(saved)
+            VisitStore.saveRecord(visitRecord, computer: chosen, settings: settings)
+            return true
+        } catch {
+            if (error as? LinkError) == .tooOld {
+                _ = await keepVisit(next)
+                return true
+            }
+            if isCurrent(link) { problem = Self.describe(error) }
+            return false
         }
     }
 

@@ -3,23 +3,27 @@ import Foundation
 import HeronAvatar
 import Metal
 
-#if os(iOS) && canImport(RealityKit)
+#if (os(iOS) || os(macOS)) && canImport(RealityKit)
 import RealityKit
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 #endif
 
 /// Compiles the embedded Metal library once. Drawing uses PBR numbers from `PBRFinish`.
-enum VisitShaders {
+public enum VisitShaders {
     private static var library: MTLLibrary?
-    private(set) static var compiled = false
+    public private(set) static var compiled = false
 
-    static func prepare() {
+    public static func prepare() {
         guard library == nil, let device = MTLCreateSystemDefaultDevice() else { return }
         library = try? device.makeLibrary(source: VisitMetal.source, options: nil)
         compiled = library != nil
     }
 
-    #if os(iOS) && canImport(RealityKit)
+    #if (os(iOS) || os(macOS)) && canImport(RealityKit)
     static func material(color: OfficeColor, finish: PBRFinish) -> any Material {
         prepare()
         if finish == .glass, let custom = custom(named: VisitMetal.frostName, color: color, finish: finish) { return custom }
@@ -40,6 +44,13 @@ enum VisitShaders {
         pbr.roughness = .init(floatLiteral: max(finish.roughness, 0.62))
         pbr.metallic = .init(floatLiteral: 0)
         pbr.clearcoat = .init(floatLiteral: 0.08)
+        pbr.specular = .init(floatLiteral: finish.specular)
+        // Warm golden rim and subsurface feather warmth. emissiveIntensity alone stays black without a colour.
+        pbr.emissiveColor = .init(color: VisitPaint.rgb(1, 0.84, 0.48))
+        pbr.emissiveIntensity = max(finish.rim, finish.subsurface) * 0.35
+        if #available(iOS 18.0, macOS 15.0, *) {
+            pbr.sheen = .init(tint: VisitPaint.rgb(1, 0.86, 0.62, CGFloat(0.25 + finish.subsurface * 0.5)))
+        }
         return pbr
     }
 

@@ -26,6 +26,10 @@ public protocol HeronLink: Sendable {
     /// Where everyone lives, as the computer keeps it.
     func place() async throws -> HeronPlace
     func settle(in place: HeronPlace) async throws
+    /// Travel, Dress-Up finish, and feeding, as the computer keeps them.
+    func visit() async throws -> VisitRecord
+    func keepVisit(_ record: VisitRecord) async throws -> VisitRecord
+    func feed(_ treat: VisitTreat, at: Double) async throws -> VisitRecord
     /// A place made from the owner's words, to try. Nothing is saved.
     func imagine(_ words: String, from place: HeronPlace) async throws -> ImaginedPlace
     /// Ready-made helpers to start a new bot from.
@@ -132,6 +136,9 @@ public extension HeronLink {
     func evolutionScorecards() async throws -> [SkillEvolutionScorecard] { throw LinkError.tooOld }
     func follow(card: CardAddress?) async throws {}
     func report(_ answer: PhoneAnswer) async throws {}
+    func visit() async throws -> VisitRecord { throw LinkError.tooOld }
+    func keepVisit(_ record: VisitRecord) async throws -> VisitRecord { throw LinkError.tooOld }
+    func feed(_ treat: VisitTreat, at: Double) async throws -> VisitRecord { throw LinkError.tooOld }
     func start(_ job: PlaceJob) async throws { _ = try await send(Outgoing(job.words, agent: job.agent == "heron" ? nil : job.agent)) }
 }
 
@@ -437,6 +444,17 @@ public actor ComputerLink: HeronLink {
 
     public func place() async throws -> HeronPlace { try await get(Home.self, "/place").place }
     public func settle(in place: HeronPlace) async throws { _ = try await call("/place", body: JSONEncoder().encode(Home(place: place))) }
+
+    private struct VisitHome: Codable { var visit: VisitRecord }
+    private struct TreatGift: Encodable { var treat: String; var at: Double }
+
+    public func visit() async throws -> VisitRecord { try await get(VisitHome.self, "/visit").visit }
+    public func keepVisit(_ record: VisitRecord) async throws -> VisitRecord {
+        try Wire.decode(VisitHome.self, try await call("/visit", body: JSONEncoder().encode(VisitHome(visit: VisitRecord.clean(record))))).visit
+    }
+    public func feed(_ treat: VisitTreat, at: Double) async throws -> VisitRecord {
+        try Wire.decode(VisitHome.self, try await call("/visit/feed", body: JSONEncoder().encode(TreatGift(treat: treat.rawValue, at: at)))).visit
+    }
     public func imagine(_ words: String, from place: HeronPlace) async throws -> ImaginedPlace { try await think(ImaginedPlace.self, "/place/describe", PlaceWish(words: words, place: place)) }
     public func starters() async throws -> [Starter] { try await get([Starter].self, "/team/starters") }
     public func drawUp(_ words: String, from draft: BotDraft?) async throws -> DrawnBot { try await think(DrawnBot.self, "/team/bots/describe", BotWish(words: words, draft: draft)) }

@@ -92,6 +92,7 @@ pub mod phone_relay;
 pub mod phones;
 pub mod pieces;
 pub mod places;
+pub mod visit;
 pub mod plugins;
 pub mod pocket;
 pub mod qwen;

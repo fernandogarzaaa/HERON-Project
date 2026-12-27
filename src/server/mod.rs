@@ -28,6 +28,7 @@ mod phone_models;
 mod phone_settings;
 mod phone_team;
 mod places;
+mod visit;
 mod signed;
 mod owner_call;
 mod voice;
@@ -244,6 +245,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(habits::routes())
         .merge(money::routes())
         .merge(looks::routes())
+        .merge(visit::routes())
         .merge(office::routes())
         .merge(schedules::routes())
         .merge(recap::routes())
