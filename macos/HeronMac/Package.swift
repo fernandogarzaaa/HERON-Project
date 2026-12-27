@@ -22,19 +22,20 @@ let package = Package(
         .package(path: "../../shared/HeronInspector"),
         .package(path: "../../shared/HeronLake"),
         .package(path: "../../shared/HeronPlaces"),
+        .package(path: "../../shared/HeronPractice"),
         .package(path: "../../shared/HeronVisit"),
     ],
     targets: [
-        .target(name: "HeronCore", dependencies: [.product(name: "HeronAvatar", package: "HeronAvatar"), .product(name: "HeronLake", package: "HeronLake"), .product(name: "HeronVisit", package: "HeronVisit"), .product(name: "HeronInspector", package: "HeronInspector")]),
-        .target(name: "HeronUI", dependencies: ["HeronCore", .product(name: "HeronAvatar", package: "HeronAvatar"), .product(name: "HeronLake", package: "HeronLake"), .product(name: "HeronVisit", package: "HeronVisit"), .product(name: "HeronInspector", package: "HeronInspector")]),
+        .target(name: "HeronCore", dependencies: [.product(name: "HeronAvatar", package: "HeronAvatar"), .product(name: "HeronLake", package: "HeronLake"), .product(name: "HeronPractice", package: "HeronPractice"), .product(name: "HeronVisit", package: "HeronVisit"), .product(name: "HeronInspector", package: "HeronInspector")]),
+        .target(name: "HeronUI", dependencies: ["HeronCore", .product(name: "HeronAvatar", package: "HeronAvatar"), .product(name: "HeronLake", package: "HeronLake"), .product(name: "HeronPractice", package: "HeronPractice"), .product(name: "HeronVisit", package: "HeronVisit"), .product(name: "HeronInspector", package: "HeronInspector")]),
         .executableTarget(
             name: "Heron",
             dependencies: ["HeronCore", "HeronUI", .product(name: "Sparkle", package: "Sparkle")]
         ),
-        .testTarget(name: "HeronCoreTests", dependencies: ["HeronCore", .product(name: "HeronVisit", package: "HeronVisit"), .product(name: "HeronInspector", package: "HeronInspector")]),
+        .testTarget(name: "HeronCoreTests", dependencies: ["HeronCore", .product(name: "HeronPractice", package: "HeronPractice"), .product(name: "HeronVisit", package: "HeronVisit"), .product(name: "HeronInspector", package: "HeronInspector")]),
         .testTarget(
             name: "HeronUITests",
-            dependencies: ["HeronUI", "HeronCore", .product(name: "HeronVisit", package: "HeronVisit"), .product(name: "HeronInspector", package: "HeronInspector")],
+            dependencies: ["HeronUI", "HeronCore", .product(name: "HeronPractice", package: "HeronPractice"), .product(name: "HeronVisit", package: "HeronVisit"), .product(name: "HeronInspector", package: "HeronInspector")],
             exclude: ["__Snapshots__"]
         ),
     ]

@@ -3,9 +3,10 @@ import HeronInspector
 import Observation
 import HeronAvatar
 import HeronCore
+import HeronPractice
 
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
-    case today, chat, artifacts, inbox, memory, tasks, schedules, followUps, bills, activity, agents, office, sessions, shown, jobs, runs, evolution, debugger, calls, plugins, passwords
+    case today, chat, artifacts, inbox, memory, tasks, schedules, followUps, bills, activity, agents, office, sessions, shown, jobs, runs, evolution, debugger, calls, practice, plugins, passwords
     public var id: String { rawValue }
     public var title: String {
         switch self {
@@ -37,6 +38,7 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         case .evolution: "arrow.triangle.2.circlepath"
         case .debugger: "ladybug"
         case .calls: "video"
+        case .practice: "person.wave.2"
         case .passwords: "key"
         case .plugins: "puzzlepiece.extension"
         }
@@ -45,7 +47,7 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
     public static let everyday: [Destination] = [.today, .chat, .artifacts, .inbox, .memory, .tasks, .schedules, .followUps, .bills]
     public static let behindTheScenes: [Destination] = allCases.filter { !everyday.contains($0) }
     /// Pages reached from the sidebar and the Go menu only.
-    private static let unnumbered: Set<Destination> = [.artifacts, .followUps, .bills, .office, .sessions, .shown, .jobs, .evolution, .debugger, .calls, .plugins, .passwords]
+    private static let unnumbered: Set<Destination> = [.artifacts, .followUps, .bills, .office, .sessions, .shown, .jobs, .evolution, .debugger, .calls, .practice, .plugins, .passwords]
     /// ⌘1 to ⌘9 for nine of the pages.
     public var shortcutDigit: Int? {
         guard !Self.unnumbered.contains(self) else { return nil }
@@ -148,6 +150,7 @@ public final class AppModel {
     public let voice: VoiceStore
     /// A voice call with an agent.
     public let call: CallStore
+    public let practice: PracticeStore
     /// Heron's voice: what is said aloud, and the one place that stops it.
     public let audio: AudioOut
     /// Agent Link: the switch, Pause, "Not now", presence and hands-free listening, and the alerts Heron says on its own.
@@ -180,7 +183,14 @@ public final class AppModel {
     public var showsSetup: Bool { needsFirstRun || isRerunningSetup }
     /// After an update raised the risk register's version: the notice shows again as a sheet.
     public var showsRiskNoticeSheet = false
-    public var coreStatus: CoreStatus = .running
+    public var coreStatus: CoreStatus = .running {
+        didSet {
+            switch coreStatus {
+            case .stopped, .restarted: practice.suspend()
+            case .starting, .upgrading, .running: break
+            }
+        }
+    }
     public var dismissedAnotherHeronBanner = false
     public var dismissedRestartBanner = false
     /// Set by `CoreProcess` in U4b; the "Restart Heron's core" button calls it.
@@ -215,7 +225,7 @@ public final class AppModel {
     ///   - callDesk: what a call from Heron sees of this Mac and rings with. Without one it rings without a sound.
     public init(client: any CoreClientProtocol, preferences: DisplayPreferences? = nil,
                 userFirstName: String? = nil, notifier: (any NotificationPosting)? = nil, watchProbe: (any WatchProbe)? = nil, showProbe: (any ShowProbe)? = nil, quickSource: (any QuickSource)? = nil,
-                audio: AudioOut? = nil, capture: (any TalkCapture)? = nil, link: AgentLinkStore? = nil,
+                audio: AudioOut? = nil, capture: (any TalkCapture)? = nil, voiceWatcher: (any SessionWatching)? = nil, link: AgentLinkStore? = nil,
                 callDesk: (any CallDesk)? = nil, urlOpener: URLOpener = URLOpener(), keepWorkingSystem: (any KeepWorkingSystem)? = nil,
                 now: @escaping () -> Date = Date.init) {
         self.client = client
@@ -271,8 +281,18 @@ public final class AppModel {
         let voiceOut = audio ?? AudioOut(client: client, engine: SystemPlaybackEngine(shared: shared), system: SystemVoiceRenderer())
         self.audio = voiceOut
         self.link = link ?? AgentLinkStore.system(client: client, audio: voiceOut, shared: shared, defaults: preferences.defaults)
-        voice = VoiceStore(capture: capture ?? SystemTalkCapture(shared: shared))
+        voice = VoiceStore(capture: capture ?? SystemTalkCapture(shared: shared), watcher: voiceWatcher)
         call = CallStore(voice: voice, audio: voiceOut, client: client, now: now)
+        let desk = self.link
+        practice = PracticeStore(voice: MacPracticeVoice(voice: voice, audio: voiceOut), now: now, availability: { [weak voice, weak call] in
+            guard voice?.canRehearse == true, call?.isOn == false, call?.isConnecting == false else {
+                return "End Talk or your call before practicing."
+            }
+            return desk.isLocked ? "Unlock this Mac before practicing." : nil
+        }, activityChanged: { [weak voice] room in
+            voice?.watchPracticeStart(room)
+            desk.talkOpened(room.isActive)
+        }) { try await client.practice($0) }
         self.urlOpener = urlOpener
         settings = SettingsStore(client: client)
         keepWorking = KeepWorkingStore(client: client, system: keepWorkingSystem)
@@ -310,8 +330,9 @@ public final class AppModel {
                 }
             }
         }
-        incoming.isTalking = { [weak self] in self.map { $0.voice.microphoneIsOn || $0.call.isOn || $0.call.isConnecting } ?? false }
+        incoming.isTalking = { [weak self] in self.map { $0.voice.microphoneIsOn || $0.call.isOn || $0.call.isConnecting || $0.practice.isActive } ?? false }
         incoming.onAnswer = { [weak self] answered in await self?.pickedUp(answered) }
+        voice.practiceActive = { [weak practice] in practice?.isActive == true }
         voice.playback = voiceOut
         chat.spokenEvidence = { [weak self] phrase in await self?.link.identity.evidence(for: phrase) }
         // A Talk press or a stop command ends Heron's speech at once.
@@ -328,10 +349,11 @@ public final class AppModel {
         }
         // Hands-free listening gives the microphone to Talk while it is open, and a "not now" heard in Talk mutes alerts too.
         voice.onOpenChanged = { [weak self] open in
-            self?.link.talkOpened(open)
-            self?.talkOpened(open)
+            guard let self, !self.voice.isPracticing else { return }
+            self.link.talkOpened(open)
+            self.talkOpened(open)
             // Nobody listens any more, so what is still being written is not read out either.
-            if !open, let self, self.call.isOn {
+            if !open, self.call.isOn {
                 self.call.closed()
                 self.spokenRuns = self.spokenRuns.intersection(self.deskRuns)
             }
@@ -684,11 +706,13 @@ public final class AppModel {
 
     /// Calls `agent`, or whoever the composer is set to. Its answers land in the conversation the core keeps for what is said.
     public func startCall(with agent: NamedAgent? = nil) async {
+        guard !practice.isActive else { return }
         if let agent { chat.select(agent) }
         if agents.agents.isEmpty { await agents.load() }
         if settings.voiceListing == nil { await settings.loadVoice() }
         if looks.look(of: chat.selectedAgentID) == nil { await looks.load() }
         let id = chat.selectedAgentID
+        guard !practice.isActive else { return }
         await call.start(agent: id, name: id == NamedAgent.defaultID ? agentName : chat.selectedAgentName)
     }
 
@@ -699,6 +723,7 @@ public final class AppModel {
         if let agent { chat.select(agent) }
         if settings.voiceListing == nil { await settings.loadVoice() }
         if looks.look(of: answered.agent) == nil { await looks.load() }
+        guard !practice.isActive else { return }
         await call.start(agent: agent?.id ?? NamedAgent.defaultID, name: agent?.name ?? agentName, opening: answered.text.isEmpty ? nil : answered.text)
     }
 
@@ -726,6 +751,7 @@ public final class AppModel {
     /// A spoken turn started a run: its reply is read aloud, whichever conversation it lands in. `fromDesk` is a hands-free
     /// phrase heard at the desk, which Pause, a locked screen and switching Agent Link off all silence (agent-link.md §5).
     public func replyIsSpoken(runID: String, fromDesk: Bool = false) {
+        guard !voice.isPracticing else { return }
         // The owner has moved on: what is still being said about the last question ends.
         if audio.isSpeaking { audio.stop() }
         spokenRuns.insert(runID)
@@ -828,7 +854,7 @@ public final class AppModel {
     /// nothing. While Agent Link is paused or off, only what the owner said to Talk is answered: a phrase heard at the desk
     /// is dropped, as it may have been heard before the owner paused it.
     private func mayRead(runID: String) -> Bool {
-        if link.isLocked { return false }
+        if link.isLocked || voice.isPracticing { return false }
         guard deskRuns.contains(runID) else { return true }
         return link.isOn && !link.isPaused
     }
@@ -881,6 +907,7 @@ public final class AppModel {
     // MARK: Actions
 
     public func go(_ destination: Destination) {
+        guard !practice.isActive else { return }
         selection = destination
         Task {
             // The page itself is the cards. `openArtifact` is the way to one of them.
@@ -923,6 +950,8 @@ public final class AppModel {
         case .runs: await runs.load()
         case .evolution: await evolution.load()
         case .debugger: await debugger.load()
+        case .practice:
+            if !practice.isActive { await practice.load() }
         case .calls:
             await calls.load()
             await followUps.load()
@@ -932,6 +961,7 @@ public final class AppModel {
     }
 
     public func newConversation() {
+        guard !practice.isActive else { return }
         chat.startNewConversation()
         selection = .chat
     }
@@ -945,6 +975,7 @@ public final class AppModel {
     }
 
     public func openConversation(_ id: String) async {
+        guard !practice.isActive else { return }
         selection = .chat
         await chat.open(id: id)
         // What it may be waiting on: that event came before this chat was open.
@@ -1081,7 +1112,7 @@ public final class AppModel {
 
     /// Nothing else has the owner's attention, so the recap may cover the window.
     public var recapMayOpen: Bool {
-        preferences.opensRecap && hasBootstrapped && !showsSetup && !showsRiskNoticeSheet && !showsWayAround && !call.isOn && !call.isConnecting && incoming.ringing == nil
+        preferences.opensRecap && hasBootstrapped && !showsSetup && !showsRiskNoticeSheet && !showsWayAround && !call.isOn && !call.isConnecting && !practice.isActive && incoming.ringing == nil
             && chat.liveApproval == nil && !chat.isRunning && chat.composer.isEmpty
     }
 

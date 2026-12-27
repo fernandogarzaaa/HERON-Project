@@ -3,6 +3,7 @@ import OSLog
 import HeronAvatar
 import HeronInspector
 import HeronPlaces
+import HeronPractice
 import HeronPush
 import Observation
 
@@ -49,7 +50,12 @@ public final class PhoneModel {
     public private(set) var computers: [Computer] = []
     /// The chosen computer's id. Nil before anything is paired.
     public private(set) var chosen: String?
-    public private(set) var status = Status.connecting
+    public private(set) var status = Status.connecting {
+        didSet {
+            if case .notPaired = status { clearPractice() }
+            else if status != .awake { practice?.suspend() }
+        }
+    }
 
     public private(set) var today = Today()
     public private(set) var workers: [Worker] = []
@@ -73,6 +79,10 @@ public final class PhoneModel {
     public var reply: Reply?
     /// What Heron made and keeps.
     public let pages = PagesModel()
+    private(set) var practice: PracticeStore?
+    private(set) var practiceUsesPhoneVoice = false
+    var isPracticing: Bool { practice?.isActive == true }
+    @ObservationIgnored var practiceBusy: @MainActor () -> Bool = { false }
     /// Heron and the bots of the chosen computer. Only their names are remembered, so they are known before it answers.
     public private(set) var callable = PhoneModel.onlyHeron
     /// True while unrestricted mode is on at the chosen computer.
@@ -231,6 +241,7 @@ public final class PhoneModel {
     }
 
     public func choose(_ id: String) {
+        clearPractice()
         pause()
         // The chosen computer goes first, because the app opens the first one next time.
         if let i = computers.firstIndex(where: { $0.id == id }), i > 0 {
@@ -245,6 +256,7 @@ public final class PhoneModel {
         (teams, teamSaid) = (nil, nil)
         (approving, digits) = (.off, nil)
         pages.follow(link)
+        if let link, !isDemo { practice = practiceStore(over: link) }
         (voices, chosenVoices, cloning, packs) = ([], [:], nil, nil)
         (jobs, quietHours, askRules, ruleOffer, computerSettings) = (nil, nil, nil, nil, nil)
         (unrestricted, unrestrictedUntil) = (false, nil)
@@ -283,6 +295,7 @@ public final class PhoneModel {
         }
         guard chosen == id else { return }
         if let next = left.first { choose(next.id); resume() } else {
+            clearPractice()
             pause()
             (chosen, link, kept, callable) = (nil, nil, [], Self.onlyHeron)
             (unrestricted, unrestrictedUntil) = (false, nil)
@@ -312,6 +325,7 @@ public final class PhoneModel {
 
     /// The app is out of sight: hang up. The computer goes on working.
     public func pause() {
+        practice?.suspend()
         fading?.cancel()
         listening?.cancel()
         listening = nil
@@ -363,6 +377,8 @@ public final class PhoneModel {
             // Listening first, so nothing that happens while the rest loads is missed.
             let events = link.events(since: lastSeq)
             await refresh()
+            guard !Task.isCancelled, isCurrent(link) else { return reached }
+            if case .notPaired = status { return reached }
             fading?.cancel()
             status = .awake
             pushRelay = hello.pushRelay
@@ -370,10 +386,14 @@ public final class PhoneModel {
             ai = Self.readers(hello)
             // The share sheet may have asked meanwhile.
             if let chosen { allowedAI = Self.allowed(chosen, settings) }
-            if !aiToAllow.isEmpty { asksAI = true }
+            if !aiToAllow.isEmpty {
+                practice?.suspend()
+                asksAI = true
+            }
             Task { await enrol() }
             Task { await sendKept() }
             for try await event in events { await take(event) }
+            if !Task.isCancelled, isCurrent(link) { practice?.suspend() }
         } catch {
             if Task.isCancelled { return reached }
             if case LinkError.notPaired(let why) = error { noLongerPaired(why) } else { fade(Self.describe(error)) }
@@ -383,6 +403,7 @@ public final class PhoneModel {
 
     /// A line that breaks for a moment is mostly back in the next. Only after that the lake shows that nobody answers.
     private func fade(_ why: String) {
+        practice?.suspend()
         guard status == .awake else { return status = .away(why) }
         fading?.cancel()
         fading = Task { [weak self, chosen] in
@@ -654,7 +675,7 @@ public final class PhoneModel {
 
     /// Takes the call that rings. Nil when another device was faster, or the owner has to agree to something first.
     func answerRing() async -> Opening? {
-        guard let call = ringing, mayTalk() else { return nil }
+        guard !isPracticing, let call = ringing, mayTalk() else { return nil }
         return await take(call.id)
     }
 
@@ -667,7 +688,7 @@ public final class PhoneModel {
 
     /// Takes the call of a tapped notification. A missed one is called back, also when it is too late for what it was about.
     func answer(_ target: PushTarget) async -> Opening? {
-        guard let id = target.ring, mayTalk() else { return nil }
+        guard !isPracticing, let id = target.ring, mayTalk() else { return nil }
         guard target.kind == .missed else { return await take(id) }
         guard let link else { return nil }
         do { return try await link.endRing(id, .answered) } catch LinkError.refused { return Opening(agent: "heron", text: "") } catch {
@@ -851,6 +872,7 @@ public final class PhoneModel {
     public func stopAI() {
         guard let chosen else { return }
         allowedAI = []
+        practice?.suspend()
         settings.removeObject(forKey: Self.aiKey(chosen))
     }
 
@@ -859,6 +881,72 @@ public final class PhoneModel {
         if aiToAllow.isEmpty { return true }
         asksAI = true
         return false
+    }
+
+    // MARK: Practice
+
+    private func clearPractice() {
+        practice?.invalidate()
+        practice = nil
+    }
+
+    private enum PracticeAccess { case history, start, turn }
+
+    private func practiceStore(over link: any HeronLink) -> PracticeStore {
+        #if os(iOS)
+        let voice = PhonePracticeVoice(check: { [weak self] in
+            guard let self else { throw CancellationError() }
+            try self.checkPractice(.start, over: link)
+        }, render: { [weak self] text, person in
+            guard let self else { throw CancellationError() }
+            return try await self.withPractice(.turn, over: link) { try await link.practiceSpeech(text, as: person) }
+        }, fallback: { [weak self] in self?.practiceUsesPhoneVoice = $0 })
+        #else
+        let voice: (any PracticeVoice)? = nil
+        #endif
+        return PracticeStore(voice: voice) { [weak self] request in
+            guard let self else { throw CancellationError() }
+            return try await self.sendPractice(request, over: link)
+        }
+    }
+
+    private func checkPractice(_ access: PracticeAccess, over link: any HeronLink) throws {
+        guard isCurrent(link), practice != nil else { throw CancellationError() }
+        guard status == .awake else { throw LinkError.unreachable }
+        if access != .history, !mayTalk() { throw LinkError.refused("Choose which AI may read your words before practicing.") }
+        if access == .start, usesVoices || practiceBusy() {
+            throw LinkError.refused("End the call or voice preview, then try again.")
+        }
+    }
+
+    private func sendPractice(_ request: PracticeRequest, over link: any HeronLink) async throws -> Data {
+        let access: PracticeAccess = switch request {
+        case .start: .start
+        case .say, .finish: .turn
+        case .one: practice?.isConnecting == true ? .start : .history
+        case .room, .delete, .discardEmpty: .history
+        }
+        return try await withPractice(access, over: link) { try await link.practice(request) }
+    }
+
+    private func withPractice<T: Sendable>(_ access: PracticeAccess, over link: any HeronLink, _ work: () async throws -> T) async throws -> T {
+        guard let room = practice, !Task.isCancelled else { throw CancellationError() }
+        try checkPractice(access, over: link)
+        do {
+            let data = try await work()
+            guard practice === room else { throw CancellationError() }
+            try checkPractice(access, over: link)
+            return data
+        } catch LinkError.notPaired(let why) {
+            if practice === room, isCurrent(link) {
+                noLongerPaired(why)
+                pause()
+            }
+            throw CancellationError()
+        } catch LinkError.unreachable {
+            if practice === room, isCurrent(link), !room.isConnecting { room.suspend() }
+            throw LinkError.unreachable
+        }
     }
 
     // MARK: Looks and calls

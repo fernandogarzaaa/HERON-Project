@@ -36,16 +36,14 @@ public final class SharedAudioEngine: @unchecked Sendable {
     private var engine: AVAudioEngine?
     private var player: AVAudioPlayerNode?
     private var tapped = false
-    private var capture: (@Sendable (AVAudioPCMBuffer) -> Void)?
+    private var capture: Capture?
     /// What the microphone heard, kept for scoring the owner's voice (U10). Memory only.
     public let heard = VoiceRing()
     private var voiceProcessingError: String?
     /// The microphone when it is read beside the engine, what it was opened for, and who gets its sound.
-    private var direct: (microphone: DirectMicrophone, use: MicrophoneUse, handler: @Sendable (AVAudioPCMBuffer) -> Void)?
+    private var direct: (microphone: DirectMicrophone, use: MicrophoneUse, capture: Capture)?
     /// Watches for the sound device changing under an open capture, such as headphones connecting during a call.
-    private var deviceWatch: (any NSObjectProtocol)?
-    /// When the engine was last rebuilt for that, on the host clock.
-    private var rebuiltAtMs: [Int64] = []
+    private var deviceWatch: (id: UUID, observer: any NSObjectProtocol)?
     /// Held only to touch `pending` and `lastTicket`, never while a node is stopped.
     private let lock = NSLock()
     private var pending: [UInt64: @Sendable (Bool) -> Void] = [:]
@@ -66,10 +64,23 @@ public final class SharedAudioEngine: @unchecked Sendable {
 
     public func startPlayback() throws {
         var dropped: [@Sendable (Bool) -> Void] = []
-        defer { dropped.forEach { $0(false) } }
+        var lost: Capture?
+        defer {
+            lost?.reportLoss()
+            dropped.forEach { $0(false) }
+        }
         try lifecycle.withLock {
             if headsetIsGone { dropped = takeOverFromDirectLocked() }
-            try ensureRunningLocked()
+            do {
+                try ensureRunningLocked()
+            } catch {
+                // Playback can be the first sign that the headset went away.
+                if let capture {
+                    lost = capture
+                    dropped += endCaptureLocked()
+                }
+                throw error
+            }
         }
     }
 
@@ -118,9 +129,51 @@ public final class SharedAudioEngine: @unchecked Sendable {
 
     // MARK: Capture
 
+    /// Keep the listener and its restart history together when a conversation changes microphones.
+    final class Capture {
+        let handler: @Sendable (AVAudioPCMBuffer) -> Void
+        private let onProblem: @Sendable (String) -> Void
+        private var rebuiltAtMs: [Int64] = []
+
+        init(handler: @escaping @Sendable (AVAudioPCMBuffer) -> Void, onProblem: @escaping @Sendable (String) -> Void) {
+            self.handler = handler
+            self.onProblem = onProblem
+        }
+
+        func reportLoss() {
+            onProblem("Listening stopped. Check your microphone and try again.")
+        }
+
+        /// Stop a failed engine under the lock. Notify its listener and release playback only after unlocking.
+        func recover(at now: Int64, dropping pending: [@Sendable (Bool) -> Void], restart: () throws -> Void,
+                     stop: () -> [@Sendable (Bool) -> Void]) -> () -> Void {
+            rebuiltAtMs.removeAll { now - $0 >= 10_000 }
+            if rebuiltAtMs.count < 3 {
+                rebuiltAtMs.append(now)
+                do {
+                    try restart()
+                    return { pending.forEach { $0(false) } }
+                } catch {
+                    SharedAudioEngine.logger.error("The microphone did not reopen after the sound device changed")
+                }
+            } else {
+                SharedAudioEngine.logger.error("The sound device keeps changing, so the microphone stays closed until listening starts again")
+            }
+            let dropped = pending + stop()
+            return { [self] in
+                reportLoss()
+                dropped.forEach { $0(false) }
+            }
+        }
+    }
+
     /// Opens the microphone the way that suits `use` and disturbs other apps least. `handler` gets each buffer, on an audio
     /// thread. Throws `DeskCaptureError` when hands-free listening has no microphone it can open without disturbing them.
     public func startCapture(for use: MicrophoneUse = .conversation, _ handler: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
+        try startCapture(for: use, session: Capture(handler: handler, onProblem: { _ in }))
+    }
+
+    func startCapture(for use: MicrophoneUse = .conversation, session next: Capture) throws {
         try SystemSideEffects.refuse("the microphone")
         let choice = SoundDevices.setup().choice(for: use)
         lifecycle.lock()
@@ -133,11 +186,12 @@ public final class SharedAudioEngine: @unchecked Sendable {
             case .unavailable: throw DeskCaptureError("Only a wireless microphone is available, and using it would lower the sound quality of your other apps.")
             case .direct(let device):
                 let heard = self.heard
-                let microphone = try DirectMicrophone(device: device) { buffer in
+                let microphone = try DirectMicrophone(device: device) { [handler = next.handler] buffer in
                     handler(buffer)
                     Self.keep(buffer, in: heard)
                 }
-                direct = (microphone, use, handler)
+                direct = (microphone, use, next)
+                watchDeviceLocked()
                 lifecycle.unlock()
                 dropped.forEach { $0(false) }
                 return
@@ -151,7 +205,7 @@ public final class SharedAudioEngine: @unchecked Sendable {
             }
         }
         dropped += tearDownLocked()
-        capture = handler
+        capture = next
         do {
             try ensureRunningLocked()
         } catch {
@@ -190,11 +244,17 @@ public final class SharedAudioEngine: @unchecked Sendable {
 
     /// Moves an open conversation from the microphone beside the engine onto the engine, which the caller starts.
     private func takeOverFromDirectLocked() -> [@Sendable (Bool) -> Void] {
-        guard let handler = direct?.handler else { return [] }
+        guard let session = direct?.capture else { return [] }
         closeDirectLocked()
         let dropped = tearDownLocked()
-        capture = handler
+        capture = session
         return dropped
+    }
+
+    private func endCaptureLocked() -> [@Sendable (Bool) -> Void] {
+        closeDirectLocked()
+        capture = nil
+        return tearDownLocked()
     }
 
     private func closeDirectLocked() {
@@ -224,7 +284,7 @@ public final class SharedAudioEngine: @unchecked Sendable {
     private func buildLocked() throws {
         let engine = AVAudioEngine()
         voiceProcessingError = nil
-        if let handler = capture {
+        if let handler = capture?.handler {
             // Voice processing first: it decides the input and output formats the rest is connected with.
             do {
                 try engine.inputNode.setVoiceProcessingEnabled(true)
@@ -249,43 +309,38 @@ public final class SharedAudioEngine: @unchecked Sendable {
         engine.connect(player, to: engine.mainMixerNode, format: Self.playbackFormat)
         self.engine = engine
         self.player = player
-        guard capture != nil || direct?.use == .conversation else { return }
+        watchDeviceLocked()
+    }
+
+    private func watchDeviceLocked() {
+        // A direct microphone can change hands without replacing the playback engine.
+        if let deviceWatch { NotificationCenter.default.removeObserver(deviceWatch.observer) }
+        deviceWatch = nil
+        guard let engine, capture != nil || direct?.use == .conversation else { return }
+        let id = UUID()
         // Posted on a thread of AVFoundation's, which must not be the one that rebuilds the engine.
-        let id = ObjectIdentifier(engine)
-        deviceWatch = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
-            DispatchQueue.global(qos: .userInitiated).async { self?.deviceChanged(under: id) }
+        let observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in self?.deviceChanged(under: id) }
         }
+        deviceWatch = (id, observer)
     }
 
     /// A new input or output device stops the engine. Without a fresh one a call would go deaf and mute.
-    private func deviceChanged(under old: ObjectIdentifier) {
-        let dropped = lifecycle.withLock { () -> [@Sendable (Bool) -> Void] in
-            guard capture != nil || direct?.use == .conversation, let engine, ObjectIdentifier(engine) == old, !engine.isRunning else { return [] }
-            let now = HostClock.nowMs()
-            rebuiltAtMs = rebuiltAtMs.filter { now - $0 < 10_000 }
-            guard rebuiltAtMs.count < 3 else {
-                Self.logger.error("The sound device keeps changing, so the microphone stays closed until listening starts again")
-                return []
-            }
-            rebuiltAtMs.append(now)
+    private func deviceChanged(under old: UUID) {
+        let notify = lifecycle.withLock { () -> (() -> Void)? in
+            guard deviceWatch?.id == old, let engine, !engine.isRunning,
+                  let session = capture ?? direct?.capture else { return nil }
             let dropped = headsetIsGone ? takeOverFromDirectLocked() : tearDownLocked()
-            do {
-                try ensureRunningLocked()
-            } catch {
-                // Without a microphone there is nothing to listen with, and Heron can still speak.
-                if error as? VoiceSessionError == .noMicrophone { capture = nil }
-                Self.logger.error("The microphone did not reopen after the sound device changed: \(error.localizedDescription, privacy: .public)")
-            }
-            return dropped
+            return session.recover(at: HostClock.nowMs(), dropping: dropped, restart: ensureRunningLocked, stop: endCaptureLocked)
         }
-        dropped.forEach { $0(false) }
+        notify?()
     }
 
     /// Stops and forgets the engine. Returns what was waiting on it, to be answered false once `lifecycle` is let go.
     /// `pending` is emptied before the player stops, so the handlers its stop fires find nothing to answer.
     private func tearDownLocked() -> [@Sendable (Bool) -> Void] {
         let dropped = takePending()
-        if let deviceWatch { NotificationCenter.default.removeObserver(deviceWatch) }
+        if let deviceWatch { NotificationCenter.default.removeObserver(deviceWatch.observer) }
         deviceWatch = nil
         if let engine {
             if tapped { engine.inputNode.removeTap(onBus: 0) }

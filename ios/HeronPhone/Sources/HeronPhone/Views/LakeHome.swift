@@ -11,7 +11,7 @@ struct LakeHome: View {
     enum Panel: Equatable { case bot(String), ask(String), outfits(String), voice(String), caught(PhoneModel.Catch), hat(PhoneModel.Catch), book, everyone, place, newBot, mind(String), team(String), gather, travel, dressUp, feed }
     /// What opens over the lake.
     enum Page: String, Identifiable {
-        case conversation, settings, point, kept, jobs, pages, sessions
+        case conversation, settings, point, kept, jobs, pages, sessions, practice
         var id: String { rawValue }
     }
 
@@ -310,6 +310,7 @@ struct LakeHome: View {
     }
 
     private func computerChanged() {
+        if page == .practice { page = nil }
         (panel, said) = (nil, nil)
         if let id = model.chosen {
             visitPlace = VisitStore.loadVisit(computer: id, settings: AppGroup.settings)
@@ -380,6 +381,7 @@ struct LakeHome: View {
         case .sessions: InheritView(model: model, read: read)
         case .jobs: JobsView(model: model, read: read, ask: openAsk)
         case .kept: KeptView(model: model)
+        case .practice: PhonePracticeView(model: model)
         case .point:
             let id = focus ?? "heron"
             PointView(model: model, agent: id) {
@@ -551,6 +553,7 @@ struct LakeHome: View {
 
     /// A question of the one on screen takes its place there, and one that was answered elsewhere leaves.
     private func checkPanel() {
+        guard !model.isPracticing else { return }
         if case .bot(let id) = panel, !model.needs(of: id).isEmpty { return openAsk(id) }
         guard case .ask(let id) = panel, model.needs(of: id).isEmpty else { return }
         panel = .bot(id)
@@ -919,6 +922,7 @@ struct LakeHome: View {
             HStack(spacing: 9) {
                 ForEach(waiting, id: \.id) { one in quest("\(one.name) has a question", one.about) { openAsk(one.id) } }
                 if !model.kept.isEmpty { keptQuest }
+                quest("Practice", "Interview, pitch or hard talk") { page = .practice }
                 if let heron = model.workers.first(where: { $0.id == "heron" }), heron.isBusy, model.needs(of: "heron").isEmpty {
                     quest(model.title(of: heron.sessionId) ?? heron.detail ?? "Working", PhoneModel.onIt(heron.name)) { visit("heron") }
                 }

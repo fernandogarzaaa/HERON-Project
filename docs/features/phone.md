@@ -5,6 +5,7 @@ On the phone you can:
 
 - talk to Heron or one of your agents, and go on with a conversation you began on the computer,
 - call Heron or an agent and talk,
+- rehearse in the [Practice room](practice.md) by voice or text, then see your score and feedback,
 - see who is working on what, and open it,
 - give the computer a new job, which goes on after you close the app,
 - bring a few bots together in one chat and watch them work it out,

@@ -41,12 +41,12 @@ final class CallSound: @unchecked Sendable {
 
     /// Opens speaker and microphone. `hear` gets each buffer on an audio thread. `lost` is called when the call can't go on,
     /// such as when the phone rings or something else in the app takes the sound.
-    func open(hear: (@Sendable (AVAudioPCMBuffer) -> Void)?, lost: @escaping @Sendable () -> Void) async throws {
+    func open(onlyIfFree: Bool = false, hear: (@Sendable (AVAudioPCMBuffer) -> Void)?, lost: @escaping @Sendable () -> Void) async throws {
         try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
             queue.async { [self] in
                 do {
                     let session = AVAudioSession.sharedInstance()
-                    try AppSound.take(self, lost: lost) {
+                    try AppSound.take(self, lost: lost, onlyIfFree: onlyIfFree) {
                         if hear == nil {
                             try session.setCategory(.playback, mode: .spokenAudio)
                         } else {

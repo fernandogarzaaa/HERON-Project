@@ -1,5 +1,6 @@
 import HeronInspector
 import Foundation
+import HeronPractice
 
 /// Everything the app asks of the core. The views and stores talk only to this protocol; U4a backs it
 /// with `PreviewCoreClient` stubs and U4b adds the `URLSession` client. Each method maps to one route
@@ -14,6 +15,7 @@ public protocol CoreClientProtocol: Sendable {
     func teams(_ request: TeamRequest) async throws -> Data
     /// Agents in video calls (`CallRequest` names the routes).
     func calls(_ request: CallRequest) async throws -> Data
+    func practice(_ request: PracticeRequest) async throws -> Data
     /// The Passwords page (`PasswordRequest` names the routes).
     func passwords(_ request: PasswordRequest) async throws -> Data
     /// What the bots made and keep (`ArtifactRequest` names the routes).
@@ -406,6 +408,10 @@ public extension CoreClientProtocol {
 
     func passwords(_ request: PasswordRequest) async throws -> Data {
         throw CoreError.failed("This client does not support saved passwords.")
+    }
+
+    func practice(_ request: PracticeRequest) async throws -> Data {
+        throw CoreError.failed("This computer doesn’t have Practice Room yet.")
     }
 
     func calls(_ request: CallRequest) async throws -> Data {

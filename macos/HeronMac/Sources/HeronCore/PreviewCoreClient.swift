@@ -1,5 +1,6 @@
 import HeronInspector
 import Foundation
+import HeronPractice
 
 /// One `setSandbox` call the preview client saw (a test hook).
 public struct PreviewSandboxRequest: Sendable, Equatable {
@@ -100,6 +101,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var teamsHook: (@Sendable (TeamRequest) async throws -> Data?)?
     private var passwordsHook: (@Sendable (PasswordRequest) async throws -> Data?)?
     private var artifactsHook: (@Sendable (ArtifactRequest) async throws -> Data?)?
+    private var practiceHook: (@Sendable (PracticeRequest) async throws -> Data?)?
     private var callsHook: (@Sendable (CallRequest) async throws -> Data?)?
     private var followUpsHook: (@Sendable (FollowUpRequest) async throws -> Data?)?
     private var billsHook: (@Sendable (BillRequest) async throws -> Data?)?
@@ -554,6 +556,15 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         if let hook = lock.withLock({ artifactsHook }), let data = try await hook(request) { return data }
         guard request == .all else { throw CoreError.notFound }
         return Data(#"{"artifacts":[]}"#.utf8)
+    }
+
+    public func interceptPractice(_ hook: (@Sendable (PracticeRequest) async throws -> Data?)?) {
+        lock.withLock { practiceHook = hook }
+    }
+
+    public func practice(_ request: PracticeRequest) async throws -> Data {
+        if let hook = lock.withLock({ practiceHook }), let data = try await hook(request) { return data }
+        throw CoreError.failed("Connect to a running core to practice.")
     }
 
     public func calls(_ request: CallRequest) async throws -> Data {

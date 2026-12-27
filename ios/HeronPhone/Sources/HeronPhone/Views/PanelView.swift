@@ -177,6 +177,7 @@ struct PanelView: View {
     @ViewBuilder
     private var book: some View {
         head("Catch book", model.finished.latest.isEmpty ? "Every page will be a job that really finished." : "Every page is a job that really finished.")
+        placeRow("Practice", "Rehearse or read your feedback", "bubble.left.and.bubble.right") { act(.open(.practice)) }
         if let jobs = model.jobs { placeRow("Your jobs", jobs.next.isEmpty ? "What goes on, and what comes next" : jobs.next.count == 1 ? "1 is planned" : "\(jobs.next.count) are planned", "clock") { act(.open(.jobs)) } }
         placeRow("Your pages", model.pages.all.isEmpty ? "Lists and plans Heron makes for you" : model.pages.all.prefix(2).map(\.title).joined(separator: ", "), "checklist") { act(.open(.pages)) }
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3), spacing: 16) {

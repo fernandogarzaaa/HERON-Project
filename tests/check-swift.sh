@@ -93,7 +93,7 @@ grep -F "platform=iOS Simulator,id=$PHONE" "$LOG" | grep -F HeronPhone-Package |
   { echo "HeronPhone-Package did not run on the eligible iPhone simulator"; exit 1; }
 grep -Fq 'build --package-path macos/HeronMac --product Heron' "$LOG"
 grep -F -- '-project ios/Heron/Heron.xcodeproj -scheme Heron' "$LOG" | grep -Fq 'CODE_SIGNING_ALLOWED=NO build'
-for package in shared/HeronAvatar shared/HeronLake shared/HeronPlaces shared/HeronVisit macos/HeronMac ios/HeronPhone; do
+for package in shared/HeronAvatar shared/HeronLake shared/HeronPlaces shared/HeronVisit shared/HeronPractice macos/HeronMac ios/HeronPhone; do
   [[ $(grep -Fxc "test --package-path $package" "$LOG") == 1 ]]
 done
 

@@ -2,6 +2,7 @@ import Foundation
 import HeronAvatar
 import HeronInspector
 import HeronPlaces
+import HeronPractice
 
 /// Everything the phone asks of a computer.
 public protocol HeronLink: Sendable {
@@ -31,6 +32,8 @@ public protocol HeronLink: Sendable {
     func visit() async throws -> VisitRecord
     func keepVisit(_ record: VisitRecord) async throws -> VisitRecord
     func feed(_ treat: VisitTreat, at: Double) async throws -> VisitRecord
+    func practice(_ request: PracticeRequest) async throws -> Data
+    func practiceSpeech(_ text: String, as person: PracticePerson) async throws -> Data?
     /// A place made from the owner's words, to try. Nothing is saved.
     func imagine(_ words: String, from place: HeronPlace) async throws -> ImaginedPlace
     /// Ready-made helpers to start a new bot from.
@@ -148,6 +151,8 @@ public extension HeronLink {
     func continueInherited(key: String, account: String?, copy: Bool) async throws -> ContinuedSession { throw LinkError.tooOld }
     func follow(card: CardAddress?) async throws {}
     func report(_ answer: PhoneAnswer) async throws {}
+    func practice(_ request: PracticeRequest) async throws -> Data { throw LinkError.tooOld }
+    func practiceSpeech(_ text: String, as person: PracticePerson) async throws -> Data? { nil }
     func visit() async throws -> VisitRecord { throw LinkError.tooOld }
     func keepVisit(_ record: VisitRecord) async throws -> VisitRecord { throw LinkError.tooOld }
     func feed(_ treat: VisitTreat, at: Double) async throws -> VisitRecord { throw LinkError.tooOld }
@@ -487,6 +492,29 @@ public actor ComputerLink: HeronLink {
     public func place() async throws -> HeronPlace { try await get(Home.self, "/place").place }
     public func settle(in place: HeronPlace) async throws { _ = try await call("/place", body: JSONEncoder().encode(Home(place: place))) }
 
+    static func request(_ address: Address, practice: PracticeRequest, key: String) throws -> URLRequest {
+        let wire = try practice.wire
+        var parts = URLComponents()
+        parts.percentEncodedPath = "/api" + wire.path
+        var result = request(address, parts, method: wire.method, key: key, body: wire.body)
+        result.timeoutInterval = practice.timeout
+        return result
+    }
+
+    public func practice(_ request: PracticeRequest) async throws -> Data {
+        func send() async throws -> Data {
+            let outgoing = try Self.request(await address(), practice: request, key: computer.key)
+            try Task.checkCancellation()
+            return try await Self.fetch(outgoing, session)
+        }
+        do { return try await send() } catch LinkError.unreachable {
+            good = nil
+            // A start or turn may already have reached the computer.
+            guard try request.wire.method == "GET" else { throw LinkError.unreachable }
+            return try await send()
+        }
+    }
+
     private struct VisitHome: Codable { var visit: VisitRecord }
     private struct TreatGift: Encodable { var treat: String; var at: Double }
 
@@ -516,8 +544,28 @@ public actor ComputerLink: HeronLink {
         try await sound([URLQueryItem(name: "text", value: text), URLQueryItem(name: "agent_id", value: agent)])
     }
 
+    static func request(_ address: Address, practiceSpeech text: String, as person: PracticePerson, key: String) -> URLRequest {
+        var parts = URLComponents()
+        parts.path = "/api/voice/speak"
+        parts.queryItems = [URLQueryItem(name: "text", value: text),
+                            URLQueryItem(name: "engine", value: person.voiceEngine),
+                            URLQueryItem(name: "voice_id", value: person.voiceID)]
+        parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        return request(address, parts, method: "GET", key: key, body: nil)
+    }
+
+    public func practiceSpeech(_ text: String, as person: PracticePerson) async throws -> Data? {
+        let request = Self.request(try await address(), practiceSpeech: text, as: person, key: computer.key)
+        try Task.checkCancellation()
+        return try await sound(request)
+    }
+
     func sound(_ query: [URLQueryItem]) async throws -> Data? {
         let request = Self.request(try await address(), "/voice/speak", query: query, key: computer.key)
+        return try await sound(request)
+    }
+
+    private func sound(_ request: URLRequest) async throws -> Data? {
         let (data, response): (Data, URLResponse)
         do { (data, response) = try await session.data(for: request) } catch let e as URLError {
             if e.code == .cancelled { throw CancellationError() }

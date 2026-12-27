@@ -42,7 +42,7 @@ public final class GlanceKeeper: NSObject, WCSessionDelegate {
 
     /// Made as the app starts, also when it starts out of sight, so nothing the Watch sends is missed.
     public init(stage: Stage) {
-        talk = WatchTalk(stage.model, isOnCall: { stage.call.isOn || stage.call.isConnecting }, onChange: { stage.isTalkingOnWatch = $0 })
+        talk = WatchTalk(stage.model, isOnCall: { stage.call.isOn || stage.call.isConnecting || stage.model.isPracticing }, onChange: { stage.isTalkingOnWatch = $0 })
         super.init()
         last = store?.read()
         guard WCSession.isSupported() else { return }

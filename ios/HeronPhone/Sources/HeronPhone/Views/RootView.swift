@@ -1,6 +1,7 @@
 #if os(iOS)
 import HeronAvatar
 import HeronGlance
+import HeronPractice
 import HeronPush
 import LocalAuthentication
 import SwiftUI
@@ -19,6 +20,10 @@ public struct RootView: View {
 
     public init(stage: Stage, notifier: Notifier, keeper: GlanceKeeper) { (self.stage, self.notifier, self.keeper) = (stage, notifier, keeper) }
 
+    static func keepsScreenAwake(call: PhoneCall, practice: PracticeStore?) -> Bool {
+        !call.isInCar && (call.isOn || practice?.isVoice == true)
+    }
+
     private var model: PhoneModel { stage.model }
     private var call: PhoneCall { stage.call }
 
@@ -36,18 +41,21 @@ public struct RootView: View {
             notifier.onScreen = now == .active ? model.chosen : nil
             if now == .active { showAsked() }
         }
-        // Nobody touches the screen on a call, and the agent should stay in sight. In the car nobody should look.
-        .onChange(of: call.isOn) { _, on in UIApplication.running?.isIdleTimerDisabled = on && !call.isInCar }
+        .onChange(of: Self.keepsScreenAwake(call: call, practice: model.practice), initial: true) { _, awake in
+            UIApplication.running?.isIdleTimerDisabled = awake
+        }
         // Asked once there is a computer that has something to say.
         .task(id: model.pushRelay) { if model.pushRelay != nil { await notifier.turnOn() } }
         .onChange(of: notifier.token, initial: true) { _, token in model.pushToken = token }
         .onChange(of: notifier.tapped, initial: true) { _, target in
             guard let target else { return }
             notifier.tapped = nil
+            guard !model.isPracticing else { return model.problem = "End practice first, then open the notification again." }
             Task {
-                guard await model.open(target) else { return }
+                guard !model.isPracticing, await model.open(target), !model.isPracticing else { return }
                 if target.kind == .needs {
                     await model.refresh()
+                    guard !model.isPracticing else { return }
                     showsNeeds = true
                 } else if target.kind == .call || target.kind == .missed {
                     pickUp(await model.answer(target))
@@ -58,6 +66,7 @@ public struct RootView: View {
         .onChange(of: stage.wanted, initial: true) { _, agent in
             guard let agent else { return }
             stage.wanted = nil
+            guard !model.isPracticing else { return model.problem = "End practice first, then start a call." }
             // Without a computer the pairing screen is up, which is what is needed first.
             guard model.chosen != nil else { return }
             (page, showsNeeds, offersFace) = (nil, false, false)
@@ -74,6 +83,7 @@ public struct RootView: View {
         .onChange(of: model.glance) { keeper.keep(model) }
         .onChange(of: keeper.asked) { showAsked() }
         .onOpenURL { url in
+            guard !model.isPracticing else { return model.problem = "End practice first, then open this link again." }
             page = nil
             // A widget. Every other link is for pairing, which asks first.
             if GlanceLink.isNeeds(url) { return showNeeds() }
@@ -87,11 +97,11 @@ public struct RootView: View {
     private var isClear: Bool { !model.usesVoices && page == nil && !showsNeeds && !offersFace && offered == nil }
 
     /// Under a sheet the ringing could not be seen, so the notification does it there. Without notifications it waits behind.
-    private var showsRinging: Bool { !call.isOn && !call.isConnecting && !stage.isRinging && !model.asksAI && (isClear || notifier.token == nil) }
+    private var showsRinging: Bool { !model.isPracticing && !call.isOn && !call.isConnecting && !stage.isRinging && !model.asksAI && (isClear || notifier.token == nil) }
 
     /// The owner took a call: whoever called speaks first.
     private func pickUp(_ opening: Opening?) {
-        guard let opening else { return }
+        guard let opening, !model.isPracticing else { return }
         (page, showsNeeds, offersFace) = (nil, false, false)
         // A tapped notification can be faster than the screen, and a call that nobody sees is ended.
         stage.show(.phone)
@@ -108,6 +118,7 @@ public struct RootView: View {
         model.askedFor = need
         Task {
             await model.refresh()
+            guard !model.isPracticing else { return }
             page = nil
             showsNeeds = true
         }
@@ -115,7 +126,7 @@ public struct RootView: View {
 
     /// What the owner chose to answer here, on the Watch.
     private func showAsked() {
-        if phase == .active, let need = keeper.takeAsked() { showNeeds(first: need) }
+        if phase == .active, !model.isPracticing, let need = keeper.takeAsked() { showNeeds(first: need) }
     }
 
     /// Once for each computer, when nothing else is on screen.

@@ -121,6 +121,34 @@ fn said<T: std::fmt::Debug>(result: Result<T>) -> String {
 }
 
 #[test]
+fn practice_history_and_feedback_are_resealed_under_the_restoring_computers_key() {
+    use crate::practice::{self, Feedback, Line};
+
+    let old = home("");
+    let mut p = practice::set_up("pitch", "quill", "A ticket service", 10, 1234).unwrap();
+    p.lines = vec![
+        Line { you: false, text: "What do you offer?".into(), cut_in: false },
+        Line { you: true, text: "We help theatres sell tickets.".into(), cut_in: false },
+    ];
+    p.ended_at = Some(1260);
+    p.feedback = Some(Feedback { summary: "You gave a use case.".into(), good: vec![], better: vec![], next: "Name a result.".into() });
+    old.store().add_practice(&p).unwrap();
+    let file = backup(&old);
+    let new = home("");
+    let old_key = Config::database_key(&old.cfg.home).unwrap();
+    let new_key = Config::database_key(&new.cfg.home).unwrap();
+    assert_ne!(old_key, new_key);
+    prepare(&new.cfg, &file, PASSWORD).unwrap();
+    assert!(apply_pending(&new.cfg).unwrap().ok);
+    let restored = new.store();
+    assert_eq!(restored.practice(&p.id).unwrap(), Some(p.clone()));
+    let value = restored.kv_get(&format!("practice:{}", p.id)).unwrap();
+    assert!(!value.contains("theatres"));
+    assert!(crate::fieldcrypt::try_open(&new_key, &value).is_ok());
+    assert!(crate::fieldcrypt::try_open(&old_key, &value).is_err());
+}
+
+#[test]
 fn a_backup_moves_to_a_computer_with_another_key() {
     let (old, id) = old_computer();
     let file = backup(&old);
@@ -651,6 +679,7 @@ const MOVES: &[&str] = &[
     // About conversations and the work in them.
     "archived:", "pinned:", "calendar_link:", "tainted:", "opinion:", "words_outside:", "script_only:", "egress-gate:", "session_account:", "session_agent:", "session_covering:", "session_from:", "harness:", "check_result:", "verify:", "verify_pass:", "verify_work:", "habit_job:",
     "team:", "team_member:", "team_phone:", "team_resumes:", "waiting:", "run:", "runs:", "call:", "calls:", "meeting:", "meetings:", "conversations_expired_at",
+    "practice:",
     // What the owner made or chose.
     "followups:", "money:", "deny_rules", "deny_rules_last_good", "deny_rules_damaged", "paused", "onboarded", "named_agents", "model_accounts", "heron_look", "harness_heron", "office_room", "place", "visit", "lake_choices", "focus", "manner:", "show_learned", "asks_first:", "shared_jobs", "shared_job_values", "watch:", "spending_", "corrects:", "habits",
     // How far a job has read, and what was already said or counted.

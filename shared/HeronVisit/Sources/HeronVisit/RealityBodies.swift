@@ -184,6 +184,58 @@ enum RealityBodies {
         feet(root, wardrobe, gold: false)
     }
 
+    @MainActor
+    struct PracticeMouth {
+        let opening: ModelEntity
+        let lowerBeak: Entity?
+        let top: Float
+
+        func speak(_ level: Float) {
+            let radius: Float = 0.005 + 0.025 * level
+            opening.scale.y = radius
+            opening.position.y = top - radius
+            lowerBeak?.position.y = top - 2 * radius - 0.009
+        }
+    }
+
+    static func prepareSpeaker(_ figure: Entity, head: Entity) -> PracticeMouth? {
+        guard let skull = head.findEntity(named: "headMesh") else { return nil }
+        PracticePortrait.fit(figure, head: head, skull: skull)
+        let front = skull.visualBounds(relativeTo: head).max.z
+        let snout = head.findEntity(named: "snout")
+        let surface = snout?.visualBounds(relativeTo: head).max.z ?? front
+        if let snout {
+            let scaled = snout.visualBounds(relativeTo: head)
+            let nose = ball("nose", 0.024, SIMD3(1, 0.64, 0.52), SIMD3(0, scaled.center.y + 0.022, surface - 0.004), dark())
+            head.addChild(nose)
+        }
+        for side in ["L", "R"] {
+            guard let eye = head.findEntity(named: "eyeWhite" + side) else { continue }
+            let width: Float = snout == nil ? 0.033 : 0.028
+            let height = eye.visualBounds(relativeTo: head).max.y + 0.014
+            let brow = ball("brow" + side, 0.01, SIMD3(width / 0.01, 0.72, 0.9), SIMD3(eye.position.x, height, front - 0.034), paint(OfficeColor(0x452F35), .matte))
+            head.addChild(brow)
+        }
+        let upper = head.findEntity(named: "beakUpper")
+        let lower = upper?.clone(recursive: false)
+        if let upper, let lower {
+            upper.position.z = front + 0.01
+            upper.scale.x = 1.1
+            lower.name = "beakLower"
+            lower.scale = SIMD3(0.9, 0.3, 1.05)
+            lower.position.z = front
+            head.addChild(lower)
+        }
+        let width: Float = upper != nil ? 0.026 : (snout == nil ? 0.043 : 0.033)
+        let top: Float = upper != nil ? -0.075 : (snout?.position.y ?? -0.05)
+        let opening = ball("mouth", 1, SIMD3(width, 1, 0.015), SIMD3(0, top, surface - 0.003), paint(OfficeColor(0x441E29), .matte))
+        opening.addChild(ball("tongue", 1, SIMD3(0.65, 0.27, 0.31), SIMD3(0, -0.52, 0.72), paint(OfficeColor(0xDA7570), .matte)))
+        head.addChild(opening)
+        let mouth = PracticeMouth(opening: opening, lowerBeak: lower, top: top)
+        mouth.speak(0)
+        return mouth
+    }
+
     private static func face(_ head: Entity, _ skin: PhysicallyBasedMaterial) {
         head.addChild(ball("eyeWhiteL", 0.05, SIMD3(1, 1.08, 0.7), SIMD3(-0.07, 0.02, 0.16), creamEye()))
         head.addChild(ball("eyeWhiteR", 0.05, SIMD3(1, 1.08, 0.7), SIMD3(0.07, 0.02, 0.16), creamEye()))

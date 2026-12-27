@@ -125,13 +125,14 @@ struct CloneVoice: View {
     }
 
     private func record() {
+        guard !model.isPracticing else { return model.problem = "End practice first, then record your voice." }
         again = nil
         waits = true
         Task {
             do {
                 try await PhoneCall.microphone()
                 // It may have been closed while iOS asked.
-                guard !isGone else { return }
+                guard !isGone, !model.isPracticing else { waits = false; return }
                 try recorder.start { how in
                     if how == .full, case .reading(let reading, let page) = step { finish(reading, page) } else { cutShort() }
                 }

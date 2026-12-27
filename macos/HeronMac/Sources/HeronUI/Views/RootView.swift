@@ -100,11 +100,18 @@ struct MainView: View {
             .toolbar { toolbar }
         }
         .frame(minWidth: WindowMinimum.main.width, minHeight: WindowMinimum.main.height)
+        .disabled(model.practice.isActive)
+        .accessibilityHidden(model.practice.isActive)
         .overlay {
-            if showsCall { CallView(model: model).transition(.opacity) }
+            if model.practice.isActive {
+                PracticeView(model: model)
+                    .onDisappear { model.practice.suspend() }
+            } else if showsCall {
+                CallView(model: model).transition(.opacity)
+            }
         }
         .overlay {
-            if model.recap.isOpen { RecapView(model: model).transition(.opacity) }
+            if model.recap.isOpen && !model.practice.isActive { RecapView(model: model).transition(.opacity) }
         }
         .animation(reduceMotion ? Motion.crossfade : Motion.std, value: showsCall)
         .animation(reduceMotion ? Motion.crossfade : Motion.std, value: model.recap.isOpen)
@@ -351,6 +358,8 @@ struct DestinationView: View {
         case .evolution: EvolutionView(model: model)
         case .debugger: DebuggerView(model: model)
         case .calls: CallsView(model: model)
+        case .practice:
+            if !model.practice.isActive { PracticeView(model: model) }
         case .passwords: PasswordsView(model: model)
         case .plugins: PluginsView(model: model)
         }
@@ -595,27 +604,27 @@ public struct HeronCommands: Commands {
 
     public var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button("New Conversation") { model.newConversation() }.keyboardShortcut("n", modifiers: .command)
+            Button("New Conversation") { model.newConversation() }.keyboardShortcut("n", modifiers: .command).disabled(model.practice.isActive)
         }
         CommandGroup(before: .help) {
-            Button("Find Your Way Around") { model.showsWayAround = true }.disabled(model.showsSetup)
+            Button("Find Your Way Around") { model.showsWayAround = true }.disabled(model.showsSetup || model.practice.isActive)
         }
         CommandMenu("Go") {
             ForEach(Destination.allCases) { d in
-                destinationButton(d)
+                destinationButton(d).disabled(model.practice.isActive)
             }
             Divider()
-            Button("While You Were Away") { Task { await model.recap.openNow() } }
-            Button("Your Year with Heron") { model.recap.showsYear = true }
+            Button("While You Were Away") { Task { await model.recap.openNow() } }.disabled(model.practice.isActive)
+            Button("Your Year with Heron") { model.recap.showsYear = true }.disabled(model.practice.isActive)
         }
         CommandGroup(after: .toolbar) {
             Button(model.voice.microphoneIsOn ? "End Talk" : "Talk") { Task { await model.voice.toggle() } }
-                .keyboardShortcut(KeyEquivalent(Character(TalkHotKey.key)), modifiers: [.control, .option])
+                .keyboardShortcut(KeyEquivalent(Character(TalkHotKey.key)), modifiers: [.control, .option]).disabled(model.practice.isActive)
             Button(model.call.isOn ? "Hang Up" : "Call \(model.chat.selectedAgentName)") {
                 if model.call.isOn { model.call.hangUp() } else { Task { await model.startCall() } }
             }
             .keyboardShortcut("c", modifiers: [.command, .shift])
-            .disabled(model.call.isConnecting)
+            .disabled(model.call.isConnecting || model.practice.isActive)
             Button("Larger Text") { model.preferences.textSize = model.preferences.textSize.larger() }
                 .keyboardShortcut("+", modifiers: .command)
             Button("Smaller Text") { model.preferences.textSize = model.preferences.textSize.smaller() }

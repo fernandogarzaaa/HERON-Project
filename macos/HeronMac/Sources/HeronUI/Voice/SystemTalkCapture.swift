@@ -43,7 +43,7 @@ public final class SystemTalkCapture: TalkCapture, @unchecked Sendable {
         // One listener at a time: whatever was open closes first.
         if lock.withLock({ self.ears }) != nil { stop() }
         let ears = CallEars(recognizer: recognizer, onWords: onWords, onUtterance: onUtterance, onProblem: onProblem)
-        let engine = try openMicrophone { ears.hear($0) }
+        let engine = try openMicrophone(onProblem: onProblem) { ears.hear($0) }
         ears.open()
         lock.withLock {
             self.engine = engine
@@ -56,9 +56,10 @@ public final class SystemTalkCapture: TalkCapture, @unchecked Sendable {
     public func setMuted(_ on: Bool) { lock.withLock { ears }?.setMuted(on) }
 
     /// The microphone, on the engine Heron speaks on when there is one. Returns the engine that was opened just for it.
-    private func openMicrophone(_ deliver: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws -> AVAudioEngine? {
+    private func openMicrophone(onProblem: @escaping @Sendable (String) -> Void,
+                                _ deliver: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws -> AVAudioEngine? {
         if let shared {
-            try shared.startCapture(deliver)
+            try shared.startCapture(session: .init(handler: deliver, onProblem: onProblem))
             return nil
         }
         try SystemSideEffects.refuse("the microphone")

@@ -309,6 +309,7 @@ fn router(st: Arc<super::ServerState>) -> Router {
         .route("/voice/speak", get(super::voice::voice_speak))
         .merge(super::clones::routes())
         .merge(super::voice::pack_routes())
+        .merge(super::practice::routes())
         .route("/voice/utterance", post(utterance))
         .route("/ring", get(super::owner_call::ringing))
         .route("/ring/{id}", post(super::owner_call::end_at_phone))

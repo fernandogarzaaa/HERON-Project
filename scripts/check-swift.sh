@@ -29,6 +29,7 @@ test_package shared/HeronAvatar HeronAvatarTests
 test_package shared/HeronLake HeronLakeTests
 test_package shared/HeronPlaces HeronPlacesTests
 test_package shared/HeronVisit HeronVisitTests
+test_package shared/HeronPractice HeronPracticeTests
 swift build --package-path macos/HeronMac --product Heron
 test_package macos/HeronMac HeronCoreTests HeronUITests
 test_package ios/HeronPhone HeronPhoneTests

@@ -7,6 +7,7 @@ mod calls;
 mod team;
 mod looks;
 mod office;
+mod practice;
 mod opinions;
 mod auth;
 mod chat;
@@ -247,6 +248,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(looks::routes())
         .merge(visit::routes())
         .merge(office::routes())
+        .merge(practice::routes())
         .merge(schedules::routes())
         .merge(recap::routes())
         .merge(if crate::webhook::offered() { schedules::hook_routes() } else { Router::new() })

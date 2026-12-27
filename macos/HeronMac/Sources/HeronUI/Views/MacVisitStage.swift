@@ -12,13 +12,14 @@ struct MacVisitStage: NSViewRepresentable {
     let still: Bool
     var feedTick = 0
     var treat: VisitTreat?
+    var practiceVoice: (() -> Float)? = nil
 
     func makeNSView(context: Context) -> MacVisitCanvas {
-        MacVisitCanvas(visit: visit, wardrobe: wardrobe, still: still)
+        MacVisitCanvas(visit: visit, wardrobe: wardrobe, still: still, practiceVoice: practiceVoice)
     }
 
     func updateNSView(_ view: MacVisitCanvas, context: Context) {
-        view.show(visit: visit, wardrobe: wardrobe, still: still)
+        view.show(visit: visit, wardrobe: wardrobe, still: still, practiceVoice: practiceVoice)
         view.serve(treat: treat, tick: feedTick)
     }
 }
@@ -38,8 +39,9 @@ final class MacVisitCanvas: NSView {
     private var sparkles: [(entity: ModelEntity, age: Float)] = []
     private var snackAge: Float = 0
 
-    init(visit: VisitPlace, wardrobe: StageWardrobe, still: Bool) {
+    init(visit: VisitPlace, wardrobe: StageWardrobe, still: Bool, practiceVoice: (() -> Float)? = nil) {
         super.init(frame: .zero)
+        acting.practiceVoice = practiceVoice
         (self.visit, self.wardrobe, self.still) = (visit, wardrobe, still)
         view.translatesAutoresizingMaskIntoConstraints = false
         addSubview(view)
@@ -65,8 +67,10 @@ final class MacVisitCanvas: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("MacVisitCanvas is made in code") }
 
-    func show(visit: VisitPlace, wardrobe: StageWardrobe, still: Bool) {
+    func show(visit: VisitPlace, wardrobe: StageWardrobe, still: Bool, practiceVoice: (() -> Float)? = nil) {
         let changed = visit != self.visit || wardrobe != self.wardrobe
+            || (practiceVoice == nil) != (acting.practiceVoice == nil)
+        acting.practiceVoice = practiceVoice
         (self.visit, self.wardrobe, self.still) = (visit, wardrobe, still)
         acting.still = still
         if changed { rebuild() }
@@ -125,7 +129,11 @@ final class MacVisitCanvas: NSView {
         case .lake:
             break
         case .office:
-            root.addChild(RealityOffice.room(style: visit.id, night: false))
+            if acting.practiceVoice != nil {
+                root.addChild(RealityOffice.rehearsal())
+            } else {
+                root.addChild(RealityOffice.room(style: visit.id, night: false))
+            }
         case .outdoor:
             if let floor = VisitCatalog.outdoor(visit.id) { root.addChild(RealityOutdoors.floor(floor, night: false)) }
         }
@@ -136,8 +144,14 @@ final class MacVisitCanvas: NSView {
         acting.still = still
         camera = PerspectiveCamera()
         root.addChild(camera)
-        let shot = VisitLighting.camera(visit: visit.usesReality ? visit : VisitPlace(kind: .office, id: "lakeside"), typing: false, sheet: false, closeUp: false)
+        let shot = acting.practiceCamera ?? VisitLighting.camera(
+            visit: visit.usesReality ? visit : VisitPlace(kind: .office, id: "lakeside"),
+            typing: false, sheet: false, closeUp: false
+        )
         camera.look(at: shot.aim, from: shot.eye, relativeTo: nil)
+        if let portrait = acting.practiceCamera, let lens = camera as? PerspectiveCamera {
+            lens.camera.fieldOfViewInDegrees = portrait.fov
+        }
     }
 
     private func sparkle() {

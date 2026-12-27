@@ -1,5 +1,6 @@
 import HeronInspector
 import Foundation
+import HeronPractice
 
 /// The app's runtime client: `URLSession` over the core's loopback API, with the `x-heron-token` header on
 /// every request (heron-v1.md §3 and §4). One instance talks to one core process (one endpoint); see
@@ -61,6 +62,18 @@ public final class CoreClient: CoreClientProtocol, Sendable {
             message.httpBody = body
         }
         let (data, response) = try await transport(message)
+        guard (200..<300).contains(response.statusCode) else { throw Self.error(status: response.statusCode, body: data) }
+        return data
+    }
+
+    public func practice(_ request: PracticeRequest) async throws -> Data {
+        let wire = try request.wire
+        var http = try urlRequest(wire.method, wire.path, timeout: request.timeout)
+        if let body = wire.body {
+            http.httpBody = body
+            http.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        let (data, response) = try await transport(http)
         guard (200..<300).contains(response.statusCode) else { throw Self.error(status: response.statusCode, body: data) }
         return data
     }

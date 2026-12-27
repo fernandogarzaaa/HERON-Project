@@ -18,13 +18,20 @@ struct RealityVisitStage: UIViewRepresentable {
     var feedTick = 0
     var treat: VisitTreat?
     var tapped: () -> Void = {}
+    var practiceVoice: (() -> Float)? = nil
 
     func makeUIView(context: Context) -> RealityVisitCanvas {
-        RealityVisitCanvas(visit: visit, wardrobe: wardrobe, night: night, still: still, typing: typing, sheet: sheet, tapped: tapped)
+        RealityVisitCanvas(
+            visit: visit, wardrobe: wardrobe, night: night, still: still, typing: typing,
+            sheet: sheet, tapped: tapped, practiceVoice: practiceVoice
+        )
     }
 
     func updateUIView(_ view: RealityVisitCanvas, context: Context) {
-        view.show(visit: visit, wardrobe: wardrobe, night: night, still: still, typing: typing, sheet: sheet)
+        view.show(
+            visit: visit, wardrobe: wardrobe, night: night, still: still, typing: typing,
+            sheet: sheet, practiceVoice: practiceVoice
+        )
         view.serve(treat: treat, tick: feedTick)
         view.tapped = tapped
     }
@@ -54,9 +61,13 @@ final class RealityVisitCanvas: UIView {
     private var snack: Entity?
     private var sparkles: [(entity: ModelEntity, age: Float)] = []
 
-    init(visit: VisitPlace, wardrobe: StageWardrobe, night: Bool, still: Bool, typing: Bool, sheet: Bool, tapped: @escaping () -> Void) {
+    init(
+        visit: VisitPlace, wardrobe: StageWardrobe, night: Bool, still: Bool, typing: Bool,
+        sheet: Bool, tapped: @escaping () -> Void, practiceVoice: (() -> Float)? = nil
+    ) {
         self.tapped = tapped
         super.init(frame: .zero)
+        acting.practiceVoice = practiceVoice
         (self.visit, self.wardrobe, self.night, self.still, self.typing, self.sheet) = (visit, wardrobe, night, still, typing, sheet)
         view.translatesAutoresizingMaskIntoConstraints = false
         addSubview(view)
@@ -82,15 +93,20 @@ final class RealityVisitCanvas: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("RealityVisitCanvas is made in code") }
 
-    func show(visit: VisitPlace, wardrobe: StageWardrobe, night: Bool, still: Bool, typing: Bool, sheet: Bool) {
+    func show(
+        visit: VisitPlace, wardrobe: StageWardrobe, night: Bool, still: Bool, typing: Bool,
+        sheet: Bool, practiceVoice: (() -> Float)? = nil
+    ) {
         let changed = visit != self.visit || wardrobe != self.wardrobe || night != self.night
+            || (practiceVoice == nil) != (acting.practiceVoice == nil)
+        acting.practiceVoice = practiceVoice
         let framed = typing != self.typing || sheet != self.sheet
         let dressed = wardrobe != self.wardrobe
         (self.visit, self.wardrobe, self.night, self.still, self.typing, self.sheet) = (visit, wardrobe, night, still, typing, sheet)
         acting.typing = typing
         acting.still = still
         if changed { rebuild() }
-        if dressed { acting.celebrate(); burst() }
+        if dressed, practiceVoice == nil { acting.celebrate(); burst() }
         if framed { /* camera eases in tick */ }
         figure.components[BreathingComponent.self] = still ? nil : BreathingComponent()
     }
@@ -118,7 +134,11 @@ final class RealityVisitCanvas: UIView {
         case .lake:
             break
         case .office:
-            root.addChild(RealityOffice.room(style: visit.id, night: night))
+            if acting.practiceVoice != nil {
+                root.addChild(RealityOffice.rehearsal())
+            } else {
+                root.addChild(RealityOffice.room(style: visit.id, night: night))
+            }
         case .outdoor:
             if let floor = VisitCatalog.outdoor(visit.id) { root.addChild(RealityOutdoors.floor(floor, night: night)) }
         }
@@ -137,8 +157,9 @@ final class RealityVisitCanvas: UIView {
     }
 
     private func tick(_ dt: Float) {
+        if still, acting.practiceCamera != nil { return }
         acting.tick(dt: dt)
-        let target = VisitLighting.camera(visit: visit, typing: typing, sheet: sheet, closeUp: closeUp)
+        let target = acting.practiceCamera ?? VisitLighting.camera(visit: visit, typing: typing, sheet: sheet, closeUp: closeUp)
         let k = min(1, dt * 4.2)
         eye += (target.eye - eye) * k
         aim += (target.aim - aim) * k
@@ -201,9 +222,10 @@ final class RealityVisitCanvas: UIView {
     }
 
     private func snapCamera() {
-        let target = VisitLighting.camera(visit: visit, typing: typing, sheet: sheet, closeUp: closeUp)
+        let target = acting.practiceCamera ?? VisitLighting.camera(visit: visit, typing: typing, sheet: sheet, closeUp: closeUp)
         (eye, aim) = (target.eye, target.aim)
         camera.look(at: aim, from: eye, relativeTo: nil)
+        if let lens = camera as? PerspectiveCamera { lens.camera.fieldOfViewInDegrees = target.fov }
     }
 
     private func addMotes() {
@@ -229,6 +251,10 @@ final class RealityVisitCanvas: UIView {
     }
 
     @objc private func onTap(_ gesture: UITapGestureRecognizer) {
+        if acting.practiceCamera != nil {
+            tapped()
+            return
+        }
         let point = gesture.location(in: view)
         let nx = Float(point.x / max(view.bounds.width, 1) * 2 - 1)
         let ny = Float(1 - point.y / max(view.bounds.height, 1) * 2)

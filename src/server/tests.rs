@@ -21,6 +21,7 @@ use super::voice::MAX_SPEAK_CHARS;
     mod files;
     mod artifacts;
     mod plugins;
+    mod practice;
     mod self_evolution;
 
     #[test]

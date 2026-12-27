@@ -16,6 +16,7 @@ final class VoiceSample {
         let same = now == voice
         stop()
         guard !same else { return }
+        guard !model.isPracticing else { return model.problem = "End practice first, then listen to a voice." }
         (now, isLoading) = (voice, true)
         // One for each sample, so that ending an old one never ends the next.
         let sound = CallSound()
@@ -25,18 +26,21 @@ final class VoiceSample {
             defer { sound.close() }
             if voice.isPersonal {
                 guard !Task.isCancelled else { return }
+                guard !model.isPracticing else { return stop() }
                 isLoading = false
                 try? await sound.open(hear: nil, lost: lost)
                 guard !Task.isCancelled else { return }
+                guard !model.isPracticing else { return stop() }
                 await personal.say(DemoVoices.sample, voice.id)
             } else {
                 let data = await model.sample(voice)
                 guard !Task.isCancelled else { return }
+                guard !model.isPracticing else { return stop() }
                 isLoading = false
                 if let data {
                     do {
                         try await sound.open(hear: nil, lost: lost)
-                        if !Task.isCancelled { await sound.play(Spoken.samples(data)) }
+                        if !Task.isCancelled, !model.isPracticing { await sound.play(Spoken.samples(data)) }
                     } catch { model.problem = "The sound could not be played. Try again." }
                 }
             }
