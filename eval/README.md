@@ -20,6 +20,8 @@ a few bash scripts.
 | `genesis.yaml`, `genesis_verifier.py` | The evaluator audit spec and the grader it audits. |
 | `containment/discover-dirs.sh` | Owner-run helper that finds a CLI's config folders (for U2c). |
 | `tests/` | `python3 -I -m unittest discover -s eval/tests -t eval` |
+| `calibrate.py` | Judge calibration against human labels: agreement, precision, recall, Cohen's kappa |
+| `diff_eval.py` | Baseline-vs-candidate regression diff for a structured eval run or a schema-1 summary |
 
 ## Running the tasks
 

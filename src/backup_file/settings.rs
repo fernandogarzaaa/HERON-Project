@@ -257,6 +257,7 @@ mod tests {
         "agent.proactive", "agent.proactive_allow", "agent.proactive_sources", "agent.egress", "agent.egress_allow", "agent.deny_local_ports", "agent.work_folders", "agent.ask_outside_sandbox", "agent.local_reviewer", "agent.wake_word",
         "agent.run_snapshots", "agent.agent_link", "agent.link_owner_verdict", "agent.espeak_path",
         "permissions.mode", "permissions.daemon_mode", "permissions.allow", "permissions.unrestricted", "server.*", "mcp.trusted", "telegram.*", "computer.*", "evolution.*", "inherit.*",
+        "trace.otlp_endpoint",
     ];
 
     #[test]
@@ -292,6 +293,13 @@ mod tests {
     }
 
     #[test]
+    fn a_trace_export_address_does_not_move_with_a_backup() {
+        let all: Table = toml::from_str("[trace]\notlp_endpoint = \"http://127.0.0.1:4318/v1/traces\"\n").unwrap();
+        let carried = to_carry(&all);
+        assert!(carried.get("trace").is_none(), "{carried:?}");
+    }
+
+    #[test]
     fn every_setting_either_moves_or_stays_on_purpose() {
         let mut all = Config::default();
         // Left out of the file while they are the default.
@@ -301,6 +309,7 @@ mod tests {
         all.evolution.auto_draft = false;
         all.inherit.enabled = true;
         all.axiom.enabled = false;
+        all.trace.otlp_endpoint = "http://127.0.0.1:4318/v1/traces".into();
         all.sources.email = Some(Default::default());
         let Value::Table(all) = Value::try_from(&all).unwrap() else { panic!() };
         for (section, part) in &all {

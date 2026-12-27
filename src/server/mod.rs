@@ -50,6 +50,7 @@ mod providers;
 mod watchers;
 mod passwords;
 mod vm;
+mod debug;
 
 #[cfg(test)]
 pub(crate) use settings::save_settings;
@@ -260,6 +261,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(oauth::routes())
         .merge(providers::routes())
         .merge(vm::routes())
+        .merge(debug::routes())
         .merge(organism::routes())
         .merge(evolution::routes())
         .merge(inherit::routes())
