@@ -26,7 +26,7 @@ pub(super) async fn describe(State(st): S, Json(b): Json<Value>) -> ApiResult {
     let words = words(&b)?;
     let now = b.get("draft").filter(|d| !d.is_null()).map(draft).transpose()?;
     let model = describer(&st)?;
-    let mut taken = vec!["Heron".to_string()];
+    let mut taken = vec![crate::agents::main_agent_name(&st.app.store)];
     taken.extend(crate::agents::list(&st.app.store)?.into_iter().map(|a| a.name));
     let made = answered(true, new_bot::describe(&*st.app.llm, &model, now.as_ref(), words, &taken)).await?;
     count(&st, &made.usage);
@@ -221,6 +221,15 @@ mod tests {
         assert_eq!(phone.send("POST", "/team/bots/describe", json!({"words": ""})).await.status(), 400);
         phone.json("POST", "/team/bots", next["draft"].clone()).await;
         assert_eq!(crate::agents::list(&mac.st.app.store).unwrap()[0].name, "Max");
+    }
+
+    #[tokio::test]
+    async fn a_described_bot_does_not_take_the_main_bots_chosen_name() {
+        let answers = vec![Message::assistant(r#"{"name": "Wren", "title": "Helper", "personality": "Calm.", "expertise": ["notes"], "look": {"body": "fox"}, "note": ""}"#)];
+        let mac = mac(answers, |c| c.agent.name = "Wren".into()).await;
+        let phone = mac.pair().await;
+        let draft = phone.json("POST", "/team/bots/describe", json!({"words": "call it Wren"})).await;
+        assert_eq!(draft["draft"]["name"].as_str(), Some("Wren 2"), "the main bot's chosen name is taken");
     }
 
     /// With no answer scripted the model fails, as a provider with a refused key does.

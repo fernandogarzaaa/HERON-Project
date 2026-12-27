@@ -15,8 +15,10 @@ pub(super) async fn get_state(State(st): super::S) -> super::ApiResult {
     let unread = st.app.store.inbox(true, 100)?.len();
     let usage = st.app.usage.lock().unwrap().clone();
     let cred = crate::llm::model_credential(&cfg);
+    let unrestricted = st.app.unrestricted_status();
     Ok(Json(json!({
-        "name": cfg.agent.name, "version": env!("CARGO_PKG_VERSION"), "model": cfg.llm.model, "model_label": model_label(&cfg), "mode": st.app.policy.mode().name(), "unrestricted": st.app.policy.unrestricted(),
+        "name": cfg.agent.name, "version": env!("CARGO_PKG_VERSION"), "model": cfg.llm.model, "model_label": model_label(&cfg), "mode": st.app.policy.mode().name(), "unrestricted": unrestricted["active"],
+        "unrestricted_mode": unrestricted,
         "workspace": st.app.workspace.display().to_string(), "has_key": cred.http_key, "model_ready": cred.model_ready, "provider": cfg.llm.provider, "demo": crate::llm::is_demo(&cfg),
         "memories": st.app.store.memory_count(), "unread": unread, "paused": st.app.paused(), "waiting": st.app.store.pending_approvals()?.len(), "onboarded": st.app.store.kv_get("onboarded").is_some(), "suggestions": st.app.store.list_suggestions(true, 50)?.len() + st.app.store.list_cards(true, 100)?.len(), "mcp": st.app.mcp_status, "usage": usage,
         "tools": st.app.tools.names().len(), "os": std::env::consts::OS, "sandbox": crate::sandbox::active(&cfg).name(),
@@ -70,7 +72,9 @@ pub(super) async fn get_settings(State(st): super::S) -> super::ApiResult {
     for (key, value) in [("call_morning", json!(cfg.agent.call_morning)), ("call_morning_at", json!(cfg.agent.call_morning_at)), ("call_weekends", json!(cfg.agent.call_weekends)), ("call_waiting", json!(cfg.agent.call_waiting)), ("call_mail", json!(cfg.agent.call_mail))] {
         settings[key] = value;
     }
-    settings["unrestricted"] = json!(st.app.policy.unrestricted());
+    let unrestricted = st.app.unrestricted_status();
+    settings["unrestricted"] = unrestricted["active"].clone();
+    settings["unrestricted_mode"] = unrestricted;
     settings["work_folders"] = json!(cfg.agent.work_folders);
     settings["ask_outside_sandbox"] = json!(cfg.agent.ask_outside_sandbox);
     settings["switch_accounts"] = json!(cfg.llm.switch_accounts);
@@ -494,7 +498,7 @@ pub(super) async fn set_mode(State(st): super::S, Json(b): Json<ModeBody>) -> su
     // user's explicit choice, so it is written even when `--mode` already set the same mode, and
     // made live under the save's lock.
     st.app.set_mode(mode)?;
-    Ok(Json(json!({"mode": st.app.policy.mode().name(), "unrestricted": st.app.policy.unrestricted()})))
+    Ok(Json(json!({"mode": st.app.policy.mode().name(), "unrestricted": st.app.policy.unrestricted(), "unrestricted_mode": st.app.unrestricted_status()})))
 }
 
 #[derive(Deserialize)]
@@ -515,7 +519,7 @@ pub(super) async fn set_unrestricted(State(st): super::S, peer: Option<axum::Ext
         return Err(super::bad("Unrestricted mode is turned on in Settings › Permissions, after reading what it does."));
     }
     st.app.set_unrestricted(b.on)?;
-    Ok(Json(json!({"mode": st.app.policy.mode().name(), "unrestricted": st.app.policy.unrestricted()})))
+    Ok(Json(json!({"mode": st.app.policy.mode().name(), "unrestricted": st.app.policy.unrestricted(), "unrestricted_mode": st.app.unrestricted_status()})))
 }
 
 /// The work folders of a settings request: each a folder that exists and that Heron may open.

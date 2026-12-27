@@ -1,49 +1,70 @@
-# Agent debugger, traces and evals
+# Inspect a run or an eval
 
-Heron records each run as a local trace: model calls, tool calls, policy and taint decisions, latency and token use. The traces stay on this computer. Nothing is sent to a collector unless you set an export address.
+Open **Debugger** in the Mac sidebar. On a paired iPhone, open **Settings → Heron on your Mac → Agent debugger**. The Mac keeps the recordings. Choosing another computer on the phone clears the open inspector.
 
-## Inspect a run
+## Follow a run
 
-The local API (same token as the rest of Heron) is read-only for traces:
+1. In **Runs**, search by title or ID, or filter by status. Select a run.
+2. **Steps** shows the decisions, model calls and tools in order. Select a step to see its recorded details. The phone shows short model names, tools and outcomes. Open the Mac inspector for tool arguments, output previews and detailed errors. **Spans** shows how the calls fit together and how long each took. A taint marker means the run handled outside content.
+3. Open **Compare runs** and choose a different baseline. Read the two columns in call order. The comparison shows the model, provider, routing reason, tool names, elapsed time and verification result. When another model or provider answers, the request appears above the answer. Repeated calls have separate rows. Older runs can lack a routing reason or a verification result. Those fields say **Not recorded**.
+4. Choose **Replay** to walk the saved steps. Replay makes no model call, repeats no action and creates no run.
 
-| Request | What it returns |
+Use **Snapshot** for the recorded steps and spans or **OTLP** for an OpenTelemetry viewer. The debugger filters credentials, but a preview can still contain personal text. Review files before sharing them.
+
+## Check a judge
+
+Open **Evals** and select a saved result. Compare it with an earlier eval to find items that started passing or failing. Each item needs a unique ID. If an ID contains a credential, replace it with a short label before scoring the examples again. **Replay saved scores** steps through the recorded items, scores, reasons and times in order.
+
+In **Judge calibration**, label reviewed items Pass or Fail and leave the rest on Skip. Choose **Use these labels** to copy those choices into the editor. You can also paste a set of labels directly.
+
+```json
+[
+  {"item_id": "one", "human": true, "judge": true},
+  {"item_id": "two", "human": false, "judge": true}
+]
+```
+
+Choose **Calculate agreement**. Here the judge passed both examples and the human passed one. The second example is a false positive. An undefined rate means the sample has no examples of the kind needed to calculate it. **Export report** saves the metrics, advice and disagreement labels as JSON. It leaves out the original model output and critiques.
+
+## Local commands and API
+
+```sh
+heron eval --spec spec.json
+heron eval --diff baseline.json candidate.json
+heron eval --calibrate labels.json
+```
+
+The first command scores recorded outputs using exact match, contains, regex or latency. Run it on the computer that keeps your evals. Running `heron eval` without these options still measures memory retrieval.
+
+The Mac API requires its local token. The iPhone uses its separate paired connection. The following inspection routes are available on both. Supply each baseline as a URL-encoded query value.
+
+| Request | Result |
 |---|---|
 | `GET /api/debug/runs` | Recent runs, newest first |
-| `GET /api/debug/runs/{id}` | The full run record |
-| `GET /api/debug/runs/{id}/spans` | The span tree |
+| `GET /api/debug/runs/{id}` | Run with steps and spans |
+| `GET /api/debug/runs/{id}/spans` | Span tree |
 | `GET /api/debug/runs/{id}/steps` | Ordered steps |
 | `GET /api/debug/runs/{id}/steps/{step_id}` | One step |
-| `GET /api/debug/runs/{id}/snapshot` | A replayable snapshot |
-| `GET /api/debug/runs/{id}/replay` | The snapshot walked in order, without running tools again |
-| `GET /api/traces/{id}/otlp` | The same run as OTLP/JSON |
+| `GET /api/debug/runs/{id}/snapshot` | Recorded snapshot |
+| `GET /api/debug/runs/{id}/replay` | Recorded steps in order |
+| `GET /api/debug/runs/{id}/diff?baseline={other}` | Two runs without tool arguments or replies |
+| `GET /api/traces/{id}/otlp` | OTLP JSON |
+| `GET /api/evals`, `GET /api/evals/{id}` | Saved evals and item scores |
+| `GET /api/evals/{id}/replay` | Recorded item results in order |
+| `GET /api/evals/{id}/diff?baseline={other}` | Regressions, improvements and unchanged items |
+| `POST /api/evals/calibrate` | Agreement on supplied labels, without saving an eval |
 
-A paired phone cannot call these routes.
-
-Secrets, tokens and passwords are removed before a step is stored or exported.
+Creating a new eval with `POST /api/evals/run` and comparing uploaded summaries with `POST /api/evals/diff-summaries` require the local API.
 
 ## OpenTelemetry
 
-Spans use the GenAI names: `invoke_agent` for the run, `chat` for a model call, `execute_tool` for a tool, `guardrail` for a policy decision. Token counts are `gen_ai.usage.input_tokens` and `gen_ai.usage.output_tokens`.
+Spans use `invoke_agent` for the run, `chat` for model calls, `execute_tool` for tool calls and `guardrail` for policy decisions. Token counts use `gen_ai.usage.input_tokens` and `gen_ai.usage.output_tokens`.
 
-Export is off. To send finished traces to a collector on this computer or your network:
+Automatic export is off by default. To send finished traces to a collector you control, set `HERON_OTLP_ENDPOINT` or add an endpoint to the configuration.
 
 ```toml
 [trace]
 otlp_endpoint = "http://127.0.0.1:4318/v1/traces"
 ```
 
-or `HERON_OTLP_ENDPOINT`. Leave both empty and Heron makes no export call.
-
-## Evals
-
-`heron eval` still measures memory retrieval. Also:
-
-```bash
-heron eval --spec spec.json
-heron eval --diff baseline.json candidate.json
-heron eval --calibrate labels.json
-```
-
-`--spec` scores recorded outputs (exact match, contains, regex, latency). It does not call a model. `--diff` reports items that passed before and fail now. `--calibrate` reports agreement, precision, recall and Cohen's kappa against human labels.
-
-The same reports are available at `POST /api/evals/run`, `GET /api/evals/{id}/diff?baseline=`, and `POST /api/evals/calibrate`. Python helpers: `eval/calibrate.py` and `eval/diff_eval.py`.
+AI use runs on your own provider account. No credits are included.

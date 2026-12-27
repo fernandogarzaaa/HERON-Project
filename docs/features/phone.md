@@ -12,7 +12,7 @@ On the phone you can:
 - see every job in one list, pause one or run it now,
 - set your quiet hours, and have Heron ask you first about more things.
 - let Heron use your calendar, reminders, contacts and location, each only if you switch it on.
-- see a red notice while unrestricted mode is on at the Mac. Turning it off stays on the Mac.
+- see a red notice while unrestricted mode is on at the Mac, including how long it has left when the computer says. Turning it off stays on the Mac.
 
 ## The lake
 
@@ -26,6 +26,10 @@ what it is really doing: at work, waiting for you, or at rest. Tap one to see it
   A look is the same at the Mac.
 - Allowing or refusing something earns nothing, and a day without jobs loses nothing.
 - Vibration can be switched off in Settings, and with Reduce Motion the lake is calm.
+
+## Agent debugger
+
+In **Settings → Heron on your Mac → Agent debugger**, inspect the paired computer's recorded runs and evals. Compare two runs, replay saved steps or scores, or check the judge against your labels. Replay never repeats a tool call. See [the debugger guide](agent-debugger.md) for exports and calibration.
 
 ## Little pages
 
@@ -402,3 +406,5 @@ Before an upload to Apple, go through [app-review.md](../app-review.md).
 The name people see is `APP_NAME` in `ios/Heron/Signing.xcconfig`.
 
 Not there yet: writing in team chats from the phone.
+
+AI use runs on your own provider account. No credits are included.

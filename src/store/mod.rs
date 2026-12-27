@@ -29,6 +29,32 @@ pub use intelligence::{all_satisfied, Immutable, TaskBusy};
 
 pub use migrations::SCHEMA_VERSION;
 pub use pool::{backup_dir, damaged_database_guidance};
+
+/// `PRAGMA user_version` of the database at `path`, read without opening it as Heron does (no
+/// upgrade, nothing written). `None` when there is no database.
+pub fn peek_user_version(path: &Path) -> Result<Option<i64>> {
+    Store::peek(path, |conn| conn.query_row("PRAGMA user_version", [], |r| r.get(0)))
+}
+
+/// The newest pre-upgrade copy of `db` taken from format `from_version`, if one is in the backups
+/// folder. Looks for `heron-before-upgrade-from-v{from_version}-*.db`, the name [`Store::open`]
+/// uses, and for `heron-pre-upgrade-v{from_version}-*.db`.
+pub fn find_pre_upgrade_snapshot(db: &Path, from_version: i64) -> Option<PathBuf> {
+    let dir = backup_dir(db);
+    let prefixes = [format!("heron-before-upgrade-from-v{from_version}-"), format!("heron-pre-upgrade-v{from_version}-")];
+    let mut copies: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(&dir)
+        .ok()?
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            name.ends_with(".db") && prefixes.iter().any(|prefix| name.starts_with(prefix))
+        })
+        .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
+        .collect();
+    copies.sort();
+    copies.into_iter().rev().map(|(_, path)| path).find(|path| peek_user_version(path).ok().flatten() == Some(from_version))
+}
+
 pub use messages::{SessionFlag, SessionInfo};
 pub use memory::{ForgottenMemory, MemoryItem};
 pub use tasks::Task;

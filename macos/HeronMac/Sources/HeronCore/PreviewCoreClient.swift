@@ -1,3 +1,4 @@
+import HeronInspector
 import Foundation
 
 /// One `setSandbox` call the preview client saw (a test hook).
@@ -661,7 +662,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         switch request {
         case .listRuns: return Data(#"{"runs":[]}"#.utf8)
         case .listEvals: return Data(#"{"evals":[]}"#.utf8)
-        case .run, .spans, .steps, .step, .snapshot, .replay, .otlp, .eval, .evalDiff:
+        case .run, .spans, .steps, .step, .snapshot, .replay, .otlp, .eval, .evalDiff, .runDiff, .evalReplay, .calibrate:
             throw CoreError.failed("The preview keeps no debugger traces.")
         }
     }

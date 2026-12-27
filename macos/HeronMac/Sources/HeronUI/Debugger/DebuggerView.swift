@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronInspector
 import AppKit
 import HeronCore
 
@@ -23,7 +24,6 @@ struct DebuggerView: View {
                 }
             }
         }
-        .task { await store.load() }
     }
 
     private var toolbar: some View {
@@ -44,7 +44,7 @@ struct DebuggerView: View {
 
     @ViewBuilder private var runsPane: some View {
         if store.showsEmptyRuns {
-            Text("No recorded runs yet. When Heron finishes a turn, the redacted trace shows up here.")
+            Text(store.runs.isEmpty ? "No recorded runs yet. When \(model.agentName) finishes a turn, its trace will appear here." : "No runs match these filters.")
                 .font(HeronFont.callout).foregroundStyle(theme.ink3)
         }
         HSplit(leading: { runList }, trailing: { runInspector })
@@ -67,6 +67,7 @@ struct DebuggerView: View {
             VStack(alignment: .leading, spacing: Spacing.s4) {
                 DebuggerRunHeader(run: run)
                 DebuggerExportBar(store: store)
+                DebuggerComparisonView(store: store)
                 Picker("Inspector", selection: Bindable(store).inspectorPane) {
                     ForEach(DebuggerInspectorPane.allCases) { pane in
                         Text(pane.title).tag(pane)
@@ -81,6 +82,8 @@ struct DebuggerView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .topLeading)
+        } else if store.runState == .loading {
+            ProgressView("Opening run…")
         } else if store.selectedRunId != nil {
             Text("This run could not be opened.").font(HeronFont.callout).foregroundStyle(theme.ink3)
         } else if !store.filteredRuns.isEmpty {
@@ -90,10 +93,15 @@ struct DebuggerView: View {
 
     @ViewBuilder private var evalsPane: some View {
         if store.showsEmptyEvals {
-            Text("No eval runs yet. Score a spec with heron eval --spec, then inspect the report here.")
+            Text(store.evals.isEmpty ? "No eval runs yet. Score a spec with heron eval --spec, then inspect the report here." : "No evals match this search.")
                 .font(HeronFont.callout).foregroundStyle(theme.ink3)
         }
-        HSplit(leading: { evalList }, trailing: { evalInspector })
+        HSplit(leading: { evalList }, trailing: {
+            VStack(alignment: .leading, spacing: Spacing.s4) {
+                DebuggerCalibrationView(store: store)
+                evalInspector
+            }
+        })
     }
 
     private var evalList: some View {
@@ -111,6 +119,8 @@ struct DebuggerView: View {
     @ViewBuilder private var evalInspector: some View {
         if let eval = store.selectedEval {
             DebuggerEvalInspector(store: store, eval: eval)
+        } else if store.evalState == .loading {
+            ProgressView("Opening eval…")
         } else if !store.filteredEvals.isEmpty {
             Text("Select an eval to inspect scores and diff it against a baseline.")
                 .font(HeronFont.callout).foregroundStyle(theme.ink3)
@@ -161,7 +171,7 @@ struct DebuggerToolbar: View {
                     .frame(maxWidth: 180)
                 }
             }
-            Text("Traces stay on this Mac. A paired phone cannot open them.")
+            Text("Runs are saved on this Mac. Paired phones can inspect them. Automatic export requires a configured collector.")
                 .font(HeronFont.sub).foregroundStyle(theme.ink3)
         }
         .accessibilityElement(children: .contain)
@@ -257,6 +267,8 @@ struct DebuggerRunHeader: View {
                 Spacer()
                 DebuggerStatusBadge(status: run.status)
             }
+            Text("Verification · \(run.verification?.replacingOccurrences(of: "_", with: " ").capitalized ?? "Not recorded")")
+                .font(HeronFont.sub).foregroundStyle(theme.ink3)
             Text("Session \(run.sessionId.isEmpty ? "—" : run.sessionId) · \(run.inputTokens) in · \(run.outputTokens) out")
                 .font(HeronFont.sub).foregroundStyle(theme.ink3)
             Text("Trace \(run.otelTraceId)").font(HeronFont.foot.monospaced()).foregroundStyle(theme.ink3).textSelection(.enabled)
@@ -266,73 +278,50 @@ struct DebuggerRunHeader: View {
 
 struct DebuggerExportBar: View {
     @Bindable var store: DebuggerStore
+    @State private var pending: Task<Void, Never>?
 
     var body: some View {
         HStack(spacing: Spacing.s2) {
             Button("Replay") { Task { await store.loadReplay() } }
                 .buttonStyle(HButtonStyle(.secondary))
-            Button("Copy snapshot") { Task { await copySnapshot() } }
-                .buttonStyle(HButtonStyle(.secondary))
-            Button("Save snapshot…") { Task { await saveSnapshot() } }
-                .buttonStyle(HButtonStyle(.secondary))
-            Button("Copy OTLP") { Task { await copyOTLP() } }
-                .buttonStyle(HButtonStyle(.secondary))
-            Button("Save OTLP…") { Task { await saveOTLP() } }
-                .buttonStyle(HButtonStyle(.secondary))
+            exportMenu("Snapshot", .snapshot)
+            exportMenu("OTLP", .otlp)
         }
+        .onDisappear { pending?.cancel() }
     }
 
-    private func copySnapshot() async {
-        do {
-            let text = try await store.loadSnapshot()
-            copy(text)
-            store.noteExport("Copied redacted snapshot JSON.")
-        } catch {
-            store.failExport(error)
+    private func exportMenu(_ title: String, _ kind: DebuggerExportKind) -> some View {
+        Menu(title) {
+            Button("Copy JSON") { startExport(kind, save: false) }
+            Button("Save JSON…") { startExport(kind, save: true) }
         }
+        .fixedSize()
     }
 
-    private func copyOTLP() async {
+    private func startExport(_ kind: DebuggerExportKind, save: Bool) {
+        pending?.cancel()
+        pending = Task { await export(kind, save: save) }
+    }
+
+    @MainActor
+    private func export(_ kind: DebuggerExportKind, save: Bool) async {
         do {
-            let text = try await store.loadOTLP()
-            copy(text)
-            store.noteExport("Copied OTLP JSON.")
-        } catch {
-            store.failExport(error)
-        }
-    }
-
-    private func saveSnapshot() async {
-        do {
-            let text = try await store.loadSnapshot()
-            save(text, name: "heron-snapshot-\(store.selectedRunId ?? "run").json")
-        } catch {
-            store.failExport(error)
-        }
-    }
-
-    private func saveOTLP() async {
-        do {
-            let text = try await store.loadOTLP()
-            save(text, name: "heron-otlp-\(store.selectedRunId ?? "run").json")
-        } catch {
-            store.failExport(error)
-        }
-    }
-
-    private func copy(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-    }
-
-    private func save(_ text: String, name: String) {
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = name
-        panel.prompt = "Save"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            try Data(text.utf8).write(to: url, options: .atomic)
-            store.noteExport("Saved \(url.lastPathComponent).")
+            let file = try await store.export(kind)
+            guard store.isCurrent(file) else { return }
+            if save {
+                let panel = NSSavePanel()
+                panel.nameFieldStringValue = file.filename
+                guard panel.runModal() == .OK, let url = panel.url, store.isCurrent(file) else { return }
+                try Data(file.text.utf8).write(to: url, options: .atomic)
+                store.noteExport("Saved \(url.lastPathComponent).")
+            } else {
+                let pasteboard = NSPasteboard.general
+                pasteboard.clearContents()
+                guard pasteboard.setString(file.text, forType: .string) else {
+                    throw CoreError.failed("Could not copy the JSON. Try saving it instead.")
+                }
+                store.noteExport("Copied \(file.filename).")
+            }
         } catch {
             store.failExport(error)
         }
@@ -565,7 +554,8 @@ struct DebuggerEvalInspector: View {
             Text(eval.name.isEmpty ? eval.id : eval.name).font(HeronFont.title3).foregroundStyle(theme.ink)
             Text("passed \(eval.passed) · failed \(eval.failed) · errors \(eval.errors)")
                 .font(HeronFont.sub).foregroundStyle(theme.ink3)
-            ForEach(eval.results) { item in
+            DebuggerEvalReplayView(store: store)
+            ForEach(Array(eval.results.enumerated()), id: \.offset) { _, item in
                 DebuggerEvalItemRow(item: item)
             }
             diffControls
@@ -624,10 +614,10 @@ struct DebuggerEvalDiffView: View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             Text("Regressions \(diff.regressions.count) · improvements \(diff.improvements.count) · unchanged \(diff.unchanged)")
                 .font(HeronFont.callout).foregroundStyle(theme.ink)
-            ForEach(diff.regressions) { item in
+            ForEach(Array(diff.regressions.enumerated()), id: \.offset) { _, item in
                 Text("Regression \(item.itemId)").foregroundStyle(theme.danger)
             }
-            ForEach(diff.improvements) { item in
+            ForEach(Array(diff.improvements.enumerated()), id: \.offset) { _, item in
                 Text("Improvement \(item.itemId)").foregroundStyle(theme.ok)
             }
         }

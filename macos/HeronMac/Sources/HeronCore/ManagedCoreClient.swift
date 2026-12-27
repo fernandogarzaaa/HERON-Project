@@ -1,3 +1,4 @@
+import HeronInspector
 import Foundation
 
 /// The runtime client: a `CoreClientProtocol` that follows the core process.

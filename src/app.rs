@@ -60,6 +60,8 @@ pub struct App {
     /// True while a native app (the Mac app) is attached to this core. It shows the owner's
     /// notifications itself, from `notification` events, so macOS names Heron as the sender.
     native_app: AtomicBool,
+    /// True while this core is serving `heron serve --server`. Unrestricted mode stays off there.
+    hosted_server: AtomicBool,
     /// The last sentences Heron said aloud, as the Mac app reported them. In memory only.
     pub played: crate::link::addressing::PlayedStore,
     /// Who is at the desk, what Heron spoke first, and Agent Link's pause. In memory only.
@@ -173,6 +175,8 @@ pub struct ConfigChange<'a> {
     mode: Option<Mode>,
     /// Whether unrestricted mode is live once the change is saved, when this change decides that.
     unrestricted: Option<bool>,
+    /// Keep `unrestricted_until` when turning the mode off because its time ran out.
+    keep_unrestricted_until: bool,
 }
 
 /// What a [`ConfigChange`] does to the settings.
@@ -190,7 +194,7 @@ impl<'a> ConfigChange<'a> {
 
     /// A change that may refuse: its error is returned and nothing is saved.
     pub fn try_edit(f: impl FnOnce(&mut Config) -> Result<()> + 'a) -> Self {
-        ConfigChange { edit: Box::new(f), mode: None, unrestricted: None }
+        ConfigChange { edit: Box::new(f), mode: None, unrestricted: None, keep_unrestricted_until: false }
     }
 
     /// Also make `mode` the live permission mode, once the change is saved and before the config
@@ -203,6 +207,13 @@ impl<'a> ConfigChange<'a> {
     /// Also turn unrestricted mode on or off with this change, live and in the file.
     fn setting_unrestricted(mut self, on: bool) -> Self {
         self.unrestricted = Some(on);
+        self
+    }
+
+    /// Turn unrestricted mode off because its time ran out, and keep the end time for the status API.
+    fn expiring_unrestricted(mut self) -> Self {
+        self.unrestricted = Some(false);
+        self.keep_unrestricted_until = true;
         self
     }
 }
@@ -902,6 +913,7 @@ impl App {
         let mode = Mode::parse(&cfg.permissions.mode)?;
         let policy = Policy::new(mode, &cfg.permissions.allow, &cfg.permissions.deny).with_ask(&cfg.permissions.ask).with_review(cfg.agent.local_reviewer);
         policy.set_unrestricted(cfg.permissions.unrestricted);
+        policy.set_unrestricted_until(cfg.permissions.unrestricted_until);
         let saved = parse_rules(store.kv_get(RULES_KEY).as_deref());
         for r in &saved {
             // A rule that may not be a standing rule (a too-broad folder) is skipped here and
@@ -915,7 +927,8 @@ impl App {
         let home = cfg.home.clone();
         let live = Arc::new(RwLock::new(Arc::new(cfg)));
         llm.stand_by(live.clone());
-        let app = App { cfg: live, store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::for_process(), native_app: AtomicBool::new(false), played: Default::default(), link: Default::default(), rings: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), unattended: Default::default(), idle_wake: std::sync::Arc::new(tokio::sync::Notify::new()), #[cfg(test)] test_hooks: Default::default() };
+        let app = App { cfg: live, store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::for_process(), native_app: AtomicBool::new(false), hosted_server: AtomicBool::new(false), played: Default::default(), link: Default::default(), rings: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), unattended: Default::default(), idle_wake: std::sync::Arc::new(tokio::sync::Notify::new()), #[cfg(test)] test_hooks: Default::default() };
+        app.sync_unrestricted_window()?;
         // "Look at this": the look broker asks the Mac app for a frame through this core's event bus.
         let bus = app.events.clone();
         crate::link::look::broker(&home).set_publisher(move |event| {
@@ -1003,9 +1016,19 @@ impl App {
             if let Some(on) = unrestricted {
                 new.permissions.unrestricted = on;
                 chosen.push("permissions.unrestricted");
+                if on {
+                    let duration = new.permissions.unrestricted_duration_secs() as i64;
+                    new.permissions.unrestricted_until = crate::util::now_ts() + duration;
+                } else if !change.keep_unrestricted_until {
+                    new.permissions.unrestricted_until = 0;
+                }
+                chosen.push("permissions.unrestricted_until");
             } else {
                 // No other change of settings decides it.
                 new.permissions.unrestricted = before.permissions.unrestricted;
+                if !chosen.contains(&"permissions.unrestricted_until") {
+                    new.permissions.unrestricted_until = before.permissions.unrestricted_until;
+                }
             }
             // Build the replacement client first. A provider the new settings
             // cannot run (Cline/Goose without cli_allow_agent_tools, Custom
@@ -1035,6 +1058,7 @@ impl App {
                 }
             }
             new.revision = before.revision + 1;
+            let unrestricted_until = new.permissions.unrestricted_until;
             *self.cfg.write().unwrap() = Arc::new(new);
             // Made live before the lock is let go, so a second change of mode cannot save between
             // this one's save and this.
@@ -1047,6 +1071,7 @@ impl App {
             }
             if let Some(on) = unrestricted {
                 self.policy.set_unrestricted(on);
+                self.policy.set_unrestricted_until(unrestricted_until);
             }
         }
         self.reload_rules();
@@ -1063,9 +1088,68 @@ impl App {
     /// switch in Settings calls this with `true`: no tool, chat, phone or other setting does. The mode
     /// chosen before stays, for everything unrestricted mode does not cover and for when it ends.
     pub fn set_unrestricted(&self, on: bool) -> Result<()> {
+        self.sync_unrestricted_window()?;
+        if on && self.hosted_server.load(Ordering::Relaxed) {
+            anyhow::bail!("Unrestricted mode stays off while Heron is running as a server.");
+        }
         self.update_config(ConfigChange::edit(|_| {}).setting_unrestricted(on))?;
         self.store.audit("", "unrestricted_mode", "", if on { "on" } else { "off" }, "the owner changed it in Settings");
         Ok(())
+    }
+
+    /// Mark this core as `heron serve --server`. Unrestricted mode is refused from then on.
+    pub fn mark_hosted_server(&self) {
+        self.hosted_server.store(true, Ordering::Relaxed);
+    }
+
+    pub fn hosted_server(&self) -> bool {
+        self.hosted_server.load(Ordering::Relaxed)
+    }
+
+    /// Start the clock when unrestricted mode is on with no end time, or turn it off once that time
+    /// has passed. The mode underneath stays, so the run returns to the safer setting.
+    pub fn sync_unrestricted_window(&self) -> Result<()> {
+        let cfg = self.cfg();
+        if !cfg.permissions.unrestricted && !self.policy.unrestricted() {
+            return Ok(());
+        }
+        let now = crate::util::now_ts();
+        let until = cfg.permissions.unrestricted_until;
+        if cfg.permissions.unrestricted && until == 0 {
+            let until = now + cfg.permissions.unrestricted_duration_secs() as i64;
+            self.update_config_choosing(ConfigChange::edit(move |c| c.permissions.unrestricted_until = until), &["permissions.unrestricted_until"])?;
+            self.policy.set_unrestricted_until(until);
+            return Ok(());
+        }
+        if until > 0 && now >= until && (cfg.permissions.unrestricted || self.policy.unrestricted()) {
+            self.update_config(ConfigChange::edit(|_| {}).expiring_unrestricted())?;
+            self.store.audit("", "unrestricted_mode", "", "off", "unrestricted mode reached its end time");
+        }
+        Ok(())
+    }
+
+    /// Move the end time, for a test that checks expiry without waiting.
+    #[cfg(test)]
+    pub(crate) fn force_unrestricted_until_for_test(&self, until: i64) {
+        self.update_config_choosing(ConfigChange::edit(move |c| c.permissions.unrestricted_until = until), &["permissions.unrestricted_until"]).unwrap();
+        self.policy.set_unrestricted_until(until);
+    }
+
+    /// What the status API reports about unrestricted mode, after any due expiry.
+    pub fn unrestricted_status(&self) -> serde_json::Value {
+        let _ = self.sync_unrestricted_window();
+        let cfg = self.cfg();
+        let until = cfg.permissions.unrestricted_until;
+        let now = crate::util::now_ts();
+        let active = self.policy.unrestricted();
+        let expired = until > 0 && now >= until && !active;
+        let remaining = if active && until > now { until - now } else { 0 };
+        serde_json::json!({
+            "active": active,
+            "expires_at": if until > 0 { serde_json::Value::from(until) } else { serde_json::Value::Null },
+            "remaining_secs": remaining,
+            "expired": expired,
+        })
     }
 
     /// Why `config.toml` could not be read at the last reload, while it still cannot. Until it can,
@@ -1673,7 +1757,8 @@ impl App {
             self.take_config_rules(&seen);
             let cfg = self.cfg();
             self.take_saved_rules(&mut seen, parse_rules(self.store.kv_get(RULES_KEY).as_deref()), &cfg);
-        })
+        });
+        let _ = self.sync_unrestricted_window();
     }
 
     /// Bring this one's settings and policy from the standing rules as this one last knew them to
@@ -1741,9 +1826,11 @@ impl App {
         // the start, or from the owner's switch in this one.
         if !still_unrestricted && self.policy.unrestricted() {
             self.policy.set_unrestricted(false);
+            self.policy.set_unrestricted_until(0);
             let mut slot = self.cfg.write().unwrap();
             let mut cfg = (**slot).clone();
             cfg.permissions.unrestricted = false;
+            cfg.permissions.unrestricted_until = 0;
             cfg.revision += 1;
             *slot = Arc::new(cfg);
         }
@@ -3554,6 +3641,30 @@ mod tests {
         assert!(!Config { permissions: crate::config::PermissionConfig { unrestricted: true, ..Default::default() }, ..Default::default() }.with_cli_overrides(Some("ask"), None).unwrap().permissions.unrestricted);
         let seen: Vec<String> = app.store.audit_log(50).unwrap().into_iter().map(|e| format!("{e:?}")).filter(|e| e.contains("unrestricted_mode")).collect();
         assert_eq!(seen.len(), 5, "each switch is in the activity log: {seen:?}");
+    }
+
+    /// Unrestricted mode ends at its configured time, and a hosted server never turns it on.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn unrestricted_mode_expires_and_stays_off_on_a_hosted_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let saved = || Config::read_saved(&dir.path().join("home")).unwrap().permissions;
+        app.set_unrestricted(true).unwrap();
+        let status = app.unrestricted_status();
+        assert_eq!(status["active"], true);
+        assert!(status["expires_at"].as_i64().unwrap() > crate::util::now_ts());
+        assert!(status["remaining_secs"].as_i64().unwrap() > 0);
+        assert_eq!(status["expired"], false);
+        app.force_unrestricted_until_for_test(crate::util::now_ts() - 1);
+        app.sync_unrestricted_window().unwrap();
+        assert!(!app.policy.unrestricted() && !saved().unrestricted);
+        assert_eq!(app.policy.mode(), Mode::Ask, "expiry returns to the mode underneath");
+        let expired = app.unrestricted_status();
+        assert_eq!((expired["active"].as_bool(), expired["expired"].as_bool(), expired["remaining_secs"].as_i64()), (Some(false), Some(true), Some(0)));
+        app.mark_hosted_server();
+        let err = app.set_unrestricted(true).unwrap_err().to_string();
+        assert!(err.contains("server"), "{err}");
+        assert!(!app.policy.unrestricted());
     }
 
     fn set_llm(app: &App, f: impl FnOnce(&mut crate::config::LlmConfig)) {

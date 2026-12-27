@@ -314,6 +314,7 @@ fn router(st: Arc<super::ServerState>) -> Router {
         .route("/ring/{id}", post(super::owner_call::end_at_phone))
         .route("/sessions", get(super::chat::list_sessions))
         .route("/sessions/{id}", get(super::chat::get_session))
+        .merge(super::debug::phone_routes())
         .route("/events", get(events))
         .route("/chat", post(chat).layer(axum::extract::DefaultBodyLimit::max(crate::senses::MAX_BODY_BYTES)))
         .route("/cancel", post(super::chat::cancel))
@@ -379,8 +380,10 @@ async fn pair(State(st): super::S, Json(b): Json<PairBody>) -> super::ApiResult 
 
 /// Who the phone reached, and every address it may use next time.
 async fn hello(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>) -> super::ApiResult {
+    let unrestricted = st.app.unrestricted_status();
     Ok(Json(json!({"computer": phones::computer_name(), "version": env!("CARGO_PKG_VERSION"), "hosts": hosts(&st), "phone": phone_json(&phone), "approving": phone.approving(crate::util::now_ts()), "approve_salt": phone.salt(crate::util::now_ts()), "approve_key": phone.key_now(crate::util::now_ts()), "marks_outside": true, "ready": !crate::risk_notice::blocks(&st.app.store), "push_relay": super::phone_push::relay(&st.app.cfg()).map(String::from), "relay": super::phone_away::way(&st, &phone.id),
-        "unrestricted": st.app.policy.unrestricted(),
+        "unrestricted": unrestricted["active"],
+        "unrestricted_mode": unrestricted,
         "ai": crate::accounts::companies(&st.app.store, &st.app.cfg())?})))
 }
 
@@ -692,14 +695,18 @@ pub(super) mod tests {
         assert!(!listed.to_string().contains("key"), "neither the key nor its hash is shown: {listed}");
     }
 
-    /// A paired phone hears whether unrestricted mode is on, and cannot turn it on itself.
+    /// A paired phone hears whether unrestricted mode is on, when it ends, and cannot turn it on itself.
     #[tokio::test]
     async fn hello_says_whether_unrestricted_mode_is_on() {
         let mac = mac(vec![], |_| {}).await;
         let phone = mac.pair().await;
-        assert_eq!(phone.json("GET", "/phone", Value::Null).await["unrestricted"], false);
+        let off = phone.json("GET", "/phone", Value::Null).await;
+        assert_eq!((off["unrestricted"].as_bool(), off["unrestricted_mode"]["active"].as_bool(), off["unrestricted_mode"]["expired"].as_bool()), (Some(false), Some(false), Some(false)));
         mac.st.app.set_unrestricted(true).unwrap();
-        assert_eq!(phone.json("GET", "/phone", Value::Null).await["unrestricted"], true);
+        let on = phone.json("GET", "/phone", Value::Null).await;
+        assert_eq!((on["unrestricted"].as_bool(), on["unrestricted_mode"]["active"].as_bool()), (Some(true), Some(true)));
+        assert!(on["unrestricted_mode"]["expires_at"].as_i64().unwrap() > crate::util::now_ts());
+        assert!(on["unrestricted_mode"]["remaining_secs"].as_i64().unwrap() > 0);
         assert_eq!(phone.send("POST", "/unrestricted", json!({"on": false})).await.status().as_u16(), 404);
         assert!(mac.st.app.policy.unrestricted());
     }
