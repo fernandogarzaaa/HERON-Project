@@ -806,8 +806,8 @@ fn cursor_rebuilds_a_hyphenated_folder_when_the_real_path_exists() {
     let (dir, cfg) = setup();
     let real = dir.path().join("hyphen-shop");
     std::fs::create_dir_all(&real).unwrap();
-    let encoded = real.to_string_lossy().trim_start_matches('/').replace('/', "-");
-    let encoded = format!("-{encoded}");
+    let encoded = real.to_string_lossy().replace(['\\', '/'], "-").replace(':', "");
+    let encoded = format!("-{}", encoded.trim_start_matches('-'));
     let folder = dir.path().join("cursor/projects").join(&encoded).join("agent-transcripts/c0ffee00-1111-2222-3333-444444444444");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("c0ffee00-1111-2222-3333-444444444444.jsonl"), lines(&[

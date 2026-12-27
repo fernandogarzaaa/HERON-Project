@@ -254,8 +254,23 @@ fn existing_path(absolute: bool, rest: &str) -> Option<String> {
     if parts.iter().any(|part| *part == "." || *part == ".." || part.contains('/') || part.contains('\\')) {
         return None;
     }
-    let mut built = if absolute { std::path::PathBuf::from("/") } else { std::path::PathBuf::new() };
+    let mut built = std::path::PathBuf::new();
     let mut i = 0;
+    if absolute {
+        #[cfg(windows)]
+        {
+            let drive = parts[0];
+            if drive.len() != 1 || !drive.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
+                return None;
+            }
+            built = std::path::PathBuf::from(format!("{drive}:\\"));
+            i = 1;
+        }
+        #[cfg(not(windows))]
+        {
+            built = std::path::PathBuf::from("/");
+        }
+    }
     while i < parts.len() {
         let mut matched = None;
         for end in (i + 1..=parts.len()).rev() {
