@@ -63,11 +63,7 @@ public struct MemoryEvolutionProposal: Decodable, Identifiable, Sendable, Equata
         outside = try c.decodeIfPresent(Bool.self, forKey: .outside) ?? false
         createdAt = try c.decodeIfPresent(Int64.self, forKey: .createdAt) ?? 0
         decidedAt = try c.decodeIfPresent(Int64.self, forKey: .decidedAt) ?? 0
-        if let detail = try? c.decodeIfPresent(Detail.self, forKey: .detail) {
-            keepId = detail?.keepId
-        } else {
-            keepId = nil
-        }
+        keepId = (try? c.decode(Detail.self, forKey: .detail))?.keepId
     }
 
     private enum CodingKeys: String, CodingKey {

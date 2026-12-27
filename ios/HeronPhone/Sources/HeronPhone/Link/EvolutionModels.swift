@@ -11,18 +11,18 @@ enum PhoneEvolutionRead: String, CaseIterable, Sendable {
     var method: String { "GET" }
 }
 
-struct EvolutionTimelineItem: Decodable, Identifiable, Equatable, Sendable {
-    var id: String
-    var kind: String
-    var at: Int64
-    var title: String
-    var status: String
-    var tainted: Bool
+public struct EvolutionTimelineItem: Decodable, Identifiable, Equatable, Sendable {
+    public var id: String
+    public var kind: String
+    public var at: Int64
+    public var title: String
+    public var status: String
+    public var tainted: Bool
 
-    var isMemory: Bool { kind == "memory" || kind == "memory_proposal" }
-    var isEvolution: Bool { kind == "evolution_signal" || kind == "evolution_candidate" || kind == "skill_proposal" }
+    public var isMemory: Bool { kind == "memory" || kind == "memory_proposal" }
+    public var isEvolution: Bool { kind == "evolution_signal" || kind == "evolution_candidate" || kind == "skill_proposal" }
 
-    init(from decoder: Decoder) throws {
+    public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
         kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
@@ -35,20 +35,20 @@ struct EvolutionTimelineItem: Decodable, Identifiable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey { case id, kind, at, title, status, tainted }
 }
 
-struct MemoryEvolutionProposal: Decodable, Identifiable, Equatable, Sendable {
-    var id: String
-    var kind: String
-    var status: String
-    var memoryIds: [Int64]
-    var summary: String
-    var originTainted: Bool
-    var outside: Bool
-    var createdAt: Int64
-    var decidedAt: Int64
+public struct MemoryEvolutionProposal: Decodable, Identifiable, Equatable, Sendable {
+    public var id: String
+    public var kind: String
+    public var status: String
+    public var memoryIds: [Int64]
+    public var summary: String
+    public var originTainted: Bool
+    public var outside: Bool
+    public var createdAt: Int64
+    public var decidedAt: Int64
 
-    var isPending: Bool { status == "pending" }
+    public var isPending: Bool { status == "pending" }
 
-    init(from decoder: Decoder) throws {
+    public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
         kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
@@ -66,21 +66,21 @@ struct MemoryEvolutionProposal: Decodable, Identifiable, Equatable, Sendable {
     }
 }
 
-struct SkillEvolutionProposal: Decodable, Identifiable, Equatable, Sendable {
-    var id: String
-    var kind: String
-    var status: String
-    var name: String
-    var title: String
-    var body: String
-    var diff: String
-    var originTainted: Bool
-    var createdAt: Int64
-    var decidedAt: Int64
+public struct SkillEvolutionProposal: Decodable, Identifiable, Equatable, Sendable {
+    public var id: String
+    public var kind: String
+    public var status: String
+    public var name: String
+    public var title: String
+    public var body: String
+    public var diff: String
+    public var originTainted: Bool
+    public var createdAt: Int64
+    public var decidedAt: Int64
 
-    var isPending: Bool { status == "pending" }
+    public var isPending: Bool { status == "pending" }
 
-    init(from decoder: Decoder) throws {
+    public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
         kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
@@ -99,16 +99,16 @@ struct SkillEvolutionProposal: Decodable, Identifiable, Equatable, Sendable {
     }
 }
 
-struct EvolutionProposalList: Decodable, Equatable, Sendable {
-    var memory: [MemoryEvolutionProposal]
-    var skills: [SkillEvolutionProposal]
+public struct EvolutionProposalList: Decodable, Equatable, Sendable {
+    public var memory: [MemoryEvolutionProposal]
+    public var skills: [SkillEvolutionProposal]
 
-    init(memory: [MemoryEvolutionProposal] = [], skills: [SkillEvolutionProposal] = []) {
+    public init(memory: [MemoryEvolutionProposal] = [], skills: [SkillEvolutionProposal] = []) {
         self.memory = memory
         self.skills = skills
     }
 
-    init(from decoder: Decoder) throws {
+    public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         memory = try c.decodeIfPresent([MemoryEvolutionProposal].self, forKey: .memory) ?? []
         skills = try c.decodeIfPresent([SkillEvolutionProposal].self, forKey: .skills) ?? []
@@ -117,17 +117,17 @@ struct EvolutionProposalList: Decodable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey { case memory, skills }
 }
 
-struct SkillEvolutionRevision: Decodable, Identifiable, Equatable, Sendable {
-    var id: String
-    var proposalId: String
-    var name: String
-    var diff: String
-    var appliedAt: Int64
-    var rolledBackAt: Int64
+public struct SkillEvolutionRevision: Decodable, Identifiable, Equatable, Sendable {
+    public var id: String
+    public var proposalId: String
+    public var name: String
+    public var diff: String
+    public var appliedAt: Int64
+    public var rolledBackAt: Int64
 
-    var isRolledBack: Bool { rolledBackAt != 0 }
+    public var isRolledBack: Bool { rolledBackAt != 0 }
 
-    init(from decoder: Decoder) throws {
+    public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
         proposalId = try c.decodeIfPresent(String.self, forKey: .proposalId) ?? ""
@@ -140,20 +140,20 @@ struct SkillEvolutionRevision: Decodable, Identifiable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey { case id, proposalId, name, diff, appliedAt, rolledBackAt }
 }
 
-struct SkillEvolutionScorecard: Decodable, Identifiable, Equatable, Sendable {
-    var name: String
-    var uses: Int64
-    var successes: Int64
-    var failures: Int64
-    var doneCheckPass: Int64
-    var doneCheckFail: Int64
-    var undoCount: Int64
-    var updatedAt: Int64
-    var doneCheckPassRate: Double
+public struct SkillEvolutionScorecard: Decodable, Identifiable, Equatable, Sendable {
+    public var name: String
+    public var uses: Int64
+    public var successes: Int64
+    public var failures: Int64
+    public var doneCheckPass: Int64
+    public var doneCheckFail: Int64
+    public var undoCount: Int64
+    public var updatedAt: Int64
+    public var doneCheckPassRate: Double
 
-    var id: String { name }
+    public var id: String { name }
 
-    init(from decoder: Decoder) throws {
+    public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
         uses = try c.decodeIfPresent(Int64.self, forKey: .uses) ?? 0
