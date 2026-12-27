@@ -122,6 +122,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func intelligence(_ request: IntelligenceRequest) async throws -> Data { try await current().intelligence(request) }
 
     public func evolution(_ request: EvolutionRequest) async throws -> Data { try await current().evolution(request) }
+    public func debugger(_ request: DebuggerRequest) async throws -> Data { try await current().debugger(request) }
     public func office(_ request: OfficeRequest) async throws -> Data { try await current().office(request) }
     public func lake(_ request: LakeRequest) async throws -> LakeDay { try await current().lake(request) }
     public func recap(_ request: RecapRequest) async throws -> Data { try await current().recap(request) }
