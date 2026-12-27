@@ -4,7 +4,9 @@ on:
   push:
     # feat/heron-v1 is the v1 integration branch: CI on all three OSes must be green on it before the v1 PR.
     # release/** is the publish branch, so a tag candidate can be tested without sharing main's concurrency group.
-    branches: [main, feat/heron-v1, "release/**"]
+    # integration/0.4.2 is the current integration branch: every merge runs the full suite, including the
+    # unsigned Mac app, upgrade test, Swift tests, and neural eval, without holding up feature PRs.
+    branches: [main, feat/heron-v1, "release/**", integration/0.4.2]
   pull_request:
 permissions:
   contents: read
@@ -14,8 +16,55 @@ concurrency:
   # each merged commit gets its own result instead of being cancelled by the next merge.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      swift: ${{ steps.paths.outputs.swift }}
+      mac_packaging: ${{ steps.paths.outputs.mac_packaging }}
+      eval: ${{ steps.paths.outputs.eval }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+      - id: paths
+        name: Changed paths
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          emit() {
+            echo "swift=$1" >> "$GITHUB_OUTPUT"
+            echo "mac_packaging=$2" >> "$GITHUB_OUTPUT"
+            echo "eval=$3" >> "$GITHUB_OUTPUT"
+          }
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            emit true true true
+            exit 0
+          fi
+          files="$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}")"
+          printf '%s\n' "$files"
+          swift=false
+          mac_packaging=false
+          eval_changed=false
+          while IFS= read -r file; do
+            [ -n "$file" ] || continue
+            # macos/ is the Mac Swift app and the DTO models; app/ is reserved if that tree appears.
+            if printf '%s\n' "$file" | grep -Eq '^(app/|ios/|macos/|shared/|tests/check-swift\.sh|scripts/check-swift\.sh|src/server/|Cargo\.toml|Cargo\.lock|\.github/workflows/ci\.yml)'; then
+              swift=true
+            fi
+            if printf '%s\n' "$file" | grep -Eq '^(packaging/macos/|Cargo\.toml|Cargo\.lock|\.github/workflows/ci\.yml)'; then
+              mac_packaging=true
+            fi
+            if printf '%s\n' "$file" | grep -Eq '^(eval/|\.github/workflows/ci\.yml)'; then
+              eval_changed=true
+            fi
+          done <<< "$files"
+          emit "$swift" "$mac_packaging" "$eval_changed"
   test:
     name: Test (${{ matrix.os }})
+    needs: changes
     timeout-minutes: ${{ matrix.os == 'macos-15' && 120 || 60 }}
     strategy:
       fail-fast: false
@@ -30,11 +79,15 @@ jobs:
       - name: Linux libraries
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "ci-test"
       - name: Tests
         run: cargo test --locked
         env:
           # Also drive the machine's real browser (Chrome or Edge) against a local test site.
-          HERON_TEST_BROWSER: "1"
+          # Windows stays off so Edge startup does not stretch that job.
+          HERON_TEST_BROWSER: ${{ runner.os != 'Windows' && '1' || '' }}
           # On macOS a Seatbelt test that cannot run fails instead of skipping.
           HERON_REQUIRE_SEATBELT: ${{ runner.os == 'macOS' && '1' || '' }}
       - name: Real Claude Code and Codex in the lead
@@ -89,22 +142,22 @@ jobs:
           HERON_TEST_RELAY=http://127.0.0.1:8788 cargo test --locked --lib through_the_relay
           kill %1
       - name: Full history for the upgrade test
-        if: runner.os == 'macOS' && github.event_name == 'pull_request'
+        if: runner.os == 'macOS' && (github.event_name != 'pull_request' || needs.changes.outputs.mac_packaging == 'true')
         run: git fetch --unshallow
       - name: Clippy
         if: runner.os == 'macOS' && github.event_name == 'pull_request'
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Build and test Swift on Mac and iPhone Simulator
-        if: runner.os == 'macOS' && github.event_name == 'pull_request'
+        if: runner.os == 'macOS' && (github.event_name != 'pull_request' || needs.changes.outputs.swift == 'true')
         timeout-minutes: 30
         run: |
           bash tests/check-swift.sh
           bash scripts/check-swift.sh
       - name: Build the unsigned app
-        if: runner.os == 'macOS' && github.event_name == 'pull_request'
+        if: runner.os == 'macOS' && (github.event_name != 'pull_request' || needs.changes.outputs.mac_packaging == 'true')
         run: bash packaging/macos/build-app.sh --unsigned
       - name: Upgrade test
-        if: runner.os == 'macOS' && github.event_name == 'pull_request'
+        if: runner.os == 'macOS' && (github.event_name != 'pull_request' || needs.changes.outputs.mac_packaging == 'true')
         run: bash packaging/macos/upgrade-test.sh
       - name: Usability, verifier and spike tool tests
         if: runner.os == 'Linux'
@@ -117,17 +170,17 @@ jobs:
         with:
           python-version: "3.12"
       - name: Gate and runner tests
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && (github.event_name != 'pull_request' || needs.changes.outputs.eval == 'true')
         working-directory: eval
         # test_eve_driver is left out: its adapter never starts on the hosted runner (it passes on the
         # owner's Mac), and EVE is the optional usability harness, not a release gate.
         run: python -m unittest tests.test_adapter tests.test_check_gate tests.test_check_tasks tests.test_g7 tests.test_genesis_verifier tests.test_pass_rules tests.test_runner tests.test_scripts score.tests.test_score
       - name: Containment check tests
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && (github.event_name != 'pull_request' || needs.changes.outputs.eval == 'true')
         working-directory: eval
         run: python -m unittest discover -s containment -t . -p 'test_*.py'
       - name: Memory evaluation with the neural model
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && github.event_name != 'pull_request'
         # Informational, matching the Neural memory job. A failure here does not fail the test job.
         continue-on-error: true
         run: cargo test --locked --features neural --lib -- --ignored neural --nocapture
@@ -144,5 +197,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "ci-neural"
       - name: Memory evaluation with the neural model
         run: cargo test --locked --features neural --lib -- --ignored neural --nocapture
