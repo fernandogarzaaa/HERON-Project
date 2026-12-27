@@ -11,12 +11,106 @@ public struct ImaginedPlace: Decodable, Equatable, Sendable {
     public init(place: HeronPlace, note: String? = nil) { (self.place, self.note) = (place, note) }
 }
 
-/// A ready-made helper.
-public struct Starter: Decodable, Equatable, Identifiable, Sendable {
+/// A narrowing rule a starter suggests. It can only be `never` or `ask`.
+public struct StarterRule: Equatable, Hashable, Sendable {
+    public var pattern: String
+    public var verdict: String
+
+    public init(pattern: String, verdict: String = "ask") {
+        (self.pattern, self.verdict) = (pattern, verdict)
+    }
+
+    public var line: String { verdict.isEmpty ? pattern : "\(verdict) \(pattern)" }
+}
+
+/// A ready-made helper. Later cores add optional template fields; an older one that omits them still decodes.
+public struct Starter: Equatable, Identifiable, Sendable {
     public var id: String
     public var title: String
     public var personality: String
     public var expertise: [String]
+    public var defaultName: String?
+    public var look: AgentLook?
+    public var skills: [String]
+    public var suggestedApps: [String]
+    public var suggestedRules: [StarterRule]
+    public var suggestedCeiling: String?
+    public var suggestedHarness: String?
+    public var roomStyle: String?
+
+    public init(id: String, title: String, personality: String, expertise: [String], defaultName: String? = nil, look: AgentLook? = nil,
+                skills: [String] = [], suggestedApps: [String] = [], suggestedRules: [StarterRule] = [], suggestedCeiling: String? = nil,
+                suggestedHarness: String? = nil, roomStyle: String? = nil) {
+        (self.id, self.title, self.personality, self.expertise) = (id, title, personality, expertise)
+        (self.defaultName, self.look, self.skills) = (defaultName, look, skills)
+        (self.suggestedApps, self.suggestedRules, self.suggestedCeiling) = (suggestedApps, suggestedRules, suggestedCeiling)
+        (self.suggestedHarness, self.roomStyle) = (suggestedHarness, roomStyle)
+    }
+
+    /// `ask` or `readonly` only. `auto`, `yolo` and anything else become `ask`. Nil when the computer sent nothing.
+    public var safeSuggestedCeiling: String? { Self.clampedCeiling(suggestedCeiling) }
+
+    public static func clampedCeiling(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "": return nil
+        case "readonly": return "readonly"
+        case "ask", "auto", "yolo": return "ask"
+        default: return "ask"
+        }
+    }
+
+    /// The name to put in the field. A name the owner already typed is left alone.
+    public static func prefilledName(current: String, userEdited: Bool, defaultName: String?, fallback: String) -> String {
+        if userEdited { return current }
+        let suggested = (defaultName ?? fallback).trimmingCharacters(in: .whitespacesAndNewlines)
+        return suggested.isEmpty ? current : suggested
+    }
+}
+
+extension Starter: Decodable {
+    private enum Key: String, CodingKey {
+        case id, title, personality, expertise, look, skills
+        case defaultName, suggestedApps, suggestedRules, suggestedCeiling, suggestedHarness, roomStyle
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        personality = try c.decode(String.self, forKey: .personality)
+        expertise = try c.decodeIfPresent([String].self, forKey: .expertise) ?? []
+        defaultName = try c.decodeIfPresent(String.self, forKey: .defaultName)
+        look = (try? c.decodeIfPresent(AgentLook.self, forKey: .look)) ?? nil
+        skills = try c.decodeIfPresent([String].self, forKey: .skills) ?? []
+        suggestedApps = try c.decodeIfPresent([String].self, forKey: .suggestedApps) ?? []
+        suggestedRules = try Self.decodeRules(c)
+        suggestedCeiling = try c.decodeIfPresent(String.self, forKey: .suggestedCeiling)
+        suggestedHarness = try c.decodeIfPresent(String.self, forKey: .suggestedHarness)
+        roomStyle = try c.decodeIfPresent(String.self, forKey: .roomStyle)
+    }
+
+    private static func decodeRules(_ c: KeyedDecodingContainer<Key>) throws -> [StarterRule] {
+        guard c.contains(.suggestedRules), try !c.decodeNil(forKey: .suggestedRules) else { return [] }
+        if let lines = try? c.decode([String].self, forKey: .suggestedRules) {
+            return lines.map { StarterRule(pattern: $0, verdict: "") }
+        }
+        return try c.decode([RuleWire].self, forKey: .suggestedRules).map(\.rule)
+    }
+
+    private struct RuleWire: Decodable {
+        var pattern: String
+        var verdict: String
+        var rule: StarterRule { StarterRule(pattern: pattern, verdict: verdict) }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            pattern = try c.decode(String.self, forKey: .pattern)
+            verdict = try c.decodeIfPresent(String.self, forKey: .verdict) ?? "ask"
+        }
+
+        private enum CodingKeys: String, CodingKey { case pattern, verdict }
+    }
 }
 
 /// A new bot before it is added: who it is and how it looks. It has no say in what it may do.

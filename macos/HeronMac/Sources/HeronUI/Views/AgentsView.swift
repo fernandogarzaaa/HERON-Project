@@ -69,15 +69,82 @@ struct AgentsView: View {
     }
 
     private var addRow: some View {
-        HStack(spacing: Spacing.s2) {
-            TextField("Name a new agent", text: Bindable(store).newName)
-                .textFieldStyle(.roundedBorder)
-                .onSubmit { Task { await store.add() } }
-                .accessibilityLabel("New agent name")
-            Button("Add agent") { Task { await store.add() } }
-                .buttonStyle(HButtonStyle(.primary))
-                .disabled(store.newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        VStack(alignment: .leading, spacing: Spacing.s3) {
+            if !store.starters.isEmpty {
+                Text("Start from a template").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: Spacing.s2) {
+                        ForEach(store.starters) { starter in
+                            starterChip(starter, selected: store.selectedStarter?.id == starter.id) {
+                                store.choose(starter)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                if let starter = store.selectedStarter {
+                    starterPreview(starter)
+                }
+            }
+            HStack(spacing: Spacing.s2) {
+                TextField("Name a new agent", text: Binding(get: { store.newName }, set: { store.noteNameTyped($0) }))
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { Task { await store.add(desktop: desktop) } }
+                    .accessibilityLabel("New agent name")
+                Button("Add agent") { Task { await store.add(desktop: desktop) } }
+                    .buttonStyle(HButtonStyle(.primary))
+                    .disabled(store.newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
         }
+    }
+
+    private func starterChip(_ starter: AgentStarter, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: Spacing.s1) {
+                AgentPortrait(look: starter.look ?? AgentLook(), size: 40)
+                Text(starter.title)
+                    .font(HeronFont.callout)
+                    .foregroundStyle(selected ? theme.ink : theme.ink2)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .frame(width: 88)
+            }
+            .padding(Spacing.s2)
+            .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(selected ? theme.raised : Color.clear))
+            .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).stroke(selected ? theme.accent : theme.hairline, lineWidth: selected ? 1.5 : 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(starter.title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func starterPreview(_ starter: AgentStarter) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.s1) {
+            if !starter.skills.isEmpty {
+                Text("Skills: \(starter.skills.joined(separator: ", "))")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let ceiling = starter.safeSuggestedCeiling {
+                Text("Ceiling: \(ceiling.title)")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2)
+            }
+            if let harness = starter.suggestedHarness, !harness.isEmpty {
+                Text("Harness hint: \(harness)")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2)
+            }
+            if !starter.suggestedRules.isEmpty {
+                Text("Rules: \(starter.suggestedRules.map(\.line).joined(separator: ", "))")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !starter.suggestedApps.isEmpty {
+                Text("Suggested apps — connect later: \(starter.suggestedApps.joined(separator: ", "))")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 
     /// The agent being edited, as it is saved.
@@ -100,9 +167,12 @@ struct AgentsView: View {
                 Text("Who it is").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
                 Spacer(minLength: Spacing.s2)
                 if !store.starters.isEmpty {
-                    Menu("Start from") { ForEach(store.starters) { starter in Button(starter.title) { store.start(from: starter) } } }
+                    Menu("Start from") { ForEach(store.starters) { starter in Button(starter.title) { store.start(from: starter); store.draftCeiling = store.draftCeiling.clamped(to: desktop) } } }
                         .fixedSize()
                 }
+            }
+            if let starter = store.editorStarter {
+                starterPreview(starter)
             }
             TextField("Such as Careful code reviewer", text: Bindable(store).draftTitle)
                 .textFieldStyle(.roundedBorder).accessibilityLabel("Who it is")

@@ -13,6 +13,12 @@ public final class AgentsStore {
     /// The agents that are talking or listening now.
     public private(set) var voices: [String: AgentVoiceState] = [:]
     public var newName = ""
+    /// True once the owner typed a name of their own, so picking another starter leaves it.
+    public private(set) var nameEdited = false
+    /// The starter chosen for the agent about to be added. Nil is a blank agent.
+    public private(set) var selectedStarter: AgentStarter?
+    /// The starter last applied in the editor, for the compact preview.
+    public private(set) var editorStarter: AgentStarter?
     public var saveError: String?
     public var editingID: String?
     public var draftInstructions = ""
@@ -48,19 +54,55 @@ public final class AgentsStore {
         }
     }
 
-    public func add() async {
+    /// Records a name the owner typed. Prefill from a starter does not call this.
+    public func noteNameTyped(_ name: String) {
+        newName = name
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            nameEdited = false
+        } else if trimmed != selectedStarter?.defaultName {
+            nameEdited = true
+        }
+    }
+
+    /// Picks a starter for the new agent. The default name fills in only when the owner has not typed one.
+    public func choose(_ starter: AgentStarter) {
+        selectedStarter = starter
+        newName = AgentStarter.prefilledName(current: newName, userEdited: nameEdited, defaultName: starter.defaultName)
+    }
+
+    public func clearStarter() {
+        selectedStarter = nil
+    }
+
+    public func add(desktop: PermissionMode = .ask) async {
         let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else {
             saveError = "Give the agent a name."
             return
         }
         do {
-            _ = try await client.addAgent(name: name)
+            let created = try await client.addAgent(name: name)
+            if let starter = selectedStarter {
+                try await apply(starter, to: created, desktop: desktop)
+            }
             newName = ""
+            nameEdited = false
+            selectedStarter = nil
             saveError = nil
             await load()
         } catch {
             saveError = describe(error)
+        }
+    }
+
+    /// Writes the starter's identity, instructions, look and a safe ceiling. Suggested apps stay unconnected.
+    private func apply(_ starter: AgentStarter, to agent: NamedAgent, desktop: PermissionMode) async throws {
+        let ceiling = (starter.safeSuggestedCeiling ?? .ask).clamped(to: desktop)
+        let identity = AgentIdentity(title: starter.title, personality: starter.personality, expertise: starter.expertise)
+        _ = try await client.editAgent(id: agent.id, instructions: starter.instructions, ceiling: ceiling, voice: nil, model: nil, account: nil, identity: identity)
+        if let look = starter.look {
+            _ = try await client.office(.wear(agent: agent.id, look))
         }
     }
 
@@ -77,15 +119,20 @@ public final class AgentsStore {
         draftTitle = agent.identity.title
         draftPersonality = agent.identity.personality
         draftExpertise = agent.identity.expertise.joined(separator: ", ")
+        editorStarter = nil
         saveError = nil
     }
 
     /// Fills the open editor from a ready-made identity. Nothing is saved until the owner saves.
     public func start(from starter: AgentStarter) {
+        editorStarter = starter
         draftTitle = starter.title
         draftPersonality = starter.personality
         draftExpertise = starter.expertise.joined(separator: ", ")
         draftInstructions = starter.instructions
+        if let ceiling = starter.safeSuggestedCeiling {
+            draftCeiling = ceiling
+        }
     }
 
     private var draftIdentity: AgentIdentity {
@@ -117,6 +164,7 @@ public final class AgentsStore {
 
     public func cancelEdit() {
         editingID = nil
+        editorStarter = nil
         saveError = nil
     }
 
@@ -141,6 +189,7 @@ public final class AgentsStore {
             // After the account: which harness fits depends on it. The editor stays open and shows why it could not.
             guard await work.save() else { return await load() }
             editingID = nil
+            editorStarter = nil
             saveError = nil
             await load()
         } catch {
