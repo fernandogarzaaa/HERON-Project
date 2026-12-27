@@ -186,12 +186,12 @@ public actor DemoLink: HeronLink {
     public func place() -> HeronPlace { home }
     public func settle(in place: HeronPlace) { home = place }
 
-    public func visit() -> VisitRecord { stage }
-    public func keepVisit(_ record: VisitRecord) -> VisitRecord {
+    public func visit() async throws -> VisitRecord { stage }
+    public func keepVisit(_ record: VisitRecord) async throws -> VisitRecord {
         stage = VisitRecord.clean(record)
         return stage
     }
-    public func feed(_ treat: VisitTreat, at: Double) -> VisitRecord {
+    public func feed(_ treat: VisitTreat, at: Double) async throws -> VisitRecord {
         stage.care = stage.care.fed(treat, at: at)
         return stage
     }
