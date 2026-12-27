@@ -501,6 +501,35 @@ async fn a_signature_also_allows_deletes_and_later_work_in_a_phones_conversation
 }
 
 #[tokio::test]
+async fn adding_a_teammate_and_live_financial_orders_cannot_be_signed_on_phone() {
+    let mac = mac(vec![], |_| {}).await;
+    let (phone, _hand) = trusted(&mac).await;
+    let propose_id = park(&mac, "propose_team_bot", json!({"name": "Vex", "starter": "trader"}), false);
+    assert_eq!(phone.send("POST", "/approvals/ask-yes", json!({"kind": "parked", "id": propose_id})).await.status(), 403);
+    let list = phone.json("GET", "/approvals", Value::Null).await;
+    let row = list.as_array().unwrap().iter().find(|r| r["id"] == propose_id).expect("parked propose_team_bot listed");
+    assert_eq!((row["phone_may_sign"].as_bool(), row["phone_may_allow"].as_bool()), (Some(false), Some(false)));
+    assert!(waits(&mac, propose_id), "it goes on waiting for the Mac");
+
+    let sid = mac.st.app.store.create_session("trader", "phone").unwrap();
+    for tool in ["mcp__coinbase__place_order", "mcp__binance__withdraw", "mcp__stripe__create_transfer"] {
+        assert!(crate::capability_gate::requires_mac_desktop_approval(tool), "{tool}");
+        for tainted in [false, true] {
+            let call = AskedCall { session_id: sid.clone(), tool: tool.into(), summary: "live order".into(), detail: String::new(), risk: Effect::ExternalWrite, tainted, args: json!({"amount": "10"}) };
+            let now = CallNow { effect: Effect::ExternalWrite, tainted, args_hash: String::new(), folder: mac.st.app.workspace.clone(), target: None };
+            assert!(!rules_let_it(&mac.st, &call, &now), "{tool} tainted={tainted} must not be signable on phone");
+        }
+    }
+    // Other desktop-control and high-risk calls keep the paired phone's signed yes.
+    for tool in ["computer_act", "browser_sign_in", "shell"] {
+        assert!(!crate::capability_gate::requires_mac_desktop_approval(tool), "{tool}");
+        let call = AskedCall { session_id: sid.clone(), tool: tool.into(), summary: "x".into(), detail: String::new(), risk: Effect::Privileged, tainted: false, args: json!({}) };
+        let now = CallNow { effect: Effect::Privileged, tainted: false, args_hash: String::new(), folder: mac.st.app.workspace.clone(), target: None };
+        assert!(rules_let_it(&mac.st, &call, &now), "{tool}");
+    }
+}
+
+#[tokio::test]
 async fn a_phone_has_twenty_yeses_an_hour_and_five_bad_signatures() {
     let mac = mac(vec![], |_| {}).await;
     let (phone, hand) = trusted(&mac).await;
