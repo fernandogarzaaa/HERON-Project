@@ -224,15 +224,28 @@ fn cooldowns() -> &'static CoolDowns {
     C.get_or_init(|| CoolDowns(Mutex::new(HashMap::new())))
 }
 
+/// Bare provider key: `anthropic:api.anthropic.com` and `anthropic` are the same hop.
+/// HTTP identities keep their host so two OpenAI-compatible endpoints stay distinct.
+pub fn canonical_provider(name: &str) -> String {
+    let name = name.trim().to_ascii_lowercase();
+    match name.split_once(':') {
+        Some(("anthropic", _)) => "anthropic".into(),
+        Some(("ollama", _)) => "ollama".into(),
+        Some(("mlx", _)) => "mlx".into(),
+        _ => name,
+    }
+}
+
 /// True when `provider` is still cooling down after a transient failure.
 pub fn in_cooldown(provider: &str) -> bool {
+    let key = canonical_provider(provider);
     let map = cooldowns().0.lock().unwrap_or_else(|e| e.into_inner());
-    map.get(provider).is_some_and(|until| Instant::now() < *until)
+    map.get(&key).is_some_and(|until| Instant::now() < *until)
 }
 
 fn mark_cooldown(provider: &str, secs: u64) {
     let mut map = cooldowns().0.lock().unwrap_or_else(|e| e.into_inner());
-    map.insert(provider.to_string(), Instant::now() + Duration::from_secs(secs));
+    map.insert(canonical_provider(provider), Instant::now() + Duration::from_secs(secs));
 }
 
 #[cfg(test)]
@@ -285,6 +298,26 @@ fn client_for(base: &crate::config::Config, hop: &FallbackTarget) -> Result<Arc<
     crate::llm::build(&cfg)
 }
 
+/// Skip a cooling primary and try the chain. `None` means the primary should still be called
+/// (failover off, primary not cooling, or every candidate is cooling).
+pub async fn try_skip_cooling_primary(
+    store: &Store,
+    cfg: &crate::config::Config,
+    primary_name: &str,
+    req: ChatRequest,
+    on_delta: DeltaFn<'_>,
+) -> Option<Result<(ChatResponse, String)>> {
+    let failover = config(store).ok()?;
+    if !failover.enabled || failover.chain.is_empty() || !in_cooldown(primary_name) {
+        return None;
+    }
+    let any_ready = failover.chain.iter().any(|hop| !in_cooldown(&hop.provider));
+    if !any_ready {
+        return None;
+    }
+    Some(run_chain(store, cfg, primary_name, req, on_delta, "cooldown", &failover).await)
+}
+
 /// After the primary failed: try the configured chain. `None` means failover does not apply
 /// (off, auth error, or nothing left to try) and the original error should be returned.
 pub async fn try_after_failure(
@@ -294,7 +327,7 @@ pub async fn try_after_failure(
     req: ChatRequest,
     on_delta: DeltaFn<'_>,
     error: &anyhow::Error,
-) -> Option<Result<ChatResponse>> {
+) -> Option<Result<(ChatResponse, String)>> {
     let failover = config(store).ok()?;
     if !failover.enabled || failover.chain.is_empty() {
         return None;
@@ -314,11 +347,11 @@ async fn run_chain(
     on_delta: DeltaFn<'_>,
     reason: &str,
     failover: &FailoverConfig,
-) -> Result<ChatResponse> {
+) -> Result<(ChatResponse, String)> {
     mark_cooldown(primary_name, failover.cooldown_secs);
     let mut last = anyhow::anyhow!("every fallback provider failed");
     let mut attempts = 0u32;
-    let mut from = primary_name.to_string();
+    let mut from = canonical_provider(primary_name);
     for hop in &failover.chain {
         if attempts >= failover.max_attempts {
             break;
@@ -327,6 +360,12 @@ async fn run_chain(
             continue;
         }
         attempts += 1;
+        if !crate::spend_guardrails::is_local_model(&hop.provider, &hop.model) {
+            if let Err(e) = crate::spending::before(store, &hop.model) {
+                last = e;
+                continue;
+            }
+        }
         let client = match client_for(cfg, hop) {
             Ok(c) => c,
             Err(e) => {
@@ -338,11 +377,12 @@ async fn run_chain(
         next.model = Some(hop.model.clone());
         match client.chat(next, on_delta).await {
             Ok(resp) => {
+                let answered = canonical_provider(&hop.provider);
                 let _ = record_event(
                     store,
-                    &FailoverEvent { from_provider: from.clone(), to_provider: hop.provider.clone(), reason_code: reason.into(), ts: crate::util::now_ts() },
+                    &FailoverEvent { from_provider: from.clone(), to_provider: answered.clone(), reason_code: reason.into(), ts: crate::util::now_ts() },
                 );
-                return Ok(resp);
+                return Ok((resp, answered));
             }
             Err(e) => {
                 let (kind, hop_reason) = classify(&e.to_string());
@@ -350,11 +390,12 @@ async fn run_chain(
                     FailureKind::Auth => return Err(e),
                     FailureKind::Transient => {
                         mark_cooldown(&hop.provider, failover.cooldown_secs);
+                        let to = canonical_provider(&hop.provider);
                         let _ = record_event(
                             store,
-                            &FailoverEvent { from_provider: from.clone(), to_provider: hop.provider.clone(), reason_code: hop_reason.into(), ts: crate::util::now_ts() },
+                            &FailoverEvent { from_provider: from.clone(), to_provider: to.clone(), reason_code: hop_reason.into(), ts: crate::util::now_ts() },
                         );
-                        from = hop.provider.clone();
+                        from = to;
                         last = e;
                     }
                     FailureKind::Other => {
@@ -567,5 +608,76 @@ mod tests {
         for secret in ["sk-", "ghp_", "xai-", "AKIA", "Bearer", "Authorization"] {
             assert!(!dumped.contains(secret), "{dumped}");
         }
+        assert_eq!(canonical_provider("anthropic:api.anthropic.com"), "anthropic");
+        assert_eq!(canonical_provider("http:127.0.0.1"), "http:127.0.0.1");
+    }
+
+    struct BusyThenOk {
+        hits: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl Llm for BusyThenOk {
+        async fn chat(&self, _req: ChatRequest, _on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
+            self.hits.fetch_add(1, Ordering::SeqCst);
+            bail!("[bot] 429 Too Many Requests from https://api.example: rate limited");
+        }
+        fn audit_identity(&self) -> (String, String) {
+            ("http:api.example".into(), String::new())
+        }
+    }
+
+    async fn local_ok() -> String {
+        use axum::{routing::post, Json, Router};
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(|| async {
+                Json(serde_json::json!({"model": "local-ok", "choices": [{"index": 0, "message": {"role": "assistant", "content": "from fallback"}, "finish_reason": "stop"}]}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        url
+    }
+
+    fn live_client(store: &Store, cfg: &crate::config::Config, inner: Arc<dyn Llm>) -> crate::llm::SwappableLlm {
+        let llm = crate::llm::SwappableLlm::new(inner);
+        llm.meter_and_stand_by(store.clone(), cfg.clone());
+        llm
+    }
+
+    #[tokio::test]
+    async fn a_bot_account_client_fails_over_on_429_and_credits_the_answering_provider() {
+        clear_cooldowns();
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::config::Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        let store = Store::in_memory().unwrap();
+        crate::risk_notice::accept_current(&store).unwrap();
+        let url = local_ok().await;
+        save_config(
+            &store,
+            FailoverConfig {
+                enabled: true,
+                chain: vec![FallbackTarget { provider: "http".into(), model: "local-ok".into(), base_url: url }],
+                max_attempts: 3,
+                cooldown_secs: 30,
+            },
+        )
+        .unwrap();
+        let primary = Arc::new(BusyThenOk { hits: AtomicUsize::new(0) });
+        let llm = live_client(&store, &cfg, primary.clone());
+        let resp = llm.chat(req(), &|_| {}).await.unwrap();
+        assert!(resp.message.text().contains("from fallback"), "{}", resp.message.text());
+        assert_eq!(primary.hits.load(Ordering::SeqCst), 1);
+        let report = crate::spend_guardrails::report(&store).unwrap();
+        assert!(report.utc.calls >= 1, "{report:?}");
+        let provider: String = store.with_conn(|conn| Ok(conn.query_row("SELECT provider FROM spend_events ORDER BY id DESC LIMIT 1", [], |r| r.get(0))?)).unwrap();
+        assert_eq!(provider, "http", "spend is credited to the provider that answered");
+        assert!(in_cooldown("http:api.example"));
+        let again = llm.chat(req(), &|_| {}).await.unwrap();
+        assert!(again.message.text().contains("from fallback"));
+        assert_eq!(primary.hits.load(Ordering::SeqCst), 1, "cooldown skips the rate-limited primary");
     }
 }

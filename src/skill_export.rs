@@ -198,26 +198,97 @@ fn summary_from_organism(run: &PersistentRun) -> RunSummary {
     }
 }
 
-fn load_summary(store: &Store, run_id: &str) -> Result<RunSummary> {
+fn find_stored(store: &Store, run_id: &str) -> Result<Option<RunSummary>> {
+    if run_id.trim().is_empty() {
+        return Ok(None);
+    }
     if let Some(rec) = load_conversation_run(store, run_id)? {
         let mut summary = summary_from_record(&rec);
         summary.tainted = session_tainted(store, &rec.session_id);
-        return Ok(summary);
+        return Ok(Some(summary));
     }
     match load_organism_run(store, run_id)? {
         Some(run) => {
             let mut summary = summary_from_organism(&run);
             summary.tainted = summary.tainted || session_tainted(store, &run.session_id);
-            Ok(summary)
+            Ok(Some(summary))
         }
-        None => bail!("That run is not on this computer."),
+        None => Ok(None),
     }
 }
 
-fn card_from_summary(summary: &RunSummary) -> Result<SkillCard> {
+fn load_summary(store: &Store, run_id: &str) -> Result<RunSummary> {
+    find_stored(store, run_id)?.ok_or_else(|| anyhow::anyhow!("That run is not on this computer."))
+}
+
+fn merge_stored(store: &Store, mut summary: RunSummary) -> Result<RunSummary> {
+    let Some(stored) = find_stored(store, &summary.id)? else {
+        return Ok(summary);
+    };
+    if summary.status.trim().is_empty() {
+        summary.status = stored.status.clone();
+    }
+    if failed_status(&stored.status) || !successful_status(&stored.status) {
+        summary.status = stored.status.clone();
+    }
+    if summary.title.trim().is_empty() {
+        summary.title = stored.title.clone();
+    }
+    if summary.goal.trim().is_empty() {
+        summary.goal = stored.goal.clone();
+    }
+    if summary.steps.is_empty() {
+        summary.steps = stored.steps.clone();
+    }
+    if summary.tools.is_empty() {
+        summary.tools = stored.tools.clone();
+    }
+    if origin_untrusted(&stored.origin) || summary.origin.trim().is_empty() {
+        summary.origin = stored.origin.clone();
+    }
+    summary.tainted = summary.tainted || stored.tainted || session_tainted(store, &stored.session_id) || session_tainted(store, &summary.session_id);
+    summary.untrusted = summary.untrusted || stored.untrusted;
+    if summary.session_id.trim().is_empty() {
+        summary.session_id = stored.session_id;
+    }
+    if text_untrusted(&stored.notes) || text_untrusted(&stored.goal) || stored.steps.iter().any(|s| text_untrusted(s)) {
+        summary.untrusted = true;
+    }
+    Ok(summary)
+}
+
+fn slug_taken(store: &Store, cfg: &Config, slug: &str) -> bool {
+    store.kv_get(&card_key(slug)).is_some() || crate::skills::find(&cfg.skills_dir(), slug).is_some()
+}
+
+fn unique_id(store: &Store, cfg: &Config, base: &str, source_run_id: &str) -> String {
+    if let Ok(existing) = get_card(store, base) {
+        if existing.source_run_id == source_run_id {
+            return base.to_string();
+        }
+    } else if !slug_taken(store, cfg, base) {
+        return base.to_string();
+    }
+    for n in 2..100 {
+        let candidate = format!("{base}-{n}");
+        if let Ok(existing) = get_card(store, &candidate) {
+            if existing.source_run_id == source_run_id {
+                return candidate;
+            }
+            continue;
+        }
+        if !slug_taken(store, cfg, &candidate) {
+            return candidate;
+        }
+    }
+    let digest = crate::util::sha256_hex(source_run_id.as_bytes());
+    format!("{base}-{}", &digest[..8])
+}
+
+fn card_from_summary(store: &Store, cfg: &Config, summary: &RunSummary) -> Result<SkillCard> {
     let title = if summary.title.trim().is_empty() { summary.goal.trim() } else { summary.title.trim() };
     let title = if title.is_empty() { "Saved run" } else { title };
-    let slug = slugify(title)?;
+    let slug = unique_id(store, cfg, &slugify(title)?, &summary.id);
     let steps = if summary.steps.is_empty() {
         format!("1. Repeat the work from run {}.", summary.id)
     } else {
@@ -258,9 +329,23 @@ fn markdown_for(card: &SkillCard) -> String {
 }
 
 fn persist_card(store: &Store, cfg: &Config, card: &SkillCard) -> Result<()> {
-    crate::skills::validate_skill_size(&markdown_for(card))?;
-    crate::skills::write_or_replace(cfg, &card.slug, &markdown_for(card))?;
-    store.kv_set(&card_key(&card.id), &serde_json::to_string(card)?)
+    let text = markdown_for(card);
+    crate::skills::validate_skill_size(&text)?;
+    let path = cfg.skills_dir().join(format!("{}.md", card.slug));
+    let previous = std::fs::read(&path).ok();
+    crate::skills::write_or_replace(cfg, &card.slug, &text)?;
+    if let Err(error) = store.kv_set(&card_key(&card.id), &serde_json::to_string(card)?) {
+        match previous {
+            Some(bytes) => {
+                let _ = crate::skills::write_or_replace(cfg, &card.slug, &String::from_utf8_lossy(&bytes));
+            }
+            None => {
+                let _ = crate::skills::remove(&cfg.skills_dir(), &card.slug);
+            }
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Save a stored run as a skill card.
@@ -270,32 +355,14 @@ pub fn save_run(store: &Store, cfg: &Config, run_id: &str) -> Result<SkillCard> 
 }
 
 /// Save a structured run summary as a skill card.
-pub fn save_summary(store: &Store, cfg: &Config, mut summary: RunSummary) -> Result<SkillCard> {
-    if summary.session_id.is_empty() {
-        if let Ok(loaded) = load_summary(store, &summary.id) {
-            if summary.status.is_empty() {
-                summary.status = loaded.status;
-            }
-            if summary.title.is_empty() {
-                summary.title = loaded.title;
-            }
-            summary.session_id = loaded.session_id;
-            summary.origin = if summary.origin.is_empty() { loaded.origin } else { summary.origin };
-            summary.tainted = summary.tainted || loaded.tainted;
-            if summary.steps.is_empty() {
-                summary.steps = loaded.steps;
-            }
-            if summary.tools.is_empty() {
-                summary.tools = loaded.tools;
-            }
-        }
-    }
+pub fn save_summary(store: &Store, cfg: &Config, summary: RunSummary) -> Result<SkillCard> {
+    let mut summary = merge_stored(store, summary)?;
     if session_tainted(store, &summary.session_id) {
         summary.tainted = true;
     }
     refuse_incomplete(&summary)?;
     refuse_untrusted(&summary)?;
-    let card = card_from_summary(&summary)?;
+    let card = card_from_summary(store, cfg, &summary)?;
     persist_card(store, cfg, &card)?;
     Ok(card)
 }
@@ -370,10 +437,13 @@ impl Redactor {
         out = self.apply(&out, "basic_auth", r"(?i)basic\s+[A-Za-z0-9+/=]{8,}");
         out = self.apply(&out, "webhook_token", r"whsec_[A-Za-z0-9]{8,}");
         out = self.apply(&out, "webhook_token", r"https://hooks\.slack\.com/[A-Za-z0-9/_\-]+");
+        out = self.apply(&out, "slack_token", r"xox[baprs]-[A-Za-z0-9\-]{10,}");
         out = self.apply(&out, "env_secret", r#"(?i)\b([A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|API_KEY|APIKEY)[A-Z0-9_]*)\s*[:=]\s*['"]?[^\s'"]{4,}['"]?"#);
         out = self.apply(&out, "home_path", r"/(?:Users|home)/[^/\s]+(?:/[^\s]*)?");
         out = self.apply(&out, "email", r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}");
-        out = self.apply(&out, "phone", r"\+?\d[\d\-\s().]{8,}\d");
+        out = self.apply(&out, "phone", r"\+\d[\d\-\s().]{7,}\d");
+        out = self.apply(&out, "phone", r"\(\d{3}\)\s*\d{3}[\-\s.]?\d{4}");
+        out = self.apply(&out, "phone", r"\b\d{3}[\-\s.]\d{3}[\-\s.]\d{4}\b");
         out = self.apply(&out, "hostname", r"\b(?:[A-Za-z0-9\-]+\.)+ts\.net\b");
         out = self.apply(&out, "hostname", r"\b(?:localhost|[A-Za-z0-9\-]+\.local)\b");
         out = self.apply(&out, "ip", r"\b(?:100\.\d{1,3}\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|127\.\d{1,3}\.\d{1,3}\.\d{1,3})\b");
@@ -394,6 +464,7 @@ fn redact_card(card: &SkillCard) -> (SkillCard, RedactionReport) {
     clean.prompt_body = r.redact(&card.prompt_body);
     clean.tools = card.tools.iter().map(|t| r.redact(t)).collect();
     clean.tags = card.tags.iter().map(|t| r.redact(t)).collect();
+    clean.source_run_id = r.redact(&card.source_run_id);
     (clean, r.report)
 }
 
@@ -493,6 +564,54 @@ mod tests {
     }
 
     #[test]
+    fn a_clean_caller_summary_cannot_override_a_failed_or_tainted_stored_run() {
+        let (_dir, cfg, store) = setup();
+        let sid = store.create_session("Plan the week", "user").unwrap();
+        finished_run(&store, "turn:bad", &sid, "error");
+        let clean_sid = store.create_session("Clean", "user").unwrap();
+        let forged = RunSummary {
+            id: "turn:bad".into(),
+            title: "Plan the week".into(),
+            status: "done".into(),
+            origin: "user".into(),
+            session_id: clean_sid,
+            steps: vec!["Looks fine".into()],
+            ..Default::default()
+        };
+        assert!(save_summary(&store, &cfg, forged).unwrap_err().to_string().contains("successful"));
+
+        let tainted_sid = store.create_session("From the web", "user").unwrap();
+        finished_run(&store, "turn:taint2", &tainted_sid, "done");
+        store.kv_set(&format!("tainted:{tainted_sid}"), "1").unwrap();
+        let forged_clean = RunSummary {
+            id: "turn:taint2".into(),
+            title: "Plan the week".into(),
+            status: "done".into(),
+            origin: "user".into(),
+            session_id: store.create_session("Also clean", "user").unwrap(),
+            steps: vec!["Looks fine".into()],
+            ..Default::default()
+        };
+        let err = save_summary(&store, &cfg, forged_clean).unwrap_err();
+        assert!(err.to_string().contains("outside content"), "{err}");
+    }
+
+    #[test]
+    fn same_title_runs_get_distinct_cards() {
+        let (_dir, cfg, store) = setup();
+        let sid = store.create_session("Plan the week", "user").unwrap();
+        finished_run(&store, "turn:one", &sid, "done");
+        finished_run(&store, "turn:two", &sid, "done");
+        let first = save_run(&store, &cfg, "turn:one").unwrap();
+        let second = save_run(&store, &cfg, "turn:two").unwrap();
+        assert_ne!(first.id, second.id);
+        assert_eq!(get_card(&store, &first.id).unwrap().source_run_id, "turn:one");
+        assert_eq!(get_card(&store, &second.id).unwrap().source_run_id, "turn:two");
+        assert!(crate::skills::find(&cfg.skills_dir(), &first.slug).is_some());
+        assert!(crate::skills::find(&cfg.skills_dir(), &second.slug).is_some());
+    }
+
+    #[test]
     fn export_strips_secrets_and_private_memory_and_keeps_instructions() {
         let card = SkillCard {
             id: "weekly-plan".into(),
@@ -500,11 +619,11 @@ mod tests {
             title: "Weekly plan".into(),
             description: "Plan the week".into(),
             when_to_use: "On Monday morning".into(),
-            steps: "1. Open the calendar\n2. Use sk-abcdefghijklmnopqrstuvwxyz1234\n3. Mail owner@example.com\n4. Read /Users/fernando/Documents/plan.md\n5. Token ghp_abcdefghijklmnopqrstuvwxyz1234\n6. Key xai-abcdefghijklmnop\n7. AWS AKIAIOSFODNN7EXAMPLE\n8. Authorization: Bearer abcdefghijklmnopqrstuvwxyz\n9. Call +1 415-555-0100\n10. Host mac.tailnet.ts.net at 100.64.1.2\n11. [[memory:home address]]\n12. API_KEY=super-secret-value\n13. Keep the Monday review as written.".into(),
+            steps: "1. Open the calendar\n2. Use sk-abcdefghijklmnopqrstuvwxyz1234\n3. Mail owner@example.com\n4. Read /Users/fernando/Documents/plan.md\n5. Token ghp_abcdefghijklmnopqrstuvwxyz1234\n6. Key xai-abcdefghijklmnop\n7. AWS AKIAIOSFODNN7EXAMPLE\n8. Authorization: Bearer abcdefghijklmnopqrstuvwxyz\n9. Call +1 415-555-0100\n10. Host mac.tailnet.ts.net at 100.64.1.2\n11. [[memory:home address]]\n12. API_KEY=super-secret-value\n13. Slack xoxb-1234567890-abcdefghij\n14. Meet on 2026-12-27 and 2026-12-27T12:00:00Z\n15. Keep the Monday review as written.".into(),
             prompt_body: "Follow the Monday review. password=hunter2-secret".into(),
             tools: vec!["calendar".into()],
             tags: vec!["from-run".into()],
-            source_run_id: "turn:ok".into(),
+            source_run_id: "turn:ok owner@example.com".into(),
             created_at: 1,
             editable: true,
         };
@@ -526,10 +645,13 @@ mod tests {
             "home address",
             "super-secret-value",
             "hunter2-secret",
+            "xoxb-1234567890-abcdefghij",
         ] {
             assert!(!dumped.contains(leaked), "leaked {leaked} in {dumped}");
         }
         assert!(pack.markdown.contains("Monday review") || pack.json.contains("Monday review"));
+        assert!(pack.json.contains("2026-12-27") && pack.json.contains("2026-12-27T12:00:00Z"));
+        assert!(pack.redaction.categories.contains_key("slack_token"));
         assert!(pack.redaction.total > 0);
         assert!(pack.redaction.categories.contains_key("api_key"));
         assert!(pack.redaction.categories.contains_key("email"));

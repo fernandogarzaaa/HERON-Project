@@ -136,4 +136,29 @@ async fn save_run_as_skill_and_export_round_trip() {
     h.app.store.kv_set(&format!("tainted:{tainted_sid}"), "1").unwrap();
     let tainted = h.send("POST", "/skill-cards/from-run", json!({"run_id": "turn:taint"})).await;
     assert_eq!(tainted.status, 400);
+
+    let forged = h
+        .send(
+            "POST",
+            "/skill-cards/from-run",
+            json!({"run": {"id": "turn:fail", "title": "Plan the week", "status": "done", "origin": "user", "session_id": sid}}),
+        )
+        .await;
+    assert_eq!(forged.status, 400);
+}
+
+#[tokio::test]
+async fn a_live_routine_run_records_spend_against_that_routine() {
+    let h = harness(scripted(vec![Message::assistant("Reminder: stretch.")]), true, |_| {}).await;
+    let id = h.app.store.add_schedule("stretch", "", "remind me to stretch", 1, "").unwrap();
+    assert_eq!(h.app.run_due_schedules().await, 1);
+    let report = crate::spend_guardrails::report(&h.app.store).unwrap();
+    let routine = format!("schedule:{id}");
+    assert!(report.by_routine.iter().any(|row| row.id == routine && row.calls >= 1), "{report:?}");
+    let stored: i64 = h
+        .app
+        .store
+        .with_conn(|conn| Ok(conn.query_row("SELECT COUNT(*) FROM spend_events WHERE routine_id=?", [&routine], |r| r.get(0))? ))
+        .unwrap();
+    assert!(stored >= 1, "routine_id {routine} missing from spend_events");
 }

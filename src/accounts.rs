@@ -403,7 +403,7 @@ pub fn client(cfg: &Config, store: &Store) -> Result<Arc<dyn Llm>> {
         return Ok(fake);
     }
     let llm = crate::llm::SwappableLlm::new(crate::llm::build_with_store(cfg, Some(store))?);
-    llm.meter(store.clone());
+    llm.meter_and_stand_by(store.clone(), cfg.clone());
     Ok(Arc::new(llm))
 }
 
