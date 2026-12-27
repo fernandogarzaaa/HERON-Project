@@ -11,38 +11,43 @@ import os
 /// Loads the sculpted `heron_dreamworks.usdz` and tints it from `AgentLook` and the wardrobe finish.
 /// If the USDZ cannot load, a native PBR heron is built so the visit stage is never empty.
 @MainActor
-enum RealityFigure {
+public enum RealityFigure {
     private static let log = Logger(subsystem: "HeronPhone", category: "VisitAssets")
 
-    static func make(_ wardrobe: StageWardrobe) -> Entity {
+    public static func make(_ wardrobe: StageWardrobe) -> Entity {
         let root = Entity()
         root.name = "heron"
-        if let loaded = load("heron_dreamworks.usdz"), hasMesh(loaded) {
-            loaded.name = "heron_dreamworks"
-            paint(loaded, wardrobe: wardrobe)
-            root.addChild(loaded)
-        } else {
-            log.error("heron_dreamworks.usdz did not produce a visible mesh; using the native DreamWorks heron")
-            root.addChild(fallback(wardrobe))
-        }
-        if wardrobe.look.hat != "none" {
-            let hat = wardrobe.look.hat == "crown" ? crown() : (load("wear_hat.usdz") ?? accessorySphere(radius: 0.12, color: OfficeColor.named(wardrobe.look.outfit)))
-            hat.name = "hat:" + wardrobe.look.hat
-            if wardrobe.look.hat != "crown" {
-                paint(hat, wardrobe: wardrobe, force: OfficeColor.named(wardrobe.look.outfit))
+        let heronBody = wardrobe.look.body == "heron" || wardrobe.look.body.isEmpty
+        if heronBody {
+            if let loaded = load("heron_dreamworks.usdz"), hasMesh(loaded) {
+                loaded.name = "heron_dreamworks"
+                paint(loaded, wardrobe: wardrobe)
+                root.addChild(loaded)
+            } else {
+                log.error("heron_dreamworks.usdz did not produce a visible mesh; using the native DreamWorks heron")
+                root.addChild(fallback(wardrobe))
             }
+        } else {
+            root.addChild(RealityBodies.make(wardrobe))
+        }
+        let headTop = heronBody ? VisitDressing.headTopY : RealityBodies.headTop(wardrobe.look.body)
+        if wardrobe.look.hat != "none" {
+            let hat = RealityAccessories.hat(wardrobe.look.hat, outfit: OfficeColor.named(wardrobe.look.outfit))
+            hat.name = "hat:" + wardrobe.look.hat
             // 534ee848 drew the hat by parenting it to the figure root in world space.
             // Parenting into the USD head, or keeping unbound preview materials, hid it.
-            hat.position = SIMD3(0, VisitDressing.crownWorldY, VisitDressing.headCenterZ)
+            hat.position = SIMD3(0, headTop, VisitDressing.headCenterZ)
             paintVisibleHat(hat, wardrobe: wardrobe)
             root.addChild(hat)
         }
-        if wardrobe.look.glasses != "none", let glasses = load("wear_glasses.usdz") {
+        if wardrobe.look.glasses != "none" {
+            let glasses = RealityAccessories.glasses(wardrobe.look.glasses)
             glasses.name = "glasses:" + wardrobe.look.glasses
-            mount(glasses, on: root, headOffset: SIMD3(0, 0.02, 0.22), rootOffset: SIMD3(0, 1.06, 0.26))
+            let glassesY = heronBody ? 1.06 : headTop - 0.16
+            mount(glasses, on: root, headOffset: SIMD3(0, 0.02, 0.22), rootOffset: SIMD3(0, glassesY, 0.26))
         }
-        if wardrobe.look.wear != "none", wardrobe.look.wear != "scarf", let wear = load("wear_cape.usdz") {
-            wear.position = SIMD3(0, 0.52, wardrobe.look.wear == "backpack" ? -0.22 : -0.16)
+        if wardrobe.look.wear != "none", !(heronBody && wardrobe.look.wear == "scarf") {
+            let wear = RealityAccessories.wear(wardrobe.look.wear, outfit: OfficeColor.named(wardrobe.look.outfit))
             wear.name = "wear:" + wardrobe.look.wear
             paint(wear, wardrobe: wardrobe, force: OfficeColor.named(wardrobe.look.outfit))
             root.addChild(wear)
@@ -122,7 +127,7 @@ enum RealityFigure {
     }
 
     /// Applies Dress-Up color and `PBRFinish` to the USDZ figure and any later wardrobe pass.
-    static func paint(_ entity: Entity, wardrobe: StageWardrobe, force: OfficeColor? = nil) {
+    public static func paint(_ entity: Entity, wardrobe: StageWardrobe, force: OfficeColor? = nil) {
         paint(entity, wardrobe: wardrobe, force: force, inherited: entity.name)
     }
 
@@ -189,6 +194,10 @@ enum RealityFigure {
         material.clearcoat = .init(floatLiteral: finish.clearcoat)
         material.clearcoatRoughness = .init(floatLiteral: finish.clearcoatRoughness)
         material.specular = .init(floatLiteral: finish.specular)
+        if plumage {
+            material.emissiveColor = .init(color: OfficeColor(0xF0C43A).platformColor)
+            material.emissiveIntensity = finish.rim * 0.12 + finish.subsurface * 0.08
+        }
         if finish == .glass, plumage {
             material.blending = .transparent(opacity: .init(floatLiteral: finish.figureOpacity))
         } else {

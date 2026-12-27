@@ -652,7 +652,7 @@ const MOVES: &[&str] = &[
     "archived:", "pinned:", "calendar_link:", "tainted:", "opinion:", "words_outside:", "script_only:", "egress-gate:", "session_account:", "session_agent:", "session_covering:", "session_from:", "harness:", "check_result:", "verify:", "verify_pass:", "verify_work:", "habit_job:",
     "team:", "team_member:", "team_phone:", "team_resumes:", "waiting:", "run:", "runs:", "call:", "calls:", "meeting:", "meetings:", "conversations_expired_at",
     // What the owner made or chose.
-    "followups:", "money:", "deny_rules", "deny_rules_last_good", "deny_rules_damaged", "paused", "onboarded", "named_agents", "model_accounts", "heron_look", "harness_heron", "office_room", "place", "lake_choices", "focus", "manner:", "show_learned", "asks_first:", "shared_jobs", "shared_job_values", "watch:", "spending_", "corrects:", "habits",
+    "followups:", "money:", "deny_rules", "deny_rules_last_good", "deny_rules_damaged", "paused", "onboarded", "named_agents", "model_accounts", "heron_look", "harness_heron", "office_room", "place", "visit", "lake_choices", "focus", "manner:", "show_learned", "asks_first:", "shared_jobs", "shared_job_values", "watch:", "spending_", "corrects:", "habits",
     // How far a job has read, and what was already said or counted.
     "account_limit:", "account_trouble:", "alert:", "axiom:", "bg_tokens:", "daemon:", "evolution-memory:", "gap:", "hermes_proposals", "work_kinds:", "observer_last", "page_watch:", "proactive_", "reflect_last",
     "recap:", "skill_check:", "skill_used:", "self_evolution:", "sources_last", "trigger_cursor:", "trigger_cursor_v2:",

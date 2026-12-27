@@ -20,18 +20,20 @@ let package = Package(
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1"),
         .package(path: "../../shared/HeronAvatar"),
         .package(path: "../../shared/HeronLake"),
+        .package(path: "../../shared/HeronPlaces"),
+        .package(path: "../../shared/HeronVisit"),
     ],
     targets: [
-        .target(name: "HeronCore", dependencies: [.product(name: "HeronAvatar", package: "HeronAvatar"), .product(name: "HeronLake", package: "HeronLake")]),
-        .target(name: "HeronUI", dependencies: ["HeronCore", .product(name: "HeronAvatar", package: "HeronAvatar"), .product(name: "HeronLake", package: "HeronLake")]),
+        .target(name: "HeronCore", dependencies: [.product(name: "HeronAvatar", package: "HeronAvatar"), .product(name: "HeronLake", package: "HeronLake"), .product(name: "HeronVisit", package: "HeronVisit")]),
+        .target(name: "HeronUI", dependencies: ["HeronCore", .product(name: "HeronAvatar", package: "HeronAvatar"), .product(name: "HeronLake", package: "HeronLake"), .product(name: "HeronVisit", package: "HeronVisit")]),
         .executableTarget(
             name: "Heron",
             dependencies: ["HeronCore", "HeronUI", .product(name: "Sparkle", package: "Sparkle")]
         ),
-        .testTarget(name: "HeronCoreTests", dependencies: ["HeronCore"]),
+        .testTarget(name: "HeronCoreTests", dependencies: ["HeronCore", .product(name: "HeronVisit", package: "HeronVisit")]),
         .testTarget(
             name: "HeronUITests",
-            dependencies: ["HeronUI", "HeronCore"],
+            dependencies: ["HeronUI", "HeronCore", .product(name: "HeronVisit", package: "HeronVisit")],
             exclude: ["__Snapshots__"]
         ),
     ]

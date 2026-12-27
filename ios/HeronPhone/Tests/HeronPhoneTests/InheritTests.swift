@@ -1,3 +1,5 @@
+import HeronAvatar
+import HeronPlaces
 import XCTest
 @testable import HeronPhone
 

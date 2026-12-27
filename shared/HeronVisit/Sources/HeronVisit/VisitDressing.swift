@@ -23,4 +23,17 @@ public enum VisitDressing {
     public static func crownClearsHead(crownY: Float, headTopY: Float = headTopY) -> Bool {
         crownY + 0.07 > headTopY
     }
+
+    /// Glasses sit in front of the eyes, never inside the skull.
+    public static let glassesWorldY: Float = 1.06
+    public static let glassesWorldZ: Float = 0.26
+    public static let eyeFrontZ: Float = 0.22
+
+    public static func glassesClearFace(glassesZ: Float, eyeZ: Float = eyeFrontZ) -> Bool {
+        glassesZ > eyeZ
+    }
+
+    public static func hatSitsOnHead(hatY: Float, headTopY: Float = headTopY) -> Bool {
+        hatY + 0.001 >= headTopY
+    }
 }

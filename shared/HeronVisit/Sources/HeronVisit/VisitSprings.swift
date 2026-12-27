@@ -20,15 +20,17 @@ public struct VisitSpring: Equatable, Sendable {
     }
 }
 
-/// Two trailing springs that follow head yaw and hop height.
+/// Trailing springs that follow head yaw, hop height, and wing beat.
 public struct VisitTrail: Equatable, Sendable {
     public var crest = VisitSpring(stiffness: 36, damping: 8)
     public var scarf = VisitSpring(stiffness: 28, damping: 7)
+    public var wing = VisitSpring(stiffness: 32, damping: 8.5)
 
     public init() {}
 
     public mutating func step(headYaw: Float, hop: Float, dt: Float) {
         crest.step(toward: -headYaw * 0.55 + hop * 0.2, dt: dt)
         scarf.step(toward: -headYaw * 0.8 - hop * 0.35, dt: dt)
+        wing.step(toward: hop * 0.45 + abs(headYaw) * 0.12, dt: dt)
     }
 }

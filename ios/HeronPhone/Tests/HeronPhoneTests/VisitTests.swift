@@ -102,6 +102,9 @@ final class VisitTests: XCTestCase {
         XCTAssertEqual(PBRFinish.ceramic.clearcoat, 0.55, accuracy: 0.001)
         XCTAssertGreaterThan(PBRFinish.glass.specular, PBRFinish.satin.specular)
         XCTAssertGreaterThan(PBRFinish.satin.specular, PBRFinish.matte.specular)
+        XCTAssertGreaterThan(PBRFinish.glass.rim, PBRFinish.matte.rim)
+        XCTAssertGreaterThan(PBRFinish.matte.subsurface, PBRFinish.anodized.subsurface)
+        XCTAssertEqual(Set(PBRFinish.allCases.map { "\($0.rim)-\($0.subsurface)" }).count, PBRFinish.allCases.count)
         XCTAssertEqual(PBRFinish.inferred(kind: "water", color: .sky), .glass)
         XCTAssertEqual(PBRFinish.inferred(kind: "box", color: OfficeColor(0x4A5563)), .anodized)
     }
@@ -109,6 +112,7 @@ final class VisitTests: XCTestCase {
     func testMetalLibraryNamesEverySurface() {
         XCTAssertTrue(VisitMetal.isWhole)
         XCTAssertEqual(VisitMetal.names.count, 6)
+        XCTAssertFalse(VisitMetal.source.contains("heronDreamWorksFeather"))
         XCTAssertTrue(VisitMetal.source.contains("heronFrostedGlass"))
         XCTAssertTrue(VisitMetal.source.contains("heronAnodizedAluminum"))
         XCTAssertTrue(VisitMetal.source.contains("heronContactShadow"))
