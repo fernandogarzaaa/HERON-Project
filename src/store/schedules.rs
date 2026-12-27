@@ -222,6 +222,39 @@ impl Store {
         new_schedule_id(&db)
     }
 
+    /// A timed job saved in one insert, off. Made in two steps, a tick could meet it enabled.
+    pub fn add_schedule_off(&self, name: &str, cron: &str, prompt: &str, next_run: i64, allow: &str) -> Result<i64> {
+        let db = self.db();
+        db.execute(
+            "INSERT INTO schedules(name, cron, prompt, next_run, created_at, allow, enabled) VALUES (?,?,?,?,?,?,0)",
+            params![name, cron, prompt, next_run, now_ts(), allow],
+        )?;
+        new_schedule_id(&db)
+    }
+
+    /// Insert a disabled job and remember its id under `mark`, in one transaction, so a crash
+    /// cannot leave an enabled job or a confirm that cannot find the job it already made.
+    pub fn add_schedule_off_marked(&self, name: &str, cron: &str, prompt: &str, next_run: i64, allow: &str, mark: &str) -> Result<i64> {
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Ok(existing) = tx.query_row("SELECT v FROM kv WHERE k=?", [mark], |r| r.get::<_, String>(0)) {
+            if let Ok(id) = existing.parse::<i64>() {
+                if tx.query_row("SELECT 1 FROM schedules WHERE id=?", [id], |_| Ok(())).optional()?.is_some() {
+                    tx.commit()?;
+                    return Ok(id);
+                }
+            }
+        }
+        tx.execute(
+            "INSERT INTO schedules(name, cron, prompt, next_run, created_at, allow, enabled) VALUES (?,?,?,?,?,?,0)",
+            params![name, cron, prompt, next_run, now_ts(), allow],
+        )?;
+        let id = new_schedule_id(&tx)?;
+        tx.execute("INSERT INTO kv(k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", params![mark, id.to_string()])?;
+        tx.commit()?;
+        Ok(id)
+    }
+
 
     pub fn list_schedules(&self) -> Result<Vec<Schedule>> {
         let db = self.read();
