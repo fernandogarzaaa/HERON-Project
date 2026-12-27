@@ -549,6 +549,24 @@ pub struct PermissionConfig {
     /// Nothing asks and commands run without the sandbox, in conversations the owner types at this
     /// computer (see [`crate::permissions::Policy::unbound`]). Turned on only by the owner in Settings.
     pub unrestricted: bool,
+    /// How long unrestricted mode stays on, in seconds. 0 uses [`DEFAULT_UNRESTRICTED_FOR_SECS`].
+    pub unrestricted_for_secs: u64,
+    /// Unix time when unrestricted mode ends. 0 when it is off and no expiry is waiting to be shown.
+    pub unrestricted_until: i64,
+}
+
+/// Default lifetime of unrestricted mode: four hours.
+pub const DEFAULT_UNRESTRICTED_FOR_SECS: u64 = 4 * 60 * 60;
+
+impl PermissionConfig {
+    /// The configured lifetime, or the default when the setting is 0.
+    pub fn unrestricted_duration_secs(&self) -> u64 {
+        if self.unrestricted_for_secs == 0 {
+            DEFAULT_UNRESTRICTED_FOR_SECS
+        } else {
+            self.unrestricted_for_secs
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -940,7 +958,7 @@ pub fn validate_egress_host(entry: &str) -> Result<()> {
 
 impl Default for PermissionConfig {
     fn default() -> Self {
-        PermissionConfig { mode: "ask".into(), daemon_mode: "ask".into(), allow: vec![], deny: vec![], ask: vec![], unrestricted: false }
+        PermissionConfig { mode: "ask".into(), daemon_mode: "ask".into(), allow: vec![], deny: vec![], ask: vec![], unrestricted: false, unrestricted_for_secs: DEFAULT_UNRESTRICTED_FOR_SECS, unrestricted_until: 0 }
     }
 }
 
@@ -1130,6 +1148,7 @@ impl Config {
         if let Ok(v) = std::env::var("HERON_MODE") {
             cfg.permissions.mode = v;
             cfg.permissions.unrestricted = false; // this run is held to the mode it was given
+            cfg.permissions.unrestricted_until = 0;
         }
         if let Ok(v) = std::env::var("HERON_OTLP_ENDPOINT") {
             cfg.trace.otlp_endpoint = v;
@@ -1179,6 +1198,7 @@ impl Config {
             crate::permissions::Mode::parse(m)?;
             self.permissions.mode = m.to_string();
             self.permissions.unrestricted = false; // held to the mode it was given
+            self.permissions.unrestricted_until = 0;
         }
         if let Some(m) = model {
             self.llm.model = m.to_string();
@@ -2316,6 +2336,8 @@ allow = []                           # e.g. ["shell:git status*", "shell:cargo *
 deny = []                            # e.g. ["shell:*sudo*"]
 ask = []                             # e.g. ["shell:*git push*"]; asks every time, even in yolo
 unrestricted = false                 # true: in conversations typed at this computer nothing asks and commands run without the sandbox. See docs/features/unrestricted.md
+unrestricted_for_secs = 14400         # how long unrestricted mode stays on; it then returns to the mode underneath
+# unrestricted_until = 0              # unix time when unrestricted mode ends; written when it is turned on
 
 [server]
 bind = "127.0.0.1"
@@ -2518,6 +2540,10 @@ mod tests {
         assert_eq!(parsed.server.port, 7878);
         assert_eq!(parsed.agent.tool_output_offload_bytes, d.agent.tool_output_offload_bytes);
         assert_eq!(parsed.agent.tool_output_preview_lines, d.agent.tool_output_preview_lines);
+        assert_eq!(parsed.permissions.unrestricted_for_secs, DEFAULT_UNRESTRICTED_FOR_SECS);
+        assert_eq!(d.permissions.unrestricted_duration_secs(), DEFAULT_UNRESTRICTED_FOR_SECS);
+        let zero = PermissionConfig { unrestricted_for_secs: 0, ..Default::default() };
+        assert_eq!(zero.unrestricted_duration_secs(), DEFAULT_UNRESTRICTED_FOR_SECS);
     }
 
     #[test]

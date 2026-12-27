@@ -4868,6 +4868,39 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn unrestricted_mode_reports_expiry_and_is_refused_on_a_hosted_server() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let off = h.json("GET", "/state", Value::Null).await;
+        assert_eq!((off["unrestricted"].as_bool(), off["unrestricted_mode"]["active"].as_bool(), off["unrestricted_mode"]["expired"].as_bool()), (Some(false), Some(false), Some(false)));
+        let on = h.json("POST", "/unrestricted", json!({"on": true, "understood": true})).await;
+        assert_eq!(on["unrestricted"], true);
+        assert_eq!(on["unrestricted_mode"]["active"], true);
+        assert!(on["unrestricted_mode"]["expires_at"].as_i64().unwrap() > crate::util::now_ts());
+        assert!(on["unrestricted_mode"]["remaining_secs"].as_i64().unwrap() > 0);
+        let state = h.json("GET", "/state", Value::Null).await;
+        assert_eq!(state["unrestricted_mode"]["active"], true);
+        h.app.force_unrestricted_until_for_test(crate::util::now_ts() - 1);
+        let expired = h.json("GET", "/state", Value::Null).await;
+        assert_eq!((expired["unrestricted"].as_bool(), expired["unrestricted_mode"]["active"].as_bool(), expired["unrestricted_mode"]["expired"].as_bool(), expired["mode"].as_str()), (Some(false), Some(false), Some(true), Some("ask")));
+        assert!(!h.app.policy.unrestricted());
+
+        let already_on = harness(scripted(vec![]), true, |_| {}).await;
+        already_on.app.set_unrestricted(true).unwrap();
+        let err = match crate::server::start_server(already_on.app.clone(), 0).await {
+            Ok(_) => panic!("a hosted server started with unrestricted mode on"),
+            Err(err) => err,
+        };
+        assert!(err.to_string().contains("server"), "{err}");
+
+        let hosted = harness(scripted(vec![]), true, |_| {}).await;
+        hosted.app.mark_hosted_server();
+        let refused = hosted.send("POST", "/unrestricted", json!({"on": true, "understood": true})).await;
+        assert_eq!(refused.status, 400);
+        assert!(!hosted.app.policy.unrestricted());
+        assert_eq!(hosted.json("GET", "/state", Value::Null).await["unrestricted"], false);
+    }
+
+    #[tokio::test]
     async fn work_folders_are_checked_when_they_are_saved() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let folder = h.dir.path().join("side");
