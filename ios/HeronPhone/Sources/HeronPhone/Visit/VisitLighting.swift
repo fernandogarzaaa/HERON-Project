@@ -29,6 +29,13 @@ enum VisitLighting {
         lamp.light.attenuationRadius = 5
         lamp.position = SIMD3(0.55, 1.15, -1.1)
         group.addChild(lamp)
+
+        // Warm golden rim from behind the shoulder, so feathers pick up a film-light edge.
+        let rim = DirectionalLight()
+        rim.light.intensity = day == .evening ? 900 : 1600
+        rim.light.color = UIColor(red: 1, green: 0.84, blue: 0.52, alpha: 1)
+        rim.look(at: SIMD3(0, 0.9, 1.2), from: SIMD3(-2.4, 2.8, -1.6), relativeTo: nil)
+        group.addChild(rim)
         return group
     }
 

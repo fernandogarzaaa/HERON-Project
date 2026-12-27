@@ -15,6 +15,8 @@ struct RealityVisitStage: UIViewRepresentable {
     let still: Bool
     var typing = false
     var sheet = false
+    var feedTick = 0
+    var treat: VisitTreat?
     var tapped: () -> Void = {}
 
     func makeUIView(context: Context) -> RealityVisitCanvas {
@@ -23,6 +25,7 @@ struct RealityVisitStage: UIViewRepresentable {
 
     func updateUIView(_ view: RealityVisitCanvas, context: Context) {
         view.show(visit: visit, wardrobe: wardrobe, night: night, still: still, typing: typing, sheet: sheet)
+        view.serve(treat: treat, tick: feedTick)
         view.tapped = tapped
     }
 }
@@ -47,6 +50,8 @@ final class RealityVisitCanvas: UIView {
     private var aim = SIMD3<Float>(0.12, 0.74, 1.40)
     private var closeUp = false
     private var motes: [ModelEntity] = []
+    private var fedTick = 0
+    private var snack: Entity?
 
     init(visit: VisitPlace, wardrobe: StageWardrobe, night: Bool, still: Bool, typing: Bool, sheet: Bool, tapped: @escaping () -> Void) {
         self.tapped = tapped
@@ -87,6 +92,19 @@ final class RealityVisitCanvas: UIView {
         if dressed { acting.celebrate(); burst() }
         if framed { /* camera eases in tick */ }
         figure.components[BreathingComponent.self] = still ? nil : BreathingComponent()
+    }
+
+    func serve(treat: VisitTreat?, tick: Int) {
+        guard tick != fedTick, let treat else { return }
+        fedTick = tick
+        snack?.removeFromParent()
+        let prop = treatProp(treat)
+        prop.position = figure.position + SIMD3(0.02, 0.42, 0.38)
+        root.addChild(prop)
+        snack = prop
+        acting.eatTreat()
+        if !still { sparkle() }
+        acting.lookCurious()
     }
 
     private func rebuild() {
@@ -132,6 +150,32 @@ final class RealityVisitCanvas: UIView {
             plane.orientation = simd_quatf(angle: sin(Float(Date().timeIntervalSinceReferenceDate)) * 0.12, axis: SIMD3(0, 1, 0))
         }
         visitSteam(root, dt: dt)
+        if let snack {
+            snack.position.y += dt * 0.01
+            if snack.position.y > figure.position.y + 0.72 { snack.removeFromParent(); self.snack = nil }
+        }
+    }
+
+    private func treatProp(_ treat: VisitTreat) -> ModelEntity {
+        let color: UIColor = switch treat {
+        case .goldenFish: UIColor(red: 0.94, green: 0.76, blue: 0.28, alpha: 1)
+        case .espressoBean: UIColor(red: 0.32, green: 0.20, blue: 0.12, alpha: 1)
+        case .berryTart: UIColor(red: 0.72, green: 0.22, blue: 0.34, alpha: 1)
+        case .warmCroissant: UIColor(red: 0.86, green: 0.64, blue: 0.32, alpha: 1)
+        }
+        let mesh: MeshResource = treat == .espressoBean ? .generateSphere(radius: 0.035) : .generateBox(size: SIMD3(0.10, 0.04, 0.06))
+        let prop = ModelEntity(mesh: mesh, materials: [UnlitMaterial(color: color)])
+        prop.name = "treat:" + treat.rawValue
+        return prop
+    }
+
+    private func sparkle() {
+        for i in 0..<10 {
+            let puff = ModelEntity(mesh: .generateSphere(radius: 0.014), materials: [UnlitMaterial(color: UIColor(red: 1, green: 0.86, blue: 0.45, alpha: 0.9))])
+            puff.position = figure.position + SIMD3(Float(i) * 0.035 - 0.16, 0.55 + Float(i % 3) * 0.04, 0.22)
+            puff.name = "sparkle"
+            root.addChild(puff)
+        }
     }
 
     private func visitSteam(_ entity: Entity, dt: Float) {

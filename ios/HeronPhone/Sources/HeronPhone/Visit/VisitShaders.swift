@@ -40,6 +40,8 @@ enum VisitShaders {
         pbr.roughness = .init(floatLiteral: max(finish.roughness, 0.62))
         pbr.metallic = .init(floatLiteral: 0)
         pbr.clearcoat = .init(floatLiteral: 0.08)
+        pbr.specular = .init(floatLiteral: finish.specular)
+        pbr.emissiveIntensity = finish.rim * 0.15
         return pbr
     }
 

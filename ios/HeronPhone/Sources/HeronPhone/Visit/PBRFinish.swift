@@ -56,6 +56,30 @@ public enum PBRFinish: String, Codable, Equatable, Sendable, CaseIterable {
         }
     }
 
+    /// Warm golden Fresnel rim. Stronger on glossy finishes, softer on matte feathers.
+    public var rim: Float {
+        switch self {
+        case .matte: 0.18
+        case .satin: 0.34
+        case .wood: 0.22
+        case .ceramic: 0.48
+        case .anodized: 0.62
+        case .glass: 0.78
+        }
+    }
+
+    /// Soft subsurface feather warmth. Highest on matte plumage, lowest on metal and glass.
+    public var subsurface: Float {
+        switch self {
+        case .matte: 0.42
+        case .satin: 0.28
+        case .wood: 0.18
+        case .ceramic: 0.12
+        case .anodized: 0.04
+        case .glass: 0.08
+        }
+    }
+
     public var opacity: Float { self == .glass ? 0.28 : 1 }
 
     /// Figure glass stays readable; room glass keeps the thinner `opacity`.

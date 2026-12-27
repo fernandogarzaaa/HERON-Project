@@ -28,6 +28,7 @@ mod phone_models;
 mod phone_settings;
 mod phone_team;
 mod places;
+mod visit;
 mod signed;
 mod owner_call;
 mod voice;

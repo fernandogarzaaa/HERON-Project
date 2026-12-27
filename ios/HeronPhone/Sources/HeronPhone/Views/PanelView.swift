@@ -8,7 +8,7 @@ struct PanelView: View {
     enum Act {
         case close, show(LakeHome.Panel), open(LakeHome.Page), call(String), read(String), keep(PhoneModel.Catch), readCatch(PhoneModel.Catch), wear(AgentLook, String)
         case tryOn(AgentLook, String), keepLook(AgentLook, String), tryPlace(HeronPlace), keepPlace(HeronPlace), hire(BotDraft, ModelPick)
-        case tryVisit(VisitPlace), keepVisit(VisitPlace), tryWardrobe(StageWardrobe), keepWardrobe(StageWardrobe)
+        case tryVisit(VisitPlace), keepVisit(VisitPlace), tryWardrobe(StageWardrobe), keepWardrobe(StageWardrobe), feed(VisitTreat)
         /// Whom the next message in a team's chat is for, and who is picked for a new one.
         case callOn(String?), gather([String])
     }
@@ -23,6 +23,7 @@ struct PanelView: View {
     var picked: [String] = []
     var visit = VisitPlace.lake
     var wardrobe = StageWardrobe()
+    var care = VisitCare()
     var onVisitStage = false
     let act: (Act) -> Void
 
@@ -32,6 +33,8 @@ struct PanelView: View {
                 TravelPanel(visit: visit, show: { act(.tryVisit($0)) }, keep: { act(.keepVisit($0)) }, most: most)
             } else if panel == .dressUp {
                 DressUpPanel(wardrobe: wardrobe, onVisitStage: onVisitStage, most: most, tryOn: { act(.tryWardrobe($0)) }, keep: { act(.keepWardrobe($0)) })
+            } else if panel == .feed {
+                FeedPanel(care: care, most: most, feed: { act(.feed($0)) })
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) { content }
@@ -71,6 +74,7 @@ struct PanelView: View {
         case .gather: GatherPanel(model: model, picked: picked, pick: { act(.gather($0)) }, show: { act(.show(.team($0))) })
         case .travel: EmptyView()
         case .dressUp: EmptyView()
+        case .feed: EmptyView()
         }
     }
 
