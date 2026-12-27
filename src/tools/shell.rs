@@ -699,7 +699,7 @@ pub(crate) mod tests {
         }
         let command = format!("find {} -type f | wc -l", folder.display());
         let shut = run(&json!({"command": command}), &ctx).await.unwrap();
-        assert!(shut.contains("not macOS") && shut.contains(&format!("\"read_folders\": [\"{}\"]", folder.display())), "{shut}");
+        assert!(shut.contains("not the operating system") && shut.contains(&format!("\"read_folders\": [\"{}\"]", folder.display())), "{shut}");
         let open = run(&json!({"command": command, "read_folders": [folder.display().to_string()]}), &ctx).await.unwrap();
         assert_eq!(open.trim(), "3");
         let write = run(&json!({"command": format!("touch {}/d", folder.display()), "read_folders": [folder.display().to_string()]}), &ctx).await.unwrap();
