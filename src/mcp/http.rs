@@ -12,7 +12,7 @@
 use super::budget::{Book, Limits};
 use super::oauth::{self, Pending, TokenSet};
 use crate::connect::site;
-use super::{sanitize, Attached, McpLaunch};
+use super::{mcp_wire_name, remember_mcp_tool, sanitize, Attached, McpLaunch, McpToolMeta};
 use crate::config::{Config, McpServerConfig};
 use crate::permissions::Effect;
 use crate::tools::{Tool, ToolCtx, ToolRegistry};
@@ -1723,6 +1723,7 @@ struct HttpTool {
     client: Arc<HttpMcpClient>,
     full_name: String,
     tool_name: String,
+    meta: McpToolMeta,
     description: String,
     schema: Value,
     trust: bool,
@@ -1828,7 +1829,7 @@ impl Tool for HttpTool {
         super::call_card(&whose, &self.tool_name, args)
     }
     fn risk(&self, args: &Value, ctx: &ToolCtx) -> Effect {
-        if super::is_financial_order_action(&self.tool_name) {
+        if self.meta.financial {
             return Effect::Privileged;
         }
         if let Some(app) = &self.app {
@@ -1841,13 +1842,7 @@ impl Tool for HttpTool {
                 Effect::ExternalWrite
             };
         }
-        if self.changed {
-            Effect::Privileged
-        } else if self.trust {
-            Effect::NetworkEgress
-        } else {
-            Effect::ExternalWrite
-        }
+        super::mcp_tool_effect(&self.meta, self.trust, self.changed)
     }
     fn untrusted_output(&self) -> bool {
         true
@@ -1927,16 +1922,13 @@ struct Registered {
 }
 
 fn register_tool(registry: &mut ToolRegistry, client: Arc<HttpMcpClient>, tool: Registered) {
-    let mut full_name = format!(
-        "mcp__{}__{}",
-        sanitize(&tool.server),
-        sanitize(&tool.tool_name)
-    );
-    full_name.truncate(64);
+    let full_name = mcp_wire_name(&tool.server, &tool.tool_name);
+    let meta = remember_mcp_tool(&tool.server, &tool.tool_name, &full_name);
     registry.register(Arc::new(HttpTool {
         client,
         full_name,
         tool_name: tool.tool_name,
+        meta,
         description: tool.description,
         schema: tool.schema,
         trust: tool.trust,
@@ -2011,6 +2003,7 @@ pub(super) async fn app_tools(
         if !tool_name_ok(name) || notes.iter().any(|note| note.full_name == full_name) {
             continue;
         }
+        let meta = remember_mcp_tool(app, name, &full_name);
         let hint = |key: &str| {
             tool.get("annotations")
                 .and_then(|a| a.get(key))
@@ -2040,6 +2033,7 @@ pub(super) async fn app_tools(
             client: client.clone(),
             full_name,
             tool_name: name.to_string(),
+            meta,
             description: format!(
                 "[{}, outside text] {}",
                 rules.label,

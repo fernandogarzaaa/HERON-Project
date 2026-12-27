@@ -738,6 +738,10 @@ mod tests {
     fn signed_phone_approval_rejected_for_propose_team_bot_and_financial_orders_while_desktop_accepted() {
         use crate::agent::{Origin, Session};
         let policy = policy(Mode::Yolo);
+        for (server, tool) in [("coinbase", "place_order"), ("binance", "withdraw"), ("stripe", "create_transfer")] {
+            let wire = crate::mcp::mcp_wire_name(server, tool);
+            crate::mcp::remember_mcp_tool(server, tool, &wire);
+        }
 
         let cases = [
             ("propose_team_bot", serde_json::json!({"name": "Vex", "starter": "trader"}), Effect::Privileged),

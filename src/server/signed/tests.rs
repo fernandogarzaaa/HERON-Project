@@ -512,7 +512,10 @@ async fn adding_a_teammate_and_live_financial_orders_cannot_be_signed_on_phone()
     assert!(waits(&mac, propose_id), "it goes on waiting for the Mac");
 
     let sid = mac.st.app.store.create_session("trader", "phone").unwrap();
-    for tool in ["mcp__coinbase__place_order", "mcp__binance__withdraw", "mcp__stripe__create_transfer"] {
+    for (server, action) in [("coinbase", "place_order"), ("binance", "withdraw"), ("stripe", "create_transfer")] {
+        let tool = crate::mcp::mcp_wire_name(server, action);
+        crate::mcp::remember_mcp_tool(server, action, &tool);
+        let tool = tool.as_str();
         assert!(crate::capability_gate::requires_mac_desktop_approval(tool), "{tool}");
         for tainted in [false, true] {
             let call = AskedCall { session_id: sid.clone(), tool: tool.into(), summary: "live order".into(), detail: String::new(), risk: Effect::ExternalWrite, tainted, args: json!({"amount": "10"}) };

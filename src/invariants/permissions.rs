@@ -106,6 +106,8 @@ fn exposed_gate_applies(mode: Mode, origin: Option<Origin>) -> bool {
 /// x 12 calls x 3 allow sets x deny rule x ask rule x spoken.
 #[test]
 fn inv01_to_16_the_decision_table() {
+    let alpaca_order = crate::mcp::mcp_wire_name("alpaca", "submit_order");
+    crate::mcp::remember_mcp_tool("alpaca", "submit_order", &alpaca_order);
     let ctxs = contexts();
     let mut checked = 0usize;
     for (tool, summary) in CALLS {
