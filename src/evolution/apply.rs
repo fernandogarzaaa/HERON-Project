@@ -200,12 +200,16 @@ fn apply_accepted(store: &Store, paths: &EvolutionPaths, candidate: &EvolutionCa
         std::fs::create_dir_all(parent).ok();
         let _ = write_marker(&paths.known_good(), b"previous");
     }
+    let previous_schema_version = crate::store::SCHEMA_VERSION;
+    let pre_upgrade_snapshot = snapshot_before_upgrade(store, paths, previous_schema_version);
     let pending = super::health::PendingUpgrade {
         candidate_id: candidate.id.clone(),
         previous_bundle: paths.bundle.display().to_string(),
         known_good: paths.known_good().display().to_string(),
         new_bundle: paths.staging().display().to_string(),
         new_commit: sha,
+        previous_schema_version,
+        pre_upgrade_snapshot,
         ..Default::default()
     };
     super::health::write_sentinel(&paths.sentinel(), &pending).map_err(internal)?;
@@ -223,6 +227,36 @@ fn apply_accepted(store: &Store, paths: &EvolutionPaths, candidate: &EvolutionCa
 
 fn internal(err: anyhow::Error) -> GateFailure {
     GateFailure { status: 400, message: format!("{err:#}") }
+}
+
+/// The copy from before this upgrade, if `heron.db` is already on disk. An existing snapshot is
+/// reused; otherwise one is saved beside the database. An in-memory store, or a home with no
+/// database yet, leaves the path empty and rollback looks again.
+fn snapshot_before_upgrade(store: &Store, paths: &EvolutionPaths, schema: i64) -> String {
+    let db = paths.home.join("heron.db");
+    if !db.exists() {
+        return String::new();
+    }
+    if let Some(found) = crate::store::find_pre_upgrade_snapshot(&db, schema) {
+        return found.display().to_string();
+    }
+    let dir = crate::store::backup_dir(&db);
+    if std::fs::create_dir_all(&dir).is_err() {
+        return String::new();
+    }
+    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+    for n in 1..=1000 {
+        let to = dir.join(if n == 1 {
+            format!("heron-before-upgrade-from-v{schema}-{stamp}.db")
+        } else {
+            format!("heron-before-upgrade-from-v{schema}-{stamp}-{n}.db")
+        });
+        if to.exists() {
+            continue;
+        }
+        return store.backup(Some(&to)).ok().map(|path| path.display().to_string()).unwrap_or_default();
+    }
+    String::new()
 }
 
 pub fn snapshot_and_swap(current: &Path, staged: &Path) -> Result<()> {
