@@ -84,12 +84,22 @@ struct EvolutionTimelineView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(proposal.summary.isEmpty ? "Memory proposal" : proposal.summary).foregroundStyle(Look.ink)
                     Text("\(proposal.kind) · \(proposal.status)").font(.footnote).foregroundStyle(Look.ink2)
+                    if proposal.originTainted || proposal.outside {
+                        Text("Outside content").font(.caption).foregroundStyle(Look.outside)
+                    }
+                    ForEach(proposal.members) { member in
+                        Text(member.content.isEmpty ? "Memory \(member.id)" : member.content)
+                            .font(.footnote).foregroundStyle(Look.ink2)
+                    }
                 }
             }
             ForEach(model.evolutionProposals.skills) { proposal in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(proposal.title.isEmpty ? proposal.name : proposal.title).foregroundStyle(Look.ink)
                     Text("\(proposal.kind) · \(proposal.status)").font(.footnote).foregroundStyle(Look.ink2)
+                    if proposal.originTainted {
+                        Text("Outside content").font(.caption).foregroundStyle(Look.outside)
+                    }
                     if !proposal.diff.isEmpty {
                         Text(proposal.diff).font(.system(.caption, design: .monospaced)).foregroundStyle(Look.ink2).lineLimit(8)
                     }

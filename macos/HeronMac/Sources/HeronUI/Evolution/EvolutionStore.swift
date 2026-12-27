@@ -26,6 +26,9 @@ public final class EvolutionStore {
     public var organismGoal: String = ""
     public private(set) var inFlight: String?
     public private(set) var studioNote: String = ""
+    public private(set) var studioLoadError: String?
+    /// Desktop passes stay available even when every list is empty.
+    public var desktopControlsAvailable: Bool { loadState.failureText == nil }
 
     public var readyCount: Int { candidates.filter { $0.status == "ReadyForReview" }.count }
     public var pendingProposalCount: Int {
@@ -74,7 +77,7 @@ public final class EvolutionStore {
             announceReady()
             await loadStudio()
             loadState = .loaded
-            actionError = nil
+            actionError = studioLoadError
         } catch {
             loadState = .failed(describe(error))
         }
@@ -117,8 +120,17 @@ public final class EvolutionStore {
         }
     }
 
-    public func approveMemory(_ proposal: MemoryEvolutionProposal) async {
-        await decide(id: proposal.id, request: .approveProposal(id: proposal.id, keepId: proposal.keepId), note: "Approved.")
+    public func approveMemory(_ proposal: MemoryEvolutionProposal, keepId: Int64? = nil) async {
+        let chosen = keepId ?? proposal.keepId
+        if proposal.needsKeepChoice && chosen == nil {
+            actionError = "Choose which memory to keep."
+            return
+        }
+        if let chosen, !proposal.memoryIds.isEmpty, !proposal.memoryIds.contains(chosen), !proposal.members.contains(where: { $0.id == chosen }) {
+            actionError = "That memory is not in this proposal."
+            return
+        }
+        await decide(id: proposal.id, request: .approveProposal(id: proposal.id, keepId: chosen), note: "Approved.")
     }
 
     public func approveSkill(_ proposal: SkillEvolutionProposal) async {
@@ -160,15 +172,23 @@ public final class EvolutionStore {
     }
 
     private func loadStudio() async {
-        evolutionTimeline = (try? SelfEvolutionWire.timeline(await fetch(.timeline))) ?? evolutionTimeline
-        memoryTimeline = (try? SelfEvolutionWire.timeline(await fetch(.memoryTimeline))) ?? memoryTimeline
-        if let list = try? SelfEvolutionWire.proposals(await fetch(.proposals)) {
+        var failures: [String] = []
+        do { evolutionTimeline = try SelfEvolutionWire.timeline(await fetch(.timeline)) }
+        catch { failures.append(describe(error)) }
+        do { memoryTimeline = try SelfEvolutionWire.timeline(await fetch(.memoryTimeline)) }
+        catch { failures.append(describe(error)) }
+        do {
+            let list = try SelfEvolutionWire.proposals(await fetch(.proposals))
             memoryProposals = list.memory
             skillProposals = list.skills
-        }
-        revisions = (try? SelfEvolutionWire.revisions(await fetch(.revisions))) ?? revisions
-        scorecards = (try? SelfEvolutionWire.scorecards(await fetch(.scorecards))) ?? scorecards
-        organismRuns = (try? SelfEvolutionWire.organismRuns(await fetch(.organismRuns))) ?? organismRuns
+        } catch { failures.append(describe(error)) }
+        do { revisions = try SelfEvolutionWire.revisions(await fetch(.revisions)) }
+        catch { failures.append(describe(error)) }
+        do { scorecards = try SelfEvolutionWire.scorecards(await fetch(.scorecards)) }
+        catch { failures.append(describe(error)) }
+        do { organismRuns = try SelfEvolutionWire.organismRuns(await fetch(.organismRuns)) }
+        catch { failures.append(describe(error)) }
+        studioLoadError = failures.first
     }
 
     private func decide(id: String, request: EvolutionRequest, note: String) async {

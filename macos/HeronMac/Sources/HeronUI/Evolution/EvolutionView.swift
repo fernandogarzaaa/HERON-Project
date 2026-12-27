@@ -7,24 +7,29 @@ struct EvolutionView: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
     @State private var rollback: SkillEvolutionRevision?
+    @State private var keepChoices: [String: Int64] = [:]
 
     private var store: EvolutionStore { model.evolution }
 
     var body: some View {
         ScreenScaffold(loading: store.loadState.isLoading, failure: store.loadState.failureText,
-                       isEmpty: store.signals.isEmpty && store.candidates.isEmpty && store.history.isEmpty && store.studioIsEmpty,
+                       isEmpty: false,
                        empty: EmptyStateView(title: "Nothing to evolve yet", text: "When Heron hits a limit it can't get past, it shows up here with a diagnosis. You accept it on this Mac.")) {
             VStack(alignment: .leading, spacing: Spacing.s5) {
                 if !store.progress.isEmpty {
                     Text(store.progress).font(HeronFont.callout).foregroundStyle(theme.ink2)
                 }
-                if let error = store.actionError {
+                if let error = store.studioLoadError ?? store.actionError {
                     Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
                 }
                 if !store.studioNote.isEmpty {
                     Text(store.studioNote).font(HeronFont.callout).foregroundStyle(theme.ok)
                 }
                 studioControls
+                if store.signals.isEmpty && store.candidates.isEmpty && store.history.isEmpty && store.studioIsEmpty {
+                    Text("Nothing on the timeline yet. Use the desktop controls to look over waiting memories or propose skills.")
+                        .font(HeronFont.callout).foregroundStyle(theme.ink3)
+                }
                 timeline
                 proposals
                 revisionsAndScorecards
@@ -109,11 +114,7 @@ struct EvolutionView: View {
                 Text("No proposals waiting.").foregroundStyle(theme.ink3)
             }
             ForEach(store.memoryProposals) { proposal in
-                proposalCard(title: proposal.summary, meta: "\(proposal.kind) · \(proposal.status)", diff: "", rationale: proposal.summary, pending: proposal.isPending, tainted: proposal.originTainted || proposal.outside, id: proposal.id) {
-                    Task { await store.approveMemory(proposal) }
-                } reject: {
-                    Task { await store.rejectMemory(proposal) }
-                }
+                memoryProposalCard(proposal)
             }
             ForEach(store.skillProposals) { proposal in
                 proposalCard(title: proposal.title.isEmpty ? proposal.name : proposal.title, meta: "\(proposal.kind) · \(proposal.status)", diff: proposal.diff, rationale: proposal.body, pending: proposal.isPending, tainted: proposal.originTainted, id: proposal.id) {
@@ -166,6 +167,61 @@ struct EvolutionView: View {
                 }
             }
         }
+    }
+
+    private func memoryProposalCard(_ proposal: MemoryEvolutionProposal) -> some View {
+        let chosen = keepChoices[proposal.id] ?? proposal.keepId
+        return VStack(alignment: .leading, spacing: Spacing.s2) {
+            Text(proposal.summary.isEmpty ? "Memory proposal" : proposal.summary)
+                .font(HeronFont.title3).foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
+            Text("\(proposal.kind) · \(proposal.status)").font(HeronFont.sub).foregroundStyle(theme.ink3)
+            if proposal.originTainted || proposal.outside {
+                badge("Outside content", color: theme.outside, soft: theme.outsideSoft)
+            }
+            if proposal.members.isEmpty {
+                Text("No member memories were listed.").font(HeronFont.sub).foregroundStyle(theme.ink3)
+            }
+            ForEach(proposal.members) { member in
+                let keeping = chosen == member.id
+                VStack(alignment: .leading, spacing: Spacing.s1) {
+                    HStack {
+                        Text(member.content.isEmpty ? "Memory \(member.id)" : member.content)
+                            .foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: Spacing.s2)
+                        Text(keeping ? "Keep" : "Retire").font(HeronFont.subLabel)
+                            .foregroundStyle(keeping ? theme.ok : theme.ink3)
+                    }
+                    Text("\(member.source)\(member.confirmed ? " · confirmed" : " · waiting")")
+                        .font(HeronFont.sub).foregroundStyle(theme.ink3)
+                    if member.outside { badge("Outside content", color: theme.outside, soft: theme.outsideSoft) }
+                    if proposal.isPending && proposal.needsKeepChoice {
+                        Button(keeping ? "Keeping this wording" : "Keep this wording") {
+                            keepChoices[proposal.id] = member.id
+                        }
+                        .buttonStyle(HButtonStyle(keeping ? .primary : .secondary))
+                        .disabled(store.inFlight != nil)
+                    }
+                }
+                .padding(Spacing.s2)
+                .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(theme.raised))
+            }
+            if proposal.isPending {
+                HStack(spacing: Spacing.s2) {
+                    Button(store.inFlight == proposal.id ? "Approving…" : "Approve") {
+                        Task { await store.approveMemory(proposal, keepId: chosen) }
+                    }
+                    .buttonStyle(HButtonStyle(.primary))
+                    .disabled(store.inFlight != nil || (proposal.needsKeepChoice && chosen == nil))
+                    Button(store.inFlight == proposal.id ? "Rejecting…" : "Reject") {
+                        Task { await store.rejectMemory(proposal) }
+                    }
+                    .buttonStyle(HButtonStyle(.secondary))
+                    .disabled(store.inFlight != nil)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .heronCard()
     }
 
     private func proposalCard(title: String, meta: String, diff: String, rationale: String, pending: Bool, tainted: Bool, id: String, approve: @escaping () -> Void, reject: @escaping () -> Void) -> some View {

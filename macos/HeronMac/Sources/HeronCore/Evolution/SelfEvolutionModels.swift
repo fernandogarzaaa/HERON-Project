@@ -37,6 +37,34 @@ public struct EvolutionTimelineItem: Decodable, Identifiable, Sendable, Equatabl
     public var isEvolution: Bool { kind == "evolution_signal" || kind == "evolution_candidate" || kind == "skill_proposal" }
 }
 
+/// One memory named in a consolidation proposal's `detail.members`.
+public struct MemoryProposalMember: Decodable, Identifiable, Sendable, Equatable {
+    public var id: Int64
+    public var content: String
+    public var source: String
+    public var confirmed: Bool
+    public var outside: Bool
+
+    public init(id: Int64 = 0, content: String = "", source: String = "", confirmed: Bool = false, outside: Bool = false) {
+        self.id = id
+        self.content = content
+        self.source = source
+        self.confirmed = confirmed
+        self.outside = outside
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(Int64.self, forKey: .id) ?? 0
+        content = try c.decodeIfPresent(String.self, forKey: .content) ?? ""
+        source = try c.decodeIfPresent(String.self, forKey: .source) ?? ""
+        confirmed = try c.decodeIfPresent(Bool.self, forKey: .confirmed) ?? false
+        outside = try c.decodeIfPresent(Bool.self, forKey: .outside) ?? false
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, content, source, confirmed, outside }
+}
+
 /// A consolidation proposal from `GET /api/evolution/proposals` → `memory`.
 public struct MemoryEvolutionProposal: Decodable, Identifiable, Sendable, Equatable {
     public var id: String
@@ -45,12 +73,14 @@ public struct MemoryEvolutionProposal: Decodable, Identifiable, Sendable, Equata
     public var memoryIds: [Int64]
     public var summary: String
     public var keepId: Int64?
+    public var members: [MemoryProposalMember]
     public var originTainted: Bool
     public var outside: Bool
     public var createdAt: Int64
     public var decidedAt: Int64
 
     public var isPending: Bool { status == "pending" }
+    public var needsKeepChoice: Bool { members.count > 1 || kind == "contradiction" }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -63,7 +93,9 @@ public struct MemoryEvolutionProposal: Decodable, Identifiable, Sendable, Equata
         outside = try c.decodeIfPresent(Bool.self, forKey: .outside) ?? false
         createdAt = try c.decodeIfPresent(Int64.self, forKey: .createdAt) ?? 0
         decidedAt = try c.decodeIfPresent(Int64.self, forKey: .decidedAt) ?? 0
-        keepId = (try? c.decode(Detail.self, forKey: .detail))?.keepId
+        let detail = try? c.decode(Detail.self, forKey: .detail)
+        keepId = detail?.keepId
+        members = detail?.members ?? []
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -72,6 +104,7 @@ public struct MemoryEvolutionProposal: Decodable, Identifiable, Sendable, Equata
 
     private struct Detail: Decodable {
         var keepId: Int64?
+        var members: [MemoryProposalMember]?
     }
 }
 

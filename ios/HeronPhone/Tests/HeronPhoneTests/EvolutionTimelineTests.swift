@@ -13,10 +13,12 @@ final class EvolutionTimelineTests: XCTestCase {
         XCTAssertEqual(try EvolutionStudioWire.timeline(Data(#"{"items":[{}]}"#.utf8))[0].title, "")
 
         let proposals = try EvolutionStudioWire.proposals(Data(#"""
-        {"memory":[{"id":"m1","kind":"cluster","status":"pending","memory_ids":[3],"summary":"Related","origin_tainted":true,"outside":true,"created_at":1,"decided_at":0}],
+        {"memory":[{"id":"m1","kind":"cluster","status":"pending","memory_ids":[3],"summary":"Related","detail":{"keep_id":3,"members":[{"id":3,"content":"Related fact","source":"outside","confirmed":false,"outside":true}]},"origin_tainted":true,"outside":true,"created_at":1,"decided_at":0}],
          "skills":[{"id":"s1","kind":"preference","status":"applied","name":"buffer","title":"Offer a buffer","body":"Always.","diff":"+x","origin_tainted":false,"created_at":2,"decided_at":3}]}
         """#.utf8))
         XCTAssertTrue(proposals.memory[0].isPending)
+        XCTAssertEqual(proposals.memory[0].members[0].content, "Related fact")
+        XCTAssertTrue(proposals.memory[0].outside)
         XCTAssertEqual(proposals.skills[0].status, "applied")
         XCTAssertEqual(try EvolutionStudioWire.proposals(Data("{}".utf8)).memory, [])
 

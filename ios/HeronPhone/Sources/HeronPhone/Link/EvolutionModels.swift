@@ -35,12 +35,33 @@ public struct EvolutionTimelineItem: Decodable, Identifiable, Equatable, Sendabl
     private enum CodingKeys: String, CodingKey { case id, kind, at, title, status, tainted }
 }
 
+public struct MemoryProposalMember: Decodable, Identifiable, Equatable, Sendable {
+    public var id: Int64
+    public var content: String
+    public var source: String
+    public var confirmed: Bool
+    public var outside: Bool
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(Int64.self, forKey: .id) ?? 0
+        content = try c.decodeIfPresent(String.self, forKey: .content) ?? ""
+        source = try c.decodeIfPresent(String.self, forKey: .source) ?? ""
+        confirmed = try c.decodeIfPresent(Bool.self, forKey: .confirmed) ?? false
+        outside = try c.decodeIfPresent(Bool.self, forKey: .outside) ?? false
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, content, source, confirmed, outside }
+}
+
 public struct MemoryEvolutionProposal: Decodable, Identifiable, Equatable, Sendable {
     public var id: String
     public var kind: String
     public var status: String
     public var memoryIds: [Int64]
     public var summary: String
+    public var keepId: Int64?
+    public var members: [MemoryProposalMember]
     public var originTainted: Bool
     public var outside: Bool
     public var createdAt: Int64
@@ -59,10 +80,18 @@ public struct MemoryEvolutionProposal: Decodable, Identifiable, Equatable, Senda
         outside = try c.decodeIfPresent(Bool.self, forKey: .outside) ?? false
         createdAt = try c.decodeIfPresent(Int64.self, forKey: .createdAt) ?? 0
         decidedAt = try c.decodeIfPresent(Int64.self, forKey: .decidedAt) ?? 0
+        let detail = try? c.decode(Detail.self, forKey: .detail)
+        keepId = detail?.keepId
+        members = detail?.members ?? []
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, kind, status, memoryIds, summary, originTainted, outside, createdAt, decidedAt
+        case id, kind, status, memoryIds, summary, detail, originTainted, outside, createdAt, decidedAt
+    }
+
+    private struct Detail: Decodable {
+        var keepId: Int64?
+        var members: [MemoryProposalMember]?
     }
 }
 

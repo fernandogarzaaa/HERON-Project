@@ -30,6 +30,7 @@ final class SelfEvolutionModelTests: XCTestCase {
         XCTAssertEqual(proposals.memory[0].keepId, 1)
         XCTAssertEqual(proposals.memory[0].memoryIds, [1, 2])
         XCTAssertTrue(proposals.memory[0].outside)
+        XCTAssertTrue(proposals.memory[0].members.isEmpty)
         XCTAssertEqual(proposals.skills[0].diff, "+buffer")
         XCTAssertTrue(proposals.skills[0].isPending)
 
@@ -61,6 +62,18 @@ final class SelfEvolutionModelTests: XCTestCase {
         let partial = try SelfEvolutionWire.organismRun(Data("{}".utf8))
         XCTAssertEqual(partial.id, "")
         XCTAssertEqual(partial.status, "")
+    }
+
+    func testMemoryProposalDecodesDetailMembersFromTheLiveShape() throws {
+        let proposals = try SelfEvolutionWire.proposals(Data(#"""
+        {"memory":[{"id":"m2","kind":"contradiction","status":"pending","memory_ids":[4,5],"summary":"2 waiting memories disagree. Choose which wording to keep.","detail":{"keep_id":4,"members":[{"id":4,"content":"The user lives in Lisbon","source":"outside","confirmed":false,"outside":true},{"id":5,"content":"The user lives in Porto","source":"user","confirmed":false,"outside":false}],"never_auto_confirm":true,"outside":true},"origin_tainted":true,"outside":true,"created_at":10,"decided_at":0}],"skills":[]}
+        """#.utf8))
+        XCTAssertEqual(proposals.memory[0].members.map(\.id), [4, 5])
+        XCTAssertEqual(proposals.memory[0].members[0].content, "The user lives in Lisbon")
+        XCTAssertEqual(proposals.memory[0].members[1].source, "user")
+        XCTAssertTrue(proposals.memory[0].members[0].outside)
+        XCTAssertTrue(proposals.memory[0].needsKeepChoice)
+        XCTAssertEqual(proposals.memory[0].keepId, 4)
     }
 
     func testStudioRoutesMatchTheLiveHandlers() {
