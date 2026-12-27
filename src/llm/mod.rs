@@ -292,28 +292,41 @@ impl SwappableLlm {
         }
         let (provider, _) = current.audit_identity();
         let mut answered_by = provider.clone();
-        let mut resp = if let (Some(store), Some(settings)) = (self.1.get(), self.2.get()) {
-            let cfg = settings.read().unwrap().clone();
-            match crate::provider_failover::try_skip_cooling_primary(store, &cfg, &provider, req.clone(), on_delta).await {
-                Some(Ok((resp, hop))) => {
-                    answered_by = hop;
-                    resp
-                }
-                Some(Err(failed)) => return Err(failed),
-                None => match current.chat(req.clone(), on_delta).await {
-                    Ok(resp) => resp,
-                    Err(error) => match crate::provider_failover::try_after_failure(store, &cfg, &provider, req, on_delta, &error).await {
-                        Some(Ok((resp, hop))) => {
-                            answered_by = hop;
-                            resp
+        let shown = std::sync::atomic::AtomicBool::new(false);
+        let forward = |text: &str| {
+            shown.store(true, std::sync::atomic::Ordering::Relaxed);
+            on_delta(text);
+        };
+        // A named model, or a second opinion, stays on the client the owner picked.
+        let pinned = req.model.as_deref().is_some_and(|m| !m.trim().is_empty()) || standby::stays_on_chosen();
+        let mut resp = match (pinned, self.1.get(), self.2.get()) {
+            (false, Some(store), Some(settings)) => {
+                let cfg = settings.read().unwrap().clone();
+                match crate::provider_failover::try_skip_cooling_primary(store, &cfg, &provider, req.clone(), &forward).await {
+                    Some(Ok((resp, hop))) => {
+                        answered_by = hop;
+                        resp
+                    }
+                    Some(Err(failed)) => return Err(failed),
+                    None => match current.chat(req.clone(), &forward).await {
+                        Ok(resp) => resp,
+                        Err(error) => {
+                            if shown.load(std::sync::atomic::Ordering::Relaxed) {
+                                return Err(error);
+                            }
+                            match crate::provider_failover::try_after_failure(store, &cfg, &provider, req, &forward, &error).await {
+                                Some(Ok((resp, hop))) => {
+                                    answered_by = hop;
+                                    resp
+                                }
+                                Some(Err(failed)) => return Err(failed),
+                                None => return Err(error),
+                            }
                         }
-                        Some(Err(failed)) => return Err(failed),
-                        None => return Err(error),
                     },
-                },
+                }
             }
-        } else {
-            current.chat(req, on_delta).await?
+            _ => current.chat(req, on_delta).await?,
         };
         // Callers enforce their own limits from the figures on the reply, so an estimate has to be
         // put there as well as in the record; otherwise a provider that reports nothing is never

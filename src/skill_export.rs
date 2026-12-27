@@ -530,6 +530,11 @@ mod tests {
         assert!(card.steps.contains("write_file"));
         #[cfg(unix)]
         assert!(crate::skills::find(&cfg.skills_dir(), &card.slug).is_some());
+        #[cfg(not(unix))]
+        {
+            assert!(crate::skills::find(&cfg.skills_dir(), &card.slug).is_none(), "Windows keeps the card in the store and does not write a skill file");
+            assert_eq!(get_card(&store, &card.id).unwrap().id, card.id);
+        }
         let listed = list_cards(&store).unwrap();
         assert_eq!(listed[0].id, card.id);
     }
@@ -623,6 +628,25 @@ mod tests {
             assert!(crate::skills::find(&cfg.skills_dir(), &first.slug).is_some());
             assert!(crate::skills::find(&cfg.skills_dir(), &second.slug).is_some());
         }
+        #[cfg(not(unix))]
+        {
+            assert!(crate::skills::find(&cfg.skills_dir(), &first.slug).is_none());
+            assert!(crate::skills::find(&cfg.skills_dir(), &second.slug).is_none());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_skill_file_writes_stay_refused() {
+        let (_dir, cfg, store) = setup();
+        let sid = store.create_session("Plan the week", "user").unwrap();
+        finished_run(&store, "turn:win", &sid, "done");
+        let card = save_run(&store, &cfg, "turn:win").unwrap();
+        assert_eq!(get_card(&store, &card.id).unwrap().slug, card.slug);
+        assert!(crate::skills::find(&cfg.skills_dir(), &card.slug).is_none());
+        let err = crate::skills::write_or_replace(&cfg, &card.slug, "# should not land").unwrap_err();
+        assert!(err.to_string().contains("Windows skill writes are disabled"), "{err}");
+        assert!(crate::skills::find(&cfg.skills_dir(), &card.slug).is_none());
     }
 
     #[test]

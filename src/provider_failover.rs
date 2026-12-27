@@ -254,43 +254,70 @@ pub struct NamedLlm {
     pub inner: Arc<dyn Llm>,
 }
 
-fn client_for(base: &crate::config::Config, hop: &FallbackTarget) -> Result<Arc<dyn Llm>> {
-    let mut cfg = base.clone();
+fn hop_base_url(base: &crate::config::Config, hop: &FallbackTarget) -> String {
     let provider = hop.provider.trim().to_ascii_lowercase();
+    if !hop.base_url.trim().is_empty() {
+        return hop.base_url.clone();
+    }
     match provider.as_str() {
-        "ollama" => {
-            cfg.llm.provider = "http".into();
-            cfg.llm.base_url = if hop.base_url.is_empty() { "http://127.0.0.1:11434/v1".into() } else { hop.base_url.clone() };
-            cfg.llm.model = hop.model.clone();
-        }
-        "mlx" => {
-            cfg.llm.provider = "http".into();
-            cfg.llm.base_url = if hop.base_url.is_empty() { "http://127.0.0.1:8080/v1".into() } else { hop.base_url.clone() };
-            cfg.llm.model = hop.model.clone();
-        }
-        "anthropic" => {
-            cfg.llm.provider = "anthropic".into();
-            if !hop.base_url.is_empty() {
-                cfg.llm.base_url = hop.base_url.clone();
+        "ollama" => "http://127.0.0.1:11434/v1".into(),
+        "mlx" => "http://127.0.0.1:8080/v1".into(),
+        "anthropic" => "https://api.anthropic.com".into(),
+        _ => base.llm.base_url.clone(),
+    }
+}
+
+fn hop_is_local(url: &str) -> bool {
+    crate::llm::endpoint_is_local(url)
+}
+
+/// Build the hop's settings with the same key-to-server binding the primary client uses.
+fn bind_hop(store: &Store, base: &crate::config::Config, hop: &FallbackTarget) -> Result<crate::config::Config> {
+    let url = hop_base_url(base, hop);
+    let hop_origin = crate::accounts::origin(&url);
+    if let Some(origin) = hop_origin.as_ref() {
+        for account in crate::accounts::list(store).unwrap_or_default() {
+            if account.is_cli() || crate::accounts::origin(&account.base_url).as_ref() != Some(origin) {
+                continue;
             }
-            cfg.llm.model = hop.model.clone();
-        }
-        "http" | "" => {
-            cfg.llm.provider = "http".into();
-            if !hop.base_url.is_empty() {
-                cfg.llm.base_url = hop.base_url.clone();
+            let cfg = crate::accounts::config_for(base, &account, Some(&hop.model));
+            if !hop_is_local(&cfg.llm.base_url) && cfg.api_key().is_none() {
+                bail!("The fallback address does not match the saved key.");
             }
-            cfg.llm.model = hop.model.clone();
-        }
-        other => {
-            cfg.llm.provider = other.into();
-            cfg.llm.model = hop.model.clone();
-            if !hop.base_url.is_empty() {
-                cfg.llm.base_url = hop.base_url.clone();
-            }
+            return Ok(cfg);
         }
     }
-    crate::llm::build(&cfg)
+
+    let mut cfg = base.clone();
+    let provider = hop.provider.trim().to_ascii_lowercase();
+    cfg.llm.provider = match provider.as_str() {
+        "ollama" | "mlx" | "http" | "" => "http".into(),
+        "anthropic" => "anthropic".into(),
+        other => other.into(),
+    };
+    cfg.llm.model = hop.model.clone();
+    let primary_origin = crate::accounts::origin(&cfg.llm.base_url);
+    if hop_origin != primary_origin {
+        cfg.llm.account.clear();
+        cfg.llm.move_to(url);
+    } else if cfg.llm.base_url.trim_end_matches('/') != hop_base_url(base, hop).trim_end_matches('/') {
+        cfg.llm.move_to(hop_base_url(base, hop));
+    }
+
+    if cfg.api_key().is_some() && cfg.llm.account.is_empty() && !cfg.llm.saved_key_fits() {
+        bail!("The fallback address does not match the saved key.");
+    }
+    if !hop_is_local(&cfg.llm.base_url) && hop_origin != primary_origin && cfg.api_key().is_none() && base.api_key().is_some() {
+        bail!("The fallback address does not match the saved key.");
+    }
+    if !cfg.llm.endpoint_takes_a_key() && cfg.api_key().is_some() {
+        bail!("The fallback address does not match the saved key.");
+    }
+    Ok(cfg)
+}
+
+fn client_for(store: &Store, base: &crate::config::Config, hop: &FallbackTarget) -> Result<Arc<dyn Llm>> {
+    crate::llm::build(&bind_hop(store, base, hop)?)
 }
 
 /// Skip a cooling primary and try the chain. `None` means the primary should still be called
@@ -361,7 +388,7 @@ async fn run_chain(
                 continue;
             }
         }
-        let client = match client_for(cfg, hop) {
+        let client = match client_for(store, cfg, hop) {
             Ok(c) => c,
             Err(e) => {
                 last = e;
@@ -370,7 +397,12 @@ async fn run_chain(
         };
         let mut next = req.clone();
         next.model = Some(hop.model.clone());
-        match client.chat(next, on_delta).await {
+        let shown = std::sync::atomic::AtomicBool::new(false);
+        let forward = |text: &str| {
+            shown.store(true, std::sync::atomic::Ordering::Relaxed);
+            on_delta(text);
+        };
+        match client.chat(next, &forward).await {
             Ok(resp) => {
                 let answered = canonical_provider(&hop.provider);
                 let _ = record_event(
@@ -380,6 +412,9 @@ async fn run_chain(
                 return Ok((resp, answered));
             }
             Err(e) => {
+                if shown.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err(e);
+                }
                 let (kind, hop_reason) = classify(&e.to_string());
                 match kind {
                     FailureKind::Auth => return Err(e),
@@ -428,7 +463,12 @@ pub async fn call_chain(
             continue;
         }
         attempts += 1;
-        match hop.inner.chat(req.clone(), on_delta).await {
+        let shown = std::sync::atomic::AtomicBool::new(false);
+        let forward = |text: &str| {
+            shown.store(true, std::sync::atomic::Ordering::Relaxed);
+            on_delta(text);
+        };
+        match hop.inner.chat(req.clone(), &forward).await {
             Ok(resp) => {
                 if i > 0 {
                     let _ = record_event(
@@ -439,6 +479,9 @@ pub async fn call_chain(
                 return Ok(resp);
             }
             Err(e) => {
+                if shown.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err(e);
+                }
                 let (kind, reason) = classify(&e.to_string());
                 match kind {
                     FailureKind::Auth => return Err(e),
@@ -666,11 +709,150 @@ mod tests {
         assert_eq!(primary.hits.load(Ordering::SeqCst), 1);
         let report = crate::spend_guardrails::report(&store).unwrap();
         assert!(report.utc.calls >= 1, "{report:?}");
-        let provider: String = store.with_conn(|conn| Ok(conn.query_row("SELECT provider FROM spend_events ORDER BY id DESC LIMIT 1", [], |r| r.get(0))?)).unwrap();
+        let (provider, model): (String, String) = store
+            .with_conn(|conn| Ok(conn.query_row("SELECT provider, model FROM spend_events ORDER BY id DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?)))?))
+            .unwrap();
         assert_eq!(provider, "http", "spend is credited to the provider that answered");
+        assert_eq!(model, "local-ok", "spend is credited to the model that answered");
+        let usage_model: String = store.with_conn(|conn| Ok(conn.query_row("SELECT model FROM usage ORDER BY day DESC LIMIT 1", [], |r| r.get(0))?)).unwrap();
+        assert_eq!(usage_model, "local-ok");
         assert!(in_cooldown(&identity));
         let again = llm.chat(req(), &|_| {}).await.unwrap();
         assert!(again.message.text().contains("from fallback"));
         assert_eq!(primary.hits.load(Ordering::SeqCst), 1, "cooldown skips the rate-limited primary");
+    }
+
+    async fn counting_ok() -> (String, Arc<AtomicUsize>) {
+        use axum::{routing::post, Json, Router};
+        let hits = Arc::new(AtomicUsize::new(0));
+        let seen = hits.clone();
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                let seen = seen.clone();
+                async move {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    Json(serde_json::json!({"model": "local-ok", "choices": [{"index": 0, "message": {"role": "assistant", "content": "from fallback"}, "finish_reason": "stop"}]}))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (url, hits)
+    }
+
+    #[tokio::test]
+    async fn a_fallback_hop_does_not_take_a_key_saved_for_another_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        let store = Store::in_memory().unwrap();
+        crate::risk_notice::accept_current(&store).unwrap();
+        let primary_url = local_ok().await;
+        cfg.llm.provider = "http".into();
+        cfg.llm.base_url = primary_url.clone();
+        cfg.llm.model = "primary".into();
+        cfg.store_api_key("sk-primary-only").unwrap();
+        cfg.llm.key_saved_for = crate::accounts::origin(&primary_url).unwrap();
+        let (fallback_url, fallback_hits) = counting_ok().await;
+        save_config(
+            &store,
+            FailoverConfig {
+                enabled: true,
+                chain: vec![FallbackTarget { provider: "http".into(), model: "other".into(), base_url: "https://other-provider.example/v1".into() }],
+                max_attempts: 3,
+                cooldown_secs: 30,
+            },
+        )
+        .unwrap();
+        let hop = FallbackTarget { provider: "http".into(), model: "other".into(), base_url: "https://other-provider.example/v1".into() };
+        let err = bind_hop(&store, &cfg, &hop).unwrap_err();
+        assert!(err.to_string().contains("does not match the saved key"), "{err}");
+        let local_hop = FallbackTarget { provider: "http".into(), model: "local-ok".into(), base_url: fallback_url.clone() };
+        let bound = bind_hop(&store, &cfg, &local_hop).unwrap();
+        assert_eq!(bound.api_key(), None, "a local hop does not receive the primary key");
+        let identity = format!("http:bind-{}", uuid::Uuid::new_v4().simple());
+        let primary = Arc::new(BusyThenOk { hits: AtomicUsize::new(0), identity });
+        let llm = live_client(&store, &cfg, primary.clone());
+        let failed = llm.chat(req(), &|_| {}).await.unwrap_err();
+        assert!(failed.to_string().contains("does not match the saved key") || failed.to_string().contains("429"), "{failed}");
+        assert_eq!(fallback_hits.load(Ordering::SeqCst), 0);
+        assert_eq!(primary.hits.load(Ordering::SeqCst), 1);
+    }
+
+    struct StreamsThenBusy {
+        hits: AtomicUsize,
+        identity: String,
+    }
+
+    #[async_trait]
+    impl Llm for StreamsThenBusy {
+        async fn chat(&self, _req: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
+            self.hits.fetch_add(1, Ordering::SeqCst);
+            on_delta("partial");
+            bail!("[bot] 429 Too Many Requests from https://api.example: rate limited");
+        }
+        fn audit_identity(&self) -> (String, String) {
+            (self.identity.clone(), String::new())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_mid_stream_error_does_not_fail_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::config::Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        let store = Store::in_memory().unwrap();
+        crate::risk_notice::accept_current(&store).unwrap();
+        let (url, fallback_hits) = counting_ok().await;
+        save_config(
+            &store,
+            FailoverConfig {
+                enabled: true,
+                chain: vec![FallbackTarget { provider: "http".into(), model: "local-ok".into(), base_url: url }],
+                max_attempts: 3,
+                cooldown_secs: 30,
+            },
+        )
+        .unwrap();
+        let identity = format!("http:stream-{}", uuid::Uuid::new_v4().simple());
+        let primary = Arc::new(StreamsThenBusy { hits: AtomicUsize::new(0), identity });
+        let llm = live_client(&store, &cfg, primary.clone());
+        let err = llm.chat(req(), &|_| {}).await.unwrap_err();
+        assert!(err.to_string().contains("429"), "{err}");
+        assert_eq!(primary.hits.load(Ordering::SeqCst), 1);
+        assert_eq!(fallback_hits.load(Ordering::SeqCst), 0, "a partial reply is not started again on the fallback");
+    }
+
+    #[tokio::test]
+    async fn a_pinned_or_reviewer_call_does_not_fail_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::config::Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        let store = Store::in_memory().unwrap();
+        crate::risk_notice::accept_current(&store).unwrap();
+        let (url, fallback_hits) = counting_ok().await;
+        save_config(
+            &store,
+            FailoverConfig {
+                enabled: true,
+                chain: vec![FallbackTarget { provider: "http".into(), model: "local-ok".into(), base_url: url }],
+                max_attempts: 3,
+                cooldown_secs: 30,
+            },
+        )
+        .unwrap();
+        let identity = format!("http:pin-{}", uuid::Uuid::new_v4().simple());
+        let primary = Arc::new(BusyThenOk { hits: AtomicUsize::new(0), identity });
+        let llm = live_client(&store, &cfg, primary.clone());
+        let pinned = ChatRequest { messages: vec![Message::user("hi")], model: Some("reviewer-model".into()), ..Default::default() };
+        let err = llm.chat(pinned, &|_| {}).await.unwrap_err();
+        assert!(err.to_string().contains("429"), "{err}");
+        assert_eq!(fallback_hits.load(Ordering::SeqCst), 0);
+        let chosen = crate::llm::standby::as_chosen(llm.chat(req(), &|_| {})).await.unwrap_err();
+        assert!(chosen.to_string().contains("429"), "{chosen}");
+        assert_eq!(fallback_hits.load(Ordering::SeqCst), 0, "a second opinion stays on the chosen model");
+        assert_eq!(primary.hits.load(Ordering::SeqCst), 2);
     }
 }

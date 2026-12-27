@@ -71,6 +71,8 @@ tokio::task_local! {
     static RUN: Run;
     /// Set while an account is being tried, so that it does not look for a stand-in itself.
     static TRYING: ();
+    /// Set while a second opinion or other chosen-only call must not change provider.
+    static CHOSEN_ONLY: ();
     /// Set while another account could take over: long waits for this one are then pointless.
     static QUICK: ();
 }
@@ -89,7 +91,12 @@ pub fn turn<F: Future>(work: F) -> impl Future<Output = F::Output> {
 /// Do `work` with no account standing in for another: a second opinion is shown under the name of the AI
 /// that gave it, and goes to nobody the owner did not pick.
 pub fn as_chosen<F: Future>(work: F) -> impl Future<Output = F::Output> {
-    TRYING.scope((), work)
+    CHOSEN_ONLY.scope((), TRYING.scope((), work))
+}
+
+/// True while a call must stay on the model the owner picked.
+pub(crate) fn stays_on_chosen() -> bool {
+    CHOSEN_ONLY.try_with(|_| ()).is_ok()
 }
 
 fn rule() -> Rule {
