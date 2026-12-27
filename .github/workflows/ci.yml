@@ -72,6 +72,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           bash tests/mac-install-smoke.sh
+          bash tests/release-feed-smoke.sh
           bash packaging/macos/check-identity-models.sh
           python3 -m unittest discover -s packaging/vm
       - name: Linux server smoke test

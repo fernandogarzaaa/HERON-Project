@@ -64,6 +64,7 @@ jobs:
         run: |
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             echo "Release $RELEASE_TAG already exists. Never overwrite published assets."
+            echo "To finish a release that stopped part way, use Re-run failed jobs on its own run."
             exit 1
           fi
 
@@ -114,7 +115,7 @@ jobs:
     needs: [source, mac-files]
     runs-on: macos-latest
     outputs:
-      # Sparkle (docs/designs/sparkle-updater.md). Both are empty when the update was not signed.
+      # Sparkle (docs/designs/sparkle-updater.md).
       sparkle_signature: ${{ steps.sparkle.outputs.signature }}
       sparkle_public_key: ${{ steps.sparkle.outputs.public_key }}
     steps:
@@ -133,8 +134,8 @@ jobs:
         env:
           RELEASE_TAG: ${{ needs.source.outputs.tag }}
         run: bash packaging/macos/verify-release.sh dist "${RELEASE_TAG#v}"
-      # Signs the update zip with Sparkle's EdDSA key. With no SPARKLE_ED_PRIVATE_KEY it warns and the
-      # release publishes without an auto-update, so a missing secret never fails a release.
+      # Signs the update zip with Sparkle's EdDSA key. Without SPARKLE_ED_PRIVATE_KEY the release stops here:
+      # installed copies would never be offered it.
       - name: Sign the Sparkle update
         id: sparkle
         env:
@@ -236,38 +237,14 @@ jobs:
         run: cd release-files && test -n "$MAC_SHA256" && sha256sum -c <<< "$MAC_SHA256"
       - name: Generate SHA256 checksums
         run: cd release-files && sha256sum Heron-* > SHA256SUMS.txt && cat SHA256SUMS.txt
-      # The Sparkle feed. Installed copies read it from the appcast branch (SUFeedURL in
-      # packaging/macos/Info.plist); a copy is also attached to the release.
-      - name: Write the Sparkle appcast
-        if: needs.macos.outputs.sparkle_signature != ''
+      # Before anything is published: this stops if installed copies would refuse the update. A copy of the
+      # feed is attached to the release; the appcast job publishes the one that installed copies read.
+      - name: Check the update's signature and write the Sparkle appcast
         env:
           RELEASE_TAG: ${{ needs.source.outputs.tag }}
-          SPARKLE_SIGNATURE: ${{ needs.macos.outputs.sparkle_signature }}
-          SPARKLE_PUBLIC_KEY: ${{ needs.macos.outputs.sparkle_public_key }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          archive=release-files/Heron-macos-universal.zip
-          # The signature must verify with the key inside the app, as installed copies will check it.
-          bash packaging/macos/sparkle-verify.sh "$archive" "$SPARKLE_SIGNATURE" "$SPARKLE_PUBLIC_KEY"
-          existing="$RUNNER_TEMP/appcast-existing.xml"
-          rm -f "$existing"
-          if git ls-remote --exit-code --heads origin appcast >/dev/null; then
-            git fetch --depth=1 origin appcast
-            git show FETCH_HEAD:appcast.xml > "$existing"
-          fi
-          python3 packaging/macos/sparkle-appcast.py \
-            --existing "$existing" \
-            --out release-files/appcast.xml \
-            --version "${RELEASE_TAG#v}" \
-            --url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/Heron-macos-universal.zip" \
-            --length "$(stat -c %s "$archive")" \
-            --signature "$SPARKLE_SIGNATURE" \
-            --changelog CHANGELOG.md \
-            --link "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}"
-      - name: Note a release without a Mac auto-update
-        if: needs.macos.outputs.sparkle_signature == ''
-        run: echo "::warning::The Mac update was not signed (see the macOS job), so the Sparkle appcast is left as it was."
+          SIGNATURE: ${{ needs.macos.outputs.sparkle_signature }}
+          PUBLIC_KEY: ${{ needs.macos.outputs.sparkle_public_key }}
+        run: bash packaging/macos/sparkle-feed.sh write "$RELEASE_TAG" release-files/Heron-macos-universal.zip release-files/appcast.xml
       - name: Publish immutable beta release at pinned revision
         env:
           GH_TOKEN: ${{ github.token }}
@@ -276,7 +253,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" != true ]]; then
+          draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)
+          if [[ "$draft" != true ]]; then
+            # This run may have published it and then lost the connection.
+            published=$(mktemp -d)
+            if gh release download "$RELEASE_TAG" -p SHA256SUMS.txt -D "$published" && cmp "$published/SHA256SUMS.txt" release-files/SHA256SUMS.txt; then
+              echo "Release $RELEASE_TAG is already published with these files."
+              exit 0
+            fi
             echo "Refusing to overwrite published release $RELEASE_TAG"
             exit 1
           fi
@@ -287,24 +271,31 @@ jobs:
           # --clobber: the Mac files in the draft are replaced by the copies this run verified.
           gh release upload "$RELEASE_TAG" release-files/* --clobber
           gh release edit "$RELEASE_TAG" --draft=false --target "$RELEASE_TARGET" --title "Heron $RELEASE_TAG (Research preview)" --notes-file "$notes" --prerelease
-      # After the release exists, so the feed never points at a file that is not published yet.
-      # The appcast branch holds only appcast.xml; each release adds one commit. [skip ci]: no workflow
-      # runs on it anyway, but a push there should never start one.
+
+  # After the release exists, so the feed never points at a file that is not published yet. A job of its own:
+  # if it fails, "Re-run failed jobs" finishes the release. It writes the feed anew from what is on the branch.
+  appcast:
+    needs: [source, mac-files, macos, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.source.outputs.target }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos
+          path: release-files
+      - name: Require the Mac files that were verified
+        env:
+          MAC_SHA256: ${{ needs.mac-files.outputs.sha256 }}
+        run: cd release-files && test -n "$MAC_SHA256" && sha256sum -c <<< "$MAC_SHA256"
       - name: Publish the Sparkle appcast
-        if: needs.macos.outputs.sparkle_signature != ''
         env:
           RELEASE_TAG: ${{ needs.source.outputs.tag }}
-        shell: bash
+          SIGNATURE: ${{ needs.macos.outputs.sparkle_signature }}
+          PUBLIC_KEY: ${{ needs.macos.outputs.sparkle_public_key }}
         run: |
-          set -euo pipefail
-          parent=()
-          if git ls-remote --exit-code --heads origin appcast >/dev/null; then
-            git fetch --depth=1 origin appcast
-            parent=(-p "$(git rev-parse FETCH_HEAD)")
-          fi
-          blob=$(git hash-object -w release-files/appcast.xml)
-          tree=$(printf '100644 blob %s\tappcast.xml\n' "$blob" | git mktree)
-          commit=$(git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit-tree "$tree" "${parent[@]}" -m "appcast: Heron $RELEASE_TAG [skip ci]")
-          git push origin "$commit:refs/heads/appcast"
-          echo "Feed: https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/appcast/appcast.xml"
+          bash packaging/macos/sparkle-feed.sh write "$RELEASE_TAG" release-files/Heron-macos-universal.zip appcast.xml
+          bash packaging/macos/sparkle-feed.sh push "$RELEASE_TAG" appcast.xml
