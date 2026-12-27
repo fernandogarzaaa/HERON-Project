@@ -2,6 +2,7 @@ import SceneKit
 import simd
 import HeronAvatar
 import HeronCore
+import HeronPlaces
 
 /// The whole scene: the room, the agents in it and the camera. It is told what each agent is doing and never decides that
 /// itself. `frame` moves everything on by a moment; nothing happens between calls.
@@ -158,6 +159,7 @@ final class OfficeStage {
         scene.rootNode.addChildNode(room.node)
         sun.light?.color = OfficeColor(night ? 0xB9CCF2 : 0xFFF3DF).platformColor
         sun.light?.intensity = CGFloat((night ? 0.9 : 1.75) / Float.pi * 1000)
+        applyAtmosphere(PlaceAtmosphere.live())
         let middle = v3(0, 0, (room.bounds.z0 + room.bounds.z1) / 2)
         sun.simdPosition = v3(5.5, 12, room.bounds.z1 + 3)
         sun.simdLook(at: middle)
@@ -203,6 +205,15 @@ final class OfficeStage {
         guard plan != self.plan else { return }
         self.plan = plan
         rebuild()
+    }
+
+    /// Live time of day and weather on the SceneKit office sun. Dark mode still decides night furniture.
+    func applyAtmosphere(_ air: PlaceAtmosphere) {
+        let warmth = air.key
+        sun.light?.color = NSColor(calibratedRed: warmth.r, green: warmth.g, blue: warmth.b, alpha: 1)
+        let scale = air.isNight || night ? 0.9 : 1.75
+        sun.light?.intensity = CGFloat(scale * (air.keyIntensity / 3800) / Double.pi * 1000)
+        stale = true
     }
 
     func setNight(_ night: Bool) {

@@ -10,5 +10,7 @@ struct HeronWidgets: WidgetBundle {
         NumbersWidget()
         WorkCardWidget()
         CallCardWidget()
+        LivingWorldWidget()
+        FocusCardWidget()
     }
 }

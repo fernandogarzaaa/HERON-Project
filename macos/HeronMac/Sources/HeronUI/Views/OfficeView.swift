@@ -1,6 +1,8 @@
+import QuartzCore
 import SwiftUI
 import HeronAvatar
 import HeronCore
+import HeronPlaces
 import HeronVisit
 
 /// The Office page: the agents as characters in their room, each one doing what it is really doing. A chosen agent gets a
@@ -38,14 +40,22 @@ struct OfficeView: View {
     var body: some View {
         ZStack(alignment: .topTrailing) {
             if store.visit.record.visit.usesReality {
-                MacVisitStage(visit: store.visit.record.visit, wardrobe: store.visit.wardrobe, still: reduceMotion, feedTick: store.visit.feedTick, treat: store.visit.lastTreat)
+                MacVisitStage(visit: store.visit.record.visit, wardrobe: store.visit.wardrobe, still: reduceMotion, feedTick: store.visit.feedTick, treat: store.visit.lastTreat,
+                              weather: model.lake.day?.weather, speech: model.audio.mouth(at: CACurrentMediaTime())?.open ?? 0,
+                              onProp: { model.runOfficeProp($0) })
             } else {
-                OfficeSceneView(now: store.shown.hearing(model.agents.voices), picked: store.pickedID, cardWidth: cardWidth, plan: room.plan, hands: hands) { store.pickedID = $0 }
+                OfficeSceneView(now: store.shown.hearing(model.agents.voices), picked: store.pickedID, cardWidth: cardWidth, plan: room.plan, hands: hands,
+                                weather: model.lake.day?.weather, onPick: { store.pickedID = $0 }, onProp: { model.runOfficeProp($0) })
             }
             MacVisitControls(store: store.visit)
                 .frame(maxWidth: 720)
                 .padding(Spacing.s4)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            if !room.isEditing {
+                LivingWorldBar(model: model)
+                    .padding(Spacing.s4)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            }
             if room.isEditing {
                 OfficeDecorator(room: room)
                     .frame(width: Self.cardWidth)

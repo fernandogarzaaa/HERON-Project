@@ -25,15 +25,15 @@ let package = Package(
     ],
     targets: [
         .target(name: "HeronCore", dependencies: [.product(name: "HeronAvatar", package: "HeronAvatar"), .product(name: "HeronLake", package: "HeronLake"), .product(name: "HeronVisit", package: "HeronVisit")]),
-        .target(name: "HeronUI", dependencies: ["HeronCore", .product(name: "HeronAvatar", package: "HeronAvatar"), .product(name: "HeronLake", package: "HeronLake"), .product(name: "HeronVisit", package: "HeronVisit")]),
+        .target(name: "HeronUI", dependencies: ["HeronCore", .product(name: "HeronAvatar", package: "HeronAvatar"), .product(name: "HeronLake", package: "HeronLake"), .product(name: "HeronPlaces", package: "HeronPlaces"), .product(name: "HeronVisit", package: "HeronVisit")]),
         .executableTarget(
             name: "Heron",
-            dependencies: ["HeronCore", "HeronUI", .product(name: "Sparkle", package: "Sparkle")]
+            dependencies: ["HeronCore", "HeronUI", .product(name: "HeronPlaces", package: "HeronPlaces"), .product(name: "Sparkle", package: "Sparkle")]
         ),
         .testTarget(name: "HeronCoreTests", dependencies: ["HeronCore", .product(name: "HeronVisit", package: "HeronVisit")]),
         .testTarget(
             name: "HeronUITests",
-            dependencies: ["HeronUI", "HeronCore", .product(name: "HeronVisit", package: "HeronVisit")],
+            dependencies: ["HeronUI", "HeronCore", .product(name: "HeronPlaces", package: "HeronPlaces"), .product(name: "HeronVisit", package: "HeronVisit")],
             exclude: ["__Snapshots__"]
         ),
     ]

@@ -2,6 +2,7 @@ import SwiftUI
 import SceneKit
 import HeronAvatar
 import HeronCore
+import HeronPlaces
 
 /// The office on the page. Drag to look round, scroll or pinch to come closer, click an agent to choose it.
 struct OfficeSceneView: NSViewRepresentable {
@@ -13,7 +14,9 @@ struct OfficeSceneView: NSViewRepresentable {
     var plan: OfficePlan?
     /// Set while the owner changes the room: then a click chooses a piece of furniture, and a drag moves it.
     var hands: OfficeHands?
+    var weather: String? = nil
     let onPick: (String?) -> Void
+    var onProp: (OfficePropAction) -> Void = { _ in }
     @Environment(\.heronTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.heronSnapshotMode) private var snapshotMode
@@ -30,6 +33,8 @@ struct OfficeSceneView: NSViewRepresentable {
 
     private func apply(to view: OfficeCanvas) {
         view.onPick = onPick
+        view.onProp = onProp
+        view.weather = weather
         view.arrange(plan, hands: hands)
         view.show(now, picked: picked, cardWidth: cardWidth, theme: theme, still: reduceMotion)
     }
@@ -53,6 +58,8 @@ struct OfficeHands {
 final class OfficeCanvas: NSView {
     let stage: OfficeStage
     var onPick: (String?) -> Void = { _ in }
+    var onProp: (OfficePropAction) -> Void = { _ in }
+    var weather: String?
     private let picture = SCNView()
     private var tags: [String: OfficeTagView] = [:]
     private let bubble = OfficeBubbleView()
@@ -101,6 +108,7 @@ final class OfficeCanvas: NSView {
         picture.backgroundColor = NSColor(theme.surface)
         if stage.still != still { stage.still = still }
         stage.setNight(theme.isDark)
+        stage.applyAtmosphere(PlaceAtmosphere.live(weather: weather))
         if shown != now {
             shown = now
             stage.update(now)
@@ -265,11 +273,17 @@ final class OfficeCanvas: NSView {
         if held != nil { return letGo() }
         guard pressed != nil, !dragged else { return }
         if let hands { return hands.onPick(nil) }
-        let hits = picture.hitTest(picture.convert(event.locationInWindow, from: nil), options: [.searchMode: SCNHitTestSearchMode.closest.rawValue])
+        let point = picture.convert(event.locationInWindow, from: nil)
+        let hits = picture.hitTest(point, options: [.searchMode: SCNHitTestSearchMode.closest.rawValue])
         var node = hits.first?.node
         while let here = node {
             if let name = here.name, name.hasPrefix("agent:") { return onPick(String(name.dropFirst(6))) }
             node = here.parent
+        }
+        if let id = stage.piece(at: convert(event.locationInWindow, from: nil)),
+           let piece = stage.room.standing.first(where: { $0.id == id }),
+           let action = OfficePropShortcut.action(for: piece.kind) ?? OfficePropShortcut.action(for: id) {
+            return onProp(action)
         }
         onPick(nil)
     }

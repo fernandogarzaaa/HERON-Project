@@ -118,10 +118,17 @@ public final class QuickStore {
     // MARK: The shortcut
 
     public var shortcut: QuickShortcut { preferences.quickShortcut }
+    public var hotKeyEnabled: Bool { preferences.quickAskEnabled }
 
     /// Registers the keys the owner chose. Called at launch and after each change.
     public func installShortcut() {
-        shortcutError = register?(shortcut) == false ? "Another app is using \(shortcut.label). Choose other keys." : nil
+        let config = QuickAskHotKeyConfig(isEnabled: preferences.quickAskEnabled, shortcut: shortcut)
+        shortcutError = QuickAskHotKey.apply(config, register: register)
+    }
+
+    public func setHotKeyEnabled(_ on: Bool) {
+        preferences.quickAskEnabled = on
+        installShortcut()
     }
 
     public func choose(_ shortcut: QuickShortcut) {

@@ -1,6 +1,7 @@
 #if os(iOS) && canImport(RealityKit)
 import Combine
 import HeronAvatar
+import HeronPlaces
 import ImageIO
 import RealityKit
 import simd
@@ -17,14 +18,18 @@ struct RealityVisitStage: UIViewRepresentable {
     var sheet = false
     var feedTick = 0
     var treat: VisitTreat?
+    var weather: String? = nil
+    var speech: Float = 0
     var tapped: () -> Void = {}
+    var onProp: (OfficePropAction) -> Void = { _ in }
 
     func makeUIView(context: Context) -> RealityVisitCanvas {
         RealityVisitCanvas(visit: visit, wardrobe: wardrobe, night: night, still: still, typing: typing, sheet: sheet, tapped: tapped)
     }
 
     func updateUIView(_ view: RealityVisitCanvas, context: Context) {
-        view.show(visit: visit, wardrobe: wardrobe, night: night, still: still, typing: typing, sheet: sheet)
+        view.onProp = onProp
+        view.show(visit: visit, wardrobe: wardrobe, night: night, still: still, typing: typing, sheet: sheet, weather: weather, speech: speech)
         view.serve(treat: treat, tick: feedTick)
         view.tapped = tapped
     }
@@ -40,6 +45,11 @@ final class RealityVisitCanvas: UIView {
     private var typing = false
     private var sheet = false
     var tapped: () -> Void
+    var onProp: (OfficePropAction) -> Void = { _ in }
+    private var weather: String?
+    private var speech: Float = 0
+    private var smoother = LipSyncSmoother()
+    private var air = PlaceAtmosphere.goldenFallback
     private let root = AnchorEntity(world: .zero)
     private var figure = Entity()
     private var camera = Entity()
@@ -66,7 +76,8 @@ final class RealityVisitCanvas: UIView {
             view.topAnchor.constraint(equalTo: topAnchor),
             view.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
-        view.environment.background = .color(UIColor(red: 0.62, green: 0.78, blue: 0.92, alpha: 1))
+        air = PlaceAtmosphere.live(weather: weather)
+        view.environment.background = .color(UIColor(red: CGFloat(air.sky.r), green: CGFloat(air.sky.g), blue: CGFloat(air.sky.b), alpha: 1))
         view.scene.addAnchor(root)
         VisitShaders.prepare()
         view.renderCallbacks.prepareWithDevice = { [weak self] device in self?.post.prepare(device) }
@@ -82,8 +93,10 @@ final class RealityVisitCanvas: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("RealityVisitCanvas is made in code") }
 
-    func show(visit: VisitPlace, wardrobe: StageWardrobe, night: Bool, still: Bool, typing: Bool, sheet: Bool) {
-        let changed = visit != self.visit || wardrobe != self.wardrobe || night != self.night
+    func show(visit: VisitPlace, wardrobe: StageWardrobe, night: Bool, still: Bool, typing: Bool, sheet: Bool, weather: String? = nil, speech: Float = 0) {
+        let next = PlaceAtmosphere.live(weather: weather)
+        let changed = visit != self.visit || wardrobe != self.wardrobe || night != self.night || next != air
+        (self.weather, self.speech, self.air) = (weather, speech, next)
         let framed = typing != self.typing || sheet != self.sheet
         let dressed = wardrobe != self.wardrobe
         (self.visit, self.wardrobe, self.night, self.still, self.typing, self.sheet) = (visit, wardrobe, night, still, typing, sheet)
@@ -113,14 +126,17 @@ final class RealityVisitCanvas: UIView {
         motes.removeAll()
         sparkles.removeAll()
         snack = nil
+        air = PlaceAtmosphere.live(weather: weather)
+        view.environment.background = .color(UIColor(red: CGFloat(air.sky.r), green: CGFloat(air.sky.g), blue: CGFloat(air.sky.b), alpha: 1))
         root.addChild(VisitLighting.rig())
+        root.addChild(atmosphereLights(air))
         switch visit.kind {
         case .lake:
             break
         case .office:
-            root.addChild(RealityOffice.room(style: visit.id, night: night))
+            root.addChild(RealityOffice.room(style: visit.id, night: night || air.isNight))
         case .outdoor:
-            if let floor = VisitCatalog.outdoor(visit.id) { root.addChild(RealityOutdoors.floor(floor, night: night)) }
+            if let floor = VisitCatalog.outdoor(visit.id) { root.addChild(RealityOutdoors.floor(floor, night: night || air.isNight)) }
         }
         figure = RealityFigure.make(wardrobe)
         figure.position = visit.kind == .office ? SIMD3(0.02, 0.10, 1.28) : SIMD3(0, 0, 0.35)
@@ -137,6 +153,8 @@ final class RealityVisitCanvas: UIView {
     }
 
     private func tick(_ dt: Float) {
+        smoother.step(level: speech, dt: dt)
+        if speech > 0 { VisitVoice.setVoiceAmplitude(smoother.open) }
         acting.tick(dt: dt)
         let target = VisitLighting.camera(visit: visit, typing: typing, sheet: sheet, closeUp: closeUp)
         let k = min(1, dt * 4.2)
@@ -144,9 +162,15 @@ final class RealityVisitCanvas: UIView {
         aim += (target.aim - aim) * k
         camera.look(at: aim, from: eye, relativeTo: nil)
         if let lens = camera as? PerspectiveCamera { lens.camera.fieldOfViewInDegrees = target.fov }
+        let rain = air.particles == .rain
         for (i, mote) in motes.enumerated() {
-            mote.position.y += dt * (0.04 + Float(i % 5) * 0.01)
-            if mote.position.y > 2.4 { mote.position.y = 0.3 }
+            if rain {
+                mote.position.y -= dt * (0.55 + Float(i % 5) * 0.08)
+                if mote.position.y < 0.2 { mote.position.y = 2.3 }
+            } else {
+                mote.position.y += dt * (0.04 + Float(i % 5) * 0.01)
+                if mote.position.y > 2.4 { mote.position.y = 0.3 }
+            }
         }
         if let plane = root.findEntity(named: "paper_airplane") {
             plane.position.y = 1.12 + sin(Float(Date().timeIntervalSinceReferenceDate) * 1.6) * 0.035
@@ -207,15 +231,34 @@ final class RealityVisitCanvas: UIView {
     }
 
     private func addMotes() {
-        for i in 0..<18 {
+        guard air.particles != .none else { return }
+        let rain = air.particles == .rain
+        for i in 0..<(rain ? 28 : 18) {
             let mote = ModelEntity(
-                mesh: .generateSphere(radius: 0.008),
-                materials: [UnlitMaterial(color: UIColor(red: 1, green: 0.9, blue: 0.55, alpha: 0.55))]
+                mesh: rain ? .generateBox(size: SIMD3(0.006, 0.05, 0.006)) : .generateSphere(radius: 0.008),
+                materials: [UnlitMaterial(color: rain ? UIColor(red: 0.72, green: 0.80, blue: 0.90, alpha: 0.7) : UIColor(red: 1, green: 0.9, blue: 0.55, alpha: 0.55))]
             )
             mote.position = SIMD3(Float(i % 6) * 0.35 - 0.8, 0.4 + Float(i) * 0.08, 1.2 + Float(i % 4) * 0.2)
+            mote.name = rain ? "rain" : "mote"
             root.addChild(mote)
             motes.append(mote)
         }
+    }
+
+    private func atmosphereLights(_ air: PlaceAtmosphere) -> Entity {
+        let group = Entity()
+        group.name = "living-lights"
+        let key = DirectionalLight()
+        key.light.intensity = Float(air.keyIntensity)
+        key.light.color = UIColor(red: CGFloat(air.key.r), green: CGFloat(air.key.g), blue: CGFloat(air.key.b), alpha: 1)
+        key.look(at: SIMD3(0, 0.8, 1.2), from: SIMD3(3.2, air.isNight ? 2.4 : 5.4, 4.6), relativeTo: nil)
+        group.addChild(key)
+        let fill = DirectionalLight()
+        fill.light.intensity = Float(air.fillIntensity)
+        fill.light.color = UIColor(red: CGFloat(air.fill.r), green: CGFloat(air.fill.g), blue: CGFloat(air.fill.b), alpha: 1)
+        fill.look(at: SIMD3(0, 1, 1.4), from: SIMD3(-3.0, 2.2, 2.0), relativeTo: nil)
+        group.addChild(fill)
+        return group
     }
 
     private func burst() {
@@ -233,9 +276,24 @@ final class RealityVisitCanvas: UIView {
         let nx = Float(point.x / max(view.bounds.width, 1) * 2 - 1)
         let ny = Float(1 - point.y / max(view.bounds.height, 1) * 2)
         acting.lookToward(SIMD2(nx, ny))
-        if let hit = view.entity(at: point), hit.name.contains("heron") || hit.parent?.name.contains("heron") == true {
-            closeUp = true
-            acting.celebrate()
+        if let hit = view.entity(at: point) {
+            var names: [String] = []
+            var node: Entity? = hit
+            while let here = node {
+                names.append(here.name)
+                node = here.parent
+            }
+            if let action = OfficePropShortcut.action(along: names) {
+                onProp(action)
+                tapped()
+                return
+            }
+            if hit.name.contains("heron") || hit.parent?.name.contains("heron") == true {
+                closeUp = true
+                acting.celebrate()
+            } else {
+                closeUp = sheet
+            }
         } else {
             closeUp = sheet
         }
