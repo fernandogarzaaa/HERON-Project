@@ -10,7 +10,7 @@ pub const SCHEMA_VERSION: i64 = STEPS.len() as i64;
 pub(super) type Step = fn(&Connection) -> Result<()>;
 
 /// One entry per data format, in order. Step N takes a database from format N-1 to format N.
-pub(super) const STEPS: &[Step] = &[to_v1, to_v2, to_v3, to_v4, to_v5, to_v6, to_v7, to_v8, to_v9, to_v10, super::intelligence::migrate, to_v12, to_v13, super::organism::to_v14, super::evolution::to_v15, super::finished::to_v16, to_v17, super::artifacts::migrate, super::self_evolution::to_v19];
+pub(super) const STEPS: &[Step] = &[to_v1, to_v2, to_v3, to_v4, to_v5, to_v6, to_v7, to_v8, to_v9, to_v10, super::intelligence::migrate, to_v12, to_v13, super::organism::to_v14, super::evolution::to_v15, super::finished::to_v16, to_v17, super::artifacts::migrate, super::self_evolution::to_v19, to_v20];
 
 /// Format 1: what Heron 0.1.0 shipped.
 pub(super) const SCHEMA_V1: &str = r#"
@@ -355,6 +355,34 @@ pub(super) fn to_v13(conn: &Connection) -> Result<()> {
 /// calls whose price was not known.
 pub(super) fn to_v17(conn: &Connection) -> Result<()> {
     conn.execute_batch("CREATE TABLE IF NOT EXISTS spending(day TEXT NOT NULL, bot TEXT NOT NULL, micros INTEGER NOT NULL DEFAULT 0, unpriced INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(day, bot));")?;
+    Ok(())
+}
+
+/// To format 20: per-call spend events and secret-free provider failover telemetry.
+pub(super) fn to_v20(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS spend_events(
+           id INTEGER PRIMARY KEY,
+           bot_id TEXT NOT NULL,
+           routine_id TEXT,
+           provider TEXT NOT NULL,
+           model TEXT NOT NULL,
+           input_tokens INTEGER NOT NULL,
+           output_tokens INTEGER NOT NULL,
+           estimated_cost_usd REAL NOT NULL,
+           status TEXT NOT NULL,
+           ts INTEGER NOT NULL);
+         CREATE INDEX IF NOT EXISTS idx_spend_events_ts ON spend_events(ts);
+         CREATE INDEX IF NOT EXISTS idx_spend_events_bot ON spend_events(bot_id, ts);
+         CREATE INDEX IF NOT EXISTS idx_spend_events_routine ON spend_events(routine_id, ts);
+         CREATE TABLE IF NOT EXISTS failover_events(
+           id INTEGER PRIMARY KEY,
+           from_provider TEXT NOT NULL,
+           to_provider TEXT NOT NULL,
+           reason_code TEXT NOT NULL,
+           ts INTEGER NOT NULL);
+         CREATE INDEX IF NOT EXISTS idx_failover_events_ts ON failover_events(ts);",
+    )?;
     Ok(())
 }
 

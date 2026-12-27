@@ -38,6 +38,11 @@ fn bot() -> String {
     BOT.try_with(String::clone).unwrap_or_else(|_| HERON.into())
 }
 
+/// The bot whose model calls are being counted now.
+pub fn current_bot() -> String {
+    bot()
+}
+
 /// Who a conversation's calls count for: its saved agent, a bot that is only a model account, or Heron.
 pub fn bot_of(store: &Store, session_id: &str, cfg: &Config) -> String {
     match crate::agents::bound_agent(store, session_id) {

@@ -285,7 +285,22 @@ impl SwappableLlm {
         if let (Some(store), Some(model)) = (self.1.get(), &billed) {
             crate::spending::before(store, model)?;
         }
-        let mut resp = current.chat(req, on_delta).await?;
+        let mut resp = match current.chat(req.clone(), on_delta).await {
+            Ok(resp) => resp,
+            Err(error) => {
+                if let (Some(store), Some(settings)) = (self.1.get(), self.2.get()) {
+                    let cfg = settings.read().unwrap().clone();
+                    let (provider, _) = current.audit_identity();
+                    match crate::provider_failover::try_after_failure(store, &cfg, &provider, req, on_delta, &error).await {
+                        Some(Ok(resp)) => resp,
+                        Some(Err(failed)) => return Err(failed),
+                        None => return Err(error),
+                    }
+                } else {
+                    return Err(error);
+                }
+            }
+        };
         // Callers enforce their own limits from the figures on the reply, so an estimate has to be
         // put there as well as in the record; otherwise a provider that reports nothing is never
         // counted against the background allowance.
@@ -300,6 +315,7 @@ impl SwappableLlm {
                 let _ = crate::spending::after(store, asked, &resp.model, &resp.usage);
             }
             let (provider, _) = self.current().audit_identity();
+            crate::spend_guardrails::note_call(store, &provider, &resp.model, prompt, completion, "ok");
             if let Some(host) = provider.strip_prefix("http:").or_else(|| provider.strip_prefix("anthropic:")) {
                 let bytes = (rough_prompt.saturating_mul(4) + resp.message.text().len()) as i64;
                 crate::egress::record(store, crate::egress::Note { host, surface: "model", agent: "", session_id: "", bytes, allowed: true, approval_id: "" });
