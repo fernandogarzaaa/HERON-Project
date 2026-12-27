@@ -88,6 +88,7 @@ pub(super) async fn add_schedule(State(st): super::S, Json(b): Json<Value>) -> s
         }
     };
     st.app.store.set_schedule_quiet(id, quiet)?;
+    st.app.wake_idle();
     Ok(Json(json!({"id": id})))
 }
 
@@ -132,6 +133,7 @@ pub(super) async fn add_page_watch(State(st): super::S, Json(b): Json<Value>) ->
     let allow = grants_for(if s("may").is_empty() { "read" } else { s("may") }).ok_or_else(|| super::bad("Unknown permission level for this watch."))?;
     let name = if s("name").is_empty() { crate::util::preview(&watch.describe(), 80) } else { crate::util::preview(s("name"), 80) };
     let id = st.app.store.add_trigger(&name, &trigger, s("prompt"), allow)?;
+    st.app.wake_idle();
     // The first look sets what later ones are compared with.
     let app = st.app.clone();
     tokio::spawn(async move {
@@ -149,6 +151,7 @@ pub(super) async fn update_schedule(State(st): super::S, Path(id): Path<i64>, Js
         if !st.app.store.set_schedule_enabled(id, enabled)? {
             return Err(super::ApiError(StatusCode::NOT_FOUND, "That job no longer exists.".into()));
         }
+        st.app.wake_idle();
         return Ok(Json(json!({"ok": true, "enabled": enabled})));
     }
     let may = b.get("may").and_then(|m| m.as_str()).and_then(grants_for).ok_or_else(|| super::bad("Unknown permission level."))?;

@@ -1103,8 +1103,9 @@ impl Agent {
     }
 
     pub async fn run_turn(&self, session: &mut Session, input: &str, sink: &EventSink) -> Result<String> {
+        let turn_start = crate::util::now_ts();
         let bound = self.on_account(&session.id)?;
-        let led = self.on_harness(bound.as_ref().unwrap_or(self), &session.id, sink)?;
+        let led = self.on_harness(bound.as_ref().unwrap_or(self), session, input, sink)?;
         let agent = led.as_ref().or(bound.as_ref()).unwrap_or(self);
         let result = if self.depth == 0 {
             let bot = crate::spending::bot_of(&self.store, &session.id, &agent.cfg);
@@ -1123,7 +1124,39 @@ impl Agent {
         if self.depth > 0 {
             return result;
         }
-        result.map(|text| crate::my_files::plain(&self.cfg.home, &session.id, &text))
+        match result {
+            Ok(text) => {
+                let text = crate::my_files::plain(&self.cfg.home, &session.id, &text);
+                Ok(self.after_turn(session, input, text, sink, turn_start))
+            }
+            Err(e) => {
+                let _ = self.store.kv_delete(&format!("verify_work:{}", session.id));
+                Err(e)
+            }
+        }
+    }
+
+    /// Post-turn verification and habit noticing. A failed check is already in the reply;
+    /// this records the structured signal and, when the reply still reads as finished, says so.
+    fn after_turn(&self, session: &Session, input: &str, text: String, sink: &EventSink, turn_start: i64) -> String {
+        let tainted = session.tainted.load(std::sync::atomic::Ordering::SeqCst);
+        let work = self.store.kv_get(&format!("verify_work:{}", session.id)).as_deref() == Some("1");
+        let _ = self.store.kv_delete(&format!("verify_work:{}", session.id));
+        let verdict = crate::verify::after_turn(&self.store, &session.id, &text, work, tainted, turn_start);
+        crate::verify::report(&self.store, &self.cfg, &session.id, &verdict, tainted);
+        let mut text = text;
+        if let Some(note) = crate::verify::notice(&verdict) {
+            if !text.contains("Not done yet") && !text.contains("Not checked") && !text.contains("Not verified") {
+                sink(Event::Notice(note.clone()));
+                text = format!("{}\n\n{note}", text.trim_end());
+            }
+        }
+        if session.persist {
+            if let Ok(Some(proposal)) = crate::habits::notice(&self.store, input, session.owner_typed, tainted) {
+                sink(Event::Notice(format!("{} Nothing runs until you confirm it.", proposal.title)));
+            }
+        }
+        text
     }
 
     /// This agent on the model account the conversation is bound to, or else on the one its named
@@ -1157,12 +1190,28 @@ impl Agent {
 
     /// `agent` with the harness the conversation or its agent chose in place of the plain model. None:
     /// Heron's own agent leads, also when the chosen harness can't use the account the turn runs on.
-    fn on_harness(&self, agent: &Agent, session_id: &str, sink: &EventSink) -> Result<Option<Agent>> {
+    fn on_harness(&self, agent: &Agent, session: &Session, input: &str, sink: &EventSink) -> Result<Option<Agent>> {
+        let session_id = session.id.as_str();
         if self.depth > 0 {
             return Ok(None);
         }
         let named = crate::agents::bound_agent(&self.store, session_id).ok().flatten();
-        let harness = crate::harness::chosen(&self.store, session_id, named.as_ref());
+        let auto = crate::harness::auto_for(&self.store, session_id, named.as_ref());
+        let harness = if auto {
+            let budget = crate::usage::Budget::now(&self.store, &agent.cfg);
+            crate::router::decide(&agent.cfg, &crate::router::Inputs {
+                text: input,
+                typed: session.owner_typed,
+                tainted: session.tainted.load(std::sync::atomic::Ordering::SeqCst),
+                unattended: !session.owner_typed,
+                level: budget.level,
+                pin: None,
+                harness: crate::harness::Harness::Heron,
+                harness_auto: true,
+            }).harness
+        } else {
+            crate::harness::chosen(&self.store, session_id, named.as_ref())
+        };
         if harness == crate::harness::Harness::Heron {
             return Ok(None);
         }
@@ -1278,7 +1327,18 @@ impl Agent {
 
         // How carefully to spend, and which model should take this request.
         let budget = crate::usage::Budget::now(&self.store, &self.cfg);
-        let route = crate::usage::route(&self.cfg, budget.level, input);
+        let tainted = session.tainted.load(std::sync::atomic::Ordering::SeqCst);
+        let decision = crate::router::decide(&self.cfg, &crate::router::Inputs {
+            text: input,
+            typed: session.owner_typed,
+            tainted,
+            unattended: !session.owner_typed,
+            level: budget.level,
+            pin: None,
+            harness: crate::harness::chosen(&self.store, &session.id, crate::agents::bound_agent(&self.store, &session.id).ok().flatten().as_ref()),
+            harness_auto: crate::harness::auto_for(&self.store, &session.id, crate::agents::bound_agent(&self.store, &session.id).ok().flatten().as_ref()),
+        });
+        let route = crate::router::as_route(&decision);
         let max_steps = budget.max_steps(self.cfg.agent.max_steps);
         let (pin, pin_why) = self.turn_pin(&session.id);
         let with_guidance = |system: String| match budget.guidance() {
@@ -1338,7 +1398,9 @@ impl Agent {
             } else {
                 route.model.clone().filter(|_| route.escalate_after.map(|n| step < n).unwrap_or(true))
             };
-            let choosing = self.depth == 0 && !self.cfg.llm.fast_model.trim().is_empty() && self.cfg.llm.fast_model.trim() != self.cfg.llm.model;
+            let fast = self.cfg.llm.fast_model.trim();
+            let deep = self.cfg.llm.deep_model.trim();
+            let choosing = self.depth == 0 && ((!fast.is_empty() && fast != self.cfg.llm.model) || (!deep.is_empty() && deep != self.cfg.llm.model));
             if choosing && step == 0 {
                 sink(Event::Model { name: model.clone().unwrap_or_else(|| self.cfg.llm.model.clone()), why: pin_why.clone().unwrap_or_else(|| route.why.to_string()) });
             } else if step == 0 && self.depth == 0 && pin_why.is_some() {
@@ -1459,6 +1521,9 @@ impl Agent {
             };
 
             to_check |= check.is_some() && calls.iter().zip(&results).any(|(c, r)| self.leaves_work(c, r, &ctx));
+            if self.depth == 0 && calls.iter().zip(&results).any(|(c, r)| self.leaves_work(c, r, &ctx)) {
+                let _ = self.store.kv_set(&format!("verify_work:{}", session.id), "1");
+            }
 
             let mut stop = None;
             for (call, mut result) in calls.iter().zip(results) {

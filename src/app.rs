@@ -78,6 +78,8 @@ pub struct App {
     /// The same for work that is no chat run, so the chat's own list does not have it: jobs, and what was
     /// asked through Shortcuts or a phone. A message or a delete there waits for it.
     pub unattended: crate::link::RunsInProgress,
+    /// Wakes the idle background loops when a watch or job is added, or Heron is unpaused.
+    pub idle_wake: std::sync::Arc<tokio::sync::Notify>,
     #[cfg(test)]
     pub(crate) test_hooks: TestHooks,
 }
@@ -913,7 +915,7 @@ impl App {
         let home = cfg.home.clone();
         let live = Arc::new(RwLock::new(Arc::new(cfg)));
         llm.stand_by(live.clone());
-        let app = App { cfg: live, store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::for_process(), native_app: AtomicBool::new(false), played: Default::default(), link: Default::default(), rings: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), unattended: Default::default(), #[cfg(test)] test_hooks: Default::default() };
+        let app = App { cfg: live, store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::for_process(), native_app: AtomicBool::new(false), played: Default::default(), link: Default::default(), rings: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), unattended: Default::default(), idle_wake: std::sync::Arc::new(tokio::sync::Notify::new()), #[cfg(test)] test_hooks: Default::default() };
         // "Look at this": the look broker asks the Mac app for a frame through this core's event bus.
         let bus = app.events.clone();
         crate::link::look::broker(&home).set_publisher(move |event| {
@@ -1829,6 +1831,13 @@ impl App {
 
     pub fn set_paused(&self, paused: bool) {
         let _ = self.store.kv_set("paused", if paused { "1" } else { "0" });
+        self.wake_idle();
+    }
+
+    /// Wake the scheduler, observer and page-watch loops so a new watch or an unpause is not
+    /// left waiting out an idle sleep.
+    pub fn wake_idle(&self) {
+        self.idle_wake.notify_waiters();
     }
 
     /// The schedules due now, soonest first, after old conversations are cleared. None while paused.
@@ -2554,9 +2563,12 @@ impl App {
     }
 
     pub async fn observer_loop(self: Arc<Self>) {
+        let mut idle_ticks = 0;
         loop {
             self.observer_tick().await;
-            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            let idle = !self.holds_background_work() || self.paused();
+            idle_ticks = if idle { idle_ticks + 1 } else { 0 };
+            crate::idle::sleep_or_wake(&self.idle_wake, crate::idle::observer_wait(self.holds_background_work(), self.paused(), idle_ticks)).await;
         }
     }
 
@@ -2906,6 +2918,7 @@ impl App {
         if file.try_lock().is_err() {
             return false;
         }
+        self.wake_idle();
         // Anything that was mid-way when the previous owner stopped has an unknown outcome; say so.
         // A call the journal recorded is asked about again first, and a parked call another live
         // process is still carrying out is left running.
@@ -2927,6 +2940,7 @@ impl App {
         let mut ticks: u64 = 0;
         let mut said = false;
         let mut jobs = crate::job_pool::JobPool::default();
+        let mut idle_ticks = 0;
         loop {
             if ticks.is_multiple_of(HOUSEKEEPING_EVERY) {
                 if let Err(e) = self.store.maintain() {
@@ -2934,16 +2948,20 @@ impl App {
                 }
             }
             ticks += 1;
-            if !self.scheduler_tick(&mut jobs).await && !said {
+            let owns = self.scheduler_tick(&mut jobs).await;
+            if !owns && !said {
                 said = true;
                 eprintln!("heron: another Heron on this computer is already running reminders and scheduled jobs; this one will take over if it stops.");
             }
+            idle_ticks = if owns && !self.paused() { 0 } else { idle_ticks + 1 };
             // A job that ends makes room at once for one that is waiting, without a new tick.
-            let next_tick = tokio::time::sleep(std::time::Duration::from_secs(20));
-            tokio::pin!(next_tick);
+            // A standby copy looks again within a few seconds. Pause and a new job wake the wait.
+            let wait = crate::idle::scheduler_wait(owns, self.paused(), idle_ticks);
+            let sleep = crate::idle::sleep_or_wake(&self.idle_wake, wait);
+            tokio::pin!(sleep);
             loop {
                 tokio::select! {
-                    _ = &mut next_tick => break,
+                    _ = &mut sleep => break,
                     _ = jobs.job_ended(&self) => {
                         jobs.start_due(&self);
                     }
