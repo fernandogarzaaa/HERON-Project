@@ -213,14 +213,19 @@ pub trait Llm: Send + Sync {
 }
 
 /// Lets the app replace the model client at runtime (e.g. after the user changes settings).
-pub struct SwappableLlm(std::sync::RwLock<std::sync::Arc<dyn Llm>>, std::sync::OnceLock<crate::store::Store>, std::sync::OnceLock<LiveSettings>);
+pub struct SwappableLlm(
+    std::sync::RwLock<std::sync::Arc<dyn Llm>>,
+    std::sync::OnceLock<crate::store::Store>,
+    std::sync::OnceLock<LiveSettings>,
+    std::sync::Mutex<Option<(String, String)>>,
+);
 
 /// The owner's settings as they are at any moment.
 pub type LiveSettings = std::sync::Arc<std::sync::RwLock<std::sync::Arc<Config>>>;
 
 impl SwappableLlm {
     pub fn new(inner: std::sync::Arc<dyn Llm>) -> Self {
-        SwappableLlm(std::sync::RwLock::new(inner), std::sync::OnceLock::new(), std::sync::OnceLock::new())
+        SwappableLlm(std::sync::RwLock::new(inner), std::sync::OnceLock::new(), std::sync::OnceLock::new(), std::sync::Mutex::new(None))
     }
     /// Keep a record of every call (tokens per day and model) in this store.
     pub fn meter(&self, store: crate::store::Store) {
@@ -237,6 +242,7 @@ impl SwappableLlm {
     }
     pub fn swap(&self, inner: std::sync::Arc<dyn Llm>) {
         *self.0.write().unwrap() = inner;
+        *self.3.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
     fn current(&self) -> std::sync::Arc<dyn Llm> {
         self.0.read().unwrap().clone()
@@ -269,6 +275,9 @@ impl Llm for SwappableLlm {
         self.current().embed(texts).await
     }
     fn audit_identity(&self) -> (String, String) {
+        if let Some(answered) = self.3.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            return answered;
+        }
         standby::identity().filter(|_| self.2.get().is_some()).unwrap_or_else(|| self.current().audit_identity())
     }
 }
@@ -290,7 +299,8 @@ impl SwappableLlm {
         if let (Some(store), Some(model)) = (self.1.get(), &billed) {
             crate::spending::before(store, model)?;
         }
-        let (provider, _) = current.audit_identity();
+        *self.3.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let (provider, cli_version) = current.audit_identity();
         let mut answered_by = provider.clone();
         let shown = std::sync::atomic::AtomicBool::new(false);
         let forward = |text: &str| {
@@ -343,6 +353,9 @@ impl SwappableLlm {
                 let _ = crate::spending::after(store, asked, &resp.model, &resp.usage);
             }
             crate::spend_guardrails::note_call(store, &answered_by, &resp.model, prompt, completion, "ok");
+            if answered_by != provider {
+                *self.3.lock().unwrap_or_else(|e| e.into_inner()) = Some((answered_by.clone(), cli_version));
+            }
             let (provider, _) = (answered_by, ());
             if let Some(host) = provider.strip_prefix("http:").or_else(|| provider.strip_prefix("anthropic:")) {
                 let bytes = (rough_prompt.saturating_mul(4) + resp.message.text().len()) as i64;

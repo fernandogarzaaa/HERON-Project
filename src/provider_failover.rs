@@ -716,6 +716,7 @@ mod tests {
         assert_eq!(model, "local-ok", "spend is credited to the model that answered");
         let usage_model: String = store.with_conn(|conn| Ok(conn.query_row("SELECT model FROM usage ORDER BY day DESC LIMIT 1", [], |r| r.get(0))?)).unwrap();
         assert_eq!(usage_model, "local-ok");
+        assert_eq!(llm.audit_identity().0, "http", "the activity identity names the provider that answered");
         assert!(in_cooldown(&identity));
         let again = llm.chat(req(), &|_| {}).await.unwrap();
         assert!(again.message.text().contains("from fallback"));
