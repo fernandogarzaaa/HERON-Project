@@ -131,6 +131,12 @@ public actor DemoLink: HeronLink {
 
     public func computerSettings() async throws -> ComputerSettings { demoSettings }
 
+    public func evolutionTimeline() async throws -> [EvolutionTimelineItem] { [] }
+    public func memoryTimeline() async throws -> [EvolutionTimelineItem] { [] }
+    public func evolutionProposals() async throws -> EvolutionProposalList { EvolutionProposalList() }
+    public func evolutionRevisions() async throws -> [SkillEvolutionRevision] { [] }
+    public func evolutionScorecards() async throws -> [SkillEvolutionScorecard] { [] }
+
     public func saveComputerSettings(_ patch: ComputerSettingsPatch) async throws -> ComputerSettings {
         if let name = patch.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
             demoSettings.persona.name = String(name.prefix(40))

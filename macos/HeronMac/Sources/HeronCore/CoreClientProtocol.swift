@@ -5,6 +5,7 @@ import Foundation
 /// of the API in heron-v1.md §3 and §4 (`GET /api/state` is `state()`, and so on).
 public protocol CoreClientProtocol: Sendable {
     func intelligence(_ request: IntelligenceRequest) async throws -> Data
+    /// Evolution v1 candidates and v2 timeline, proposals, revisions, scorecards, and desktop passes (`EvolutionRequest` names the routes).
     func evolution(_ request: EvolutionRequest) async throws -> Data
     /// Bot teams and the model accounts they run on (`TeamRequest` names the routes).
     func teams(_ request: TeamRequest) async throws -> Data

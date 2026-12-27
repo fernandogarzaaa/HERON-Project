@@ -89,6 +89,14 @@ public final class PhoneModel {
     var quietHours: QuietHours?
     var askRules: AskRules?
     var computerSettings: ComputerSettings?
+    /// Read-only Evolution and Memory studio from the paired computer.
+    var evolutionTimeline: [EvolutionTimelineItem] = []
+    var memoryTimeline: [EvolutionTimelineItem] = []
+    var evolutionProposals = EvolutionProposalList()
+    var evolutionRevisions: [SkillEvolutionRevision] = []
+    var evolutionScorecards: [SkillEvolutionScorecard] = []
+    var evolutionLoaded = false
+    var evolutionProblem: String?
     /// A rule to offer, because the owner has just said no to something.
     var ruleOffer: RuleOffer?
     /// What went wrong last, for the screen to say.
@@ -220,6 +228,8 @@ public final class PhoneModel {
         pages.follow(link)
         (voices, chosenVoices, cloning, packs) = ([], [:], nil, nil)
         (jobs, quietHours, askRules, ruleOffer, computerSettings) = (nil, nil, nil, nil, nil)
+        (evolutionTimeline, memoryTimeline, evolutionProposals, evolutionRevisions, evolutionScorecards) = ([], [], EvolutionProposalList(), [], [])
+        (evolutionLoaded, evolutionProblem) = (false, nil)
         ring(nil)
         (heardAt, askedFor, address) = (nil, nil, nil)
         // Kept here too, so the place is right before the computer answers.

@@ -93,6 +93,12 @@ public protocol HeronLink: Sendable {
     func add(_ rule: NewRule) async throws -> AskRules
     func computerSettings() async throws -> ComputerSettings
     func saveComputerSettings(_ patch: ComputerSettingsPatch) async throws -> ComputerSettings
+    /// Read-only Evolution and Memory studio. Approving, rejecting, and rolling back stay on the Mac.
+    func evolutionTimeline() async throws -> [EvolutionTimelineItem]
+    func memoryTimeline() async throws -> [EvolutionTimelineItem]
+    func evolutionProposals() async throws -> EvolutionProposalList
+    func evolutionRevisions() async throws -> [SkillEvolutionRevision]
+    func evolutionScorecards() async throws -> [SkillEvolutionScorecard]
     /// Say how to notify this phone, or with nil that it takes no notifications.
     func notify(at address: PushAddress?) async throws
     /// Say how to keep this phone's Lock Screen card up to date, or with nil that there is none.
@@ -119,6 +125,11 @@ public extension HeronLink {
     func add(_ rule: NewRule) async throws -> AskRules { throw LinkError.tooOld }
     func computerSettings() async throws -> ComputerSettings { throw LinkError.tooOld }
     func saveComputerSettings(_ patch: ComputerSettingsPatch) async throws -> ComputerSettings { throw LinkError.tooOld }
+    func evolutionTimeline() async throws -> [EvolutionTimelineItem] { throw LinkError.tooOld }
+    func memoryTimeline() async throws -> [EvolutionTimelineItem] { throw LinkError.tooOld }
+    func evolutionProposals() async throws -> EvolutionProposalList { throw LinkError.tooOld }
+    func evolutionRevisions() async throws -> [SkillEvolutionRevision] { throw LinkError.tooOld }
+    func evolutionScorecards() async throws -> [SkillEvolutionScorecard] { throw LinkError.tooOld }
     func follow(card: CardAddress?) async throws {}
     func report(_ answer: PhoneAnswer) async throws {}
     func start(_ job: PlaceJob) async throws { _ = try await send(Outgoing(job.words, agent: job.agent == "heron" ? nil : job.agent)) }
@@ -590,5 +601,29 @@ extension ComputerLink {
 
     public func saveComputerSettings(_ patch: ComputerSettingsPatch) async throws -> ComputerSettings {
         try Wire.decode(ComputerSettings.self, try await call("/computer-settings", body: JSONEncoder().encode(patch)))
+    }
+}
+
+// MARK: Evolution and Memory timeline (read-only)
+
+extension ComputerLink {
+    public func evolutionTimeline() async throws -> [EvolutionTimelineItem] {
+        try EvolutionStudioWire.timeline(try await call(PhoneEvolutionRead.evolutionTimeline.rawValue))
+    }
+
+    public func memoryTimeline() async throws -> [EvolutionTimelineItem] {
+        try EvolutionStudioWire.timeline(try await call(PhoneEvolutionRead.memoryTimeline.rawValue))
+    }
+
+    public func evolutionProposals() async throws -> EvolutionProposalList {
+        try EvolutionStudioWire.proposals(try await call(PhoneEvolutionRead.proposals.rawValue))
+    }
+
+    public func evolutionRevisions() async throws -> [SkillEvolutionRevision] {
+        try EvolutionStudioWire.revisions(try await call(PhoneEvolutionRead.revisions.rawValue))
+    }
+
+    public func evolutionScorecards() async throws -> [SkillEvolutionScorecard] {
+        try EvolutionStudioWire.scorecards(try await call(PhoneEvolutionRead.scorecards.rawValue))
     }
 }
