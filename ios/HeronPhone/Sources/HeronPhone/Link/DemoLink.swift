@@ -520,7 +520,7 @@ extension DemoLink {
         return InheritSwitch(enabled: inheritEnabled, onLimit: inheritOnLimit)
     }
 
-    public func continueInherited(key: String, account: String?, copy: Bool) throws -> ContinuedSession {
+    public func continueInherited(key: String, account: String?, copy: Bool) async throws -> ContinuedSession {
         guard inheritEnabled else { throw LinkError.refused("Session inheritance is off.") }
         guard let session = DemoLink.demoSessions.first(where: { $0.key == key }) else {
             throw LinkError.refused("That session is no longer on this computer.")
