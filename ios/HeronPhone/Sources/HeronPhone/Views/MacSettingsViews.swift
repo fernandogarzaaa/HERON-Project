@@ -52,6 +52,9 @@ struct MacPersonaView: View {
                         Label("Saved on your Mac", systemImage: "checkmark.circle.fill")
                             .foregroundStyle(Look.ok)
                     }
+                    if let problem = model.problem, !saved {
+                        Text(problem).foregroundStyle(Look.danger)
+                    }
 
                     if !isDefault {
                         Button("Reset personality to default", role: .destructive) {

@@ -46,6 +46,9 @@ public actor DemoLink: HeronLink {
     private var talks: [String: Task<Void, Never>] = [:]
     private var minds: [String: ModelPick] = ["willow": ModelPick(account: "chatgpt")]
     private var listeners: [UUID: AsyncThrowingStream<HeronEvent, Error>.Continuation] = [:]
+    private var inheritEnabled = false
+    private var inheritOnLimit = InheritedSessions.OnLimit.auto
+    private var continuedKeys: Set<String> = []
 
     public init() {
         func look(_ body: String, _ color: String, _ outfit: String, _ hat: String = "none", _ glasses: String = "none") -> AgentLook {
@@ -490,4 +493,53 @@ public actor DemoLink: HeronLink {
     private func change(_ id: String, _ edit: (inout Transcript) -> Void) {
         if let i = chats.firstIndex(where: { $0.id == id }) { edit(&chats[i]) }
     }
+}
+
+// MARK: Session inheritance (demo)
+
+extension DemoLink {
+    public func inheritedSessions(all: Bool) -> InheritedSessions {
+        let sessions = inheritEnabled ? DemoLink.demoSessions.filter { all || $0.stop.why != "finished" } : []
+        return InheritedSessions(enabled: inheritEnabled, days: 14, onLimit: inheritOnLimit, tools: DemoLink.demoTools, sessions: sessions)
+    }
+
+    public func setInherit(enabled: Bool?, onLimit: InheritedSessions.OnLimit?) -> InheritSwitch {
+        if let enabled { inheritEnabled = enabled }
+        if let onLimit { inheritOnLimit = onLimit }
+        return InheritSwitch(enabled: inheritEnabled, onLimit: inheritOnLimit)
+    }
+
+    public func continueInherited(key: String, account: String?, copy: Bool) throws -> ContinuedSession {
+        guard inheritEnabled else { throw LinkError.refused("Session inheritance is off.") }
+        guard let session = DemoLink.demoSessions.first(where: { $0.key == key }) else {
+            throw LinkError.refused("That session is no longer on this computer.")
+        }
+        guard session.canContinue else { throw LinkError.refused("That session can't be continued.") }
+        continuedKeys.insert(key)
+        let id = "demo-inherit-\(key.replacingOccurrences(of: ":", with: "-"))"
+        if !chats.contains(where: { $0.id == id }) {
+            chats.insert(Transcript(id: id, title: "↪ \(session.title)", messages: [
+                .init(role: "user", content: "Continue \(session.title)."),
+                .init(role: "assistant", content: "I'll go on from where \(session.tool) stopped."),
+            ], busy: false, team: false), at: 0)
+        }
+        _ = (account, copy)
+        return ContinuedSession(sessionId: id, account: "Demo")
+    }
+
+    private static let demoTools: [InheritedSessions.Tool] = [
+        .init(id: "claude", name: "Claude Code", present: true, readable: true),
+        .init(id: "codex", name: "Codex", present: true, readable: true),
+        .init(id: "cursor", name: "Cursor", present: true, readable: true),
+        .init(id: "opencode", name: "OpenCode", present: true, readable: true),
+        .init(id: "kilo", name: "Kilo Code", present: false, readable: true),
+        .init(id: "cline", name: "Cline", present: true, readable: true),
+    ]
+
+    private static let demoSessions: [InheritedSession] = [
+        InheritedSession(key: "claude:1", tool: "Claude Code", title: "Fix the login", folder: "/Users/sam/site", branch: "login", model: "opus", stop: .init(why: "limited", resetsAt: 1_795_003_200, detail: "limit"), lastActivity: 1_795_000_000),
+        InheritedSession(key: "codex:2", tool: "Codex", title: "Write the tests", folder: "/Users/sam/site", branch: "tests", model: "gpt", stop: .init(why: "interrupted", resetsAt: nil, detail: nil), lastActivity: 1_794_000_000),
+        InheritedSession(key: "cursor:3", tool: "Cursor", title: "Polish the lake", folder: "/Users/sam/heron", branch: "ui", model: "", stop: .init(why: "finished", resetsAt: nil, detail: nil), lastActivity: 1_793_000_000),
+        InheritedSession(key: "cline:4", tool: "Cline", title: "Still working", folder: "", branch: "", model: "", stop: .init(why: "running", resetsAt: nil, detail: nil), lastActivity: 1_795_100_000),
+    ]
 }

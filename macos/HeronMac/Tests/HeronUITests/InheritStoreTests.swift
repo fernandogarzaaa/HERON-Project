@@ -137,4 +137,46 @@ final class InheritStoreTests: XCTestCase {
         XCTAssertEqual(Destination.agents.shortcutDigit, 8)
         XCTAssertEqual(Destination.runs.shortcutDigit, 9)
     }
+
+    func test_discoverCountsEachSourceAndImportReportsWhatItTook() async {
+        let (store, core) = makeStore()
+        await store.confirm()
+        await store.discover()
+        XCTAssertEqual(core.requests.last, .sessions(all: true))
+        XCTAssertEqual(store.sources.map(\.name), ["Claude Code", "Cline"])
+        XCTAssertEqual(store.sources.first?.count, 1)
+        XCTAssertEqual(store.sources.first?.preview?.title, "Fix the login")
+        await store.importSessions(from: "Claude Code")
+        let imported = store.summary?.imported
+        let skipped = store.summary?.skipped
+        XCTAssertEqual(imported, 1)
+        XCTAssertEqual(skipped, 0)
+        XCTAssertNil(store.error)
+        XCTAssertTrue(core.requests.contains(.resume(key: "claude:1", account: nil)))
+    }
+
+    func test_anImportFailureStaysOnThePageAndCanBeTriedAgain() async {
+        let (store, core) = makeStore()
+        await store.confirm()
+        await store.discover()
+        core.refuse("No other model account can take over now.")
+        await store.importSessions()
+        XCTAssertEqual(store.error, "No other model account can take over now.")
+        let skipped = store.summary?.skipped
+        XCTAssertEqual(skipped, 1)
+        core.refuse(nil)
+        await store.importSessions()
+        XCTAssertNil(store.error)
+        let imported = store.summary?.imported
+        XCTAssertEqual(imported, 1)
+    }
+
+    func test_discoverKeepsTheReasonWhenTheCoreDoesNotAnswer() async {
+        let client = PreviewCoreClient()
+        client.interceptInherit { _ in throw CoreError.failed("The core is not running.") }
+        let store = InheritStore(client: client)
+        await store.discover()
+        XCTAssertEqual(store.error, "The core is not running.")
+        XCTAssertTrue(store.sources.isEmpty)
+    }
 }

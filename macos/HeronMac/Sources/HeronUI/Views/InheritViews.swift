@@ -19,9 +19,16 @@ struct InheritView: View {
                     .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
                 switches
                 if let error = store.error ?? model.settings.error {
-                    Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                    HStack(alignment: .firstTextBaseline, spacing: Spacing.s3) {
+                        Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                        Button("Try again") { Task { await store.load(); await store.discover() } }.buttonStyle(HButtonStyle(.link))
+                    }
+                }
+                if let summary = store.summary {
+                    Text(summary.line).font(HeronFont.callout).foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
                 }
                 if store.isOn {
+                    sources
                     sessions
                     cloud
                 }
@@ -30,6 +37,7 @@ struct InheritView: View {
         }
         .task {
             await store.load()
+            await store.discover()
             await model.teams.load()
             if model.settings.settings == nil { await model.settings.load() }
         }
@@ -75,6 +83,53 @@ struct InheritView: View {
         var line = read.isEmpty ? "No sessions of other AI tools are on this Mac." : "On this Mac: \(read.formatted(.list(type: .and)))."
         if !seen.isEmpty { line += " Heron can't read \(seen.formatted(.list(type: .and))) yet." }
         return line
+    }
+
+    // MARK: Sources
+
+    private var sources: some View {
+        VStack(alignment: .leading, spacing: Spacing.s2) {
+            SectionLabel("Sources on this Mac")
+            if store.sources.isEmpty {
+                Text("No sessions of other AI tools are on this Mac.").foregroundStyle(theme.ink2)
+            } else {
+                RowGroup {
+                    ForEach(Array(store.sources.enumerated()), id: \.element.id) { index, source in
+                        if index > 0 { RowDivider() }
+                        sourceRow(source)
+                    }
+                }
+                Button(store.importing == "*" ? "Importing…" : "Import every source") {
+                    Task { await store.importSessions() }
+                }
+                .buttonStyle(HButtonStyle(.primary))
+                .disabled(store.importing != nil || store.importable(from: nil).isEmpty)
+            }
+        }
+    }
+
+    private func sourceRow(_ source: InheritStore.SourcePreview) -> some View {
+        HStack(alignment: .top, spacing: Spacing.s3) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(source.name).foregroundStyle(theme.ink)
+                Text(source.readable ? "\(source.count) session\(source.count == 1 ? "" : "s")" : "Heron can see this tool, and can't read its sessions yet.")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2)
+                if let preview = source.preview {
+                    Text(preview.title).font(HeronFont.callout).foregroundStyle(theme.ink2).lineLimit(1)
+                }
+            }
+            Spacer(minLength: Spacing.s2)
+            if store.importing == source.name {
+                ProgressView().controlSize(.small).accessibilityLabel("Importing \(source.name)")
+            } else if source.readable {
+                Button("Import") { Task { await store.importSessions(from: source.name) } }
+                    .buttonStyle(HButtonStyle(.secondary))
+                    .disabled(store.importing != nil || store.importable(from: source.name).isEmpty)
+                    .accessibilityLabel("Import sessions from \(source.name)")
+            }
+        }
+        .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
+        .accessibilityElement(children: .contain)
     }
 
     // MARK: Sessions

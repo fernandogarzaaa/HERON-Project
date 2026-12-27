@@ -978,8 +978,14 @@ public final class PhoneModel {
     }
 
     public func starters() async -> [Starter] {
-        guard let link else { return [] }
-        return (try? await link.starters()) ?? []
+        guard let link else {
+            problem = "This phone is not paired with a computer."
+            return []
+        }
+        do { return try await link.starters() } catch {
+            if isCurrent(link) { problem = Self.describe(error) }
+            return []
+        }
     }
 
     public func drawUp(_ words: String, from draft: BotDraft?) async -> DrawnBot? {

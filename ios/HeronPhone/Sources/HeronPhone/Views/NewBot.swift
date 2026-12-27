@@ -13,6 +13,8 @@ struct NewBot: View {
     @State private var menu: ModelMenu?
     @State private var pick = ModelPick()
     @State private var isChoosing = false
+    @State private var loadingStarters = false
+    @State private var startersProblem: String?
 
     /// A name and a face for each ready-made helper an older computer still sends. One this app doesn't know gets a face by chance.
     private static let faces: [String: (name: String, look: AgentLook)] = {
@@ -46,6 +48,14 @@ struct NewBot: View {
         draft = BotDraft(name: name, title: starter.title, personality: starter.personality, expertise: starter.expertise, look: look(of: starter), starter: starter.id)
     }
 
+    private func loadStarters() async {
+        loadingStarters = true
+        startersProblem = nil
+        starters = await model.starters()
+        loadingStarters = false
+        if starters.isEmpty { startersProblem = model.problem }
+    }
+
     private func make(_ words: String) async -> String? {
         guard var made = await model.drawUp(words, from: draft) else { return nil }
         made.draft.starter = draft?.starter
@@ -58,14 +68,24 @@ struct NewBot: View {
             if let shown = draft { card(shown) } else {
                 PanelHead("Who do you need?", "Say it in your own words, or start from one of these.")
                 DescribeBox(hint: "A pirate cat for my bills", label: "Make this teammate", make: make)
-                PanelRow {
-                    ForEach(starters) { one in
-                        Tile(name: one.title, isOn: false, size: CGSize(width: 96, height: 112)) { begin(one) } picture: { AvatarStill(look: look(of: one), framing: .full, pixels: 300) }
+                if loadingStarters {
+                    HStack(spacing: 8) { ProgressView(); Text("Loading starter templates") }.foregroundStyle(Look.ink2)
+                } else if let startersProblem {
+                    Text(startersProblem).font(.subheadline).foregroundStyle(Look.danger)
+                    Button("Try again") { Task { await loadStarters() } }
+                } else if starters.isEmpty {
+                    Text("No starter templates came from your computer.").font(.subheadline).foregroundStyle(Look.ink2)
+                    Button("Try again") { Task { await loadStarters() } }
+                } else {
+                    PanelRow {
+                        ForEach(starters) { one in
+                            Tile(name: one.title, isOn: false, size: CGSize(width: 96, height: 112)) { begin(one) } picture: { AvatarStill(look: look(of: one), framing: .full, pixels: 300) }
+                        }
                     }
                 }
             }
         }
-        .task { starters = await model.starters() }
+        .task { await loadStarters() }
         .task { menu = await model.models(quietly: true) }
     }
 

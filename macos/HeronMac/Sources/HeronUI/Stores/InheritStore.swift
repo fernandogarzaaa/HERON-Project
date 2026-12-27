@@ -18,6 +18,12 @@ public final class InheritStore {
     public private(set) var showsFinished = false
     /// The session being continued. One at a time.
     public private(set) var continuing: String?
+    /// Every recent session, used for per-source counts and import. Nil until discover has answered.
+    public private(set) var discovered: InheritedSessions?
+    /// A source whose sessions are being imported, or `"*"` for every source.
+    public private(set) var importing: String?
+    /// What the last import did.
+    public private(set) var summary: ImportSummary?
 
     public init(client: any CoreClientProtocol) { self.client = client }
 
@@ -27,6 +33,23 @@ public final class InheritStore {
     public var readableTools: [String] { (found?.tools ?? []).filter { $0.present && $0.readable }.map(\.name) }
     /// The tools on this Mac that Heron can only see.
     public var unreadableTools: [String] { (found?.tools ?? []).filter { $0.present && !$0.readable }.map(\.name) }
+    /// Tools on this Mac, with how many recent sessions each one holds.
+    public var sources: [SourcePreview] {
+        let tools = discovered?.tools ?? found?.tools ?? []
+        let sessions = discovered?.sessions ?? found?.sessions ?? []
+        return tools.filter(\.present).map { tool in
+            let mine = sessions.filter { $0.tool == tool.name }
+            return SourcePreview(id: tool.id, name: tool.name, readable: tool.readable, count: mine.count, preview: mine.first)
+        }
+    }
+
+    /// How many sessions an import of this source, or of every source, would take.
+    public func importable(from source: String?) -> [InheritedSession] {
+        let sessions = discovered?.sessions ?? found?.sessions ?? []
+        return sessions.filter { session in
+            session.canContinue && (source == nil || session.tool == source)
+        }
+    }
 
     public func load() async {
         if found == nil { loadState = .loading }
@@ -74,6 +97,46 @@ public final class InheritStore {
         }
     }
 
+    /// Reads every recent session so each source can show its count and a preview.
+    public func discover() async {
+        do {
+            discovered = try await client.inheritedSessions(all: true)
+            if found == nil { found = discovered }
+        } catch {
+            self.error = describe(error)
+        }
+    }
+
+    /// Continues every session Heron may take from one source, or from every source.
+    /// Sessions that are still running or were refused are skipped. A failure stays in `error`.
+    public func importSessions(from source: String? = nil) async {
+        guard importing == nil else { return }
+        importing = source ?? "*"
+        defer { importing = nil }
+        error = nil
+        summary = nil
+        if discovered == nil { await discover() }
+        let wanted = importable(from: source)
+        let skippedStart = (discovered?.sessions ?? []).filter { session in
+            (source == nil || session.tool == source) && !session.canContinue
+        }.count
+        var imported = 0, skipped = skippedStart
+        for session in wanted {
+            continuing = session.key
+            do {
+                _ = try await client.continueInherited(key: session.key, account: nil, copy: false)
+                imported += 1
+            } catch {
+                skipped += 1
+                self.error = describe(error)
+            }
+        }
+        continuing = nil
+        summary = ImportSummary(imported: imported, skipped: skipped, source: source)
+        await load()
+        await discover()
+    }
+
     // MARK: Words
 
     /// Why a session stopped, in one line.
@@ -106,6 +169,26 @@ public final class InheritStore {
         "Send it one short message, then close it. Come back here, show finished sessions, and continue it in its own copy."
     ]
     public static let cloudNote = "You need Claude Code, signed in to the same Claude account. Of a long session you get a summary and the newest messages. The cloud session stays as it is."
+
+    /// One tool on this Mac, with a count and the newest session as a preview.
+    public struct SourcePreview: Sendable, Equatable, Identifiable {
+        public var id: String
+        public var name: String
+        public var readable: Bool
+        public var count: Int
+        public var preview: InheritedSession?
+    }
+
+    /// What an import finished with.
+    public struct ImportSummary: Sendable, Equatable {
+        public var imported: Int
+        public var skipped: Int
+        public var source: String?
+        public var line: String {
+            let who = source ?? "every source"
+            return "Imported \(imported) from \(who). Skipped \(skipped)."
+        }
+    }
 
     public static let consent = [
         "Heron reads the sessions that other AI tools keep on this Mac. It looks only in those tools' own folders, not in the rest of your files.",

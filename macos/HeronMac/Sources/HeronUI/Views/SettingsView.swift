@@ -119,6 +119,12 @@ private struct GeneralTab: View {
                 }.buttonStyle(HButtonStyle(.secondary))
                 Text("Goes through your name, the risk notice, your AI and a first job again. Nothing is reset: what Heron already knows stays.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
+                Button("Import past AI sessions") {
+                    model.go(.sessions)
+                    NSApp.windows.first { $0.identifier?.rawValue.contains("main") == true }?.makeKeyAndOrderFront(nil)
+                }.buttonStyle(HButtonStyle(.secondary))
+                Text("Find sessions from other AI tools on this Mac and continue them here.")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
             group("Phone connection") {
                 Label(model.settings.settings?.phoneConnected == true ? "Connected" : "Not connected",

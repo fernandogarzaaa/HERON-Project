@@ -11,7 +11,7 @@ struct LakeHome: View {
     enum Panel: Equatable { case bot(String), ask(String), outfits(String), voice(String), caught(PhoneModel.Catch), hat(PhoneModel.Catch), book, everyone, place, newBot, mind(String), team(String), gather, travel, dressUp }
     /// What opens over the lake.
     enum Page: String, Identifiable {
-        case conversation, settings, point, kept, jobs, pages
+        case conversation, settings, point, kept, jobs, pages, sessions
         var id: String { rawValue }
     }
 
@@ -308,6 +308,7 @@ struct LakeHome: View {
         case .conversation: ConversationView(model: model)
         case .settings: SettingsView(model: model, cards: cards, read: read)
         case .pages: PagesView(model: model, read: read)
+        case .sessions: InheritView(model: model, read: read)
         case .jobs: JobsView(model: model, read: read, ask: openAsk)
         case .kept: KeptView(model: model)
         case .point:
@@ -864,6 +865,7 @@ struct LakeHome: View {
                 }
                 if model.pages.isLoaded, model.pages.all.isEmpty { quest("Make a little page", "A list or plan to keep") { openPages(nil) } }
                 quest("Add someone", "Make a new bot") { panel = .newBot }
+                quest("Import past AI sessions", "Continue work from other tools") { page = .sessions }
                 if model.teams != nil, !bots.isEmpty { quest("Bring bots together", "Two to four on one job") { panel = .gather } }
                 if bots.count > LakeWorld.most { quest("Everyone", "\(bots.count + 1) agents") { panel = .everyone } }
             }

@@ -9,6 +9,7 @@ public struct FirstRunView: View {
     @Bindable var model: AppModel
     /// The optional step that is open, once the first job is done or skipped.
     @State private var opened: NextStep?
+    @State private var savingHello = false
     @Environment(\.heronTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -162,11 +163,17 @@ public struct FirstRunView: View {
             }
             HStack {
                 Spacer()
-                Button("Continue") {
+                Button(savingHello ? "Saving…" : "Continue") {
                     model.keepOwnerName()
-                    Task { if await model.keepBotName() { store.continueFromHello() } }
+                    savingHello = true
+                    Task {
+                        let kept = await model.keepBotName()
+                        savingHello = false
+                        if kept { store.continueFromHello() }
+                    }
                 }
                 .buttonStyle(HButtonStyle(.primary)).keyboardShortcut(.defaultAction)
+                .disabled(savingHello)
             }
         }
     }
@@ -384,8 +391,11 @@ public struct FirstRunView: View {
         if let opened { nextPage(opened) } else {
             VStack(alignment: .leading, spacing: Spacing.s4) {
                 heading(store.ownerName.isEmpty ? "You're all set" : "You're all set, \(store.ownerName)",
-                        "All of these can wait. They stay on your Today page until you want them.")
+                        "Talk to Heron whenever you like. These can wait, and they stay on Today until you want them.")
                 VStack(spacing: Spacing.s2) {
+                    GuideRow(symbol: "rectangle.stack", title: "Import past AI sessions", about: "Continue work from Claude Code, Codex, Cursor and other tools") {
+                        Task { await model.finishFirstRun(opening: .sessions) }
+                    }
                     ForEach(NextStep.allCases) { step in
                         GuideRow(symbol: step.symbol, title: step.title, about: step.about, done: model.isDone(step)) {
                             if step == .team { Task { await model.finishFirstRun(opening: .agents) } } else { opened = step }
