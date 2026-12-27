@@ -325,6 +325,7 @@ fn router(st: Arc<super::ServerState>) -> Router {
         .route("/approve", post(approve))
         .merge(super::artifacts::phone_routes())
         .merge(super::self_evolution::phone_routes())
+        .merge(super::inherit::phone_routes())
         .layer(middleware::from_fn_with_state(st.clone(), only_paired));
     let pairing = Router::new().route("/pair", post(pair)).layer(axum::extract::DefaultBodyLimit::max(4096));
     Router::new().nest("/api", paired.merge(pairing)).layer(middleware::from_fn(no_web_pages)).with_state(st)
@@ -695,7 +696,7 @@ pub(super) mod tests {
     async fn the_door_serves_a_paired_phone_and_only_what_is_meant_for_one() {
         let mac = mac(vec![], |_| {}).await;
         let phone = mac.pair().await;
-        for path in ["/phone", "/teams", "/today", "/office", "/jobs/finished", "/jobs", "/quiet-hours", "/ask-rules", "/looks", "/place", "/visit", "/team/starters", "/team/models", "/voices", "/voices/packs", "/voices/chosen", "/voices/clones", "/sessions", "/approvals", "/approvals/live", "/artifacts", "/evolution/timeline", "/memory/timeline", "/evolution/proposals", "/evolution/scorecards"] {
+        for path in ["/phone", "/teams", "/today", "/office", "/jobs/finished", "/jobs", "/quiet-hours", "/ask-rules", "/looks", "/place", "/visit", "/team/starters", "/team/models", "/voices", "/voices/packs", "/voices/chosen", "/voices/clones", "/sessions", "/approvals", "/approvals/live", "/artifacts", "/evolution/timeline", "/memory/timeline", "/evolution/proposals", "/evolution/scorecards", "/inherit"] {
             assert_eq!(phone.send("GET", path, Value::Null).await.status(), 200, "{path}");
             for key in ["", "mac-token", "x"] {
                 assert_eq!(mac.call("GET", path, key, Value::Null).await.status(), 401, "{path} with {key:?}");
@@ -707,6 +708,25 @@ pub(super) mod tests {
         }
         let page = mac.web.get(format!("{}/phone", mac.base)).header("x-heron-token", &phone.key).header("origin", "https://example.com").send().await.unwrap();
         assert_eq!(page.status(), 403, "a web page may not come in, even with the key");
+    }
+
+    /// A paired phone may discover sessions, turn inheritance on, and ask to continue one.
+    /// Continue is refused the same way as at the Mac when the session is gone.
+    #[tokio::test]
+    async fn a_paired_phone_may_discover_and_continue_inherited_sessions() {
+        let mac = mac(vec![], |c| c.inherit.enabled = true).await;
+        let phone = mac.pair().await;
+        let listed = phone.json("GET", "/inherit?all=true", Value::Null).await;
+        assert_eq!(listed["enabled"], true);
+        assert!(listed["tools"].as_array().is_some(), "{listed}");
+        assert!(listed["sessions"].as_array().is_some(), "{listed}");
+        let switched = phone.json("POST", "/inherit", json!({"on_limit": "ask"})).await;
+        assert_eq!(switched["on_limit"], "ask");
+        assert_eq!(phone.send("POST", "/inherit/continue", json!({"key": "codex:gone"})).await.status(), 404);
+        for key in ["", "mac-token", "x"] {
+            assert_eq!(mac.call("GET", "/inherit", key, Value::Null).await.status(), 401, "inherit with {key:?}");
+            assert_eq!(mac.call("POST", "/inherit/continue", key, json!({"key": "codex:gone"})).await.status(), 401);
+        }
     }
 
     #[tokio::test]

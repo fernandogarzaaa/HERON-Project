@@ -278,8 +278,23 @@ async fn continue_route(State(st): S, Json(b): Json<ContinueBody>) -> ApiResult 
     Ok(Json(json!({"session_id": c.session_id, "run_id": c.run_id, "account": c.account})))
 }
 
+/// The same continue, held to a paired phone's ceiling.
+async fn continue_from_phone(State(st): S, Json(b): Json<ContinueBody>) -> ApiResult {
+    continued(&st, b, Turn::Phone).await
+}
+
+async fn continued(st: &Arc<ServerState>, b: ContinueBody, turn: Turn) -> ApiResult {
+    let c = begin(st, &b.key, b.account.as_deref(), b.copy, true, turn).await?;
+    Ok(Json(json!({"session_id": c.session_id, "run_id": c.run_id, "account": c.account})))
+}
+
 pub(super) fn routes() -> Router<Arc<ServerState>> {
     Router::new().route("/inherit", get(list_sessions).post(switch)).route("/inherit/continue", post(continue_route))
+}
+
+/// Discover, turn on, and continue sessions from a paired phone. Continue runs under the phone ceiling.
+pub(super) fn phone_routes() -> Router<Arc<ServerState>> {
+    Router::new().route("/inherit", get(list_sessions).post(switch)).route("/inherit/continue", post(continue_from_phone))
 }
 
 #[cfg(test)]

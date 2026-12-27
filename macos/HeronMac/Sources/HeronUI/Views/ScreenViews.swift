@@ -86,6 +86,7 @@ struct TodayView: View {
                 AskBar(model: model)
                 OffersPanel(model: model)
                 SetupLeftoversPanel(model: model)
+                inheritCard
                 prepCard
                 HStack(alignment: .top, spacing: Spacing.s5) {
                     eventsPanel.frame(maxWidth: .infinity, alignment: .topLeading)
@@ -97,6 +98,22 @@ struct TodayView: View {
         .task { await model.lake.watch() }
         // Heron was fishing all along, and now it has one.
         .onChange(of: model.lake.finished) { if !reduceMotion { lake.catchFish() } }
+    }
+
+    private var inheritCard: some View {
+        HStack(spacing: Spacing.s4) {
+            Image(systemName: "rectangle.stack").font(.title2).foregroundStyle(theme.accent).frame(width: 44)
+            VStack(alignment: .leading, spacing: Spacing.s1) {
+                Text("Import past AI sessions").font(HeronFont.title3).foregroundStyle(theme.ink)
+                Text("Find work you started in Claude Code, Codex, Cursor and other tools on this Mac, then continue it here.")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: Spacing.s4)
+            Button("Import past AI sessions") { model.go(.sessions) }.buttonStyle(HButtonStyle(.secondary))
+        }
+        .padding(.horizontal, Spacing.s5).padding(.vertical, Spacing.s4)
+        .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(theme.surface))
+        .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).stroke(theme.cardBorder, lineWidth: theme.cardBorderWidth))
     }
 
     private var prepCard: some View {
