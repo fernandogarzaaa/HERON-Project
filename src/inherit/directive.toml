@@ -21,8 +21,8 @@
 # sessions  the session folder (or database) inside a root.
 # depth     how many levels below `sessions` a session file sits. Files at other levels are not sessions.
 # prefix, suffixes   what a session file's name starts and ends with.
-# format    the reader: "codex" or "claude". Empty: Heron knows where the sessions are and reports
-#           that the tool is there, but has no reader for them yet.
+# format    the reader. Empty: Heron knows where the sessions are and reports that the tool is
+#           there, but has no reader for them yet.
 
 [[source]]
 id = "codex"
@@ -45,7 +45,15 @@ depth = 2
 suffixes = [".jsonl"]
 format = "claude"
 
-# Known places without a reader yet.
+[[source]]
+id = "claude-desktop"
+name = "Claude Desktop"
+roots = ["~/Library/Application Support/Claude"]
+sessions = "claude-code-sessions"   # <org>/<user>/local_<uuid>.json
+depth = 3
+prefix = "local_"
+suffixes = [".json"]
+format = "desktop"
 
 [[source]]
 id = "opencode"
@@ -53,46 +61,153 @@ name = "OpenCode"
 env = "OPENCODE_DATA_DIR"
 roots = ["~/.local/share/opencode"]
 sessions = "opencode.db"
+format = "opencode"
 
 [[source]]
 id = "kilo"
 name = "Kilo Code"
 roots = ["~/.local/share/kilo"]
-sessions = "storage"
-
-[[source]]
-id = "muse"
-name = "Muse Code"
-roots = ["~/.local/share/muse"]
-sessions = "sessions"
-
-[[source]]
-id = "copilot"
-name = "GitHub Copilot CLI"
-roots = ["~/.copilot"]
-sessions = "session-state"
+sessions = "kilo.db"
+format = "opencode"
 
 [[source]]
 id = "cline"
 name = "Cline"
 roots = ["~/.cline/data"]
-sessions = "sessions"
+sessions = "sessions"          # <id>/<id>.messages.json, with <id>.json beside it
+depth = 2
+suffixes = [".messages.json"]
+format = "cline"
+
+[[source]]
+id = "cline-db"
+name = "Cline"
+roots = ["~/.cline/data"]
+sessions = "db/sessions.db"
+format = "cline"
+
+[[source]]
+id = "muse"
+name = "Muse Code"
+roots = ["~/.local/share/muse"]
+sessions = "sessions"          # <year>/<month>/<day>/<id>/session.jsonl
+depth = 5
+suffixes = ["session.jsonl"]
+format = "muse"
+
+[[source]]
+id = "muse-index"
+name = "Muse Code"
+roots = ["~/.local/share/muse"]
+sessions = "session-index.db"
+format = "muse"
 
 [[source]]
 id = "cursor"
 name = "Cursor"
+env = "CURSOR_CONFIG_DIR"
 roots = ["~/.cursor"]
-sessions = "projects"
+sessions = "projects"          # <project>/agent-transcripts/<id>/<id>.jsonl
+depth = 4
+suffixes = [".jsonl"]
+format = "cursor"
+
+[[source]]
+id = "cursor-ide"
+name = "Cursor"
+roots = ["~/Library/Application Support/Cursor/User", "~/.config/Cursor/User"]
+format = "cursor"
 
 [[source]]
 id = "grok"
 name = "Grok Build"
 env = "GROK_HOME"
 roots = ["~/.grok"]
-sessions = "sessions"
+format = "grok"
+
+[[source]]
+id = "copilot-chat"
+name = "GitHub Copilot Chat"
+roots = ["~/Library/Application Support/Code/User/globalStorage/github.copilot-chat", "~/.config/Code/User/globalStorage/github.copilot-chat"]
+sessions = "session-store.db"
+format = "copilot"
+
+[[source]]
+id = "copilot-empty"
+name = "GitHub Copilot Chat"
+roots = ["~/Library/Application Support/Code/User/globalStorage/github.copilot-chat", "~/.config/Code/User/globalStorage/github.copilot-chat"]
+sessions = "emptyWindowChatSessions"
+suffixes = [".jsonl"]
+format = "copilot"
 
 [[source]]
 id = "t3"
 name = "T3 Code"
 roots = ["~/.t3/userdata"]
 sessions = "statev2.sqlite"
+format = "t3"
+
+[[source]]
+id = "qodo"
+name = "Qodo"
+roots = ["~/.qodo"]
+sessions = "history"
+suffixes = [".json"]
+format = "qodo"
+
+[[source]]
+id = "axiom"
+name = "Axiom"
+roots = ["~/.axiom"]
+sessions = "journal"
+suffixes = [".jsonl"]
+format = "axiom"
+
+[[source]]
+id = "gemini"
+name = "Gemini CLI"
+roots = ["~/.gemini"]
+sessions = "tmp"
+depth = 3
+prefix = "session-"
+suffixes = [".jsonl", ".json"]
+format = "gemini"
+
+[[source]]
+id = "aider"
+name = "Aider"
+roots = ["~/.aider"]
+suffixes = [".aider.chat.history.md"]
+format = "aider"
+
+[[source]]
+id = "windsurf"
+name = "Windsurf"
+roots = ["~/.codeium/windsurf"]
+sessions = "cascade"
+suffixes = [".pb"]
+format = "windsurf"
+
+[[source]]
+id = "continue"
+name = "Continue"
+env = "CONTINUE_GLOBAL_DIR"
+roots = ["~/.continue"]
+sessions = "sessions"
+suffixes = [".json"]
+format = "continue"
+
+[[source]]
+id = "zed"
+name = "Zed"
+roots = ["~/Library/Application Support/Zed", "~/.local/share/zed"]
+sessions = "threads/threads.db"
+format = "zed"
+
+# Known places without a reader yet.
+
+[[source]]
+id = "copilot"
+name = "GitHub Copilot CLI"
+roots = ["~/.copilot"]
+sessions = "session-state"

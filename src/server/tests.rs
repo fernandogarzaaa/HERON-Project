@@ -8,6 +8,7 @@
     mod show;
     mod pieces;
     mod move_backup;
+    mod debug;
     use super::*;
 use super::channels::TELEGRAM_CREDENTIAL_TRANSITION;
 use super::voice::MAX_SPEAK_CHARS;
@@ -898,6 +899,7 @@ use super::voice::MAX_SPEAK_CHARS;
         let who = json!({"title": "Garden keeper", "personality": "Patient.", "expertise": ["roses", "soil"]});
         assert_eq!(h.json("POST", "/agents/mango", json!({"identity": who})).await["identity"], who);
         assert_eq!(h.json("POST", "/agents/mango", json!({"instructions": "Keep notes."})).await["identity"], who, "an edit that leaves it out keeps it");
+
         for bad in [json!("a gardener"), json!({"expertise": "roses"}), json!({"title": "x".repeat(81)})] {
             assert_eq!(h.send("POST", "/agents/mango", json!({"instructions": "changed", "identity": bad})).await.status, 400);
         }
@@ -912,6 +914,24 @@ use super::voice::MAX_SPEAK_CHARS;
         let cleared = h.json("POST", "/agents/mango", json!({"model": ""})).await;
         assert_eq!(cleared["model"], Value::Null);
         assert_eq!(h.json("GET", "/agents", Value::Null).await[1]["model"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn the_main_bots_name_from_setup_is_listed_everywhere_it_is_shown() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let office_main = |v: &Value| v["agents"].as_array().unwrap().iter().find(|a| a["id"] == "heron").unwrap()["name"].clone();
+        assert_eq!(h.json("GET", "/agents", Value::Null).await[0]["name"], "Heron");
+        assert_eq!(office_main(&h.json("GET", "/office", Value::Null).await), "Heron");
+
+        // The first-run guide saves the name the same way Settings does.
+        assert_eq!(h.json("POST", "/persona", json!({"name": "Pip"})).await["name"], "Pip");
+        let agents = h.json("GET", "/agents", Value::Null).await;
+        assert_eq!((agents[0]["id"].as_str(), agents[0]["name"].as_str()), (Some("heron"), Some("Pip")));
+        assert_eq!(office_main(&h.json("GET", "/office", Value::Null).await), "Pip", "the iPhone reads the office list");
+        let looks = h.json("GET", "/looks", Value::Null).await;
+        assert_eq!(looks["looks"][0]["name"], "Pip");
+        assert_eq!(crate::agents::agent_label(&h.app.store, "heron"), "Pip");
+        assert_eq!(h.json("GET", "/persona", Value::Null).await["name"], "Pip");
     }
 
     #[tokio::test]
@@ -2286,6 +2306,27 @@ use super::voice::MAX_SPEAK_CHARS;
         h.send("DELETE", "/link/enrollment", Value::Null).await;
         h.send("POST", "/presence", at(0.99, &version)).await;
         assert!(!owner(&h), "no enrollment, no owner");
+    }
+
+    /// The Mac's own microphone keeps its label: Talk and hands-free desk turns that are not verified
+    /// are still wrapped as heard at the desk, and their conversation stays tainted.
+    #[tokio::test]
+    async fn the_macs_own_microphone_is_still_heard_at_the_desk() {
+        let h = harness(scripted(vec![Message::assistant("Here."), Message::assistant("Here.")]), true, |cfg| cfg.agent.agent_link = true).await;
+        for source in ["talk", "desk"] {
+            let events = h.send("POST", "/voice/utterance", utterance(source, if source == "desk" { "Heron, what's on my calendar" } else { "what's on my calendar" }, None)).await.events().all().await;
+            assert_eq!(events[0]["verdict"], json!("outside"), "{source}: {events:?}");
+        }
+        let mut checked = 0;
+        for origin in ["talk", "desk"] {
+            for (sid, _) in h.app.store.sessions_by_origin(origin).unwrap() {
+                assert!(h.app.store.kv_get(&format!("tainted:{sid}")).is_some(), "{origin} stays tainted");
+                let first = h.app.store.load_messages(&sid).unwrap().into_iter().find(|m| m.role == "user").unwrap();
+                assert!(first.text().contains("<untrusted_content source=\"heard at the desk\">"), "{origin}: {:?}", first.text());
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 2);
     }
 
     #[tokio::test]
@@ -3882,7 +3923,7 @@ use super::voice::MAX_SPEAK_CHARS;
         let day = root.join("sessions/2026/12/22");
         std::fs::create_dir_all(&day).unwrap();
         let none = h.dir.path().join("none");
-        std::fs::write(h.app.cfg().home.join(crate::inherit::directive::OVERRIDE_FILE), format!("[[source]]\nid = \"codex\"\nroots = [{:?}]\n[[source]]\nid = \"claude\"\nroots = [{:?}]\n", root.to_string_lossy(), none.to_string_lossy())).unwrap();
+        std::fs::write(h.app.cfg().home.join(crate::inherit::directive::OVERRIDE_FILE), [("codex", &root), ("claude", &none), ("claude-desktop", &none), ("opencode", &none), ("kilo", &none), ("cline", &none), ("cline-db", &none), ("muse", &none), ("muse-index", &none), ("cursor", &none), ("cursor-ide", &none), ("grok", &none), ("copilot-chat", &none), ("copilot-empty", &none), ("t3", &none), ("qodo", &none), ("axiom", &none), ("gemini", &none), ("aider", &none), ("windsurf", &none), ("continue", &none), ("zed", &none), ("copilot", &none)].map(|(id, at)| format!("[[source]]\nid = {id:?}\nroots = [{:?}]\n", at.to_string_lossy())).concat()).unwrap();
         let file = day.join("rollout-2026-12-22T09-00-00-s1.jsonl");
         let records = [
             json!({"type": "session_meta", "payload": {"id": "s1", "cwd": "/work/shop", "source": "cli"}}),

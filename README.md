@@ -141,6 +141,9 @@ heron providers           list model providers (HTTP and CLIs) with install and 
 heron backup              save a complete copy of your data (also in Settings)
 heron restore <file>      put a saved copy back; what is there now is saved first
 heron eval                measure memory retrieval quality (offline, built-in test set)
+heron eval --spec FILE    score a structured eval from recorded outputs
+heron eval --diff A B     baseline-vs-candidate regression diff
+heron eval --calibrate F  judge agreement, precision, recall and Cohen's kappa
 heron memory | tasks | schedules | inbox | audit | sessions | runs
 heron run --copy "..."    the same, in a new copy of this git project
 heron copy                the copies: show, save, update, bring-in, publish, discard

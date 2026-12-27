@@ -405,6 +405,15 @@ pub(super) async fn take_utterance(st: Arc<super::ServerState>, body: Value, tur
     if input.manner.call && super::chat::stop_run(&st, &routed.session.id, true).await {
         routed.session = crate::agent::Session::load(&st.app.store, &routed.session.id)?;
     }
+    // A call held on a paired phone comes over that phone's authenticated channel, and its
+    // microphone is the phone's, not the Mac's. Words there that are not verified as the owner's
+    // stay outside content: the conversation is the tainted Talk one, the verdict stays `outside`,
+    // and the phone-call policy holds every change at ask. Only the label changes, so the model
+    // does not take the person on the call for someone speaking at the desk. The Mac's own Talk
+    // and desk turns keep the "heard at the desk" wrapper.
+    if turn == super::chat::Turn::PhoneCall && matches!(routed.verdict, crate::link::Verdict::Outside(_)) {
+        routed.message = crate::hidden_text::strip(&input.text).0.into_owned();
+    }
     let phone = body["phone"].as_str().filter(|_| turn == super::chat::Turn::PhoneCall);
     crate::reach::for_home(&st.app.cfg().home).message_from(&routed.session.id, phone);
     routed.session.shared = shared;

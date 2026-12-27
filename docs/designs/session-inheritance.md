@@ -32,8 +32,22 @@ What was checked on the owner's Mac on 2026-12-22:
 | --- | --- | --- |
 | Codex | `~/.codex/sessions/<y>/<m>/<d>/rollout-*.jsonl`, older ones `.jsonl.zst` | Reader built. Record shapes checked against the owner's files. |
 | Claude Code | `~/.claude/projects/<project>/<id>.jsonl` | Reader built from T3 Code's reader and Claude Code's documentation. **Not checked against the owner's files**: the folder could not be opened from the session that built this. |
-| OpenCode, Kilo Code, Muse Code, Cline, T3 Code | Folder found | No reader yet. |
-| Copilot CLI, Cursor | Folder found, with no transcripts in it | No reader yet. |
+| OpenCode, Kilo Code | `~/.local/share/opencode/opencode.db` (`session_v2`, `session_message`, `session_part`), `~/.local/share/kilo/kilo.db`, and Kilo's `storage/session_diff/ses_*.json` | One reader for both 1.x and 2.0 stores. |
+| Cline | `~/.cline/data/sessions/<id>/<id>.messages.json`, with `<id>.json` beside it, and `~/.cline/data/db/sessions.db` | Reader checked against Cline 3.0.77 files, and against the CLI database. |
+| Muse Code | `~/.local/share/muse/sessions/<y>/<m>/<d>/<id>/session.jsonl` and `session-index.db` | Reader built from the published layout. Subagent logs are left out. |
+| Cursor | `~/.cursor/projects/.../agent-transcripts`, `~/Library/Application Support/Cursor/User/globalStorage/state.vscdb`, `conversation-search.db`, and `workspaceStorage/*/state.vscdb` | Reader built from the transcript layout and the editor databases. Subagent transcripts are left out. |
+| Grok Build | `~/.grok/sessions/<cwd>/<id>/` and `~/.grok/agent-host-daemon/data.sqlite` | Reader built from Grok Build's session folders and the agent-host store. Grok Bot's `.kblob` files are not read. |
+| Claude Desktop | `~/Library/Application Support/Claude/claude-code-sessions/<org>/<user>/local_<uuid>.json` | Reader built from the Desktop session records. Files named `deleted_` are left out. |
+| GitHub Copilot Chat | `~/Library/Application Support/Code/User/globalStorage/github.copilot-chat/session-store.db` | Reader built from the chronicle tables. Empty-window chats are JSON Lines beside it. |
+| T3 Code | `~/.t3/userdata/statev2.sqlite` | Reader built from the projection tables. |
+| Qodo | `~/.qodo/history/<sha>.json` | Reader built from Qodo's history files. |
+| Axiom | `~/.axiom/journal/*.jsonl` | Reader for the owner's journal. |
+| Gemini CLI | `~/.gemini/tmp/<project>/chats/session-*.jsonl` (older ones `.json`) | Reader built from Gemini CLI's recording format. Subagent sessions are left out. |
+| Aider | `.aider.chat.history.md` in `~/.aider`, or a folder the owner names | Reader built from Aider's Markdown history. Heron does not search the rest of the disk for project copies. |
+| Windsurf | `~/.codeium/windsurf/cascade/<id>.pb` | Reader opens Cascade files. Implicit trajectories and plans are left out. |
+| Continue | `~/.continue/sessions/<id>.json` | Reader built from Continue's session files. The index `sessions.json` is not a session. |
+| Zed | `~/Library/Application Support/Zed/threads/threads.db` | Reader built from Zed's thread store. Subagent threads are left out. |
+| Copilot CLI | Folder found, with no transcripts in it | No reader yet. |
 
 The ChatGPT and Claude websites and apps keep chats on their servers, so there is no session on the Mac to read. Codex sessions are the ChatGPT account's work that can be inherited.
 
@@ -50,6 +64,9 @@ The ChatGPT and Claude websites and apps keep chats on their servers, so there i
 
 *   A limit without a full window, such as a workspace out of credits, has no reset time.
 *   A refused request is not a limit. Heron never passes it to another provider.
+*   OpenCode and Kilo Code: an error in the last message, or how it finished. Cline: its own error message, then the state of the run. "Quota", "usage limit", "out of credits" and HTTP 402 or 429 count as a limit.
+*   While a provider's limit makes OpenCode or Kilo Code wait and retry, they write nothing about it. Such a session looks like an open turn, and is listed as interrupted after 15 minutes, not as limited. It is then not continued by itself.
+*   What the owner undid in OpenCode or Kilo Code is left out, and so are archived sessions.
 *   Subagents' files, `codex exec` runs and Heron's own CLI calls are not sessions. On the owner's Mac, 236 of the older Codex files were Heron's own calls.
 
 ## Continuing a session
@@ -67,7 +84,7 @@ The first message holds Heron's fixed words, then the old session inside an outs
 ## Safety
 
 1.  **Off by default.** Heron reads no session until the owner turns it on. Seeing that a tool's folder exists opens nothing.
-2.  **Read-only.** Heron never writes to another tool's folder. Links are not followed, and a key is matched against ids, never used as a path.
+2.  **Read-only.** Heron never writes to another tool's folder. It opens another tool's database for reading only; while the tool is running, SQLite notes the reader in the side file it shares with it. Links are not followed, a key is matched against ids, never used as a path, and files that hold keys, tokens or `.env` secrets are never opened.
 3.  **Tainted from the start.** An old session can hold web pages and tool output. Changes and sends ask first, as in any conversation that read outside content.
 4.  **Credentials removed.** Text that looks like a key, token or password is redacted before it reaches a model. This is pattern matching and can miss one.
 5.  **Another provider sees the text.** Continuing a Claude session on ChatGPT sends that session's text to OpenAI. The owner agrees to it by turning inheritance on, or by each approval with `on_limit = "ask"`.
@@ -83,11 +100,11 @@ Built on model accounts (`src/accounts.rs`). Nothing here happens while `[inheri
 
 Set it with `heron inherit on-limit auto|ask` or `POST /api/inherit {"on_limit": "ask"}`.
 
-**Which account** (`src/inherit/route.rs`). Every account on the login that ran out is out too. Of the rest, another company's come first; within those, the model in Settings, then the owner's order. `continue` also takes an `account`.
+**Which account** (`src/inherit/route.rs`). Every account on the login that ran out is out too. OpenCode, Kilo Code and Cline have logins of their own, so for them no account is ruled out, and only the company whose models they used comes last. Of the rest, another company's come first; within those, the model in Settings, then the owner's order. `continue` also takes an `account`.
 
 **A Heron conversation at its limit** goes on in the same conversation. If nothing was done yet, the same request is asked again. Otherwise the next model sees the finished steps and is told to check before repeating one. One turn moves at most four times. When the first account has room again, the conversation goes back to it at the next turn, unless the owner chose another account since. Teams have their own handover (`src/server/team.rs`).
 
-**A session in Codex or Claude Code at its limit** is noticed within about a minute and continued in a new Heron conversation, under these rules:
+**A session in another tool at its limit** is noticed within about a minute and continued in a new Heron conversation, under these rules:
 
 1.  Only a limit reached after the owner turned this on, less than two hours old, and not yet reset.
 2.  Each session once, and at most one new conversation a minute.
@@ -107,5 +124,5 @@ Not checked: whether a thread of a Claude Code project can be brought over this 
 
 ## Not built
 
-*   Readers for the tools the directive only knows by place.
+*   A reader for Copilot CLI, which the directive still only knows by place.
 *   The move in Telegram, Slack and other channels, schedules, and the command line. They report the limit as before.

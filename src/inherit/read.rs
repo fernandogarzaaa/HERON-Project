@@ -1,5 +1,5 @@
-//! Readers for the session files other AI tools write. Each file is JSON Lines, read once from start
-//! to end; the last turn's records say how the session ended.
+//! What a session says, and the readers for tools that write one as JSON Lines: Codex and Claude Code.
+//! Such a file is read once from start to end; the last turn's records say how the session ended.
 //!
 //! These formats belong to the tools and change without notice, so a record that does not parse, or
 //! has an unknown type, is skipped.
@@ -29,6 +29,8 @@ pub struct Parsed {
     pub cwd: String,
     pub branch: String,
     pub model: String,
+    /// Whose models it used, in the tool's own words, for a tool that works with several.
+    pub vendor: String,
     pub first_request: Option<TurnText>,
     /// The tool's own summary of the work before `turns`, when the session grew too long. A session
     /// brought over from the cloud holds its older part only here.
@@ -50,7 +52,7 @@ pub enum End {
 }
 
 impl Parsed {
-    fn push(&mut self, turn: TurnText) {
+    pub fn push(&mut self, turn: TurnText) {
         if self.first_request.is_none() && turn.user {
             self.first_request = Some(turn.clone());
         }
@@ -60,7 +62,7 @@ impl Parsed {
         }
     }
 
-    fn summarized(&mut self, text: String) {
+    pub fn summarized(&mut self, text: String) {
         if text.is_empty() {
             return;
         }
@@ -71,7 +73,7 @@ impl Parsed {
         }
     }
 
-    fn file(&mut self, path: &str) {
+    pub fn file(&mut self, path: &str) {
         if path.is_empty() {
             return;
         }
@@ -83,19 +85,9 @@ impl Parsed {
     }
 }
 
-/// Read one session file. None when it is not a session the owner had: a subagent's own file, or one
-/// with no request in it.
-pub fn read(path: &Path, format: Format) -> Result<Option<Parsed>> {
-    let file = std::fs::File::open(path)?;
-    let raw: Box<dyn Read> = if path.extension().is_some_and(|e| e == "zst") { Box::new(ruzstd::decoding::StreamingDecoder::new(BufReader::new(file))?) } else { Box::new(file) };
-    let mut lines = Lines { from: BufReader::with_capacity(256 * 1024, raw.take(MAX_FILE)), buf: vec![] };
-    let mut out = match format {
-        Format::Codex => match codex(&mut lines)? {
-            Some(p) => p,
-            None => return Ok(None),
-        },
-        Format::Claude => claude(&mut lines)?,
-    };
+/// Finish a parsed session: drop one with no request, fill a missing title, hide a secret in it.
+pub fn finish(found: Option<Parsed>) -> Result<Option<Parsed>> {
+    let Some(mut out) = found else { return Ok(None) };
     if out.id.is_empty() || (out.first_request.is_none() && out.summary.is_empty()) {
         return Ok(None);
     }
@@ -107,14 +99,68 @@ pub fn read(path: &Path, format: Format) -> Result<Option<Parsed>> {
     Ok(Some(out))
 }
 
-struct Lines<R> {
+/// Read a Codex or Claude Code JSON Lines file.
+pub fn jsonl(path: &Path, format: Format) -> Result<Option<Parsed>> {
+    match format {
+        Format::Codex => finish(codex(&mut lines(path)?)?),
+        Format::Claude => finish(Some(claude(&mut lines(path)?)?)),
+        Format::Desktop | Format::OpenCode | Format::Cline | Format::Cursor | Format::Grok | Format::Muse | Format::Copilot | Format::T3 | Format::Qodo | Format::Axiom | Format::Gemini | Format::Aider | Format::Windsurf | Format::Continue | Format::Zed => {
+            anyhow::bail!("not a JSON Lines reader")
+        }
+    }
+}
+
+pub fn lines(path: &Path) -> Result<Lines<impl BufRead>> {
+    anyhow::ensure!(std::fs::symlink_metadata(path)?.is_file(), "not a file");
+    let file = std::fs::File::open(path)?;
+    let raw: Box<dyn Read> = if path.extension().is_some_and(|e| e == "zst") { Box::new(ruzstd::decoding::StreamingDecoder::new(BufReader::new(file))?) } else { Box::new(file) };
+    Ok(Lines { from: BufReader::with_capacity(256 * 1024, raw.take(MAX_FILE)), buf: vec![] })
+}
+
+/// One JSON value, read whole. A larger file is left out. Links are not followed.
+pub fn json_file(path: &Path) -> Result<Value> {
+    anyhow::ensure!(std::fs::symlink_metadata(path)?.is_file(), "not a file");
+    let mut raw = vec![];
+    std::fs::File::open(path)?.take(MAX_JSON + 1).read_to_end(&mut raw)?;
+    anyhow::ensure!(raw.len() as u64 <= MAX_JSON, "too large");
+    Ok(serde_json::from_slice(&raw)?)
+}
+
+/// Bytes of a file, with the same size cap as a JSON session.
+pub fn bytes(path: &Path) -> Result<Vec<u8>> {
+    anyhow::ensure!(std::fs::symlink_metadata(path)?.is_file(), "not a file");
+    let mut raw = vec![];
+    std::fs::File::open(path)?.take(MAX_JSON + 1).read_to_end(&mut raw)?;
+    anyhow::ensure!(raw.len() as u64 <= MAX_JSON, "too large");
+    Ok(raw)
+}
+
+/// Text of Gemini-style content: a string, a `{text}` part, or a list of those.
+pub fn parts(content: &Value) -> String {
+    match content {
+        Value::String(t) => t.trim().to_string(),
+        Value::Object(_) => s(content, "text").trim().to_string(),
+        Value::Array(blocks) => blocks.iter().map(parts).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// An id that `find` will accept: letters, digits, `-` and `_`.
+pub fn safe_id(raw: &str) -> String {
+    let id: String = raw.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+    id.trim_matches('_').chars().take(80).collect()
+}
+
+const MAX_JSON: u64 = 256 * 1024 * 1024;
+
+pub struct Lines<R> {
     from: R,
     buf: Vec<u8>,
 }
 
 impl<R: BufRead> Lines<R> {
     /// The next record that parses. None at the end of the file.
-    fn next(&mut self) -> Result<Option<Value>> {
+    pub fn next(&mut self) -> Result<Option<Value>> {
         loop {
             self.buf.clear();
             let n = (&mut self.from).take(MAX_LINE as u64 + 1).read_until(b'\n', &mut self.buf)?;
@@ -150,12 +196,12 @@ impl<R: BufRead> Lines<R> {
     }
 }
 
-fn s<'a>(v: &'a Value, key: &str) -> &'a str {
+pub fn s<'a>(v: &'a Value, key: &str) -> &'a str {
     v.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
 /// The text of a message: a string, or the text blocks of a list.
-fn text_of(content: &Value) -> String {
+pub fn text_of(content: &Value) -> String {
     match content {
         Value::String(t) => t.trim().to_string(),
         Value::Array(blocks) => blocks
@@ -167,6 +213,17 @@ fn text_of(content: &Value) -> String {
             .join("\n"),
         _ => String::new(),
     }
+}
+
+/// A tool's time in milliseconds, written the way the others write theirs.
+pub fn time(ms: Option<i64>) -> String {
+    ms.and_then(chrono::DateTime::from_timestamp_millis).map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)).unwrap_or_default()
+}
+
+/// Whether an error says the account ran out, for a tool that passes on a provider's own words.
+pub fn limited(text: &str, status: Option<u64>) -> bool {
+    let lower = text.to_lowercase();
+    matches!(status, Some(402 | 429)) || crate::accounts::limit_from_error(text, chrono::Local::now()).is_some() || ["insufficient credits", "insufficient balance", "credit balance is too low"].iter().any(|p| lower.contains(p))
 }
 
 /// Text a tool put in the owner's place: rules files, environment notes, reminders.
