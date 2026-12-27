@@ -136,20 +136,40 @@ pub fn pending_skill_names(store: &Store) -> Result<Vec<String>> {
 }
 
 pub fn insert_revision(store: &Store, revision: &SkillRevision) -> Result<()> {
+    store.with_conn(|conn| insert_revision_on(conn, revision))
+}
+
+fn insert_revision_on(conn: &rusqlite::Connection, revision: &SkillRevision) -> Result<()> {
+    conn.execute(
+        "INSERT INTO skill_revisions(id, proposal_id, name, previous_body, new_body, diff, applied_at, rolled_back_at) VALUES (?,?,?,?,?,?,?,?)",
+        params![
+            revision.id,
+            revision.proposal_id,
+            revision.name,
+            revision.previous_body,
+            revision.new_body,
+            revision.diff,
+            revision.applied_at,
+            revision.rolled_back_at,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Record the applied revision and mark the proposal applied in one transaction.
+/// A failed status change leaves no revision row behind.
+pub fn commit_applied_revision(store: &Store, revision: &SkillRevision, proposal_id: &str, decided_at: i64) -> Result<()> {
     store.with_conn(|conn| {
-        conn.execute(
-            "INSERT INTO skill_revisions(id, proposal_id, name, previous_body, new_body, diff, applied_at, rolled_back_at) VALUES (?,?,?,?,?,?,?,?)",
-            params![
-                revision.id,
-                revision.proposal_id,
-                revision.name,
-                revision.previous_body,
-                revision.new_body,
-                revision.diff,
-                revision.applied_at,
-                revision.rolled_back_at,
-            ],
+        let tx = conn.transaction()?;
+        insert_revision_on(&tx, revision)?;
+        let changed = tx.execute(
+            "UPDATE skill_proposals SET status=?, decided_at=? WHERE id=? AND status=?",
+            params![ProposalStatus::Applied.as_str(), decided_at, proposal_id, ProposalStatus::Pending.as_str()],
         )?;
+        if changed != 1 {
+            anyhow::bail!("that skill proposal is not in the expected state");
+        }
+        tx.commit()?;
         Ok(())
     })
 }

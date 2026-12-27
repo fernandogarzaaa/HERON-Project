@@ -59,6 +59,35 @@ async fn consolidation_detects_contradictions() {
     assert!(made.iter().any(|p| p.kind == "contradiction"), "{made:?}");
 }
 
+#[tokio::test]
+async fn consolidation_is_deterministic_and_idempotent() {
+    let (_dir, store, _cfg) = home();
+    waiting(&store, "The user lives in Lisbon near the river", "outside");
+    waiting(&store, "The user lives in Lisbon near the river bank", "outside");
+    let first = consolidate::run(&store).unwrap();
+    assert_eq!(first.len(), 1);
+    let second = consolidate::run(&store).unwrap();
+    assert!(second.is_empty(), "{second:?}");
+    assert_eq!(persist::list_memory_proposals(&store).unwrap().len(), 1);
+    let ids = first[0].memory_ids.clone();
+    let mut sorted = ids.clone();
+    sorted.sort_unstable();
+    assert_eq!(ids, sorted);
+}
+
+#[tokio::test]
+async fn consolidation_never_confirms_tainted_outside_content() {
+    let (_dir, store, _cfg) = home();
+    let a = waiting(&store, "The user lives in Lisbon near the river", "outside");
+    let b = waiting(&store, "The user lives in Lisbon near the river bank", "outside");
+    let made = consolidate::run(&store).unwrap();
+    approve_memory(&store, &made[0].id, Some(a)).unwrap();
+    assert!(!store.get_memory(a).unwrap().unwrap().confirmed);
+    if let Some(row) = store.get_memory(b).unwrap() {
+        assert!(!row.confirmed);
+    }
+}
+
 #[test]
 fn distillation_queues_repeated_signals_and_refuses_policy_loosening() {
     let (_dir, store, cfg) = home();
@@ -131,6 +160,58 @@ fn rollback_refuses_an_older_revision_while_a_newer_one_is_applied() {
     let older = revisions.iter().min_by_key(|r| (r.applied_at, r.id.clone())).unwrap();
     let err = rollback_revision(&store, &cfg, &older.id).unwrap_err().to_string();
     assert!(err.contains("newer revision"), "{err}");
+}
+
+// Heron does not write skills on Windows.
+#[cfg(unix)]
+#[test]
+fn a_failed_skill_promotion_leaves_disk_and_database_unchanged() {
+    let (_dir, store, cfg) = home();
+    for _ in 0..2 {
+        signals::record(&store, Capture {
+            kind: SignalKind::UserReported,
+            location: "calendar".into(),
+            summary: "Always offer a 15 minute buffer before meetings".into(),
+            origin_tainted: false,
+            version: "test".into(),
+            commit: "test".into(),
+        }).unwrap();
+    }
+    let made = distill::run(&store, &cfg).unwrap();
+    store.with_conn(|conn| {
+        conn.execute_batch("CREATE TRIGGER fail_skill_apply BEFORE UPDATE OF status ON skill_proposals WHEN NEW.status = 'applied' BEGIN SELECT RAISE(ABORT, 'blocked'); END;")?;
+        Ok(())
+    }).unwrap();
+    let err = approve_skill(&store, &cfg, &made[0].id).unwrap_err().to_string();
+    assert!(!err.is_empty(), "{err}");
+    assert!(persist::list_revisions(&store).unwrap().is_empty(), "a failed promotion must not leave a revision row");
+    assert_eq!(persist::get_skill_proposal(&store, &made[0].id).unwrap().unwrap().status, ProposalStatus::Pending);
+    assert!(skills::find(&cfg.skills_dir(), &made[0].name).is_none(), "the skill file is restored");
+}
+
+// Heron does not write skills on Windows.
+#[cfg(unix)]
+#[test]
+fn rollback_refuses_a_skill_that_changed_after_it_was_applied() {
+    let (_dir, store, cfg) = home();
+    for _ in 0..2 {
+        signals::record(&store, Capture {
+            kind: SignalKind::UserReported,
+            location: "calendar".into(),
+            summary: "Always offer a 15 minute buffer before meetings".into(),
+            origin_tainted: false,
+            version: "test".into(),
+            commit: "test".into(),
+        }).unwrap();
+    }
+    let made = distill::run(&store, &cfg).unwrap();
+    approve_skill(&store, &cfg, &made[0].id).unwrap();
+    let revision = persist::list_revisions(&store).unwrap().into_iter().next().unwrap();
+    let path = cfg.skills_dir().join(format!("{}.md", made[0].name));
+    std::fs::write(&path, "changed by hand\n").unwrap();
+    let err = rollback_revision(&store, &cfg, &revision.id).unwrap_err().to_string();
+    assert!(err.contains("changed after"), "{err}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "changed by hand\n");
 }
 
 #[test]

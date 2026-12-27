@@ -6,7 +6,6 @@ use super::directive::{Format, Source};
 use super::read::{self, Parsed};
 use super::SessionFile;
 use anyhow::Result;
-use std::path::Path;
 
 /// Every format the directive may name.
 #[cfg(test)]
@@ -52,7 +51,7 @@ pub fn sessions(source: &Source, format: Format, since: i64) -> Vec<SessionFile>
             }
         }
     }
-    out.retain(|f| !secret(&f.path));
+    out.retain(|f| !super::guard::secret(&f.path));
     out.sort_by_key(|f| std::cmp::Reverse(f.changed));
     if since > 0 {
         out.truncate(super::MAX_FILES);
@@ -62,7 +61,7 @@ pub fn sessions(source: &Source, format: Format, since: i64) -> Vec<SessionFile>
 
 /// One session. None when it is not one the owner had.
 pub fn read(file: &SessionFile, format: Format) -> Result<Option<Parsed>> {
-    if secret(&file.path) {
+    if super::guard::secret(&file.path) {
         return Ok(None);
     }
     let found = match format {
@@ -86,14 +85,6 @@ pub fn read(file: &SessionFile, format: Format) -> Result<Option<Parsed>> {
         Format::Zed => super::zed::read(&file.path, &file.session)?,
     };
     read::finish(found)
-}
-
-/// Files that hold keys, tokens or environment secrets are never opened.
-fn secret(path: &Path) -> bool {
-    path.components().any(|c| {
-        let name = c.as_os_str().to_string_lossy().to_ascii_lowercase();
-        name == ".env" || name.starts_with(".env.") || name.ends_with(".key") || name.contains("credential") || name == "auth.json" || name == "oauth.json" || name.ends_with(".pem") || name == "id_rsa" || name == "id_ed25519"
-    })
 }
 
 #[cfg(test)]

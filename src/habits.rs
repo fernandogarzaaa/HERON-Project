@@ -153,6 +153,9 @@ pub fn confirm(store: &Store, id: &str) -> Result<Proposal> {
     // One insert, already off, and the id is remembered in the same transaction so a retry
     // finds the job instead of making another.
     let schedule_id = store.add_schedule_off_marked(&name, cron, &proposal.prompt, next, "", &format!("habit_job:{id}"))?;
+    if store.get_schedule(schedule_id).is_none_or(|job| job.enabled) {
+        bail!("a confirmed habit must stay off until the owner turns it on");
+    }
     proposal.status = "confirmed".into();
     proposal.schedule_id = Some(schedule_id);
     let done = proposal.clone();
@@ -272,5 +275,19 @@ mod tests {
             notice(&store, "ok thanks", true, false).unwrap();
         }
         assert!(list(&store).is_empty());
+    }
+
+    #[test]
+    fn confirming_a_sensitive_habit_still_leaves_the_job_off() {
+        let store = store();
+        let text = "pay the invoice from the bank transfer";
+        for _ in 0..2 {
+            notice(&store, text, true, false).unwrap();
+        }
+        let proposal = notice(&store, text, true, false).unwrap().unwrap();
+        let confirmed = confirm(&store, &proposal.id).unwrap();
+        let job = store.get_schedule(confirmed.schedule_id.unwrap()).unwrap();
+        assert!(!job.enabled);
+        assert_eq!(job.prompt, text);
     }
 }

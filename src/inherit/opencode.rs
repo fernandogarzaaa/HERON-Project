@@ -7,7 +7,7 @@
 
 use super::read::{self, limited, s, End, Parsed};
 use super::sqlite::{self, open};
-use super::{SessionFile, Stop, TurnText, MAX_FILES};
+use super::{SessionFile, Stop, TurnText, MAX_ENTRIES, MAX_FILES};
 use anyhow::Result;
 use rusqlite::OptionalExtension;
 use serde_json::Value;
@@ -66,9 +66,14 @@ fn list_v2(db: &rusqlite::Connection, path: &Path, since: i64) -> Result<Vec<Ses
 fn diff_files(dir: &Path, since: i64) -> Vec<SessionFile> {
     let mut out = vec![];
     let Ok(entries) = std::fs::read_dir(dir) else { return out };
+    let mut left = MAX_ENTRIES;
     for entry in entries.flatten() {
+        if left == 0 {
+            break;
+        }
+        left -= 1;
         let Ok(kind) = entry.file_type() else { continue };
-        if !kind.is_file() {
+        if !kind.is_file() || super::guard::secret(&entry.path()) {
             continue;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -227,7 +232,10 @@ fn read_v2(db: &rusqlite::Connection, id: &str) -> Result<Option<Parsed>> {
 fn apply_diff(db_path: &Path, id: &str, out: &mut Parsed) {
     let Some(dir) = db_path.parent() else { return };
     let path = dir.join("storage").join("session_diff").join(format!("{id}.json"));
-    let path = if path.is_file() { path } else { dir.join("storage").join("session_diff").join(format!("ses_{}.json", id.strip_prefix("ses_").unwrap_or(id))) };
+    let path = if super::guard::regular_file(&path) { path } else { dir.join("storage").join("session_diff").join(format!("ses_{}.json", id.strip_prefix("ses_").unwrap_or(id))) };
+    if super::guard::secret(&path) {
+        return;
+    }
     let Ok(doc) = read::json_file(&path) else { return };
     for item in doc.as_array().into_iter().flatten() {
         out.file(s(item, "file"));

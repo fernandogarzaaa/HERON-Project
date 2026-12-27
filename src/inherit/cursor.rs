@@ -25,18 +25,26 @@ pub fn sessions(path: &Path, since: i64) -> Result<Vec<SessionFile>> {
 fn ide_tree(root: &Path, since: i64) -> Result<Vec<SessionFile>> {
     let mut out = vec![];
     let global = root.join("globalStorage").join("state.vscdb");
-    if global.is_file() {
+    if super::guard::regular_file(&global) {
         out.extend(ide(&global, since).unwrap_or_default());
     }
     let search = root.join("globalStorage").join("conversation-search.db");
-    if search.is_file() {
+    if super::guard::regular_file(&search) {
         out.extend(search_db(&search, since).unwrap_or_default());
     }
     let workspaces = root.join("workspaceStorage");
     if let Ok(entries) = std::fs::read_dir(workspaces) {
+        let mut left = super::MAX_ENTRIES;
         for entry in entries.flatten() {
+            if left == 0 {
+                break;
+            }
+            left -= 1;
+            if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue;
+            }
             let db = entry.path().join("state.vscdb");
-            if db.is_file() {
+            if super::guard::regular_file(&db) {
                 out.extend(ide(&db, since).unwrap_or_default());
             }
         }
@@ -219,6 +227,63 @@ fn query(text: &str) -> String {
 }
 
 /// Cursor names a project folder after its path, with separators turned into hyphens.
+/// A hyphen that belongs to a real folder name is kept when that path exists.
 fn project_of(path: &Path) -> String {
-    path.ancestors().nth(3).and_then(|p| p.file_name()).map(|n| n.to_string_lossy().replace('-', "/")).unwrap_or_default()
+    path.ancestors().nth(3).and_then(|p| p.file_name()).map(|n| reconstruct_project(&n.to_string_lossy())).unwrap_or_default()
+}
+
+fn reconstruct_project(encoded: &str) -> String {
+    let (absolute, rest) = match encoded.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, encoded),
+    };
+    if rest.is_empty() {
+        return encoded.to_string();
+    }
+    if let Some(found) = existing_path(absolute, rest) {
+        return found;
+    }
+    encoded.to_string()
+}
+
+fn existing_path(absolute: bool, rest: &str) -> Option<String> {
+    let parts: Vec<&str> = rest.split('-').filter(|p| !p.is_empty()).collect();
+    if parts.is_empty() || parts.len() > 64 {
+        return None;
+    }
+    if parts.iter().any(|part| *part == "." || *part == ".." || part.contains('/') || part.contains('\\')) {
+        return None;
+    }
+    let mut built = std::path::PathBuf::new();
+    let mut i = 0;
+    if absolute {
+        #[cfg(windows)]
+        {
+            let drive = parts[0];
+            if drive.len() != 1 || !drive.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
+                return None;
+            }
+            built = std::path::PathBuf::from(format!("{drive}:\\"));
+            i = 1;
+        }
+        #[cfg(not(windows))]
+        {
+            built = std::path::PathBuf::from("/");
+        }
+    }
+    while i < parts.len() {
+        let mut matched = None;
+        for end in (i + 1..=parts.len()).rev() {
+            let name = parts[i..end].join("-");
+            let candidate = if built.as_os_str().is_empty() { std::path::PathBuf::from(&name) } else { built.join(&name) };
+            if candidate.exists() {
+                matched = Some((end, candidate));
+                break;
+            }
+        }
+        let (end, candidate) = matched?;
+        built = candidate;
+        i = end;
+    }
+    Some(built.to_string_lossy().into_owned())
 }
