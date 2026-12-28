@@ -143,6 +143,7 @@ private struct Panel: View {
                             Text(item.title).lineLimit(1).foregroundStyle(theme.ink)
                             Spacer()
                             Button("Review", action: item.open).buttonStyle(HButtonStyle(.link))
+                                .disabled(model.practice.isActive)
                         }
                     }
                 }.padding(Spacing.s4)
@@ -167,9 +168,14 @@ private struct Panel: View {
                     }
                 }
                 if model.link.isOn { agentLinkActions }
-                action("Prep my day", symbol: "sun.max") { Task { await model.prepMyDay() }; openMain() }
-                action("New conversation", symbol: "square.and.pencil", shortcut: "⌘N") { model.newConversation(); openMain() }
-                if !model.show.isShowing { action("Show Heron a task", symbol: "hand.point.up.left") { model.go(.shown); openMain() } }
+                if model.practice.isActive {
+                    Text("Finish practice to start another conversation.")
+                        .font(HeronFont.foot).foregroundStyle(theme.ink2)
+                } else {
+                    action("Prep my day", symbol: "sun.max") { Task { await model.prepMyDay() }; openMain() }
+                    action("New conversation", symbol: "square.and.pencil", shortcut: "⌘N") { model.newConversation(); openMain() }
+                    if !model.show.isShowing { action("Show \(model.agentName) a task", symbol: "hand.point.up.left") { model.go(.shown); openMain() } }
+                }
                 action("Open Heron", symbol: "macwindow") { openMain() }
                 action(model.paused ? "Resume Heron" : "Pause Heron", symbol: "pause.circle") { Task { await model.setPaused(!model.paused) } }
             }.padding(Spacing.s2)

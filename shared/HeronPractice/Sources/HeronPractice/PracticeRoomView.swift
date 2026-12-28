@@ -5,10 +5,14 @@ import SwiftUI
 @MainActor
 public struct PracticeRoomView<Stage: View>: View {
     @Bindable private var store: PracticeStore
+    private let portrait: @MainActor (AgentLook) -> Image?
     private let stage: (PracticePerson) -> Stage
 
-    public init(store: PracticeStore, @ViewBuilder stage: @escaping (PracticePerson) -> Stage) {
+    public init(store: PracticeStore,
+                portrait: @escaping @MainActor (AgentLook) -> Image? = { _ in nil },
+                @ViewBuilder stage: @escaping (PracticePerson) -> Stage) {
         self.store = store
+        self.portrait = portrait
         self.stage = stage
     }
 
@@ -48,7 +52,7 @@ public struct PracticeRoomView<Stage: View>: View {
                 Button("Reload practice room") { Task { await store.load() } }
             }
         } else {
-            PracticeChoices(store: store, stage: stage)
+            PracticeChoices(store: store, portrait: portrait, stage: stage)
             Divider()
             PracticeHistory(store: store)
         }
@@ -58,6 +62,7 @@ public struct PracticeRoomView<Stage: View>: View {
 @MainActor
 private struct PracticeChoices<Stage: View>: View {
     @Bindable var store: PracticeStore
+    let portrait: @MainActor (AgentLook) -> Image?
     let stage: (PracticePerson) -> Stage
 
     var body: some View {
@@ -106,11 +111,16 @@ private struct PracticeChoices<Stage: View>: View {
             store.personID = person.id
         } label: {
             HStack(spacing: 10) {
-                if AvatarPicture.canDraw {
-                    AvatarStill(look: person.look, pixels: 96)
-                        .frame(width: 48, height: 48)
-                        .clipShape(Circle())
+                Group {
+                    if let image = portrait(person.look) {
+                        image.resizable().interpolation(.high).scaledToFill()
+                    } else if AvatarPicture.canDraw {
+                        AvatarStill(look: person.look, pixels: 96)
+                    }
                 }
+                .frame(width: 48, height: 48)
+                .clipShape(Circle())
+                .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(person.name).font(.headline)
                     Text(person.manner).font(.callout).foregroundStyle(.secondary)
@@ -127,6 +137,7 @@ private struct PracticeChoices<Stage: View>: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("\(person.name), \(person.manner)")
         .accessibilityAddTraits(chosen ? .isSelected : [])
     }
 }

@@ -1131,12 +1131,14 @@ public final class AppModel {
     /// "Prep my day": a new conversation titled "Prep · Tue 18 Nov" that sends the D6 prompt.
     /// What is typed on Today starts a conversation of its own. If it can't be sent, the words wait in Chat's box.
     public func ask(_ words: String) async {
+        guard !practice.isActive else { return }
         newConversation()
         chat.composer = words
         await chat.send()
     }
 
     public func prepMyDay() async {
+        guard !practice.isActive else { return }
         chat.startNewConversation()
         selection = .chat
         await chat.send(TodayStore.prepPrompt, title: TodayStore.prepTitle(now: now()))

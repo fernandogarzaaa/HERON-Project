@@ -13,6 +13,10 @@ AI use runs on your own provider account. No credits are included.
 4. Choose 3 to 30 minutes. Choose **Use text** to type or **Use voice** to open the microphone.
    You can use text if you don’t grant microphone or speech recognition access.
 
+All six partners appear in the same study on Mac and iPhone. Their eyes move and blink, and
+they nod and move their mouths as they speak. Turn on **Reduce Motion** to keep your partner
+still. If a model or the study can’t load, practice continues on the standard stage.
+
 In voice mode, a short pause gives you time to think. If you keep talking before the character
 answers, the app joins the phrases. You can interrupt, mute the microphone, or say “goodbye.”
 Choose **End and get feedback** in either mode. When the time is up, finish your answer and the

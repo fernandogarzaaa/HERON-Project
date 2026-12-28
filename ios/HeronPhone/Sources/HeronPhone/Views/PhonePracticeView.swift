@@ -27,8 +27,8 @@ struct PhonePracticeView: View {
                                 .fixedSize(horizontal: false, vertical: true)
                                 .padding(.horizontal)
                         }
-                        PracticeRoomView(store: store) { person in
-                            PracticeStage(wardrobe: StageWardrobe(look: person.look, finish: .matte), still: still) {
+                        PracticeRoomView(store: store, portrait: PracticePartnerStage.portrait(for:)) { person in
+                            PracticePartnerStage(wardrobe: StageWardrobe(look: person.look, finish: .matte), still: still) {
                                 store.mouthLevel
                             }
                         }

@@ -234,6 +234,23 @@ final class MacPracticeTests: XCTestCase {
         await room.store.end()
     }
 
+    func testPrepMyDayAndHelpKeepAnActivePracticeAndChatDraftIntact() async throws {
+        let room = await open()
+        room.model.selection = .practice
+        room.model.chat.composer = "Unsent draft"
+        await room.store.start(.text)
+        XCTAssertTrue(room.store.isActive)
+        let sessions = try await room.preview.sessions(includeScheduled: false)
+        await room.model.prepMyDay()
+        await room.model.ask("Find this setting")
+        let after = try await room.preview.sessions(includeScheduled: false)
+        XCTAssertEqual(after.map(\.id), sessions.map(\.id))
+        XCTAssertEqual(room.model.selection, .practice)
+        XCTAssertEqual(room.model.chat.composer, "Unsent draft")
+        XCTAssertTrue(room.store.isActive)
+        await room.store.end()
+    }
+
     func testCoreLossClosesPracticeAndDropsLateSpeech() async {
         let room = await open()
         await room.store.start(.voice)

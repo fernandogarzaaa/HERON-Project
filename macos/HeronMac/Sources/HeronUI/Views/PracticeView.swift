@@ -20,11 +20,17 @@ struct PracticeView: View {
                     Label("Using the Mac’s voice for this line.", systemImage: "speaker.wave.2").font(.callout)
                 }
             }
-            PracticeRoomView(store: model.practice) { person in
+            PracticeRoomView(store: model.practice, portrait: PracticePartnerStage.portrait(for:)) { person in
                 if snapshotMode || !AvatarPicture.canDraw {
-                    AgentPortrait(look: person.look, size: 152)
+                    if let image = PracticePartnerStage.portrait(for: person.look) {
+                        image.resizable().interpolation(.high).scaledToFill()
+                            .frame(width: 152, height: 152)
+                            .clipShape(Circle())
+                    } else {
+                        AgentPortrait(look: person.look, size: 152)
+                    }
                 } else {
-                    PracticeStage(wardrobe: StageWardrobe(look: person.look, finish: .matte), still: still) {
+                    PracticePartnerStage(wardrobe: StageWardrobe(look: person.look, finish: .matte), still: still) {
                         model.practice.mouthLevel
                     }
                 }
