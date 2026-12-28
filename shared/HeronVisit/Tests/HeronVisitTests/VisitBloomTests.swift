@@ -1,14 +1,50 @@
 #if (os(iOS) || os(macOS)) && canImport(Metal)
-import HeronVisit
+import HeronAvatar
+@testable import HeronVisit
+import RealityKit
 import Metal
 import XCTest
 
 final class VisitBloomTests: XCTestCase {
     @MainActor
+    func testVisitsReuseThePipelineAndKeepFinishesWithoutSurfaceHeaders() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("No Metal device") }
+        let first = try XCTUnwrap(VisitShaders.postPipeline(for: device))
+        XCTAssertTrue(first === VisitShaders.postPipeline(for: device))
+        let available = try device.makeLibrary(source: VisitMetal.source, options: nil).functionNames
+        for (name, finish) in [(VisitMetal.frostName, PBRFinish.glass), (VisitMetal.aluminumName, .anodized)] {
+            let material = VisitShaders.material(color: OfficeColor(0x8493A4), finish: finish)
+            if let pbr = material as? PhysicallyBasedMaterial {
+                XCTAssertEqual(pbr.roughness.scale, finish.roughness, accuracy: 0.001)
+                XCTAssertEqual(pbr.metallic.scale, finish.metallic, accuracy: 0.001)
+                XCTAssertEqual(pbr.clearcoat.scale, finish.clearcoat, accuracy: 0.001)
+                if finish == .glass {
+                    guard case let .transparent(opacity) = pbr.blending else { return XCTFail("Expected glass") }
+                    XCTAssertEqual(opacity.scale, finish.opacity, accuracy: 0.001)
+                }
+            } else {
+                XCTAssertTrue(available.contains(name))
+                XCTAssertTrue(material is CustomMaterial)
+            }
+        }
+    }
+
+    @MainActor
+    func testVisitKeepsDetailInDarkFurAndLightFabric() throws {
+        let (queue, pipeline) = try controls()
+        for level: UInt8 in [0, 5, 12, 28, 64, 123, 185, 215, 255] {
+            try draw(17, 17, to: (17, 17), queue: queue, pipeline: pipeline, gray: level)
+        }
+    }
+
+    @MainActor
     func testVisitBloom() throws {
         let (queue, pipeline) = try controls()
-        try draw(37, 23, to: (37, 23), queue: queue, pipeline: pipeline)
+        for (width, height) in [(1, 1), (1, 19), (23, 1), (16, 16), (37, 23)] {
+            try draw(width, height, to: (width, height), queue: queue, pipeline: pipeline)
+        }
         try draw(17, 31, to: (29, 19), queue: queue, pipeline: pipeline)
+        try draw(37, 23, to: (37, 23), queue: queue, pipeline: pipeline, maxThreads: 64)
     }
 
     @MainActor
@@ -31,7 +67,7 @@ final class VisitBloomTests: XCTestCase {
 
     @MainActor
     private func draw(_ width: Int, _ height: Int, to output: (Int, Int), queue: MTLCommandQueue,
-                      pipeline: MTLComputePipelineState, measure: Bool = false) throws {
+                      pipeline: MTLComputePipelineState, measure: Bool = false, maxThreads: Int = .max, gray: UInt8? = nil) throws {
         func texture(_ w: Int, _ h: Int, usage: MTLTextureUsage) throws -> MTLTexture {
             let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: w, height: h, mipmapped: false)
             desc.usage = usage
@@ -47,15 +83,19 @@ final class VisitBloomTests: XCTestCase {
             pixels[i * 4 + 1] = UInt8(truncatingIfNeeded: 13 * i)
             pixels[i * 4 + 2] = UInt8(truncatingIfNeeded: 91 * i)
         }
+        if let gray {
+            for i in pixels.indices where i % 4 != 3 { pixels[i] = gray }
+        }
         pixels.withUnsafeBytes {
             source.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0,
                            withBytes: $0.baseAddress!, bytesPerRow: 4 * width)
         }
 
-        let x = pipeline.threadExecutionWidth
-        let y = max(1, pipeline.maxTotalThreadsPerThreadgroup / x)
-        let threads = MTLSize(width: x, height: y, depth: 1)
-        let groups = MTLSize(width: (w + x - 1) / x, height: (h + y - 1) / y, depth: 1)
+        let limit = min(maxThreads, pipeline.maxTotalThreadsPerThreadgroup)
+        let side = VisitMetal.postThreadgroupSide(maxThreads: limit)
+        XCTAssertLessThanOrEqual(side * side, limit)
+        let threads = MTLSize(width: side, height: side, depth: 1)
+        let groups = MTLSize(width: (w + side - 1) / side, height: (h + side - 1) / side, depth: 1)
         var times = [Double]()
         for _ in 0..<(measure ? 50 : 1) {
             try autoreleasepool {
@@ -78,11 +118,23 @@ final class VisitBloomTests: XCTestCase {
         bytes.withUnsafeMutableBytes {
             target.getBytes($0.baseAddress!, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
         }
+        if let gray {
+            let center = ((h / 2) * w + w / 2) * 4
+            for channel in 0..<3 {
+                let actual = Int(bytes[center + channel])
+                if gray <= 185 {
+                    XCTAssertEqual(actual, Int(gray), accuracy: 2)
+                } else if gray == 215 {
+                    XCTAssertTrue((210...221).contains(actual))
+                } else {
+                    XCTAssertTrue((231...248).contains(actual))
+                }
+            }
+        }
         func color(_ col: Int, _ row: Int) -> SIMD3<Double> {
             let i = (min(max(0, row), height - 1) * width + min(max(0, col), width - 1)) * 4
             return SIMD3(Double(pixels[i]), Double(pixels[i + 1]), Double(pixels[i + 2])) / 255
         }
-        // The reference blurs only highlights. Include borders, partial thread groups and scaled output.
         var largest = 0
         let checks = measure ? [0, w-1, w, (h/2)*w + w/2, w*h-1] : Array(0..<(w*h))
         for point in checks {
@@ -99,20 +151,21 @@ final class VisitBloomTests: XCTestCase {
                     total += weight
                 }
             }
-            let rgb = (color(sx, sy) + sum * (0.32 / total)) * 1.02
+            let rgb = color(sx, sy) + sum * (0.12 / total)
             let a = (Double(u) + 0.5) / Double(w) * 2.0 - 1.0
             let b = (Double(v) + 0.5) / Double(h) * 2.0 - 1.0
-            let shade = 1.0 - 0.12 * (a * a + b * b)
+            let shade = 1.0 - 0.05 * (a * a + b * b)
             for channel in 0...2 {
                 let z = rgb[channel]
-                let mapped = min(1, z * (2.51 * z + 0.03) / (z * (2.43 * z + 0.59) + 0.14))
-                let gain = 1 + 0.22 * [0.06, 0.01, -0.08][channel]
+                let excess = max(0, z - 0.82)
+                let mapped = min(0.82, z) + 0.18 * excess / (0.18 + excess)
+                let gain = 1 + 0.08 * [0.06, 0.01, -0.08][channel]
                 let expected = Int((min(1, mapped * shade * gain) * 255).rounded())
                 largest = max(largest, abs(expected - Int(bytes[4 * point + channel])))
             }
             XCTAssertEqual(bytes[4 * point + 3], 255)
         }
-        XCTAssertLessThanOrEqual(largest, 1)
+        XCTAssertLessThanOrEqual(largest, 1, "\(width)x\(height) to \(w)x\(h) in \(side)x\(side) groups")
         if measure {
             let sample = try XCTUnwrap(VisitSamples(Array(times.dropFirst(9))))
             VisitMeasurement.report("bloom_1170_2532", "max_error=\(largest) warmup=9 \(sample.summary)")

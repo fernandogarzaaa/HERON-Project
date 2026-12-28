@@ -72,7 +72,8 @@ final class AvatarStage {
         key.zNear = 1
         key.zFar = 10
         lamp(key, 0xFFEBD0, 2.7, from: v3(2.4, 4.2, 3.4))
-        lamp(SCNLight(), 0xA9CCFF, 2.2, from: v3(-2.6, 3, -3.4))
+        lamp(SCNLight(), 0xD7E6F5, 1.35, from: v3(-2.8, 2.6, 2.4))
+        lamp(SCNLight(), 0xFFD089, 1.85, from: v3(-2.6, 3, -3.4))
 
         lens.fieldOfView = CGFloat(Self.angle)
         lens.projectionDirection = .vertical

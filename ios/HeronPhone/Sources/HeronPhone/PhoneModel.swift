@@ -1,5 +1,4 @@
 import Foundation
-import OSLog
 import HeronAvatar
 import HeronInspector
 import HeronPlaces
@@ -187,12 +186,7 @@ public final class PhoneModel {
     public var busy: Bool { workers.contains(where: \.isBusy) }
 
     /// What went wrong, in words for the owner.
-    static func describe(_ error: Error) -> String {
-        if let words = (error as? LocalizedError)?.errorDescription { return words }
-        let what = error as NSError
-        Logger(subsystem: "app.heron.phone", category: "problem").error("\(what.domain, privacy: .public) \(what.code)")
-        return "Something went wrong. Try again."
-    }
+    static func describe(_ error: Error) -> String { LinkError.describe(error) }
 
     // MARK: Computers
 
@@ -818,22 +812,20 @@ public final class PhoneModel {
 
     // MARK: Whose AI reads along
 
-    private nonisolated static func aiKey(_ computer: String) -> String { "ai-allowed-\(computer)" }
     /// For a computer too old to name its AI.
-    nonisolated static let unnamedAI = "the AI your computer uses"
-    private static func readers(_ hello: Hello) -> [String] { hello.ai ?? [unnamedAI] }
-    private static func allowed(_ computer: String, _ settings: UserDefaults) -> Set<String> { Set(settings.stringArray(forKey: aiKey(computer)) ?? []) }
+    nonisolated static let unnamedAI = AIConsent.unnamedAI
+    private nonisolated static func aiKey(_ computer: String) -> String { AIConsent.aiKey(computer) }
+    private static func readers(_ hello: Hello) -> [String] { AIConsent.readers(hello) }
+    private static func allowed(_ computer: String, _ settings: UserDefaults) -> Set<String> {
+        AIConsent.allowed(computer, settings)
+    }
 
     /// Whether the owner agreed to every one of these, also while the app is closed.
     nonisolated static func agreed(to readers: [String], computer: String, settings: UserDefaults) -> Bool {
-        computer == demoID || Set(readers).isSubset(of: settings.stringArray(forKey: aiKey(computer)) ?? [])
+        computer == demoID || Set(readers).isSubset(of: settings.stringArray(forKey: Self.aiKey(computer)) ?? [])
     }
 
     /// The companies the owner has not said yes to, for the share sheet, which has no model of the whole app.
-    static func newAI(_ hello: Hello, computer: String, _ settings: UserDefaults) -> [String] { readers(hello).filter { !allowed(computer, settings).contains($0) } }
-    static func allowAI(_ names: [String], computer: String, _ settings: UserDefaults) {
-        settings.set(allowed(computer, settings).union(names).sorted(), forKey: aiKey(computer))
-    }
 
     /// Who reads what goes to the chosen computer. Nobody in the demo.
     var readers: [String] { isDemo ? [] : ai ?? [Self.unnamedAI] }
@@ -846,7 +838,7 @@ public final class PhoneModel {
 
     public func allowAI() {
         guard let chosen else { return }
-        Self.allowAI(ai ?? [], computer: chosen, settings)
+        AIConsent.allowAI(ai ?? [], computer: chosen, settings)
         allowedAI = Self.allowed(chosen, settings)
         asksAI = false
         Task { await sendKept() }

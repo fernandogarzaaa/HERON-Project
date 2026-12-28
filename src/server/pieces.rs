@@ -14,17 +14,25 @@ const TICK: Duration = Duration::from_secs(3);
 
 /// Look for as long as the server is there. Only the Heron that runs background work does.
 pub(super) fn start(st: &Arc<ServerState>) {
-    let st: Weak<ServerState> = Arc::downgrade(st);
     let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+    let wake = st.app.idle_wake.clone();
+    let st = Arc::downgrade(st);
     runtime.spawn(async move {
-        loop {
-            tokio::time::sleep(TICK).await;
-            let Some(st) = st.upgrade() else { return };
-            if st.app.holds_background_work() && !st.app.paused() {
-                look(&st).await;
-            }
-        }
+        tokio::time::sleep(TICK).await;
+        watch(st, wake).await;
     });
+}
+
+async fn watch(st: Weak<ServerState>, wake: Arc<tokio::sync::Notify>) {
+    loop {
+        crate::idle::wait_while_idle(&wake, TICK, || {
+            st.upgrade().is_some_and(|st| !st.app.holds_background_work() || st.app.paused())
+        }).await;
+        let Some(state) = st.upgrade() else { return };
+        look(&state).await;
+        drop(state);
+        tokio::time::sleep(TICK).await;
+    }
 }
 
 pub(super) async fn look(st: &Arc<ServerState>) {
@@ -177,4 +185,38 @@ fn mark_reported(st: &ServerState, ended: &[Piece]) -> Result<()> {
         pieces::change(&st.app.store, &p.session_id, |p| p.reported = true)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::FutureExt;
+
+    #[tokio::test]
+    async fn split_work_waits_for_ownership_and_resume_then_checks_at_once() {
+        for resume in [true, false] {
+            let (_dir, app, _) = crate::bot_channel::tests::app_with(vec![]).await;
+            let st = ServerState::new(app.clone(), String::new(), true, crate::oauth::ProviderHttp::Live);
+            if resume {
+                assert!(app.own_background_work());
+                app.set_paused(true);
+            }
+            app.store.kv_set("piece:old", r#"{"session_id":"old","parent":"gone","n":1,"title":"Old","stage":"working"}"#).unwrap();
+            let stage = || pieces::of(&app.store, "old").unwrap().unwrap().stage;
+            let weak = Arc::downgrade(&st);
+            let task = watch(weak.clone(), app.idle_wake.clone());
+            tokio::pin!(task);
+            assert!(task.as_mut().now_or_never().is_none());
+            assert_eq!(stage(), Stage::Working);
+            if resume {
+                app.set_paused(false);
+            } else {
+                assert!(app.own_background_work());
+            }
+            assert!(task.as_mut().now_or_never().is_none());
+            assert_eq!(stage(), Stage::Stopped);
+            drop(st);
+            assert!(weak.upgrade().is_none(), "sleep must not keep the server alive");
+        }
+    }
 }

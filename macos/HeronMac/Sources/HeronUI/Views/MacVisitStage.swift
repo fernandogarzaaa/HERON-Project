@@ -12,22 +12,28 @@ struct MacVisitStage: NSViewRepresentable {
     let visit: VisitPlace
     let wardrobe: StageWardrobe
     let still: Bool
+    @Environment(\.scenePhase) private var phase
     var feedTick = 0
     var treat: VisitTreat?
     var weather: String? = nil
     var speechLevel: () -> Float = { 0 }
     var onProp: (OfficePropAction) -> Void = { _ in }
 
+    private var sampledSpeech: () -> Float {
+        if still || phase == .background { return { 0 } }
+        return speechLevel
+    }
+
     func makeNSView(context: Context) -> MacVisitCanvas {
-        let canvas = MacVisitCanvas(visit: visit, wardrobe: wardrobe, still: still)
+        let canvas = MacVisitCanvas(visit: visit, wardrobe: wardrobe, still: still, weather: weather, initialFeed: feedTick)
         canvas.onProp = onProp
-        canvas.speechLevel = speechLevel
+        canvas.speechLevel = sampledSpeech
         return canvas
     }
 
     func updateNSView(_ view: MacVisitCanvas, context: Context) {
         view.onProp = onProp
-        view.speechLevel = speechLevel
+        view.speechLevel = sampledSpeech
         view.show(visit: visit, wardrobe: wardrobe, still: still, weather: weather)
         view.serve(treat: treat, tick: feedTick)
     }
@@ -38,25 +44,25 @@ final class MacVisitCanvas: NSView {
     private var visit = VisitPlace.lake
     private var wardrobe = StageWardrobe()
     private var still = false
-    private var weather: String?
     private var smoother = LipSyncSmoother()
     var onProp: (OfficePropAction) -> Void = { _ in }
     var speechLevel: () -> Float = { 0 }
     private let root = AnchorEntity(world: .zero)
     private var figure = Entity()
     private var camera = Entity()
+    private var closeUp = false
     private let acting = VisitActing()
     private var update: Cancellable?
     private var fedTick = 0
-    private var snack: Entity?
-    private var sparkles: [(entity: ModelEntity, age: Float)] = []
-    private var snackAge: Float = 0
+    private var props = VisitProps()
     private var motes: [ModelEntity] = []
     private var air = PlaceAtmosphere.goldenFallback
 
-    init(visit: VisitPlace, wardrobe: StageWardrobe, still: Bool) {
+    init(visit: VisitPlace, wardrobe: StageWardrobe, still: Bool, weather: String? = nil, initialFeed: Int = 0) {
         super.init(frame: .zero)
+        fedTick = initialFeed
         (self.visit, self.wardrobe, self.still) = (visit, wardrobe, still)
+        air = PlaceAtmosphere.live(weather: weather)
         view.translatesAutoresizingMaskIntoConstraints = false
         addSubview(view)
         NSLayoutConstraint.activate([
@@ -80,12 +86,21 @@ final class MacVisitCanvas: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("MacVisitCanvas is made in code") }
 
-    func show(visit: VisitPlace, wardrobe: StageWardrobe, still: Bool, weather: String?) {
+    func show(visit: VisitPlace, wardrobe: StageWardrobe, still: Bool, weather: String? = nil) {
         let next = PlaceAtmosphere.live(weather: weather)
-        let changed = visit != self.visit || wardrobe != self.wardrobe || next != air || still != self.still
-        (self.visit, self.wardrobe, self.still, self.weather) = (visit, wardrobe, still, weather)
-        acting.still = still
-        if changed { rebuild() }
+        let dressed = wardrobe != self.wardrobe
+        let sceneChanged = visit != self.visit || next != air || still != self.still
+        (self.visit, self.wardrobe, self.still, air) = (visit, wardrobe, still, next)
+        acting.reduceMotion(still)
+        if sceneChanged {
+            rebuild()
+        } else if dressed {
+            replaceFigure()
+        }
+        if dressed, !still, figure.isEnabled {
+            acting.celebrate()
+            props.celebrateOutfit(at: figure.position, in: root)
+        }
     }
 
     /// The ARView fills this canvas, so clicks must land here before prop hit-testing can run.
@@ -96,116 +111,74 @@ final class MacVisitCanvas: NSView {
 
     override func mouseDown(with event: NSEvent) {
         let point = view.convert(event.locationInWindow, from: nil)
-        if let hit = view.entity(at: point) {
-            var names: [String] = []
-            var node: Entity? = hit
-            while let here = node {
-                names.append(here.name)
-                node = here.parent
-            }
-            if let action = OfficePropShortcut.action(along: names) {
-                onProp(action)
-                return
-            }
+        if visit.kind == .office, let action = RealityOffice.propAction(in: view.scene, along: view.ray(through: point)) {
+            onProp(action)
+            return
+        }
+        let selected = acting.isFigure(view.entity(at: point))
+        if selected || closeUp {
+            closeUp = selected && !closeUp
+            aimCamera()
+            if selected, !still { acting.celebrate() }
+            return
         }
         super.mouseDown(with: event)
     }
 
     func serve(treat: VisitTreat?, tick: Int) {
-        guard tick != fedTick, let treat else { return }
+        guard tick > fedTick, let treat else { return }
         fedTick = tick
-        snack?.removeFromParent()
-        let color: VisitTint = switch treat {
-        case .goldenFish: VisitPaint.rgb(0.94, 0.76, 0.28)
-        case .espressoBean: VisitPaint.rgb(0.32, 0.20, 0.12)
-        case .berryTart: VisitPaint.rgb(0.72, 0.22, 0.34)
-        case .warmCroissant: VisitPaint.rgb(0.86, 0.64, 0.32)
-        }
-        let mesh: MeshResource = treat == .espressoBean ? .generateSphere(radius: 0.035) : .generateBox(size: SIMD3(0.10, 0.04, 0.06))
-        let prop = ModelEntity(mesh: mesh, materials: [UnlitMaterial(color: color)])
-        prop.position = figure.position + SIMD3(0.02, 0.42, 0.38)
-        root.addChild(prop)
-        snack = prop
-        snackAge = 0
+        props.serve(treat, at: figure.position, in: root, still: still)
+        guard !still else { return }
         acting.eatTreat()
-        if !still { sparkle() }
         acting.lookCurious()
     }
 
-    private func tick(_ dt: Float) {
-        let dt = min(max(dt, 0), 0.05)
+    func tick(_ deltaTime: Float) {
+        let dt = props.advance(deltaTime, still: still)
         smoother.step(level: speechLevel(), dt: dt)
-        VisitVoice.setVoiceAmplitude(smoother.open)
-        acting.tick(dt: dt)
-        if let snack {
-            snackAge += dt
-            snack.position.y += dt * 0.01
-            if snackAge > 1.4 || snack.position.y > figure.position.y + 0.72 {
-                snack.removeFromParent()
-                self.snack = nil
-            }
-        }
-        for i in sparkles.indices {
-            sparkles[i].age += dt
-            sparkles[i].entity.position.y += dt * 0.18
-            sparkles[i].entity.scale = SIMD3(repeating: max(0.05, 1 - sparkles[i].age / 0.9))
-        }
-        sparkles.removeAll { puff in
-            guard puff.age >= 0.9 else { return false }
-            puff.entity.removeFromParent()
-            return true
-        }
+        acting.tick(dt: dt, voice: smoother.open)
         if !still { driftMotes(dt) }
     }
 
+    private func replaceFigure() {
+        let previous = figure
+        figure = acting.makeFigure(wardrobe)
+        if previous.parent != nil {
+            figure.isEnabled = previous.isEnabled
+            previous.removeFromParent()
+        }
+        root.addChild(figure)
+        acting.place(figure, in: visit)
+        acting.reduceMotion(still)
+    }
+
     private func rebuild() {
-        sparkles.removeAll()
         motes.removeAll()
-        snack = nil
         root.children.removeAll()
-        air = PlaceAtmosphere.live(weather: weather)
-        view.environment.background = .color(VisitPaint.rgb(CGFloat(air.sky.r), CGFloat(air.sky.g), CGFloat(air.sky.b)))
-        root.addChild(VisitLighting.rig())
-        root.addChild(atmosphereLights(air))
+        VisitLighting.present(view, air: air)
+        root.addChild(VisitLighting.rig(air))
         switch visit.kind {
         case .lake:
             break
         case .office:
-            root.addChild(RealityOffice.room(style: visit.id, night: air.isNight))
+            root.addChild(RealityOffice.interactiveRoom(style: visit.id, night: air.isNight))
         case .outdoor:
             if let floor = VisitCatalog.outdoor(visit.id) { root.addChild(RealityOutdoors.floor(floor, night: air.isNight)) }
         }
-        figure = RealityFigure.make(wardrobe)
-        figure.position = visit.kind == .office ? SIMD3(0.02, 0.10, 1.28) : SIMD3(0, 0, 0.35)
-        root.addChild(figure)
-        acting.bind(figure)
-        acting.still = still
+        props = VisitProps(in: root)
+        replaceFigure()
         camera = PerspectiveCamera()
         root.addChild(camera)
-        let shot = VisitLighting.camera(visit: visit.usesReality ? visit : VisitPlace(kind: .office, id: "lakeside"), typing: false, sheet: false, closeUp: false)
-        camera.look(at: shot.aim, from: shot.eye, relativeTo: nil)
+        closeUp = false
+        aimCamera()
         addMotes()
     }
 
-    private func atmosphereLights(_ air: PlaceAtmosphere) -> Entity {
-        let group = Entity()
-        group.name = "living-lights"
-        let key = DirectionalLight()
-        key.light.intensity = Float(air.keyIntensity)
-        key.light.color = VisitPaint.rgb(CGFloat(air.key.r), CGFloat(air.key.g), CGFloat(air.key.b))
-        key.look(at: SIMD3(0, 0.8, 1.2), from: SIMD3(3.2, air.isNight ? 2.4 : 5.4, 4.6), relativeTo: nil)
-        group.addChild(key)
-        let fill = DirectionalLight()
-        fill.light.intensity = Float(air.fillIntensity)
-        fill.light.color = VisitPaint.rgb(CGFloat(air.fill.r), CGFloat(air.fill.g), CGFloat(air.fill.b))
-        fill.look(at: SIMD3(0, 1, 1.4), from: SIMD3(-3.0, 2.2, 2.0), relativeTo: nil)
-        group.addChild(fill)
-        let rim = DirectionalLight()
-        rim.light.intensity = Float(air.rimIntensity)
-        rim.light.color = VisitPaint.rgb(CGFloat(air.rim.r), CGFloat(air.rim.g), CGFloat(air.rim.b))
-        rim.look(at: SIMD3(0, 0.9, 1.2), from: SIMD3(-2.2, 2.6, -1.5), relativeTo: nil)
-        group.addChild(rim)
-        return group
+    private func aimCamera() {
+        let shot = VisitLighting.camera(visit: visit.usesReality ? visit : VisitPlace(kind: .office, id: "lakeside"), typing: false, sheet: false, closeUp: closeUp)
+        if let lens = camera as? PerspectiveCamera { lens.camera.fieldOfViewInDegrees = shot.fov }
+        camera.look(at: shot.aim, from: shot.eye, relativeTo: nil)
     }
 
     private func addMotes() {
@@ -213,7 +186,7 @@ final class MacVisitCanvas: NSView {
         let rain = air.particles == .rain
         for i in 0..<(rain ? 28 : 16) {
             let mote = ModelEntity(
-                mesh: rain ? .generateBox(size: SIMD3(0.006, 0.05, 0.006)) : .generateSphere(radius: 0.008),
+                mesh: rain ? .generateBox(size: SIMD3(0.006, 0.05, 0.006)) : VisitParticles.mote,
                 materials: [UnlitMaterial(color: rain ? VisitPaint.rgb(0.72, 0.80, 0.90) : VisitPaint.rgb(1, 0.9, 0.55))]
             )
             mote.position = SIMD3(Float(i % 6) * 0.35 - 0.8, 0.4 + Float(i) * 0.08, 1.2 + Float(i % 4) * 0.2)
@@ -233,16 +206,6 @@ final class MacVisitCanvas: NSView {
                 mote.position.y += dt * (0.04 + Float(i % 5) * 0.01)
                 if mote.position.y > 2.4 { mote.position.y = 0.3 }
             }
-        }
-    }
-
-    private func sparkle() {
-        for i in 0..<10 {
-            let puff = ModelEntity(mesh: .generateSphere(radius: 0.014), materials: [UnlitMaterial(color: VisitPaint.rgb(1, 0.86, 0.45))])
-            puff.position = figure.position + SIMD3(Float(i) * 0.035 - 0.16, 0.55, 0.22)
-            puff.name = "sparkle"
-            root.addChild(puff)
-            sparkles.append((puff, 0))
         }
     }
 }

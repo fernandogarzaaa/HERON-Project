@@ -6,6 +6,63 @@
 	objectVersion = 77;
 	objects = {
 
+		5A4852450000000000000065 = {isa = PBXBuildFile; fileRef = 5A4852450000000000000001; };
+		5A4852450000000000000066 = {isa = PBXBuildFile; fileRef = 5A4852450000000000000002; };
+		5A4852450000000000000067 = {isa = PBXBuildFile; fileRef = 5A4852450000000000000003; };
+		5A4852450000000000000068 = {isa = PBXBuildFile; fileRef = 5A4852450000000000000004; };
+		5A4852450000000000000069 = {isa = PBXBuildFile; fileRef = 5A4852450000000000000005; };
+		5A485245000000000000006A = {isa = PBXBuildFile; fileRef = 5A4852450000000000000006; };
+		5A485245000000000000006B = {isa = PBXBuildFile; fileRef = 5A4852450000000000000007; };
+		5A485245000000000000006C = {isa = PBXBuildFile; fileRef = 5A4852450000000000000008; };
+		5A485245000000000000006D = {isa = PBXBuildFile; fileRef = 5A4852450000000000000009; };
+		5A485245000000000000006E = {isa = PBXBuildFile; fileRef = 5A485245000000000000000A; };
+		5A485245000000000000006F = {isa = PBXBuildFile; fileRef = 5A485245000000000000000B; };
+		5A4852450000000000000070 = {isa = PBXBuildFile; fileRef = 5A485245000000000000000C; };
+		5A4852450000000000000071 = {isa = PBXBuildFile; fileRef = 5A485245000000000000000D; };
+		5A4852450000000000000072 = {isa = PBXBuildFile; fileRef = 5A485245000000000000000E; };
+		5A4852450000000000000073 = {isa = PBXBuildFile; fileRef = 5A485245000000000000000F; };
+		5A4852450000000000000074 = {isa = PBXBuildFile; fileRef = 5A4852450000000000000010; };
+		5A4852450000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Call/CallCard.swift"; sourceTree = "<group>"; };
+		5A4852450000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Link/Computer.swift"; sourceTree = "<group>"; };
+		5A4852450000000000000003 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Link/HeronLink.swift"; sourceTree = "<group>"; };
+		5A4852450000000000000004 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Link/Models.swift"; sourceTree = "<group>"; };
+		5A4852450000000000000005 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Link/PairLink.swift"; sourceTree = "<group>"; };
+		5A4852450000000000000006 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Link/PinnedTrust.swift"; sourceTree = "<group>"; };
+		5A4852450000000000000007 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Link/RelayTunnel.swift"; sourceTree = "<group>"; };
+		5A4852450000000000000008 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Reach/Reach.swift"; sourceTree = "<group>"; };
+		5A4852450000000000000009 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sharing/AIConsent.swift"; sourceTree = "<group>"; };
+		5A485245000000000000000A = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sharing/HandedOver.swift"; sourceTree = "<group>"; };
+		5A485245000000000000000B = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sharing/Outbox.swift"; sourceTree = "<group>"; };
+		5A485245000000000000000C = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sharing/ShareModel.swift"; sourceTree = "<group>"; };
+		5A485245000000000000000D = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sharing/ShareReader.swift"; sourceTree = "<group>"; };
+		5A485245000000000000000E = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sharing/SharedThing.swift"; sourceTree = "<group>"; };
+		5A485245000000000000000F = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Views/Look.swift"; sourceTree = "<group>"; };
+		5A4852450000000000000010 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Views/ShareView.swift"; sourceTree = "<group>"; };
+		5A4852450000000000000000 = {
+			isa = PBXGroup;
+			children = (
+				5A4852450000000000000001,
+				5A4852450000000000000002,
+				5A4852450000000000000003,
+				5A4852450000000000000004,
+				5A4852450000000000000005,
+				5A4852450000000000000006,
+				5A4852450000000000000007,
+				5A4852450000000000000008,
+				5A4852450000000000000009,
+				5A485245000000000000000A,
+				5A485245000000000000000B,
+				5A485245000000000000000C,
+				5A485245000000000000000D,
+				5A485245000000000000000E,
+				5A485245000000000000000F,
+				5A4852450000000000000010,
+			);
+			name = "Share sources";
+			path = ../HeronPhone/Sources/HeronPhone;
+			sourceTree = "<group>";
+		};
+
 /* Begin PBXBuildFile section */
 		4E0000000000000000000001 /* HeronPhone in Frameworks */ = {isa = PBXBuildFile; productRef = 4E0000000000000000000011 /* HeronPhone */; };
 		4E0000000000000000000020 /* HeronPush in Frameworks */ = {isa = PBXBuildFile; productRef = 4E0000000000000000000021 /* HeronPush */; };
@@ -18,7 +75,7 @@
 		4E0000000000000000000054 /* HeronWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 4E0000000000000000000032 /* HeronWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		4E0000000000000000000055 /* HeronWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = 4E000000000000000000004A /* HeronWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		4E000000000000000000005C /* HeronGlance in Frameworks */ = {isa = PBXBuildFile; productRef = 4E000000000000000000005B /* HeronGlance */; };
-		4E0000000000000000000140 /* HeronPhone in Frameworks */ = {isa = PBXBuildFile; productRef = 4E0000000000000000000141 /* HeronPhone */; };
+		/* HeronPhone in Frameworks */ /* HeronPhone */
 		4E0000000000000000000142 /* HeronShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 4E0000000000000000000143 /* HeronShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
@@ -202,7 +259,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				4E0000000000000000000140 /* HeronPhone in Frameworks */,
+				/* HeronPhone in Frameworks */
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -212,6 +269,7 @@
 		4E0000000000000000000007 = {
 			isa = PBXGroup;
 			children = (
+				5A4852450000000000000000,
 				4E0000000000000000000005 /* App */,
 				4E0000000000000000000148 /* Share */,
 				4E000000000000000000002A /* Notifications */,
@@ -390,7 +448,7 @@
 			);
 			name = HeronShare;
 			packageProductDependencies = (
-				4E0000000000000000000141 /* HeronPhone */,
+				/* HeronPhone */
 			);
 			productName = HeronShare;
 			productReference = 4E0000000000000000000143 /* HeronShare.appex */;
@@ -496,6 +554,22 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				5A4852450000000000000065,
+				5A4852450000000000000066,
+				5A4852450000000000000067,
+				5A4852450000000000000068,
+				5A4852450000000000000069,
+				5A485245000000000000006A,
+				5A485245000000000000006B,
+				5A485245000000000000006C,
+				5A485245000000000000006D,
+				5A485245000000000000006E,
+				5A485245000000000000006F,
+				5A4852450000000000000070,
+				5A4852450000000000000071,
+				5A4852450000000000000072,
+				5A4852450000000000000073,
+				5A4852450000000000000074,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -722,6 +796,7 @@
 				CODE_SIGN_ENTITLEMENTS = Share.entitlements;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Share-Info.plist";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) HERON_SHARE_EXTENSION";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(HERON_PHONE_ID).share";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -736,6 +811,7 @@
 				CODE_SIGN_ENTITLEMENTS = Share.entitlements;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Share-Info.plist";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) HERON_SHARE_EXTENSION";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(HERON_PHONE_ID).share";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -853,11 +929,8 @@
 			package = 4E0000000000000000000010 /* XCLocalSwiftPackageReference "../HeronPhone" */;
 			productName = HeronGlance;
 		};
-		4E0000000000000000000141 /* HeronPhone */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 4E0000000000000000000010 /* XCLocalSwiftPackageReference "../HeronPhone" */;
-			productName = HeronPhone;
-		};
+		/* HeronPhone */
+			/* XCLocalSwiftPackageReference "../HeronPhone" */
 /* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 4E000000000000000000000C /* Project object */;

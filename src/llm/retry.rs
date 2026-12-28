@@ -2,6 +2,16 @@
 
 use std::time::Duration;
 
+pub(super) fn model_client(timeout_secs: u64) -> crate::http_client::LazyClient {
+    crate::http_client::LazyClient::new(move || {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(20))
+            .timeout(Duration::from_secs(timeout_secs))
+            .user_agent(concat!("heron/", env!("CARGO_PKG_VERSION")))
+            .build()
+    })
+}
+
 /// Smallest reply allowance ever sent to a model.
 pub(super) const MIN_REPLY_TOKENS: u32 = 2048;
 /// Longest single event line accepted from a model server, and largest non-streamed reply.

@@ -83,7 +83,10 @@ struct NewBot: View {
                 } else {
                     PanelRow {
                         ForEach(starters) { one in
-                            Tile(name: one.title, isOn: false, size: CGSize(width: 96, height: 112)) { begin(one) } picture: { AvatarStill(look: look(of: one), framing: .full, pixels: 300) }
+                            Tile(name: one.title, isOn: false, size: CGSize(width: 96, height: 112)) { begin(one) } picture: {
+                                AvatarStill(look: look(of: one), framing: .full, pixels: 300)
+                                    .background(LinearGradient(colors: [Color(hex: 0xF6E8CC), Color(hex: 0xE8D3AE)], startPoint: .top, endPoint: .bottom))
+                            }
                         }
                     }
                 }
@@ -98,7 +101,8 @@ struct NewBot: View {
         PanelHead("Your new teammate", "Change anything you like.")
         HStack(alignment: .top, spacing: 14) {
             Button { draft?.look = .random() } label: {
-                AvatarStill(look: shown.look, framing: .full, pixels: 420).frame(width: 108, height: 126).background(Look.raised, in: .rect(cornerRadius: 22))
+                AvatarStill(look: shown.look, framing: .full, pixels: 420).frame(width: 108, height: 126)
+                    .background(LinearGradient(colors: [Color(hex: 0xF6E8CC), Color(hex: 0xE8D3AE)], startPoint: .top, endPoint: .bottom), in: .rect(cornerRadius: 22))
                     .overlay(alignment: .bottomTrailing) { Image(systemName: "dice").font(.footnote.weight(.semibold)).padding(8).background(Look.window, in: .circle).padding(5) }
             }
             .buttonStyle(.plain).accessibilityLabel("Another look")

@@ -2,94 +2,54 @@ import Foundation
 import Observation
 import HeronPlaces
 
-/// Co-working focus timer shared by the Office page. The daemon is used when a companion snapshot is already
-/// on this Mac; otherwise the session stays local, including in preview and offline.
 @MainActor
 @Observable
 public final class FocusSessionStore {
-    public private(set) var session = FocusSession()
+    private let timer: FocusClock
     public private(set) var note: String?
-    @ObservationIgnored private var ticking: Task<Void, Never>?
-    @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private let key = "focusSession"
 
-    public init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-        restore()
+    public convenience init(defaults: UserDefaults = .standard) {
+        let key = "focusSession"
+        let wire = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(FocusWire.self, from: $0) }
+        self.init(restoring: wire, now: { .now }, automatic: true) { snapshot in
+            if let data = try? JSONEncoder().encode(snapshot) { defaults.set(data, forKey: key) }
+        }
     }
 
+    init(restoring wire: FocusWire? = nil, now: @escaping () -> Date, automatic: Bool = false,
+         save: @escaping (FocusWire) -> Void) {
+        timer = FocusClock(now: now, automatic: automatic)
+        var saved = wire?.checkpoint
+        timer.onChange = { session, _ in
+            let next = session.wire
+            let checkpoint = next.checkpoint
+            guard saved != checkpoint else { return }
+            saved = checkpoint
+            save(next)
+        }
+        timer.hear(wire)
+    }
+
+    public var session: FocusSession { timer.session }
     public var cue: FocusCue { session.cue }
     public var clock: String { session.clock }
     public var phase: FocusPhase { session.phase }
-
-    public func start(duration: FocusDuration = .pomodoro) {
-        session.duration = duration
-        session.start()
-        note = nil
-        persist()
-        runClock()
-    }
-
-    public func pause() {
-        session.pause()
-        persist()
-    }
-
-    public func resume() {
-        session.resume()
-        persist()
-        runClock()
-    }
-
-    public func reset() {
-        ticking?.cancel()
-        ticking = nil
-        session.reset()
-        persist()
-    }
-
-    public func takeBreak() {
-        if session.phase == .idle { start() }
-        if session.phase == .focusing {
-            session.remaining = 0
-            session.tick()
-        }
-        persist()
-        runClock()
-    }
-
-    /// Takes a session the phone or another window wrote. A missing snapshot leaves the local one.
-    public func hear(_ wire: FocusWire?) {
-        guard let wire else { return }
-        session.apply(wire)
-        persist()
-        if session.phase == .focusing || session.phase == .breakTime { runClock() }
-    }
-
     public var wire: FocusWire { session.wire }
 
-    private func runClock() {
-        ticking?.cancel()
-        ticking = Task { [weak self] in
-            while let self, !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
-                guard !Task.isCancelled else { return }
-                self.session.tick()
-                self.persist()
-                if self.session.phase == .idle || self.session.phase == .paused || self.session.phase == .finished { return }
-            }
-        }
-    }
+    public func start(duration: FocusDuration = .pomodoro) { timer.start(duration: duration) }
+    public func pause() { timer.pause() }
+    public func resume() { timer.resume() }
+    public func reset() { timer.reset() }
+    public func takeBreak() { timer.takeBreak() }
+    public func hear(_ wire: FocusWire?) { timer.hear(wire) }
+    public func refresh() { timer.refresh() }
+}
 
-    private func persist() {
-        if let data = try? JSONEncoder().encode(session.wire) {
-            defaults.set(data, forKey: key)
-        }
-    }
-
-    private func restore() {
-        guard let data = defaults.data(forKey: key), let wire = try? JSONDecoder().decode(FocusWire.self, from: data) else { return }
-        session.apply(wire)
-        if session.phase == .focusing || session.phase == .breakTime { runClock() }
+private extension FocusWire {
+    var checkpoint: Self {
+        guard deadline != nil else { return self }
+        var copy = self
+        copy.remaining = 0
+        return copy
     }
 }

@@ -61,6 +61,7 @@ public final class AvatarCharacter {
     private var bones: [SCNNode] = []
     private var materials: [SCNMaterial] = [], bending: [SCNMaterial] = []
     private var motion: CharacterMotion?
+    private var companion: SceneCompanion?
     private var time: Float = 0
     private var grey = false
 
@@ -77,7 +78,7 @@ public final class AvatarCharacter {
         if let model {
             put(model)
         } else if now {
-            if let model = CharacterWorkshop.shared.model(look, light: light) { put(model) }
+            if let model = CompanionLibrary.now(look, light: light) { put(model) }
         } else {
             dress()
         }
@@ -87,10 +88,10 @@ public final class AvatarCharacter {
     public static func light(_ scene: SCNScene) { CharacterSurface.light(scene) }
 
     private func dress() {
-        if let model = CharacterWorkshop.shared.ready(look, light: light) { return put(model) }
+        if let model = CompanionLibrary.ready(look, light: light) { return put(model) }
         let look = look, light = light
         Task { [weak self] in
-            let made = await CharacterWorkshop.shared.made(look, light: light)
+            let made = await CompanionLibrary.made(look, light: light)
             // Another look may have been chosen meanwhile.
             guard let self, let made, self.look == look else { return }
             self.put(made)
@@ -98,12 +99,18 @@ public final class AvatarCharacter {
     }
 
     private func put(_ model: CharacterModel) {
+        let companion = model.style.flatMap { SceneCompanion(style: $0, look: look, film: film) }
+        if model.style != nil, companion == nil {
+            if let fallback = CharacterWorkshop.shared.model(look, light: light) { put(fallback) }
+            return
+        }
         let again = self.model != nil
         guard let motion = CharacterMotion(model) else { return }
         inner.childNodes.forEach { $0.removeFromParentNode() }
         self.model = model
         self.motion = motion
-        materials = []
+        self.companion = companion
+        materials = companion?.materials ?? []
         bending = []
         var named: [String: SCNNode] = [:]
         bones = model.bones.map { bone in
@@ -114,15 +121,17 @@ public final class AvatarCharacter {
             return node
         }
         // The stretch of a build is on the root, under the size the owner of `node` may give it.
+        companion?.attach(to: named)
         inner.simdScale = model.stretch * Self.tall
         for (part, shape) in zip(model.parts, CharacterShapes.of(model, look: look, light: light)) {
             guard let bone = named[part.bone], let own = shape.copy() as? SCNGeometry else { continue }
-            let bends = part.bone == "body", material = CharacterSurface.material(part.material, bends: bends, film: film, cuts: !light)
+            let bends = companion == nil && part.bone == "body", material = CharacterSurface.material(part.material, bends: bends, film: film, cuts: !light)
             if bends {
                 material.setValue(NSValue(scnVector4: SCNVector4(model.low, model.high, model.chest, 0)), forKey: "heronNeck")
                 bending.append(material)
             }
             materials.append(material)
+            if companion != nil && part.material == "glass" { material.transparency = 0.045 }
             own.materials = [material]
             let node = SCNNode(geometry: own)
             node.castsShadow = CharacterSurface.castsShadow(part.material)
@@ -162,6 +171,7 @@ public final class AvatarCharacter {
             node.simdScale = joint.size
             if node.isHidden == joint.seen { node.isHidden = !joint.seen }
         }
+        companion?.step()
         let b = motion.bend, bend = NSValue(scnVector4: SCNVector4(b.x, b.y, b.z, b.w))
         for material in bending { material.setValue(bend, forKey: "heronBend") }
         if grey != (pose == .away) {
@@ -185,7 +195,7 @@ private enum CharacterShapes {
     static func of(_ model: CharacterModel, look: AgentLook, light: Bool) -> [SCNGeometry] {
         var worn = look
         worn.desk = ""
-        let key = "\(worn)|\(light)" as NSString
+        let key = "\(worn)|\(light)|\(model.style?.key ?? "")" as NSString
         if let known = kept.object(forKey: key) as? [SCNGeometry] { return known }
         let made = model.parts.map { part in
             let sources = [source(part.places, .vertex, 3), source(part.facing, .normal, 3), source(part.spots, .texcoord, 2), source(part.paint, .color, 4)]

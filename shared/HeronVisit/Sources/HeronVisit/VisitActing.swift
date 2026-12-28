@@ -5,6 +5,7 @@ import simd
 /// 60 fps character acting: breath, blinks, eye darts, brows, lean-in, look-at, hop, springs, lip-sync.
 @MainActor
 public final class VisitActing {
+    private var companion: VisitCompanion?
     private weak var figure: Entity?
     private var trail = VisitTrail()
     private var time: Float = 0
@@ -20,9 +21,18 @@ public final class VisitActing {
 
     public init() {}
 
+    private weak var shadow: Entity?
+
+    public func place(_ figure: Entity, in visit: VisitPlace) {
+        figure.position = visit.kind == .office ? SIMD3(0.02, OfficeInterior.rugTop, 1.28) : SIMD3(0, 0, 0.35)
+        figure.orientation = simd_quatf(angle: visit.kind == .office ? 0.03 : -0.055, axis: SIMD3(0, 1, 0))
+        bind(figure)
+    }
+
     public func bind(_ figure: Entity) {
         self.figure = figure
         standY = figure.position.y
+        shadow = figure.findEntity(named: "contact-shadow")
         time = 0
     }
 
@@ -42,11 +52,54 @@ public final class VisitActing {
         curious = 1
     }
 
+    public func makeFigure(_ wardrobe: StageWardrobe) -> Entity {
+        let clean = StageWardrobe.clean(wardrobe)
+        companion = VisitCompanion(clean)
+        let root = companion?.root ?? RealityFigure.make(clean)
+        let targets = root.children.compactMap { child -> ShapeResource? in
+            guard child.name != "contact-shadow" else { return nil }
+            let box = child.visualBounds(relativeTo: root)
+            guard box.extents.min() > 0, box.extents.max().isFinite else { return nil }
+            return ShapeResource.generateBox(size: box.extents).offsetBy(translation: box.center)
+        }
+        if !targets.isEmpty {
+            let actors = CollisionGroup(rawValue: 1 << 2)
+            root.components.set(CollisionComponent(
+                shapes: targets, mode: .default, filter: CollisionFilter(group: actors, mask: actors)
+            ))
+        }
+        return root
+    }
+
+    public func isFigure(_ hit: Entity?) -> Bool {
+        guard let figure, figure.isEnabled else { return false }
+        var item = hit
+        while let current = item {
+            if current === figure { return true }
+            item = current.parent
+        }
+        return false
+    }
+
+    public func reduceMotion(_ enabled: Bool) {
+        still = enabled
+        guard enabled else { return }
+        companion?.reset()
+        hop = 0
+        hopVel = 0
+        eat = 0
+        curious = 0
+        look = .zero
+        shadow?.position.y = 0.004
+        figure?.position.y = standY
+        figure?.scale = SIMD3(repeating: 1)
+    }
+
     public func lookToward(_ point: SIMD2<Float>) {
         look = SIMD2(min(1, max(-1, point.x)), min(1, max(-1, point.y)))
     }
 
-    public func tick(dt: Float) {
+    public func tick(dt: Float, voice: Float? = nil) {
         guard let figure, !still else { return }
         let dt = min(max(dt, 0), 0.05)
         time += dt
@@ -59,7 +112,14 @@ public final class VisitActing {
         let breath: Float = 1 + sin(time * 2.1) * 0.018 + bounce
         figure.scale = SIMD3(1 / breath, breath, 1 / breath)
         figure.position.y = standY + max(0, hop) * 0.12 + max(0, bounce) * 0.4
+        shadow?.position.y = (standY + 0.004 - figure.position.y) / breath
 
+        if let companion, companion.root === figure {
+            companion.animate(time: time, dt: dt, gazeTarget: look, typing: typing,
+                              speech: voice ?? VisitVoice.amplitude, eat: eat, curious: curious, hop: hop)
+            return
+        }
+        if let voice { VisitVoice.setVoiceAmplitude(voice) }
         let headYaw: Float = look.x * 0.35 + (typing ? 0.08 : 0)
         let lean: Float = typing ? 0.12 : 0
         let tilt: Float = curious * 0.22

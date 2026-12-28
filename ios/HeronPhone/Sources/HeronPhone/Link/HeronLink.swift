@@ -1,11 +1,15 @@
 import Foundation
+import OSLog
+#if !HERON_SHARE_EXTENSION
 import HeronAvatar
 import HeronInspector
 import HeronPlaces
 
 /// Everything the phone asks of a computer.
+#endif
 public protocol HeronLink: Sendable {
     func hello() async throws -> Hello
+    #if !HERON_SHARE_EXTENSION
     func today() async throws -> Today
     func workers() async throws -> [Worker]
     func conversations() async throws -> [Conversation]
@@ -71,8 +75,10 @@ public protocol HeronLink: Sendable {
     /// Say something to an agent on a call. The first event says who took it, the rest is the answer.
     func say(_ said: Said) async throws -> AsyncThrowingStream<HeronEvent, Error>
     /// Send a message and return the conversation it went to.
+    #endif
     func send(_ message: Outgoing) async throws -> String
     /// Start a job at a place, as a conversation of its own.
+    #if !HERON_SHARE_EXTENSION
     func start(_ job: PlaceJob) async throws
     func stop(_ session: String) async throws
     /// What Heron made and keeps, the last changed first.
@@ -116,16 +122,20 @@ public protocol HeronLink: Sendable {
     /// Say how to keep this phone's Lock Screen card up to date, or with nil that there is none.
     func follow(card: CardAddress?) async throws
     /// The app goes out of sight: let go of what costs something to keep.
+    #endif
     func rest() async
     /// Answer what an agent asked of this phone.
+    #if !HERON_SHARE_EXTENSION
     func report(_ answer: PhoneAnswer) async throws
     /// Everything that happens on the computer from now on, or after `since`. It ends with an error
     /// when the computer can't be reached any more.
     func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error>
+    #endif
 }
 
 public extension HeronLink {
     func rest() async {}
+    #if !HERON_SHARE_EXTENSION
     func ringing() async throws -> Ringing? { nil }
     func endRing(_ id: String, _ how: Ringing.End) async throws -> Opening { throw LinkError.refused("This call is already over.") }
     func jobs() async throws -> Jobs { throw LinkError.tooOld }
@@ -154,9 +164,17 @@ public extension HeronLink {
     func keepVisit(_ record: VisitRecord) async throws -> VisitRecord { throw LinkError.tooOld }
     func feed(_ treat: VisitTreat, at: Double) async throws -> VisitRecord { throw LinkError.tooOld }
     func start(_ job: PlaceJob) async throws { _ = try await send(Outgoing(job.words, agent: job.agent == "heron" ? nil : job.agent)) }
+    #endif
 }
 
 public enum LinkError: LocalizedError, Equatable {
+    static func describe(_ error: Error) -> String {
+        if let words = (error as? LocalizedError)?.errorDescription { return words }
+        let what = error as NSError
+        Logger(subsystem: "app.heron.phone", category: "problem").error("\(what.domain, privacy: .public) \(what.code)")
+        return "Something went wrong. Try again."
+    }
+
     case unreachable
     /// The only way in from here is the relay, which carries nothing more before this moment.
     case relayFull(until: Date)
@@ -214,6 +232,7 @@ public actor ComputerLink: HeronLink {
     private struct Refusal: Decodable { var error: String? }
 
     /// Trade the scanned code for a key of this phone's own.
+    #if !HERON_SHARE_EXTENSION
     public static func pair(_ link: PairLink, phoneName: String) async throws -> Computer {
         let session = session(link.fingerprint)
         defer { session.finishTasksAndInvalidate() }
@@ -229,6 +248,7 @@ public actor ComputerLink: HeronLink {
 
     // MARK: Requests
 
+    #endif
     static func request(_ address: Address, _ path: String, query: [URLQueryItem] = [], method: String? = nil, key: String, body: Data? = nil) -> URLRequest {
         var parts = URLComponents()
         parts.path = "/api" + path
@@ -236,6 +256,7 @@ public actor ComputerLink: HeronLink {
         return request(address, parts, method: method, key: key, body: body)
     }
 
+    #if !HERON_SHARE_EXTENSION
     static func request(_ address: Address, debugger: DebuggerRequest, key: String) -> URLRequest {
         let wire = debugger.wire
         var parts = URLComponents()
@@ -248,6 +269,7 @@ public actor ComputerLink: HeronLink {
         return request(address, parts, method: wire.method, key: key, body: debugger.body)
     }
 
+    #endif
     private static func request(_ address: Address, _ target: URLComponents, method: String?, key: String, body: Data?) -> URLRequest {
         var parts = target
         (parts.scheme, parts.host, parts.port) = ("https", address.host, address.port)
@@ -348,6 +370,7 @@ public actor ComputerLink: HeronLink {
         }
     }
 
+    #if !HERON_SHARE_EXTENSION
     public func debugger(_ request: DebuggerRequest) async throws -> Data {
         func send() async throws -> Data {
             let urlRequest = Self.request(try await address(), debugger: request, key: computer.key)
@@ -364,6 +387,7 @@ public actor ComputerLink: HeronLink {
         _ = try await Self.fetch(Self.request(try await address(), path, method: "DELETE", key: computer.key), session)
     }
 
+    #endif
     func get<T: Decodable>(_ type: T.Type, _ path: String) async throws -> T { try Wire.decode(type, try await call(path)) }
 
     private struct Message: Encodable {
@@ -374,6 +398,7 @@ public actor ComputerLink: HeronLink {
     // MARK: HeronLink
 
     public func hello() async throws -> Hello { try await get(Hello.self, "/phone") }
+    #if !HERON_SHARE_EXTENSION
     public func today() async throws -> Today { try await get(Today.self, "/today") }
     public func workers() async throws -> [Worker] { try await get(Office.self, "/office").agents }
     public func conversations() async throws -> [Conversation] { try await get([Conversation].self, "/sessions") }
@@ -400,6 +425,7 @@ public actor ComputerLink: HeronLink {
     }
 
     /// A computer that doesn't know the mark would take words from outside for the owner's own.
+    #endif
     private func checkMark() async throws {
         if try await hello().marksOutside != true { throw LinkError.refused("Update Heron on your computer to start this job. It was written after Heron read something from outside, and this version can't mark that.") }
     }
@@ -428,6 +454,7 @@ public actor ComputerLink: HeronLink {
         throw LinkError.unreachable
     }
 
+    #if !HERON_SHARE_EXTENSION
     private struct NewKey: Encodable { var `public`: Data; var proof: Data; var salted = true }
     private struct Offered: Decodable { var salt: Data? }
 
@@ -601,6 +628,7 @@ public actor ComputerLink: HeronLink {
         }
     }
 
+    #endif
     private func forgetAddress() { good = nil }
 
     public func rest() {
@@ -634,6 +662,7 @@ public actor ComputerLink: HeronLink {
 
 // MARK: Jobs, quiet hours and rules
 
+#if !HERON_SHARE_EXTENSION
 extension ComputerLink {
     private struct Hours: Encodable { var from: String?; var to: String? }
 
@@ -711,3 +740,4 @@ extension ComputerLink {
         try EvolutionStudioWire.scorecards(try await call(PhoneEvolutionRead.scorecards.rawValue))
     }
 }
+#endif

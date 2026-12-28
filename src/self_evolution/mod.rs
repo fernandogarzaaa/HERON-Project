@@ -321,3 +321,6 @@ pub fn rollback_revision(store: &Store, cfg: &Config, id: &str) -> Result<SkillR
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod proposal_reads;

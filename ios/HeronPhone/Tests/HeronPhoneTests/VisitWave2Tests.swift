@@ -120,6 +120,41 @@ final class VisitWave2Tests: XCTestCase {
         XCTAssertEqual(AgentLook.bodies.filter { $0 != "heron" }.count, 10)
     }
 
+    func testOnlyLiveAnimatedVisitFramesReadSpeech() {
+        var reads = 0
+        func sample() -> Float {
+            reads += 1
+            return 1
+        }
+
+        var mouth = LipSyncSmoother()
+        func frames(_ count: Int, live: Bool, animated: Bool) {
+            for _ in 0..<count {
+                let level = VisitSpeechPoll.amplitude(callIsOn: live, visitUsesReality: animated, level: sample())
+                mouth.step(level: level, dt: 1 / 60)
+            }
+        }
+
+        frames(60, live: false, animated: true)
+        frames(60, live: true, animated: false)
+        XCTAssertEqual(reads, 0)
+        XCTAssertEqual(mouth.open, 0)
+
+        frames(30, live: true, animated: true)
+        XCTAssertEqual(reads, 30)
+        XCTAssertGreaterThan(mouth.open, 0.7)
+        frames(60, live: true, animated: false)
+        XCTAssertEqual(reads, 30)
+        XCTAssertLessThan(mouth.open, 0.15)
+
+        frames(30, live: true, animated: true)
+        XCTAssertEqual(reads, 60)
+        XCTAssertGreaterThan(mouth.open, 0.7)
+        frames(60, live: false, animated: true)
+        XCTAssertEqual(reads, 60)
+        XCTAssertLessThan(mouth.open, 0.15)
+    }
+
     func testWingSpringTrailsAndSettles() {
         var trail = VisitTrail()
         for _ in 0..<30 { trail.step(headYaw: 0.5, hop: 0.3, dt: 1 / 60) }

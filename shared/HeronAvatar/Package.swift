@@ -12,7 +12,7 @@ let package = Package(
         .library(name: "HeronAvatar", targets: ["HeronAvatar"]),
     ],
     targets: [
-        .target(name: "HeronAvatar"),
+        .target(name: "HeronAvatar", resources: [.copy("Companions")]),
         .testTarget(name: "HeronAvatarTests", dependencies: ["HeronAvatar"]),
     ]
 )

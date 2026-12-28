@@ -19,7 +19,7 @@ public enum RealityFigure {
         root.name = "heron"
         let heronBody = wardrobe.look.body == "heron" || wardrobe.look.body.isEmpty
         if heronBody {
-            if let loaded = load("heron_dreamworks.usdz"), hasMesh(loaded) {
+            if let loaded = load("heron_dreamworks.usdz") {
                 loaded.name = "heron_dreamworks"
                 paint(loaded, wardrobe: wardrobe)
                 root.addChild(loaded)
@@ -96,14 +96,28 @@ public enum RealityFigure {
         }
     }
 
+    private static let prototypes: NSCache<NSString, Entity> = {
+        let cache = NSCache<NSString, Entity>()
+        cache.countLimit = 12
+        return cache
+    }()
+
     static func load(_ file: String) -> Entity? {
-        guard let url = VisitAssets.url(file) else {
+        prototype(file)?.clone(recursive: true)
+    }
+
+    private static func prototype(_ file: String) -> Entity? {
+        let key = file as NSString
+        if let model = prototypes.object(forKey: key) { return model }
+        guard VisitAssets.required.contains(file), let url = VisitAssets.url(file) else {
             log.error("Missing visit asset \(file, privacy: .public)")
             return nil
         }
         do {
             let entity = try Entity.load(contentsOf: url)
+            guard hasMesh(entity) else { return nil }
             restoreMeterScale(entity)
+            prototypes.setObject(entity, forKey: key)
             return entity
         } catch {
             log.error("Entity.load failed for \(file, privacy: .public): \(error.localizedDescription, privacy: .public)")
@@ -189,14 +203,17 @@ public enum RealityFigure {
     }
 
     private static func apply(_ finish: PBRFinish, to material: inout PhysicallyBasedMaterial, plumage: Bool) {
-        material.roughness = .init(floatLiteral: finish.roughness)
+        material.roughness = .init(floatLiteral: plumage ? finish.plumageRoughness : finish.roughness)
         material.metallic = .init(floatLiteral: finish.metallic)
-        material.clearcoat = .init(floatLiteral: finish.clearcoat)
+        material.clearcoat = .init(floatLiteral: plumage ? min(finish.clearcoat, 0.18) : finish.clearcoat)
         material.clearcoatRoughness = .init(floatLiteral: finish.clearcoatRoughness)
         material.specular = .init(floatLiteral: finish.specular)
         if plumage {
             material.emissiveColor = .init(color: OfficeColor(0xF0C43A).platformColor)
             material.emissiveIntensity = finish.rim * 0.12 + finish.subsurface * 0.08
+            if #available(iOS 18.0, macOS 15.0, *) {
+                material.sheen = .init(tint: OfficeColor(0xF0D7A0).platformColor)
+            }
         }
         if finish == .glass, plumage {
             material.blending = .transparent(opacity: .init(floatLiteral: finish.figureOpacity))
@@ -218,19 +235,17 @@ public enum RealityFigure {
         return entity.children.contains { hasMesh($0) }
     }
 
-    private static func contactShadow() -> ModelEntity {
-        var material = PhysicallyBasedMaterial()
-        material.roughness = 1.0
-        material.metallic = 0.0
-        material.opacityThreshold = nil
-        if let url = VisitAssets.url("contact_shadow.png"), let texture = try? TextureResource.load(contentsOf: url) {
-            material.baseColor = .init(tint: .white, texture: .init(texture))
-            material.blending = .transparent(opacity: .init(scale: 1, texture: .init(texture)))
+    static func contactShadow(width: Float = 0.78, depth: Float = 0.50) -> ModelEntity {
+        var material = UnlitMaterial()
+        if let texture = VisitAssets.texture("contact_shadow.png") {
+            // Use the gradient in the alpha channel once. The ground must never reflect a light.
+            material.color = .init(tint: .white, texture: .init(texture))
+            material.blending = .transparent(opacity: 0.96)
         } else {
-            material.baseColor = .init(tint: Self.hatTint(white: 0.12, alpha: 0.28))
+            material.color = .init(tint: Self.hatTint(white: 0.12, alpha: 0.28))
             material.blending = .transparent(opacity: 0.28)
         }
-        let shadow = ModelEntity(mesh: .generatePlane(width: 0.72, depth: 0.46), materials: [material])
+        let shadow = ModelEntity(mesh: .generatePlane(width: width, depth: depth), materials: [material])
         shadow.position.y = 0.004
         shadow.name = "contact-shadow"
         return shadow
@@ -306,7 +321,7 @@ public enum RealityFigure {
 
     private static func knit(_ finish: PBRFinish) -> PhysicallyBasedMaterial {
         var material = finishedSolid(OfficeColor(0x2E8480), finish)
-        if let url = VisitAssets.url("rug_weave_albedo.jpg"), let texture = try? TextureResource.load(contentsOf: url) {
+        if let texture = VisitAssets.texture("rug_weave_albedo.jpg") {
             material.baseColor = .init(tint: OfficeColor(0x2E8480).platformColor, texture: .init(texture))
         }
         return material

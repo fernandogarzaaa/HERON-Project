@@ -40,7 +40,11 @@ final class LakeWorld {
 
     /// Says when the camera is on its way, for the views that must keep up with it. It changes only at both ends of a move.
     @Observable
-    final class Pace { fileprivate(set) var isMoving = false }
+    final class Pace {
+        fileprivate(set) var isMoving = false
+        fileprivate(set) var here: [String] = []
+        fileprivate(set) var afloat: [String] = []
+    }
 
     private struct Mate {
         var bot: LakeBot
@@ -290,10 +294,10 @@ final class LakeWorld {
 
     private func light() {
         let (color, strength, behind, room): (UInt32, Float, UInt32, CGFloat) = switch sky {
-        case .dawn: (0xFFD9C2, 2.4, 0xA9CCFF, 0.60)
-        case .day: (0xFFF3E0, 2.8, 0xBFE0FF, 0.72)
-        case .dusk: (0xFFB48A, 2.5, 0x8FA8E8, 0.50)
-        case .night: (0xBFD6FF, 1.5, 0x7FB0FF, 0.34)
+        case .dawn: (0xFFD9C2, 2.4, 0xFFD089, 0.64)
+        case .day: (0xFFF3E0, 2.8, 0xFFE0A8, 0.76)
+        case .dusk: (0xFFB48A, 2.5, 0xFFC078, 0.54)
+        case .night: (0xC9D6F2, 1.5, 0xFFD089, 0.38)
         }
         key.color = OfficeColor(color).platformColor
         key.intensity = CGFloat(strength / .pi * 1000)
@@ -356,16 +360,20 @@ final class LakeWorld {
                 warm?(mate.home)
             }
         }
+        let ids = mates.map(\.bot.id)
+        if pace.here != ids { pace.here = ids }
     }
 
     /// The pages the owner keeps, as paper boats.
     func float(_ pages: [LakeBoat]) {
         for at in boats.show(pages, night: sky == .night) { ring(at.x, at.y, 0.7, life: 1.6) }
+        let names = boats.here.map(\.name)
+        if pace.afloat != names { pace.afloat = names }
         isStale = true
     }
 
     /// The boats on the water, by name.
-    var afloat: [String] { boats.here.map(\.name) }
+    var afloat: [String] { pace.afloat }
 
     private func home(_ slot: Int, night: Bool) -> SCNNode {
         let spot = slots[slot], home = LakeProps.home(spot.home, in: place.scene, night: night)
@@ -424,7 +432,7 @@ final class LakeWorld {
     }
 
     /// Who stands on the lake.
-    var here: [String] { mates.map(\.bot.id) }
+    var here: [String] { pace.here }
 
     private func body(_ id: String) -> LakeCharacter { mates.first { $0.bot.id == id }?.body ?? heron }
 

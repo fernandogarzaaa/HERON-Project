@@ -1,4 +1,7 @@
 import Foundation
+#if (os(iOS) || os(macOS)) && canImport(RealityKit)
+import RealityKit
+#endif
 
 /// Bundled visit-stage USDZ, HDRI, and PBR maps. Paths stay exact because Package.swift copies `Resources/Assets3D`.
 public enum VisitAssets {
@@ -67,3 +70,25 @@ public enum VisitAssets {
         return try? Data(contentsOf: url)
     }
 }
+
+#if (os(iOS) || os(macOS)) && canImport(RealityKit)
+@MainActor
+extension VisitAssets {
+    private static let textures: NSCache<NSString, TextureResource> = {
+        let cache = NSCache<NSString, TextureResource>()
+        cache.countLimit = 16
+        let maxTexels = 16 * 1024 * 1024
+        cache.totalCostLimit = maxTexels
+        return cache
+    }()
+
+    static func texture(_ file: String) -> TextureResource? {
+        let key = file as NSString
+        if let texture = textures.object(forKey: key) { return texture }
+        guard required.contains(file), let url = url(file),
+              let texture = try? TextureResource.load(contentsOf: url) else { return nil }
+        textures.setObject(texture, forKey: key, cost: texture.width * texture.height)
+        return texture
+    }
+}
+#endif

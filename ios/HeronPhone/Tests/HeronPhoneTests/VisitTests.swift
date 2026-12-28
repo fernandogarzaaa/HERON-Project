@@ -117,7 +117,7 @@ final class VisitTests: XCTestCase {
         XCTAssertTrue(VisitMetal.source.contains("heronAnodizedAluminum"))
         XCTAssertTrue(VisitMetal.source.contains("heronContactShadow"))
         XCTAssertTrue(VisitMetal.source.contains("heronVisitPost"))
-        XCTAssertTrue(VisitMetal.source.contains("heronACES"))
+        XCTAssertTrue(VisitMetal.source.contains("heronShoulder"))
     }
 
     func testVisitAssetsLoadFromTheBundle() throws {
@@ -263,9 +263,9 @@ final class VisitTests: XCTestCase {
             let figure = RealityFigure.make(StageWardrobe(look: look, finish: finish))
             RealityFigure.paint(figure, wardrobe: StageWardrobe(look: look, finish: finish))
             let sample = try XCTUnwrap(plumagePBR(figure), finish.rawValue)
-            XCTAssertEqual(sample.roughness, finish.roughness, accuracy: 0.03, finish.rawValue)
+            XCTAssertEqual(sample.roughness, finish.plumageRoughness, accuracy: 0.03, finish.rawValue)
             XCTAssertEqual(sample.metallic, finish.metallic, accuracy: 0.03, finish.rawValue)
-            XCTAssertEqual(sample.clearcoat, finish.clearcoat, accuracy: 0.03, finish.rawValue)
+            XCTAssertEqual(sample.clearcoat, min(finish.clearcoat, 0.18), accuracy: 0.03, finish.rawValue)
             signatures.append("\(sample.roughness)-\(sample.metallic)-\(sample.clearcoat)")
         }
         XCTAssertEqual(Set(signatures).count, PBRFinish.allCases.count)
@@ -281,7 +281,7 @@ final class VisitTests: XCTestCase {
 
     private func plumagePBR(_ entity: Entity) -> FigurePBR? {
         let name = entity.name.lowercased()
-        let skip = name.contains("eye") || name.contains("pupil") || name.contains("iris") || name.contains("catchlight") || name == "contact-shadow"
+        let skip = ["eye", "pupil", "iris", "catchlight", "scarf", "strap", "buckle", "hat", "beak", "foot", "leg", "contact-shadow"].contains { name.contains($0) }
         if !skip, let model = entity.components[ModelComponent.self] {
             for material in model.materials {
                 if let pbr = material as? PhysicallyBasedMaterial {

@@ -32,7 +32,7 @@ public enum AvatarPicture {
         if let known = ready(look: look, mood: mood, framing: framing, pixels: pixels) { return known }
         guard canDraw else { return nil }
         let light = isLight(side(pixels))
-        guard let model = await CharacterWorkshop.shared.made(look, light: light), !Task.isCancelled else { return nil }
+        guard let model = await CompanionLibrary.made(look, light: light), !Task.isCancelled else { return nil }
         return draw(look: look, mood: mood, framing: framing, pixels: pixels, model: model)
     }
 

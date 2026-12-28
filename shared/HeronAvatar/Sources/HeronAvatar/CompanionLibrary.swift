@@ -1,0 +1,83 @@
+import SceneKit
+
+@MainActor
+enum CompanionLibrary {
+    private static var templates = [URL: SCNNode]()
+    private static var loading = [URL: Task<Void, Never>]()
+
+    static func now(_ look: AgentLook, light: Bool) -> CharacterModel? {
+        for url in resources(look) where templates[url] == nil {
+            store(try? SCNScene(url: url, options: [.convertToYUp: true]), at: url)
+        }
+        return CharacterWorkshop.shared.model(look, light: light, style: style(look))
+    }
+
+    static func ready(_ look: AgentLook, light: Bool) -> CharacterModel? {
+        guard resources(look).allSatisfy({ templates[$0] != nil }) else { return nil }
+        return CharacterWorkshop.shared.ready(look, light: light, style: style(look))
+    }
+
+    static func made(_ look: AgentLook, light: Bool) async -> CharacterModel? {
+        for url in resources(look) where templates[url] == nil {
+            guard !Task.isCancelled else { return nil }
+            if let active = loading[url] {
+                await active.value
+                continue
+            }
+            let loaded: @MainActor @Sendable (sending SCNScene?) -> Void = { scene in
+                store(scene, at: url)
+                loading[url] = nil
+            }
+            let job = Task.detached(priority: .userInitiated) {
+                let scene = try? SCNScene(url: url, options: [.convertToYUp: true])
+                await loaded(scene)
+            }
+            loading[url] = job
+            await job.value
+        }
+        guard !Task.isCancelled else { return nil }
+        return await CharacterWorkshop.shared.made(look, light: light, style: style(look))
+    }
+
+    private static func resources(_ look: AgentLook) -> [URL] {
+        guard let body = CompanionBody(rawValue: look.body), let url = body.url else { return [] }
+        return [url] + CompanionAccessory.selected(by: look).compactMap { body.url(for: $0) }
+    }
+
+    private static func style(_ look: AgentLook) -> CompanionStyle? {
+        guard let body = CompanionBody(rawValue: look.body), let url = body.url, templates[url] != nil else { return nil }
+        var top: Float = 0, radius: Float = 0
+        let pieces = CompanionAccessory.selected(by: look).filter { piece in
+            guard let asset = body.url(for: piece), let item = templates[asset] else { return false }
+            let box = item.boundingBox
+            top = max(top, Float(box.max.y))
+            radius = max(radius, abs(Float(box.max.x)), abs(Float(box.min.x)))
+            return true
+        }
+        return CompanionStyle(body: body, accessories: pieces, accessoryTop: top, accessoryRadius: radius)
+    }
+
+    private static func store(_ scene: SCNScene?, at url: URL) {
+        guard let root = scene?.rootNode, templates[url] == nil,
+              !root.childNodes(passingTest: { node, _ in node.geometry != nil }).isEmpty else { return }
+        templates[url] = root
+    }
+
+    static func skin(for body: CompanionBody) -> CompanionSkin? {
+        guard let url = body.url, let source = templates[url] else { return nil }
+        return CompanionSkin(template: source, pivots: body.binding.pivots)
+    }
+
+    static func accessory(_ piece: CompanionAccessory, for body: CompanionBody) -> SCNNode? {
+        guard let url = body.url(for: piece), let source = templates[url] else { return nil }
+        let clone = source.clone()
+        for node in clone.childNodes(passingTest: { node, _ in node.geometry != nil }) {
+            guard node.skinner == nil, let copy = node.geometry?.copy() as? SCNGeometry else { return nil }
+            let materials = copy.materials.compactMap { $0.copy() as? SCNMaterial }
+            guard !materials.isEmpty, materials.count == copy.materials.count else { return nil }
+            copy.materials = materials
+            node.geometry = copy
+        }
+        return clone
+    }
+}

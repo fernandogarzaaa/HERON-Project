@@ -1,0 +1,100 @@
+import SceneKit
+import simd
+
+@MainActor
+final class SceneCompanion {
+    let materials: [SCNMaterial]
+    let root: SCNNode
+    private let style: CompanionStyle
+    private let skin: CompanionSkin
+    private let binding: CompanionBinding
+    private let rest: [String: simd_float4x4]
+    private let cover: Bool
+    private var sources = [String: SCNNode]()
+
+    init?(style: CompanionStyle, look: AgentLook, film: Bool) {
+        guard let skin = CompanionLibrary.skin(for: style.body),
+              let geometry = skin.mesh.geometry else { return nil }
+        self.skin = skin
+        self.style = style
+        binding = style.body.binding
+        rest = skin.joints.mapValues(\.simdTransform)
+        cover = !style.accessories.contains(.cowboy)
+            && ["cap", "beanie", "tophat", "wizard", "cowboy", "hardhat", "chef", "graduate", "santa"].contains(look.hat)
+        let palette = CompanionPalette(body: style.body, look: look, film: film)
+        var paints = geometry.materials
+        for paint in paints { palette.apply(to: paint) }
+        for accessory in style.accessories {
+            guard let mount = skin.joints[accessory.joint],
+                  let item = CompanionLibrary.accessory(accessory, for: style.body) else { return nil }
+            let holder = SCNNode()
+            holder.simdTransform = mount.simdConvertTransform(matrix_identity_float4x4, from: skin.root)
+            holder.addChildNode(item)
+            mount.addChildNode(holder)
+            for node in item.childNodes(passingTest: { node, _ in node.geometry != nil }) {
+                for paint in node.geometry?.materials ?? [] {
+                    palette.apply(to: paint, accessory: accessory)
+                    paints.append(paint)
+                }
+            }
+        }
+        materials = paints
+        root = SCNNode()
+        root.simdScale = SIMD3(repeating: style.height)
+        root.simdPosition = style.position(.zero)
+        root.addChildNode(skin.root)
+    }
+
+    func attach(to nodes: [String: SCNNode]) {
+        sources = nodes
+        nodes["root"]?.addChildNode(root)
+    }
+
+    func step() {
+        guard let head = sources["head"], let jaw = sources["jaw"],
+              let lid = sources["lidL"], let eye = sources["eyeL"] else { return }
+        var pose = CompanionPose()
+        let origin = style.position(binding.head)
+        pose.head = head.simdOrientation
+        pose.headOffset = (head.simdPosition - origin) / style.height
+        pose.mouth = jaw.simdOrientation.angle / 0.36
+        let closed = lid.simdOrientation
+        pose.blink = (2 * atan2(closed.imag.x, closed.real) + 0.52) / 1.68
+        let forward = eye.simdOrientation.act([0, 0, 1])
+        pose.gaze = [atan2(forward.x, forward.z) / binding.gazeYaw,
+                     asin(min(1, max(-1, forward.y))) / -binding.gazePitch]
+        let ears = (sources["ears"]?.simdOrientation.imag.x ?? 0) * 2
+        pose.brim = ears * 0.48
+        pose.tuckBrim = cover
+        pose.brow = pose.mouth - pose.blink - ears
+        pose.left = limb("L", sign: -1)
+        pose.right = limb("R", sign: 1)
+        for (name, node) in skin.joints where name != "body" {
+            guard let bind = rest[name] else { continue }
+            let delta = pose.delta(for: name, body: style.body)
+            node.simdTransform = bind * delta
+            if name == "head" {
+                head.simdOrientation = simd_quatf(delta)
+                let offset = delta.columns.3
+                head.simdPosition = origin + SIMD3(offset.x, offset.y, offset.z) * style.height
+            }
+        }
+    }
+
+    private func limb(_ side: String, sign: Float) -> CompanionPose.Side {
+        var result = CompanionPose.Side()
+        if let arm = sources["arm" + side] {
+            let turn = arm.simdOrientation.imag
+            let restRoll: Float = style.body == .heron ? 0.065 : 0.080
+            result.reach = (turn.x + 0.025) * 1.6
+            result.raise = (sign * turn.z - restRoll) * 1.30
+            result.twist = turn.y / 0.041
+            if style.body == .heron { result.raise += max(0, -result.reach) * 0.33 }
+        }
+        if let leg = sources["leg" + side] {
+            result.stride = leg.simdOrientation.imag.x * 3.25
+            result.lift = leg.simdPosition.y / style.height
+        }
+        return result
+    }
+}

@@ -2,7 +2,9 @@
 
 use super::RunTrace;
 use crate::store::Store;
-use anyhow::Result;
+use anyhow::{anyhow, Result};
+use serde::{de::IgnoredAny, Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 const KEEP: usize = 200;
 const INDEX: &str = "traces:order";
@@ -22,8 +24,41 @@ pub fn save(store: &Store, rec: &RunTrace) -> Result<()> {
     store.kv_set(&rec_key(&rec.id), &serde_json::to_string(rec)?)
 }
 
-pub fn list_ids(store: &Store) -> Vec<String> {
-    store.kv_get(INDEX).and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+#[derive(Deserialize, Serialize)]
+struct RunSummary {
+    id: String,
+    session_id: String,
+    title: String,
+    status: String,
+    verification: Option<String>,
+    started_ms: i64,
+    ended_ms: Option<i64>,
+    input_tokens: u64,
+    output_tokens: u64,
+    span_count: usize,
+    step_count: usize,
+    otel_trace_id: String,
+    #[serde(rename = "spans", deserialize_with = "skip_array", skip_serializing)]
+    _spans: IgnoredAny,
+    #[serde(rename = "steps", deserialize_with = "skip_array", skip_serializing)]
+    _steps: IgnoredAny,
+}
+
+fn skip_array<'de, D: Deserializer<'de>>(de: D) -> Result<IgnoredAny, D::Error> {
+    de.deserialize_seq(IgnoredAny)
+}
+
+pub fn list(store: &Store) -> Result<Vec<Value>> {
+    let Some(index) = store.kv_read(INDEX)? else { return Ok(Vec::new()) };
+    // The inspector displays these errors. A JSON type error can quote the stored value.
+    let ids: Vec<String> = serde_json::from_str(&index).map_err(|_| anyhow!("Could not read the run list."))?;
+    let mut rows = Vec::with_capacity(ids.len());
+    for id in ids {
+        let Some(text) = store.kv_read(&rec_key(&id))? else { continue };
+        let summary: RunSummary = serde_json::from_str(&text).map_err(|_| anyhow!("Could not read a recorded run."))?;
+        rows.push(serde_json::to_value(summary)?);
+    }
+    Ok(rows)
 }
 
 pub fn begin(store: &Store, rec: &RunTrace) -> Result<()> {

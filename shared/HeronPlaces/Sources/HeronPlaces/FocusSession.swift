@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 /// What a co-working focus session is doing.
 public enum FocusPhase: String, Equatable, Sendable, Codable, CaseIterable {
@@ -33,7 +34,7 @@ public struct FocusCue: Equatable, Sendable {
     }
 }
 
-/// Start, pause, resume and reset a shared Mac ↔ iOS focus session. Time is injected so tests do not wait.
+/// The display rounds up to whole seconds. The deadline stays fixed between ticks.
 public struct FocusSession: Equatable, Sendable, Codable {
     public var duration: FocusDuration
     public var phase: FocusPhase
@@ -42,6 +43,7 @@ public struct FocusSession: Equatable, Sendable, Codable {
     public var pausedAt: Date?
     /// The phase that pause left, so resume returns to work or to the break.
     public var pausedFrom: FocusPhase?
+    public private(set) var deadline: Date?
 
     public init(duration: FocusDuration = .pomodoro) {
         self.duration = duration
@@ -73,13 +75,16 @@ public struct FocusSession: Equatable, Sendable, Codable {
         startedAt = now
         pausedAt = nil
         pausedFrom = nil
+        deadline = now.addingTimeInterval(Double(remaining))
     }
 
     public mutating func pause(at now: Date = .now) {
+        advance(to: now)
         guard phase == .focusing || phase == .breakTime else { return }
         pausedFrom = phase
         phase = .paused
         pausedAt = now
+        deadline = nil
     }
 
     public mutating func resume(at now: Date = .now) {
@@ -88,57 +93,148 @@ public struct FocusSession: Equatable, Sendable, Codable {
         pausedAt = nil
         pausedFrom = nil
         startedAt = startedAt ?? now
+        deadline = now.addingTimeInterval(Double(remaining))
     }
 
     public mutating func reset() {
-        phase = .idle
-        remaining = duration.workSeconds
-        startedAt = nil
-        pausedAt = nil
-        pausedFrom = nil
+        self = FocusSession(duration: duration)
     }
 
-    /// Counts one second. Work runs into a break, and a finished break returns to idle.
-    public mutating func tick() {
-        switch phase {
-        case .idle, .paused, .finished:
-            return
-        case .focusing:
-            remaining -= 1
-            if remaining <= 0 {
-                remaining = duration.breakSeconds
-                phase = .breakTime
-            }
-        case .breakTime:
-            remaining -= 1
-            if remaining <= 0 {
-                remaining = 0
-                phase = .finished
-            }
+    public mutating func takeBreak(at now: Date = .now) {
+        advance(to: now)
+        if phase == .idle { start(at: now) }
+        guard phase == .focusing else { return }
+        phase = .breakTime
+        remaining = duration.breakSeconds
+        deadline = now.addingTimeInterval(Double(remaining))
+    }
+
+    /// A late wake may span both phases. The break starts when work ended, even during sleep.
+    public mutating func advance(to now: Date) {
+        guard phase == .focusing || phase == .breakTime else { return }
+        var end = deadline ?? now.addingTimeInterval(Double(remaining))
+        if phase == .focusing, end <= now {
+            phase = .breakTime
+            remaining = duration.breakSeconds
+            end = end.addingTimeInterval(Double(remaining))
+        }
+        if end <= now {
+            phase = .finished
+            remaining = 0
+            deadline = nil
+        } else {
+            deadline = end
+            remaining = Int(min(Double(remaining), end.timeIntervalSince(now).rounded(.up)))
         }
     }
 
-    /// Snapshot written to the companion channel, or kept locally when the daemon is away.
-    public var wire: FocusWire {
-        FocusWire(phase: phase, remaining: remaining, workSeconds: duration.workSeconds, breakSeconds: duration.breakSeconds)
+    /// Advance one simulated second without reading the system clock.
+    public mutating func tick() {
+        guard let deadline else { return }
+        advance(to: deadline.addingTimeInterval(1 - Double(remaining)))
     }
 
-    public mutating func apply(_ wire: FocusWire) {
-        duration = FocusDuration(workSeconds: wire.workSeconds, breakSeconds: wire.breakSeconds)
+    public var wire: FocusWire {
+        FocusWire(phase: phase, remaining: remaining, workSeconds: duration.workSeconds,
+                  breakSeconds: duration.breakSeconds, pausedFrom: pausedFrom, deadline: deadline)
+    }
+
+    public mutating func apply(_ wire: FocusWire, at now: Date = .now) {
+        self = FocusSession(duration: FocusDuration(workSeconds: wire.workSeconds, breakSeconds: wire.breakSeconds))
         phase = wire.phase
-        remaining = max(0, wire.remaining)
-        if phase != .paused { pausedFrom = nil }
+        if phase == .paused { pausedFrom = wire.pausedFrom == .breakTime ? .breakTime : .focusing }
+        let limit = (pausedFrom ?? phase) == .breakTime ? duration.breakSeconds : duration.workSeconds
+        switch phase {
+        case .finished:
+            remaining = 0
+        case .idle:
+            break
+        case .paused:
+            remaining = min(limit, max(0, wire.remaining))
+        case .focusing, .breakTime:
+            remaining = min(limit, max(0, wire.remaining))
+            let latest = now.addingTimeInterval(Double(remaining))
+            deadline = min(wire.deadline ?? latest, latest)
+            advance(to: now)
+        }
     }
 }
 
-/// The small record Mac and iPhone share for a focus session.
+/// Older snapshots omit both the paused phase and the deadline.
 public struct FocusWire: Equatable, Sendable, Codable {
     public var phase: FocusPhase
     public var remaining: Int
     public var workSeconds: Int
     public var breakSeconds: Int
+    public var pausedFrom: FocusPhase?
+    public var deadline: Date?
 
-    public init(phase: FocusPhase, remaining: Int, workSeconds: Int, breakSeconds: Int) {
+    public init(phase: FocusPhase, remaining: Int, workSeconds: Int, breakSeconds: Int,
+                pausedFrom: FocusPhase? = nil, deadline: Date? = nil) {
         (self.phase, self.remaining, self.workSeconds, self.breakSeconds) = (phase, remaining, workSeconds, breakSeconds)
+        self.pausedFrom = pausedFrom
+        self.deadline = deadline
+    }
+}
+
+@MainActor
+@Observable
+public final class FocusClock {
+    public private(set) var session = FocusSession()
+    @ObservationIgnored public var onChange: ((FocusSession, Date) -> Void)?
+    @ObservationIgnored private var ticking: Task<Void, Never>?
+    private let now: () -> Date
+    private let automatic: Bool
+
+    public init(now: @escaping () -> Date, automatic: Bool) {
+        self.now = now
+        self.automatic = automatic
+    }
+
+    deinit { ticking?.cancel() }
+
+    public func start(duration: FocusDuration) {
+        update { session, time in
+            session.duration = duration
+            session.start(at: time)
+        }
+    }
+
+    public func pause() { update { $0.pause(at: $1) } }
+    public func resume() { update { $0.resume(at: $1) } }
+    public func takeBreak() { update { $0.takeBreak(at: $1) } }
+    public func reset() { update { session, _ in session.reset() } }
+    public func refresh() { update { $0.advance(to: $1) } }
+    public func step() { update { session, _ in session.tick() } }
+
+    public func hear(_ wire: FocusWire?) {
+        guard let wire else { return }
+        update { $0.apply(wire, at: $1) }
+    }
+
+    private func update(_ change: (inout FocusSession, Date) -> Void) {
+        let time = now()
+        var next = session
+        change(&next, time)
+        guard next != session else { return }
+        let reschedule = next.deadline != session.deadline || next.phase != session.phase
+        session = next
+        if reschedule { schedule() }
+        onChange?(next, time)
+    }
+
+    private func schedule() {
+        ticking?.cancel()
+        ticking = nil
+        guard automatic, let end = session.deadline else { return }
+        ticking = Task { [weak self] in
+            while !Task.isCancelled, let left = self?.session.remaining, let time = self?.now() {
+                let delay = end.timeIntervalSince(time) - Double(left - 1)
+                do { try await Task.sleep(for: .seconds(min(1, max(0, delay)))) }
+                catch { return }
+                guard !Task.isCancelled else { return }
+                self?.refresh()
+            }
+        }
     }
 }

@@ -1,4 +1,7 @@
 #if (os(iOS) || os(macOS)) && canImport(RealityKit)
+import Foundation
+import HeronPlaces
+import ImageIO
 import RealityKit
 #if canImport(UIKit)
 import UIKit
@@ -6,58 +9,87 @@ import UIKit
 import AppKit
 #endif
 
-/// Warm sunlit lighting that follows the local clock.
+/// Warm sunlit lighting that follows `PlaceAtmosphere`. One rig, shared by every RealityKit character stage.
 @MainActor
 public enum VisitLighting {
     public static func rig(hour: Int = Calendar.current.component(.hour, from: Date())) -> Entity {
-        let day = VisitDaylight.at(hour: hour)
+        rig(PlaceAtmosphere.make(hour: PlaceHour.at(hour: hour), weather: .clear))
+    }
+
+    public static func rig(_ air: PlaceAtmosphere) -> Entity {
         let group = Entity()
         group.name = "lights"
         let key = DirectionalLight()
-        key.light.intensity = day == .evening ? 1800 : 4200
-        key.light.color = VisitPaint.rgb( 1,  CGFloat(0.86 + 0.12 * day.keyWarmth),  CGFloat(0.68 + 0.22 * day.keyWarmth),  1)
+        let sunHeight = sin(air.sunElevation * .pi / 180)
+        key.light.intensity = Float(air.keyIntensity) * (1 - 0.36 * sunHeight)
+        key.light.color = VisitPaint.rgb(CGFloat(air.key.r), CGFloat(air.key.g), CGFloat(air.key.b), 1)
         key.shadow = DirectionalLightComponent.Shadow(maximumDistance: 18, depthBias: 1.1)
-        let elev = day.sunElevation * .pi / 180
-        key.look(at: SIMD3(0, 0.8, 1.2), from: SIMD3(3.4, 2.2 + sin(elev) * 6, 4.8), relativeTo: nil)
+        key.look(at: SIMD3(0, 0.8, 1.2), from: SIMD3(3.4, 2.2 + sunHeight * 6, 4.8), relativeTo: nil)
         group.addChild(key)
 
         let fill = DirectionalLight()
-        fill.light.intensity = day == .midday ? 1600 : 1100
-        fill.light.color = VisitPaint.rgb( 1,  0.94,  0.86,  1)
-        fill.look(at: SIMD3(0, 1, 1.4), from: SIMD3(-3.2, 2.4, 2.2), relativeTo: nil)
+        fill.shadow = nil
+        fill.light.intensity = Float(air.fillIntensity)
+        let bounce = PlaceSwatch(1, 0.88, 0.74)
+        fill.light.color = VisitPaint.rgb(
+            CGFloat((air.fill.r + bounce.r) / 2),
+            CGFloat((air.fill.g + bounce.g) / 2),
+            CGFloat((air.fill.b + bounce.b) / 2)
+        )
+        fill.look(at: SIMD3(0, 1, 1.4), from: SIMD3(-1.4, 1.75, 5), relativeTo: nil)
         group.addChild(fill)
 
         let lamp = PointLight()
-        lamp.light.intensity = 1200 + day.lampGlow * 3800
-        lamp.light.color = VisitPaint.rgb( 1,  0.82,  0.55,  1)
+        lamp.light.intensity = SceneLighting.lampIntensity(air)
+        lamp.light.color = VisitPaint.rgb(1, 0.82, 0.55, 1)
         lamp.light.attenuationRadius = 5
-        lamp.position = SIMD3(0.55, 1.15, -1.1)
+        lamp.position = SIMD3(-0.86, 1.32, 2.85)
         group.addChild(lamp)
 
         // Warm golden rim from behind the shoulder, so feathers pick up a film-light edge.
         let rim = DirectionalLight()
-        rim.light.intensity = day == .evening ? 900 : 1600
-        rim.light.color = VisitPaint.rgb( 1,  0.84,  0.52,  1)
+        rim.shadow = nil
+        rim.light.intensity = Float(air.rimIntensity)
+        rim.light.color = VisitPaint.rgb(CGFloat(air.rim.r), CGFloat(air.rim.g), CGFloat(air.rim.b), 1)
         rim.look(at: SIMD3(0, 0.9, 1.2), from: SIMD3(-2.4, 2.8, -1.6), relativeTo: nil)
         group.addChild(rim)
         return group
     }
 
     public static func camera(visit: VisitPlace, typing: Bool, sheet: Bool, closeUp: Bool) -> (eye: SIMD3<Float>, aim: SIMD3<Float>, fov: Float) {
-        let stand = visit.kind == .office ? SIMD3<Float>(0.02, 0, 1.28) : SIMD3<Float>(0, 0, 0.35)
-        let fov: Float = visit.kind == .office ? 40 : 36
-        if typing {
-            return (visit.kind == .office ? SIMD3(0.55, 1.78, 6.05) : SIMD3(0.32, 1.68, 5.35), SIMD3(stand.x, 1.02, stand.z), fov)
+        let shot = SceneLighting.camera(visit: visit, typing: typing, sheet: sheet, closeUp: closeUp)
+        return (shot.eye, shot.aim, shot.fov)
+    }
+
+    /// HDRI lights the PBR materials. The backdrop stays the atmosphere sky, not a photographic skybox.
+    public static func present(_ view: ARView, air: PlaceAtmosphere) {
+        view.environment.background = .color(VisitPaint.rgb(CGFloat(air.sky.r), CGFloat(air.sky.g), CGFloat(air.sky.b)))
+        view.environment.lighting.intensityExponent = Float(log2(max(air.iblIntensity, 0.42)))
+        if #available(iOS 18.0, macOS 15.0, *) {
+            if let environment {
+                view.environment.lighting.resource = environment
+                return
+            }
+            let request = preparing ?? Task { @MainActor in
+                defer { preparing = nil }
+                guard let image = hdriImage() else { return }
+                environment = try? await EnvironmentResource(equirectangular: image)
+            }
+            preparing = request
+            Task { @MainActor [weak view] in
+                await request.value
+                if let environment { view?.environment.lighting.resource = environment }
+            }
         }
-        if sheet {
-            // Aim below the chest so the full figure sits in the upper half, clear of the sheet and the toolbar.
-            return (visit.kind == .office ? SIMD3(0.48, 1.92, 6.15) : SIMD3(0.28, 1.82, 5.55), SIMD3(stand.x + 0.06, 0.46, stand.z), fov)
-        }
-        if closeUp {
-            return (visit.kind == .office ? SIMD3(0.62, 1.70, 5.55) : SIMD3(0.30, 1.58, 4.95), SIMD3(stand.x, 0.92, stand.z), fov - 2)
-        }
-        // About 2.2× farther than the previous close crop, so the feet, desk, and props stay in frame above the cards.
-        return (visit.kind == .office ? SIMD3(0.72, 1.78, 6.45) : SIMD3(0.36, 1.64, 5.75), SIMD3(stand.x + (visit.kind == .office ? 0.10 : 0), 0.74, stand.z + (visit.kind == .office ? 0.12 : 0)), fov)
+    }
+
+    private static var environment: EnvironmentResource?
+    private static var preparing: Task<Void, Never>?
+
+    private static func hdriImage() -> CGImage? {
+        let url = VisitAssets.url(SceneLighting.hdri) ?? VisitAssets.url(SceneLighting.hdriFallback)
+        guard let url, let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 }
 #endif

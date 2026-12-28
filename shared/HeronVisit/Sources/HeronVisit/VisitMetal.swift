@@ -1,7 +1,6 @@
 import Foundation
 
 /// Custom Metal surface shaders, compiled at runtime with `MTLDevice.makeLibrary(source:)`.
-/// RealityKit reads the `[[visible]]` entry points; tests only check that the source is whole.
 public enum VisitMetal {
     public static let frostName = "heronFrostedGlass"
     public static let aluminumName = "heronAnodizedAluminum"
@@ -12,18 +11,21 @@ public enum VisitMetal {
 
     public static let names = [frostName, aluminumName, woodName, ceramicName, shadowName, postName]
 
+    private static let postTile = 16
+
+    public static func postThreadgroupSide(maxThreads: Int) -> Int {
+        var side = postTile
+        while side > 1 && side * side > maxThreads { side /= 2 }
+        return side
+    }
+
     /// One library: studio PBR surfaces and a soft contact shadow.
     public static let source = """
     #include <metal_stdlib>
     using namespace metal;
 
-    struct HeronSurface {
-        float3 base;
-        float roughness;
-        float metallic;
-        float opacity;
-        float clearcoat;
-    };
+    #if __has_include(<RealityKit/RealityKit.h>)
+    #include <RealityKit/RealityKit.h>
 
     inline float heronHash(float2 p) {
         return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453);
@@ -37,94 +39,124 @@ public enum VisitMetal {
         return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
     }
 
-    /// Frosted glass: high clearcoat, broken roughness, low opacity.
     [[visible]]
-    void heronFrostedGlass(float3 world, thread float3 &base, thread float &roughness, thread float &metallic, thread float &opacity, thread float &clearcoat) {
-        float frost = heronNoise(world.xz * 18.0) * 0.12;
-        base = float3(0.86, 0.91, 0.95);
-        roughness = 0.10 + frost;
-        metallic = 0.02;
-        opacity = 0.30;
-        clearcoat = 0.92;
+    void heronFrostedGlass(realitykit::surface_parameters params) {
+        float frost = heronNoise(params.geometry().world_position().xz * 18.0) * 0.12;
+        auto surface = params.surface();
+        surface.set_base_color(half3(params.material_constants().base_color_tint()));
+        surface.set_roughness(half(params.material_constants().roughness_scale() + frost));
+        surface.set_metallic(half(params.material_constants().metallic_scale()));
+        surface.set_opacity(half(0.28));
+        surface.set_clearcoat(half(0.90));
     }
 
-    /// Anodized aluminum: metal, tight highlight, faint grain.
     [[visible]]
-    void heronAnodizedAluminum(float3 world, thread float3 &base, thread float &roughness, thread float &metallic, thread float &opacity, thread float &clearcoat) {
-        float grain = heronNoise(world.xy * 42.0) * 0.04;
-        base = float3(0.62, 0.65, 0.68);
-        roughness = 0.26 + grain;
-        metallic = 0.94;
-        opacity = 1.0;
-        clearcoat = 0.38;
+    void heronAnodizedAluminum(realitykit::surface_parameters params) {
+        float grain = heronNoise(params.geometry().world_position().xy * 42.0) * 0.04;
+        auto surface = params.surface();
+        surface.set_base_color(half3(params.material_constants().base_color_tint()));
+        surface.set_roughness(half(params.material_constants().roughness_scale() + grain));
+        surface.set_metallic(half(params.material_constants().metallic_scale()));
+        surface.set_clearcoat(half(0.40));
     }
 
-    /// Warm architectural wood: long grain, satin roughness.
     [[visible]]
-    void heronWarmWood(float3 world, thread float3 &base, thread float &roughness, thread float &metallic, thread float &opacity, thread float &clearcoat) {
+    void heronWarmWood(realitykit::surface_parameters params) {
+        float3 world = params.geometry().world_position();
         float grain = heronNoise(float2(world.x * 2.4, world.z * 28.0));
-        base = mix(float3(0.55, 0.38, 0.24), float3(0.72, 0.54, 0.34), grain);
-        roughness = 0.52 + grain * 0.08;
-        metallic = 0.0;
-        opacity = 1.0;
-        clearcoat = 0.12;
+        auto surface = params.surface();
+        surface.set_base_color(half3(mix(float3(0.55, 0.38, 0.24), float3(0.72, 0.54, 0.34), grain)));
+        surface.set_roughness(half(0.52 + grain * 0.08));
+        surface.set_clearcoat(half(0.12));
     }
 
-    /// Ceramic: low roughness, soft clearcoat, almost no metal.
     [[visible]]
-    void heronCeramic(float3 world, thread float3 &base, thread float &roughness, thread float &metallic, thread float &opacity, thread float &clearcoat) {
-        float glaze = heronNoise(world.xz * 6.0) * 0.03;
-        base = float3(0.91, 0.89, 0.85);
-        roughness = 0.18 + glaze;
-        metallic = 0.0;
-        opacity = 1.0;
-        clearcoat = 0.62;
+    void heronCeramic(realitykit::surface_parameters params) {
+        float glaze = heronNoise(params.geometry().world_position().xz * 6.0) * 0.03;
+        auto surface = params.surface();
+        surface.set_base_color(half3(0.91, 0.89, 0.85));
+        surface.set_roughness(half(0.18 + glaze));
+        surface.set_clearcoat(half(0.62));
     }
 
-    /// Soft contact shadow: darker toward the feet, gone at the edge.
     [[visible]]
-    void heronContactShadow(float2 uv, thread float &opacity) {
-        float2 p = uv * 2.0 - 1.0;
-        float d = length(p);
-        opacity = saturate(1.0 - smoothstep(0.15, 1.0, d)) * 0.38;
+    void heronContactShadow(realitykit::surface_parameters params) {
+        float2 p = params.geometry().uv0() * 2.0 - 1.0;
+        auto surface = params.surface();
+        surface.set_base_color(half3(0.0));
+        surface.set_opacity(half((1.0 - smoothstep(0.12, 0.85, length(p))) * 0.38));
+    }
+    #endif
+
+    inline float3 heronShoulder(float3 rgb) {
+        const float knee = 0.82f;
+        float3 excess = max(rgb - knee, 0.0f);
+        return min(rgb, knee) + excess / (1.0f + excess / (1.0f - knee));
     }
 
-    inline float3 heronACES(float3 x) {
-        const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
-        return saturate((x * (a * x + b)) / (x * (c * x + d) + e));
+    inline float3 heronHighlights(float3 rgb) {
+        float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+        return rgb * smoothstep(0.72, 1.15, luma);
+    }
+
+    inline float3 heronBloomLine(threadgroup const float3 *p, uint stride) {
+        const float w1 = exp(-0.35f), w2 = exp(-1.40f), w3 = exp(-3.15f);
+        float3 sum = p[3 * stride] + w1 * (p[2 * stride] + p[4 * stride])
+                   + w2 * (p[stride] + p[5 * stride]) + w3 * (p[0] + p[6 * stride]);
+        return sum / (1.0f + 2.0f * (w1 + w2 + w3));
     }
 
     /// Warm golden-hour bloom, ACES filmic tonemap, and a gentle vignette. Reads the RealityKit frame and writes the display target.
     kernel void heronVisitPost(texture2d<float, access::read> source [[texture(0)]],
                                texture2d<float, access::write> target [[texture(1)]],
-                               uint2 gid [[thread_position_in_grid]]) {
-        if (gid.x >= target.get_width() || gid.y >= target.get_height()) return;
+                               uint2 gid [[thread_position_in_grid]],
+                               uint2 tid [[thread_position_in_threadgroup]],
+                               uint2 groupSize [[threads_per_threadgroup]]) {
+        constexpr uint side = \(postTile);
+        constexpr int radius = 3;
+        constexpr uint span = side + 2 * radius;
+        threadgroup float3 highlights[span * span];
+        threadgroup float3 rows[span * side];
         uint2 srcSize = uint2(source.get_width(), source.get_height());
-        uint2 src = uint2(min(gid.x * srcSize.x / max(target.get_width(), 1u), srcSize.x - 1),
-                          min(gid.y * srcSize.y / max(target.get_height(), 1u), srcSize.y - 1));
-        float3 color = source.read(src).rgb;
+        uint2 dstSize = uint2(target.get_width(), target.get_height());
+        uint2 src = gid;
         float3 bloom = float3(0.0);
-        float weight = 0.0;
-        for (int y = -3; y <= 3; y++) {
-            for (int x = -3; x <= 3; x++) {
-                uint2 p = uint2(clamp(int(src.x) + x, 0, int(srcSize.x) - 1),
-                                clamp(int(src.y) + y, 0, int(srcSize.y) - 1));
-                float3 s = source.read(p).rgb;
-                float luma = dot(s, float3(0.2126, 0.7152, 0.0722));
-                float bright = smoothstep(0.72, 1.15, luma);
-                float w = exp(-0.35 * float(x * x + y * y));
-                bloom += s * bright * w;
-                weight += w;
+        if (all(srcSize == dstSize) && all(groupSize == uint2(side))) {
+            int2 origin = int2(gid - tid) - radius;
+            for (uint i = tid.y * side + tid.x; i < span * span; i += side * side) {
+                int2 p = origin + int2(i % span, i / span);
+                uint2 samplePos = uint2(clamp(p, int2(0), int2(srcSize) - 1));
+                highlights[i] = heronHighlights(source.read(samplePos).rgb);
             }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            for (uint y = tid.y; y < span; y += side) {
+                rows[y * side + tid.x] = heronBloomLine(highlights + y * span + tid.x, 1);
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            // Padded threads must help their neighbours through both barriers.
+            if (any(gid >= dstSize)) return;
+            bloom = heronBloomLine(rows + tid.y * side + tid.x, side);
+        } else {
+            if (any(gid >= dstSize)) return;
+            src = gid * srcSize / dstSize;
+            float weight = 0.0;
+            for (int y = -radius; y <= radius; y++) {
+                for (int x = -radius; x <= radius; x++) {
+                    uint2 p = uint2(clamp(int2(src) + int2(x, y), int2(0), int2(srcSize) - 1));
+                    float w = exp(-0.35 * float(x * x + y * y));
+                    bloom += heronHighlights(source.read(p).rgb) * w;
+                    weight += w;
+                }
+            }
+            bloom /= weight;
         }
-        bloom /= max(weight, 0.001);
-        color += bloom * 0.32;
-        color = heronACES(color * 1.02);
+        float3 color = source.read(src).rgb;
+        color = heronShoulder(color + bloom * 0.12f);
         float2 uv = (float2(gid) + 0.5) / float2(target.get_width(), target.get_height());
         float2 vc = uv * 2.0 - 1.0;
-        float vig = saturate(1.0 - dot(vc, vc) * 0.12);
+        float vig = saturate(1.0 - dot(vc, vc) * 0.05);
         color *= vig;
-        color = mix(color, color * float3(1.06, 1.01, 0.92), 0.22);
+        color = mix(color, color * float3(1.06, 1.01, 0.92), 0.08);
         target.write(float4(color, 1.0), gid);
     }
     """

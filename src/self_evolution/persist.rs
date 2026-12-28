@@ -128,11 +128,26 @@ pub fn set_skill_proposal_status(store: &Store, id: &str, from: ProposalStatus, 
 }
 
 pub fn pending_skill_names(store: &Store) -> Result<Vec<String>> {
-    Ok(list_skill_proposals(store)?
-        .into_iter()
-        .filter(|p| p.status == ProposalStatus::Pending)
-        .map(|p| p.name)
-        .collect())
+    store.with_conn(|db| {
+        let mut st = db.prepare("SELECT name, created_at, id FROM skill_proposals WHERE status=? ORDER BY created_at DESC, id")?;
+        let rows = st.query_map([ProposalStatus::Pending.as_str()], |row| {
+            // SQLite can sort a malformed timestamp or id. Keep the full list's error for a bad ordering key.
+            row.get::<_, i64>(1)?;
+            row.get::<_, String>(2)?;
+            row.get(0)
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+    })
+}
+
+pub(super) fn skill_pending(store: &Store, name: &str) -> Result<bool> {
+    store.with_conn(|db| {
+        Ok(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM skill_proposals WHERE status=? AND name=?)",
+            [ProposalStatus::Pending.as_str(), name],
+            |row| row.get(0),
+        )?)
+    })
 }
 
 pub fn insert_revision(store: &Store, revision: &SkillRevision) -> Result<()> {

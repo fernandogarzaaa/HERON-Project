@@ -1,6 +1,7 @@
 import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
+import HeronPush
 import XCTest
 @testable import HeronPhone
 
@@ -62,6 +63,34 @@ final class ShareTests: XCTestCase {
         again.take(links: [], things: [SharedThing(name: "n.txt", text: "hi")], left: [])
         await again.send()
         XCTAssertEqual(again.phase, .sent, "asked once")
+    }
+
+    func testShareConsentTracksTheSelectedComputerAndAppRevocation() async {
+        let link = ShareLink()
+        @MainActor func send(to destination: Computer) async -> ShareModel {
+            let model = sheet(link, [destination])
+            model.take(links: [], things: [SharedThing(name: "note.txt", text: "hello")], left: [])
+            await model.send()
+            return model
+        }
+
+        let first = await send(to: mac)
+        XCTAssertEqual(first.phase, .asks(["Anthropic"]))
+        await first.allowAI()
+        XCTAssertEqual(first.phase, .sent)
+
+        var other = mac
+        other.id = "two"
+        let changed = await send(to: other)
+        XCTAssertEqual(changed.phase, .asks(["Anthropic"]))
+
+        let app = PhoneModel(vault: MemoryVault([mac]), pushKeys: ShareTestPushKeys(), signer: OpenSigner(),
+                             settings: settings, outbox: Outbox(folder: folder)) { _ in link }
+        app.stopAI()
+        let revoked = await send(to: mac)
+        XCTAssertEqual(revoked.phase, .asks(["Anthropic"]))
+        let sent = await link.got
+        XCTAssertEqual(sent.count, 1)
     }
 
     func testASecondTryIsTheSameMessageUntilTheWordsChange() async throws {
@@ -203,6 +232,11 @@ final class ShareTests: XCTestCase {
 }
 
 /// A computer that notes what it was sent, and may lose the line right after.
+private struct ShareTestPushKeys: PushKeys {
+    func key(for computer: String) throws -> Data { throw LinkError.unreachable }
+    func forget(_ computer: String) {}
+}
+
 private actor ShareLink: HeronLink {
     private(set) var got: [Outgoing] = []
     private var breaks = false

@@ -49,6 +49,8 @@ final class OfficeStage {
     private var size = CGSize(width: 1, height: 1)
     private var base: Float = 24
     private let sun = SCNNode()
+    private let fill = SCNNode()
+    private let rim = SCNNode()
     private var confetti: [Bit] = []
     private var chat: Chat?
     /// The owner is moving the furniture, so nobody starts to chat.
@@ -138,6 +140,10 @@ final class OfficeStage {
         light.zFar = 40
         sun.light = light
         scene.rootNode.addChildNode(sun)
+        fill.light = Self.softLamp()
+        scene.rootNode.addChildNode(fill)
+        rim.light = Self.softLamp()
+        scene.rootNode.addChildNode(rim)
         AvatarCharacter.light(scene)
         addMarker()
         settle()
@@ -163,6 +169,10 @@ final class OfficeStage {
         let middle = v3(0, 0, (room.bounds.z0 + room.bounds.z1) / 2)
         sun.simdPosition = v3(5.5, 12, room.bounds.z1 + 3)
         sun.simdLook(at: middle)
+        fill.simdPosition = v3(-6.2, 5.4, room.bounds.z0 + 1.5)
+        fill.simdLook(at: middle)
+        rim.simdPosition = v3(-4.4, 6.2, room.bounds.z1 + 4.5)
+        rim.simdLook(at: middle)
         room.show(now.board)
         fit()
     }
@@ -213,7 +223,19 @@ final class OfficeStage {
         sun.light?.color = NSColor(calibratedRed: warmth.r, green: warmth.g, blue: warmth.b, alpha: 1)
         let scale = air.isNight || night ? 0.9 : 1.75
         sun.light?.intensity = CGFloat(scale * (air.keyIntensity / 3800) / Double.pi * 1000)
+        fill.light?.color = NSColor(calibratedRed: air.fill.r, green: air.fill.g, blue: air.fill.b, alpha: 1)
+        fill.light?.intensity = CGFloat((air.fillIntensity / 3800) / Double.pi * 1000)
+        rim.light?.color = NSColor(calibratedRed: air.rim.r, green: air.rim.g, blue: air.rim.b, alpha: 1)
+        rim.light?.intensity = CGFloat((air.rimIntensity / 3800) / Double.pi * 1000)
+        scene.lightingEnvironment.intensity = CGFloat(4.34 * air.iblIntensity)
         stale = true
+    }
+
+    private static func softLamp() -> SCNLight {
+        let light = SCNLight()
+        light.type = .directional
+        light.castsShadow = false
+        return light
     }
 
     func setNight(_ night: Bool) {

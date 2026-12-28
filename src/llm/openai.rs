@@ -8,6 +8,7 @@
 use super::retry::{retry_delay, CallError, MAX_EVENT_LINE, MAX_PLAIN_BODY, MAX_TOOL_CALLS, MIN_REPLY_TOKENS};
 use super::{ChatRequest, ChatResponse, DeltaFn, FunctionCall, Llm, Message, ToolCall, Usage};
 use crate::config::Config;
+use crate::http_client::LazyClient;
 use anyhow::{anyhow, bail, Result};
 use async_trait::async_trait;
 use futures_util::StreamExt;
@@ -15,7 +16,7 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 pub struct HttpLlm {
-    client: reqwest::Client,
+    client: LazyClient,
     base_url: String,
     /// The settings the key is read from, on the first request. Reading it in
     /// `from_config` asked the macOS Keychain during startup, on the main thread,
@@ -37,11 +38,7 @@ fn host_is_gemini(base_url: &str) -> bool {
 
 impl HttpLlm {
     pub fn from_config(cfg: &Config) -> Result<Self> {
-        let client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(20))
-            .timeout(Duration::from_secs(cfg.llm.request_timeout_secs))
-            .user_agent(concat!("heron/", env!("CARGO_PKG_VERSION")))
-            .build()?;
+        let client = super::retry::model_client(cfg.llm.request_timeout_secs);
         let mut models = vec![cfg.llm.model.clone()];
         models.extend(cfg.llm.fallback_models.iter().cloned());
         Ok(HttpLlm {
@@ -60,12 +57,12 @@ impl HttpLlm {
         self.api_key.get_or_init(|| self.cfg.api_key()).as_deref()
     }
 
-    fn post(&self, path: &str) -> reqwest::RequestBuilder {
-        let mut rb = self.client.post(format!("{}{}", self.base_url, path));
+    async fn post(&self, path: &str) -> Result<reqwest::RequestBuilder> {
+        let mut rb = self.client.get().await?.post(format!("{}{}", self.base_url, path));
         if let Some(k) = self.key() {
             rb = rb.bearer_auth(k);
         }
-        rb
+        Ok(rb)
     }
 
     /// `gemini`: the endpoint is Google's, so each tool call goes back with the signature it came
@@ -122,7 +119,8 @@ impl HttpLlm {
     async fn chat_once(&self, model: &str, req: &ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse, CallError> {
         super::cut::clear();
         let body = self.chat_body(model, req);
-        let resp = self.post("/chat/completions").json(&body).send().await.map_err(|e| CallError::retryable(format!("network error: {e}")))?;
+        let request = self.post("/chat/completions").await.map_err(|e| CallError::retryable(e.to_string()))?;
+        let resp = request.json(&body).send().await.map_err(|e| CallError::retryable(format!("network error: {e}")))?;
         let status = resp.status();
         if !status.is_success() {
             let retry_after = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<f64>().ok()).filter(|s| *s >= 0.0).map(Duration::from_secs_f64);
@@ -377,7 +375,7 @@ impl Llm for HttpLlm {
         if self.embedding_model.is_empty() {
             bail!("no embedding model configured");
         }
-        let resp = self.post("/embeddings").json(&json!({"model": self.embedding_model, "input": texts})).send().await?;
+        let resp = self.post("/embeddings").await?.json(&json!({"model": self.embedding_model, "input": texts})).send().await?;
         if !resp.status().is_success() {
             bail!("embedding request failed: {}", resp.status());
         }
@@ -408,6 +406,14 @@ mod tests {
         let mut cfg = Config::default();
         cfg.llm.base_url = base_url.into();
         HttpLlm::from_config(&cfg).unwrap()
+    }
+
+    #[tokio::test]
+    async fn deferred_client_stays_idle_without_a_remote_embedding_model() {
+        let llm = http_llm("https://model.example.com/v1");
+        assert!(!llm.client.initialized());
+        assert!(llm.embed(&["offline".into()]).await.is_err());
+        assert!(!llm.client.initialized());
     }
 
     #[tokio::test]

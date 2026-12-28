@@ -13,6 +13,8 @@ mod listing_tests;
 #[cfg(test)]
 mod recording_tests;
 
+pub use store::list;
+
 use crate::agent::current_run;
 use crate::llm::Usage;
 use crate::store::Store;
@@ -593,16 +595,6 @@ fn finish_tool(store: &Store, name: &str, ok: bool, preview: &str, tainted: bool
             span.error.clone_from(&step.error);
         }
     });
-}
-
-pub fn list(store: &Store) -> Result<Vec<Value>> {
-    let mut out = Vec::new();
-    for id in store::list_ids(store) {
-        if let Some(rec) = store::load(store, &id)? {
-            out.push(rec.summary());
-        }
-    }
-    Ok(out)
 }
 
 pub fn get(store: &Store, id: &str) -> Result<Option<RunTrace>> {

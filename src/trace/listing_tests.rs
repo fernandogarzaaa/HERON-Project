@@ -1,6 +1,79 @@
 use super::*;
 
 #[test]
+fn listing_matches_details_without_showing_the_recording() {
+    let db = Store::in_memory().unwrap();
+    assert!(list(&db).unwrap().is_empty());
+
+    let old = RunTrace::fresh("earlier");
+    store::begin(&db, &old).unwrap();
+    let mut saved = serde_json::to_value(&old).unwrap();
+    saved.as_object_mut().unwrap().remove("verification");
+    saved["future_field"] = json!("private metadata");
+    db.kv_set("trace:earlier", &saved.to_string()).unwrap();
+    begin_run(&db, "removed");
+    db.kv_delete("trace:removed").unwrap();
+
+    let session = db.create_session("Review token=title-marker", "user").unwrap();
+    begin_run(&db, "latest");
+    identify(&db, "latest", &session);
+    store::update(&db, "latest", |run| {
+        run.input_tokens = 37;
+        run.output_tokens = 11;
+        run.steps[0].input = Some(json!({"arguments": "private input"}));
+        run.steps[0].output = Some(json!({"preview": "private result"}));
+        run.spans[0].preview = Some("private preview".into());
+    }).unwrap();
+    finish_run(&db, "latest", "done", Some("unverified".into()), false);
+
+    let latest = get(&db, "latest").unwrap().unwrap();
+    let rows = list(&db).unwrap();
+    assert_eq!(rows, [latest.summary(), old.summary()]);
+    assert_eq!(rows[0]["title"], "Review token=[REDACTED]");
+    assert_eq!(rows[0]["verification"], "unverified");
+    assert_eq!(rows[1].get("verification"), Some(&Value::Null));
+    assert!(!serde_json::to_string(&rows).unwrap().contains("private"));
+    assert_eq!(get(&db, "earlier").unwrap(), Some(old));
+    assert_eq!(get(&db, "latest").unwrap().unwrap().steps[0].output, Some(json!({"preview": "private result"})));
+}
+
+#[test]
+fn listing_reports_a_bad_index_without_echoing_it() {
+    let db = Store::in_memory().unwrap();
+    for index in [r#"["unfinished""#, r#""private index""#, r#"["valid", 4]"#] {
+        db.kv_set("traces:order", index).unwrap();
+        let err = list(&db).unwrap_err();
+        assert!(!format!("{err:#}").contains("private"));
+    }
+}
+
+#[test]
+fn listing_reports_an_unreadable_index() {
+    let db = Store::in_memory().unwrap();
+    db.execute_batch_for_test("INSERT INTO kv(k,v) VALUES ('traces:order', x'ff')");
+    assert!(list(&db).is_err());
+}
+
+#[test]
+fn listing_rejects_malformed_recordings() {
+    let db = Store::in_memory().unwrap();
+    begin_run(&db, "broken");
+    begin_run(&db, "valid");
+    let run = RunTrace::fresh("broken");
+    let text = serde_json::to_string(&run).unwrap();
+    let broken = text.replace(r#""steps":["#, r#""steps":[{"output":},"#);
+    db.kv_set("trace:broken", &broken).unwrap();
+    assert!(list(&db).is_err());
+    for field in ["step_count", "spans", "steps"] {
+        let mut bad = serde_json::to_value(&run).unwrap();
+        bad[field] = json!("private marker");
+        db.kv_set("trace:broken", &bad.to_string()).unwrap();
+        let err = list(&db).unwrap_err();
+        assert!(!format!("{err:#}").contains("private"));
+    }
+}
+
+#[test]
 fn list_200_runs_with_100_steps() -> Result<()> {
     if std::env::var("HERON_MEASURE_TRACE").as_deref() != Ok("1") {
         return Ok(());

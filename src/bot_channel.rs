@@ -145,6 +145,17 @@ pub fn turn_on(store: &crate::store::Store, surface: Option<Surface>) -> Result<
         Some(surface) => store.kv_set(&surface.key("on"), "1")?,
         None => store.kv_set(ALL_OFF, "")?,
     }
+    if let Some(app) = store.live_app() {
+        let tasks = tasks().lock().unwrap_or_else(|e| e.into_inner());
+        for target in Surface::ALL {
+            if surface.is_some_and(|s| s != target) {
+                continue;
+            }
+            if let Some(supervisor) = tasks.get(&task_key(&app, target)) {
+                supervisor.enabled.notify_waiters();
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1159,8 +1170,13 @@ impl Drop for AbortOnDrop {
 /// [`Gateway::superseded`]. The supervisor starts it again.
 pub type Connect = fn(Arc<App>) -> futures_util::future::BoxFuture<'static, Result<()>>;
 
-fn tasks() -> &'static Mutex<HashMap<String, tokio::task::AbortHandle>> {
-    static TASKS: OnceLock<Mutex<HashMap<String, tokio::task::AbortHandle>>> = OnceLock::new();
+struct Supervisor {
+    task: tokio::task::AbortHandle,
+    enabled: Arc<tokio::sync::Notify>,
+}
+
+fn tasks() -> &'static Mutex<HashMap<String, Supervisor>> {
+    static TASKS: OnceLock<Mutex<HashMap<String, Supervisor>>> = OnceLock::new();
     TASKS.get_or_init(Default::default)
 }
 
@@ -1188,10 +1204,14 @@ fn open_lock(home: &std::path::Path, surface: Surface) -> Result<std::fs::File> 
 pub fn supervise(app: &Arc<App>, surface: Surface, connect: Connect) {
     stop(app, surface);
     let app2 = app.clone();
+    let enabled = Arc::new(tokio::sync::Notify::new());
+    let wake = enabled.clone();
+    let mut tasks = tasks().lock().unwrap_or_else(|e| e.into_inner());
     let task = tokio::spawn(async move {
         let mut backoff = 1u64;
         loop {
-            if !is_on(&app2.store, surface) || !connected(&app2.cfg(), surface) {
+            crate::idle::wait_while_idle(&wake, Duration::from_secs(2), || !is_on(&app2.store, surface)).await;
+            if !connected(&app2.cfg(), surface) {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 continue;
             }
@@ -1216,13 +1236,13 @@ pub fn supervise(app: &Arc<App>, surface: Surface, connect: Connect) {
             tokio::time::sleep(Duration::from_secs(backoff)).await;
         }
     });
-    tasks().lock().unwrap_or_else(|e| e.into_inner()).insert(task_key(app, surface), task.abort_handle());
+    tasks.insert(task_key(app, surface), Supervisor { task: task.abort_handle(), enabled });
 }
 
 /// Stop a surface's supervisor, if one runs.
 pub fn stop(app: &App, surface: Surface) {
-    if let Some(task) = tasks().lock().unwrap_or_else(|e| e.into_inner()).remove(&task_key(app, surface)) {
-        task.abort();
+    if let Some(supervisor) = tasks().lock().unwrap_or_else(|e| e.into_inner()).remove(&task_key(app, surface)) {
+        supervisor.task.abort();
     }
 }
 
@@ -1390,6 +1410,31 @@ pub(crate) mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("timed out waiting for: {what}");
+    }
+
+    #[tokio::test]
+    async fn disabled_supervisors_leave_the_vault_alone_until_enabled() {
+        let (_dir, app, _) = app_with(vec![]).await;
+        app.share();
+        let cfg = app.cfg();
+        cfg.enroll_test_vault();
+        let surface = Surface::Discord;
+        let reads = || crate::config::test_vault::read_count(&cfg.home, surface.secrets()[0]);
+        for switch in [Some(surface), None] {
+            turn_off(&app.store, switch).unwrap();
+            let before = reads();
+            supervise(&app, surface, |_| Box::pin(std::future::pending()));
+            tokio::task::yield_now().await;
+            assert_eq!(reads(), before);
+            let unrelated = app.idle_wake.notified();
+            tokio::pin!(unrelated);
+            unrelated.as_mut().enable();
+            turn_on(&app.store, switch).unwrap();
+            tokio::time::timeout(Duration::from_secs(1), until("enabled supervisor", || reads() > before)).await.unwrap();
+            stop(&app, surface);
+            assert_eq!(reads(), before + 1);
+            assert!(tokio::time::timeout(Duration::ZERO, unrelated).await.is_err(), "bot activation must not tick the scheduler");
+        }
     }
 
     #[tokio::test]

@@ -1,4 +1,4 @@
-use super::{MemoryItem, Store, MEM_COLS};
+use super::{MemoryItem, Store};
 use crate::agent::{null_sink, RunFrame, RUN};
 use crate::llm::{Message, Usage};
 use crate::self_evolution::{persist, timeline, MemoryProposal, ProposalStatus, SkillProposal};
@@ -44,6 +44,13 @@ fn explain(store: &Store, probe: &str, sql: &str, params: impl rusqlite::Params)
     let rows = stmt.query_map(params, |row| row.get::<_, String>(3))?;
     let plan = rows.collect::<rusqlite::Result<Vec<_>>>()?;
     println!("{}", json!({"probe": probe, "plan": plan}));
+    if probe.starts_with("memory.") {
+        let indexed = super::user_version(&db)? >= 21;
+        assert_eq!(plan.iter().any(|line| line.contains("idx_memories_live_rank")), indexed, "{probe}: {plan:?}");
+        if indexed {
+            assert!(!plan.iter().any(|line| line.contains("TEMP B-TREE")), "{probe}: {plan:?}");
+        }
+    }
     Ok(())
 }
 
@@ -140,25 +147,29 @@ fn benchmark_store(path: &std::path::Path, schema: i64) -> Result<Store> {
     if schema == super::SCHEMA_VERSION {
         return Store::open(path);
     }
-    assert_eq!(schema, 19);
+    assert!(matches!(schema, 19 | 20));
     let mut conn = crate::test_isolation::open_connection(path)?;
     conn.execute_batch(super::PRAGMAS)?;
-    super::migrate(&mut conn, &super::STEPS[..19])?;
+    super::migrate(&mut conn, &super::STEPS[..schema as usize])?;
     let readers = super::open_file_readers(path, &conn);
     Ok(super::assemble(conn, Some(path.to_owned()), readers))
 }
 
 #[test]
 fn v19_workloads() -> Result<()> {
-    let schema = match std::env::var("HERON_MEASURE_STORE").as_deref() {
-        Ok("19") => 19,
-        Ok("1") => super::SCHEMA_VERSION,
-        _ => return Ok(()),
+    let (seed_schema, schema) = match std::env::var("HERON_MEASURE_STORE").as_deref() {
+        Ok("19") => (19, 19),
+        Ok("20") => (20, 20),
+        Ok("1") => (19, super::SCHEMA_VERSION),
+        Ok("20-1") => (20, super::SCHEMA_VERSION),
+        Err(std::env::VarError::NotPresent) => return Ok(()),
+        _ => anyhow::bail!("HERON_MEASURE_STORE expects 19, 20, 1 or 20-1"),
     };
     assert_eq!(std::env::var("HERON_TEST_ISOLATION").as_deref(), Ok("1"));
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("store.db");
-    let store = benchmark_store(&path, 19)?;
+    let store = benchmark_store(&path, seed_schema)?;
+    assert_eq!(store.schema_version()?, seed_schema);
     seed_history(&store)?;
     seed_traces(&store)?;
     let conversation = store.create_session("Reports", "web")?;
@@ -175,20 +186,28 @@ fn v19_workloads() -> Result<()> {
     )?;
     assert_eq!(store.memory_count(), 11_200);
     assert_eq!(store.schema_version()?, schema);
+    let snapshot = super::find_pre_upgrade_snapshot(&path, seed_schema);
+    assert_eq!(snapshot.is_some(), seed_schema < schema);
     println!("\n{}", json!({
-        "fixture": "v19_workloads", "schema": schema, "sqlite": rusqlite::version(),
+        "fixture": "v19_workloads", "seed_schema": seed_schema, "schema": schema, "sqlite": rusqlite::version(),
+        "snapshot": snapshot.is_some(), "production_open": schema == super::SCHEMA_VERSION,
         "readers": store.reader_pool_len(), "bytes": bytes, "open_us": open_us, "debug": cfg!(debug_assertions),
     }));
 
     measure("conversation.load_512", 512, || store.load_messages(&conversation),
         |v| v.iter().enumerate().all(|(n, m)| m.text() == note(n as i64 + 1)))?;
+    let mut live: Vec<i64> = (1..=12_000).filter(|id| *id > 10_400 || id % 13 != 0).collect();
+    live.sort_unstable_by_key(|&id| std::cmp::Reverse((id % 11, id)));
+    let core_ids: Vec<_> = live.iter().copied().filter(|id| !matches!(id % 5, 1 | 2) && id % 4 != 3).take(40).collect();
+    let waiting_ids: Vec<_> = live.iter().copied().filter(|id| matches!(id % 5, 1 | 2)).take(200).collect();
+    let matches_ids = |rows: &[MemoryItem], ids: &[i64]| rows.iter().map(|m| m.id).eq(ids.iter().copied());
     measure("memory.confirmed_40", 40, || store.list_confirmed_memories(CORE, 40), |v| {
-        ordered(v, 12_000) && v.iter().all(|m| m.confirmed && CORE.contains(&m.kind.as_str()))
+        ordered(v, 12_000) && matches_ids(v, &core_ids) && v.iter().all(|m| m.confirmed && CORE.contains(&m.kind.as_str()))
     })?;
     measure("memory.waiting_200", 200, || store.list_memories_filtered(None, Some(false), Some(200)),
-        |v| ordered(v, 11_967) && v.iter().all(|m| !m.confirmed))?;
-    measure("memory.list_500", 500, || store.list_memories(None, 500), |v| ordered(v, 12_000))?;
-    measure("memory.spelling_3000", 3000, || store.list_memories_filtered(None, None, Some(3000)), |v| ordered(v, 12_000))?;
+        |v| ordered(v, 11_967) && matches_ids(v, &waiting_ids) && v.iter().all(|m| !m.confirmed))?;
+    measure("memory.list_500", 500, || store.list_memories(None, 500), |v| ordered(v, 12_000) && matches_ids(v, &live[..500]))?;
+    measure("memory.spelling_3000", 3000, || store.list_memories_filtered(None, None, Some(3000)), |v| ordered(v, 12_000) && matches_ids(v, &live[..3000]))?;
 
     measure("evolution.memory_proposals", 6000, || persist::list_memory_proposals(&store), |v| {
         v[0].detail["keep_id"] == 11996 && v.windows(2).all(|w| w[0].created_at > w[1].created_at)
@@ -208,17 +227,16 @@ fn v19_workloads() -> Result<()> {
             && r["status"] == "done" && r["step_count"] == 5 && r["span_count"] == 4 && r["output_tokens"] == 54)
     })?;
 
-    let active = format!("SELECT {MEM_COLS} FROM memories WHERE invalid_at IS NULL");
-    let order = "ORDER BY importance DESC, updated_at DESC";
-    let core = format!("{active} AND confirmed=1 AND kind IN (?,?,?) {order} LIMIT 40");
-    let page = format!("{active} AND (?1 IS NULL OR kind=?1) AND (?2 IS NULL OR confirmed=?2) {order} LIMIT ?3");
+    let core = super::memory::confirmed_sql(CORE.len(), 40);
+    let page = super::memory::page_sql();
     explain(&store, "memory.confirmed_40", &core, rusqlite::params_from_iter(CORE))?;
     explain(&store, "memory.list_500", &page, rusqlite::params![None::<&str>, None::<i64>, 500])?;
     explain(&store, "memory.waiting_200", &page, rusqlite::params![None::<&str>, 0, 200])?;
-    for table in ["memory_proposals", "skill_proposals"] {
-        let sql = format!("SELECT * FROM {table} ORDER BY created_at DESC, id");
-        explain(&store, &format!("evolution.{table}"), &sql, [])?;
-    }
+    explain(&store, "memory.spelling_3000", &page, rusqlite::params![None::<&str>, None::<i64>, 3000])?;
+    explain(&store, "evolution.memory_proposals", "SELECT id, kind, status, memory_ids, summary, detail, origin_tainted, outside, created_at, decided_at FROM memory_proposals ORDER BY created_at DESC, id", [])?;
+    explain(&store, "evolution.skill_proposals", "SELECT id, kind, status, name, title, body, diff, previous_body, signal_ids, origin_tainted, created_at, decided_at FROM skill_proposals ORDER BY created_at DESC, id", [])?;
+    explain(&store, "evolution.pending_skill_names", "SELECT name, created_at, id FROM skill_proposals WHERE status=? ORDER BY created_at DESC, id", [ProposalStatus::Pending.as_str()])?;
+    explain(&store, "evolution.timeline_skills", "SELECT id, name, status, title, diff, origin_tainted, created_at FROM skill_proposals", [])?;
     explain(&store, "trace.lookup", "SELECT v FROM kv WHERE k=?", ["trace:turn:report-200"])?;
     explain(&store, "conversation.load_512", "SELECT json FROM messages WHERE session_id=? ORDER BY id", [&conversation])?;
     let session = store.create_session("Append", "web")?;
@@ -243,5 +261,111 @@ fn v19_workloads() -> Result<()> {
     let persisted = reopened.load_messages(&session)?;
     assert_eq!(persisted.len(), WARMUPS + SAMPLES);
     assert!(persisted.iter().all(|m| m.text() == message.text()));
+    Ok(())
+}
+
+#[test]
+fn existing_wrong_index_cannot_mark_the_rank_upgrade_complete() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("library.db");
+    let mut db = crate::test_isolation::open_connection(&path)?;
+    db.execute_batch(super::PRAGMAS)?;
+    super::migrate(&mut db, &super::STEPS[..20])?;
+    db.execute_batch("CREATE INDEX idx_memories_live_rank ON memories(kind)")?;
+    let error = super::migrate(&mut db, super::STEPS).unwrap_err();
+    assert_eq!(error.to_string(), "step to data format 21");
+    assert_eq!(super::user_version(&db)?, 20);
+    let column: String = db.query_row("SELECT name FROM pragma_index_info('idx_memories_live_rank')", [], |row| row.get(0))?;
+    assert_eq!(column, "kind");
+
+    db.execute_batch("DROP INDEX idx_memories_live_rank")?;
+    super::migrate(&mut db, super::STEPS)?;
+    assert_eq!(super::user_version(&db)?, super::SCHEMA_VERSION);
+    let indexed: i64 = db.query_row(
+        "SELECT count(*) FROM pragma_index_list('memories') WHERE name='idx_memories_live_rank' AND partial=1",
+        [], |row| row.get(0),
+    )?;
+    assert_eq!(indexed, 1);
+    let generation = || db.query_row("PRAGMA schema_version", [], |row| row.get::<_, i64>(0));
+    let before = generation()?;
+    super::STEPS[20](&db)?;
+    assert_eq!(generation()?, before);
+    Ok(())
+}
+
+#[test]
+fn format_20_preserves_live_ranks_through_revision_confirmation_and_reopen() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("library.db");
+    let old = benchmark_store(&path, 20)?;
+    let original = old.insert_memory("profile", "Original", "", 0.9, "user", None, true, crate::embed::HASH_TAG)?;
+    let waiting = old.insert_memory("workflow", "Waiting", "", 0.8, "outside", None, false, crate::embed::HASH_TAG)?;
+    let other = old.insert_memory("profile", "Other", "", 0.6, "user", None, true, crate::embed::HASH_TAG)?;
+    let revised = old.replace_memory(original, "profile", "Revised", "", 0.5, "documents", None, true, crate::embed::HASH_TAG)?;
+    let confirmed = |store: &Store| -> Result<Vec<i64>> {
+        Ok(store.list_confirmed_memories(CORE, 2)?.into_iter().map(|m| m.id).collect())
+    };
+    assert_eq!(confirmed(&old)?, [other, revised]);
+    drop(old);
+
+    let store = Store::open(&path)?;
+    assert_eq!(store.schema_version()?, super::SCHEMA_VERSION);
+    assert_eq!(confirmed(&store)?, [other, revised]);
+    assert_eq!(store.list_memories(None, 1)?[0].id, waiting);
+    assert!(store.confirm_memory(waiting)?);
+    assert_eq!(confirmed(&store)?, [waiting, other]);
+    assert_eq!(store.delete_memories_by_source("documents")?, 1);
+    assert_eq!(confirmed(&store)?, [original, waiting]);
+    store.retire_memory(original)?;
+    assert_eq!(confirmed(&store)?, [waiting, other]);
+    drop(store);
+
+    let reopened = Store::open(&path)?;
+    assert_eq!(confirmed(&reopened)?, [waiting, other]);
+    assert!(reopened.list_memories_filtered(None, Some(false), None)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_format_19_library_keeps_its_pages_and_needs_no_sort() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("library.db");
+    let old = benchmark_store(&path, 19)?;
+    for (n, kind, confirmed) in [(1, "profile", true), (2, "preference", true), (3, "fact", false),
+                                  (4, "profile", false), (5, "profile", true), (6, "workflow", true)] {
+        let id = old.insert_memory(kind, &note(n), "", 0.5, if confirmed { "user" } else { "outside" },
+                                   None, confirmed, crate::embed::HASH_TAG)?;
+        assert_eq!(id, n);
+    }
+    old.db().execute_batch(
+        "UPDATE memories SET updated_at=100,
+             importance=CASE WHEN id IN (3,4,5) THEN 1.0 ELSE 0.5 END,
+             invalid_at=CASE WHEN id=5 THEN 200 END;
+         UPDATE memories SET updated_at=101 WHERE id=6;"
+    )?;
+    fn pages(store: &Store) -> Result<Vec<Vec<i64>>> {
+        let ids = |items: Vec<MemoryItem>| items.into_iter().map(|m| m.id).collect::<Vec<_>>();
+        Ok(vec![
+            ids(store.list_confirmed_memories(CORE, 2)?),
+            ids(store.list_memories_filtered(None, Some(false), Some(2))?),
+            ids(store.list_memories(Some("profile"), 10)?),
+            ids(store.list_memories(None, 0)?),
+        ])
+    }
+    let expected = vec![vec![6, 1], vec![3, 4], vec![4, 1], vec![]];
+    assert_eq!(pages(&old)?, expected);
+    drop(old);
+    let store = Store::open(&path)?;
+    assert_eq!(pages(&store)?, expected);
+    let db = store.read();
+    let mut ranked = db.prepare(&super::memory::confirmed_sql(CORE.len(), 2))?;
+    let mut waiting = db.prepare(&super::memory::page_sql())?;
+    let from_core = ranked.query_map(rusqlite::params_from_iter(CORE), |r| r.get::<_, i64>(0))?;
+    let from_queue = waiting.query_map(rusqlite::params![None::<&str>, 0, 2], |r| r.get::<_, i64>(0))?;
+    assert_eq!(from_core.collect::<rusqlite::Result<Vec<_>>>()?, expected[0]);
+    assert_eq!(from_queue.collect::<rusqlite::Result<Vec<_>>>()?, expected[1]);
+    for query in [ranked, waiting] {
+        assert_eq!(query.get_status(rusqlite::StatementStatus::Sort), 0, "Ranked page sorted before applying its limit");
+    }
     Ok(())
 }

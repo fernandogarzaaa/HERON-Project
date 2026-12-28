@@ -17,7 +17,7 @@ const REPEAT: i64 = 2;
 pub fn run(store: &Store, cfg: &Config) -> Result<Vec<SkillProposal>> {
     let mut signals = evolution::signals::list(store)?;
     signals.sort_by(|a, b| a.id.cmp(&b.id));
-    let pending = persist::pending_skill_names(store)?;
+    let pending_at_start = persist::pending_skill_names(store)?;
     let mut made = Vec::new();
     for signal in signals {
         if signal.count < REPEAT {
@@ -28,10 +28,10 @@ pub fn run(store: &Store, cfg: &Config) -> Result<Vec<SkillProposal>> {
         }
         let kind = if signal.kind == SignalKind::UserReported { "preference" } else { "skill" };
         let name = skill_name(&signal);
-        if pending.iter().any(|held| held == &name) {
+        if pending_at_start.iter().any(|held| held == &name) {
             continue;
         }
-        if persist::list_skill_proposals(store)?.iter().any(|p| p.name == name && p.status == ProposalStatus::Pending) {
+        if persist::skill_pending(store, &name)? {
             continue;
         }
         let previous = skills::find(&cfg.skills_dir(), &name).map(|s| file_of(&s)).unwrap_or_default();

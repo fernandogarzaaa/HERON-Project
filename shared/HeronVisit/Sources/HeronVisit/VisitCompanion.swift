@@ -1,0 +1,224 @@
+#if (os(iOS) || os(macOS)) && canImport(RealityKit)
+import Foundation
+import HeronAvatar
+import RealityKit
+import simd
+import os
+
+@MainActor
+final class VisitCompanion {
+    private static let log = Logger(subsystem: "HeronVisit", category: "Companion")
+    private static let prototypes: NSCache<NSURL, Entity> = {
+        let cache = NSCache<NSURL, Entity>()
+        cache.countLimit = 8
+        cache.totalCostLimit = 56 * 1024 * 1024
+        return cache
+    }()
+
+    let root = Entity()
+    let body: CompanionBody
+    private let model: ModelEntity
+    private let rest: [Transform]
+    private let joints: [String]
+    private let head = Entity()
+    private let brim = Entity()
+    private let reflections = Entity()
+    private let clothes = Entity()
+    private let tucksCrest: Bool
+    private var gaze = SIMD2<Float>.zero
+
+    init?(_ wardrobe: StageWardrobe) {
+        guard let kind = CompanionBody(rawValue: wardrobe.look.body) else { return nil }
+        guard let actor = Self.copy(kind.url),
+              let model = actor.findEntity(named: "Performance") as? ModelEntity else {
+            Self.log.error("Visit model is unavailable. Falling back to the classic figure.")
+            return nil
+        }
+        let joints = model.jointNames.map { String($0.split(separator: "/").last ?? "") }
+        let rest = model.jointTransforms
+        guard rest.count == joints.count, Set(joints).count == joints.count,
+              Set(["body", "head", "brim", "jaw", "eyeL", "eyeR", "lidUpperL", "lidLowerL", "lidUpperR", "lidLowerR"]).isSubset(of: joints) else {
+            Self.log.error("Visit model has an incomplete skeleton. Falling back to the classic figure.")
+            return nil
+        }
+        self.model = model
+        self.body = kind
+        self.rest = rest
+        self.joints = joints
+        let look = wardrobe.look
+        tucksCrest = kind == .heron && !["none", "headphones", "flower", "cowboy"].contains(look.hat)
+        root.name = "heron"
+        clothes.name = kind.rawValue
+        let height: Float = kind == .heron ? 1.34 : 1.23
+        clothes.scale = SIMD3(repeating: height)
+        clothes.position.z = -(kind == .heron ? 0.18 : 0.02) * height
+        VisitFabric.dress(actor, body: kind, wardrobe: wardrobe)
+        clothes.addChild(actor)
+        root.addChild(clothes)
+        let shadow = RealityFigure.contactShadow(width: 1.33, depth: 0.93)
+        let soles: [(center: SIMD3<Float>, size: SIMD2<Float>)] = kind == .bear
+            ? [([-0.1273, 0, 0.0360], [0.1821, 0.1749]), ([0.1142, 0, 0.0405], [0.1862, 0.1640])]
+            : [([-0.0775, 0, 0.1985], [0.1451, 0.1813]), ([0.0987, 0, 0.1862], [0.1522, 0.1757])]
+        for sole in soles {
+            let center = clothes.convert(position: sole.center, to: root)
+            OfficeInterior.contact(in: shadow, at: center, footprint: sole.size * height)
+        }
+        root.addChild(shadow)
+        head.name = "companion-head"
+        brim.name = "companion-brim"
+        clothes.addChild(head)
+        head.addChild(brim)
+        addCatchlights()
+        dress(wardrobe)
+        reset()
+    }
+
+    private func addCatchlights() {
+        let radius: Float = body == .bear ? 0.0391 : 0.04715
+        let anchors = body.binding
+        let mesh = MeshResource.generateSphere(radius: radius * 0.115)
+        var glint = UnlitMaterial()
+        glint.color = .init(tint: VisitPaint.rgb(1, 0.965, 0.885))
+        reflections.name = "eye-reflections"
+        for eye in [anchors.eyeL, anchors.eyeR] {
+            let spot = ModelEntity(mesh: mesh, materials: [glint])
+            spot.position = eye - anchors.head + SIMD3(-0.20, 0.245, 0.955) * radius
+            spot.scale = [1.12, 0.95, 0.34]
+            reflections.addChild(spot)
+        }
+        head.addChild(reflections)
+    }
+
+    private static func copy(_ url: URL?) -> Entity? {
+        guard let url else { return nil }
+        let key = url as NSURL
+        if let prototype = prototypes.object(forKey: key) { return prototype.clone(recursive: true) }
+        do {
+            let prototype = try Entity.load(contentsOf: url)
+            let bytes = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            prototypes.setObject(prototype, forKey: key, cost: bytes)
+            return prototype.clone(recursive: true)
+        } catch {
+            log.error("Companion import failed \(error.localizedDescription, privacy: .private)")
+            return nil
+        }
+    }
+
+    private func dress(_ wardrobe: StageWardrobe) {
+        let look = wardrobe.look
+        var custom = Set<CompanionAccessory>()
+        for accessory in CompanionAccessory.selected(by: look) {
+            guard let part = Self.copy(body.url(for: accessory)) else {
+                Self.log.error("Using the classic \(accessory.rawValue, privacy: .public) accessory")
+                continue
+            }
+            VisitFabric.dress(part, body: body, wardrobe: wardrobe, accessory: accessory)
+            let joint = accessory.joint
+            let parent = joint == "brim" ? brim : (joint == "head" ? head : clothes)
+            let mount = Entity()
+            let slot = accessory == .cowboy ? "hat" : (accessory == .monocle ? "glasses" : "wear")
+            mount.name = slot + ":" + accessory.rawValue
+            mount.position = -(body.binding.pivots[joint] ?? .zero)
+            mount.addChild(part)
+            parent.addChild(mount)
+            custom.insert(accessory)
+        }
+        let outfit = OfficeColor.named(look.outfit)
+        let anchors = body.binding
+        if look.hat != "none", !custom.contains(.cowboy) {
+            let hat = RealityAccessories.hat(look.hat, outfit: outfit)
+            hat.name = "hat:" + look.hat
+            let closed = !["party", "flower", "headphones"].contains(look.hat)
+            let radii = body.fit.hatRadii
+            let width = closed ? radii.x / 0.14 : 1
+            let length = closed ? radii.y / 0.14 : 1
+            hat.scale = [width, min(width, 1.12), length]
+            hat.position = anchors.hat - anchors.brim
+            if look.hat == "headphones" {
+                hat.position.y -= 0.113
+                hat.scale.x = body.fit.temple / 0.18
+            }
+            brim.addChild(hat)
+        }
+        if look.glasses != "none", !custom.contains(.monocle) {
+            let item = RealityAccessories.glasses(look.glasses)
+            let centers = anchors.lensR - anchors.lensL
+            item.position = (anchors.lensR + anchors.lensL) * 0.5 - anchors.head
+            item.scale = [centers.x / 0.14, body.fit.lensRadius / 0.045, 1]
+            item.orientation = simd_quatf(from: [1, 0, 0], to: simd_normalize(centers))
+            head.addChild(item)
+        }
+        if look.wear != "none", !custom.contains(.scarf), !custom.contains(.bowtie) {
+            let item = RealityAccessories.wear(look.wear, outfit: outfit)
+            let collar = anchors.collar
+            switch look.wear {
+            case "cape", "backpack":
+                let rear: Float = body == .heron ? -0.31 : -0.18
+                item.position = [0, collar.y - 0.67, rear + 0.20]
+            case "scarf":
+                let radii = body.fit.collarRadii
+                item.scale = [radii.x / 0.14, 1, radii.y / 0.14]
+                item.position = collar - [0, 0.8, radii.y]
+            case "tie":
+                item.findEntity(named: "tieKnot")?.position = collar + [0, -0.017, 0.018]
+                item.findEntity(named: "tieBlade")?.position = anchors.chest + [0, -0.035, 0.04]
+            default:
+                item.position = collar - [0, 0.74, 0.16]
+            }
+            clothes.addChild(item)
+        }
+    }
+
+    func apply(_ pose: CompanionPose) {
+        var transforms = rest
+        for i in rest.indices {
+            let delta = pose.delta(for: joints[i], body: body)
+            transforms[i] = Transform(matrix: rest[i].matrix * delta)
+        }
+        model.jointTransforms = transforms
+        let anchors = body.binding
+        head.transform = Transform(matrix: pose.delta(for: "head", body: body))
+        head.position += anchors.head
+        reflections.isEnabled = pose.blink < 0.36
+        brim.transform = pose.tuckBrim ? Transform() : Transform(matrix: pose.delta(for: "brim", body: body))
+        brim.position += anchors.brim - anchors.head
+    }
+
+    func reset() {
+        gaze = .zero
+        var pose = CompanionPose()
+        pose.alertness = body == .bear ? 1 : 0
+        pose.tuckBrim = tucksCrest
+        apply(pose)
+    }
+
+    func animate(time: Float, dt: Float, gazeTarget: SIMD2<Float>, typing: Bool, speech: Float, eat: Float, curious: Float, hop: Float) {
+        gaze += (gazeTarget - gaze) * (1 - exp(-dt * 10))
+        let voice = min(1, max(0, speech))
+        let blinkTime = time.truncatingRemainder(dividingBy: 11.2)
+        let close = min(abs(blinkTime - 2.11), abs(blinkTime - 6.38), abs(blinkTime - 9.26))
+        let peck = min(1, eat * 2.4)
+        let nod = voice * sin(time * 7.5)
+        let pitch = -gaze.y * 0.11 + peck * 0.14 + nod * 0.024 + (typing ? 0.065 : 0)
+        let yaw = gaze.x * 0.205 + 0.021 * sin(time * 0.94)
+        let roll = curious * 0.094 + 0.012 * sin(time * 1.61)
+        var pose = CompanionPose()
+        pose.alertness = body == .bear ? 1 : 0
+        pose.head = simd_quatf(angle: yaw, axis: [0, 1, 0])
+            * simd_quatf(angle: pitch, axis: [1, 0, 0])
+            * simd_quatf(angle: roll, axis: [0, 0, 1])
+        pose.headOffset.y = 0.003 * nod
+        pose.gaze = gaze * 0.78
+        pose.blink = min(1, max(0, (0.105 - close) / 0.075))
+        pose.mouth = max(voice, peck * (0.48 + 0.34 * sin(time * 18)))
+        pose.brow = 0.68 * curious + 0.16 * nod - (typing ? 0.12 : 0)
+        pose.brim = -min(0.038, max(0, hop * 0.14))
+        pose.tuckBrim = tucksCrest
+        pose.left.raise = min(1, max(0, hop) * 3.2 + 0.10 * peck)
+        pose.right.raise = pose.left.raise * 0.80
+        pose.left.reach = typing ? -0.55 : -0.16 * peck
+        pose.right.reach = typing ? -0.43 : -0.20 * peck
+        apply(pose)
+    }
+}
+#endif

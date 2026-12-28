@@ -16,11 +16,11 @@
 use super::retry::{retry_after_header, retry_delay, status_is_retryable, CallError, MAX_BLOCKS, MAX_EVENT_LINE, MAX_PLAIN_BODY, MIN_REPLY_TOKENS};
 use super::{ChatRequest, ChatResponse, DeltaFn, FunctionCall, Message, ThinkingBlock, ToolCall, Usage};
 use crate::config::Config;
+use crate::http_client::LazyClient;
 use anyhow::{anyhow, bail, Result};
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use serde_json::{json, Value};
-use std::time::Duration;
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 const EPHEMERAL: &str = "ephemeral";
@@ -254,7 +254,7 @@ fn cache_count(value: &Value) -> usize {
 }
 
 pub struct AnthropicLlm {
-    client: reqwest::Client,
+    client: LazyClient,
     base_url: String,
     cfg: Config,
     api_key: std::sync::OnceLock<Option<String>>,
@@ -267,11 +267,7 @@ pub struct AnthropicLlm {
 impl AnthropicLlm {
     pub fn from_config(cfg: &Config) -> Result<Self> {
         let cfg = prepare(cfg);
-        let client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(20))
-            .timeout(Duration::from_secs(cfg.llm.request_timeout_secs))
-            .user_agent(concat!("heron/", env!("CARGO_PKG_VERSION")))
-            .build()?;
+        let client = super::retry::model_client(cfg.llm.request_timeout_secs);
         let mut models = vec![cfg.llm.model.clone()];
         models.extend(cfg.llm.fallback_models.iter().cloned());
         let thinking = thinking_on(&cfg.llm.thinking);
@@ -293,18 +289,19 @@ impl AnthropicLlm {
         request_json(model, req, req.max_tokens.unwrap_or(self.max_tokens), self.thinking)
     }
 
-    fn post(&self) -> reqwest::RequestBuilder {
-        let mut rb = self.client.post(self.endpoint()).header("anthropic-version", ANTHROPIC_VERSION);
+    async fn post(&self) -> Result<reqwest::RequestBuilder> {
+        let mut rb = self.client.get().await?.post(self.endpoint()).header("anthropic-version", ANTHROPIC_VERSION);
         if let Some(k) = self.key() {
             rb = rb.header("x-api-key", k);
         }
-        rb
+        Ok(rb)
     }
 
     async fn chat_once(&self, model: &str, req: &ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse, CallError> {
         super::cut::clear();
         let body = self.request_body(model, req);
-        let resp = self.post().json(&body).send().await.map_err(|e| CallError::retryable(format!("network error: {e}")))?;
+        let request = self.post().await.map_err(|e| CallError::retryable(e.to_string()))?;
+        let resp = request.json(&body).send().await.map_err(|e| CallError::retryable(format!("network error: {e}")))?;
         let status = resp.status();
         if !status.is_success() {
             let retry_after = retry_after_header(resp.headers());
@@ -745,6 +742,14 @@ mod tests {
 
     fn user(text: &str) -> Message {
         Message::user(text)
+    }
+
+    #[test]
+    fn deferred_client_stays_idle_while_preparing_a_request() {
+        let llm = AnthropicLlm::from_config(&Config::default()).unwrap();
+        let body = llm.request_body("model", &ChatRequest { messages: vec![user("hello")], ..Default::default() });
+        assert_eq!(body["model"], "model");
+        assert!(!llm.client.initialized());
     }
 
     #[test]

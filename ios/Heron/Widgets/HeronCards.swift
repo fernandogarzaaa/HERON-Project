@@ -213,18 +213,19 @@ private struct Figure: View {
 struct FocusCardWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: HeronLiveActivityAttributes.self) { context in
-            LivingWorldLockScreen(state: HeronLiveActivityState(headline: context.state.headline, clock: context.state.clock, mood: context.state.mood))
+            LivingWorldLockScreen(state: context.state, stale: context.isStale)
         } dynamicIsland: { context in
-            DynamicIsland {
+            let entry = LivingWorldEntry(state: context.state, stale: context.isStale)
+            return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) { Text("Heron").font(.caption) }
-                DynamicIslandExpandedRegion(.trailing) { Text(context.state.clock).monospacedDigit() }
-                DynamicIslandExpandedRegion(.bottom) { Text(context.state.headline).frame(maxWidth: .infinity, alignment: .leading) }
+                DynamicIslandExpandedRegion(.trailing) { entry.clock.frame(maxWidth: 80) }
+                DynamicIslandExpandedRegion(.bottom) { Text(entry.title).frame(maxWidth: .infinity, alignment: .leading) }
             } compactLeading: {
-                Image(systemName: "timer").accessibilityLabel(context.state.headline)
+                Image(systemName: "timer").accessibilityLabel(entry.title)
             } compactTrailing: {
-                Text(context.state.clock).monospacedDigit()
+                entry.clock.frame(maxWidth: 52)
             } minimal: {
-                Image(systemName: "timer").accessibilityLabel(context.state.headline)
+                Image(systemName: "timer").accessibilityLabel(entry.title)
             }
         }
     }

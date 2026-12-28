@@ -39,6 +39,11 @@ final class LivingWorldTests: XCTestCase {
         let live = PlaceAtmosphere.live(weather: nil)
         XCTAssertEqual(PlaceHour.allCases.contains(live.hour), true)
         XCTAssertEqual(PlaceAtmosphere.goldenFallback.hour, .golden)
+        XCTAssertGreaterThan(golden.sunElevation, PlaceAtmosphere.make(hour: .dusk, weather: .clear).sunElevation)
+        XCTAssertGreaterThan(golden.iblIntensity, rain.iblIntensity)
+        XCTAssertGreaterThan(golden.fill.b, golden.key.b)
+        XCTAssertGreaterThan(golden.rim.r, golden.rim.b)
+        XCTAssertLessThan(golden.rim.b, golden.fill.b)
     }
 
     func testFocusSessionStartsPausesResumesAndResets() {

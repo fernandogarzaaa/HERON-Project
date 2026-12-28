@@ -46,6 +46,7 @@ pub mod evolution;
 pub mod harness;
 pub mod hermes;
 pub mod hidden_text;
+mod http_client;
 pub mod events;
 mod fieldcrypt;
 pub mod followups;

@@ -1,0 +1,254 @@
+#if (os(iOS) || os(macOS)) && canImport(RealityKit)
+import HeronAvatar
+import RealityKit
+import simd
+import XCTest
+@testable import HeronVisit
+
+final class VisitCompanionTests: XCTestCase {
+    private func wardrobe(_ body: CompanionBody) -> StageWardrobe {
+        var look = AgentLook()
+        look.body = body.rawValue
+        look.color = body == .bear ? "clay" : "slate"
+        look.wear = "none"
+        look.outfit = "cream"
+        return StageWardrobe(look: look)
+    }
+
+    @MainActor
+    private func joint(_ name: String, in actor: Entity) throws -> simd_float4x4 {
+        let driver = try XCTUnwrap(actor.findEntity(named: "Performance") as? ModelEntity)
+        let index = try XCTUnwrap(driver.jointNames.firstIndex { $0.split(separator: "/").last == Substring(name) })
+        return driver.jointTransforms[index].matrix
+    }
+
+    private func difference(_ a: simd_float4x4, _ b: simd_float4x4) -> Float {
+        (0..<4).map { simd_distance(a[$0], b[$0]) }.max() ?? .infinity
+    }
+
+    @MainActor
+    func testEyeReflectionsFollowTheSkullAndHideDuringBlinks() throws {
+        for body in CompanionBody.allCases {
+            let actor = try XCTUnwrap(VisitCompanion(wardrobe(body)))
+            let head = try XCTUnwrap(actor.root.findEntity(named: "companion-head"))
+            let group = try XCTUnwrap(head.findEntity(named: "eye-reflections"))
+            XCTAssertEqual(group.children.count, 2)
+            XCTAssertTrue(group.isEnabled)
+            let eyes = [body.binding.eyeL, body.binding.eyeR]
+            var pose = CompanionPose()
+            pose.head = simd_quatf(angle: 0.21, axis: [0, 1, 0])
+            actor.apply(pose)
+            for (spot, eye) in zip(group.children, eyes) {
+                let offset = spot.position(relativeTo: head) + body.binding.head - eye
+                XCTAssertGreaterThan(offset.z, 0.035)
+                XCTAssertLessThan(simd_length(offset), 0.049)
+                XCTAssertGreaterThan(offset.y, 0)
+            }
+            pose.blink = 1
+            actor.apply(pose)
+            XCTAssertFalse(group.isEnabled)
+            let closed = try joint("lidUpperL", in: actor.root)
+            pose.alertness = 1
+            actor.apply(pose)
+            XCTAssertLessThan(try difference(closed, joint("lidUpperL", in: actor.root)), 0.0001)
+            actor.reset()
+            XCTAssertTrue(group.isEnabled)
+        }
+    }
+
+    @MainActor
+    func testSpeakingOnOneStageAndFreezingItDoesNotChangeAnother() async throws {
+        for body in CompanionBody.allCases {
+            let a = VisitActing()
+            let b = VisitActing()
+            let source = a.makeFigure(wardrobe(body))
+            let other = b.makeFigure(wardrobe(body))
+            source.position = [0.02, 0.10, 1.28]
+            a.bind(source)
+            b.bind(other)
+            let jaw = try joint("jaw", in: source)
+            let head = try joint("head", in: source)
+            let eye = try joint("eyeL", in: source)
+            a.lookToward([1, 0.5])
+            a.eatTreat()
+            a.lookCurious()
+            for _ in 0..<9 {
+                a.tick(dt: 1 / 60, voice: 0.92)
+                b.tick(dt: 1 / 60, voice: 0)
+            }
+            XCTAssertGreaterThan(try difference(jaw, joint("jaw", in: source)), 0.01)
+            XCTAssertGreaterThan(try difference(head, joint("head", in: source)), 0.05)
+            XCTAssertGreaterThan(try difference(eye, joint("eyeL", in: source)), 0.02)
+            XCTAssertLessThan(try difference(jaw, joint("jaw", in: other)), 0.0001)
+            XCTAssertGreaterThan(source.position.y, 0.10)
+            a.reduceMotion(true)
+            a.tick(dt: 0.05, voice: 1)
+            XCTAssertEqual(source.position, [0.02, 0.10, 1.28])
+            XCTAssertEqual(source.scale, [1, 1, 1])
+            XCTAssertLessThan(try difference(jaw, joint("jaw", in: source)), 0.0001)
+            XCTAssertLessThan(try difference(head, joint("head", in: source)), 0.0001)
+            XCTAssertLessThan(try difference(eye, joint("eyeL", in: source)), 0.0001)
+            a.reduceMotion(false)
+            a.tick(dt: 1 / 60, voice: 1)
+            XCTAssertGreaterThan(try difference(jaw, joint("jaw", in: source)), 0.01)
+        }
+    }
+
+    @MainActor
+    func testPickTargetsFollowAReplacedFigureAndLeaveTheDeskAlone() async throws {
+        let action = VisitActing()
+        let desk = RealityOffice.interactiveRoom(style: "lakeside", night: false)
+        let original = action.makeFigure(wardrobe(.bear))
+        action.bind(original)
+        let bounds = try XCTUnwrap(original.components[CollisionComponent.self])
+        XCTAssertFalse(bounds.shapes.isEmpty)
+        XCTAssertTrue(action.isFigure(original))
+        XCTAssertTrue(action.isFigure(original.findEntity(named: "Performance")))
+        XCTAssertFalse(action.isFigure(nil))
+        XCTAssertFalse(action.isFigure(desk))
+        let new = action.makeFigure(wardrobe(.heron))
+        action.bind(new)
+        XCTAssertFalse(action.isFigure(original))
+        XCTAssertTrue(action.isFigure(new))
+        new.isEnabled = false
+        XCTAssertFalse(action.isFigure(new))
+    }
+
+    @MainActor
+    func testSynchronizedHatGlassesAndNeckwearUseDifferentAnchors() async throws {
+        for body in CompanionBody.allCases {
+            var w = wardrobe(body)
+            w.look.hat = "cowboy"
+            w.look.wear = "bowtie"
+            w.look.glasses = "monocle"
+            let actor = try XCTUnwrap(VisitCompanion(w))
+            let root = actor.root
+            let hat = try XCTUnwrap(root.findEntity(named: "hat:cowboy"))
+            let monocle = try XCTUnwrap(root.findEntity(named: "glasses:monocle"))
+            let knot = try XCTUnwrap(root.findEntity(named: "wear:bowtie"))
+            let beforeHat = hat.transformMatrix(relativeTo: root)
+            let beforeChain = monocle.transformMatrix(relativeTo: root)
+            let beforeKnot = knot.transformMatrix(relativeTo: root)
+            var pose = CompanionPose()
+            pose.head = simd_quatf(angle: 0.18, axis: [0, 1, 0])
+            pose.mouth = 1
+            actor.apply(pose)
+            XCTAssertGreaterThan(difference(beforeHat, hat.transformMatrix(relativeTo: root)), 0.08)
+            let turned = monocle.transformMatrix(relativeTo: root)
+            XCTAssertGreaterThan(difference(beforeChain, turned), 0.08)
+            XCTAssertLessThan(difference(beforeKnot, knot.transformMatrix(relativeTo: root)), 0.0001)
+            let turnedHat = hat.transformMatrix(relativeTo: root)
+            pose.brim = 0.11
+            actor.apply(pose)
+            XCTAssertGreaterThan(difference(turnedHat, hat.transformMatrix(relativeTo: root)), 0.06)
+            XCTAssertLessThan(difference(turned, monocle.transformMatrix(relativeTo: root)), 0.0001)
+            actor.reset()
+            XCTAssertLessThan(difference(beforeChain, monocle.transformMatrix(relativeTo: root)), 0.0001)
+            XCTAssertLessThan(difference(beforeHat, hat.transformMatrix(relativeTo: root)), 0.0001)
+        }
+    }
+
+    @MainActor
+    func testFootContactsCoverTheNearFloorPartsOfBothImportedSoles() throws {
+        for kind in CompanionBody.allCases {
+            let actor = try XCTUnwrap(VisitCompanion(wardrobe(kind)))
+            let shadow = try XCTUnwrap(actor.root.findEntity(named: "contact-shadow"))
+            let pads = shadow.children.map { $0.visualBounds(relativeTo: actor.root) }
+                .sorted { $0.center.x < $1.center.x }
+            let soles: [(min: SIMD2<Float>, max: SIMD2<Float>)] = kind == .bear
+                ? [([-0.269, -0.088], [-0.045, 0.127]), ([0.026, -0.076], [0.255, 0.126])]
+                : [([-0.201, -0.097], [-0.007, 0.146]), ([0.030, -0.109], [0.234, 0.126])]
+            XCTAssertEqual(pads.count, soles.count, kind.rawValue)
+            for (pad, sole) in zip(pads, soles) {
+                let center = SIMD2(pad.center.x, pad.center.z)
+                let halfPeakRadius = SIMD2(pad.extents.x * 0.125, pad.extents.z * 0.09375)
+                XCTAssertLessThan(simd_distance(center - halfPeakRadius, sole.min), 0.003, kind.rawValue)
+                XCTAssertLessThan(simd_distance(center + halfPeakRadius, sole.max), 0.003, kind.rawValue)
+            }
+        }
+    }
+
+    @MainActor
+    func testStageKeepsFeetAndShadowsOnTheSurfaceThroughMotionChanges() async throws {
+        let office = VisitPlace(kind: .office, id: "lakeside")
+        let terrace = VisitPlace(kind: .outdoor, id: "terrace")
+        for kind in CompanionBody.allCases {
+            let acting = VisitActing()
+            let figure = acting.makeFigure(wardrobe(kind))
+            let world = Entity()
+            world.addChild(figure)
+            let shadow = try XCTUnwrap(figure.findEntity(named: "contact-shadow"))
+            for (visit, floor) in [(office, Float(0.030)), (terrace, Float.zero)] {
+                acting.reduceMotion(false)
+                acting.place(figure, in: visit)
+                XCTAssertEqual(figure.visualBounds(relativeTo: world).min.y, floor, accuracy: 0.001)
+                let forward = figure.orientation.act([0, 0, 1])
+                let shot = VisitLighting.camera(visit: visit, typing: false, sheet: false, closeUp: false)
+                let camera = simd_normalize((shot.eye - figure.position) * [1, 0, 1])
+                XCTAssertGreaterThan(simd_dot(forward, camera), 0.97)
+                acting.celebrate()
+                for _ in 0..<8 { acting.tick(dt: 1.0 / 60, voice: 0) }
+                XCTAssertGreaterThan(figure.position.y, floor + 0.002)
+                XCTAssertEqual(shadow.position(relativeTo: world).y, floor + 0.004, accuracy: 0.0002)
+                for pad in shadow.children {
+                    XCTAssertEqual(pad.position(relativeTo: world).y, floor + 0.005, accuracy: 0.0002)
+                }
+                acting.reduceMotion(true)
+                XCTAssertEqual(figure.position.y, floor, accuracy: 0.0002)
+                XCTAssertEqual(shadow.position(relativeTo: world).y, floor + 0.004, accuracy: 0.0002)
+            }
+        }
+    }
+
+    @MainActor
+    func testCustomDyeKeepsFacialDetailsAndPreservesTextureMaps() async throws {
+        for kind in CompanionBody.allCases {
+            let clean = wardrobe(kind)
+            var dyed = clean
+            dyed.look.color = "#227CA6"
+            dyed.look.outfit = "#F2B125"
+            let actors = try [clean, dyed, clean].map { try XCTUnwrap(VisitCompanion($0)) }
+            func material(_ slot: String, _ index: Int) throws -> PhysicallyBasedMaterial {
+                let mesh = try XCTUnwrap(actors[index].root.findEntity(named: "Performance") as? ModelEntity)
+                let materials = try XCTUnwrap(mesh.model?.materials)
+                if #available(macOS 15, iOS 18, *) {
+                    return try XCTUnwrap(materials.first { $0.name == slot } as? PhysicallyBasedMaterial)
+                }
+                let at = try XCTUnwrap(kind.materialNames.firstIndex(of: slot))
+                XCTAssertEqual(materials.count, kind.materialNames.count)
+                return try XCTUnwrap(materials.indices.contains(at) ? materials[at] as? PhysicallyBasedMaterial : nil)
+            }
+            if #available(macOS 15, iOS 18, *) {
+                let slots = kind == .bear
+                    ? [["Body", "CocoaNap", "CocoaLid"], ["Outfit", "KnitNap"]]
+                    : [["Body", "BodyNap"], ["Crest", "CrestNap"]]
+                for group in slots {
+                    let first = try XCTUnwrap(material(group[0], 1).baseColor.texture?.resource)
+                    for slot in group.dropFirst() {
+                        let next = try XCTUnwrap(material(slot, 1).baseColor.texture?.resource)
+                        XCTAssertTrue(first === next, slot)
+                    }
+                }
+            }
+            for name in ["Body", "Face"] {
+                let original = try material(name, 0)
+                let paint = try material(name, 1)
+                let last = try material(name, 2)
+                XCTAssertNotNil(paint.normal.texture)
+                XCTAssertNotNil(paint.baseColor.texture)
+                XCTAssertTrue(original.baseColor.texture?.resource === last.baseColor.texture?.resource)
+                XCTAssertTrue(original.normal.texture?.resource === paint.normal.texture?.resource)
+                if name == "Body" {
+                    if #available(macOS 15, iOS 18, *) {
+                        XCTAssertFalse(original.baseColor.texture?.resource === paint.baseColor.texture?.resource)
+                    } else {
+                        XCTAssertNotEqual(original.baseColor.tint, paint.baseColor.tint)
+                    }
+                } else {
+                    XCTAssertTrue(original.baseColor.texture?.resource === paint.baseColor.texture?.resource)
+                }
+            }
+        }
+    }
+}
+#endif

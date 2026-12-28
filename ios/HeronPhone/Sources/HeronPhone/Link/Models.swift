@@ -1,5 +1,7 @@
 import Foundation
+#if !HERON_SHARE_EXTENSION
 import HeronAvatar
+#endif
 
 // What the computer sends. Every type reads only what the phone shows and forgives anything new.
 
@@ -101,6 +103,7 @@ public struct Relay: Codable, Equatable, Sendable {
 }
 
 /// How many jobs were really finished, and the last of them. The computer counts.
+#if !HERON_SHARE_EXTENSION
 public struct Finished: Decodable, Equatable, Sendable {
     public struct Job: Decodable, Equatable, Sendable, Hashable {
         /// Nil when its conversation was deleted.
@@ -366,6 +369,7 @@ public struct Opening: Decodable, Equatable, Sendable {
 }
 
 /// One event from the computer. Only the fields its `type` has are set.
+#endif
 public struct HeronEvent: Decodable, Equatable, Sendable {
     public struct Agent: Decodable, Equatable, Sendable { public var id: String; public var name: String }
     public var type: String

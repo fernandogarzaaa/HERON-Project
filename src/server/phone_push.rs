@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::alerts::{self, Priority};
+use crate::http_client::LazyClient;
 use crate::phones::{self, Phone, PushTo};
 use base64::Engine;
 
@@ -117,8 +118,20 @@ pub(super) enum Sent {
     Later(String),
 }
 
-pub(super) async fn post(web: &reqwest::Client, relay: &url::Url, body: &Value) -> Sent {
+pub(super) type PushClient = Arc<LazyClient>;
+
+fn push_client() -> PushClient {
+    Arc::new(LazyClient::new(|| {
+        reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(20)).build()
+    }))
+}
+
+pub(super) async fn post(web: &PushClient, relay: &url::Url, body: &Value) -> Sent {
     let Ok(url) = relay.join("/v1/push") else { return Sent::Refused("push_relay is not a web address".into()) };
+    let web = match web.get().await {
+        Ok(web) => web,
+        Err(e) => return Sent::Later(e.to_string()),
+    };
     match web.post(url).json(body).send().await.map(|r| r.status()) {
         Ok(s) if s.is_success() => Sent::Yes,
         Ok(StatusCode::GONE) => Sent::Gone,
@@ -135,7 +148,7 @@ pub(super) fn relay(cfg: &Config) -> Option<url::Url> {
     (url.scheme() == "https" || (here && url.scheme() == "http")).then_some(url)
 }
 
-async fn send(st: Arc<super::ServerState>, web: reqwest::Client, relay: url::Url, phone: Phone, to: PushTo, note: Note) {
+async fn send(st: Arc<super::ServerState>, web: PushClient, relay: url::Url, phone: Phone, to: PushTo, note: Note) {
     let sealed = base64::engine::general_purpose::STANDARD.decode(&to.key).map_err(anyhow::Error::from).and_then(|key| seal(&note, &phone.id, &key));
     let sealed = match sealed {
         Ok(sealed) => sealed,
@@ -166,7 +179,7 @@ async fn send(st: Arc<super::ServerState>, web: reqwest::Client, relay: url::Url
 }
 
 /// Tell every phone that takes notifications, but not the one named `but`.
-fn tell(st: &Arc<super::ServerState>, web: &reqwest::Client, mut note: Note, but: &str) {
+fn tell(st: &Arc<super::ServerState>, web: &PushClient, mut note: Note, but: &str) {
     let Some(relay) = relay(&st.app.cfg()) else { return };
     let all = phones::list(&st.app.store).unwrap_or_default();
     if all.iter().any(|p| p.push.is_some()) {
@@ -245,7 +258,7 @@ fn note_for(st: &super::ServerState, e: &crate::events::BusEvent) -> Option<Note
 
 /// Watch what happens and tell the phones, for as long as Heron runs.
 pub(super) fn start(st: &Arc<super::ServerState>) -> Result<()> {
-    let web = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(20)).build()?;
+    let web = push_client();
     super::phone_card::start(st, web.clone());
     let mut events = st.app.events.subscribe(None);
     let watched = Arc::downgrade(st);
@@ -282,6 +295,21 @@ pub(super) mod tests {
     use super::*;
 
     const KEY: [u8; 32] = [7; 32];
+
+    #[tokio::test]
+    async fn deferred_client_ignores_an_unusable_relay_and_retries_setup_errors() {
+        let web = push_client();
+        let invalid = url::Url::parse("mailto:nobody").unwrap();
+        assert!(matches!(post(&web, &invalid, &Value::Null).await, Sent::Refused(_)));
+        assert!(!web.initialized());
+
+        let failing = Arc::new(LazyClient::new(|| {
+            reqwest::Client::builder().no_proxy().tls_built_in_root_certs(false).user_agent("invalid\nheader").build()
+        }));
+        let relay = url::Url::parse("https://relay.example.com").unwrap();
+        assert!(matches!(post(&failing, &relay, &Value::Null).await, Sent::Later(_)));
+        assert!(!failing.initialized());
+    }
 
     fn note(body: &str) -> Note {
         Note { working: Some(3), waiting: Some(12), ..Note::new("done", "Heron is done".into(), body.into(), "s1", "active") }

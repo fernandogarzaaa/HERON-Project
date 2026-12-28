@@ -54,6 +54,7 @@ struct LakeHome: View {
     @State private var warmsUp = false
     @FocusState private var typing: Bool
     @Environment(\.accessibilityReduceMotion) private var still
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private final class Foothold { var top: CGFloat = 0 }
@@ -129,8 +130,17 @@ struct LakeHome: View {
         lakeLook
             .onAppear(perform: open)
             .task { await warmPanel() }
-            .task { await followHour() }
-            .task(id: call.isOn) { await followSpeech() }
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                guard phase == .active else { return }
+                PhoneFocus.shared.becameActive()
+            }
+            .task(id: scenePhase) {
+                if scenePhase == .active { await followHour() }
+            }
+            .onChange(of: call.isOn && animatesVisit, initial: true) { _, active in
+                if !active { VisitVoice.setVoiceAmplitude(0) }
+            }
+            .onDisappear { VisitVoice.setVoiceAmplitude(0) }
     }
 
     private var lakeVisitChanges: some View {
@@ -159,6 +169,9 @@ struct LakeHome: View {
     private var lakeTalkChanges: some View {
         lakeCallChanges
             .onChange(of: model.reply) { _, reply in replyArrived(reply) }
+            .onChange(of: PhoneFocus.shared.deliveryProblem, initial: true) { previous, problem in
+                if model.problem == nil || model.problem == previous { model.problem = problem }
+            }
             .onChange(of: model.pages.arrived) { _, made in pageArrived(made) }
             .onChange(of: model.teamSaid) { _, now in teamSaid(now) }
             .onChange(of: showsNeeds, initial: true) { _, now in needsShown(now) }
@@ -192,9 +205,7 @@ struct LakeHome: View {
     }
 
     private var lakeStage: some View {
-        LakeStage(world: world, sky: hour, place: place, still: still, tapped: tapped)
-            .opacity(shownVisit.usesReality ? 0 : 1)
-            .allowsHitTesting(!shownVisit.usesReality)
+        LakeStage(world: world, sky: hour, place: place, still: still, visit: shownVisit, tapped: tapped)
             .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0; aim() }
     }
 
@@ -202,7 +213,9 @@ struct LakeHome: View {
         if shownVisit.usesReality {
             RealityVisitStage(visit: shownVisit, wardrobe: shownWardrobe, night: isDark, still: still, typing: typing, sheet: panel != nil, feedTick: feedTick, treat: lastTreat,
                               weather: model.lakeWeather ?? (place.air == "rain" ? "rain" : place.air == "snow" ? "snow" : nil),
-                              speechLevel: { visitSpeechLevel }, tapped: { tapped(nil) }, onProp: runOfficeProp)
+                              speechLevel: { [live = call.isOn, animated = animatesVisit] in
+                                  VisitSpeechPoll.amplitude(callIsOn: live, visitUsesReality: animated, level: visitSpeechLevel)
+                              }, tapped: { tapped(nil) }, onProp: runOfficeProp)
                 .ignoresSafeArea()
                 .transition(.opacity)
         }
@@ -210,8 +223,11 @@ struct LakeHome: View {
 
     @ViewBuilder private var lakeChrome: some View {
         if !inCall {
-            if panel == nil, LakeKeyboard.showsMarks(typing: typing) { marks } else if let circle { tags(circle) }
-            if panel == nil, LakeKeyboard.showsMarks(typing: typing) { sails }
+            if panel == nil, LakeKeyboard.showsMarks(typing: typing) {
+                marks
+                let floating = model.pages.floating
+                if !floating.isEmpty { sails(floating) }
+            } else if let circle { tags(circle) }
             bubble
             foot
             VStack(spacing: 8) {
@@ -262,22 +278,14 @@ struct LakeHome: View {
     private func followHour() async {
         // The sky follows the hour.
         while !Task.isCancelled {
-            try? await Task.sleep(for: .seconds(60))
             if sky != .now { sky = .now }
+            try? await Task.sleep(for: .seconds(60))
         }
     }
 
-    private func followSpeech() async {
-        guard VisitSpeechPoll.shouldPoll(callIsOn: call.isOn) else {
-            VisitVoice.setVoiceAmplitude(0)
-            return
-        }
-        while !Task.isCancelled {
             // The Reality visit stage samples speech on its own frame tick, so this poll must not overwrite it.
-            if !shownVisit.usesReality { VisitVoice.setVoiceAmplitude(visitSpeechLevel) }
-            try? await Task.sleep(for: .milliseconds(VisitSpeechPoll.intervalMs))
-        }
-        VisitVoice.setVoiceAmplitude(0)
+    private var animatesVisit: Bool {
+        scenePhase == .active && !still && shownVisit.usesReality
     }
 
     private func closePanel(_ old: Panel?) {
@@ -710,9 +718,13 @@ struct LakeHome: View {
         return world?.spot(id, up: up) ?? .zero
     }
 
+    private var animatedLake: LakeWorld? {
+        scenePhase == .active && page == nil && !shownVisit.usesReality ? world : nil
+    }
+
     /// Names and real work above the bots. They follow the camera.
     private var marks: some View {
-        LakePaced(world: world, still: still) {
+        LakePaced(world: animatedLake, still: still) {
             // The places are part of what is listed. SwiftUI doesn't work a row out again when only the world behind it moved.
             let here = Set(world?.here ?? []), placed = bots.filter { here.contains($0.id) }.map { Placed(bot: $0, at: markPoint($0.id, up: 1.55)) }
             if shownVisit.usesReality {
@@ -744,10 +756,10 @@ struct LakeHome: View {
     }
 
     /// The names of the kept pages, above their sails.
-    private var sails: some View {
-        LakePaced(world: world, still: still) {
+    private func sails(_ floating: [LittlePage]) -> some View {
+        LakePaced(world: animatedLake, still: still) {
             ZStack {
-                ForEach(model.pages.floating.filter { world?.afloat.contains("page-\($0.id)") == true }) { one in
+                ForEach(floating.filter { world?.afloat.contains("page-\($0.id)") == true }) { one in
                     let at = world?.spot("page-\(one.id)", up: 0.42) ?? .zero
                     Button { tapped("page-\(one.id)") } label: {
                         HStack(spacing: 5) {
@@ -769,7 +781,7 @@ struct LakeHome: View {
 
     /// Names above the bots that stand together. A tap says whom the next message is for.
     private func tags(_ all: [LakeBot]) -> some View {
-        LakePaced(world: world, still: still) {
+        LakePaced(world: animatedLake, still: still) {
             if shownVisit.usesReality {
                 VStack(spacing: 0) {
                     Color.clear.frame(height: 112)
@@ -835,14 +847,14 @@ struct LakeHome: View {
                 .frame(minHeight: 44).contentShape(.rect)
         }
         // Worked out from the time, like the place. An animation of its own would also slow down the way to a new place.
-        .offset(y: still ? 0 : 3.5 * (cos(Date.now.timeIntervalSinceReferenceDate * .pi / 0.8) - 1))
+        .offset(y: still || shownVisit.usesReality ? 0 : 3.5 * (cos(Date.now.timeIntervalSinceReferenceDate * .pi / 0.8) - 1))
         .accessibilityLabel("\(name) needs your answer")
     }
 
     @ViewBuilder
     private var bubble: some View {
         if let said {
-            LakePaced(world: world, still: still) {
+            LakePaced(world: animatedLake, still: still) {
                 let at = world?.spot(said.by, up: said.by == "heron" ? 2.05 : 1.75) ?? .zero
                 Above(at: CGPoint(x: min(max(at.x, 140), max(140, size.width - 140)), y: at.y), below: 114) {
                     Button {
