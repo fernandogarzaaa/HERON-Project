@@ -17,7 +17,7 @@ public enum RealityOffice {
         let root = Entity()
         root.name = "office:" + plan.style
         guard let built = planner.build(plan, rows: 2, night: night) else { return fallback(plan, night: night) }
-        root.addChild(shell(built.shell.parts.filter { $0.kind != "dome" && !isBrickTile($0) }))
+        root.addChild(shell(built.shell.parts.filter { $0.kind != "dome" && !isBrickTile($0) && !overlapsWindow($0) }))
         for piece in built.pieces where piece.kind != "desk" && piece.kind != "table" && piece.kind != "lamp" {
             root.addChild(furniture(piece))
         }
@@ -63,6 +63,16 @@ public enum RealityOffice {
         part.kind == "box" && part.numbers.count >= 6 && part.numbers[2] <= 0.04 && part.numbers[1] < 0.20 && part.numbers[4] > 0.2
     }
 
+    /// Cabin logs and other back-wall boxes must stay out of the window cutout, or they z-fight the pane.
+    private static func overlapsWindow(_ part: OfficePart) -> Bool {
+        guard part.kind == "box", part.numbers.count >= 6 else { return false }
+        let w = part.numbers[0], h = part.numbers[1], x = part.numbers[3], y = part.numbers[4], z = part.numbers[5]
+        guard z < -4.3 else { return false }
+        let x0 = x - w / 2, x1 = x + w / 2, y0 = y - h / 2, y1 = y + h / 2
+        let cuts: [(Float, Float)] = [(-5.2, -0.2), (1.25, 2.85)]
+        return cuts.contains { x0 < $0.1 && x1 > $0.0 && y0 < 2.52 && y1 > 1.00 }
+    }
+
     /// Lakeside is cream plaster and birch; City loft keeps timber wainscot and walnut.
     private static func styleWalls(_ style: String) -> Entity {
         let group = Entity()
@@ -83,18 +93,15 @@ public enum RealityOffice {
             node.position = position
             group.addChild(node)
         }
-        slab(SIMD3(14.2, 1.02, 0.06), SIMD3(0, 0.51, -4.52), wainscot)
-        // Raise the header so the visit camera never sees the sky dome over the back wall.
-        slab(SIMD3(14.2, 0.96, 0.06), SIMD3(0, 2.96, -4.52), upper)
-        slab(SIMD3(1.7, 1.50, 0.06), SIMD3(-6.15, 1.75, -4.52), lakeside ? plaster : timber)
-        slab(SIMD3(3.3, 1.50, 0.06), SIMD3(5.35, 1.75, -4.52), lakeside ? plaster : timber)
-        slab(SIMD3(1.15, 1.50, 0.06), SIMD3(-0.05, 1.75, -4.52), plaster)
+        let wallZ: Float = -4.56
+        slab(SIMD3(14.2, 1.02, 0.06), SIMD3(0, 0.51, wallZ), wainscot)
+        // Header stays above the window top (2.52) and high enough to hide the sky dome.
+        slab(SIMD3(14.2, 0.90, 0.06), SIMD3(0, 3.01, wallZ), upper)
+        slab(SIMD3(1.7, 1.50, 0.06), SIMD3(-6.15, 1.75, wallZ), lakeside ? plaster : timber)
+        slab(SIMD3(2.95, 1.50, 0.06), SIMD3(5.575, 1.75, wallZ), lakeside ? plaster : timber)
+        slab(SIMD3(1.15, 1.50, 0.06), SIMD3(-0.05, 1.75, wallZ), plaster)
         slab(SIMD3(0.06, 1.02, 12.4), SIMD3(-6.92, 0.51, 0.4), wainscot)
         slab(SIMD3(0.06, 2.42, 12.4), SIMD3(-6.92, 2.23, 0.4), upper)
-        let ceiling = ModelEntity(mesh: .generateBox(size: SIMD3(14.2, 0.06, 10.2)), materials: [upper])
-        ceiling.position = SIMD3(0, 3.47, 0.2)
-        ceiling.name = "ceiling"
-        group.addChild(ceiling)
         let rail = ModelEntity(mesh: .generateBox(size: SIMD3(8.9, 0.05, 0.14)), materials: [sill])
         rail.position = SIMD3(-0.35, 0.98, -4.50)
         rail.name = "style-sill"

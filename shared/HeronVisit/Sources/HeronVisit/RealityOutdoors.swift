@@ -85,9 +85,9 @@ public enum RealityOutdoors {
             wood.baseColor = .init(tint: VisitPaint.rgb(0.72, 0.54, 0.34, 1))
         }
         wood.roughness = .init(floatLiteral: VisitCatalog.deckRoughness)
-        wood.metallic = 0
+        wood.metallic = 0.0
         wood.specular = 0.22
-        wood.clearcoat = 0
+        wood.clearcoat = 0.0
         return wood
     }
 
