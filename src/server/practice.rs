@@ -108,12 +108,13 @@ async fn speak(st: &ServerState, p: &Practice, said: Option<&Line>) -> std::resu
     practice::answer(p, &reply).ok_or_else(|| ApiError::new(StatusCode::BAD_GATEWAY, "The character did not answer. Try again."))
 }
 
-async fn list(State(st): S) -> ApiResult {
+async fn list(State(st): S, phone: Option<axum::Extension<crate::phones::Phone>>) -> ApiResult {
+    let read_only = phone.is_some() && phone_read_only(&st);
     let kinds: Vec<Value> = practice::KINDS.iter().map(|k| json!({"id": k.id, "title": k.title, "ask": k.ask, "example": k.example})).collect();
     let people: Vec<Value> = practice::PEOPLE.iter().map(practice::Person::json).collect();
     let (saved, unavailable) = st.app.store.practices().map_err(record_error)?;
     let practices: Vec<Value> = saved.iter().map(Practice::summary).collect();
-    Ok(Json(json!({"kinds": kinds, "people": people, "practices": practices, "unavailable": unavailable})))
+    Ok(Json(json!({"kinds": kinds, "people": people, "practices": practices, "unavailable": unavailable, "read_only": read_only})))
 }
 
 async fn one(State(st): S, Path(id): Path<String>) -> ApiResult {
@@ -256,6 +257,22 @@ async fn remove(State(st): S, Path(id): Path<String>) -> std::result::Result<Sta
     find(&st, &id)?;
     st.app.store.delete_practice(&id).map_err(record_error)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+fn phone_read_only(st: &ServerState) -> bool {
+    st.app.channel_policy(crate::permissions::PHONE_CALL).mode() == Mode::ReadOnly
+}
+
+pub(super) fn phone_routes(st: Arc<ServerState>) -> Router<Arc<ServerState>> {
+    routes().route_layer(middleware::from_fn_with_state(st, phone_access))
+}
+
+async fn phone_access(State(st): S, request: Request, next: Next) -> Response {
+    use axum::http::Method;
+    if !matches!(*request.method(), Method::GET | Method::HEAD) && phone_read_only(&st) {
+        return ApiError(StatusCode::FORBIDDEN, "This phone can only view practices. Use your Mac to make changes.".into()).into_response();
+    }
+    next.run(request).await
 }
 
 pub(super) fn routes() -> Router<Arc<ServerState>> {

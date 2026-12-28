@@ -141,6 +141,37 @@ async fn a_paired_phone_and_the_mac_share_one_practice_without_losing_turns() {
 }
 
 #[tokio::test]
+async fn a_view_only_phone_keeps_history_without_sending_words_or_changing_practices() {
+    let replies = vec![Message::assistant("Hi."), Message::assistant("What next?")];
+    let mac = super::phones::tests::mac(replies, |c| c.server.phone_relay = Some(String::new())).await;
+    let phone = mac.pair().await;
+    let desk = serve_app(tempfile::tempdir().unwrap(), mac.st.app.clone());
+    let begun = phone.json("POST", "/practice", setup()).await;
+    let path = format!("/practice/{}", begun["id"].as_str().unwrap());
+    let store = &mac.st.app.store;
+    store.set_channel_ceiling(crate::permissions::PHONE_CALL, "readonly").unwrap();
+    assert_eq!(phone.json("GET", "/practice", Value::Null).await["read_only"], true);
+    assert_eq!(desk.json("GET", "/practice", Value::Null).await["read_only"], false);
+    let answer = json!({"text":"I led a team.", "after":1});
+    for (method, route, body) in [
+        ("POST", "/practice".to_string(), setup()),
+        ("POST", format!("{path}/say"), answer.clone()),
+        ("POST", format!("{path}/finish"), json!({})),
+        ("POST", format!("{path}/discard-empty"), json!({})),
+        ("DELETE", path.clone(), Value::Null),
+    ] {
+        assert_eq!(phone.send(method, &route, body).await.status(), 403);
+    }
+    assert_eq!(phone.json("GET", &path, Value::Null).await, begun);
+    let updated = desk.json("POST", &format!("{path}/say"), answer).await;
+    assert_eq!(updated["lines"][1]["text"], "I led a team.");
+    assert_eq!(phone.json("GET", &path, Value::Null).await, updated);
+    store.set_channel_ceiling(crate::permissions::PHONE_CALL, "ask").unwrap();
+    assert_eq!(phone.json("GET", "/practice", Value::Null).await["read_only"], false);
+    assert_eq!(phone.send("DELETE", &path, Value::Null).await.status(), 204);
+}
+
+#[tokio::test]
 async fn only_the_current_turn_can_continue_and_a_retry_is_free() {
     let llm = Arc::new(ScriptedLlm::new(vec![
         Message::assistant("Hello."), Message::assistant("What next?"),

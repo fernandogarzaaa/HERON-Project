@@ -52,7 +52,12 @@ public struct PracticeRoomView<Stage: View>: View {
                 Button("Reload practice room") { Task { await store.load() } }
             }
         } else {
-            PracticeChoices(store: store, portrait: portrait, stage: stage)
+            if store.isReadOnly {
+                Label("This phone can only view saved practices. Use your Mac to make changes.", systemImage: "eye")
+                    .foregroundStyle(.secondary)
+            } else {
+                PracticeChoices(store: store, portrait: portrait, stage: stage)
+            }
             Divider()
             PracticeHistory(store: store)
         }

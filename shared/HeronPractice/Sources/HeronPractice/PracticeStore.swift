@@ -72,6 +72,7 @@ public final class PracticeStore {
         self.fetch = fetch
     }
 
+    public var isReadOnly: Bool { room.readOnly == true }
     public var isLoading: Bool { jobs[.room] != nil || jobs[.details] != nil }
     public var isWritingFeedback: Bool { jobs[.feedback] != nil }
     public var isSending: Bool { jobs[.answer] != nil }
@@ -93,13 +94,13 @@ public final class PracticeStore {
     private var subject: String { about.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     public var canStart: Bool {
-        phase == .idle && shown == nil && !isWritingFeedback && kind != nil && person != nil &&
+        phase == .idle && !isReadOnly && shown == nil && !isWritingFeedback && kind != nil && person != nil &&
             !subject.isEmpty && subject.unicodeScalars.count <= 4_000 && (3...30).contains(minutes)
     }
 
     public var canResume: Bool {
         guard let shown else { return false }
-        return phase == .idle && !isWritingFeedback && jobs[.remove(shown.id)] == nil &&
+        return phase == .idle && !isReadOnly && !isWritingFeedback && jobs[.remove(shown.id)] == nil &&
             shown.endedAt == nil && shown.feedback == nil && person(shown.person) != nil
     }
 
@@ -141,6 +142,11 @@ public final class PracticeStore {
                 let room: PracticeRoom = try await store.read(.room)
                 guard !Task.isCancelled else { return }
                 store.room = room
+                if store.isReadOnly {
+                    for job in Array(store.jobs.keys) where job != .room && job != .details { store.cancel(job) }
+                    store.retryStart = nil
+                    if store.isActive { store.leaveSession() }
+                }
                 store.loadProblem = nil
             } catch {
                 if !Task.isCancelled { store.loadProblem = message(error) }
@@ -505,7 +511,7 @@ public final class PracticeStore {
     }
 
     private func requestFeedback() -> Task<Void, Never>? {
-        guard phase == .idle, let shown, shown.hasSpoken, shown.feedback == nil,
+        guard phase == .idle, !isReadOnly, let shown, shown.hasSpoken, shown.feedback == nil,
               !isWritingFeedback, jobs[.remove(shown.id)] == nil else { return nil }
         feedbackProblem = nil
         return launch(.feedback) { store in
@@ -560,7 +566,7 @@ public final class PracticeStore {
     }
 
     public func repeatShown() {
-        guard phase == .idle, !isWritingFeedback, let shown else { return }
+        guard phase == .idle, !isReadOnly, !isWritingFeedback, let shown else { return }
         select(shown)
         close()
     }
@@ -571,7 +577,7 @@ public final class PracticeStore {
     }
 
     private func remove(_ id: String, onlyIfEmpty: Bool) -> Task<Void, Never>? {
-        guard phase != .invalid, jobs[.remove(id)] == nil else { return nil }
+        guard phase != .invalid, !isReadOnly, jobs[.remove(id)] == nil else { return nil }
         if opening == id { close() }
         if shown?.id == id { cancel(.feedback) }
         let selection = shown?.id

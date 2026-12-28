@@ -171,6 +171,7 @@ public struct PracticeRoom: Sendable, Equatable, Decodable {
     public var people: [PracticePerson] = []
     public var practices: [PracticeSummary] = []
     public var unavailable: Int?
+    public var readOnly: Bool?
 
     public init() {}
 }

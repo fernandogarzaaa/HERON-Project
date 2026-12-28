@@ -17,6 +17,9 @@ struct PracticeReview: View {
             Text(practice.about).foregroundStyle(.secondary)
         }
         if let note = store.note { Text(note).textSelection(.enabled) }
+        if store.isReadOnly {
+            Label("Viewing only", systemImage: "eye").foregroundStyle(.secondary)
+        }
         if store.canResume {
             PracticeModes(resuming: true) { mode in await store.resume(mode) }
         }
@@ -36,7 +39,7 @@ struct PracticeReview: View {
             ProgressView("Reading your answers…")
         } else {
             if let problem = store.feedbackProblem { Text(problem).foregroundStyle(.red) }
-            if practice.hasSpoken {
+            if practice.hasSpoken && !store.isReadOnly {
                 Button(practice.endedAt == nil ? "Finish and get feedback" : "Try feedback again") {
                     Task { await store.writeFeedback() }
                 }
@@ -47,9 +50,9 @@ struct PracticeReview: View {
         counts
         PracticeTranscript(practice: practice, name: name)
         Button("Practice this again") { store.repeatShown() }
-            .buttonStyle(.bordered).disabled(store.isWritingFeedback)
+            .buttonStyle(.bordered).disabled(store.isWritingFeedback || store.isReadOnly)
         Button("Delete practice…", role: .destructive) { isDeleting = true }
-            .disabled(store.isWritingFeedback)
+            .disabled(store.isWritingFeedback || store.isReadOnly)
             .confirmationDialog("Delete this practice?", isPresented: $isDeleting) {
                 Button("Delete practice", role: .destructive) {
                     Task { await store.delete(practice.id) }

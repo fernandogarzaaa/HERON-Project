@@ -43,6 +43,37 @@ final class PracticeTests: XCTestCase {
         XCTAssertEqual(room.requests, [.room])
     }
 
+    func testViewOnlyReloadStopsVoiceAndBlocksAllWritesButKeepsHistory() async throws {
+        let room = await Room.ready()
+        let store = room.store
+        await store.start(.voice)
+        room.voice.emit(.partial("Unfinished"))
+        room.intercept = { request in
+            guard case .room = request else { return nil }
+            return Data(#"{"read_only":true,"kinds":[{"id":"interview","title":"Interview","ask":"Job?","example":"Designer."}],"people":[{"id":"quill","name":"Quill","manner":"Direct","look":{"body":"owl"},"voice":{"engine":"kokoro","voice_id":"bm_george"}}],"practices":[]}"#.utf8)
+        }
+        await store.load()
+        XCTAssertTrue(store.isReadOnly)
+        XCTAssertFalse(store.isActive)
+        XCTAssertFalse(store.canStart)
+        XCTAssertFalse(room.voice.live)
+        XCTAssertTrue(room.said.isEmpty)
+        let before = room.requests
+        await store.start(.voice)
+        room.words = ["My answer."]
+        await store.open("p1")
+        XCTAssertTrue(try XCTUnwrap(store.shown).hasSpoken)
+        XCTAssertFalse(store.canResume)
+        await store.resume(.voice)
+        await store.writeFeedback()
+        await store.delete("p1")
+        XCTAssertEqual(room.voice.opens, 1)
+        XCTAssertEqual(room.requests, before + [.one("p1")])
+        room.intercept = nil
+        await store.load()
+        XCTAssertTrue(store.canResume)
+    }
+
     func testTextTurnsUpdateTheRubricAndNeverTouchVoice() async throws {
         let room = await Room.ready()
         let store = room.store
