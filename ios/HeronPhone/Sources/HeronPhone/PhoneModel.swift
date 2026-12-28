@@ -97,6 +97,9 @@ public final class PhoneModel {
     public private(set) var live: [String: Live] = [:]
     /// The call that rings on this screen.
     public private(set) var ringing: Ringing?
+    @ObservationIgnored private var pendingPickup: (ring: String, request: UUID)?
+    @ObservationIgnored var callBusy: @MainActor () -> Bool = { false }
+    var canPickUp: Bool { !usesVoices && !callBusy() }
     @ObservationIgnored private var ringsUntil: Task<Void, Never>?
     /// Every job at the chosen computer. Nil until it said so, and from one too old to say.
     var jobs: Jobs?
@@ -150,6 +153,8 @@ public final class PhoneModel {
     @ObservationIgnored private var link: (any HeronLink)? {
         didSet {
             // A detail screen or pending export may outlive the connection it belongs to.
+            clearPractice()
+            if let link, !isDemo { practice = practiceStore(over: link) }
             debugger?.invalidate()
             debugger = link.map { link in
                 DebuggerStore { [weak self] request in
@@ -238,13 +243,18 @@ public final class PhoneModel {
     }
 
     public func choose(_ id: String) {
-        clearPractice()
+        if let i = computers.firstIndex(where: { $0.id == id }), i > 0 {
+            var list = computers
+            let selected = list.remove(at: i)
+            list.insert(selected, at: 0)
+            do { try save(list) } catch {
+                problem = "Couldn’t switch computers. " + Self.describe(error)
+                return
+            }
+            computers = list
+        }
         pause()
         // The chosen computer goes first, because the app opens the first one next time.
-        if let i = computers.firstIndex(where: { $0.id == id }), i > 0 {
-            computers.insert(computers.remove(at: i), at: 0)
-            try? save(computers)
-        }
         chosen = id
         link = id == Self.demoID ? DemoLink() : computers.first { $0.id == id }.map(connect)
         (status, today, workers, conversations, needs, answering) = (.connecting, Today(), [], [], [], [])
@@ -254,7 +264,6 @@ public final class PhoneModel {
         (teams, teamSaid) = (nil, nil)
         (approving, digits) = (.off, nil)
         pages.follow(link)
-        if let link, !isDemo { practice = practiceStore(over: link) }
         (voices, chosenVoices, cloning, packs) = ([], [:], nil, nil)
         (jobs, quietHours, askRules, ruleOffer, computerSettings) = (nil, nil, nil, nil, nil)
         (unrestricted, unrestrictedUntil) = (false, nil)
@@ -293,7 +302,6 @@ public final class PhoneModel {
         }
         guard chosen == id else { return }
         if let next = left.first { choose(next.id); resume() } else {
-            clearPractice()
             pause()
             (chosen, link, kept, callable) = (nil, nil, [], Self.onlyHeron)
             (unrestricted, unrestrictedUntil) = (false, nil)
@@ -328,8 +336,10 @@ public final class PhoneModel {
     /// The app is out of sight: hang up. The computer goes on working.
     public func pause() {
         fading?.cancel()
+        notificationSession = UUID()
         listening?.cancel()
         listening = nil
+        pendingPickup = nil
         practice?.suspend()
         reach.hangUp()
         // The relay's addresses end after some weeks, so each time the app opens a new one is sent.
@@ -364,8 +374,10 @@ public final class PhoneModel {
 
     private func noLongerPaired(_ why: String) {
         debugger?.invalidate()
+        notificationSession = UUID()
         debugger = nil
         listening?.cancel()
+        pendingPickup = nil
         clearPractice()
         status = .notPaired(why)
     }
@@ -452,12 +464,26 @@ public final class PhoneModel {
     }
 
     /// Go to what a tapped notification is about. False when its computer is no longer paired.
+    @ObservationIgnored private(set) var notificationSession = UUID()
+
     public func open(_ target: PushTarget) async -> Bool {
+        guard !Task.isCancelled else { return false }
+        if target.kind == .call || target.kind == .missed {
+            guard canPickUp else {
+                problem = "End the call or voice preview before answering."
+                return false
+            }
+        }
         guard computers.contains(where: { $0.id == target.computer }) else { return false }
-        if chosen != target.computer { choose(target.computer) }
+        if chosen != target.computer {
+            choose(target.computer)
+            guard chosen == target.computer else { return false }
+        }
         resume()
+        let selected = notificationSession
         if let session = target.session { await open(session) }
-        return true
+        return !Task.isCancelled && selected == notificationSession && chosen == target.computer &&
+            (target.session == nil || openID == target.session)
     }
 
     public func refresh() async {
@@ -496,13 +522,16 @@ public final class PhoneModel {
     func isCurrent(_ asked: any HeronLink) -> Bool { link.map { ObjectIdentifier($0 as AnyObject) } == ObjectIdentifier(asked as AnyObject) }
 
     private func load(_ id: String) async {
-        guard let link else { return }
+        guard let link, !Task.isCancelled else { return }
+        let selected = notificationSession
         do {
             let read = try await link.transcript(id)
-            guard isCurrent(link), openID == id else { return }
+            guard selected == notificationSession, !Task.isCancelled, isCurrent(link), openID == id else { return }
             transcript = read
             if !read.busy { live[id] = nil }
-        } catch { if openID == id, isCurrent(link) { problem = Self.describe(error) } }
+        } catch {
+            if selected == notificationSession, !Task.isCancelled, openID == id, isCurrent(link) { problem = Self.describe(error) }
+        }
     }
 
     private func loadNeeds() async {
@@ -681,8 +710,8 @@ public final class PhoneModel {
     }
 
     /// Takes the call that rings. Nil when another device was faster, or the owner has to agree to something first.
-    func answerRing() async -> Opening? {
-        guard !isPracticing, let call = ringing, mayTalk() else { return nil }
+    func answerRing(_ expected: String? = nil) async -> Opening? {
+        guard !Task.isCancelled, canPickUp, let call = ringing, expected == nil || expected == call.id, mayTalk() else { return nil }
         return await take(call.id)
     }
 
@@ -695,20 +724,24 @@ public final class PhoneModel {
 
     /// Takes the call of a tapped notification. A missed one is called back, also when it is too late for what it was about.
     func answer(_ target: PushTarget) async -> Opening? {
-        guard !isPracticing, let id = target.ring, mayTalk() else { return nil }
-        guard target.kind == .missed else { return await take(id) }
-        guard let link else { return nil }
-        do { return try await link.endRing(id, .answered) } catch LinkError.refused { return Opening(agent: "heron", text: "") } catch {
-            if isCurrent(link) { problem = Self.describe(error) }
-            return nil
-        }
+        guard !Task.isCancelled, target.computer == chosen, canPickUp, let id = target.ring, mayTalk() else { return nil }
+        return await take(id, missed: target.kind == .missed)
     }
 
-    private func take(_ id: String) async -> Opening? {
-        guard let link else { return nil }
-        ring(nil)
-        do { return try await link.endRing(id, .answered) } catch {
-            if isCurrent(link) { problem = Self.describe(error) }
+    private func take(_ id: String, missed: Bool = false) async -> Opening? {
+        guard let link, pendingPickup?.ring != id else { return nil }
+        let request = UUID()
+        pendingPickup = (id, request)
+        defer { if pendingPickup?.request == request { pendingPickup = nil } }
+        if !missed, ringing == nil || ringing?.id == id { ring(nil) }
+        do {
+            let opening = try await link.endRing(id, .answered)
+            guard request == pendingPickup?.request, !Task.isCancelled, canPickUp else { return nil }
+            return opening
+        } catch {
+            guard request == pendingPickup?.request, !Task.isCancelled, canPickUp else { return nil }
+            if missed, case LinkError.refused = error { return Opening(agent: "heron", text: "") }
+            problem = Self.describe(error)
             return nil
         }
     }

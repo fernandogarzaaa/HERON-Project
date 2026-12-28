@@ -14,6 +14,7 @@ public final class PracticeStore {
         let id = UUID().uuidString
         var words: String
         var cutIn: Bool
+        var submitted = false
     }
 
     private enum Connection {
@@ -305,6 +306,24 @@ public final class PracticeStore {
         }
     }
 
+    public func continueInText() {
+        guard phase == .live(.voice) else { return }
+        stopVoice()
+        phase = .live(.text)
+        append(hearing)
+        hearing = ""
+        if turn?.submitted == true {
+            if !isSending && problem == nil {
+                problem = "Check your answer and try saving it again."
+            }
+        } else {
+            draft = turn?.words ?? ""
+            turn = nil
+            problem = nil
+        }
+        watchClock()
+    }
+
     public func sendText() async {
         guard phase == .live(.text), !isSending, turn == nil else { return }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -327,6 +346,7 @@ public final class PracticeStore {
     @discardableResult
     private func send() -> Task<Void, Never>? {
         guard let practice, let turn, hearing.isEmpty, !isSending else { return nil }
+        self.turn?.submitted = true
         let after = practice.lines.count
         let request = PracticeRequest.say(practice.id, text: turn.words, after: after, cutIn: turn.cutIn, turnID: turn.id, revision: practice.revision)
         problem = nil

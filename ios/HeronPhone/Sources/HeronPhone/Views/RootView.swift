@@ -54,11 +54,9 @@ public struct RootView: View {
             Task {
                 guard !model.isPracticing, await model.open(target), !model.isPracticing else { return }
                 if target.kind == .needs {
-                    await model.refresh()
-                    guard !model.isPracticing else { return }
-                    showsNeeds = true
+                    showNeeds()
                 } else if target.kind == .call || target.kind == .missed {
-                    pickUp(await model.answer(target))
+                    await pickUp(await model.answer(target))
                 } else if target.session != nil { page = .conversation }
             }
         }
@@ -97,15 +95,15 @@ public struct RootView: View {
     private var isClear: Bool { !model.usesVoices && page == nil && !showsNeeds && !offersFace && offered == nil }
 
     /// Under a sheet the ringing could not be seen, so the notification does it there. Without notifications it waits behind.
-    private var showsRinging: Bool { !model.isPracticing && !call.isOn && !call.isConnecting && !stage.isRinging && !model.asksAI && (isClear || notifier.token == nil) }
+    private var showsRinging: Bool { model.canPickUp && !model.asksAI && (isClear || notifier.token == nil) }
 
     /// The owner took a call: whoever called speaks first.
-    private func pickUp(_ opening: Opening?) {
-        guard let opening, !model.isPracticing else { return }
+    private func pickUp(_ opening: Opening?) async {
+        guard let opening, model.chosen != nil, model.canPickUp, !Task.isCancelled else { return }
         (page, showsNeeds, offersFace) = (nil, false, false)
         // A tapped notification can be faster than the screen, and a call that nobody sees is ended.
         stage.show(.phone)
-        Task { await call.start(opening.agent, opening: opening.text) }
+        await call.start(opening.agent, opening: opening.text)
     }
 
     private struct Paired: Equatable {
@@ -115,10 +113,16 @@ public struct RootView: View {
 
     private func showNeeds(first need: String? = nil) {
         guard model.chosen != nil else { return }
-        model.askedFor = need
+        let selected = model.notificationSession
         Task {
+            guard selected == model.notificationSession, !Task.isCancelled else { return }
             await model.refresh()
-            guard !model.isPracticing else { return }
+            guard selected == model.notificationSession, !model.usesVoices, !Task.isCancelled else { return }
+            if let need, !model.needs.contains(where: { $0.id == need }) {
+                model.problem = "That question is no longer in this computer’s list."
+                return
+            }
+            model.askedFor = need
             page = nil
             showsNeeds = true
         }
@@ -145,11 +149,11 @@ private struct Rings: ViewModifier {
     let notifier: Notifier
     let isClear: Bool
     let shows: Bool
-    let pickUp: (Opening?) -> Void
+    let pickUp: @MainActor (Opening?) async -> Void
 
     func body(content: Content) -> some View {
         content
-            .overlay { if let ringing = model.ringing, shows { RingingView(model: model, ringing: ringing) { pickUp(await model.answerRing()) } } }
+            .overlay { if let ringing = model.ringing, shows { RingingView(model: model, ringing: ringing) { await pickUp(await model.answerRing(ringing.id)) } } }
             .onChange(of: isClear, initial: true) { _, clear in notifier.ringsInApp = clear }
             .onChange(of: notifier.rang) { _, target in
                 guard target != nil else { return }

@@ -29,9 +29,13 @@ public final class Stage {
 
     init(model: PhoneModel) {
         (self.model, call) = (model, PhoneCall(model))
+        model.callBusy = { [weak self] in
+            guard let self else { return true }
+            return self.call.isOn || self.call.isConnecting || self.isRinging || self.isTalkingOnWatch
+        }
         model.practiceBusy = { [weak self] in
             guard let self else { return true }
-            return !self.screens.contains(.phone) || self.call.isOn || self.call.isConnecting || self.isRinging || self.isTalkingOnWatch
+            return !self.screens.contains(.phone) || self.model.callBusy()
         }
         CardButtons.hangUp = { [weak self] in self?.call.hangUp() }
         // The microphone is never open without a sign of it.

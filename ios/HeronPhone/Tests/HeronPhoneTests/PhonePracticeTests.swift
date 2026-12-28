@@ -59,7 +59,15 @@ private actor RehearsalLink: HeronLink {
     func today() -> Today { Today() }
     func workers() -> [Worker] { [] }
     func conversations() -> [Conversation] { [] }
-    func transcript(_ id: String) throws -> Transcript { throw LinkError.unreachable }
+    private var whenReading: (@Sendable () async -> Void)?
+    func beforeReading(_ action: @escaping @Sendable () async -> Void) { whenReading = action }
+
+    func transcript(_ id: String) async -> Transcript {
+        let action = whenReading
+        whenReading = nil
+        await action?()
+        return Transcript(id: id, title: "Rehearsal", messages: [], busy: false, team: false)
+    }
     func needs() -> [Need] { [] }
     func answer(_ need: Need, allow: Bool) throws { throw LinkError.unreachable }
     func send(_ message: Outgoing) throws -> String { agentMessages += 1; throw LinkError.unreachable }
@@ -68,6 +76,19 @@ private actor RehearsalLink: HeronLink {
     func stop(_ session: String) {}
     func notify(at address: PushAddress?) {}
     nonisolated func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error> { AsyncThrowingStream { _ in } }
+
+    private var onPickup: (@Sendable () async throws -> Void)?
+    private(set) var pickups: [String] = []
+
+    func onNextPickup(_ action: @escaping @Sendable () async throws -> Void) { onPickup = action }
+
+    func endRing(_ id: String, _ how: Ringing.End) async throws -> Opening {
+        pickups.append(id)
+        let reply = onPickup
+        onPickup = nil
+        try await reply?()
+        return Opening(agent: "willow", text: "A call from the first computer.")
+    }
 
     func practice(_ request: PracticeRequest) async throws -> Data {
         requests.append(request)
@@ -106,13 +127,13 @@ private actor RehearsalLink: HeronLink {
 
 @MainActor
 final class PhonePracticeTests: XCTestCase {
-    private func phone(_ link: RehearsalLink) -> PhoneModel {
+    private func phone(_ link: RehearsalLink, vault: (any ComputerVault)? = nil) -> PhoneModel {
         let mac = Computer(id: "one", name: "Mac", hosts: ["mac.local"], port: 7879, fingerprint: "A", key: "paired")
         let suite = "phone-practice-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         let reach = PhoneReach(data: NoPhoneData(), places: PlaceJobs(), settings: defaults)
         let outbox = Outbox(folder: URL.applicationSupportDirectory.appending(path: suite))
-        return PhoneModel(vault: MemoryVault([mac]), pushKeys: PracticeKeys(), signer: OpenSigner(),
+        return PhoneModel(vault: vault ?? MemoryVault([mac]), pushKeys: PracticeKeys(), signer: OpenSigner(),
                           settings: defaults, outbox: outbox, reach: reach, connect: { _ in link })
     }
 
@@ -171,6 +192,23 @@ final class PhonePracticeTests: XCTestCase {
         XCTAssertEqual(messages, 0)
     }
 
+    func testOpeningANotificationCannotNavigateAfterTheSelectionChanges() async throws {
+        let link = RehearsalLink()
+        let model = phone(link)
+        defer { model.pause() }
+        _ = try await ready(model)
+        let target = try XCTUnwrap(PushTarget(["heron-note": ["computer": "one", "session": "local", "kind": "done"]]))
+        let first = await model.open(target)
+        XCTAssertTrue(first)
+        XCTAssertEqual(model.transcript?.id, "local")
+        await link.beforeReading { await model.choose(PhoneModel.demoID) }
+        let late = await model.open(target)
+        XCTAssertFalse(late)
+        XCTAssertEqual(model.chosen, PhoneModel.demoID)
+        XCTAssertNil(model.openID)
+        XCTAssertNil(model.transcript)
+    }
+
     func testTheConnectionAndConsentAreRequiredBeforeSendingAndAfterAnAnswer() async throws {
         let sent = expectation(description: "The Mac received an approved answer")
         let (waiting, reply) = AsyncStream<Data>.makeStream()
@@ -208,6 +246,36 @@ final class PhonePracticeTests: XCTestCase {
         XCTAssertNotNil(store.problem)
     }
 
+    private struct LockedList: ComputerVault {
+        func load() -> [Computer] {
+            ["one", "two"].map {
+                Computer(id: $0, name: "Mac", hosts: [], port: 7879, fingerprint: $0, key: "paired")
+            }
+        }
+        func save(_ list: [Computer]) throws { throw LinkError.refused("The list is locked.") }
+    }
+
+    func testARejectedComputerChoicePreservesTheLivePracticeAndDraft() async throws {
+        let link = RehearsalLink()
+        let model = phone(link, vault: LockedList())
+        defer { model.pause() }
+        let room = try await ready(model)
+        await room.start(.text)
+        XCTAssertTrue(room.isOn)
+        room.draft = "I led three projects."
+        let target = try XCTUnwrap(PushTarget(["heron-note": ["computer": "two", "kind": "needs"]]))
+        let opened = await model.open(target)
+        XCTAssertFalse(opened)
+        XCTAssertNotNil(model.problem)
+        XCTAssertEqual(model.chosen, "one")
+        XCTAssertTrue(model.practice === room)
+        XCTAssertEqual(model.status, .awake)
+        XCTAssertTrue(room.isOn)
+        XCTAssertEqual(room.draft, "I led three projects.")
+        await room.sendText()
+        XCTAssertEqual(room.practice?.rubric.earned, 1)
+    }
+
     func testChangingComputersAndForgettingClearsDraftsAndLateReplies() async throws {
         let sent = expectation(description: "First computer is reading practice history")
         let (waiting, reply) = AsyncStream<Data>.makeStream()
@@ -237,6 +305,196 @@ final class PhonePracticeTests: XCTestCase {
         XCTAssertNil(model.practice)
         XCTAssertTrue(current.room.people.isEmpty)
         XCTAssertTrue(current.about.isEmpty)
+    }
+
+    func testTwoAnswersToOneRingOnlyPickItUpOnce() async throws {
+        let link = RehearsalLink()
+        let model = phone(link)
+        defer { model.pause() }
+        let call = try XCTUnwrap(PushTarget(["heron-note": ["computer": "one", "ring": "a", "kind": "call"]]))
+        await link.onNextPickup {
+            let duplicate = await model.answer(call)
+            XCTAssertNil(duplicate)
+        }
+        let first = await model.answer(call)
+        XCTAssertEqual(first?.agent, "willow")
+        let pickups = await link.pickups
+        XCTAssertEqual(pickups, ["a"])
+    }
+
+    func testCancelledNotificationCannotChangeComputerOrAnswer() async throws {
+        let link = RehearsalLink()
+        let vault = MemoryVault(LockedList().load())
+        let model = phone(link, vault: vault)
+        defer { model.pause() }
+        let other = try XCTUnwrap(PushTarget(["heron-note": ["computer": "two", "ring": "b", "kind": "call"]]))
+        let call = try XCTUnwrap(PushTarget(["heron-note": ["computer": "one", "ring": "a", "kind": "call"]]))
+        let cancelled = Task { @MainActor in
+            let answer = await model.answer(call)
+            let opened = await model.open(other)
+            return (answer, opened)
+        }
+        cancelled.cancel()
+        let (answer, opened) = await cancelled.value
+        XCTAssertNil(answer)
+        XCTAssertFalse(opened)
+        XCTAssertEqual(model.chosen, "one")
+        XCTAssertEqual(try vault.load().first?.id, "one")
+        let pickups = await link.pickups
+        XCTAssertTrue(pickups.isEmpty)
+    }
+
+    func testVoicePreviewBlocksACallBeforeItCanSwitchComputers() async throws {
+        let link = RehearsalLink()
+        let model = phone(link, vault: MemoryVault(LockedList().load()))
+        defer { model.pause() }
+        let target = try XCTUnwrap(PushTarget(["heron-note": ["computer": "two", "ring": "b", "kind": "missed_call"]]))
+        model.voicePickerBusy = true
+        let blocked = await model.open(target)
+        XCTAssertFalse(blocked)
+        XCTAssertEqual(model.chosen, "one")
+        model.voicePickerBusy = false
+        let opened = await model.open(target)
+        XCTAssertTrue(opened)
+        XCTAssertEqual(model.chosen, "two")
+    }
+
+    func testANotificationFromAnOldConnectionCannotReopenTheSameConversation() async throws {
+        let link = RehearsalLink()
+        let model = phone(link)
+        defer { model.pause() }
+        _ = try await ready(model)
+        let target = try XCTUnwrap(PushTarget(["heron-note": ["computer": "one", "session": "local", "kind": "done"]]))
+        await link.beforeReading {
+            await model.choose(PhoneModel.demoID)
+            await model.choose("one")
+            await model.open("local")
+        }
+        let late = await model.open(target)
+        XCTAssertFalse(late)
+        XCTAssertEqual(model.chosen, "one")
+        XCTAssertEqual(model.transcript?.id, "local")
+    }
+
+    func testAnOngoingCallBlocksPickupAndInterruptsMissedCallRecovery() async throws {
+        let link = RehearsalLink()
+        let model = phone(link, vault: MemoryVault(LockedList().load()))
+        defer { model.pause() }
+        let other = try XCTUnwrap(PushTarget(["heron-note": ["computer": "two", "ring": "b", "kind": "call"]]))
+        let missed = try XCTUnwrap(PushTarget(["heron-note": ["computer": "one", "ring": "a", "kind": "missed_call"]]))
+        model.callBusy = { true }
+        let blocked = await model.open(other)
+        XCTAssertFalse(blocked)
+        XCTAssertEqual(model.chosen, "one")
+        let rejected = await model.answer(missed)
+        XCTAssertNil(rejected)
+        let initial = await link.pickups
+        XCTAssertTrue(initial.isEmpty)
+        model.problem = nil
+        model.callBusy = { false }
+        await link.onNextPickup {
+            await MainActor.run { model.callBusy = { true } }
+            throw LinkError.refused("That call ended.")
+        }
+        let obsolete = await model.answer(missed)
+        XCTAssertNil(obsolete)
+        XCTAssertNil(model.problem)
+        model.callBusy = { false }
+        let current = await model.answer(missed)
+        XCTAssertEqual(current?.agent, "willow")
+        let pickups = await link.pickups
+        XCTAssertEqual(pickups, ["a", "a"])
+    }
+
+    func testADifferentRingCanSupersedeAStillPendingAnswer() async throws {
+        let link = RehearsalLink()
+        let model = phone(link)
+        defer { model.pause() }
+        let first = try XCTUnwrap(PushTarget(["heron-note": ["computer": "one", "ring": "a", "kind": "call"]]))
+        let next = try XCTUnwrap(PushTarget(["heron-note": ["computer": "one", "ring": "b", "kind": "call"]]))
+        await link.onNextPickup {
+            let accepted = await model.answer(next)
+            XCTAssertEqual(accepted?.agent, "willow")
+        }
+        let obsolete = await model.answer(first)
+        XCTAssertNil(obsolete)
+        let pickups = await link.pickups
+        XCTAssertEqual(pickups, ["a", "b"])
+    }
+
+    func testFailedSwitchKeepsTheOriginalPickupAlive() async throws {
+        let link = RehearsalLink()
+        let model = phone(link, vault: LockedList())
+        defer { model.pause() }
+        let first = try XCTUnwrap(PushTarget(["heron-note": ["computer": "one", "ring": "a", "kind": "call"]]))
+        await link.onNextPickup { await model.choose("two") }
+        let accepted = await model.answer(first)
+        XCTAssertEqual(accepted?.agent, "willow")
+        XCTAssertEqual(model.chosen, "one")
+        XCTAssertNotNil(model.problem)
+        let pickups = await link.pickups
+        XCTAssertEqual(pickups, ["a"])
+    }
+
+    func testLatePickupAfterCancellationOrVoiceUseDoesNotOpenTheCall() async throws {
+        let link = RehearsalLink()
+        let model = phone(link)
+        defer { model.pause() }
+        let call = try XCTUnwrap(PushTarget(["heron-note": ["computer": "one", "ring": "a", "kind": "call"]]))
+        await link.onNextPickup { withUnsafeCurrentTask { $0?.cancel() } }
+        let cancelled = Task { await model.answer(call) }
+        let answer = await cancelled.value
+        XCTAssertTrue(cancelled.isCancelled)
+        XCTAssertNil(answer)
+        await link.onNextPickup {
+            await MainActor.run { model.voicePickerBusy = true }
+        }
+        let blocked = await model.answer(call)
+        XCTAssertNil(blocked)
+        model.voicePickerBusy = false
+        let retry = await model.answer(call)
+        XCTAssertEqual(retry?.agent, "willow")
+        let pickups = await link.pickups
+        XCTAssertEqual(pickups, ["a", "a", "a"])
+    }
+
+    func testCallOpeningRequiresTheOriginalComputerEvenAfterSwitchingBack() async throws {
+        let link = RehearsalLink()
+        let model = phone(link)
+        defer { model.pause() }
+        let call = try XCTUnwrap(PushTarget(["heron-note": ["computer": "one", "ring": "a", "kind": "call"]]))
+        let wrong = try XCTUnwrap(PushTarget(["heron-note": ["computer": "two", "ring": "b", "kind": "call"]]))
+        let ignored = await model.answer(wrong)
+        XCTAssertNil(ignored)
+        await link.onNextPickup {
+            await model.choose(PhoneModel.demoID)
+            await model.choose("one")
+        }
+        let late = await model.answer(call)
+        XCTAssertNil(late)
+        XCTAssertEqual(model.chosen, "one")
+        let current = await model.answer(call)
+        XCTAssertEqual(current?.agent, "willow")
+        let pickups = await link.pickups
+        XCTAssertEqual(pickups, ["a", "a"])
+    }
+
+    func testMissedCallRecoveryDoesNotStartACallOnAnotherComputer() async throws {
+        let link = RehearsalLink()
+        let model = phone(link)
+        defer { model.pause() }
+        let missed = try XCTUnwrap(PushTarget(["heron-note": ["computer": "one", "ring": "a", "kind": "missed_call"]]))
+        await link.onNextPickup {
+            await model.choose(PhoneModel.demoID)
+            throw LinkError.refused("This call ended.")
+        }
+        let late = await model.answer(missed)
+        XCTAssertNil(late)
+        XCTAssertNil(model.problem)
+        model.choose("one")
+        await link.onNextPickup { throw LinkError.refused("This call ended.") }
+        let retry = await model.answer(missed)
+        XCTAssertEqual(retry, Opening(agent: "heron", text: ""))
     }
 
     func testAWatchCallOrRecordingAlreadyInProgressHoldsTheStart() async throws {

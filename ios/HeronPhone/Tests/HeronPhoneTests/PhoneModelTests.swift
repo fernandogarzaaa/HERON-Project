@@ -1,6 +1,7 @@
 import CryptoKit
 import HeronAvatar
 import HeronPlaces
+import HeronPush
 import XCTest
 @testable import HeronPhone
 
@@ -69,6 +70,44 @@ extension HeronLink {
 
 @MainActor
 final class PhoneModelTests: XCTestCase {
+    #if os(iOS)
+    func testWorkCardRegistrationRechecksTheDestinationAfterLeaving() async {
+        typealias Registration = CardKeeper.Registration
+        let request = Registration(activity: "a", token: "first", computer: "one")
+        let replacements: [Registration] = [
+            .init(activity: "b", token: "first", computer: "one"),
+            .init(activity: "a", token: "second", computer: "one"),
+            .init(activity: "a", token: "first", computer: "two"),
+            .init(activity: nil, token: nil, computer: nil),
+            request,
+        ]
+        for next in replacements {
+            var active = request
+            var sent = 0
+            let link = await CardKeeper.register(request, after: {
+                await Task.yield()
+                active = next
+            }, current: { active }, send: {
+                sent += 1
+                return DemoLink()
+            })
+            XCTAssertEqual(sent, next == request ? 1 : 0, "\(next)")
+            XCTAssertEqual(link != nil, next == request, "\(next)")
+        }
+    }
+
+    func testEndingWorkKeepsAReplacementActivity() async {
+        for next in ["a", "b"] {
+            var active: String? = "a"
+            await CardKeeper.endWork("a", current: { active }, end: {
+                await Task.yield()
+                active = next
+            }, forget: { active = nil })
+            XCTAssertEqual(active, next == "a" ? nil : "b")
+        }
+    }
+    #endif
+
     private func computer(_ id: String, _ sha: String = "A") -> Computer {
         Computer(id: id, name: id, hosts: ["\(id).local"], port: 7879, fingerprint: sha, key: "k")
     }
@@ -77,6 +116,24 @@ final class PhoneModelTests: XCTestCase {
     private func until(_ what: String, _ done: () -> Bool) async {
         for _ in 0..<500 where !done() { try? await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(done(), what)
+    }
+
+    private struct PairingKeys: PushKeys {
+        func key(for computer: String) throws -> Data { throw LinkError.unreachable }
+        func forget(_ computer: String) {}
+    }
+
+    private func offlinePhone(_ vault: MemoryVault) -> PhoneModel {
+        let id = "pairing-\(UUID().uuidString)"
+        let settings = UserDefaults(suiteName: id)!
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(id)
+        addTeardownBlock {
+            UserDefaults(suiteName: id)?.removePersistentDomain(forName: id)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let reach = PhoneReach(data: NoPhoneData(), places: PlaceJobs(), settings: settings)
+        return PhoneModel(vault: vault, pushKeys: PairingKeys(), signer: OpenSigner(), settings: settings,
+                          outbox: Outbox(folder: folder), reach: reach, connect: { _ in DemoLink() })
     }
 
     private func demo() async -> PhoneModel {
@@ -89,7 +146,7 @@ final class PhoneModelTests: XCTestCase {
 
     func testAComputerPairedAgainReplacesItselfAndAnotherIsAdded() throws {
         let vault = MemoryVault()
-        let model = PhoneModel(vault: vault)
+        let model = offlinePhone(vault)
         XCTAssertNil(model.chosen)
         try model.keep(computer("one"))
         try model.keep(computer("two", "B"))
@@ -105,17 +162,17 @@ final class PhoneModelTests: XCTestCase {
 
     func testTheAppOpensTheComputerChosenLast() throws {
         let vault = MemoryVault([computer("one"), computer("two", "B"), computer("three", "C")])
-        let model = PhoneModel(vault: vault)
+        let model = offlinePhone(vault)
         XCTAssertEqual(model.chosen, "one")
         model.choose("three")
-        XCTAssertEqual(PhoneModel(vault: vault).chosen, "three")
+        XCTAssertEqual(offlinePhone(vault).chosen, "three")
         model.choose(PhoneModel.demoID)
         XCTAssertEqual(try vault.load().map(\.id), ["three", "one", "two"], "looking at the demo changes nothing")
     }
 
     func testComputersThatCantBeReadYetAreNotLost() async throws {
         let vault = MemoryVault([computer("one"), computer("two", "B")], locked: true)
-        let model = PhoneModel(vault: vault)
+        let model = offlinePhone(vault)
         XCTAssertNil(model.chosen)
         XCTAssertNotNil(model.unread, "this is not a phone without a computer")
         XCTAssertThrowsError(try model.keep(computer("three", "C")))

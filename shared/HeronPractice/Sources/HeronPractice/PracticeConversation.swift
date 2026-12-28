@@ -88,7 +88,12 @@ struct PracticeControls: View {
                             .monospacedDigit().multilineTextAlignment(.trailing)
                             .accessibilityLabel("Time left")
                     }
-                    Button("End and get feedback") {
+                    if store.isVoice {
+                    Button("Continue in text") { store.continueInText() }
+                        .buttonStyle(.bordered)
+                        .accessibilityHint("Closes the microphone and keeps the same conversation.")
+                }
+                Button("End and get feedback") {
                         if store.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             Task { await store.end() }
                         } else {

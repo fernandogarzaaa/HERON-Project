@@ -66,7 +66,7 @@ public struct WorkCard: Codable, Hashable, Sendable {
 import ActivityKit
 
 /// The card for the agents' work. The app starts it. It changes it too while it is open, and after that the computer does.
-public struct WorkActivity: ActivityAttributes {
+public struct WorkActivity: ActivityAttributes, Sendable {
     /// Always sealed, from the app as well as from the computer, whose boxes come through the relay and Apple. So nothing
     /// is shown that wasn't sealed with this card's key.
     public struct ContentState: Codable, Hashable, Sendable {
@@ -91,7 +91,7 @@ public struct WorkActivity: ActivityAttributes {
 }
 
 /// The card for a call. Only the app changes it: a call goes on only as long as the app runs.
-public struct CallActivity: ActivityAttributes {
+public struct CallActivity: ActivityAttributes, Sendable {
     public struct ContentState: Codable, Hashable, Sendable {
         /// The agent on the call. Nil when names may not show.
         public var name: String?

@@ -133,6 +133,103 @@ final class PracticeTests: XCTestCase {
         XCTAssertNotNil(store.shown?.feedback)
     }
 
+    func testContinueInTextKeepsUnsentWordsAndIgnoresLateVoiceCallbacks() async throws {
+        let room = await Room.ready()
+        let store = room.store
+        await store.start(.voice)
+        let session = try XCTUnwrap(store.practice)
+        let old = room.voice.receive
+        room.voice.emit(.phrase("I led", cutIn: true))
+        room.voice.emit(.partial("a team."))
+        store.continueInText()
+        XCTAssertFalse(room.voice.live)
+        XCTAssertTrue(store.isOn)
+        XCTAssertFalse(store.isVoice)
+        XCTAssertEqual(store.practice?.id, session.id)
+        XCTAssertEqual(store.practice?.timeIsUpAt, session.timeIsUpAt)
+        XCTAssertEqual(store.draft, "I led a team.")
+        XCTAssertTrue(store.pending.isEmpty)
+        XCTAssertTrue(store.hearing.isEmpty)
+        store.draft = "I led a team of five."
+        store.continueInText()
+        old?(.phrase("Other words", cutIn: false))
+        old?(.lost("Old microphone"))
+        store.suspend()
+        XCTAssertTrue(store.isOn)
+        XCTAssertTrue(room.said.isEmpty)
+        await store.sendText()
+        XCTAssertEqual(room.said.map(\.text), ["I led a team of five."])
+        XCTAssertEqual(room.voice.closes, 1)
+        await store.end()
+    }
+
+    func testContinueInTextLetsAnOutstandingAnswerFinishExactlyOnce() async {
+        let room = await Room.ready()
+        let held = Hold()
+        room.intercept = { request in
+            if case .say = request { await held.wait() }
+            return nil
+        }
+        let store = room.store
+        await store.start(.voice)
+        await until { !room.voice.spoken.isEmpty && !store.isSpeaking }
+        room.voice.emit(.phrase("I taught a class.", cutIn: false))
+        await until { held.waiting }
+        store.continueInText()
+        XCTAssertFalse(room.voice.live)
+        XCTAssertTrue(store.isSending)
+        XCTAssertTrue(store.draft.isEmpty)
+        XCTAssertNil(store.problem)
+        held.release()
+        await until { !store.isSending }
+        XCTAssertEqual(store.practice?.lines.filter(\.you).map(\.text), ["I taught a class."])
+        XCTAssertEqual(room.said.count, 1)
+        XCTAssertEqual(room.voice.spoken.count, 1)
+        XCTAssertTrue(store.pending.isEmpty)
+        await store.end()
+    }
+
+    func testContinueInTextRetainsTheRetryIDForAnUnconfirmedAnswer() async {
+        let room = await Room.ready()
+        let store = room.store
+        await store.start(.voice)
+        room.intercept = { request in
+            if case .say = request { throw Failure.offline }
+            return nil
+        }
+        room.voice.emit(.phrase("Four teams.", cutIn: true))
+        await until { store.problem != nil && !store.isSending }
+        store.continueInText()
+        XCTAssertFalse(store.isVoice)
+        XCTAssertNotNil(store.problem)
+        XCTAssertEqual(store.pending, "Four teams.")
+        XCTAssertEqual(store.draft, "")
+        room.intercept = nil
+        await store.retryTurn()
+        XCTAssertEqual(room.said.count, 2)
+        XCTAssertEqual(room.said.first?.id, room.said.last?.id)
+        XCTAssertEqual(room.said.last?.cutIn, true)
+        XCTAssertNil(store.problem)
+        await store.end()
+    }
+
+    func testContinueInTextKeepsTheClockAndNeverDiscardsATimedOutDraft() async throws {
+        let room = await Room.ready()
+        let store = room.store
+        await store.start(.voice)
+        room.voice.emit(.partial("Still thinking."))
+        store.continueInText()
+        room.now = try XCTUnwrap(store.practice?.timeIsUpAt).addingTimeInterval(2)
+        await store.endIfExpired()
+        XCTAssertTrue(store.isOn)
+        XCTAssertEqual(store.draft, "Still thinking.")
+        XCTAssertTrue(room.said.isEmpty)
+        await store.sendText()
+        await until { store.shown?.feedback != nil }
+        XCTAssertFalse(store.isActive)
+        XCTAssertEqual(room.said.map(\.text), ["Still thinking."])
+    }
+
     func testVoiceWaitsForTheWholeAnswerAndUsesTheCharactersVoice() async {
         let room = await Room.ready()
         let store = room.store

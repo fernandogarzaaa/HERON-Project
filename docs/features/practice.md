@@ -19,13 +19,18 @@ still. If a model or the study can’t load, practice continues on the standard 
 
 In voice mode, a short pause gives you time to think. If you keep talking before the character
 answers, the app joins the phrases. You can interrupt, mute the microphone, or say “goodbye.”
+Choose **Continue in text** to close the microphone and keep the same partner, conversation and
+time limit. Edit any unsent words before you send them. An answer already on its way can finish.
+If the app can’t confirm it was saved, use **Try saving again**.
+
 Choose **End and get feedback** in either mode. When the time is up, finish your answer and the
 character wraps up. Five minutes of silence ends a voice session.
 
 The iPhone screen stays awake during voice practice unless you’re using CarPlay. Leaving the phone
-app or locking the Mac stops the microphone. If the Mac loses the microphone and can’t reconnect,
-practice stops and you can switch to text. If the Mac can’t provide the selected character’s voice,
-the iPhone tells you when it switches to its own voice.
+app or locking the Mac ends voice practice. If the microphone disconnects and can’t reconnect,
+the app tries to save your last words and end the session. Open **Past practices** to check the
+transcript. If the Mac can’t provide the selected character’s voice, the iPhone tells you when
+it switches to its own voice.
 
 ## Read the score and coaching
 
