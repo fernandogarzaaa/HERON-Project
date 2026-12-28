@@ -6,6 +6,7 @@ import HeronCore
 struct MyFilesSheet: View {
     let onDone: () -> Void
     @State private var store: MyFilesStore
+    @State private var showsCloud = false
     @State private var removing: FileFolder?
     /// Raised after every change, so the sheet follows the reading it started.
     @State private var changes = 0
@@ -17,8 +18,22 @@ struct MyFilesSheet: View {
     }
 
     var body: some View {
+        if showsCloud {
+            CloudFilesView(client: store.client) { showsCloud = false }
+        } else {
+            localFiles
+        }
+    }
+
+    private var localFiles: some View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
-            Text("Your files").font(HeronFont.title2).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
+            HStack {
+                Text("Your files").font(HeronFont.title2).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button("Search cloud files…") { showsCloud = true }
+                    .buttonStyle(HButtonStyle(.secondary)).disabled(store.isWorking)
+                    .help("Search OneDrive or Google Drive without adding a folder.")
+            }
             Text("Heron answers from these folders and shows the passage behind each answer.")
                 .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             if let state = store.state {

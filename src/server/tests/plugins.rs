@@ -23,6 +23,29 @@ async fn connect(h: &Harness, mock: &Mock) -> String {
 }
 
 #[tokio::test]
+async fn a_repeated_sign_in_parameter_cannot_finish_or_consume_the_attempt() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let mock = start(Options { auth: true, register: true, ..Default::default() }).await;
+    let begun = h.json("POST", "/apps/connect", json!({"name": "Team Wiki", "url": mock.url()})).await;
+    let back = mock.approve(begun["url"].as_str().unwrap()).await;
+    let mut pairs: Vec<_> = back.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    pairs.extend([("iss", "first"), ("iss", "second")]);
+    let (status, text) = callback(&h, "connector", &pairs).await;
+    assert_eq!(status, 400);
+    assert!(text.contains("ambiguous"));
+    pairs.truncate(back.len());
+    for key in ["state", "code"] {
+        let value = back.get(key).unwrap();
+        pairs.push((key, value));
+        let (status, text) = callback(&h, "connector", &pairs).await;
+        assert_eq!(status, 400);
+        assert!(!text.contains("mock-code"));
+        pairs.pop();
+    }
+    assert_eq!(callback(&h, "connector", &pairs).await.0, 200);
+}
+
+#[tokio::test]
 async fn an_app_is_connected_managed_and_forgotten_from_the_page() {
     let h = harness(scripted(vec![]), true, |_| {}).await;
     let mock = start(Options { auth: true, register: true, ..Default::default() }).await;
@@ -242,4 +265,31 @@ async fn the_page_asks_before_a_sign_in_at_another_site() {
     assert_eq!(asked["status"], "other_site", "{asked}");
     assert!(asked["message"].as_str().unwrap().contains(asked["site"].as_str().unwrap()));
     assert_eq!(h.json("POST", "/apps/connect", body(&asked["site"])).await["status"], "sign_in");
+}
+
+#[tokio::test]
+async fn work_customer_and_documentation_connections_require_owner_setup() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let page = h.json("GET", "/apps", Value::Null).await;
+    for (id, category, auth) in [
+        ("clickup", "Work", "browser"),
+        ("atlassian", "Work", "browser"),
+        ("attio", "Customers", "browser"),
+        ("helpscout", "Customers", "browser"),
+        ("posthog", "Customers", "browser"),
+        ("microsoft-learn", "Developer docs", "open"),
+        ("openai-docs", "Developer docs", "open"),
+        ("cloudflare-docs", "Developer docs", "open"),
+        ("aws-knowledge", "Developer docs", "open"),
+        ("context7", "Developer docs", "key"),
+    ] {
+        let item = find_app(&page, id);
+        assert_eq!(item["category"], category);
+        assert_eq!(item["sign_in"], auth);
+        assert_eq!(item["state"], "not_added");
+        assert_eq!(item["lookups_offered"], false);
+        assert_eq!(item["lookups"], false);
+        assert_eq!(item["tool_count"], 0);
+        assert_eq!(item["key_url"] != "", auth == "key");
+    }
 }

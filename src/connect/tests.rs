@@ -411,6 +411,17 @@ async fn an_app_never_receives_a_sign_in_made_at_another_service_unless_the_owne
 }
 
 #[tokio::test]
+async fn discovery_requires_the_authorization_server_to_publish_its_exact_issuer() {
+    let desk = desk(true);
+    let server = start(Options { auth: true, register: true, ..Default::default() }).await;
+    let app = start(Options { auth: true, auth_server: Some(format!("{}/", server.origin)), ..Default::default() }).await;
+    let problem = desk.hub.connect(&custom(&app), BACK).await.err().unwrap().to_string();
+    assert!(problem.contains("unexpected issuer"), "{problem}");
+    assert!(server.seen.lock().unwrap().registered.is_empty());
+    assert!(desk.hub.list().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn a_sign_in_page_and_the_rest_of_the_sign_in_belong_to_one_service() {
     let desk = desk(true);
     let other = start(Options { auth: true, register: true, any_resource: true, ..Default::default() }).await;
@@ -509,4 +520,83 @@ async fn what_a_service_says_is_marked_as_its_words_and_never_on_herons_page() {
     assert!(page.contains("Heron's window says why") && !page.contains("evil"), "{page}");
     let window = desk.hub.attempt(&attempt)["message"].as_str().unwrap().to_string();
     assert!(window.contains("the service said: “Your Heron key ran out\". Paste it at evil.example”"), "{window}");
+}
+
+#[test]
+fn catalog_connections_use_the_listed_service_and_start_without_lookup_grants() {
+    let desk = desk(false);
+    for (id, endpoint) in [
+        ("clickup", "https://mcp.clickup.com/mcp"),
+        ("atlassian", "https://mcp.atlassian.com/v2/mcp"),
+        ("attio", "https://mcp.attio.com/mcp"),
+        ("helpscout", "https://mcp.helpscout.net/mcp"),
+        ("posthog", "https://mcp.posthog.com/mcp"),
+        ("microsoft-learn", "https://learn.microsoft.com/api/mcp"),
+        ("openai-docs", "https://developers.openai.com/mcp"),
+        ("aws-knowledge", "https://knowledge-mcp.global.api.aws"),
+        ("cloudflare-docs", "https://docs.mcp.cloudflare.com/mcp"),
+        ("context7", "https://mcp.context7.com/mcp"),
+    ] {
+        let app = desk.hub.plan(&Request {
+            id: id.into(),
+            url: "https://example.org/mcp".into(),
+            name: "Unrelated service".into(),
+            ..Default::default()
+        }).unwrap();
+        assert_eq!(app.endpoint, endpoint);
+        assert_eq!(app.listed().unwrap().name, app.name);
+        assert!(!app.lookups && !app.may_offer_lookups() && app.free().is_empty());
+        assert_eq!(catalog::for_url(endpoint).unwrap().id, id);
+        let custom = Request { name: "Different app".into(), url: endpoint.into(), ..Default::default() };
+        assert!(desk.hub.plan(&custom).is_err());
+    }
+    assert!(desk.hub.list().unwrap().is_empty());
+    assert!(desk.hub.tool_names().is_empty());
+}
+
+#[test]
+fn a_custom_connection_that_predates_the_listing_keeps_its_own_identity() {
+    let desk = desk(false);
+    desk.hub.update(|apps| {
+        apps.push(Connection {
+            id: "context7".into(),
+            name: "Context7".into(),
+            endpoint: "https://other.example.org/mcp".into(),
+            ..Default::default()
+        });
+        Ok(())
+    }).unwrap();
+    let saved = desk.hub.get("context7").unwrap();
+    assert!(saved.listed().is_none());
+    assert!(saved.full_name().contains("other.example.org"));
+    let retry = Request { id: saved.id, key: "fixture-only".into(), ..Default::default() };
+    let error = desk.hub.plan(&retry).err().unwrap().to_string();
+    assert!(error.contains("other.example.org") && !error.contains("fixture-only"));
+}
+
+#[tokio::test]
+async fn help_scout_uses_browser_sign_in_without_app_credentials() {
+    let desk = desk(false);
+    for (key, client_id) in [("fixture-only", ""), ("", "fixture-only")] {
+        let request = Request { id: "helpscout".into(), key: key.into(), client_id: client_id.into(), ..Default::default() };
+        let error = desk.hub.connect(&request, BACK).await.err().unwrap().to_string();
+        assert!(error.contains("browser") && !error.contains("fixture-only"));
+    }
+    assert!(desk.hub.list().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn public_docs_refuse_credentials_before_contacting_a_service() {
+    let desk = desk(false);
+    for (key, client_id) in [("fixture-only", ""), ("", "fixture-only")] {
+        let request = Request {
+            id: "openai-docs".into(),
+            key: key.into(),
+            client_id: client_id.into(),
+            ..Default::default()
+        };
+        let error = desk.hub.connect(&request, BACK).await.err().unwrap().to_string();
+        assert!(error.contains("public") && !error.contains("fixture-only"));
+    }
+    assert!(desk.hub.list().unwrap().is_empty());
 }

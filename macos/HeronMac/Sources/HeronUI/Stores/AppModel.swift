@@ -265,7 +265,7 @@ public final class AppModel {
         askRules = AskRulesStore(client: client)
         memoryReview = MemoryReviewStore(client: client)
         recipes = RecipesStore(client: client)
-        plugins = PluginsStore(client: client, open: { urlOpener.open($0) })
+        plugins = PluginsStore(client: client, open: { urlOpener.openWithoutRecording($0) })
         runs = RunsStore(client: client)
         evolution = EvolutionStore(client: client, poster: notifier)
         debugger = DebuggerStore { try await client.debugger($0) }

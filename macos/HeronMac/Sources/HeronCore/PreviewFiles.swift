@@ -11,11 +11,13 @@ final class PreviewFiles: @unchecked Sendable {
 
     func answer(_ request: FilesRequest) throws -> Data {
         try lock.withLock {
+            if case .cloud = request { throw CloudFilesIssue.registration }
             seen.append(request)
             var folders = state.folders
             // A reading is over by the time anyone asks again.
             var reading: ReadingProgress?
             switch request {
+            case .cloud: throw CloudFilesIssue.registration
             case .list, .refresh: break
             case .add(let path):
                 guard path != "/" else { throw CoreError.failed("That is too much at once. Pick a folder inside it, such as Documents.") }

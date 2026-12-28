@@ -9,6 +9,7 @@ public enum FilesRequest: Sendable, Equatable {
     case refresh
     /// Show a source in the Finder. It names the source by its mark, so nothing but a passage Heron used can be shown.
     case reveal(session: String, mark: Int)
+    case cloud(CloudFilesRequest)
 
     var wire: (method: String, path: String, body: [String: Any]?) {
         switch self {
@@ -17,6 +18,7 @@ public enum FilesRequest: Sendable, Equatable {
         case .remove(let path): return ("POST", "/files/folders/remove", ["path": path])
         case .refresh: return ("POST", "/files/refresh", [:])
         case let .reveal(session, mark): return ("POST", "/files/reveal", ["session_id": session, "mark": mark])
+        case let .cloud(request): return ("POST", "/files/cloud", request.body)
         }
     }
 }

@@ -550,10 +550,13 @@ impl ProviderHttp {
 /// A scripted provider for tests: token replies keyed by the refresh token or code sent, API replies
 /// keyed by (access token, URL), and holds that pause a call until the test releases it.
 #[cfg(test)]
+type FakeApiReplies = HashMap<(String, String), (u16, Value)>;
+
+#[cfg(test)]
 #[derive(Default)]
 pub struct FakeProvider {
     tokens: Mutex<HashMap<String, (u16, Value)>>,
-    apis: Mutex<HashMap<(String, String), Value>>,
+    apis: Mutex<FakeApiReplies>,
     holds: Mutex<HashMap<String, Arc<Hold>>>,
     /// Every token request, as its form fields.
     pub(crate) token_requests: Mutex<Vec<HashMap<String, String>>>,
@@ -578,7 +581,10 @@ impl FakeProvider {
     }
     /// The reply to a read of `url` with `access` (any other read gets `{}`).
     pub(crate) fn api(&self, access: &str, url: &str, reply: Value) {
-        self.apis.lock().unwrap().insert((access.into(), url.into()), reply);
+        self.api_status(access, url, 200, reply)
+    }
+    pub(crate) fn api_status(&self, access: &str, url: &str, status: u16, reply: Value) {
+        self.apis.lock().unwrap().insert((access.into(), url.into()), (status, reply));
     }
     /// Pause the next call that sends `key`: a token request by its refresh token or code, or a read
     /// by its access token.
@@ -608,7 +614,7 @@ impl FakeProvider {
     async fn get(&self, token: &str, url: &str) -> Result<(u16, Value)> {
         self.wait_if_held(token).await;
         let reply = self.apis.lock().unwrap().get(&(token.to_string(), url.to_string())).cloned();
-        Ok((200, reply.unwrap_or_else(|| serde_json::json!({}))))
+        Ok(reply.unwrap_or_else(|| (200, serde_json::json!({}))))
     }
 }
 
@@ -1205,6 +1211,7 @@ async fn microsoft_calendar(http: &ProviderHttp, token: &str) -> Result<Vec<Reco
     Ok(out)
 }
 
+pub(crate) mod cloud;
 mod sent;
 pub(crate) use sent::{answered, sent, Sent};
 mod bills;

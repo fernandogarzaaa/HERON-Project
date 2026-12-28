@@ -56,6 +56,8 @@ const fn open(id: &'static str, name: &'static str, category: &'static str, url:
 
 pub const CATALOG: &[Entry] = &[
     app("notion", "Notion", "Work", "https://mcp.notion.com/mcp", "Search, read and write your pages and databases."),
+    app("clickup", "ClickUp", "Work", "https://mcp.clickup.com/mcp", "Find tasks and documents, or update a project."),
+    app("atlassian", "Atlassian Rovo", "Work", "https://mcp.atlassian.com/v2/mcp", "Search Jira issues and Confluence pages, or update your work."),
     app("linear", "Linear", "Work", "https://mcp.linear.app/mcp", "Find, create and update issues and projects."),
     Entry { sign_in_site: "todoist.com", ..app("todoist", "Todoist", "Work", "https://ai.todoist.net/mcp", "See and change your tasks and projects.") },
     app("monday", "monday.com", "Work", "https://mcp.monday.com/mcp", "Work with your boards, items and updates."),
@@ -85,12 +87,30 @@ pub const CATALOG: &[Entry] = &[
     app("canva", "Canva", "Design", "https://mcp.canva.com/mcp", "Find, make and export your designs."),
     app("webflow", "Webflow", "Design", "https://mcp.webflow.com/mcp", "Edit your sites, pages and collections."),
     app("gamma", "Gamma", "Design", "https://mcp.gamma.app/mcp", "Make presentations, documents and pages."),
+    app("attio", "Attio", "Customers", "https://mcp.attio.com/mcp", "Look up people and companies in your CRM, or update a record."),
+    app("helpscout", "Help Scout", "Customers", "https://mcp.helpscout.net/mcp", "Find a customer, a support conversation or a help article."),
+    app("posthog", "PostHog", "Customers", "https://mcp.posthog.com/mcp", "Ask for read-only product insights and feature flags. PostHog usage charges may apply."),
     app("intercom", "Intercom", "Customers", "https://mcp.intercom.com/mcp", "Search your conversations and contacts."),
     app("close", "Close", "Customers", "https://mcp.close.com/mcp", "Work with your leads and deals."),
     app("stripe", "Stripe", "Money", "https://mcp.stripe.com", "Look up payments and customers, and make changes you approve."),
     app("paypal", "PayPal", "Money", "https://mcp.paypal.com/http", "Work with invoices, orders and transactions."),
     app("ramp", "Ramp", "Money", "https://mcp.ramp.com/mcp", "Look into your company's spending."),
     open("huggingface", "Hugging Face", "Research", "https://huggingface.co/mcp", "Search public models, datasets and papers."),
+    open("microsoft-learn", "Microsoft Learn", "Developer docs", "https://learn.microsoft.com/api/mcp", "Search Microsoft documentation for Azure, .NET and other products."),
+    open("openai-docs", "OpenAI Docs", "Developer docs", "https://developers.openai.com/mcp", "Check the OpenAI API reference and developer guides."),
+    open("aws-knowledge", "AWS Knowledge", "Developer docs", "https://knowledge-mcp.global.api.aws", "Find Amazon Web Services documentation and code examples."),
+    open("cloudflare-docs", "Cloudflare Docs", "Developer docs", "https://docs.mcp.cloudflare.com/mcp", "Check the guides for Workers, R2 and other Cloudflare services."),
+    Entry {
+        id: "context7",
+        name: "Context7",
+        about: "Find library documentation and code examples by version.",
+        category: "Developer docs",
+        url: "https://mcp.context7.com/mcp",
+        sign_in: SignIn::Key,
+        key_url: "https://context7.com/dashboard",
+        own_account: true,
+        sign_in_site: "",
+    },
     open("deepwiki", "DeepWiki", "Research", "https://mcp.deepwiki.com/mcp", "Ask questions about any public GitHub project."),
     open("exa", "Exa", "Research", "https://mcp.exa.ai/mcp", "Search the web for research."),
     app("x-com", "X", "Social", "https://api.x.com/mcp", "Search posts, news and trends, and draft or publish with your approval."),
@@ -125,14 +145,30 @@ pub fn named_like(name: &str) -> Option<&'static Entry> {
 /// The entry that answers at this address's host. A plugin names its apps by address, often an older
 /// one at the same host.
 pub fn for_url(raw: &str) -> Option<&'static Entry> {
-    let host = |raw: &str| url::Url::parse(raw).ok().filter(|u| u.scheme() == "https").and_then(|u| u.host_str().map(str::to_ascii_lowercase));
-    let wanted = host(raw)?;
-    CATALOG.iter().find(|entry| host(entry.url).as_deref() == Some(wanted.as_str()))
+    let wanted = super::check_endpoint(raw).ok()?;
+    if wanted.as_str() == "https://mcp.sentry.dev/sse" {
+        return find("sentry");
+    }
+    CATALOG.iter().find(|entry| url::Url::parse(entry.url).is_ok_and(|url| url == wanted))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugin_addresses_preserve_distinct_paths_ports_and_credentials() {
+        assert_eq!(for_url("https://MCP.CONTEXT7.COM:443/mcp").unwrap().id, "context7");
+        for address in [
+            "https://mcp.context7.com/mcp/oauth",
+            "https://mcp.context7.com:8443/mcp",
+            "https://mcp.context7.com/MCP",
+            "https://mcp.context7.com/mcp?scope=other",
+            "https://mcp.sentry.dev/other",
+        ] {
+            assert!(for_url(address).is_none());
+        }
+    }
 
     #[test]
     fn every_entry_is_a_plain_https_address_with_a_name_of_its_own() {

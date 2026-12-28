@@ -81,12 +81,17 @@ public final class PluginsStore {
 
     // MARK: The page
 
+    static func matches(_ app: AppCard, words: [String]) -> Bool {
+        let fields = "\(app.name) \(app.category) \(app.about) \(app.id) \(app.url)"
+        return words.allSatisfy { fields.localizedCaseInsensitiveContains($0) }
+    }
+
     public var connected: [AppCard] { apps.filter(\.isAdded) }
 
     /// The apps left to connect that match the search, by category in the core's order.
     public var available: [(category: String, apps: [AppCard])] {
-        let words = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let left = apps.filter { !$0.isAdded && (words.isEmpty || "\($0.name) \($0.about) \($0.category)".localizedCaseInsensitiveContains(words)) }
+        let words = search.split(whereSeparator: \.isWhitespace).map(String.init)
+        let left = apps.filter { !$0.isAdded && Self.matches($0, words: words) }
         var out: [(category: String, apps: [AppCard])] = []
         for app in left {
             if let i = out.firstIndex(where: { $0.category == app.category }) { out[i].apps.append(app) } else { out.append((app.category, [app])) }
@@ -176,45 +181,80 @@ public final class PluginsStore {
                                                            clientID: clientID.trimmingCharacters(in: .whitespacesAndNewlines),
                                                            signInAt: signInAt), as: AppConnect.self)
             guard isCurrent() else { return }
+            guard target.signIn != "open" || answer.status == "connected" else {
+                throw CoreError.failed("This service unexpectedly asked for sign-in. Check the address before trying again.")
+            }
             switch answer.status {
             case "connected":
-                guard let app = answer.app else { throw CoreError.failed("The core did not say what it connected.") }
+                guard let app = answer.app, !app.id.isEmpty, custom || app.id == target.id else {
+                    throw CoreError.failed("Heron could not verify the connected app.")
+                }
                 try await showApp(app.id, fresh: true, isCurrent)
             case "needs_key":
                 show(.connect(target, needsKey: true))
             case "other_site":
                 show(.otherSite(target, site: answer.site ?? "", message: answer.message, clientID: clientID))
-            default:
-                guard let url = URL(string: answer.url), Self.mayOpen(url) else { throw CoreError.failed(PluginsCopy.badSignInAddress(target.name)) }
+            case "sign_in":
+                guard key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !answer.attempt.isEmpty,
+                      let url = URL(string: answer.url), Self.mayOpen(url) else {
+                    throw CoreError.failed(PluginsCopy.badSignInAddress(target.name))
+                }
                 show(.signIn(target, url))
                 if !open(url) { error = SourceCopy.browserWouldNotOpen }
                 let attempt = answer.attempt
                 waiting = Task { [weak self] in await self?.waitForSignIn(target, attempt) }
+            default:
+                throw CoreError.failed("The service sent an unexpected sign-in response.")
             }
         }
     }
 
     /// A sign-in page is on the web, or on this computer for an app that runs here.
     static func mayOpen(_ url: URL) -> Bool {
-        url.scheme == "https" || (url.scheme == "http" && ["127.0.0.1", "localhost", "::1"].contains(url.host() ?? ""))
+        guard let host = url.host(), !host.isEmpty, url.user() == nil, url.password() == nil else { return false }
+        return url.scheme == "https" || (url.scheme == "http" && ["127.0.0.1", "localhost", "[::1]", "::1"].contains(host))
     }
 
+    var canReopenSignIn: Bool { waiting != nil }
+
     public func openSignInAgain() {
-        if case .signIn(_, let url) = step, open(url), waiting != nil { error = nil }
+        if canReopenSignIn, case .signIn(_, let url) = step, open(url) { error = nil }
     }
 
     private func waitForSignIn(_ target: AppTarget, _ attempt: String) async {
         let mine = turn
+        let deadline = ContinuousClock.now + .seconds(600)
+        var failures = 0
+        defer { if turn == mine { waiting = nil } }
         while !Task.isCancelled, turn == mine {
             do { try await Task.sleep(for: pollInterval) } catch { return }
-            guard turn == mine, let now = try? await client.plugins(.signIn(attempt: attempt), as: AppSignIn.self), turn == mine else { continue }
+            guard turn == mine, !Task.isCancelled else { return }
+            guard ContinuousClock.now < deadline else {
+                error = "Sign-in timed out. Check your connected apps or start over."
+                return
+            }
+            let now: AppSignIn
+            do {
+                now = try await client.plugins(.signIn(attempt: attempt), as: AppSignIn.self)
+                failures = 0
+            } catch {
+                guard turn == mine, !Task.isCancelled else { return }
+                failures += 1
+                if failures < 3 { continue }
+                self.error = "Couldn’t check sign-in. Check your connected apps or start over."
+                return
+            }
+            guard turn == mine, !Task.isCancelled else { return }
             switch now.status {
             case "waiting": continue
-            case "connected":
-                do { try await showApp(now.id, fresh: true) { self.turn == mine } } catch { self.error = describe(error) }
+            case "connected" where !now.id.isEmpty && (target.id.isEmpty || target.id == now.id):
+                do {
+                    try await showApp(now.id, fresh: true) { self.turn == mine }
+                } catch {
+                    if turn == mine { self.error = describe(error) }
+                }
             default:
-                error = now.message
-                waiting = nil
+                error = now.message.isEmpty ? "Couldn’t confirm this sign-in. Start over." : now.message
             }
             return
         }
@@ -300,11 +340,21 @@ public final class PluginsStore {
 
     /// Connect an app a plugin works with.
     public func connect(_ app: PluginApp) {
-        if let known = apps.first(where: { !app.id.isEmpty && $0.id == app.id }) { startConnecting(known) } else { startAddress(name: app.name, url: app.url) }
+        if app.id.isEmpty {
+            startAddress(name: app.name, url: app.url)
+        } else if let known = matchingApp(app) {
+            startConnecting(known)
+        } else {
+            error = "The saved service and the plugin address do not match. Check both addresses in Plugins before connecting."
+        }
     }
 
     public func isConnected(_ app: PluginApp) -> Bool {
-        apps.contains { $0.isAdded && (app.id.isEmpty ? $0.url == app.url : $0.id == app.id) }
+        matchingApp(app)?.isAdded == true
+    }
+
+    private func matchingApp(_ app: PluginApp) -> AppCard? {
+        apps.first { $0.url == app.url && (app.id.isEmpty || $0.id == app.id) }
     }
 }
 
@@ -318,6 +368,9 @@ public enum PluginsCopy {
     public static let adding = "Adding the plugin connects none of these. You choose each one afterwards."
 
     public static func how(_ target: AppTarget, needsKey: Bool) -> String {
+        if target.id == "helpscout" {
+            return "Your Help Scout account needs API access. Sign in through your browser. Leave the app ID and secret in Help Scout."
+        }
         if needsKey || target.signIn == "key" {
             return "Heron needs a key you make in \(target.name). It is kept in this Mac's keychain, and no agent ever sees it."
         }
@@ -329,9 +382,20 @@ public enum PluginsCopy {
         switch app.state {
         case "off": "Switched off"
         case "sign_in": "Sign in again"
-        case "connected": app.changed ? "Its tools changed" : app.lookups ? "Looks things up without asking" : "Asks before every use"
+        case "connected" where app.changed: "Its tools changed"
+        case "connected" where app.toolCount == 0: "No tools available"
+        case "connected": app.lookups ? "Looks things up without asking" : "Asks before every use"
         default: app.about
         }
+    }
+
+    static func connectionSummary(_ app: AppCard) -> String {
+        if app.state != "connected" { return status(app) }
+        if app.changed { return "Review the tool changes before using this connection." }
+        if app.toolCount == 0 {
+            return "The service offered no supported tools. Check your permissions or try connecting again."
+        }
+        return app.lookups ? "Approved lookups can run without asking. Other actions still ask." : eachUseAsks
     }
 
     public static let otherSiteLead = "Go on only if you know why these two belong together."

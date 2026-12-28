@@ -20,6 +20,7 @@ use super::voice::MAX_SPEAK_CHARS;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream};
 
     mod files;
+    mod cloud_files;
     mod artifacts;
     mod plugins;
     mod self_evolution;
@@ -107,20 +108,22 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     fn serve_app_with_http(dir: tempfile::TempDir, app: Arc<App>, http: crate::oauth::ProviderHttp) -> Harness {
-        let (connect, incoming) = tokio::sync::mpsc::unbounded_channel();
         let bind = app.cfg().server.bind.clone();
         let loopback_only = matches!(bind.as_str(), "127.0.0.1" | "localhost" | "::1");
         let served = router_with_http(app.clone(), "test-token".into(), loopback_only, http);
-        tokio::spawn(async move { axum::serve(Pipes(incoming), served).await });
-        Harness { dir, app, connect }
+        serve_router(dir, app, served)
     }
 
     /// The server over `router` with a fake install runner.
     fn serve_app_with_installs(dir: tempfile::TempDir, app: Arc<App>, installs: crate::install::Installs) -> Harness {
-        let (connect, incoming) = tokio::sync::mpsc::unbounded_channel();
         let bind = app.cfg().server.bind.clone();
         let loopback_only = matches!(bind.as_str(), "127.0.0.1" | "localhost" | "::1");
         let served = build_router_with_installs(app.clone(), "test-token".into(), loopback_only, crate::oauth::ProviderHttp::Live, installs);
+        serve_router(dir, app, served)
+    }
+
+    fn serve_router(dir: tempfile::TempDir, app: Arc<App>, served: Router) -> Harness {
+        let (connect, incoming) = tokio::sync::mpsc::unbounded_channel();
         tokio::spawn(async move { axum::serve(Pipes(incoming), served).await });
         Harness { dir, app, connect }
     }
