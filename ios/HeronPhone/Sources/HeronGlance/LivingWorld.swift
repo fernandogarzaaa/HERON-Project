@@ -59,14 +59,24 @@ public struct HeronLiveActivityState: Codable, Hashable, Sendable {
     public var headline: String
     public var clock: String
     public var mood: String
+    public var phase: String
+    public var remaining: Int
+    public var at: Date
 
-    public init(headline: String, clock: String, mood: String) {
-        (self.headline, self.clock, self.mood) = (headline, clock, mood)
+    public init(headline: String, clock: String, mood: String, phase: String = "idle", remaining: Int = 0, at: Date = .now) {
+        (self.headline, self.clock, self.mood, self.phase, self.remaining, self.at) =
+            (headline, clock, mood, phase, remaining, at)
     }
 
     public init(_ snapshot: LivingWorldSnapshot) {
-        self.init(headline: snapshot.headline, clock: snapshot.clock, mood: snapshot.mood)
+        self.init(headline: snapshot.headline, clock: snapshot.clock, mood: snapshot.mood,
+                  phase: snapshot.phase, remaining: snapshot.remaining, at: snapshot.at)
     }
+
+    /// Absolute end of the current countdown, derived from the stored snapshot clock.
+    public var endDate: Date { at.addingTimeInterval(TimeInterval(max(remaining, 0))) }
+
+    public var countsDown: Bool { phase == "focusing" || phase == "breakTime" }
 }
 
 #if canImport(ActivityKit) && os(iOS)
@@ -78,17 +88,33 @@ public struct HeronLiveActivityAttributes: ActivityAttributes {
         public var headline: String
         public var clock: String
         public var mood: String
+        public var phase: String
+        public var remaining: Int
+        public var at: Date
 
-        public init(headline: String, clock: String, mood: String) {
-            (self.headline, self.clock, self.mood) = (headline, clock, mood)
+        public init(headline: String, clock: String, mood: String, phase: String = "idle", remaining: Int = 0, at: Date = .now) {
+            (self.headline, self.clock, self.mood, self.phase, self.remaining, self.at) =
+                (headline, clock, mood, phase, remaining, at)
         }
 
         public init(_ state: HeronLiveActivityState) {
-            self.init(headline: state.headline, clock: state.clock, mood: state.mood)
+            self.init(headline: state.headline, clock: state.clock, mood: state.mood,
+                      phase: state.phase, remaining: state.remaining, at: state.at)
         }
+
+        public var endDate: Date { at.addingTimeInterval(TimeInterval(max(remaining, 0))) }
+
+        public var countsDown: Bool { phase == "focusing" || phase == "breakTime" }
     }
 
     public var startedAt: Date
     public init(startedAt: Date = .now) { self.startedAt = startedAt }
+}
+
+extension HeronLiveActivityState {
+    public init(_ state: HeronLiveActivityAttributes.ContentState) {
+        self.init(headline: state.headline, clock: state.clock, mood: state.mood,
+                  phase: state.phase, remaining: state.remaining, at: state.at)
+    }
 }
 #endif

@@ -213,16 +213,16 @@ private struct Figure: View {
 struct FocusCardWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: HeronLiveActivityAttributes.self) { context in
-            LivingWorldLockScreen(state: HeronLiveActivityState(headline: context.state.headline, clock: context.state.clock, mood: context.state.mood))
+            LivingWorldLockScreen(state: HeronLiveActivityState(context.state))
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) { Text("Heron").font(.caption) }
-                DynamicIslandExpandedRegion(.trailing) { Text(context.state.clock).monospacedDigit() }
-                DynamicIslandExpandedRegion(.bottom) { Text(context.state.headline).frame(maxWidth: .infinity, alignment: .leading) }
+                DynamicIslandExpandedRegion(.trailing) { FocusClock(state: context.state) }
+                DynamicIslandExpandedRegion(.bottom) { FocusHeadline(state: context.state).frame(maxWidth: .infinity, alignment: .leading) }
             } compactLeading: {
                 Image(systemName: "timer").accessibilityLabel(context.state.headline)
             } compactTrailing: {
-                Text(context.state.clock).monospacedDigit()
+                FocusClock(state: context.state)
             } minimal: {
                 Image(systemName: "timer").accessibilityLabel(context.state.headline)
             }
@@ -234,8 +234,39 @@ struct FocusCardWidget: Widget {
 private struct Clock: View {
     let since: Date
     var leading = false
+    var until: Date? = nil
+    var countsDown = false
 
     var body: some View {
-        Text(timerInterval: since...since.addingTimeInterval(8 * 3600), countsDown: false).monospacedDigit().multilineTextAlignment(leading ? .leading : .trailing)
+        if countsDown, let until {
+            Text(timerInterval: min(since, until)...until, countsDown: true).monospacedDigit().multilineTextAlignment(leading ? .leading : .trailing)
+        } else {
+            Text(timerInterval: since...since.addingTimeInterval(8 * 3600), countsDown: false).monospacedDigit().multilineTextAlignment(leading ? .leading : .trailing)
+        }
+    }
+}
+
+/// Focus and break clocks count down from the Live Activity snapshot. Pause keeps the stored clock.
+private struct FocusClock: View {
+    let state: HeronLiveActivityAttributes.ContentState
+
+    var body: some View {
+        if state.countsDown {
+            Clock(since: state.at, until: state.endDate, countsDown: true)
+        } else {
+            Text(state.clock).monospacedDigit()
+        }
+    }
+}
+
+private struct FocusHeadline: View {
+    let state: HeronLiveActivityAttributes.ContentState
+
+    var body: some View {
+        if state.countsDown {
+            Text(state.phase == "focusing" ? "Focus" : "Break")
+        } else {
+            Text(state.headline)
+        }
     }
 }

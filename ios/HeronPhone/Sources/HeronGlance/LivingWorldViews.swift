@@ -33,7 +33,9 @@ struct LivingWorldProvider: TimelineProvider {
     func getTimeline(in context: Context, completion: @escaping (Timeline<LivingWorldEntry>) -> Void) {
         let snapshot = LivingWorldStore()?.read() ?? .quiet
         let entry = LivingWorldEntry(date: .now, snapshot: snapshot)
-        completion(Timeline(entries: [entry], policy: .after(.now.addingTimeInterval(60))))
+        let countingDown = snapshot.phase == "focusing" || snapshot.phase == "breakTime"
+        let policy: TimelineReloadPolicy = countingDown ? .never : .after(.now.addingTimeInterval(15 * 60))
+        completion(Timeline(entries: [entry], policy: policy))
     }
 }
 
@@ -45,7 +47,7 @@ struct LivingWorldWidgetView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Heron").font(.caption).foregroundStyle(.secondary)
-            Text(entry.snapshot.headline).font(.headline)
+            LivingWorldHeadline(snapshot: entry.snapshot).font(.headline)
             Text(entry.snapshot.mood.capitalized).font(.caption)
             if !entry.snapshot.briefing.isEmpty {
                 Text("Morning briefing").font(.caption2)
@@ -53,6 +55,32 @@ struct LivingWorldWidgetView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .padding()
+    }
+}
+
+/// Active focus and break clocks count down in SwiftUI. Paused and idle stay on the stored clock.
+struct LivingWorldHeadline: View {
+    let snapshot: LivingWorldSnapshot
+
+    var body: some View {
+        if snapshot.phase == "focusing" || snapshot.phase == "breakTime" {
+            HStack(spacing: 4) {
+                Text(snapshot.phase == "focusing" ? "Focus" : "Break")
+                LivingWorldCountdown(at: snapshot.at, remaining: snapshot.remaining)
+            }
+        } else {
+            Text(snapshot.headline)
+        }
+    }
+}
+
+struct LivingWorldCountdown: View {
+    let at: Date
+    let remaining: Int
+
+    var body: some View {
+        let end = at.addingTimeInterval(TimeInterval(max(remaining, 0)))
+        Text(timerInterval: min(at, end)...end, countsDown: true).monospacedDigit()
     }
 }
 
@@ -65,11 +93,15 @@ public struct LivingWorldLockScreen: View {
     public var body: some View {
         HStack {
             VStack(alignment: .leading, spacing: 4) {
-                Text(state.headline).font(.headline)
+                Text(state.countsDown ? (state.phase == "focusing" ? "Focus" : "Break") : state.headline).font(.headline)
                 Text(state.mood.capitalized).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            Text(state.clock).font(.title2).monospacedDigit()
+            if state.countsDown {
+                LivingWorldCountdown(at: state.at, remaining: state.remaining).font(.title2)
+            } else {
+                Text(state.clock).font(.title2).monospacedDigit()
+            }
         }
         .padding()
     }

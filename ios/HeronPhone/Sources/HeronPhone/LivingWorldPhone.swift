@@ -21,6 +21,8 @@ final class PhoneFocus {
     private var ticking: Task<Void, Never>?
     var onChange: () -> Void = {}
     var store: LivingWorldStore? = LivingWorldStore()
+    /// WidgetKit and Live Activity reloads. Tests replace this to count calls.
+    var reloadSurfaces: (LivingWorldSnapshot) -> Void = PhoneFocus.reloadLivingWorldSurfaces
 
     init() {
         if let kept = store?.read() {
@@ -36,12 +38,12 @@ final class PhoneFocus {
     func start() {
         session.start()
         run()
-        publish()
+        publish(reloadWidgets: true)
     }
 
-    func pause() { session.pause(); publish() }
-    func resume() { session.resume(); run(); publish() }
-    func reset() { ticking?.cancel(); session.reset(); publish() }
+    func pause() { session.pause(); publish(reloadWidgets: true) }
+    func resume() { session.resume(); run(); publish(reloadWidgets: true) }
+    func reset() { ticking?.cancel(); session.reset(); publish(reloadWidgets: true) }
 
     func takeBreak() {
         if session.phase == .idle { session.start() }
@@ -50,13 +52,13 @@ final class PhoneFocus {
             session.tick()
         }
         run()
-        publish()
+        publish(reloadWidgets: true)
     }
 
     func hear(_ wire: FocusWire) {
         session.apply(wire)
         if session.phase == .focusing || session.phase == .breakTime { run() }
-        publish()
+        publish(reloadWidgets: true)
     }
 
     /// One clock step, used by the timer and by tests.
@@ -79,19 +81,29 @@ final class PhoneFocus {
 
     /// `briefing` and `waiting` stay until a caller passes new values. A tick never clears them.
     /// The App Group snapshot keeps a generic briefing line, never calendar or task titles.
-    func publish(briefing: String? = nil, waiting: Int? = nil) {
+    /// Widget and Live Activity reloads run on session boundaries and when phase, briefing, or
+    /// waiting change. One-second ticks only refresh `lastSnapshot`, the App Group file, and `onChange`.
+    func publish(briefing: String? = nil, waiting: Int? = nil, reloadWidgets: Bool = false) {
         if let briefing { self.briefing = briefing.isEmpty ? "" : "Morning briefing" }
         if let waiting { self.waiting = waiting }
         let snapshot = LivingWorldSnapshot(phase: session.phase.rawValue, remaining: session.remaining, clock: session.clock,
                                            mood: session.cue.mood, briefing: self.briefing, waiting: self.waiting)
+        let surfacesChanged = reloadWidgets
+            || snapshot.phase != lastSnapshot.phase
+            || snapshot.briefing != lastSnapshot.briefing
+            || snapshot.waiting != lastSnapshot.waiting
         lastSnapshot = snapshot
         _ = store?.write(snapshot)
         onChange()
+        if surfacesChanged { reloadSurfaces(snapshot) }
+    }
+
+    static func reloadLivingWorldSurfaces(_ snapshot: LivingWorldSnapshot) {
         #if os(iOS)
         LivingWorldCards.keep(snapshot)
         #endif
         #if canImport(WidgetKit) && os(iOS)
-        WidgetCenter.shared.reloadAllTimelines()
+        WidgetCenter.shared.reloadTimelines(ofKind: "heron.living")
         #endif
     }
 }

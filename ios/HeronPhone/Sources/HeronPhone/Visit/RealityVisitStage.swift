@@ -67,6 +67,8 @@ final class RealityVisitCanvas: UIView {
     private var fedTick = 0
     private var snack: Entity?
     private var sparkles: [(entity: ModelEntity, age: Float)] = []
+    private var paperAirplane: Entity?
+    private var steam: [Entity] = []
 
     init(visit: VisitPlace, wardrobe: StageWardrobe, night: Bool, still: Bool, typing: Bool, sheet: Bool, tapped: @escaping () -> Void) {
         self.tapped = tapped
@@ -130,6 +132,8 @@ final class RealityVisitCanvas: UIView {
         motes.removeAll()
         sparkles.removeAll()
         snack = nil
+        paperAirplane = nil
+        steam.removeAll()
         air = PlaceAtmosphere.live(weather: weather)
         view.environment.background = .color(UIColor(red: CGFloat(air.sky.r), green: CGFloat(air.sky.g), blue: CGFloat(air.sky.b), alpha: 1))
         root.addChild(VisitLighting.rig())
@@ -153,6 +157,8 @@ final class RealityVisitCanvas: UIView {
         root.addChild(camera)
         addMotes()
         if !still { figure.components.set(BreathingComponent()) }
+        paperAirplane = root.findEntity(named: "paper_airplane")
+        steam = steamEntities(in: root)
         snapCamera()
     }
 
@@ -179,11 +185,14 @@ final class RealityVisitCanvas: UIView {
                 }
             }
         }
-        if let plane = root.findEntity(named: "paper_airplane") {
+        if let plane = paperAirplane {
             plane.position.y = 1.12 + sin(Float(Date().timeIntervalSinceReferenceDate) * 1.6) * 0.035
             plane.orientation = simd_quatf(angle: sin(Float(Date().timeIntervalSinceReferenceDate)) * 0.12, axis: SIMD3(0, 1, 0))
         }
-        visitSteam(root, dt: dt)
+        for entity in steam {
+            entity.position.y += dt * 0.035
+            if entity.position.y > 0.95 { entity.position.y = 0.86 }
+        }
         if let snack {
             snack.position.y += dt * 0.01
             if snack.position.y > figure.position.y + 0.72 { snack.removeFromParent(); self.snack = nil }
@@ -223,12 +232,11 @@ final class RealityVisitCanvas: UIView {
         }
     }
 
-    private func visitSteam(_ entity: Entity, dt: Float) {
-        if entity.name == "steam" {
-            entity.position.y += dt * 0.035
-            if entity.position.y > 0.95 { entity.position.y = 0.86 }
-        }
-        for child in entity.children { visitSteam(child, dt: dt) }
+    private func steamEntities(in entity: Entity) -> [Entity] {
+        var found: [Entity] = []
+        if entity.name == "steam" { found.append(entity) }
+        for child in entity.children { found.append(contentsOf: steamEntities(in: child)) }
+        return found
     }
 
     private func snapCamera() {

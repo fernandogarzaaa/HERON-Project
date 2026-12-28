@@ -448,3 +448,93 @@ impl Store {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    const KINDS: &[&str] = &["profile", "preference", "workflow"];
+    const ROWS: usize = 12_000;
+    const LIMIT: usize = 40;
+    const WARM_RUNS: usize = 9;
+
+    fn seed_rank_rows(store: &Store) {
+        let db = store.db();
+        let tx = db.unchecked_transaction().unwrap();
+        {
+            let mut insert = tx.prepare("INSERT INTO memories(kind, content, tags, importance, source, created_at, updated_at, confirmed, invalid_at, embedder) VALUES (?1, ?2, '', ?3, 'user', ?4, ?4, ?5, ?6, 'hash-v1')").unwrap();
+            for i in 0..ROWS {
+                let kind = match i % 5 {
+                    0 => "fact",
+                    1 => "profile",
+                    2 => "preference",
+                    3 => "workflow",
+                    _ => "profile",
+                };
+                let confirmed = i64::from(i % 11 != 0);
+                let invalid_at = if i % 17 == 0 { Some(1_i64) } else { None };
+                let importance = (i % 100) as f64 / 100.0;
+                let updated_at = 1_700_000_000_i64 + i as i64;
+                insert.execute(params![kind, format!("memory {i}"), importance, updated_at, confirmed, invalid_at]).unwrap();
+            }
+        }
+        tx.commit().unwrap();
+    }
+
+    fn ranked_ids(store: &Store, indexed: bool) -> Vec<i64> {
+        let db = store.read();
+        let marks = vec!["?"; KINDS.len()].join(",");
+        let table = if indexed { "memories" } else { "memories NOT INDEXED" };
+        let sql = format!("SELECT id FROM {table} WHERE invalid_at IS NULL AND confirmed=1 AND kind IN ({marks}) ORDER BY importance DESC, updated_at DESC LIMIT {LIMIT}");
+        let mut st = db.prepare(&sql).unwrap();
+        st.query_map(rusqlite::params_from_iter(KINDS.iter()), |r| r.get(0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap()
+    }
+
+    fn query_plan(store: &Store) -> String {
+        let db = store.read();
+        let marks = vec!["?"; KINDS.len()].join(",");
+        let sql = format!("EXPLAIN QUERY PLAN SELECT {MEM_COLS} FROM memories WHERE invalid_at IS NULL AND confirmed=1 AND kind IN ({marks}) ORDER BY importance DESC, updated_at DESC LIMIT {LIMIT}");
+        let mut st = db.prepare(&sql).unwrap();
+        let rows: Vec<String> = st.query_map(rusqlite::params_from_iter(KINDS.iter()), |r| r.get::<_, String>(3)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+        rows.join("\n")
+    }
+
+    fn median_list_ms(store: &Store) -> f64 {
+        for _ in 0..3 {
+            let _ = store.list_confirmed_memories(KINDS, LIMIT).unwrap();
+        }
+        let mut samples = Vec::with_capacity(WARM_RUNS);
+        for _ in 0..WARM_RUNS {
+            let start = Instant::now();
+            let rows = store.list_confirmed_memories(KINDS, LIMIT).unwrap();
+            samples.push(start.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(rows.len(), LIMIT);
+        }
+        samples.sort_by(f64::total_cmp);
+        samples[WARM_RUNS / 2]
+    }
+
+    #[test]
+    fn confirmed_memory_rank_uses_live_index_and_matches_unindexed_order() {
+        let store = Store::in_memory().unwrap();
+        seed_rank_rows(&store);
+
+        let plan = query_plan(&store);
+        assert!(plan.contains("idx_memories_live_rank"), "expected idx_memories_live_rank in plan:\n{plan}");
+        assert!(!plan.contains("USE TEMP B-TREE FOR ORDER BY"), "indexed rank still sorted with a temp b-tree:\n{plan}");
+
+        let indexed = store.list_confirmed_memories(KINDS, LIMIT).unwrap();
+        let indexed_ids: Vec<i64> = indexed.iter().map(|m| m.id).collect();
+        assert_eq!(indexed_ids, ranked_ids(&store, true));
+        assert_eq!(indexed_ids, ranked_ids(&store, false), "top-{LIMIT} order must match an unindexed scan");
+
+        store.execute_batch_for_test("DROP INDEX IF EXISTS idx_memories_live_rank;");
+        let before_ms = median_list_ms(&store);
+        store.execute_batch_for_test("CREATE INDEX IF NOT EXISTS idx_memories_live_rank ON memories(importance DESC, updated_at DESC) WHERE invalid_at IS NULL;");
+        let after_ms = median_list_ms(&store);
+        let sqlite: String = store.db().query_row("SELECT sqlite_version()", [], |r| r.get(0)).unwrap();
+        eprintln!("list_confirmed_memories({LIMIT}) median latency on {ROWS} rows, {WARM_RUNS} warm runs, SQLite {sqlite}: before {before_ms:.3} ms, after {after_ms:.3} ms");
+        assert_eq!(store.list_confirmed_memories(KINDS, LIMIT).unwrap().iter().map(|m| m.id).collect::<Vec<_>>(), indexed_ids);
+    }
+}

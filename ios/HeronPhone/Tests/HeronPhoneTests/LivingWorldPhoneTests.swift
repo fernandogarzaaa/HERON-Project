@@ -92,4 +92,65 @@ final class LivingWorldPhoneTests: XCTestCase {
         XCTAssertEqual(focus.session.cue.posture, "desk")
         focus.reset()
     }
+
+    func testSecondTicksDoNotReloadWidgetsWhileBoundariesDo() {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "living-reload-\(UUID().uuidString)")
+        let store = LivingWorldStore(folder: folder)
+        let focus = PhoneFocus.shared
+        let previousReload = focus.reloadSurfaces
+        var reloads = 0
+        focus.store = store
+        focus.reloadSurfaces = { _ in reloads += 1 }
+        defer { focus.reloadSurfaces = previousReload }
+
+        focus.reset()
+        let afterReset = reloads
+        XCTAssertGreaterThan(afterReset, 0)
+
+        focus.start()
+        let afterStart = reloads
+        XCTAssertGreaterThan(afterStart, afterReset)
+
+        focus.step()
+        focus.step()
+        focus.step()
+        XCTAssertEqual(reloads, afterStart, "1-second ticks during focusing must not reload widgets or Live Activities")
+        XCTAssertEqual(focus.lastSnapshot.phase, "focusing")
+        XCTAssertEqual(store.read()?.phase, "focusing")
+
+        focus.pause()
+        let afterPause = reloads
+        XCTAssertGreaterThan(afterPause, afterStart)
+
+        focus.step()
+        XCTAssertEqual(reloads, afterPause, "ticks while paused must not reload widgets")
+
+        focus.resume()
+        let afterResume = reloads
+        XCTAssertGreaterThan(afterResume, afterPause)
+        focus.step()
+        XCTAssertEqual(reloads, afterResume)
+
+        focus.publish(briefing: "Good morning. Design review.", waiting: 2)
+        let afterBriefing = reloads
+        XCTAssertGreaterThan(afterBriefing, afterResume)
+        focus.step()
+        XCTAssertEqual(reloads, afterBriefing, "briefing and waiting survive ticks without another reload")
+        XCTAssertEqual(focus.lastSnapshot.briefing, "Morning briefing")
+        XCTAssertEqual(focus.lastSnapshot.waiting, 2)
+
+        focus.takeBreak()
+        let afterBreak = reloads
+        XCTAssertGreaterThan(afterBreak, afterBriefing)
+        focus.step()
+        XCTAssertEqual(reloads, afterBreak, "1-second ticks during break must not reload widgets")
+
+        var remote = FocusSession()
+        remote.start()
+        remote.tick()
+        focus.hear(remote.wire)
+        XCTAssertGreaterThan(reloads, afterBreak)
+
+        focus.reset()
+    }
 }
