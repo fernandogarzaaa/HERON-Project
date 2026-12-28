@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import HeronCore
+import HeronVisit
 
 /// The office page: who is there, what each one is doing, and the looks. It asks the core only while the page is open.
 @MainActor
@@ -19,6 +20,7 @@ public final class OfficeStore {
 
     @ObservationIgnored private var isOpen = false
     @ObservationIgnored private var soon: Task<Void, Never>?
+    @ObservationIgnored private var loadID = UUID()
     @ObservationIgnored private var saves = 0
     @ObservationIgnored private var lastTextIn: String?
 
@@ -29,21 +31,35 @@ public final class OfficeStore {
         visit = VisitCompanionStore(client: client)
     }
 
+    var visibleVisit: VisitPlace? {
+        guard !room.isEditing else { return nil }
+        let place = visit.record.visit
+        return place.usesReality ? place : nil
+    }
+
     public var picked: OfficeNow.Agent? { now.agents.first { $0.id == pickedID } }
 
     public func load() async {
+        let id = UUID()
+        loadID = id
+        let lookRevision = visit.lookRevision
         if loadState == .idle { loadState = .loading }
         do {
-            let next = try JSONDecoder().decode(OfficeNow.self, from: try await client.office(.now))
-            // A look being saved is newer than what the core just said.
-            if saves == 0, next != now { now = next }
+            var next = try JSONDecoder().decode(OfficeNow.self, from: try await client.office(.now))
+            guard loadID == id else { return }
+            if saves == 0 {
+                if let i = next.agents.firstIndex(where: { $0.id == "heron" }) {
+                    next.agents[i].look = visit.mergeLook(next.agents[i].look, readAt: lookRevision)
+                }
+                if next != now { now = next }
+            }
             let rows = OfficeStage.rows(for: now)
             if room.rows != rows { room.rows = rows }
             if loadState != .loaded { loadState = .loaded }
             if let pickedID, !next.agents.contains(where: { $0.id == pickedID }) { self.pickedID = nil }
         } catch is CancellationError {
         } catch {
-            loadState = .failed(describe(error))
+            if loadID == id { loadState = .failed(describe(error)) }
         }
     }
 
@@ -63,7 +79,6 @@ public final class OfficeStore {
             await load()
             await room.load()
             await visit.load()
-            syncHeronLook()
             try? await Task.sleep(for: .seconds(20))
         }
     }
@@ -76,10 +91,10 @@ public final class OfficeStore {
         case .agentVoice, .teamSaid: return
         case .visitChanged:
             Task {
-                await visit.load()
+                await visit.load(live: true)
                 await load()
-                syncHeronLook()
             }
+            return
         default: break
         }
         // A reply arrives in many pieces. Only the first one is news.
@@ -120,13 +135,6 @@ public final class OfficeStore {
             mannerFailure = (id, describe(error))
             if let i = now.agents.firstIndex(where: { $0.id == id }) { now.agents[i].manner = old }
         }
-    }
-
-    /// Keep the visit figure on Heron's saved look, including a change made on the phone.
-    private func syncHeronLook() {
-        guard let heron = now.agents.first(where: { $0.id == "heron" }) else { return }
-        visit.wardrobe.look = heron.look
-        visit.wardrobe.finish = visit.record.finish
     }
 
     /// The office with a described look on its agent, before it is kept.

@@ -14,7 +14,7 @@ const FIRST_PORT: u16 = if cfg!(test) { 0 } else { 7879 };
 /// app's own work orders (computer use, virtual machines, speech) are not among them.
 const PHONE_EVENTS: &[&str] = &[
     "text", "tool_start", "tool_end", "call_card", "notice", "message_taken", "model", "usage", "session", "run_end", "done", "error", "cancelled", "waiting", "approval", "approval_resolved", "approval_parked", "learned", "notification", "team_message",
-    "team_said", "team_tasks", "team_turn", "agent_voice", "artifact_changed", "visit_changed", "phone_paired", "phone_removed", "phone_approving", "ring", "ring_end",
+    "team_said", "team_tasks", "team_turn", "agent_voice", "artifact_changed", "office_changed", "visit_changed", "unrestricted_changed", "phone_paired", "phone_removed", "ring", "ring_end",
 ];
 
 struct Open {
@@ -281,7 +281,7 @@ fn router(st: Arc<super::ServerState>) -> Router {
         .route("/phone/push", post(take_push).delete(no_push))
         .route("/phone/card", post(super::phone_card::follow).delete(super::phone_card::unfollow))
         .route("/phone/answer", post(answer_ask).layer(axum::extract::DefaultBodyLimit::max(256 * 1024)))
-        .route("/today", get(super::watchers::get_today))
+        .route("/today", get(phone_today))
         .route("/office", get(super::office::get_office))
         .route("/jobs/finished", get(super::office::finished))
         .route("/jobs", get(super::phone_jobs::list_jobs))
@@ -333,6 +333,18 @@ fn router(st: Arc<super::ServerState>) -> Router {
 }
 
 /// The phone app is not a web page, so a request a page made is refused.
+async fn phone_today(State(st): super::S) -> super::ApiResult {
+    let Json(mut today) = super::watchers::get_today(State(st.clone())).await?;
+    let store = &st.app.store;
+    let clock = crate::brief::Clock::local_now();
+    if let Ok(facts) = crate::lake::facts(store, &st.app.cfg(), &clock, &[]) {
+        let choices = crate::lake::choices(store);
+        let (_, season) = crate::lake::season_now(&choices, &clock.day);
+        today["lake_weather"] = json!(crate::lake::lake(&facts, season, choices.cheerful).weather);
+    }
+    Ok(Json(today))
+}
+
 async fn no_web_pages(req: Request, next: Next) -> Response {
     if req.headers().contains_key(header::ORIGIN) {
         return super::ApiError(StatusCode::FORBIDDEN, "Only the Heron phone app comes in here.".into()).into_response();
@@ -380,8 +392,10 @@ async fn pair(State(st): super::S, Json(b): Json<PairBody>) -> super::ApiResult 
 
 /// Who the phone reached, and every address it may use next time.
 async fn hello(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>) -> super::ApiResult {
+    let events_since = st.app.events.last_seq();
     let unrestricted = st.app.unrestricted_status();
     Ok(Json(json!({"computer": phones::computer_name(), "version": env!("CARGO_PKG_VERSION"), "hosts": hosts(&st), "phone": phone_json(&phone), "approving": phone.approving(crate::util::now_ts()), "approve_salt": phone.salt(crate::util::now_ts()), "approve_key": phone.key_now(crate::util::now_ts()), "marks_outside": true, "ready": !crate::risk_notice::blocks(&st.app.store), "push_relay": super::phone_push::relay(&st.app.cfg()).map(String::from), "relay": super::phone_away::way(&st, &phone.id),
+        "events_since": events_since,
         "unrestricted": unrestricted["active"],
         "unrestricted_mode": unrestricted,
         "ai": crate::accounts::companies(&st.app.store, &st.app.cfg())?})))
@@ -547,6 +561,7 @@ async fn events(State(st): super::S, axum::Extension(phone): axum::Extension<Pho
     let asks = futures_util::stream::unfold(open, |mut open| async move { open.next().await.map(|ask| (Ok(SseEvent::default().data(ask.to_string())), open)) });
     let stream = st.app.events.subscribe(q.since).into_stream().filter_map(move |item| {
         let wanted = match &item {
+            Item::Event(e) if e.kind() == "phone_approving" => e.json["id"].as_str() == Some(phone.id.as_str()),
             Item::Event(e) => PHONE_EVENTS.contains(&e.kind()),
             Item::Resync { .. } => true,
         };
@@ -583,6 +598,10 @@ pub(super) mod tests {
     }
 
     async fn mac_with(llm: Arc<dyn Llm>, tweak: impl FnOnce(&mut Config)) -> Mac {
+        mac_and_router(llm, "mac-token", tweak).await.0
+    }
+
+    pub(in crate::server) async fn mac_and_router(llm: Arc<dyn Llm>, token: &str, tweak: impl FnOnce(&mut Config)) -> (Mac, Router) {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
         cfg.agent.auto_memory = false;
@@ -591,7 +610,7 @@ pub(super) mod tests {
         cfg.enroll_test_vault();
         let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), llm).await.unwrap());
         crate::risk_notice::accept_current(&app.store).unwrap();
-        let (_, st) = super::super::build(app, "mac-token".into(), true, crate::oauth::ProviderHttp::Live, crate::install::Installs::real());
+        let (desktop, st) = super::super::build(app, token.into(), true, crate::oauth::ProviderHttp::Live, crate::install::Installs::real());
         // Held open for the test, as a waiting code would.
         phones::start_code(&st.app.store, crate::util::now_ts()).unwrap();
         let (port, _) = open(&st).await.unwrap();
@@ -606,7 +625,7 @@ pub(super) mod tests {
             .timeout(Duration::from_secs(20))
             .build()
             .unwrap();
-        Mac { _dir: dir, st, web, base: format!("https://heron.local:{port}/api") }
+        (Mac { _dir: dir, st, web, base: format!("https://heron.local:{port}/api") }, desktop)
     }
 
     impl Mac {
@@ -697,6 +716,26 @@ pub(super) mod tests {
 
     /// A paired phone hears whether unrestricted mode is on, when it ends, and cannot turn it on itself.
     #[tokio::test]
+    async fn phone_today_matches_the_mac_lake_without_exposing_the_rest_of_the_lake() {
+        let mac = mac(vec![], |_| {}).await;
+        let phone = mac.pair().await;
+        for item in ["one", "two"] {
+            mac.st.app.store.add_task(item, "", 2, Some("2000-01-01")).unwrap();
+        }
+        let day = phone.json("GET", "/today", Value::Null).await;
+        assert_eq!(day["lake_weather"], "clouds");
+        for key in ["focus", "why", "choices", "place", "visitors"] {
+            assert!(day.get(key).is_none());
+        }
+        let mut choices = crate::lake::choices(&mac.st.app.store);
+        choices.cheerful = true;
+        crate::lake::set_choices(&mac.st.app.store, &choices).unwrap();
+        let next = phone.json("GET", "/today", Value::Null).await;
+        assert_eq!(next["lake_weather"], "clear");
+        assert_eq!(phone.send("GET", "/lake", Value::Null).await.status(), 404);
+    }
+
+    #[tokio::test]
     async fn hello_says_whether_unrestricted_mode_is_on() {
         let mac = mac(vec![], |_| {}).await;
         let phone = mac.pair().await;
@@ -707,8 +746,15 @@ pub(super) mod tests {
         assert_eq!((on["unrestricted"].as_bool(), on["unrestricted_mode"]["active"].as_bool()), (Some(true), Some(true)));
         assert!(on["unrestricted_mode"]["expires_at"].as_i64().unwrap() > crate::util::now_ts());
         assert!(on["unrestricted_mode"]["remaining_secs"].as_i64().unwrap() > 0);
+        assert!(on["events_since"].as_u64().is_some());
+        assert_eq!(on["unrestricted_mode"]["expires_at"], mac.st.app.policy.unrestricted_until());
         assert_eq!(phone.send("POST", "/unrestricted", json!({"on": false})).await.status().as_u16(), 404);
         assert!(mac.st.app.policy.unrestricted());
+        mac.st.app.force_unrestricted_until_for_test(crate::util::now_ts() - 1);
+        let expired = phone.json("GET", "/phone", Value::Null).await;
+        assert_eq!(expired["unrestricted"], false);
+        assert_eq!(expired["unrestricted_mode"]["active"], false);
+        assert_eq!(expired["unrestricted_mode"]["remaining_secs"], 0);
     }
 
     /// Only the routes named in `router` exist here, and each needs a paired phone's key.

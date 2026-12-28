@@ -91,6 +91,37 @@ impl Store {
     }
 
 
+    /// Save the outside text and its two import markers together. A refresh and an idle
+    /// pass can read the same file, and either one may be interrupted before it finishes.
+    pub(crate) fn record_inherited_once(&self, text: &str, tags: &str, hash_key: &str, wm_key: &str, mark: &str) -> Result<bool> {
+        #[cfg(test)]
+        for key in [hash_key, wm_key] {
+            crate::backup_file::tests::has_a_place(key);
+        }
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let seen: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM kv WHERE k=?)", [hash_key], |r| r.get(0))?;
+        let inserted = if seen {
+            None
+        } else {
+            let now = now_ts();
+            tx.execute(
+                "INSERT INTO memories(kind, content, tags, importance, source, created_at, updated_at, confirmed, embedder)
+                 VALUES ('fact', ?, ?, 0.3, 'outside', ?, ?, 0, 'hash-v1')",
+                params![text, tags, now, now],
+            )?;
+            let id = tx.last_insert_rowid();
+            tx.execute("INSERT INTO kv(k,v) VALUES (?,?)", params![hash_key, id.to_string()])?;
+            Some(id)
+        };
+        tx.execute("INSERT INTO kv(k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", params![wm_key, mark])?;
+        tx.commit()?;
+        if let Some(id) = inserted {
+            self.note_memory_ids(&db, &[id]);
+        }
+        Ok(inserted.is_some())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn update_memory(&self, id: i64, content: &str, tags: &str, importance: f64, embedding: Option<&[u8]>, confirmed: bool, embedder: &str) -> Result<()> {
         let db = self.db();
@@ -244,24 +275,54 @@ impl Store {
     }
 
 
+    /// Publish the changed vectors only after the decision and all its retirements commit.
+    pub(crate) fn transact_memories<T>(&self, change: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<(T, Vec<i64>)>) -> Result<T> {
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let (result, affected) = change(&tx)?;
+        tx.commit()?;
+        self.note_memory_ids(&db, &affected);
+        Ok(result)
+    }
+
+
     /// The user vouches for a fact that came from an outside source. A fact it was meant to correct is
     /// retired with it, so the two are never both current.
     pub fn confirm_memory(&self, id: i64) -> Result<bool> {
         let mut db = self.db();
         let tx = db.transaction()?;
-        let changed = tx.execute("UPDATE memories SET confirmed=1, importance=MAX(importance, 0.7) WHERE id=?", [id])? > 0;
+        let changed = tx.execute("UPDATE memories SET confirmed=1, importance=MAX(importance, 0.7) WHERE id=? AND invalid_at IS NULL", [id])? > 0;
+        if !changed {
+            return Ok(false);
+        }
         self.settle_correction(&tx, id, id)?;
         tx.commit()?;
-        if changed {
-            self.note_memory_ids(&db, &[id]);
-        }
-        Ok(changed)
+        self.note_memory_ids(&db, &[id]);
+        Ok(true)
     }
 
 
     /// Forgets a fact and every earlier version of it, so no text of it stays in the database.
     pub fn delete_memory(&self, id: i64) -> Result<bool> {
         Ok(self.forget_memory(id)?.is_some())
+    }
+
+
+    /// Keep the decision, but erase the forgotten wording before its row id can be reused.
+    pub(super) fn forget_proposal_members(db: &Connection, ids: &[i64]) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        db.execute(
+            "UPDATE memory_proposals SET detail=json_set(detail, '$.members', json((
+                 SELECT json_group_array(json(member.value)) FROM json_each(detail, '$.members') AS member
+                 WHERE json_extract(member.value, '$.id') NOT IN (SELECT value FROM json_each(?1))
+             ))) WHERE EXISTS (
+                 SELECT 1 FROM json_each(memory_ids) WHERE value IN (SELECT value FROM json_each(?1))
+             )",
+            [serde_json::to_string(ids)?],
+        )?;
+        Ok(())
     }
 
 
@@ -284,6 +345,7 @@ impl Store {
              DELETE FROM memories WHERE id IN (SELECT id FROM chain)",
             [id],
         )? > 0;
+        Self::forget_proposal_members(&tx, &ids)?;
         for id in &ids {
             tx.execute("DELETE FROM kv WHERE k='corrects:' || ?1", [id])?;
         }
@@ -433,8 +495,9 @@ impl Store {
             }
         }
         let deleted = tx.execute("DELETE FROM memories WHERE source=?", [source])?;
-        tx.commit()?;
         let mut touched: Vec<i64> = next.into_keys().collect();
+        Self::forget_proposal_members(&tx, &touched)?;
+        tx.commit()?;
         touched.extend(revived);
         self.note_memory_ids(&db, &touched);
         Ok(deleted)

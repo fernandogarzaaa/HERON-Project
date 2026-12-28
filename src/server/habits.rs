@@ -12,7 +12,11 @@ fn row(p: &Proposal) -> Value {
 }
 
 async fn list(State(st): S) -> ApiResult {
-    Ok(Json(json!({ "open": habits::open(&st.app.store).iter().map(row).collect::<Vec<_>>(), "all": habits::list(&st.app.store).iter().map(row).collect::<Vec<_>>() })))
+    let all = habits::list(&st.app.store).map_err(|_| {
+        ApiError(StatusCode::INTERNAL_SERVER_ERROR, "Could not read saved habits. Try refreshing the list.".into())
+    })?;
+    let open: Vec<_> = all.iter().filter(|p| p.status == "proposed").map(row).collect();
+    Ok(Json(json!({"open": open, "all": all.iter().map(row).collect::<Vec<_>>()})))
 }
 
 async fn confirm(State(st): S, Path(id): Path<String>) -> ApiResult {

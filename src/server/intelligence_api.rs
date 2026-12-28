@@ -320,6 +320,16 @@ async fn create_trigger(State(st): S, Json(b): Json<Value>) -> ApiResult {
         return Err(bad("kind is file, email, calendar or message"));
     }
     let pattern = text(&b, "pattern").trim();
+    let pattern = if kind == "file" {
+        if b.get("pattern").and_then(Value::as_str).is_none() {
+            return Err(bad("Provide a file pattern or choose any file."));
+        }
+        let glob = if pattern.is_empty() { "**" } else { pattern };
+        globset::Glob::new(glob).map_err(|_| bad("Enter a valid file pattern, such as Notes/*.md, or leave it empty."))?;
+        glob
+    } else {
+        pattern
+    };
     let prompt = text(&b, "prompt");
     let workflow = match b.get("workflow") {
         None | Some(Value::Null) => {
@@ -343,6 +353,24 @@ mod tests {
     use crate::llm::ScriptedLlm;
     use serde_json::{json, Value};
     use std::sync::Arc;
+
+    #[tokio::test]
+    async fn new_file_triggers_are_paused_and_invalid_patterns_create_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::config::Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        let app = Arc::new(crate::app::App::assemble(cfg, dir.path().join("ws"), crate::store::Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(vec![]))).await.unwrap());
+        let state = super::ServerState::new(app.clone(), "test-token".into(), true, crate::oauth::ProviderHttp::Live);
+        let request = |pattern: &str| axum::Json(json!({"name": "Notes", "kind": "file", "pattern": pattern, "prompt": "Review notes"}));
+        let tasks = app.store.list_tasks(None).unwrap().len();
+        let before = app.store.list_schedules().unwrap().len();
+        assert!(super::create_trigger(axum::extract::State(state.clone()), request("Notes/[")).await.is_err());
+        assert_eq!(app.store.list_schedules().unwrap().len(), before);
+        assert_eq!(app.store.list_tasks(None).unwrap().len(), tasks);
+        let Ok(axum::Json(reply)) = super::create_trigger(axum::extract::State(state), request("  ")).await else { panic!("optional pattern rejected") };
+        assert_eq!(reply["cron"], "@file:**");
+        assert_eq!(reply["enabled"], false);
+    }
 
     #[tokio::test]
     async fn a_trigger_prompt_names_the_event_placeholder_for_the_renderer_to_wrap() {

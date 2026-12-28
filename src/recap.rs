@@ -275,7 +275,7 @@ pub fn year(store: &Store, year: i32) -> Result<Value> {
         .iter()
         .map(|(id, jobs)| {
             // A removed bot's jobs still count, without a name.
-            let name = if *id == "heron" { Some("Heron".to_string()) } else { saved.iter().find(|a| a.id == *id).map(|a| a.name.clone()) };
+            let name = if *id == "heron" { Some(crate::agents::main_agent_name(store)) } else { saved.iter().find(|a| a.id == *id).map(|a| a.name.clone()) };
             json!({"id": id, "name": name, "jobs": jobs, "worked_seconds": worked.get(*id).copied().unwrap_or(0), "estimate_minutes": told.get(*id)})
         })
         .collect();

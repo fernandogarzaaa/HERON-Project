@@ -23,10 +23,32 @@ public final class EvolutionStore {
     public private(set) var scorecards: [SkillEvolutionScorecard] = []
     public private(set) var organismRuns: [StudioOrganismRun] = []
     public var timelineFilter: TimelineStudioFilter = .all
-    public var organismGoal: String = ""
+    public var organismGoal = ""
+    public var organismSample = ""
+    public var organismPhrase = ""
+    var textCheck: EvolutionTextCheck? {
+        EvolutionTextCheck(goal: organismGoal, sample: organismSample, phrase: organismPhrase)
+    }
     public private(set) var inFlight: String?
     public private(set) var studioNote: String = ""
-    public private(set) var studioLoadError: String?
+    enum Section: String, CaseIterable {
+        case timeline = "Evolution timeline"
+        case memoryTimeline = "Memory timeline"
+        case proposals = "Proposals"
+        case revisions = "Revisions"
+        case scorecards = "Scorecards"
+        case runs = "Persistent runs"
+        case signals = "Sensed limitations"
+        case candidates = "Evolution candidates"
+        case history = "History"
+    }
+
+    @ObservationIgnored private var loadID = UUID()
+    private(set) var loadErrors: [Section: String] = [:]
+    public var studioLoadError: String? {
+        Section.allCases.compactMap { loadErrors[$0] }.first
+    }
+
     /// Desktop passes stay available even when every list is empty.
     public var desktopControlsAvailable: Bool { loadState.failureText == nil }
 
@@ -69,159 +91,191 @@ public final class EvolutionStore {
     }
 
     public func load() async {
+        guard inFlight == nil else { return }
+        await reload()
+    }
+
+    public func refresh() async {
+        guard inFlight == nil else { return }
+        actionError = nil
+        studioNote = ""
+        await reload()
+    }
+
+    private func reload() async {
+        let id = UUID()
+        loadID = id
         if loadState != .loaded { loadState = .loading }
-        do {
-            signals = try EvolutionWire.signals(await fetch(.signals))
-            candidates = try EvolutionWire.candidates(await fetch(.candidates))
-            history = try EvolutionWire.history(await fetch(.history))
-            announceReady()
-            await loadStudio()
+        var errors: [Section: String] = [:]
+
+        func read<T>(_ section: Section, _ request: EvolutionRequest, _ decode: (Data) throws -> T) async -> T? {
+            guard loadID == id, !Task.isCancelled else { return nil }
+            do { return try decode(await fetch(request)) }
+            catch { errors[section] = describe(error); return nil }
+        }
+
+        let signals = await read(.signals, .signals, EvolutionWire.signals)
+        let candidates = await read(.candidates, .candidates, EvolutionWire.candidates)
+        let history = await read(.history, .history, EvolutionWire.history)
+        let timeline = await read(.timeline, .timeline, SelfEvolutionWire.timeline)
+        let memories = await read(.memoryTimeline, .memoryTimeline, SelfEvolutionWire.timeline)
+        let proposals = await read(.proposals, .proposals, SelfEvolutionWire.proposals)
+        let revisions = await read(.revisions, .revisions, SelfEvolutionWire.revisions)
+        let scorecards = await read(.scorecards, .scorecards, SelfEvolutionWire.scorecards)
+        let runs = await read(.runs, .organismRuns, SelfEvolutionWire.organismRuns)
+        guard loadID == id else { return }
+        guard !Task.isCancelled else {
+            if loadState == .loading { loadState = .idle }
+            return
+        }
+        self.signals = signals ?? []
+        self.candidates = candidates ?? []
+        self.history = history ?? []
+        evolutionTimeline = timeline ?? []
+        memoryTimeline = memories ?? []
+        memoryProposals = proposals?.memory ?? []
+        skillProposals = proposals?.skills ?? []
+        self.revisions = revisions ?? []
+        self.scorecards = scorecards ?? []
+        organismRuns = runs ?? []
+        loadErrors = errors
+        if errors.count == Section.allCases.count, let problem = studioLoadError {
+            loadState = .failed(problem)
+        } else {
             loadState = .loaded
-            actionError = studioLoadError
-        } catch {
-            loadState = .failed(describe(error))
+            announceReady()
         }
     }
 
-    public func refresh() async { await load() }
-
     public func diagnose() async {
-        progress = "Looking at what is missing…"
-        do {
-            _ = try await fetch(.diagnose)
-            progress = ""
-            await load()
-        } catch {
-            progress = ""
-            actionError = describe(error)
-        }
+        await perform(.diagnose, busy: "diagnose", progress: "Looking at what is missing…")
     }
 
     public func accept(_ candidate: EvolutionCandidate) async {
-        guard candidate.isReady else { return }
-        progress = "Checking the diff, then building…"
-        actionError = nil
-        do {
-            _ = try await fetch(.accept(EvolutionAccept(candidate: candidate)))
-            progress = "Heron is restarting with the upgrade."
-            await load()
-        } catch {
-            progress = ""
-            actionError = describe(error)
-        }
+        guard candidate.isReady, current(candidates.contains(candidate)) else { return }
+        await perform(.accept(EvolutionAccept(candidate: candidate)), busy: candidate.id,
+                      progress: "Checking the diff, then building…")
     }
 
     public func reject(_ candidate: EvolutionCandidate) async {
-        do {
-            _ = try await fetch(.reject(candidate.id))
-            await load()
-        } catch {
-            actionError = describe(error)
-        }
+        guard current(candidates.contains(candidate)) else { return }
+        await perform(.reject(candidate.id), busy: candidate.id)
     }
 
     public func approveMemory(_ proposal: MemoryEvolutionProposal, keepId: Int64? = nil) async {
-        let chosen = keepId ?? proposal.keepId
-        if proposal.needsKeepChoice && chosen == nil {
+        guard current(proposal.isPending && memoryProposals.contains(proposal)) else { return }
+        guard let chosen = keepId ?? proposal.keepId else {
             actionError = "Choose which memory to keep."
             return
         }
-        if let chosen, !proposal.memoryIds.isEmpty, !proposal.memoryIds.contains(chosen), !proposal.members.contains(where: { $0.id == chosen }) {
-            actionError = "That memory is not in this proposal."
+        guard proposal.canKeep(chosen) else {
+            actionError = "Refresh and review all the memories before choosing one to keep."
             return
         }
-        await decide(id: proposal.id, request: .approveProposal(id: proposal.id, keepId: chosen), note: "Approved.")
+        await perform(.approveProposal(id: proposal.id, keepId: chosen), busy: "approve:\(proposal.id)", note: "Approved.")
     }
 
     public func approveSkill(_ proposal: SkillEvolutionProposal) async {
-        await decide(id: proposal.id, request: .approveProposal(id: proposal.id, keepId: nil), note: "Approved.")
+        guard current(proposal.isPending && skillProposals.contains(proposal)) else { return }
+        await perform(.approveProposal(id: proposal.id, keepId: nil), busy: "approve:\(proposal.id)", note: "Approved.")
     }
 
     public func rejectMemory(_ proposal: MemoryEvolutionProposal) async {
-        await decide(id: proposal.id, request: .rejectProposal(proposal.id), note: "Rejected.")
+        guard current(proposal.isPending && memoryProposals.contains(proposal)) else { return }
+        await perform(.rejectProposal(proposal.id), busy: "reject:\(proposal.id)", note: "Rejected.")
     }
 
     public func rejectSkill(_ proposal: SkillEvolutionProposal) async {
-        await decide(id: proposal.id, request: .rejectProposal(proposal.id), note: "Rejected.")
+        guard current(proposal.isPending && skillProposals.contains(proposal)) else { return }
+        await perform(.rejectProposal(proposal.id), busy: "reject:\(proposal.id)", note: "Rejected.")
     }
 
     public func rollback(_ revision: SkillEvolutionRevision) async {
-        guard !revision.isRolledBack else { return }
-        await decide(id: revision.id, request: .rollbackRevision(revision.id), note: "Rolled back.")
+        guard current(!revision.isRolledBack && revisions.contains(revision)) else { return }
+        await perform(.rollbackRevision(revision.id), busy: revision.id, note: "Rolled back.")
     }
 
     public func runIdlePass() async {
-        await control(.idlePass, busy: "idle-pass", note: "Idle pass finished.")
+        await perform(.idlePass, busy: "idle-pass", note: "Idle pass finished.", progress: "Working…")
     }
 
     public func runConsolidate() async {
-        await control(.consolidate, busy: "consolidate", note: "Consolidation finished.")
+        await perform(.consolidate, busy: "consolidate", note: "Consolidation finished.", progress: "Working…")
     }
 
     public func runDistill() async {
-        await control(.distill, busy: "distill", note: "Distillation finished.")
+        await perform(.distill, busy: "distill", note: "Distillation finished.", progress: "Working…")
     }
 
     public func startOrganismRun() async {
-        let goal = organismGoal.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !goal.isEmpty else {
-            actionError = "Write a goal for the run."
+        guard inFlight == nil else { return }
+        guard let textCheck else {
+            studioNote = ""
+            actionError = "Enter a name, sample text and the phrase to look for."
             return
         }
-        await control(.createOrganismRun(goal: goal), busy: "organism", note: "Run started.")
+        await perform(.createOrganismRun(textCheck), busy: "organism", note: "Text check submitted. Refresh to see its result.")
     }
 
-    private func loadStudio() async {
-        var failures: [String] = []
-        do { evolutionTimeline = try SelfEvolutionWire.timeline(await fetch(.timeline)) }
-        catch { failures.append(describe(error)) }
-        do { memoryTimeline = try SelfEvolutionWire.timeline(await fetch(.memoryTimeline)) }
-        catch { failures.append(describe(error)) }
-        do {
-            let list = try SelfEvolutionWire.proposals(await fetch(.proposals))
-            memoryProposals = list.memory
-            skillProposals = list.skills
-        } catch { failures.append(describe(error)) }
-        do { revisions = try SelfEvolutionWire.revisions(await fetch(.revisions)) }
-        catch { failures.append(describe(error)) }
-        do { scorecards = try SelfEvolutionWire.scorecards(await fetch(.scorecards)) }
-        catch { failures.append(describe(error)) }
-        do { organismRuns = try SelfEvolutionWire.organismRuns(await fetch(.organismRuns)) }
-        catch { failures.append(describe(error)) }
-        studioLoadError = failures.first
-    }
-
-    private func decide(id: String, request: EvolutionRequest, note: String) async {
-        guard inFlight == nil else { return }
-        inFlight = id
-        actionError = nil
+    private func current(_ available: Bool) -> Bool {
+        guard inFlight == nil else { return false }
         studioNote = ""
-        do {
-            _ = try await fetch(request)
-            studioNote = note
-            await load()
-        } catch {
-            actionError = describe(error)
+        guard available else {
+            actionError = "This item has changed. Refresh and review it again."
+            return false
         }
-        inFlight = nil
+        return true
     }
 
-    private func control(_ request: EvolutionRequest, busy: String, note: String) async {
+    private func perform(_ request: EvolutionRequest, busy: String, note: String = "", progress: String = "") async {
         guard inFlight == nil else { return }
+        loadID = UUID()
         inFlight = busy
+        self.progress = progress
         actionError = nil
         studioNote = ""
-        progress = "Working…"
+        defer {
+            inFlight = nil
+            self.progress = ""
+        }
         do {
-            _ = try await fetch(request)
-            studioNote = note
-            progress = ""
-            await load()
+            let reply = try await fetch(request)
+            self.progress = ""
+            if (try? confirmed(request, reply)) == true {
+                studioNote = note
+                if case .createOrganismRun(let plan) = request, textCheck == plan {
+                    (organismGoal, organismSample, organismPhrase) = ("", "", "")
+                }
+            } else {
+                actionError = "The computer did not confirm this change. Review the latest status before trying again."
+            }
+            await reload()
         } catch {
-            progress = ""
             actionError = describe(error)
         }
-        inFlight = nil
+    }
+
+    private func confirmed(_ request: EvolutionRequest, _ reply: Data) throws -> Bool {
+        switch request {
+        case .approveProposal(let id, let keep):
+            let result = try SelfEvolutionWire.decidedProposal(reply)
+            if let keep {
+                return result.kind == "memory" && result.memory?.id == id
+                    && result.memory?.status == "approved" && result.memory?.keepId == keep
+            }
+            return result.kind == "skill" && result.skill?.id == id && result.skill?.status == "applied"
+        case .rejectProposal(let id):
+            let result = try SelfEvolutionWire.decidedProposal(reply)
+            return (result.kind == "memory" && result.memory?.id == id && result.memory?.status == "rejected")
+                || (result.kind == "skill" && result.skill?.id == id && result.skill?.status == "rejected")
+        case .rollbackRevision(let id):
+            let revision = try SelfEvolutionWire.revision(reply)
+            return revision.id == id && revision.isRolledBack
+        case .createOrganismRun(let plan):
+            let run = try SelfEvolutionWire.organismRun(reply)
+            return !run.id.isEmpty && run.status == "active" && run.textCheck == plan
+        default: return true
+        }
     }
 
     private func announceReady() {

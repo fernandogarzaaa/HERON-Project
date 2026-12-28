@@ -498,6 +498,7 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(added.id, "mango")
         XCTAssertEqual(try body(StubProtocol.seen[1])["name"] as? String, "Mango")
         XCTAssertNil(try body(StubProtocol.seen[1])["mode_ceiling"], "a plain add still sends only the name")
+        XCTAssertNil(try body(StubProtocol.seen[1])["starter"])
         let edited = try await client.editAgent(id: "mango", instructions: "Garden notes.", ceiling: .readonly)
         XCTAssertEqual(edited.modeCeiling, .readonly)
         let edit = try body(StubProtocol.seen[2])
@@ -524,6 +525,32 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(sent["mode_ceiling"] as? String, "readonly")
         XCTAssertEqual((sent["identity"] as? [String: Any])?["title"] as? String, "QA")
         XCTAssertEqual((sent["look"] as? [String: Any])?["body"] as? String, "rabbit")
+    }
+
+    func testCreatingFromATemplateSendsItsStableIDWithoutGrantingRules() async throws {
+        let one = #"{"id":"kip","name":"Kip","call_names":["Kip"],"instructions":"Plan.","mode_ceiling":"readonly"}"#
+        let client = makeClient { seen in
+            seen.method == "POST" && seen.path == "/api/agents" ? .init(200, json: one) : .init(404)
+        }
+        let api: any CoreClientProtocol = client
+        _ = try await api.addAgent(name: "Kip", instructions: "Plan.", modeCeiling: .readonly,
+                                   identity: AgentIdentity(title: "Planner"), look: nil, starter: "planner")
+        let sent = try body(try XCTUnwrap(StubProtocol.seen.first))
+        XCTAssertEqual(sent["starter"] as? String, "planner")
+        XCTAssertEqual(sent["name"] as? String, "Kip")
+        XCTAssertEqual(sent["mode_ceiling"] as? String, "readonly")
+        XCTAssertNil(sent["rules"])
+        XCTAssertNil(sent["harness"])
+    }
+
+    func testPermissionChangeAsksTheAppToReadTheCurrentState() throws {
+        let events = try CoreWire.events(jsonLines: #"{"seq":43,"type":"unrestricted_changed"}"#)
+        XCTAssertEqual(events, [CoreEvent(seq: 43, kind: .unrestrictedChanged)])
+    }
+
+    func testOfficeChangedHasNoSessionOrRun() throws {
+        let events = try CoreWire.events(jsonLines: #"{"seq":42,"type":"office_changed"}"#)
+        XCTAssertEqual(events, [CoreEvent(seq: 42, kind: .officeChanged)])
     }
 
     func test_editingAnAgentSendsItsModelOnlyWhenAsked() async throws {
@@ -735,6 +762,20 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(try body(seen[4])["version"] as? String, "2.3.0")
     }
 
+    func testUnpricedCallsQualifyOnlyAffectedSpendingEstimates() throws {
+        let json = """
+        {"budget":{"month":{"used":5}},"models":[],"spending":{
+          "today":0.0,"today_unpriced_calls":1,"month":2.25,"unpriced_calls":2,
+          "bots":[{"id":"a","name":"Ada","month":0.0,"unpriced_calls":0},
+                  {"id":"b","name":"Bo","month":0.0,"unpriced_calls":1}],
+          "unpriced":[],"own_prices":[],"prices_read":"2026-12-24"}}
+        """
+        let spending = try XCTUnwrap(CoreWire.usage(Data(json.utf8)).spending)
+        XCTAssertEqual(spending.todayEstimate, "Cost unknown")
+        XCTAssertEqual(spending.monthEstimate, "$2.25 (partial)")
+        XCTAssertEqual(spending.bots.map(\.monthEstimate), ["$0.00", "Cost unknown"])
+    }
+
     func testSpendingLimitsAreSentWithNullForNoLimitAndReadBack() async throws {
         let report = #"{"budget":{"month":{"used":5}},"models":[],"spending":{"today":0.5,"month":2.25,"day_limit":null,"month_limit":20.0,"bots":[{"id":"heron","name":"Heron","month":2.25,"limit":5.0},{"id":"a","name":"Ada","month":0.0,"limit":null}],"unpriced":["mine"],"unpriced_calls":3,"own_prices":[{"model":"other","input":1.0,"output":2.0}],"prices_read":"2026-12-24"}}"#
         let client = makeClient { _ in .init(200, json: report) }
@@ -744,6 +785,9 @@ final class CoreClientTests: XCTestCase {
         XCTAssertNil(spending.dayLimit)
         XCTAssertEqual(spending.bots.map(\.limit), [5, nil])
         XCTAssertEqual(spending.unpricedCalls, 3)
+        XCTAssertEqual(spending.todayEstimate, "$0.50 (priced only)")
+        XCTAssertEqual(spending.monthEstimate, "$2.25 (partial)")
+        XCTAssertEqual(spending.bots.map(\.monthEstimate), ["$2.25 (priced only)", "$0.00 (priced only)"])
         XCTAssertEqual(spending.ownPrices, [Spending.OwnPrice(model: "other", input: 1, output: 2)])
         let seen = try XCTUnwrap(StubProtocol.seen.last)
         XCTAssertEqual(seen.path, "/api/usage/spending")

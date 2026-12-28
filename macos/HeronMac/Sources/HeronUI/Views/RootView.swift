@@ -150,9 +150,21 @@ struct MainView: View {
             }
             // No dismiss button: it stays for as long as the mode does.
             if UnrestrictedCopy.showsBanner(unrestricted: model.state?.unrestricted) {
-                BannerView(kind: .error, text: UnrestrictedCopy.bannerText(until: model.state?.unrestrictedUntil),
+                let status = UnrestrictedCopy.status(UnrestrictedCopy.bannerText(), window: model.state?.unrestrictedMode)
+                BannerView(kind: .error, text: model.unrestrictedCheckFailed ? "\(status) \(UnrestrictedCopy.unconfirmed)" : status,
                            actionTitle: "Turn off", action: { Task { await model.endUnrestricted() } },
-                           secondaryTitle: "Settings", secondaryAction: { model.openSettings(.permissions); openSettings() })
+                           secondaryTitle: model.unrestrictedCheckFailed ? "Retry" : "Settings",
+                           secondaryAction: {
+                               if model.unrestrictedCheckFailed {
+                                   Task { await model.refreshState() }
+                               } else {
+                                   model.openSettings(.permissions)
+                                   openSettings()
+                               }
+                           })
+            } else if model.unrestrictedCheckFailed {
+                BannerView(kind: .warning, text: "Couldn’t check whether unrestricted mode is on.",
+                           actionTitle: "Retry", action: { Task { await model.refreshState() } })
             }
             if let block = model.voice.block {
                 BannerView(kind: .warning, text: block.message, actionTitle: block.actionTitle, action: {
@@ -388,7 +400,7 @@ struct SidebarView: View {
     var body: some View {
         List(selection: Binding(get: { Optional(model.selection) }, set: { if let d = $0 { model.go(d) } })) {
             Section { ForEach(Destination.everyday) { destinationRow($0) } }
-            Section { ForEach(Destination.behindTheScenes) { destinationRow($0) } } header: { SectionLabel(Self.behindTheScenesTitle) }
+            Section { ForEach(Destination.behindTheScenes) { destinationRow($0) } } header: { SectionLabel("\(model.agentName)'s work") }
             PinnedArtifacts(model: model)
             if !model.chat.conversations.isEmpty || model.chat.showsArchived {
                 Section {
@@ -463,9 +475,6 @@ struct SidebarView: View {
     }
 
     static func title(_ s: SessionSummary) -> String { s.title.isEmpty ? "New conversation" : s.title }
-
-    /// The sidebar group for how Heron works, apart from the pages for the owner's own day.
-    static let behindTheScenesTitle = "Heron's work"
 
     /// One page: its icon, name and count.
     private func destinationRow(_ d: Destination) -> some View {

@@ -33,9 +33,13 @@ async fn consolidation_proposes_duplicates_and_never_confirms_outside_content() 
     assert!(proposal.outside);
     let approved = approve_memory(&store, &proposal.id, Some(a)).unwrap();
     assert_eq!(approved.status, ProposalStatus::Approved);
+    assert_eq!(approved.detail["keep_id"], a);
+    assert!(reject_memory(&store, &proposal.id).is_err());
+    assert!(approve_memory(&store, &proposal.id, Some(b)).is_err());
+    assert_eq!(persist::get_memory_proposal(&store, &proposal.id).unwrap().unwrap(), approved);
     let kept = store.get_memory(a).unwrap().unwrap();
     assert!(!kept.confirmed, "approving a grouping must not confirm outside content");
-    assert!(store.get_memory(b).unwrap().is_none() || !store.get_memory(b).unwrap().unwrap().confirmed);
+    assert!(store.get_memory(b).unwrap().is_none());
 }
 
 #[tokio::test]
@@ -48,6 +52,29 @@ async fn consolidation_reads_waiting_memories_even_when_confirmed_ones_fill_the_
     waiting(&store, "The user lives in Lisbon near the river bank", "outside");
     let made = consolidate::run(&store).unwrap();
     assert!(!made.is_empty(), "confirmed memories must not hide waiting ones");
+}
+
+#[test]
+fn consolidation_describes_the_whole_group_before_any_member_is_retired() {
+    let note = "The studio opens every weekday morning";
+    let detail = "The studio opens every weekday morning except public holidays";
+    let opposite = "The studio never opens every weekday morning";
+    for (notes, expected) in [
+        ([note, note, detail], "cluster"),
+        ([detail, note, note], "cluster"),
+        ([note, note, note], "duplicate"),
+        ([note, note, opposite], "contradiction"),
+    ] {
+        let store = Store::in_memory().unwrap();
+        let ids = notes.map(|text| waiting(&store, text, "auto"));
+        let made = consolidate::run(&store).unwrap();
+        assert_eq!(made.len(), 1);
+        assert_eq!(made[0].memory_ids, ids);
+        assert_eq!(made[0].kind, expected);
+        for id in ids {
+            assert!(!store.get_memory(id).unwrap().unwrap().confirmed);
+        }
+    }
 }
 
 #[tokio::test]
@@ -85,6 +112,149 @@ async fn consolidation_never_confirms_tainted_outside_content() {
     assert!(!store.get_memory(a).unwrap().unwrap().confirmed);
     if let Some(row) = store.get_memory(b).unwrap() {
         assert!(!row.confirmed);
+    }
+}
+
+fn waiting_pair(store: &Store) -> (i64, i64, MemoryProposal) {
+    let a = waiting(store, "The studio opens every weekday morning", "auto");
+    let b = waiting(store, "The studio opens every weekday morning early", "email");
+    let proposal = consolidate::run(store).unwrap().pop().unwrap();
+    (a, b, proposal)
+}
+
+#[test]
+fn consolidation_requires_every_reviewed_member_to_still_be_waiting_and_unchanged() {
+    for change in ["confirmed", "retired", "edited", "source", "replaced", "forgotten", "reused"] {
+        let store = Store::in_memory().unwrap();
+        let (a, b, proposal) = waiting_pair(&store);
+        match change {
+            "confirmed" => assert!(store.confirm_memory(b).unwrap()),
+            "retired" => store.retire_memory(b).unwrap(),
+            "edited" => store.update_memory(b, "A different fact", "", 0.5, None, false, "hash").unwrap(),
+            "source" => store.set_memory_source(b, "auto").unwrap(),
+            "replaced" => {
+                store.replace_memory(b, "fact", "A new wording", "", 0.5, "email", None, false, "hash").unwrap();
+            }
+            "forgotten" | "reused" => {
+                assert!(store.delete_memory(b).unwrap());
+                if change == "reused" {
+                    assert_eq!(waiting(&store, "An unrelated new fact", "email"), b);
+                }
+            }
+            _ => unreachable!(),
+        }
+        let before = serde_json::to_value(store.list_memories(None, 10).unwrap()).unwrap();
+        for keep in [b, a] {
+            assert!(approve_memory(&store, &proposal.id, Some(keep)).is_err(), "{change}: keep {keep}");
+        }
+        assert!(reject_memory(&store, &proposal.id).is_err(), "{change}");
+        assert_eq!(serde_json::to_value(store.list_memories(None, 10).unwrap()).unwrap(), before, "{change}");
+        assert!(list_memory_proposals(&store).unwrap().is_empty(), "{change}");
+        let fresh = waiting(&store, "The studio opens every weekday morning late", "auto");
+        let next = consolidate::run(&store).unwrap();
+        assert!(next.iter().any(|p| p.memory_ids.contains(&a) && p.memory_ids.contains(&fresh)), "{change}");
+    }
+}
+
+#[test]
+fn consolidation_does_not_apply_a_late_confirmation_to_a_retired_correction() {
+    let store = Store::in_memory().unwrap();
+    let (a, b, proposal) = waiting_pair(&store);
+    let trusted = store.insert_memory("fact", "Existing hours", "", 0.7, "user", None, true, "hash").unwrap();
+    let other = store.insert_memory("fact", "Earlier hours", "", 0.7, "user", None, true, "hash").unwrap();
+    store.set_correction(a, other).unwrap();
+    store.set_correction(b, trusted).unwrap();
+    approve_memory(&store, &proposal.id, Some(a)).unwrap();
+    assert_eq!(store.correction_of(a).unwrap().unwrap().id, other);
+    assert!(store.correction_of(b).unwrap().is_none());
+    assert!(!store.confirm_memory(b).unwrap());
+    assert!(store.get_memory(trusted).unwrap().unwrap().confirmed);
+    assert!(!store.get_memory(a).unwrap().unwrap().confirmed);
+}
+
+#[test]
+fn consolidation_rolls_back_retirements_if_the_decision_cannot_be_saved() {
+    let store = Store::in_memory().unwrap();
+    let (a, b, proposal) = waiting_pair(&store);
+    let trusted = store.insert_memory("fact", "Existing hours", "", 0.7, "user", None, true, "hash").unwrap();
+    store.set_correction(b, trusted).unwrap();
+    store.with_conn(|db| {
+        db.execute_batch("CREATE TRIGGER fail_choice BEFORE UPDATE OF status ON memory_proposals
+                          BEGIN SELECT RAISE(ABORT, 'blocked'); END;")?;
+        Ok(())
+    }).unwrap();
+    assert!(approve_memory(&store, &proposal.id, Some(a)).is_err());
+    assert!(!store.get_memory(a).unwrap().unwrap().confirmed);
+    assert!(!store.get_memory(b).unwrap().unwrap().confirmed);
+    assert_eq!(store.correction_of(b).unwrap().unwrap().id, trusted);
+    assert_eq!(list_memory_proposals(&store).unwrap(), [proposal]);
+}
+
+#[test]
+fn consolidation_has_one_winner_when_decisions_compete() {
+    let store = Store::in_memory().unwrap();
+    let (a, b, proposal) = waiting_pair(&store);
+    let gate = std::sync::Barrier::new(3);
+    let winners = std::thread::scope(|scope| {
+        let racers = [Some(a), Some(b), None].map(|choice| {
+            let (store, id, gate) = (&store, &proposal.id, &gate);
+            scope.spawn(move || {
+                gate.wait();
+                match choice {
+                    Some(keep) => approve_memory(store, id, Some(keep)),
+                    None => reject_memory(store, id),
+                }.map(|result| (choice, result))
+            })
+        });
+        racers.into_iter().filter_map(|thread| thread.join().unwrap().ok()).collect::<Vec<_>>()
+    });
+    assert_eq!(winners.len(), 1);
+    let (choice, decision) = &winners[0];
+    assert_eq!(persist::get_memory_proposal(&store, &proposal.id).unwrap().as_ref(), Some(decision));
+    if let Some(keep) = choice {
+        assert_eq!(decision.status, ProposalStatus::Approved);
+        assert_eq!(decision.detail["keep_id"], *keep);
+        assert_eq!(store.memory_count(), 1);
+        assert!(!store.get_memory(*keep).unwrap().unwrap().confirmed);
+    } else {
+        assert_eq!(decision.status, ProposalStatus::Rejected);
+        assert_eq!(store.unconfirmed_memory_count(), 2);
+    }
+}
+
+#[test]
+fn consolidation_forgets_member_text_but_preserves_the_decision() {
+    for path in ["history", "source", "undo"] {
+        let store = Store::in_memory().unwrap();
+        let (a, b, proposal) = waiting_pair(&store);
+        let decision = if path == "history" {
+            let approved = approve_memory(&store, &proposal.id, Some(b)).unwrap();
+            let next = store.replace_memory(b, "fact", "Other hours", "", 0.5, "email", None, false, "hash").unwrap();
+            assert!(store.delete_memory(next).unwrap());
+            approved
+        } else {
+            let rejected = reject_memory(&store, &proposal.id).unwrap();
+            assert!(approve_memory(&store, &proposal.id, Some(a)).is_err());
+            assert!(reject_memory(&store, &proposal.id).is_err());
+            if path == "source" {
+                assert_eq!(store.delete_memories_by_source("email").unwrap(), 1);
+            } else {
+                let hash = crate::util::sha256_hex(store.get_memory(b).unwrap().unwrap().content.as_bytes());
+                assert_eq!(store.undo_memory(b, &hash, false, &[]).unwrap(), crate::store::PutBack::Done);
+            }
+            rejected
+        };
+        let saved = persist::get_memory_proposal(&store, &proposal.id).unwrap().unwrap();
+        assert_eq!(saved.status, decision.status);
+        assert_eq!(saved.decided_at, decision.decided_at);
+        assert_eq!(saved.detail["keep_id"], decision.detail["keep_id"]);
+        assert_eq!(saved.detail["members"].as_array().unwrap().len(), 1);
+        assert_eq!(saved.detail["members"][0]["id"], a);
+        let detail: String = store.with_conn(|db| {
+            Ok(db.query_row("SELECT detail FROM memory_proposals WHERE id=?", [&proposal.id], |row| row.get(0))?)
+        }).unwrap();
+        assert!(!detail.contains("early"), "{path}");
+        assert!(!serde_json::to_string(&timeline::list(&store).unwrap()).unwrap().contains("early"), "{path}");
     }
 }
 
@@ -137,6 +307,90 @@ fn approving_a_skill_writes_it_and_rollback_restores_the_previous_file() {
 
 // Heron does not write skills on Windows.
 #[cfg(unix)]
+fn skill_review(store: &Store, cfg: &Config, before: Option<&str>) -> (SkillProposal, std::path::PathBuf) {
+    for _ in 0..2 {
+        signals::record(store, Capture {
+            kind: SignalKind::UserReported,
+            location: "calendar".into(),
+            summary: "Offer a buffer".into(),
+            origin_tainted: false,
+            version: "test".into(),
+            commit: "test".into(),
+        }).unwrap();
+    }
+    let path = cfg.skills_dir().join("calendar-offer-a-buffer.md");
+    if let Some(text) = before {
+        std::fs::write(&path, text).unwrap();
+    }
+    let proposal = distill::run(store, cfg).unwrap().remove(0);
+    assert_eq!(proposal.name, "calendar-offer-a-buffer");
+    (proposal, path)
+}
+
+#[cfg(unix)]
+#[test]
+fn approval_stops_if_the_reviewed_skill_has_changed() {
+    for (before, after) in [
+        (None, Some("Added by hand\n")),
+        (Some("Original\n"), Some("Edited by hand\n")),
+        (Some("Original\n"), None),
+        (Some("---\nversion: 2\n---\nOriginal\n"), Some("---\nversion: 3\n---\nOriginal\n")),
+        (None, Some("")),
+    ] {
+        let (_dir, store, cfg) = home();
+        let (proposal, path) = skill_review(&store, &cfg, before);
+        match after {
+            Some(value) => std::fs::write(&path, value).unwrap(),
+            None => std::fs::remove_file(&path).unwrap(),
+        }
+        assert!(approve_skill(&store, &cfg, &proposal.id).is_err());
+        assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), after);
+        assert_eq!(persist::get_skill_proposal(&store, &proposal.id).unwrap(), Some(proposal));
+        assert!(list_revisions(&store).unwrap().is_empty());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn rollback_restores_original_skill_metadata_and_line_endings() {
+    let (_dir, store, cfg) = home();
+    let prior = "---\r\ndescription: Buffer\r\nsource: local-origin\r\nversion: 2\r\ntools: calendar, notes\r\nextra: private-metadata\r\n---\r\nLeave some space.";
+    let (proposal, path) = skill_review(&store, &cfg, Some(prior));
+    let applied = approve_skill(&store, &cfg, &proposal.id).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), applied.body);
+    let revision = list_revisions(&store).unwrap().remove(0);
+    let payload = serde_json::to_string(&(applied, &revision)).unwrap();
+    assert!(!payload.contains("private-metadata"));
+    rollback_revision(&store, &cfg, &revision.id).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), prior);
+    assert_eq!(persist::get_skill_proposal(&store, &proposal.id).unwrap().unwrap().status, ProposalStatus::RolledBack);
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_skill_rollback_keeps_the_file_and_both_decisions_applied() {
+    for table in ["skill_revisions", "skill_proposals"] {
+        for before in [None, Some("Original skill text.\n")] {
+            let (_dir, store, cfg) = home();
+            let (proposal, path) = skill_review(&store, &cfg, before);
+            let applied = approve_skill(&store, &cfg, &proposal.id).unwrap();
+            let revision = list_revisions(&store).unwrap().remove(0);
+            store.with_conn(|db| {
+                db.execute_batch(&format!("CREATE TRIGGER stop_undo BEFORE UPDATE ON {table} BEGIN SELECT RAISE(ABORT, 'blocked'); END;"))?;
+                Ok(())
+            }).unwrap();
+            assert!(rollback_revision(&store, &cfg, &revision.id).is_err(), "{table}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), applied.body);
+            assert_eq!(persist::get_skill_proposal(&store, &proposal.id).unwrap(), Some(applied));
+            assert_eq!(list_revisions(&store).unwrap().as_slice(), std::slice::from_ref(&revision));
+            store.execute_batch_for_test("DROP TRIGGER stop_undo");
+            rollback_revision(&store, &cfg, &revision.id).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), before);
+        }
+    }
+}
+
+#[cfg(unix)]
 #[test]
 fn rollback_refuses_an_older_revision_while_a_newer_one_is_applied() {
     let (_dir, store, cfg) = home();
@@ -155,11 +409,19 @@ fn rollback_refuses_an_older_revision_while_a_newer_one_is_applied() {
     let second = distill::run(&store, &cfg).unwrap();
     assert_eq!(second.len(), 1);
     approve_skill(&store, &cfg, &second[0].id).unwrap();
+    store.with_conn(|db| {
+        db.execute("UPDATE skill_revisions SET applied_at=123, id='z-old' WHERE proposal_id=?", [&first[0].id])?;
+        db.execute("UPDATE skill_revisions SET applied_at=123, id='a-new' WHERE proposal_id=?", [&second[0].id])?;
+        Ok(())
+    }).unwrap();
     let revisions = persist::list_revisions(&store).unwrap();
     assert_eq!(revisions.len(), 2);
-    let older = revisions.iter().min_by_key(|r| (r.applied_at, r.id.clone())).unwrap();
-    let err = rollback_revision(&store, &cfg, &older.id).unwrap_err().to_string();
+    assert_eq!(revisions[0].proposal_id, second[0].id);
+    let err = rollback_revision(&store, &cfg, "z-old").unwrap_err().to_string();
     assert!(err.contains("newer revision"), "{err}");
+    rollback_revision(&store, &cfg, "a-new").unwrap();
+    rollback_revision(&store, &cfg, "z-old").unwrap();
+    assert!(skills::find(&cfg.skills_dir(), &first[0].name).is_none());
 }
 
 // Heron does not write skills on Windows.
@@ -234,6 +496,13 @@ fn tainted_signals_are_queued_and_never_applied_by_the_pass() {
 }
 
 #[test]
+fn scorecard_paths_name_both_skill_layouts() {
+    assert_eq!(scorecard::skill_name_from_path("skills/weekly-report.md").as_deref(), Some("weekly-report"));
+    assert_eq!(scorecard::skill_name_from_path("skills/calendar/SKILL.md").as_deref(), Some("calendar"));
+    assert_eq!(scorecard::skill_name_from_path("skills/calendar/readme.txt"), None);
+}
+
+#[test]
 fn scorecards_count_uses_done_checks_and_undos() {
     let (_dir, store, _cfg) = home();
     scorecard::note_use(&store, "s1", "weekly-report").unwrap();
@@ -249,13 +518,20 @@ fn scorecards_count_uses_done_checks_and_undos() {
 fn an_idle_pass_reports_a_failed_session_ingest() {
     let (_dir, store, mut cfg) = home();
     cfg.inherit.enabled = true;
-    std::fs::write(cfg.home.join(crate::inherit::directive::OVERRIDE_FILE), "not toml [[[").unwrap();
+    let path = cfg.home.join(crate::inherit::directive::OVERRIDE_FILE);
+    std::fs::write(&path, "private-fixture-marker [[[").unwrap();
     waiting(&store, "The user lives in Lisbon near the river", "outside");
     waiting(&store, "The user lives in Lisbon near the river bank", "outside");
     let err = idle_pass(&store, &cfg).unwrap_err();
     assert!(err.to_string().contains("session_sources.toml") || format!("{err:#}").contains("session_sources.toml"), "{err:#}");
+    assert!(!format!("{err:#}").contains("private-fixture-marker"));
     assert!(!persist::list_memory_proposals(&store).unwrap().is_empty(), "consolidation still runs when ingest fails");
     assert!(store.kv_get(LAST_IDLE).is_none(), "a failed ingest must not count as a finished overnight pass");
+    std::fs::write(&path, "").unwrap();
+    let retry = idle_pass(&store, &cfg).unwrap();
+    assert!(retry.memory_proposals.is_empty());
+    assert_eq!(persist::list_memory_proposals(&store).unwrap().len(), 1);
+    assert!(store.kv_get(LAST_IDLE).is_some());
 }
 
 #[tokio::test]
@@ -267,4 +543,107 @@ async fn timeline_lists_memory_and_proposals() {
     let items = timeline::list(&store).unwrap();
     assert!(items.iter().any(|item| item.kind == "memory"));
     assert!(items.iter().any(|item| item.kind == "memory_proposal"));
+}
+
+#[test]
+fn mixed_proposals_check_each_snapshot_even_when_the_ids_repeat() -> Result<()> {
+    let store = Store::in_memory()?;
+    let (a, b, active) = waiting_pair(&store);
+    let mut stale = active.clone();
+    stale.id = "stale".into();
+    stale.created_at += 1;
+    stale.detail["members"][1]["content"] = "Former wording".into();
+    persist::insert_memory_proposal(&store, &stale)?;
+    let mut decided = stale.clone();
+    decided.id = "older".into();
+    decided.status = ProposalStatus::Rejected;
+    decided.created_at = active.created_at - 2;
+    decided.decided_at = active.created_at - 1;
+    persist::insert_memory_proposal(&store, &decided)?;
+    decided.detail["members"].as_array_mut().unwrap().remove(1);
+
+    assert_eq!(list_memory_proposals(&store)?, [active.clone(), decided.clone()]);
+    assert_eq!(persist::pending_memory_ids(&store)?, [a, b]);
+    assert!(persist::get_memory_proposal(&store, &stale.id).is_err());
+    assert_eq!(persist::get_memory_proposal(&store, &decided.id)?.as_ref(), Some(&decided));
+    assert!(!serde_json::to_string(&timeline::list(&store)?)?.contains("Former wording"));
+
+    assert!(store.confirm_memory(a)?);
+    assert!(persist::pending_memory_ids(&store)?.is_empty());
+    assert_eq!(list_memory_proposals(&store)?, [decided.clone()]);
+    store.set_memory_source(a, "calendar")?;
+    decided.detail["members"] = serde_json::json!([]);
+    assert_eq!(list_memory_proposals(&store)?, [decided]);
+    Ok(())
+}
+
+#[test]
+fn approved_history_keeps_matching_retired_text_but_drops_it_after_an_edit() -> Result<()> {
+    let store = Store::in_memory()?;
+    let (a, b, active) = waiting_pair(&store);
+    let mut approved = approve_memory(&store, &active.id, Some(a))?;
+    assert_eq!(list_memory_proposals(&store)?, [approved.clone()]);
+    assert!(persist::pending_memory_ids(&store)?.is_empty());
+    store.update_memory(a, "New wording", "", 0.5, None, false, "hash")?;
+    approved.detail["members"].as_array_mut().unwrap().remove(0);
+    assert_eq!(approved.detail["members"][0]["id"], b);
+    assert_eq!(persist::get_memory_proposal(&store, &active.id)?.as_ref(), Some(&approved));
+    assert_eq!(list_memory_proposals(&store)?, [approved]);
+    Ok(())
+}
+
+#[test]
+fn an_unreadable_member_only_blocks_a_group_that_still_needs_it() -> Result<()> {
+    let store = Store::in_memory()?;
+    let (a, b, _) = waiting_pair(&store);
+    store.with_conn(|db| {
+        db.execute("UPDATE memories SET invalid_at=x'ff' WHERE id=?", [a])?;
+        Ok(())
+    })?;
+    store.set_memory_source(b, "calendar")?;
+    assert!(list_memory_proposals(&store)?.is_empty());
+    assert!(persist::pending_memory_ids(&store)?.is_empty());
+    store.set_memory_source(b, "email")?;
+    assert!(list_memory_proposals(&store).is_err());
+    assert!(persist::pending_memory_ids(&store).is_err());
+    Ok(())
+}
+
+#[test]
+fn pending_ids_are_the_sorted_union_of_waiting_groups_only() -> Result<()> {
+    let store = Store::in_memory()?;
+    assert!(persist::pending_memory_ids(&store)?.is_empty());
+    let mut members = Vec::new();
+    for content in ["First", "Second", "Third"] {
+        let id = store.insert_memory("fact", content, "", 0.5, "outside", None, false, "hash")?;
+        members.push(serde_json::json!({"id": id, "content": content, "source": "outside", "confirmed": false, "outside": true}));
+    }
+    for (id, start) in [("later", 1_usize), ("earlier", 0)] {
+        persist::insert_memory_proposal(&store, &MemoryProposal {
+            id: id.into(), kind: "cluster".into(), status: ProposalStatus::Pending,
+            memory_ids: vec![start as i64 + 1, start as i64 + 2], summary: "Review".into(),
+            detail: serde_json::json!({"members": &members[start..start + 2]}),
+            origin_tainted: false, outside: true, created_at: 12, decided_at: 0,
+        })?;
+    }
+    store.with_conn(|db| {
+        db.execute("INSERT INTO memory_proposals(id, kind, status, memory_ids, summary, detail, origin_tainted, outside, created_at)
+                    VALUES ('old','duplicate','approved',x'ff','Old','{}',0,0,14)", [])?;
+        Ok(())
+    })?;
+    assert!(persist::list_memory_proposals(&store).is_err());
+    assert_eq!(persist::pending_memory_ids(&store)?, [1, 2, 3]);
+    store.update_memory(3, "Changed", "", 0.5, None, false, "hash")?;
+    assert_eq!(persist::pending_memory_ids(&store)?, [1, 2]);
+    store.with_conn(|db| {
+        db.execute("UPDATE memory_proposals SET memory_ids='invalid' WHERE id='later'", [])?;
+        Ok(())
+    })?;
+    assert_eq!(persist::pending_memory_ids(&store)?, [1, 2]);
+    store.with_conn(|db| {
+        db.execute("UPDATE memory_proposals SET memory_ids=x'ff' WHERE id='earlier'", [])?;
+        Ok(())
+    })?;
+    assert!(persist::pending_memory_ids(&store).is_err());
+    Ok(())
 }

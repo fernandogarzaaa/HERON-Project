@@ -178,6 +178,10 @@ public final class AgentLinkStore {
     public private(set) var screenRecordingOff = false
     /// Spoken alerts are muted until this time ("Not now"). Nil when they are not.
     public private(set) var mutedUntil: Date?
+    public private(set) var isUpdatingMute = false
+    public private(set) var muteError: String?
+    public private(set) var pauseError: String?
+    @ObservationIgnored private var isUpdatingPause = false
     public private(set) var urgentSenders: [String] = []
     public private(set) var urgentError: String?
     /// Why the last change did not go through, in the core's words.
@@ -400,7 +404,7 @@ public final class AgentLinkStore {
         do { try await client.setAgentLink(false) } catch { self.error = describe(error) }
         // The core deleted the face and voice templates with the switch.
         identity.linkTurnedOff()
-        try? await client.setLinkPaused(false)
+        await tellCoreAboutPause()
     }
 
     private func halt() {
@@ -434,8 +438,21 @@ public final class AgentLinkStore {
         Task { await tellCoreAboutPause() }
     }
 
-    private func tellCoreAboutPause() async {
-        try? await client.setLinkPaused(isPaused || isLocked)
+    func tellCoreAboutPause() async {
+        guard !isUpdatingPause else { return }
+        isUpdatingPause = true
+        defer { isUpdatingPause = false }
+        repeat {
+            let paused = isPaused || isLocked
+            pauseError = nil
+            do {
+                try await client.setLinkPaused(paused)
+            } catch {
+                if paused != (isPaused || isLocked) { continue }
+                pauseError = "Couldn’t sync Agent Link’s pause setting."
+            }
+            if paused == (isPaused || isLocked) { return }
+        } while true
     }
 
     // MARK: Not now
@@ -443,23 +460,42 @@ public final class AgentLinkStore {
     /// "Not now": playback stops, and spoken alerts are muted for an hour. They arrive as their usual notifications instead.
     public func notNow() async {
         audio?.stop()
-        do {
-            let until = try await client.muteSpokenAlerts(minutes: Self.notNowMinutes)
-            mutedUntil = until.map(Self.date(fromMs:))
-        } catch {
-            // The core could not be told, so the app holds its own alerts back for the same hour.
-            mutedUntil = now().addingTimeInterval(TimeInterval(Self.notNowMinutes * 60))
-            self.error = describe(error)
-        }
+        await setMute(minutes: Self.notNowMinutes)
     }
 
     public func clearNotNow() async {
-        mutedUntil = nil
-        _ = try? await client.muteSpokenAlerts(minutes: 0)
+        await setMute(minutes: 0)
     }
 
+    private func setMute(minutes: Int) async {
+        guard !isUpdatingMute else { return }
+        isUpdatingMute = true
+        defer { isUpdatingMute = false }
+        muteError = nil
+        let previous = mutedUntil
+        do {
+            let until = try await client.muteSpokenAlerts(minutes: minutes)
+            guard mutedUntil == previous else { return }
+            mutedUntil = until.map(Self.date(fromMs:))
+        } catch {
+            // The core could not be told, so the app holds its own alerts back for the same hour.
+            guard mutedUntil == previous else { return }
+            if minutes > 0 {
+                let until = now().addingTimeInterval(TimeInterval(minutes * 60))
+                mutedUntil = max(until, previous ?? until)
+                muteError = "Alerts are muted locally. Couldn’t sync that choice."
+            } else {
+                muteError = "Couldn’t confirm unmute. Try again."
+            }
+        }
+    }
+
+
+    public func muted(untilMs: Int64) {
+        muteError = nil
+        mutedUntil = Self.date(fromMs: untilMs)
+    }
     /// A spoken "not now" muted alerts in the core until this wall-clock time, in milliseconds since 1970.
-    public func muted(untilMs: Int64) { mutedUntil = Self.date(fromMs: untilMs) }
 
     private static func date(fromMs ms: Int64) -> Date { Date(timeIntervalSince1970: TimeInterval(ms) / 1_000) }
 

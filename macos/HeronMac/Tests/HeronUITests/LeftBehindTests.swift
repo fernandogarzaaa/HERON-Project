@@ -170,6 +170,32 @@ final class LeftBehindTests: XCTestCase {
 
     // MARK: Changes the core did not take
 
+    func testRetryMemoryEditAfterAWriteFailure() async throws {
+        let client = try await makeClient()
+        let memory = MemoryStore(client: client)
+        await memory.load()
+        let waiting = try XCTUnwrap(memory.toCheck.first)
+        let draft = "The clinic closes at noon on Fridays."
+
+        let short = await memory.edit(waiting, content: " x ")
+        XCTAssertFalse(short)
+        XCTAssertNotNil(memory.actionError)
+        client.failWrites(with: refused)
+        let failed = await memory.edit(waiting, content: draft)
+        XCTAssertFalse(failed)
+        XCTAssertTrue(memory.actionError?.contains("disk is full") == true)
+        XCTAssertEqual(memory.toCheck.first, waiting)
+        client.failWrites(with: nil)
+        let saved = await memory.edit(waiting, content: draft)
+        XCTAssertTrue(saved)
+        XCTAssertNil(memory.actionError)
+        let edited = try XCTUnwrap(memory.toCheck.first { $0.content == draft })
+        XCTAssertEqual(edited.source, waiting.source)
+        XCTAssertFalse(edited.confirmed)
+        let history = try await client.memoryHistory(id: edited.id)
+        XCTAssertEqual(history.first, waiting.content)
+    }
+
     func testAMemoryStaysAsItIsUntilTheCoreChangesIt() async throws {
         let client = try await makeClient()
         let store = MemoryStore(client: client)

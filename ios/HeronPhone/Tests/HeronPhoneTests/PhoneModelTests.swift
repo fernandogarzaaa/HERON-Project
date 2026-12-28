@@ -1,6 +1,7 @@
 import CryptoKit
 import HeronAvatar
 import HeronPlaces
+import HeronPush
 import XCTest
 @testable import HeronPhone
 
@@ -18,6 +19,8 @@ final class MemoryVault: ComputerVault, @unchecked Sendable {
 /// Signs without asking anyone, and counts.
 final class OpenSigner: Signer, @unchecked Sendable {
     private let lock = NSLock()
+    private let beforeSign: @Sendable () async -> Void
+    init(beforeSign: @escaping @Sendable () async -> Void = {}) { self.beforeSign = beforeSign }
     private var keys: [String: P256.Signing.PrivateKey] = [:]
     private var new: [String: P256.Signing.PrivateKey] = [:]
     let isAvailable = true
@@ -35,7 +38,10 @@ final class OpenSigner: Signer, @unchecked Sendable {
             return keys[computer]?.publicKey.x963Representation == key
         }
     }
-    func sign(_ message: Data, for computer: String, why: String) throws -> Data? { stops ? nil : try lock.withLock { keys[computer] }?.signature(for: message).derRepresentation }
+    func sign(_ message: Data, for computer: String, why: String) async throws -> Data? {
+        await beforeSign()
+        return stops ? nil : try lock.withLock { keys[computer] }?.signature(for: message).derRepresentation
+    }
     func forget(_ computer: String) { lock.withLock { (keys[computer], new[computer]) = (nil, nil) } }
 }
 
@@ -79,6 +85,24 @@ final class PhoneModelTests: XCTestCase {
         XCTAssertTrue(done(), what)
     }
 
+    private struct PairingKeys: PushKeys {
+        func key(for computer: String) throws -> Data { throw LinkError.unreachable }
+        func forget(_ computer: String) {}
+    }
+
+    private func offlinePhone(_ vault: MemoryVault, connect: @escaping @Sendable (Computer) -> any HeronLink = { _ in DemoLink() }) -> PhoneModel {
+        let id = "pairing-\(UUID().uuidString)"
+        let settings = UserDefaults(suiteName: id)!
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(id)
+        addTeardownBlock {
+            UserDefaults(suiteName: id)?.removePersistentDomain(forName: id)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let reach = PhoneReach(data: NoPhoneData(), places: PlaceJobs(), settings: settings)
+        return PhoneModel(vault: vault, pushKeys: PairingKeys(), signer: OpenSigner(), settings: settings,
+                          outbox: Outbox(folder: folder), reach: reach, connect: connect)
+    }
+
     private func demo() async -> PhoneModel {
         let model = PhoneModel(vault: MemoryVault())
         model.choose(PhoneModel.demoID)
@@ -89,7 +113,7 @@ final class PhoneModelTests: XCTestCase {
 
     func testAComputerPairedAgainReplacesItselfAndAnotherIsAdded() throws {
         let vault = MemoryVault()
-        let model = PhoneModel(vault: vault)
+        let model = offlinePhone(vault)
         XCTAssertNil(model.chosen)
         try model.keep(computer("one"))
         try model.keep(computer("two", "B"))
@@ -103,19 +127,52 @@ final class PhoneModelTests: XCTestCase {
         XCTAssertTrue(try vault.load().isEmpty)
     }
 
+    private struct ReadOnlyComputers: ComputerVault {
+        let computers: [Computer]
+        func load() throws -> [Computer] { computers }
+        func save(_ computers: [Computer]) throws { throw LinkError.refused("Couldn’t save.") }
+    }
+
+    func testFailedComputerSaveKeepsThePreviousSelectionAndItsQueuedShares() throws {
+        let suite = UUID().uuidString
+        let settings = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            settings.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let outbox = Outbox(folder: folder)
+        let share = Outgoing(note: "Review this", links: [], things: [])
+        try outbox.keep(share, for: "one")
+        let vault = ReadOnlyComputers(computers: [computer("one"), computer("two", "B")])
+        let reach = PhoneReach(data: NoPhoneData(), places: PlaceJobs(), settings: settings)
+        let model = PhoneModel(vault: vault, signer: OpenSigner(), settings: settings, outbox: outbox,
+                               reach: reach, connect: { _ in DemoLink() })
+        model.choose("two")
+        XCTAssertNotNil(model.problem)
+        XCTAssertEqual(model.chosen, "one")
+        XCTAssertEqual(model.computers.map(\.id), ["one", "two"])
+        XCTAssertEqual(PhoneModel(vault: vault, signer: OpenSigner(), settings: settings, outbox: outbox,
+                                  reach: reach, connect: { _ in DemoLink() }).chosen, "one")
+        XCTAssertThrowsError(try model.keep(computer("one-again")))
+        XCTAssertEqual(outbox.list(for: "one").count, 1)
+        XCTAssertTrue(outbox.list(for: "one-again").isEmpty)
+        XCTAssertEqual(model.chosen, "one")
+    }
+
     func testTheAppOpensTheComputerChosenLast() throws {
         let vault = MemoryVault([computer("one"), computer("two", "B"), computer("three", "C")])
-        let model = PhoneModel(vault: vault)
+        let model = offlinePhone(vault)
         XCTAssertEqual(model.chosen, "one")
         model.choose("three")
-        XCTAssertEqual(PhoneModel(vault: vault).chosen, "three")
+        XCTAssertEqual(offlinePhone(vault).chosen, "three")
         model.choose(PhoneModel.demoID)
         XCTAssertEqual(try vault.load().map(\.id), ["three", "one", "two"], "looking at the demo changes nothing")
     }
 
     func testComputersThatCantBeReadYetAreNotLost() async throws {
         let vault = MemoryVault([computer("one"), computer("two", "B")], locked: true)
-        let model = PhoneModel(vault: vault)
+        let model = offlinePhone(vault)
         XCTAssertNil(model.chosen)
         XCTAssertNotNil(model.unread, "this is not a phone without a computer")
         XCTAssertThrowsError(try model.keep(computer("three", "C")))
@@ -156,6 +213,194 @@ final class PhoneModelTests: XCTestCase {
         XCTAssertEqual(model.needs.count, 1, "not confirmed, so nothing was sent")
         await model.answer(need, allow: false) { XCTFail("no needs no face"); return false }
         XCTAssertTrue(model.needs.isEmpty)
+    }
+
+    private func consentPhone(_ link: any HeronLink, signer: OpenSigner = OpenSigner()) -> PhoneModel {
+        let suite = "heron-consent-\(UUID().uuidString)"
+        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let settings = UserDefaults(suiteName: suite)!
+        let reach = PhoneReach(data: NoPhoneData(), places: PlaceJobs(), settings: settings)
+        let vault = MemoryVault([computer("one", String(repeating: "AB", count: 32)), computer("two", "B")])
+        let folder = FileManager.default.temporaryDirectory.appending(path: suite)
+        return PhoneModel(vault: vault, pushKeys: OfficeKeys(), signer: signer, settings: settings,
+                          outbox: Outbox(folder: folder), reach: reach, connect: { _ in link })
+    }
+
+    func testConsentFromTheOldComputerLeavesTheNewAnswerInProgress() async throws {
+        let link = DemoLink()
+        let model = consentPhone(link)
+        let questions = await link.needs()
+        let need = try XCTUnwrap(questions.first)
+        let started = expectation(description: "Waiting for the owner")
+        let (wait, finish) = AsyncStream<Void>.makeStream()
+        defer { finish.finish() }
+        let old = Task {
+            await model.answer(need, allow: true) {
+                started.fulfill()
+                for await _ in wait {}
+                return true
+            }
+        }
+        await fulfillment(of: [started], timeout: 5)
+        model.choose("two")
+        XCTAssertTrue(model.answering.isEmpty)
+        await model.answer(need, allow: true) {
+            finish.finish()
+            await old.value
+            XCTAssertTrue(model.answering.contains(need.id))
+            return false
+        }
+        let stillWaiting = await link.needs()
+        XCTAssertEqual(stillWaiting, [need])
+        XCTAssertNil(model.heardAt)
+        XCTAssertTrue(model.answering.isEmpty)
+    }
+
+    func testConsentCancelledByPauseCanBeRetried() async throws {
+        let link = DemoLink()
+        let model = consentPhone(link)
+        let questions = await link.needs()
+        let need = try XCTUnwrap(questions.first)
+        await model.answer(need, allow: true) { model.pause(); return true }
+        let waiting = await link.needs()
+        XCTAssertEqual(waiting, [need])
+        XCTAssertTrue(model.answering.isEmpty)
+        await model.answer(need, allow: true) { true }
+        let resolved = await link.needs()
+        XCTAssertTrue(resolved.isEmpty)
+    }
+
+    func testConsentCardAndFailedAnswersStayWithTheirComputer() async throws {
+        let link = SigningLink()
+        let model = consentPhone(link)
+        let questions = await link.needs()
+        let need = try XCTUnwrap(questions.first)
+        await link.beforeReply { await model.choose("two") }
+        let card = await model.card(for: need)
+        XCTAssertNil(card)
+        await link.beforeReply { await model.choose("one"); throw LinkError.unreachable }
+        let failed = await model.card(for: need)
+        XCTAssertNil(failed)
+        XCTAssertNil(model.problem)
+        XCTAssertNil(model.heardAt)
+        await link.beforeReply { await model.choose("two") }
+        await model.answer(need, allow: false)
+        XCTAssertNil(model.problem)
+        XCTAssertNil(model.heardAt)
+        XCTAssertTrue(model.needs.isEmpty)
+    }
+
+    private func signedQuestion(_ model: PhoneModel, _ link: SigningLink) async throws -> (Need, ApprovalCard) {
+        await model.startApproving()
+        await link.type()
+        await model.refresh()
+        XCTAssertEqual(model.approving, .on)
+        let need = try XCTUnwrap(model.needs.first)
+        let drawn = await model.card(for: need)
+        return (need, try XCTUnwrap(drawn))
+    }
+
+    func testTurningOffApprovalsCancelsConsentEvenIfTheyTurnBackOn() async throws {
+        for turnBackOn in [false, true] {
+            let started = expectation(description: "Waiting for the owner")
+            let (waiting, finish) = AsyncStream<Void>.makeStream()
+            defer { finish.finish() }
+            let signer = OpenSigner {
+                started.fulfill()
+                for await _ in waiting {}
+            }
+            let link = SigningLink()
+            let model = consentPhone(link, signer: signer)
+            let (need, card) = try await signedQuestion(model, link)
+            let reply = Task { await model.allow(need, card) }
+            await fulfillment(of: [started], timeout: 5)
+            await model.take(HeronEvent("phone_approving"))
+            XCTAssertEqual(model.approving, .off)
+            if turnBackOn {
+                await model.refresh()
+                XCTAssertEqual(model.approving, .on)
+            }
+            finish.finish()
+            let accepted = await reply.value
+            XCTAssertFalse(accepted)
+            let pending = await link.needs()
+            XCTAssertEqual(pending, [need])
+            XCTAssertTrue(model.answering.isEmpty)
+        }
+    }
+
+    func testOnlyTheDisplayedQuestionMayAskForFaceID() async throws {
+        let link = SigningLink()
+        let model = consentPhone(link, signer: OpenSigner { XCTFail("Do not prompt for a different question") })
+        let (need, card) = try await signedQuestion(model, link)
+        var blocked = need
+        blocked.phoneMaySign = false
+        let job = Need(kind: .job(4), tool: "run_job", summary: "Daily reminder", phoneMayAllow: false, phoneMaySign: true)
+        for other in [job, blocked] {
+            let accepted = await model.allow(other, card)
+            XCTAssertFalse(accepted)
+        }
+        let pending = await link.needs()
+        XCTAssertEqual(pending, [need])
+    }
+
+    func testAnOfferOfASignedCardDoesNotFallBackToPlainConfirmation() async throws {
+        let link = DemoLink()
+        let model = consentPhone(link)
+        let pending = await link.needs()
+        var item = try XCTUnwrap(pending.first)
+        XCTAssertTrue(item.phoneMayAllow)
+        item.phoneMaySign = true
+        await model.answer(item, allow: true) {
+            XCTFail("A signed question needs its card.")
+            return true
+        }
+        let remaining = await link.needs()
+        XCTAssertEqual(remaining, pending)
+    }
+
+    func testConsentSignatureCannotFollowAComputerSwitch() async throws {
+        let started = expectation(description: "Waiting for the owner to sign")
+        let (wait, finish) = AsyncStream<Void>.makeStream()
+        defer { finish.finish() }
+        let signer = OpenSigner {
+            started.fulfill()
+            for await _ in wait {}
+        }
+        let link = SigningLink()
+        let model = consentPhone(link, signer: signer)
+        let (need, card) = try await signedQuestion(model, link)
+        let old = Task { await model.allow(need, card) }
+        await fulfillment(of: [started], timeout: 5)
+        model.choose("two")
+        XCTAssertTrue(model.answering.isEmpty)
+        await link.beforeReply {
+            finish.finish()
+            let accepted = await old.value
+            let answering = await model.answering
+            let heard = await model.heardAt
+            XCTAssertFalse(accepted)
+            XCTAssertTrue(answering.contains(need.id))
+            XCTAssertNil(heard)
+        }
+        await model.answer(need, allow: false)
+        let waiting = await link.needs()
+        XCTAssertEqual(waiting, [need])
+        XCTAssertTrue(model.answering.isEmpty)
+        XCTAssertEqual(model.needs, [need])
+    }
+
+    func testConsentAlreadySentCannotReportSuccessToANewSession() async throws {
+        let link = SigningLink()
+        let model = consentPhone(link)
+        let (need, card) = try await signedQuestion(model, link)
+        await link.beforeReply { await model.choose("two") }
+        let accepted = await model.allow(need, card)
+        let waiting = await link.needs()
+        XCTAssertTrue(waiting.isEmpty, "The first computer accepted the answer before the switch")
+        XCTAssertFalse(accepted)
+        XCTAssertNil(model.heardAt)
+        XCTAssertNil(model.problem)
     }
 
     func testANewKeyReplacesTheOldOneOnlyWhenTheComputerTurnsItOn() async throws {
@@ -203,6 +448,42 @@ final class PhoneModelTests: XCTestCase {
         model.resume()
         await until("connected") { model.status == .awake }
         return model
+    }
+
+    func testFocusFollowsFreshNeedsAndForgetsOnlyTheChosenComputer() async throws {
+        let model = consentPhone(SigningLink())
+        defer { model.pause() }
+        let focus = PhoneFocus()
+        model.focus = focus
+        focus.start()
+        model.resume()
+        await until("awake") { model.status == .awake }
+        XCTAssertEqual(focus.lastSnapshot.waiting, 1)
+        let result = await PhoneOffice.run(.morningBriefing, model: model, focus: focus)
+        guard case .briefing = result else { return XCTFail("Expected a fresh briefing") }
+        XCTAssertEqual(focus.lastSnapshot.briefing, "Morning briefing")
+        model.forget("two")
+        XCTAssertEqual(focus.lastSnapshot.waiting, 1)
+        XCTAssertEqual(focus.session.phase, .focusing)
+        model.retry()
+        XCTAssertEqual(focus.lastSnapshot.waiting, 0)
+        XCTAssertTrue(focus.lastSnapshot.briefing.isEmpty)
+        XCTAssertEqual(focus.session.phase, .focusing)
+        await until("reconnected") { model.status == .awake }
+        XCTAssertEqual(focus.lastSnapshot.waiting, 1)
+        focus.takeBreak()
+        model.choose("one")
+        XCTAssertEqual(focus.session.phase, .breakTime)
+        model.choose(PhoneModel.demoID)
+        XCTAssertEqual(focus.session.phase, .idle)
+        XCTAssertEqual(focus.lastSnapshot.waiting, 0)
+        model.choose("one")
+        focus.start()
+        model.forget("one")
+        XCTAssertEqual(focus.session.phase, .idle)
+        XCTAssertNil(model.chosen)
+        let unpaired = await model.freshBriefing()
+        XCTAssertNil(unpaired)
     }
 
     func testTheNumbersComeBackWhenTheAnswerGotLost() async {
@@ -328,6 +609,22 @@ final class PhoneModelTests: XCTestCase {
     }
 
     #if os(iOS)
+    func testCarVoiceStateFollowsTheSpeakerAndRejectsAStalePortrait() {
+        let bird = AgentLook()
+        var fox = bird
+        fox.body = "fox"
+        let ready = ["heron": bird, "oak": fox]
+        func key(_ speaker: String, _ look: AgentLook, _ phase: String = "speaking") -> String {
+            CarScreen.voiceIdentifier(phase, speaker: speaker, look: look, prepared: ready)
+        }
+        let waveform = CarScreen.voiceIdentifier("speaking", speaker: "oak", look: fox, prepared: [:])
+        XCTAssertNotEqual(key("heron", bird), key("oak", fox))
+        XCTAssertNotEqual(key("oak", fox), waveform)
+        XCTAssertNotEqual(key("oak", fox), key("oak", fox, "muted"))
+        XCTAssertEqual(key("oak", bird), waveform)
+        XCTAssertEqual(key("other", fox), waveform)
+    }
+
     func testTheCarStartsNoCallThatIsNotSetUp() {
         func refusal(paired: Bool = true, locked: Bool = false, may: Bool = false, listens: Bool = true) -> String? {
             CarRules.State(isPaired: paired, isLocked: locked, mayWhileLocked: may, mayListen: listens).refusal
@@ -460,6 +757,13 @@ private final class RemovedLink: HeronLink {
 
 /// A computer with one question that needs a signed yes. It checks the signature as the real one does.
 private actor SigningLink: HeronLink {
+    private var pendingReply: (@Sendable () async throws -> Void)?
+    func beforeReply(_ action: @escaping @Sendable () async throws -> Void) { pendingReply = action }
+    private func reply() async throws {
+        let action = pendingReply
+        pendingReply = nil
+        try await action?()
+    }
     private var key: Data?
     private var waits = true
     private(set) var digits: String?
@@ -481,7 +785,10 @@ private actor SigningLink: HeronLink {
     func conversations() -> [Conversation] { [] }
     func transcript(_ id: String) -> Transcript { Transcript(id: id, title: "", messages: [], busy: false, team: false) }
     func needs() -> [Need] { waits ? [Need(kind: .parked(4), tool: "shell", summary: "rm old.txt", phoneMayAllow: false, phoneMaySign: true)] : [] }
-    func answer(_ need: Need, allow: Bool) throws { throw LinkError.refused("Only with a signature.") }
+    func answer(_ need: Need, allow: Bool) async throws {
+        try await reply()
+        throw LinkError.refused("Only with a signature.")
+    }
     func send(_ message: Outgoing) -> String { "s" }
     func stop(_ session: String) {}
     func notify(at address: PushAddress?) {}
@@ -499,12 +806,14 @@ private actor SigningLink: HeronLink {
     }
     /// The computer takes the next key, and its answer gets lost.
     func loseTheAnswer() { isOff = true }
-    func card(for need: Need) throws -> ApprovalCard {
+    func card(for need: Need) async throws -> ApprovalCard {
+        try await reply()
         let said: [String: Any] = ["v": 2, "computer": me.fingerprint, "phone": me.id, "kind": "parked", "id": "4", "nonce": "bm9uY2U=", "until": 9_999_999_999, "tool": "shell", "tainted": false, "who": "Heron", "text": "command: rm old.txt", "warnings": ["This deletes or throws away: rm old.txt"]]
         return try ApprovalCard(JSONSerialization.data(withJSONObject: said), for: need, computer: me.fingerprint, phone: me.id)
     }
-    func allow(_ card: ApprovalCard, signature: Data) throws {
+    func allow(_ card: ApprovalCard, signature: Data) async throws {
         guard let key, try P256.Signing.PublicKey(x963Representation: key).isValidSignature(.init(derRepresentation: signature), for: Data("heron-approve-v1\0".utf8) + card.bytes) else { throw LinkError.refused("Not signed by this phone.") }
         waits = false
+        try await reply()
     }
 }

@@ -65,9 +65,10 @@ pub(super) async fn set_failover(State(st): S, headers: HeaderMap, Json(cfg): Js
 pub(super) async fn evaluate_spend(State(st): S, Json(body): Json<serde_json::Value>) -> ApiResult {
     let bot = body.get("bot_id").and_then(|v| v.as_str()).unwrap_or(crate::spending::HERON);
     let routine = body.get("routine_id").and_then(|v| v.as_str());
-    let state = spend_guardrails::evaluate(&st.app.store, bot, routine).map_err(|e| bad(&format!("{e:#}")))?;
+    let (state, usd_cap_incomplete) = spend_guardrails::evaluate_with_coverage(&st.app.store, bot, routine).map_err(|e| bad(&format!("{e:#}")))?;
     Ok(Json(json!({
         "state": state,
+        "usd_cap_incomplete": usd_cap_incomplete,
         "allows_owner_call": spend_guardrails::allows_owner_call(state),
     })))
 }

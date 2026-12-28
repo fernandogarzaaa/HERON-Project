@@ -563,6 +563,14 @@ fn a_muse_session_is_read_from_its_log() {
     std::fs::write(folder.join("subagent/child/session.jsonl"), "{}\n").unwrap();
     let f = only(&cfg);
     assert_eq!((f.key.as_str(), f.title.as_str(), f.folder.as_str(), &f.stop), ("muse:muse-1", "Cart page", "/work/shop", &Stop::Finished));
+    let detail = find(&cfg, &f.key).unwrap().expect("listed Muse session should reopen");
+    assert!(brief(&detail).contains("Add a cart page"));
+    let store = crate::store::Store::in_memory().unwrap();
+    assert_eq!(ingest(&store, &cfg).unwrap().saved, 1);
+    let saved = store.list_memories(None, 10).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert!(saved[0].content.contains("Add a cart page"));
+    assert!(saved[0].outside && !saved[0].confirmed);
 }
 
 #[test]
@@ -595,16 +603,15 @@ fn a_zed_thread_is_read_from_its_database() {
     let db = rusqlite::Connection::open(folder.join("threads.db")).unwrap();
     db.execute_batch("CREATE TABLE threads (id TEXT PRIMARY KEY, summary TEXT NOT NULL, updated_at TEXT NOT NULL, data_type TEXT NOT NULL, data BLOB NOT NULL, parent_id TEXT, folder_paths TEXT);").unwrap();
     let body = json!({"title": "Cart page", "messages": [{"User": {"content": [{"Text": "Add a cart page"}]}}, {"Agent": {"content": [{"Text": "Done."}]}}]}).to_string();
-    db.execute("INSERT INTO threads VALUES ('zed-1', 'Cart page', '2026-12-25T14:01:54+00:00', 'json', ?1, NULL, '/work/shop')", [body.as_bytes()]).unwrap();
-    db.execute("INSERT INTO threads VALUES ('zed-sub', 'Sub', '2026-12-25T14:01:54+00:00', 'json', ?1, 'zed-1', '/work/shop')", [body.as_bytes()]).unwrap();
+    let updated = chrono::DateTime::from_timestamp(now_ts(), 0).unwrap().to_rfc3339();
+    db.execute("INSERT INTO threads VALUES ('zed-1', 'Cart page', ?2, 'json', ?1, NULL, '/work/shop')", (body.as_bytes(), &updated)).unwrap();
+    db.execute("INSERT INTO threads VALUES ('zed-sub', 'Sub', ?2, 'json', ?1, 'zed-1', '/work/shop')", (body.as_bytes(), &updated)).unwrap();
     drop(db);
     let f = only(&cfg);
     assert_eq!((f.key.as_str(), f.title.as_str(), f.folder.as_str(), &f.stop), ("zed:zed-1", "Cart page", "/work/shop", &Stop::Finished));
 }
 
-#[test]
-fn an_opencode_v2_store_is_read_from_session_v2() {
-    let (dir, cfg) = setup();
+fn opencode_v2_db(dir: &tempfile::TempDir) -> rusqlite::Connection {
     let path = dir.path().join("opencode/opencode.db");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let db = rusqlite::Connection::open(&path).unwrap();
@@ -614,6 +621,14 @@ fn an_opencode_v2_store_is_read_from_session_v2() {
     ).unwrap();
     let now = now_ts() * 1000;
     db.execute("INSERT INTO session_v2 VALUES ('ses_v2', NULL, '/work/shop', 'Cart page', NULL, '{\"id\":\"gpt-6\",\"providerID\":\"openai\"}', ?1, NULL)", [now]).unwrap();
+    db
+}
+
+#[test]
+fn an_opencode_v2_store_is_read_from_session_v2() {
+    let (dir, cfg) = setup();
+    let db = opencode_v2_db(&dir);
+    let now = now_ts() * 1000;
     db.execute("INSERT INTO session_message VALUES ('m1', 'ses_v2', 'user', 1, ?1, ?1, ?2)", (now, json!({"text": "Add a cart page", "time": {"created": now}}).to_string())).unwrap();
     db.execute("INSERT INTO session_message VALUES ('m2', 'ses_v2', 'assistant', 2, ?1, ?1, ?2)", (now, json!({"time": {"created": now}, "content": [{"type": "text", "text": "Done."}], "finish": "stop"}).to_string())).unwrap();
     drop(db);
@@ -628,8 +643,9 @@ fn a_copilot_chat_session_is_read_from_its_store() {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch("CREATE TABLE sessions (id text PRIMARY KEY, cwd text, branch text, summary text, updated_at text); CREATE TABLE turns (session_id text, turn_index integer, user_message text, assistant_response text, timestamp text);").unwrap();
-    db.execute("INSERT INTO sessions VALUES ('chat-1', '/work/shop', 'main', 'Cart page', '2026-12-25T14:01:54Z')", []).unwrap();
-    db.execute("INSERT INTO turns VALUES ('chat-1', 0, 'Add a cart page', 'Done.', '2026-12-25T14:01:54Z')", []).unwrap();
+    let updated = chrono::DateTime::from_timestamp(now_ts(), 0).unwrap().to_rfc3339();
+    db.execute("INSERT INTO sessions VALUES ('chat-1', '/work/shop', 'main', 'Cart page', ?1)", [&updated]).unwrap();
+    db.execute("INSERT INTO turns VALUES ('chat-1', 0, 'Add a cart page', 'Done.', ?1)", [&updated]).unwrap();
     drop(db);
     let f = only(&cfg);
     assert_eq!((f.key.as_str(), f.title.as_str(), f.folder.as_str(), f.branch.as_str(), &f.stop), ("copilot-chat:chat-1", "Cart page", "/work/shop", "main", &Stop::Finished));
@@ -653,9 +669,12 @@ fn a_t3_thread_is_read_from_statev2() {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch("CREATE TABLE projection_threads (thread_id text PRIMARY KEY, title text, model text, branch text, worktree_path text, updated_at text, deleted_at text); CREATE TABLE projection_thread_messages (thread_id text, role text, text text, created_at text);").unwrap();
-    db.execute("INSERT INTO projection_threads VALUES ('t3-1', 'Cart page', 'opus', 'main', '/work/shop', '2026-12-25T14:01:54Z', NULL)", []).unwrap();
-    db.execute("INSERT INTO projection_thread_messages VALUES ('t3-1', 'user', 'Add a cart page', '2026-12-25T14:01:54Z')", []).unwrap();
-    db.execute("INSERT INTO projection_thread_messages VALUES ('t3-1', 'assistant', 'Done.', '2026-12-25T14:01:55Z')", []).unwrap();
+    let now = now_ts();
+    let asked = chrono::DateTime::from_timestamp(now - 1, 0).unwrap().to_rfc3339();
+    let updated = chrono::DateTime::from_timestamp(now, 0).unwrap().to_rfc3339();
+    db.execute("INSERT INTO projection_threads VALUES ('t3-1', 'Cart page', 'opus', 'main', '/work/shop', ?1, NULL)", [&updated]).unwrap();
+    db.execute("INSERT INTO projection_thread_messages VALUES ('t3-1', 'user', 'Add a cart page', ?1)", [&asked]).unwrap();
+    db.execute("INSERT INTO projection_thread_messages VALUES ('t3-1', 'assistant', 'Done.', ?1)", [&updated]).unwrap();
     drop(db);
     let f = only(&cfg);
     assert_eq!((f.key.as_str(), f.title.as_str(), f.folder.as_str(), f.branch.as_str(), &f.stop), ("t3:t3-1", "Cart page", "/work/shop", "main", &Stop::Finished));
@@ -837,6 +856,181 @@ fn muse_index_walk_stops_at_the_depth_cap() {
 }
 
 #[test]
+fn inherited_session_lists_redact_stop_details_branches_and_models() {
+    for (kind, limited) in [("usage_limit_exceeded", true), ("unknown", false)] {
+        let (dir, cfg) = setup();
+        let mut header = meta(ID, json!("cli"));
+        header["payload"]["git"]["branch"] = json!("work OPENAI_API_KEY=branchmarker12345");
+        let model = json!({"type": "turn_context", "payload": {"model": "small OPENAI_API_KEY=modelmarker12345"}});
+        let error = event(json!({"type": "task_complete", "error": {
+            "message": "Service failed OPENAI_API_KEY=detailmarker12345", "codex_error_info": kind
+        }}));
+        write_codex(&dir, ID, &[header, model, started(), said(true, "Draft the plan"), error]);
+        let found = only(&cfg);
+        let wire = serde_json::to_string(&found).unwrap();
+        for marker in ["branchmarker12345", "modelmarker12345", "detailmarker12345"] {
+            assert!(!wire.contains(marker), "{kind} listed a private value");
+        }
+        assert!(found.branch.starts_with("work") && found.model.starts_with("small"));
+        let detail = match &found.stop {
+            Stop::Limited { detail, .. } if limited => detail,
+            Stop::Failed { detail } if !limited => detail,
+            other => panic!("unexpected stop {other:?}"),
+        };
+        assert!(detail.contains("Service failed"));
+        assert!(find(&cfg, &found.key).unwrap().is_some());
+    }
+}
+
+#[test]
+fn unresolved_sessions_do_not_starve_an_older_readable_session() {
+    let (dir, mut cfg) = setup();
+    cfg.inherit.days = 7;
+    let path = write_codex(&dir, ID, &[meta(ID, json!("cli")), started(), said(true, "Review the older shopping list"), limit_error()]);
+    age(&path, 3600);
+    for n in 0..80 {
+        let id = format!("legacy.{n}");
+        write_codex(&dir, &id, &[meta(&id, json!("cli")), started(), said(true, "Legacy note"), limit_error()]);
+    }
+    let store = crate::store::Store::in_memory().unwrap();
+    ingest(&store, &cfg).unwrap();
+    let saved = store.list_memories(None, 100).unwrap();
+    assert!(saved.iter().any(|m| m.content.contains("Review the older shopping list")));
+    assert_eq!(ingest(&store, &cfg).unwrap().saved, 0);
+}
+
+#[test]
+fn opencode_v2_stops_at_the_reverted_message_in_sequence_order() {
+    let (dir, cfg) = setup();
+    let db = opencode_v2_db(&dir);
+    let now = now_ts() * 1000;
+    let rows = [
+        ("z1", "user", json!({"text": "Plan the cart"})),
+        ("z2", "assistant", json!({"content": [{"type": "text", "text": "Planned."}], "finish": "stop"})),
+        ("a1", "user", json!({"text": "Drop the cart"})),
+        ("a2", "assistant", json!({"content": [{"type": "text", "text": "Dropped."}], "finish": "stop"})),
+    ];
+    for (index, (id, role, body)) in rows.into_iter().enumerate() {
+        db.execute("INSERT INTO session_message VALUES (?1, 'ses_v2', ?2, ?3, ?4, ?4, ?5)", (id, role, index as i64, now, body.to_string())).unwrap();
+    }
+    db.execute("UPDATE session_v2 SET revert = ?1 WHERE id = 'ses_v2'", [json!({"messageID":"a1"}).to_string()]).unwrap();
+    drop(db);
+    let detail = find(&cfg, "opencode:ses_v2").unwrap().unwrap();
+    let texts: Vec<_> = detail.parsed.turns.iter().map(|t| t.text.as_str()).collect();
+    assert_eq!(texts, ["Plan the cart", "Planned."]);
+    assert_eq!(detail.found.stop, Stop::Finished);
+    let store = crate::store::Store::in_memory().unwrap();
+    assert_eq!(ingest(&store, &cfg).unwrap().saved, 1);
+    let memories = store.list_memories(None, 10).unwrap();
+    assert!(memories[0].content.contains("Plan the cart"));
+    assert!(!memories[0].content.contains("Drop"));
+}
+
+#[test]
+fn opencode_v2_only_attributes_completed_edits() {
+    let (dir, cfg) = setup();
+    let db = opencode_v2_db(&dir);
+    let now = now_ts() * 1000;
+    let reply = json!({"content": [
+        {"type":"tool", "name":"edit", "state":{"status":"completed", "input":{"path":"kept.rs"}}},
+        {"type":"tool", "name":"write", "state":{"status":"error", "input":{"filePath":"failed.rs"}}},
+        {"type":"tool", "name":"patch", "state":{"status":"running", "input":{"path":"pending.rs"}}}
+    ], "finish":"stop"});
+    db.execute("INSERT INTO session_message VALUES ('m1', 'ses_v2', 'user', 1, ?1, ?1, ?2)", (now, json!({"text":"Edit the cart"}).to_string())).unwrap();
+    db.execute("INSERT INTO session_message VALUES ('m2', 'ses_v2', 'assistant', 2, ?1, ?1, ?2)", (now, reply.to_string())).unwrap();
+    drop(db);
+    let detail = find(&cfg, "opencode:ses_v2").unwrap().unwrap();
+    let paths: Vec<_> = detail.parsed.files.iter().map(|path| path.replace('\\', "/")).collect();
+    assert_eq!(paths, ["/work/shop/kept.rs"]);
+}
+
+#[test]
+fn cursor_bubbles_belong_to_the_exact_composer() {
+    let (dir, cfg) = setup();
+    let path = dir.path().join("cursor-ide/globalStorage/state.vscdb");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT NOT NULL);").unwrap();
+    for (id, text) in [("chat_1", "Review the cart"), ("chatA1", "Plan a trip"), ("CHAT_1", "Book the hotel")] {
+        let data = json!({"composerId": id, "lastUpdatedAt": now_ts() * 1000});
+        db.execute("INSERT INTO cursorDiskKV VALUES (?1, ?2)", (format!("composerData:{id}"), data.to_string())).unwrap();
+        let bubble = json!({"type": 1, "text": text, "timestamp": 1000});
+        db.execute("INSERT INTO cursorDiskKV VALUES (?1, ?2)", (format!("bubbleId:{id}:1"), bubble.to_string())).unwrap();
+    }
+    drop(db);
+    let detail = find(&cfg, "cursor-ide:chat_1").unwrap().unwrap();
+    let texts: Vec<_> = detail.parsed.turns.iter().map(|t| t.text.as_str()).collect();
+    assert_eq!(texts, ["Review the cart"]);
+}
+
+#[test]
+fn ingest_reaches_older_sessions_after_the_first_batch() {
+    let (dir, cfg) = setup();
+    for n in 0..81 {
+        let id = format!("019a0000-aaaa-7000-8000-{n:012}");
+        write_codex(&dir, &id, &[meta(&id, json!("cli")), started(), said(true, &format!("Review shopping cart layout {n}")), limit_error()]);
+    }
+    let store = crate::store::Store::in_memory().unwrap();
+    assert_eq!(ingest(&store, &cfg).unwrap().saved, 80);
+    assert_eq!(ingest(&store, &cfg).unwrap().saved, 1);
+    assert_eq!(ingest(&store, &cfg).unwrap().saved, 0);
+    assert_eq!(store.list_memories(None, 100).unwrap().len(), 81);
+}
+
+#[test]
+fn ingest_rolls_back_if_the_watermark_fails_and_retries_once() {
+    let (dir, cfg) = setup();
+    write_codex(&dir, ID, &[meta(ID, json!("cli")), started(), said(true, "Remember the cart page plan"), limit_error()]);
+    let store = crate::store::Store::in_memory().unwrap();
+    store.execute_batch_for_test("CREATE TRIGGER stop_watermark BEFORE INSERT ON kv WHEN NEW.k GLOB 'inherit:wm:*' BEGIN SELECT RAISE(FAIL, 'cannot save'); END");
+    assert!(crate::self_evolution::idle_pass(&store, &cfg).is_err());
+    assert!(store.list_memories(None, 10).unwrap().is_empty());
+    assert!(store.kv_with_prefix("inherit:hash:").unwrap().is_empty());
+    assert!(store.kv_get("self_evolution:last_idle").is_none());
+    store.execute_batch_for_test("DROP TRIGGER stop_watermark");
+    let together = std::sync::Barrier::new(2);
+    let work = || {
+        together.wait();
+        ingest(&store, &cfg).unwrap().saved
+    };
+    let saved = std::thread::scope(|group| {
+        let first = group.spawn(work);
+        let second = group.spawn(work);
+        first.join().unwrap() + second.join().unwrap()
+    });
+    assert_eq!(saved, 1);
+    assert_eq!(store.list_memories(None, 10).unwrap().len(), 1);
+}
+
+#[test]
+fn ingest_source_reassignment_cannot_keep_an_old_session_key_or_label() {
+    let (dir, cfg) = setup();
+    write_codex(&dir, ID, &[meta(ID, json!("cli")), started(), said(true, "Remember the cart page plan"), limit_error()]);
+    assert_eq!(list(&cfg).unwrap()[0].key, format!("codex:{ID}"));
+    let root = dir.path().join("codex");
+    let changes = format!(r#"
+[[source]]
+id = "codex"
+roots = []
+[[source]]
+id = "other"
+name = "Side project"
+roots = [{:?}]
+sessions = "sessions"
+depth = 4
+prefix = "rollout-"
+suffixes = [".jsonl"]
+format = "codex"
+"#, root.to_string_lossy());
+    std::fs::write(cfg.home.join(directive::OVERRIDE_FILE), changes).unwrap();
+    let sessions = list(&cfg).unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].key, format!("other:{ID}"));
+    assert_eq!(sessions[0].tool, "Side project");
+    assert!(find(&cfg, &sessions[0].key).unwrap().is_some());
+}
+
+#[test]
 fn a_cursor_search_database_lists_integer_conversation_ids() {
     let (dir, cfg) = setup();
     let db_path = dir.path().join("cursor-ide/globalStorage/conversation-search.db");
@@ -849,4 +1043,11 @@ fn a_cursor_search_database_lists_integer_conversation_ids() {
     assert!(found.iter().any(|f| f.key == "cursor-ide:42"), "{found:?}");
     let detail = find(&cfg, "cursor-ide:42").unwrap().unwrap();
     assert_eq!(detail.parsed.title, "cart page");
+    let store = crate::store::Store::in_memory().unwrap();
+    assert_eq!(ingest(&store, &cfg).unwrap().saved, 1);
+    assert_eq!(ingest(&store, &cfg).unwrap().saved, 0);
+    let saved = store.list_memories(None, 10).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert!(saved[0].content.contains("cart page"));
+    assert!(!saved[0].confirmed && saved[0].outside);
 }

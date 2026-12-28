@@ -64,7 +64,10 @@ async fn approve_proposal(
 ) -> super::ApiResult {
     owner_at_the_computer(&st, peer, &headers)?;
     if persist::get_memory_proposal(&st.app.store, &id)?.is_some() {
-        let keep = body.get("keep_id").and_then(Value::as_i64);
+        let keep = match body.get("keep_id") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(value.as_i64().ok_or_else(|| super::bad("Choose a memory from this proposal."))?),
+        };
         let proposal = self_evolution::approve_memory(&st.app.store, &id, keep)?;
         return Ok(Json(json!({ "kind": "memory", "proposal": proposal })));
     }

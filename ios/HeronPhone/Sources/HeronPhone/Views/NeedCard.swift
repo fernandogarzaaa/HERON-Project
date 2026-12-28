@@ -8,7 +8,16 @@ struct NeedCard: View {
     let need: Need
     /// For a card that the owner opened: it was answered, with yes or no.
     var done: ((Bool) -> Void)?
-    @State private var card: ApprovalCard?
+    private struct Request: Equatable {
+        let cycle: UUID
+        let need: Need
+    }
+    @State private var drawn: (Request, ApprovalCard)?
+    private var request: Request? { model.approvalCycle(for: need).map { Request(cycle: $0, need: need) } }
+    private var card: ApprovalCard? {
+        guard let drawn, drawn.0 == request else { return nil }
+        return drawn.1
+    }
     @State private var cardAt = Date.distantPast
     @State private var changed = false
     /// The computer didn't send the card.
@@ -37,7 +46,9 @@ struct NeedCard: View {
         .padding(16)
         .background(Look.window, in: .rect(cornerRadius: 20))
         .overlay { RoundedRectangle(cornerRadius: 20).stroke(Look.waitingMark, lineWidth: 1.5) }
-        .task(id: "\(need.id) \(need.phoneMaySign)") { if need.phoneMaySign { await draw() } }
+        .task(id: request) {
+            if request != nil { await draw() } else { drawn = nil }
+        }
         .sheet(isPresented: $setsUp) { ApproveSetup(model: model) }
     }
 
@@ -50,7 +61,7 @@ struct NeedCard: View {
                 .background(Look.dangerSoft, in: .rect(cornerRadius: 12))
         }
         if let says = card.says {
-            Text("What Heron says this does").font(.subheadline.weight(.medium))
+            Text("What the agent says this does").font(.subheadline.weight(.medium))
             CodeBox(text: says, wraps: true)
             Text("Exactly what it asks for").font(.subheadline.weight(.medium))
         }
@@ -68,12 +79,12 @@ struct NeedCard: View {
         Text(need.summary).font(need.tool == "shell" ? .callout.monospaced() : .callout)
         if !need.detail.isEmpty && need.detail != need.summary { CodeBox(text: need.detail, wraps: true) }
         if need.tainted { outside }
-        if need.phoneMaySign, failed {
+        if request != nil, failed {
             Text("Your computer didn't send all of it.").font(.subheadline).foregroundStyle(Look.ink2)
             Button("Try again") { Task { await draw() } }.fontWeight(.semibold)
-        } else if need.phoneMaySign {
+        } else if request != nil {
             HStack(spacing: 10) { ProgressView(); Text("Asking your computer for all of it").foregroundStyle(Look.ink2) }.font(.subheadline)
-        } else if !need.phoneMayAllow {
+        } else if !need.phoneMayAllow || need.phoneMaySign {
             if model.canSign, model.approving != .on {
                 Button(model.approving == .waiting ? "Show the six numbers" : "Allow things from this iPhone") { setsUp = true }.fontWeight(.semibold)
             }
@@ -84,7 +95,7 @@ struct NeedCard: View {
     }
 
     private var outside: some View {
-        Label("Heron read something from outside before asking this.", systemImage: "exclamationmark.circle")
+        Label("The agent read outside content before asking this.", systemImage: "exclamationmark.circle")
             .font(.subheadline).foregroundStyle(Look.outside)
             .frame(maxWidth: .infinity, alignment: .leading).padding(12)
             .background(Look.outsideSoft, in: .rect(cornerRadius: 12))
@@ -101,19 +112,24 @@ struct NeedCard: View {
     }
 
     private func draw() async {
+        guard let target = request else { return }
         failed = false
-        guard let new = await model.card(for: need) else {
-            (card, failed) = (nil, true)
+        let reply = await model.card(for: need)
+        guard request == target, !Task.isCancelled else { return }
+        guard let new = reply else {
+            (drawn, failed) = (nil, true)
             return
         }
         if let card, !card.shows(new) { changed = true }
-        (card, cardAt) = (new, .now)
+        (drawn, cardAt) = ((target, new), .now)
     }
 
     private func allow(_ shown: ApprovalCard) {
+        guard let target = request else { return }
         signing = true
         Task {
             defer { signing = false }
+            guard request == target else { return }
             var card = shown
             // The computer takes a card for two minutes. A fresh one that says the same is as good.
             if Date.now.timeIntervalSince(cardAt) > 80 {
@@ -121,7 +137,9 @@ struct NeedCard: View {
                 guard let new = self.card, shown.shows(new) else { return }
                 card = new
             }
-            if await model.allow(need, card) { done?(true) } else if done != nil || model.needs.contains(where: { $0.id == need.id }) { await draw() }
+            guard request == target else { return }
+            if await model.allow(need, card) { done?(true) }
+            else if request == target { await draw() }
         }
     }
 }

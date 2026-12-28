@@ -52,6 +52,38 @@ final class CoreStoppedRecoveryTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(found.restoreCommand).contains("heron-before-upgrade.db'"))
     }
 
+    func testRestoreAndOpenFolderUseTheSameSpacedPath() throws {
+        let folder = "/Users/sam/Library/Application Support/Heron/backups"
+        let file = "\(folder)/heron-before-upgrade-from-v11-1.db"
+        let details = "Use `heron restore \"\(file)\"`."
+        let found = try XCTUnwrap(CoreStoppedRecovery.parse(details: details, defaultBackups: backups))
+        XCTAssertEqual(found.backupsFolder.path, folder)
+        XCTAssertEqual(found.restoreCommand, "heron restore '\(file)'")
+    }
+
+    func testDowngradeUsesOnlyTheNamedFormatInTheReportedBackupsFolder() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("Heron data \(UUID().uuidString)", isDirectory: true)
+        let folder = home.appendingPathComponent("backups", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let details = "\(home.path)/heron.db was last used by a newer version of Heron (data format 21; this version understands up to 11). Restore an older copy from \(folder.path) with `heron restore`."
+        func add(_ name: String, at time: TimeInterval) throws -> String {
+            let url = folder.appendingPathComponent(name)
+            try Data("fixture".utf8).write(to: url)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: time)], ofItemAtPath: url.path)
+            return "heron restore \(CoreStoppedRecovery.shellQuote(url.standardizedFileURL.resolvingSymlinksInPath().path))"
+        }
+        _ = try add("heron-before-upgrade-from-v21-1.db", at: 500)
+        _ = try add("heron-before-upgrade-from-v110-1.db", at: 600)
+        let mismatch = try XCTUnwrap(CoreStoppedRecovery.parse(details: details, defaultBackups: home))
+        XCTAssertEqual(mismatch.backupsFolder.path, folder.path)
+        XCTAssertNil(mismatch.restoreCommand)
+        let first = try add("heron-before-upgrade-from-v11-1.db", at: 100)
+        XCTAssertEqual(CoreStoppedRecovery.parse(details: details, defaultBackups: home)?.restoreCommand, first)
+        let second = try add("heron-pre-upgrade-v11-2.db", at: 200)
+        XCTAssertEqual(CoreStoppedRecovery.parse(details: details, defaultBackups: home)?.restoreCommand, second)
+    }
+
     func testAnEmptyOrMissingBackupsFolderProducesNoBogusCommandAndNoPlaceholder() throws {
         let missing = FileManager.default.temporaryDirectory.appendingPathComponent("heron-missing-\(UUID().uuidString)", isDirectory: true)
         let foundMissing = try XCTUnwrap(CoreStoppedRecovery.parse(details: "schema downgrade: restore with `heron restore <file>`.", defaultBackups: missing))

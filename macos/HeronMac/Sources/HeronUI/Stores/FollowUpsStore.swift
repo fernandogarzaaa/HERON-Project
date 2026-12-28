@@ -11,6 +11,8 @@ public final class FollowUpsStore {
     public private(set) var hasLoaded = false
     public private(set) var loadError: String?
     public private(set) var settingsError: String?
+    public private(set) var saving = false
+    @ObservationIgnored private var generation = 0
     /// What went wrong with the last thing asked of a row.
     public private(set) var problems: [String: String] = [:]
     public private(set) var busy: Set<String> = []
@@ -28,14 +30,22 @@ public final class FollowUpsStore {
         items.sorted { $0.isDue == $1.isDue ? $0.at < $1.at : $0.isDue }
     }
 
-    public func load() async {
+    public func load() async { _ = await refresh() }
+
+    private func refresh() async -> Bool {
+        generation += 1
+        let request = generation
         do {
-            list = try await client.followUpList()
+            let updated = try await client.followUpList()
+            guard request == generation else { return false }
+            list = updated
             loadError = nil
         } catch {
+            guard request == generation else { return false }
             loadError = describe(error)
         }
         hasLoaded = true
+        return loadError == nil
     }
 
     public func setMail(_ on: Bool) async { await save(.settings(mail: on, waitDays: nil)) }
@@ -44,8 +54,15 @@ public final class FollowUpsStore {
     public func forgetMail() async { await save(.forgetMail) }
 
     private func save(_ request: FollowUpRequest) async {
+        guard !saving else { return }
+        saving = true
+        defer { saving = false }
         do {
-            list = try await client.followUpList(request)
+            let saved = try await client.followUpList(request)
+            generation += 1
+            list = saved
+            hasLoaded = true
+            loadError = nil
             settingsError = nil
         } catch {
             settingsError = describe(error)
@@ -65,10 +82,7 @@ public final class FollowUpsStore {
      }
 
     public func writeNudge(_ item: FollowUp) async {
-        await ask(item) {
-            _ = try await self.client.followUps(.draft(item.id))
-            self.typed[item.id] = nil
-        }
+        await ask(item, writing: true) { _ = try await self.client.followUps(.draft(item.id)) }
     }
 
     /// Starts on one of the owner's own promises. Gives back the conversation.
@@ -79,15 +93,19 @@ public final class FollowUpsStore {
     }
 
     /// One thing at a time for each row.
-    private func ask(_ item: FollowUp, _ body: @MainActor () async throws -> Void) async {
+    private func ask(_ item: FollowUp, writing: Bool = false, _ body: @MainActor () async throws -> Void) async {
         guard busy.insert(item.id).inserted else { return }
         defer { busy.remove(item.id) }
+        let before = typed[item.id]
         do {
             try await body()
             problems[item.id] = nil
         } catch {
             problems[item.id] = describe(error)
         }
-        await load()
+        let refreshed = await refresh()
+        if writing, refreshed, problems[item.id] == nil, typed[item.id] == before {
+            typed[item.id] = nil
+        }
     }
 }

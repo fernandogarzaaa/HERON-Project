@@ -60,6 +60,44 @@ final class ScreenStoreTests: XCTestCase {
         }
     }
 
+    func testReturnWhileSendingPostsOnceAndKeepsTheNewDraft() async throws {
+        let client = try await makeClient()
+        let chat = ChatStore(client: client)
+        let before = try await client.sessions(includeScheduled: false)
+        chat.composer = "Original question"
+        client.runBeforeSendReturns { [weak client] _ in
+            client?.runBeforeSendReturns(nil)
+            await MainActor.run { XCTAssertFalse(chat.canSend) }
+            await chat.send()
+            await MainActor.run { chat.composer = "Next question" }
+        }
+        await chat.send()
+        let after = try await client.sessions(includeScheduled: false)
+        XCTAssertEqual(after.count, before.count + 1)
+        XCTAssertEqual(chat.composer, "Next question")
+        XCTAssertFalse(chat.isHoldingEvents)
+    }
+
+    func testLateSendDoesNotReopenAnEarlierConversation() async throws {
+        let client = try await makeClient()
+        let chat = ChatStore(client: client)
+        chat.composer = "First conversation"
+        client.runBeforeSendReturns { [weak client] _ in
+            client?.runBeforeSendReturns(nil)
+            await MainActor.run {
+                chat.startNewConversation()
+                chat.composer = "Second conversation"
+            }
+        }
+        await chat.send()
+        XCTAssertNil(chat.currentSessionID)
+        XCTAssertNil(chat.currentRunID)
+        XCTAssertTrue(chat.messages.isEmpty)
+        XCTAssertEqual(chat.composer, "Second conversation")
+        XCTAssertTrue(chat.canSend)
+        XCTAssertFalse(chat.isHoldingEvents)
+    }
+
     func testEventsThatArriveBeforeSendReturnsBuildTheNewReply() async throws {
         let client = try await makeClient()
         let chat = ChatStore(client: client, now: { self.now })

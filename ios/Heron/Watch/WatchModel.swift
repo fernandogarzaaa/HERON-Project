@@ -21,10 +21,17 @@ final class WatchModel: NSObject, WCSessionDelegate {
     }
 
     /// Have the iPhone app show this question first. Answering stays there.
-    func show(_ need: String) {
-        let packed = GlanceWire.pack(.show(need))
-        guard WCSession.default.isReachable else { return Self.later(packed) }
-        WCSession.default.sendMessage(packed, replyHandler: nil) { _ in Self.later(GlanceWire.pack(.show(need))) }
+    func show(_ ask: Glance.Ask, from computer: String?) -> Bool {
+        guard let glance, glance.computer == computer, glance.news() != .old, glance.asks.contains(ask) else { return false }
+        let message = GlanceWire.Message.question(.init(need: ask.id, computer: glance.computer))
+        if WCSession.default.isReachable {
+            WCSession.default.sendMessage(GlanceWire.pack(message), replyHandler: nil) { _ in
+                Self.later(GlanceWire.pack(message))
+            }
+        } else {
+            Self.later(GlanceWire.pack(message))
+        }
+        return true
     }
 
     private nonisolated static func later(_ packed: [String: Any]) { WCSession.default.transferUserInfo(packed) }

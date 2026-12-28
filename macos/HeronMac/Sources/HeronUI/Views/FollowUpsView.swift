@@ -15,7 +15,7 @@ struct FollowUpsView: View {
                 Text("Who owes you an answer, and what you said you would do. Heron finds these in the calls your agents join and, if you turn it on, in your mail. It never sends anything itself.")
                     .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
                 SectionLabel("Waiting on others")
-                if store.theirs.isEmpty { nothing("Nobody owes you anything Heron knows of.") }
+                if store.theirs.isEmpty { nothing("No outstanding replies.") }
                 ForEach(store.theirs) { FollowUpCard(model: model, store: store, item: $0) }
                 SectionLabel("You promised")
                 if store.mine.isEmpty {
@@ -63,6 +63,7 @@ struct FollowUpsView: View {
             }
             if let error = store.settingsError { Text(error).font(HeronFont.callout).foregroundStyle(theme.danger) }
         }
+        .disabled(store.saving)
         .frame(maxWidth: .infinity, alignment: .leading).heronCard()
     }
 
@@ -71,7 +72,7 @@ struct FollowUpsView: View {
         if !list.canReadMail { return "Connect Google, Microsoft or a mailbox in Settings › Connections first. The Mac's Mail app shares its inbox only, so it can't help here yet." }
         if !list.mail { return nil }
         if !list.note.isEmpty { return list.note }
-        guard list.lookedAt > 0 else { return "Heron looks for the first time within a few minutes." }
+        guard list.lookedAt > 0 else { return "The first mail check starts within a few minutes." }
         return "Last looked \(moment(list.lookedAt))."
     }
 }

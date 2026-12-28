@@ -189,7 +189,9 @@ struct LookEditor: View {
         VStack(alignment: .leading, spacing: 14) {
             PanelHead(model.name(of: agent), done == 1 ? "1 job finished" : "\(done) jobs finished")
             DescribeBox(hint: "Describe a new look", label: "Make this look") { words in
-                guard let made = await model.describe(words, agent: agent, from: look) else { return nil }
+                let start = look
+                guard let made = await model.describe(words, agent: agent, from: start),
+                      look == start, model.look(of: agent) == saved else { return nil }
                 wear(made.look)
                 return made.note ?? ""
             }
@@ -200,6 +202,8 @@ struct LookEditor: View {
                 Button("Keep it") { keep(look) }.buttonStyle(WideButton()).disabled(look == saved)
             }
         }
+        .onChange(of: saved) { _, now in wear(now) }
+        .onChange(of: model.visitSelection) { wear(model.look(of: agent)) }
     }
 
     @ViewBuilder

@@ -1,5 +1,5 @@
 import XCTest
-import HeronInspector
+@testable import HeronInspector
 @testable import HeronCore
 @testable import HeronUI
 
@@ -103,6 +103,85 @@ final class DebuggerStoreTests: XCTestCase {
         XCTAssertEqual(store.evalDiff?.improvements.map(\.itemId), ["b"])
     }
 
+    func testRefreshKeepsTheSameLabelEditorMountedUntilItsReply() async throws {
+        let held = PendingDebugger()
+        let store = DebuggerStore { request in
+            if case .eval = request { return try await held.fetch(request) }
+            return try FakeDebugger.handle(request)
+        }
+        let open = Task { await store.selectEval("eval-cand") }
+        let first = await held.next()
+        first.succeed()
+        await open.value
+        let before = try XCTUnwrap(store.selectedEval)
+        XCTAssertEqual(before.results.first?.itemId, "a")
+
+        let refresh = Task { await store.refresh() }
+        let reply = await held.next()
+        XCTAssertEqual(store.evalState, .loading)
+        XCTAssertEqual(store.selectedEval, before, "Removing the selected eval discards the unsaved label editor.")
+        reply.succeed()
+        await refresh.value
+        XCTAssertEqual(store.selectedEval, before)
+
+        let retry = Task { await store.refresh() }
+        let error = await held.next()
+        error.reply.resume(throwing: CoreError.notFound)
+        await retry.value
+        XCTAssertNil(store.selectedEval)
+        XCTAssertNotNil(store.evalState.error)
+    }
+
+    func testSuccessfulRefreshDropsOnlyAMissingStatusAndPreservesSearch() async throws {
+        let held = PendingDebugger()
+        let store = DebuggerStore { request in
+            if case .listRuns = request { return try await held.fetch(request) }
+            return try FakeDebugger.handle(request)
+        }
+        let initial = Task { await store.load() }
+        let first = await held.next()
+        first.succeed()
+        await initial.value
+        store.statusFilter = "done"
+        store.search = "absent"
+
+        let same = Task { await store.refresh() }
+        let unchanged = await held.next()
+        unchanged.succeed()
+        await same.value
+        XCTAssertTrue(store.filteredRuns.isEmpty)
+        XCTAssertEqual(store.statusFilter, "done")
+
+        let failure = Task { await store.refresh() }
+        let failed = await held.next()
+        failed.reply.resume(throwing: CoreError.notFound)
+        await failure.value
+        XCTAssertEqual(store.statusFilter, "done")
+        XCTAssertEqual(store.search, "absent")
+
+        let old = Task { await store.refresh() }
+        let stale = await held.next()
+        let latest = Task { await store.refresh() }
+        let current = await held.next()
+        current.succeed()
+        await latest.value
+        stale.reply.resume(returning: Data(#"{"runs":[]}"#.utf8))
+        await old.value
+        XCTAssertEqual(store.statusFilter, "done")
+
+        store.search = "note"
+        let original = try FakeDebugger.handle(.listRuns)
+        let changed = String(decoding: original, as: UTF8.self).replacingOccurrences(of: "done", with: "error")
+        let reload = Task { await store.refresh() }
+        let changedReply = await held.next()
+        changedReply.reply.resume(returning: Data(changed.utf8))
+        await reload.value
+        XCTAssertEqual(store.runStatuses, ["error"])
+        XCTAssertEqual(store.statusFilter, "")
+        XCTAssertEqual(store.search, "note")
+        XCTAssertEqual(store.filteredRuns.map(\.id), ["turn:dbg"])
+    }
+
     func testSearchAndStatusFilterKeepUnmatchedRunsOut() async {
         let store = DebuggerStore(fetch: { @Sendable request in try FakeDebugger.handle(request) })
         await store.load()
@@ -133,6 +212,115 @@ final class DebuggerStoreTests: XCTestCase {
         await store.selectEval("eval-base")
         XCTAssertNil(store.evalReplay)
         XCTAssertNil(store.evalDiff)
+    }
+
+    func testPendingLabelsFollowOnlyUnchangedItemsInTheSameEval() async throws {
+        let held = PendingDebugger()
+        let store = DebuggerStore { request in
+            if case .eval = request { return try await held.fetch(request) }
+            return try FakeDebugger.handle(request)
+        }
+        func reload(_ run: DebuggerEvalRun) async throws {
+            let bytes = try JSONEncoder().encode(run)
+            let task = Task { await store.selectEval(run.id) }
+            let reply = await held.next()
+            reply.reply.resume(returning: bytes)
+            await task.value
+            XCTAssertEqual(store.selectedEval, run)
+        }
+        var run = try DebuggerWire.eval(FakeDebugger.handle(.eval("eval-cand")))
+        let a = try XCTUnwrap(run.results.first)
+        var b = a
+        b.itemId = "b"
+        var skipped = a
+        skipped.itemId = "unscored"
+        skipped.error = "No score"
+        run.results = [a, b, skipped]
+        try await reload(run)
+        store.setSavedLabel(true, at: 0, in: run)
+        store.setSavedLabel(false, at: 1, in: run)
+        store.setSavedLabel(true, at: 2, in: run)
+        XCTAssertEqual(store.savedLabels(for: run), [0: true, 1: false])
+        XCTAssertTrue(store.calibrationInput.isEmpty)
+
+        let same = Task { await store.refresh() }
+        let pending = await held.next()
+        XCTAssertEqual(store.savedLabels(for: run), [0: true, 1: false])
+        pending.reply.resume(returning: try JSONEncoder().encode(run))
+        await same.value
+        XCTAssertEqual(store.savedLabels(for: run), [0: true, 1: false])
+
+        let stale = run
+        run.results = [b, a, skipped]
+        try await reload(run)
+        store.setSavedLabel(false, at: 1, in: stale)
+        XCTAssertEqual(store.savedLabels(for: run), [0: false, 1: true])
+        run.results[0].passed.toggle()
+        try await reload(run)
+        XCTAssertEqual(store.savedLabels(for: run), [1: true])
+        run.results[1].scores[0].reason = "Another result"
+        try await reload(run)
+        XCTAssertTrue(store.savedLabels(for: run).isEmpty)
+
+        store.setSavedLabel(false, at: 0, in: run)
+        store.setSavedLabel(nil, at: 0, in: run)
+        XCTAssertTrue(store.savedLabels(for: run).isEmpty)
+        store.setSavedLabel(true, at: 0, in: run)
+        run.results.append(run.results[0])
+        try await reload(run)
+        XCTAssertTrue(store.savedLabels(for: run).isEmpty)
+        store.setSavedLabel(true, at: 1, in: run)
+        run.started += 10
+        run.ended += 10
+        try await reload(run)
+        XCTAssertTrue(store.savedLabels(for: run).isEmpty)
+    }
+
+    func testPendingLabelsCannotReturnAfterChangingEvalOrComputer() async throws {
+        let held = PendingDebugger()
+        let old = DebuggerStore { request in
+            if case .eval("eval-cand") = request { return try await held.fetch(request) }
+            return try FakeDebugger.handle(request)
+        }
+        func open() async {
+            let task = Task { await old.selectEval("eval-cand") }
+            let reply = await held.next()
+            reply.succeed()
+            await task.value
+        }
+        await open()
+        let run = try XCTUnwrap(old.selectedEval)
+        old.setSavedLabel(false, at: 0, in: run)
+        let refresh = Task { await old.refresh() }
+        let beforeSwitch = await held.next()
+        await old.selectEval("eval-base")
+        old.setSavedLabel(true, at: 0, in: run)
+        beforeSwitch.succeed()
+        await refresh.value
+        await open()
+        XCTAssertTrue(old.savedLabels(for: run).isEmpty)
+
+        old.setSavedLabel(true, at: 0, in: run)
+        let failed = Task { await old.refresh() }
+        let failure = await held.next()
+        failure.reply.resume(throwing: CoreError.notFound)
+        await failed.value
+        XCTAssertNil(old.selectedEval)
+        XCTAssertTrue(old.savedLabels(for: run).isEmpty)
+        await open()
+        XCTAssertEqual(old.savedLabels(for: run), [0: true])
+
+        let pending = Task { await old.refresh() }
+        let late = await held.next()
+        old.invalidate()
+        let current = DebuggerStore { try FakeDebugger.handle($0) }
+        await current.selectEval("eval-cand")
+        XCTAssertEqual(current.selectedEval, run)
+        late.succeed()
+        await pending.value
+        old.setSavedLabel(true, at: 0, in: run)
+        XCTAssertTrue(old.savedLabels(for: run).isEmpty)
+        XCTAssertTrue(current.savedLabels(for: run).isEmpty)
     }
 
     func testCalibrationAcceptsAnArrayOrEnvelopeAndExportsOnlyReportFields() async throws {

@@ -47,6 +47,15 @@ final class MainBotNameTests: XCTestCase {
         XCTAssertNotEqual(model.name(of: "heron"), "Heron")
     }
 
+    func testPageNoticesFollowARenameAndKeepTheApprovalReminder() {
+        let model = PhoneModel(vault: MemoryVault(), settings: UserDefaults(suiteName: "heron-pages-\(UUID().uuidString)")!)
+        model.rememberMainBot("Pip")
+        XCTAssertEqual(model.pageNotice(.change), "Pip is on it. The page changes here when it's done.")
+        model.rememberMainBot("Mochi")
+        XCTAssertEqual(model.pageNotice(.change), "Mochi is on it. The page changes here when it's done.")
+        XCTAssertEqual(model.pageNotice(.schedule), "Mochi is setting it up. It asks you before it starts.")
+    }
+
     func testSettingsKeepTheChosenNameBeforeTheOfficeListArrives() async throws {
         let model = PhoneModel(vault: MemoryVault(), settings: UserDefaults(suiteName: "heron-bot-\(UUID().uuidString)")!)
         model.choose(PhoneModel.demoID)

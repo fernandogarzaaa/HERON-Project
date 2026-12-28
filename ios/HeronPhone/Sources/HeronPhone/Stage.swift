@@ -8,7 +8,11 @@ import UIKit
 @MainActor
 @Observable
 public final class Stage {
-    public static let shared = Stage(model: PhoneModel())
+    public static let shared: Stage = {
+        let model = PhoneModel()
+        model.focus = .shared
+        return Stage(model: model)
+    }()
 
     public enum Screen: Sendable { case phone, car }
 
@@ -16,6 +20,7 @@ public final class Stage {
     let call: PhoneCall
     /// Whom the owner asked to call from outside the app, such as with the Action button, until the phone's screen takes it.
     public var wanted: String?
+    var wantsChat = false
     let cards = CardKeeper()
     /// Where the owner sees the app right now.
     private(set) var screens: Set<Screen> = []
@@ -44,10 +49,10 @@ public final class Stage {
     }
 
     func show(_ screen: Screen) {
-        screens.insert(screen)
+        let appeared = screens.insert(screen).inserted
         call.isInCar = screens.contains(.car)
         call.isOutOfSight = false
-        model.resume()
+        model.resume(foreground: appeared && screen == .phone)
         if screen == .phone { cards.opened(model) }
     }
 

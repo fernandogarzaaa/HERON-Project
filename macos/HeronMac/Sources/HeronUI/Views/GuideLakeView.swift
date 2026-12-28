@@ -22,6 +22,7 @@ struct GuideLakeView: View {
     let look: AgentLook
     /// How much of the right side the panel covers.
     let covered: CGFloat
+    var agentName = "Heron"
     @Environment(\.heronTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.heronSnapshotMode) private var snapshotMode
@@ -53,7 +54,7 @@ struct GuideLakeView: View {
                         .position(x: min(feet.x + side * 0.36, free - 34), y: feet.y - side * 0.4)
                 }
                 if !scene.line.isEmpty {
-                    SpeechBubble(text: scene.line)
+                    SpeechBubble(text: scene.line, agentName: agentName)
                         .frame(maxWidth: min(300, free - 24))
                         .position(x: feet.x, y: max(44, feet.y - side * 1.0))
                         .id(scene.line)
@@ -96,6 +97,7 @@ struct GuideHeron: View {
 /// What Heron says, over its head.
 private struct SpeechBubble: View {
     let text: String
+    let agentName: String
     @Environment(\.heronTheme) private var theme
 
     var body: some View {
@@ -104,7 +106,7 @@ private struct SpeechBubble: View {
             .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
             .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(theme.window))
-            .accessibilityLabel("Heron says: \(text)")
+            .accessibilityLabel("\(agentName) says: \(text)")
     }
 }
 

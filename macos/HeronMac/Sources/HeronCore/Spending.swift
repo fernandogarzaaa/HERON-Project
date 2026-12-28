@@ -8,6 +8,8 @@ public struct Spending: Sendable, Equatable, Decodable {
         public var name: String
         /// Spent this month.
         public var month: Double
+        public var unpricedCalls: Int?
+        public var monthEstimate: String { Spending.estimate(month, unpricedCalls) }
         /// Per month. nil is no limit.
         public var limit: Double?
 
@@ -33,6 +35,7 @@ public struct Spending: Sendable, Equatable, Decodable {
     }
 
     public var today: Double
+    public var todayUnpricedCalls: Int?
     public var month: Double
     public var dayLimit: Double?
     public var monthLimit: Double?
@@ -56,6 +59,15 @@ public struct Spending: Sendable, Equatable, Decodable {
         self.unpricedCalls = unpricedCalls
         self.ownPrices = ownPrices
         self.pricesRead = pricesRead
+    }
+
+    public var todayEstimate: String { Self.estimate(today, todayUnpricedCalls) }
+    public var monthEstimate: String { Self.estimate(month, unpricedCalls) }
+
+    private static func estimate(_ amount: Double, _ missing: Int?) -> String {
+        guard let missing else { return dollars(amount) + " (priced only)" }
+        guard missing > 0 else { return dollars(amount) }
+        return amount == 0 ? "Cost unknown" : "\(dollars(amount)) (partial)"
     }
 
     /// "$4.20", or "under $0.01" for a little.

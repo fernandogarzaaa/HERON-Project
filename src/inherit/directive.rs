@@ -10,7 +10,7 @@ const BUILT_IN: &str = include_str!("directive.toml");
 pub const OVERRIDE_FILE: &str = "session_sources.toml";
 
 /// How a session file is read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Format {
     Codex,
     Claude,
@@ -126,6 +126,10 @@ pub fn load(heron_home: &Path) -> Result<Vec<Source>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e).with_context(|| format!("reading {OVERRIDE_FILE}")),
     };
+    // A new built-in reader must not make an isolated test discover the owner's sessions.
+    if crate::test_isolation::isolation_enabled() {
+        return resolve(changes.as_deref(), &heron_home.join("test-sources"), |_| None);
+    }
     let user_home = dirs::home_dir().context("no home folder")?;
     resolve(changes.as_deref(), &user_home, |name| std::env::var(name).ok())
 }

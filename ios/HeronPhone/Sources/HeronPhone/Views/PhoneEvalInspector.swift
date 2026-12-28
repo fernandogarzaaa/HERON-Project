@@ -66,6 +66,9 @@ struct PhoneEvalInspector: View {
                 if let error = store.evalDiffState.error { Text(error).foregroundStyle(Look.danger) }
                 if let diff = store.evalDiff {
                     Text("\(diff.regressions.count) regressions · \(diff.improvements.count) improvements · \(diff.unchanged) unchanged")
+                    ForEach(diff.coverageNotes, id: \.self) { note in
+                        Text(verbatim: note).font(.footnote).foregroundStyle(Look.ink2)
+                    }
                     ForEach(Array(diff.regressions.enumerated()), id: \.offset) { _, item in
                         Text("Now failing · \(item.itemId)").foregroundStyle(Look.danger)
                     }
@@ -84,7 +87,7 @@ private struct EvalResult: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(item.itemId).font(.headline)
-            Text("\(item.error != nil ? "Error" : item.passed ? "Passed" : "Failed") · \(item.latencyMs) ms")
+            Text("\(item.error != nil ? "Error" : item.passed ? "Passed" : "Failed") · \(item.latencyText)")
                 .foregroundStyle(item.passed && item.error == nil ? Look.ok : Look.danger)
             ForEach(Array(item.scores.enumerated()), id: \.offset) { _, score in
                 Text("\(score.name) · \(score.value.formatted()) · \(score.passed ? "Passed" : "Failed")")

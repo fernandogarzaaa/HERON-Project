@@ -1,7 +1,68 @@
+import HeronPlaces
+
+enum PhoneOffice: Equatable {
+    case conversation, ask(String), jobs, briefing(String), note(String)
+
+    @MainActor
+    static func run(_ action: OfficePropAction, model: PhoneModel, focus: PhoneFocus) async -> Self {
+        let selection = model.visitSelection
+        switch action {
+        case .newChat, .quickAsk:
+            guard await model.startOfficeChat() else { return .note("Wait for your message to send.") }
+            return .conversation
+        case .inbox:
+            guard model.status == .awake, await model.loadNeeds(), model.status == .awake,
+                  selection == model.visitSelection else {
+                return .note("Couldn’t check your inbox. Try again when your computer is connected.")
+            }
+            if model.needs.isEmpty, model.jobs == nil { return .note("Nothing needs your answer.") }
+            guard model.needs.count == 1, let need = model.needs.first else { return .jobs }
+            if case .job = need.kind { return .jobs }
+            return .ask(model.asker(need)?.id ?? "heron")
+        case .schedules:
+            return .jobs
+        case .morningBriefing:
+            guard let words = await model.freshBriefing(), selection == model.visitSelection else {
+                return .note("Couldn’t get your briefing. Try again when your computer is connected.")
+            }
+            focus.publish(briefing: "Morning briefing", waiting: model.focusWaiting)
+            return .briefing(words)
+        case .focusTimer, .takeBreak:
+            if action == .takeBreak {
+                focus.takeBreak()
+            } else {
+                switch focus.session.phase {
+                case .idle, .finished: focus.start()
+                case .focusing, .breakTime: focus.pause()
+                case .paused: focus.resume()
+                }
+            }
+            focus.publish(waiting: model.focusWaiting)
+            let session = focus.session
+            switch session.phase {
+            case .focusing: return .note("Focus with me. \(session.clock)")
+            case .breakTime: return .note("Break. \(session.clock)")
+            case .paused: return .note("Paused. \(session.clock)")
+            case .idle, .finished: return .note("Focus finished.")
+            }
+        }
+    }
+}
+
+extension PhoneFocus {
+    var toggleLabel: String {
+        switch session.phase {
+        case .idle, .finished: "Start focus"
+        case .focusing: "Pause focus"
+        case .breakTime: "Pause break"
+        case .paused: session.pausedFrom == .breakTime ? "Resume break" : "Resume focus"
+        }
+    }
+}
+
 #if os(iOS)
 import HeronAvatar
 import HeronGlance
-import HeronPlaces
 import QuartzCore
 import SwiftUI
 
@@ -30,19 +91,18 @@ struct LakeHome: View {
     /// A place or a look that is only tried, until it is kept or the panel goes.
     @State private var tried: HeronPlace?
     @State private var fitting: Dressed?
-    @State private var visitPlace = VisitPlace.lake
-    @State private var triedVisit: VisitPlace?
-    @State private var wardrobe = StageWardrobe()
-    @State private var triedWardrobe: StageWardrobe?
-    @State private var care = VisitCare()
-    @State private var feedTick = 0
-    @State private var lastTreat: VisitTreat?
+    @State private var triedVisit: VisitDraft<VisitPlace>?
+    @State private var triedWardrobe: VisitDraft<StageWardrobe>?
+    @State private var savingOutfit: UUID?
+    @State private var checkingNotice = false
+    @State private var snack: (tick: Int, treat: VisitTreat)?
     /// Who is picked for a new team, and the name of the bot in a team's chat that the next message is for.
     @State private var picked: [String] = []
     @State private var called: String?
-    @State private var words = ""
+    @State private var drafts = PhoneDrafts()
     @State private var said: (text: String, by: String)?
     @State private var hushes: Task<Void, Never>?
+    @State private var officeTask: Task<Void, Never>?
     @State private var size = CGSize.zero
     /// Where the part at the bottom begins. It moves with every frame of an animation, so it is kept where SwiftUI doesn't
     /// watch: the whole screen would be worked out again each time.
@@ -63,16 +123,31 @@ struct LakeHome: View {
     private struct Dressed: Equatable { var id: String, look: AgentLook }
 
     private var place: HeronPlace { tried ?? model.place }
-    private var shownVisit: VisitPlace { triedVisit ?? visitPlace }
+    private var shownVisit: VisitPlace {
+        let selected = triedVisit?.preview(on: model.visitSelection, saved: model.visitRecord.visit) ?? model.visitRecord.visit
+        return Self.stage(selected, caller: inCall ? call.agent : nil, mainBody: shownWardrobe.look.body, panel: panel)
+    }
+
+    static func stage(_ visit: VisitPlace, caller: String?, mainBody: String, panel: Panel?) -> VisitPlace {
+        if let caller {
+            return caller == "heron" && mainBody == "heron" ? visit : .lake
+        }
+        if case .outfits = panel { return .lake }
+        return visit
+    }
     private var shownWardrobe: StageWardrobe {
-        var next = triedWardrobe ?? wardrobe
+        var next = triedWardrobe?.preview(on: model.visitSelection, saved: model.visitWardrobe) ?? model.visitWardrobe
         if let fitting, fitting.id == "heron" { next.look = fitting.look }
         return StageWardrobe.clean(next)
     }
     /// The hour the place shows: the real one, unless the owner chose another.
     private var hour: LakeSky { LakeSky(rawValue: place.hour) ?? sky }
     private var isDark: Bool { hour.isDark || PlaceBook.shared.scenes[place.scene]?.dark == true }
-    private func look(of id: String) -> AgentLook { fitting?.id == id ? fitting?.look ?? model.look(of: id) : model.look(of: id) }
+    private func look(of id: String) -> AgentLook {
+        if id == "heron" { return shownWardrobe.look }
+        if let fitting, fitting.id == id { return fitting.look }
+        return model.look(of: id)
+    }
 
     /// The panel has a box for words of its own.
     private var isMaking: Bool {
@@ -128,6 +203,11 @@ struct LakeHome: View {
     private var lakeLife: some View {
         lakeLook
             .onAppear(perform: open)
+            .onDisappear(perform: stopOffice)
+            .onChange(of: model.usesVoices || call.isConnecting) { _, busy in if busy { stopOffice() } }
+            .task(id: model.noticeWindow) { [window = model.noticeWindow] in
+                if let window { await model.checkNotice(window) }
+            }
             .task { await warmPanel() }
             .task { await followHour() }
             .task(id: call.isOn) { await followSpeech() }
@@ -137,23 +217,37 @@ struct LakeHome: View {
         lakeLife
             .onChange(of: shown) { sync() }
             .onChange(of: panel) { old, _ in closePanel(old) }
-            .onChange(of: shownVisit) { sync() }
+            .onChange(of: shownVisit) {
+                if !shownVisit.usesReality { snack = nil }
+                sync()
+            }
             .onChange(of: shownWardrobe) { sync() }
-            .onChange(of: model.visitRecord) { _, record in applyVisit(record) }
-            .onChange(of: model.looks) { _, _ in wardrobe.look = model.look(of: "heron") }
+            .onChange(of: model.visitRecord.visit) { triedVisit = nil }
+            .onChange(of: model.visitWardrobe) { triedWardrobe = nil }
+            .onChange(of: model.visitFeedTick) {
+                if shownVisit.usesReality, let treat = VisitTreat(rawValue: model.visitRecord.favoriteTreat) {
+                    snack = (model.visitFeedTick, treat)
+                }
+            }
             .onChange(of: typing) { typingChanged() }
             .onChange(of: page) { pageChanged() }
     }
 
     private var lakeCallChanges: some View {
         lakeVisitChanges
-            .onChange(of: inCall) { aim(); sync(); next() }
+            .onChange(of: inCall) { sync(); aim(); next() }
             .onChange(of: call.isOn) { _, on in callChanged(on) }
             .onChange(of: call.note) { _, note in callNoteChanged(note) }
-            .onChange(of: call.agent) { aim() }
+            .onChange(of: call.agent) { sync(); aim() }
             .onChange(of: model.catches, initial: true) { next() }
             .onChange(of: model.needs) { checkPanel() }
-            .onChange(of: model.chosen) { computerChanged() }
+            .onChange(of: model.visitSelection) { computerChanged() }
+            .onChange(of: model.status) {
+                if case .notPaired = model.status {
+                    if page == .conversation { page = nil }
+                    computerChanged()
+                }
+            }
     }
 
     private var lakeTalkChanges: some View {
@@ -169,7 +263,7 @@ struct LakeHome: View {
             .sheet(item: $page) { page in
                 pageSheet(page)
                     .safeAreaInset(edge: .top, spacing: 0) {
-                        if UnrestrictedNotice.isVisible(model.unrestricted) { unrestrictedBanner }
+                        if model.showsNotice { unrestrictedBanner }
                     }
             }
     }
@@ -192,18 +286,24 @@ struct LakeHome: View {
     }
 
     private var lakeStage: some View {
-        LakeStage(world: world, sky: hour, place: place, still: still, tapped: tapped)
-            .opacity(shownVisit.usesReality ? 0 : 1)
-            .allowsHitTesting(!shownVisit.usesReality)
+        LakeStage(world: world, sky: hour, place: place, still: still, visit: shownVisit, tapped: tapped)
             .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0; aim() }
     }
 
     @ViewBuilder private var visitStage: some View {
         if shownVisit.usesReality {
-            RealityVisitStage(visit: shownVisit, wardrobe: shownWardrobe, night: isDark, still: still, typing: typing, sheet: panel != nil, feedTick: feedTick, treat: lastTreat,
+            RealityVisitStage(visit: shownVisit, wardrobe: shownWardrobe, night: isDark, still: still, typing: typing, sheet: panel != nil, feedTick: snack?.tick ?? 0, treat: snack?.treat,
                               weather: model.lakeWeather ?? (place.air == "rain" ? "rain" : place.air == "snow" ? "snow" : nil),
                               speechLevel: { visitSpeechLevel }, tapped: { tapped(nil) }, onProp: runOfficeProp)
                 .ignoresSafeArea()
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(shownVisit.title)
+                .accessibilityHidden(shownVisit.kind != .office || inCall)
+                .accessibilityActions {
+                    Button("New chat") { runOfficeProp(.newChat) }
+                    Button("Inbox") { runOfficeProp(.inbox) }
+                    Button("Schedules") { runOfficeProp(.schedules) }
+                }
                 .transition(.opacity)
         }
     }
@@ -216,32 +316,50 @@ struct LakeHome: View {
             foot
             VStack(spacing: 8) {
                 hud
-                if UnrestrictedNotice.isVisible(model.unrestricted) { unrestrictedBanner }
+                if model.showsNotice { unrestrictedBanner }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         } else {
             VStack(spacing: 8) {
-                if UnrestrictedNotice.isVisible(model.unrestricted) { unrestrictedBanner }
+                if model.showsNotice { unrestrictedBanner }
                 CallView(call: call, needs: model.needs(of: call.agent).count) { openAsk(call.agent) }
             }
         }
     }
 
-    private var unrestrictedBanner: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "exclamationmark.shield.fill").foregroundStyle(Look.danger)
-            Text(UnrestrictedNotice.text(until: model.unrestrictedUntil)).font(.subheadline.weight(.semibold)).foregroundStyle(Look.ink).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
-            Button("Settings") { page = .settings }.font(.subheadline.weight(.semibold))
+    @ViewBuilder private var unrestrictedBanner: some View {
+        if model.noticeUnavailable {
+            notice(UnrestrictedNotice.unavailable(wasOn: model.unrestricted), action: checkingNotice ? "Checking…" : "Try again") {
+                checkingNotice = true
+                Task {
+                    await model.refreshNotice()
+                    checkingNotice = false
+                }
+            }
+            .disabled(checkingNotice)
+        } else if let end = model.unrestrictedUntil {
+            TimelineView(.everyMinute) { tick in
+                notice(UnrestrictedNotice.text(until: end, now: tick.date), action: "Settings") { page = .settings }
+            }
+        } else {
+            notice(UnrestrictedNotice.text(), action: "Settings") { page = .settings }
         }
-        .padding(.horizontal, 12).padding(.vertical, 10)
-        .background(Look.dangerSoft, in: .rect(cornerRadius: 14))
+    }
+
+    private func notice(_ words: String, action: String, tap: @escaping () -> Void) -> some View {
+        Button(action: tap) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "exclamationmark.shield.fill").foregroundStyle(Look.danger).accessibilityHidden(true)
+                Text(words).foregroundStyle(Look.ink).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Text(action).foregroundStyle(Look.accent)
+            }
+            .font(.subheadline.weight(.semibold))
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            .background(Look.dangerSoft, in: .rect(cornerRadius: 14))
+        }
+        .buttonStyle(.plain)
         .padding(.horizontal, 8)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(UnrestrictedNotice.text(until: model.unrestrictedUntil))
-        .accessibilityHint("Opens settings")
-        .accessibilityAddTraits(.isButton)
-        .onTapGesture { page = .settings }
     }
 
     @ViewBuilder private var flightOverlay: some View {
@@ -281,14 +399,17 @@ struct LakeHome: View {
     }
 
     private func closePanel(_ old: Panel?) {
-        if old == .travel {
-            visitPlace = VisitTravel.kept(saved: visitPlace, tried: triedVisit)
-            persistVisit()
+        if old == .travel, let draft = triedVisit {
+            Task {
+                guard let next = draft.preview(on: model.visitSelection, saved: model.visitRecord.visit) else { return }
+                if await model.travel(to: next) { Buzz.joy() }
+            }
         }
+        if old == .dressUp { savingOutfit = nil }
         (tried, fitting, called, picked, triedVisit, triedWardrobe) = (nil, nil, nil, [], nil, nil)
         // What was said on the lake stays behind when it changes.
         if team != nil { said = nil }
-        aim(); sync(); next()
+        sync(); aim(); next()
     }
 
     private func typingChanged() {
@@ -304,6 +425,7 @@ struct LakeHome: View {
 
     private func callChanged(_ on: Bool) {
         Buzz.tap()
+        if on { stopOffice() }
         if !on, let note = call.note { model.problem = note }
     }
 
@@ -313,41 +435,26 @@ struct LakeHome: View {
     }
 
     private func computerChanged() {
-        (panel, said) = (nil, nil)
-        if let id = model.chosen {
-            visitPlace = VisitStore.loadVisit(computer: id, settings: AppGroup.settings)
-            wardrobe = VisitStore.loadWardrobe(computer: id, settings: AppGroup.settings)
-            care = VisitStore.loadCare(computer: id, settings: AppGroup.settings)
-        }
-        Task { await pullVisit() }
+        stopOffice()
+        drafts = PhoneDrafts()
+        foreign = nil
+        (panel, said, fitting, triedVisit, triedWardrobe, savingOutfit, snack) = (nil, nil, nil, nil, nil, nil, nil)
     }
 
-    private func persistVisit() {
-        guard let id = model.chosen else { return }
-        let record = VisitRecord(visit: visitPlace, finish: wardrobe.finish, care: care)
-        VisitStore.saveVisit(visitPlace, computer: id, settings: AppGroup.settings)
-        VisitStore.saveWardrobe(wardrobe, computer: id, settings: AppGroup.settings)
-        VisitStore.saveCare(care, computer: id, settings: AppGroup.settings)
+    private func keepOutfit(_ outfit: StageWardrobe) {
+        guard panel == .dressUp, savingOutfit == nil else { return }
+        let selection = model.visitSelection, original = model.visitWardrobe, save = UUID()
+        guard outfit == shownWardrobe else { return }
+        savingOutfit = save
         Task {
-            if await !model.keepVisit(record) { return }
-            visitPlace = model.visitRecord.visit
-            wardrobe.finish = model.visitRecord.finish
-            care = model.visitRecord.care
+            guard selection == model.visitSelection else { return }
+            let kept = await model.keepWardrobe(outfit, from: original)
+            guard savingOutfit == save else { return }
+            savingOutfit = nil
+            guard kept else { return }
+            Buzz.joy()
+            if panel == .dressUp { panel = nil }
         }
-    }
-
-    private func pullVisit() async {
-        await model.pullVisit()
-        applyVisit(model.visitRecord)
-    }
-
-    /// A live `visit_changed` updates the lake copies the stage actually draws.
-    private func applyVisit(_ record: VisitRecord) {
-        visitPlace = record.visit
-        wardrobe = VisitSync.wardrobe(look: wardrobe, record: record)
-        wardrobe.look = model.look(of: "heron")
-        wardrobe.finish = record.finish
-        care = record.care
     }
 
     private func replyArrived(_ reply: PhoneModel.Reply?) {
@@ -370,14 +477,16 @@ struct LakeHome: View {
     private func needsShown(_ now: Bool) {
         guard now else { return }
         showsNeeds = false
-        let asked = model.needs.first { $0.id == model.askedFor }
+        let requested = model.askedFor
         model.askedFor = nil
-        if let need = asked ?? model.needs.first { openAsk(model.asker(need)?.id ?? "heron") }
+        guard let need = model.needs.first(where: { requested == nil || $0.id == requested }) else { return }
+        if case .job = need.kind { page = .jobs; return }
+        openAsk(model.asker(need)?.id ?? "heron")
     }
 
     @ViewBuilder private func pageSheet(_ page: Page) -> some View {
         switch page {
-        case .conversation: ConversationView(model: model)
+        case .conversation: ConversationView(model: model, drafts: drafts)
         case .settings: SettingsView(model: model, cards: cards, read: read)
         case .pages: PagesView(model: model, read: read)
         case .sessions: InheritView(model: model, read: read)
@@ -403,13 +512,6 @@ struct LakeHome: View {
         if size != .zero { made.fit(size) }
         world = made
         call.onAsk = { agent in openAsk(agent) }
-        if let id = model.chosen {
-            visitPlace = VisitStore.loadVisit(computer: id, settings: AppGroup.settings)
-            wardrobe = VisitStore.loadWardrobe(computer: id, settings: AppGroup.settings)
-            care = VisitStore.loadCare(computer: id, settings: AppGroup.settings)
-            if wardrobe.look == AgentLook() { wardrobe.look = model.look(of: "heron") }
-        }
-        Task { await pullVisit() }
         sync()
         aim()
     }
@@ -426,27 +528,36 @@ struct LakeHome: View {
     }
 
     private var heronMood: LakeMood {
-        if let team, let me = team.members.first(where: { $0.character == "heron" }) { return mood(me, in: team) }
+        if !inCall, let team, let me = team.members.first(where: { $0.character == "heron" }) { return mood(me, in: team) }
         return mood(model.workers.first { $0.id == "heron" }, id: "heron")
     }
 
     private var boats: [LakeBoat] { model.pages.floating.map { LakeBoat(id: $0.id, isDone: $0.ticks.map { $0.done == $0.of } ?? false) } }
 
+    static func visibleBots(_ bots: [Worker], here: [String], selected: String?) -> [Worker] {
+        let onLake = bots.filter { here.contains($0.id) }
+        var order = bots.filter(\.isBusy) + onLake.filter { !$0.isBusy } + bots.filter { bot in !bot.isBusy && !onLake.contains(bot) }
+        if let selected, let index = order.firstIndex(where: { $0.id == selected }) {
+            let chosen = order.remove(at: index)
+            order.insert(chosen, at: 0)
+        }
+        return Array(order.prefix(LakeWorld.most))
+    }
+
     private func sync() {
         guard let world else { return }
         world.talker = team?.speaker?.character
-        if let circle {
+        if let circle, !inCall {
             world.show(sky: hour, place: place, heron: look(of: "heron"), mood: heronMood, bots: circle, gathered: true)
             world.stageGround = VisitCatalog.ground(visit: shownVisit, place: place)
             world.float([])
             (world.speaker, world.waiting, world.isStale) = (nil, nil, true)
             return
         }
-        let onLake = bots.filter { bot in world.here.contains(bot.id) }
+        let order = Self.visibleBots(bots, here: world.here, selected: inCall ? call.agent : focus)
         // Whoever stands there stays, unless someone who works or waits needs the place.
-        let order = bots.filter(\.isBusy) + onLake.filter { !$0.isBusy } + bots.filter { bot in !bot.isBusy && !onLake.contains(bot) }
         world.show(sky: hour, place: place, heron: look(of: "heron"), mood: heronMood,
-                   bots: order.prefix(LakeWorld.most).map { LakeBot(id: $0.id, look: look(of: $0.id), mood: mood($0, id: $0.id)) })
+                   bots: order.map { LakeBot(id: $0.id, look: look(of: $0.id), mood: mood($0, id: $0.id)) })
         world.stageGround = VisitCatalog.ground(visit: shownVisit, place: place)
         world.float(boats)
         world.speaker = call.isOn ? call.agent : nil
@@ -456,11 +567,12 @@ struct LakeHome: View {
 
     /// Speech openness for the visit-stage beak. The lake mouth already follows the same call.
     private var visitSpeechLevel: Float {
-        let level: Float
-        if call.phase == .speaking, let mouth = call.mouth(at: CACurrentMediaTime()) { level = mouth.open }
-        else if call.phase == .hearing || call.phase == .listening { level = call.ownerLevel ?? 0 }
-        else { level = 0 }
-        return VisitSpeechPoll.amplitude(callIsOn: call.isOn, visitUsesReality: shownVisit.usesReality, level: level)
+        Self.visitLevel(agent: call.isOn ? call.agent : nil, phase: call.phase, voice: call, visit: shownVisit)
+    }
+
+    static func visitLevel(agent: String?, phase: PhoneCall.Phase, voice: any AvatarVoice, visit: VisitPlace) -> Float {
+        guard agent == "heron", phase == .speaking, visit.usesReality else { return 0 }
+        return voice.mouth(at: CACurrentMediaTime())?.open ?? 0
     }
 
     private func mood(_ worker: Worker?, id: String) -> LakeMood {
@@ -625,12 +737,15 @@ struct LakeHome: View {
         typing = false
         Buzz.tap()
         let shown = panel
-        Task {
-            if await model.give(job, to: id, outside: outside) {
+        Task { [selection = model.visitSelection, drafts] in
+            guard selection == model.visitSelection else { return }
+            let sent = await model.give(job, to: id, outside: outside)
+            guard selection == model.visitSelection else { return }
+            if sent {
                 // The owner may have gone on to something else meanwhile.
                 if panel == shown { panel = .bot(id) }
                 if model.reply == nil { say("On it!", by: id) }
-            } else if words.isEmpty, !outside { words = job }
+            } else if drafts[.agent(id)].isEmpty, !outside { drafts[.agent(id)] = job }
         }
     }
 
@@ -639,8 +754,12 @@ struct LakeHome: View {
         Buzz.tap()
         let name = called
         called = nil
-        Task {
-            if await !model.write(text, in: team.id, to: name), words.isEmpty { (words, called) = (text, name) }
+        Task { [selection = model.visitSelection, drafts] in
+            guard selection == model.visitSelection else { return }
+            if await !model.write(text, in: team.id, to: name), drafts[.team(team.id)].isEmpty {
+                drafts[.team(team.id)] = text
+                if selection == model.visitSelection, panel == .team(team.id) { called = name }
+            }
         }
     }
 
@@ -672,10 +791,13 @@ struct LakeHome: View {
                 .accessibilityLabel("Dress it up")
             Button { panel = panel == .feed ? nil : .feed } label: { Image(systemName: "fork.knife").hudIcon() }
                 .accessibilityLabel("Feed treat")
-            Button { toggleFocus() } label: { Image(systemName: "timer").hudIcon() }
-                .accessibilityLabel(PhoneFocus.shared.session.phase == .focusing ? "Pause focus" : "Start focus")
-            Button { speakBriefing() } label: { Image(systemName: "sun.max").hudIcon() }
+            OfficeTimerButton(focus: .shared, run: runOfficeProp) {
+                PhoneFocus.shared.reset()
+                say("Focus reset.", by: "heron")
+            }
+            Button { runOfficeProp(.morningBriefing) } label: { Image(systemName: "sun.max").hudIcon() }
                 .accessibilityLabel("Voice Morning Briefing")
+                .disabled(call.isOn || call.isConnecting || model.usesVoices)
             Spacer(minLength: 4)
             if call.isOn {
                 Button { call.isSmall = false; panel = nil } label: {
@@ -847,8 +969,12 @@ struct LakeHome: View {
                 Above(at: CGPoint(x: min(max(at.x, 140), max(140, size.width - 140)), y: at.y), below: 114) {
                     Button {
                         if said.text == Self.ready, let made = model.pages.arrived { return openPages(made.id) }
-                        if let team { return read(team.id) }
-                        guard let reply = model.reply, reply.text == said.text else { return }
+                        if let team, model.teamSaid?.session == team.id, model.teamSaid?.text == said.text { return read(team.id) }
+                        guard let reply = model.reply, reply.text == said.text else {
+                            self.said = nil
+                            PhoneSpeech.stop()
+                            return
+                        }
                         (self.said, model.reply) = (nil, nil)
                         read(reply.session)
                     } label: {
@@ -869,7 +995,7 @@ struct LakeHome: View {
     private var foot: some View {
         VStack(spacing: 0) {
             if let panel {
-                PanelView(model: model, panel: panel, most: size.height * (typing ? 0.3 : typeSize.isAccessibilitySize ? 0.7 : panel == .travel || panel == .dressUp || panel == .feed ? 0.52 : 0.5), called: called, picked: picked, visit: visitPlace, wardrobe: shownWardrobe, care: care, onVisitStage: shownVisit.usesReality, act: act).id(panel == .gather || team != nil ? "team" : focus ?? "none")
+                PanelView(model: model, panel: panel, most: size.height * (typing ? 0.3 : typeSize.isAccessibilitySize ? 0.7 : panel == .travel || panel == .dressUp || panel == .feed ? 0.52 : 0.5), called: called, picked: picked, visit: shownVisit, wardrobe: shownWardrobe, savingOutfit: savingOutfit != nil, act: act).id(panel == .gather || team != nil ? "team" : focus ?? "none")
                     .frame(maxWidth: .infinity)
                     // The old one is gone at once, so two panels are never read through each other.
                     .transition(still ? .opacity : .asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity.animation(.easeOut(duration: 0.1))))
@@ -892,9 +1018,12 @@ struct LakeHome: View {
     }
 
     private var writing: some View {
-        let to = focus ?? "heron", empty = words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        @Bindable var current = drafts
+        let to = focus ?? "heron", team = self.team
+        let target = team.map { PhoneDrafts.Target.team($0.id) } ?? .agent(to)
+        let empty = current[target].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return HStack(alignment: .bottom, spacing: 10) {
-            TextField(team == nil ? "Give \(model.name(of: to)) a job" : called.map { "Ask \($0)" } ?? "Write to all of them", text: $words, axis: .vertical)
+            TextField(team == nil ? "Give \(model.name(of: to)) a job" : called.map { "Ask \($0)" } ?? "Write to all of them", text: $current[target], axis: .vertical)
                 .lineLimit(1...5).focused($typing)
                 .padding(.leading, 17).padding(.trailing, empty && team == nil ? 46 : 17).padding(.vertical, 12)
                 .background(Look.window, in: .rect(cornerRadius: 24))
@@ -907,8 +1036,9 @@ struct LakeHome: View {
                     }
                 }
             Button {
-                let job = words
-                words = ""
+                guard current === drafts else { return }
+                let job = current[target]
+                current[target] = ""
                 if let team { write(job, in: team) } else { give(job, to: to) }
             } label: {
                 Image(systemName: "arrow.up").font(.body.weight(.bold)).frame(width: 48, height: 48)
@@ -958,7 +1088,7 @@ struct LakeHome: View {
             Button("Start") { give(task.ask, to: "heron", outside: true) }
             Button("Cancel", role: .cancel) {}
         } message: { task in
-            Text("“\(task.title)”\n\nThese may not be your words. Heron treats them as coming from outside and asks before it changes or sends anything.")
+            Text("“\(task.title)”\n\nThese may not be your words. \(model.mainName) treats them as coming from outside and asks before it changes or sends anything.")
         }
     }
 
@@ -1005,11 +1135,15 @@ struct LakeHome: View {
             panel = done.hat == nil ? nil : .hat(done)
             if let session = done.job.sessionId { read(session) }
         case .wear(let look, let id):
-            Task { if await model.wear(look, agent: id) { Buzz.joy() } }
-        case .tryOn(let look, let id): fitting = Dressed(id: id, look: look)
+            Task { [selection = model.visitSelection] in
+                guard selection == model.visitSelection else { return }
+                if await model.wear(look, agent: id) { Buzz.joy() }
+            }
+        case .tryOn(let look, let id):
+            if panel == .outfits(id) { fitting = Dressed(id: id, look: look) }
         case .keepLook(let look, let id):
-            Task {
-                guard await model.wear(look, agent: id) else { return }
+            Task { [selection = model.visitSelection] in
+                guard selection == model.visitSelection, await model.wear(look, agent: id) else { return }
                 Buzz.joy()
                 if panel == .outfits(id) { panel = .bot(id) }
             }
@@ -1024,82 +1158,87 @@ struct LakeHome: View {
             }
         case .tryVisit(let next):
             Buzz.tap()
-            triedVisit = next
+            triedVisit = VisitDraft(selection: model.visitSelection, original: model.visitRecord.visit, choice: next)
         case .keepVisit(let next):
-            visitPlace = VisitCatalog.clean(next)
-            triedVisit = nil
-            persistVisit()
-            Buzz.joy()
-            if panel == .travel { panel = nil }
+            guard panel == .travel, next == shownVisit else { return }
+            triedVisit = VisitDraft(selection: model.visitSelection, original: model.visitRecord.visit, choice: next)
+            panel = nil
         case .tryWardrobe(let next):
-            triedWardrobe = next
-            fitting = Dressed(id: "heron", look: next.look)
+            triedWardrobe = VisitDraft(selection: model.visitSelection, original: model.visitWardrobe, choice: next)
         case .keepWardrobe(let next):
-            wardrobe = StageWardrobe.clean(next)
-            triedWardrobe = nil
-            fitting = nil
-            Task {
-                _ = await model.wear(wardrobe.look, agent: "heron")
-                persistVisit()
-            }
-            Buzz.joy()
-            if panel == .dressUp { panel = nil }
+            keepOutfit(next)
         case .feed(let treat):
-            lastTreat = treat
-            feedTick += 1
-            Task {
-                if await model.feedHeron(treat) {
-                    care = model.visitRecord.care
-                    Buzz.joy()
-                }
+            guard panel == .feed else { return }
+            panel = nil
+            Task { [selection = model.visitSelection] in
+                guard selection == model.visitSelection else { return }
+                if await model.feedHeron(treat) { Buzz.joy() }
             }
-            if panel == .feed { panel = nil }
         case .callOn(let name): called = name
         case .gather(let who): picked = who
-        case .hire(let bot, let pick):
-            Task {
-                guard let id = await model.add(bot) else { return }
-                if pick != ModelPick() { await model.switchModel(of: id, to: pick) }
-                Buzz.joy()
-                if panel == .newBot { visit(id) }
-            }
+        case .hired(let id):
+            guard panel == .newBot else { return }
+            Buzz.joy()
+            visit(id)
         }
     }
 
     private func runOfficeProp(_ action: OfficePropAction) {
-        switch action {
-        case .newChat, .quickAsk:
-            openAsk("heron")
-        case .focusTimer:
-            toggleFocus()
-        case .takeBreak:
-            PhoneFocus.shared.takeBreak()
-            say("Take a short break.", by: "heron")
-        case .inbox:
-            openAsk("heron")
-        case .schedules:
-            page = .jobs
-        case .morningBriefing:
-            speakBriefing()
+        guard !typing else { typing = false; return }
+        guard !inCall, !call.isConnecting, !model.usesVoices else { return }
+        if action == .morningBriefing, call.isOn {
+            return say("End the call first to hear your briefing.", by: "heron")
+        }
+        officeTask?.cancel()
+        officeTask = Task { [selection = model.visitSelection] in
+            guard !Task.isCancelled, selection == model.visitSelection, page == nil else { return }
+            let destination = await PhoneOffice.run(action, model: model, focus: .shared)
+            guard !Task.isCancelled, selection == model.visitSelection, page == nil, !call.isConnecting, !model.usesVoices else { return }
+            switch destination {
+            case .conversation: page = .conversation
+            case .ask(let id): openAsk(id)
+            case .jobs: page = .jobs
+            case .briefing(let words):
+                guard !call.isOn else { return }
+                say(words, by: "heron", for: 8)
+                PhoneSpeech.say(words)
+            case .note(let words):
+                say(words, by: "heron")
+                UIAccessibility.post(notification: .announcement, argument: words)
+            }
         }
     }
 
-    private func toggleFocus() {
-        let focus = PhoneFocus.shared
-        switch focus.session.phase {
-        case .idle, .finished: focus.start()
-        case .focusing, .breakTime: focus.pause()
-        case .paused: focus.resume()
+    private func stopOffice() {
+        officeTask?.cancel()
+        PhoneSpeech.stop()
+    }
+}
+
+private struct OfficeTimerButton: View {
+    let focus: PhoneFocus
+    let run: (OfficePropAction) -> Void
+    let reset: () -> Void
+
+    var body: some View {
+        Button { run(.focusTimer) } label: {
+            Image(systemName: focus.session.phase == .paused ? "play.fill" : "timer").hudIcon()
         }
-        focus.publish(waiting: model.needs.count)
-        say(focus.session.phase == .focusing ? "Focus with me. \(focus.session.clock)" : focus.session.clock, by: "heron")
+        .accessibilityLabel(focus.toggleLabel)
+        .accessibilityValue(focus.session.clock)
+        .accessibilityHint("Touch and hold for timer options.")
+        .contextMenu { options }
+        .accessibilityActions { options }
     }
 
-    private func speakBriefing() {
-        let words = PhoneBriefing.compose(model: model)
-        PhoneFocus.shared.publish(briefing: words, waiting: model.needs.count)
-        say(words, by: "heron", for: 8)
-        PhoneSpeech.say(words)
+    @ViewBuilder private var options: some View {
+        let phase = focus.session.phase
+        if phase == .idle || phase == .focusing {
+            Button("Take a break") { run(.takeBreak) }
+        }
+        if phase != .idle {
+            Button("Reset focus", action: reset)
+        }
     }
 }
 

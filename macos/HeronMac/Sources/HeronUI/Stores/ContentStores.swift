@@ -213,7 +213,7 @@ public final class MemoryStore {
             memories.removeAll { $0.id == m.id }
             lastForgotten = m
             actionError = nil
-        } catch { actionError = "Heron still remembers that. \(describe(error))" }
+        } catch { actionError = "That memory is still saved. \(describe(error))" }
     }
 
     public func undoForget() async {
@@ -224,7 +224,7 @@ public final class MemoryStore {
             actionError = nil
         } catch {
             failedUndos += 1
-            actionError = "Heron couldn't bring that memory back. \(describe(error))"
+            actionError = "Couldn't restore that memory. \(describe(error))"
         }
         await load()
     }
@@ -233,16 +233,23 @@ public final class MemoryStore {
 
     /// New wording through `POST /api/memories/{id}/revise`: the old wording is kept as history, and a memory
     /// still waiting for the owner keeps waiting, with its source. A failure is kept in `actionError`.
-    public func edit(_ m: Memory, content: String) async {
+    @discardableResult
+    public func edit(_ m: Memory, content: String) async -> Bool {
         let text = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.count >= 3, text != m.content else { return }
+        guard text.count >= 3 else {
+            actionError = "Enter at least three characters."
+            return false
+        }
+        actionError = nil
+        guard text != m.content else { return true }
         do {
             _ = try await client.reviseMemory(id: m.id, content: text)
-            actionError = nil
+            await load()
+            return true
         } catch {
-            actionError = describe(error)
+            actionError = "Couldn't save the edit. \(describe(error))"
+            return false
         }
-        await load()
     }
 
     /// The core puts back the row it just deleted, with its dates, uses and history. One it no longer has (the core
@@ -260,7 +267,7 @@ public final class MemoryStore {
         do {
             _ = try await client.addMemory(content: text, kind: kind)
             actionError = nil
-        } catch { actionError = "Heron didn't save that. \(describe(error))" }
+        } catch { actionError = "Couldn't save that memory. \(describe(error))" }
         await load()
     }
 
@@ -540,7 +547,7 @@ public final class RunsStore {
 @MainActor
 @Observable
 public final class ActivityStore {
-    public enum Filter: String, CaseIterable, Sendable { case all = "All", runs = "Heron's runs", changes = "Changes", refused = "Refused", network = "Network" }
+    public enum Filter: String, CaseIterable, Sendable { case all = "All", runs = "Runs", changes = "Changes", refused = "Refused", network = "Network" }
 
     public let client: any CoreClientProtocol
     public private(set) var log = AuditLog(entries: [], intact: true)
@@ -570,7 +577,7 @@ public final class ActivityStore {
         let reloads: Bool = switch event.kind {
         case .toolEnd, .approval, .approvalResolved, .approvalParked, .done, .cancelled, .runEnd, .resync:
             true
-        case .session, .text, .toolStart, .usage, .model, .notice, .notification, .presence, .speak, .ringAsk, .ring, .ringEnd, .lookRequest, .agentVoice, .teamSaid, .learned, .verdict, .error, .feedbackTick, .contextPressure, .sessionHandoff, .teamTurn, .teamMessage, .teamTasks, .artifactChanged, .visitChanged, .browserWaiting, .waiting, .messageTaken:
+        case .session, .text, .toolStart, .usage, .model, .notice, .notification, .presence, .speak, .ringAsk, .ring, .ringEnd, .lookRequest, .agentVoice, .teamSaid, .learned, .verdict, .error, .feedbackTick, .contextPressure, .sessionHandoff, .teamTurn, .teamMessage, .teamTasks, .artifactChanged, .officeChanged, .visitChanged, .unrestrictedChanged, .browserWaiting, .waiting, .messageTaken:
             false
         }
         if reloads { generation += 1 }
@@ -587,7 +594,7 @@ public final class ActivityStore {
         }
     }
 
-    /// The runs above the timeline: the newest few under All, every one under Heron's runs.
+    /// The runs above the timeline: the newest few under All, every one under Runs.
     public var visibleRuns: [SessionSummary] {
         switch filter {
         case .all: Array(runs.prefix(5))
@@ -596,7 +603,7 @@ public final class ActivityStore {
         }
     }
 
-    /// The Network filter shows connections instead of actions, and Heron's runs shows conversations.
+    /// The Network filter shows connections instead of actions, and Runs shows conversations.
     public var isEmpty: Bool {
         switch filter {
         case .network: egress.isEmpty
@@ -606,12 +613,11 @@ public final class ActivityStore {
         }
     }
 
-    /// "Scheduled", "Automation" or "Started by Heron".
-    public static func runKind(_ s: SessionSummary) -> String {
+    public static func runKind(_ s: SessionSummary, agentName: String) -> String {
         switch s.origin {
         case "schedule": "Scheduled"
         case "automation": "Automation"
-        default: "Started by Heron"
+        default: "Started by \(agentName)"
         }
     }
 

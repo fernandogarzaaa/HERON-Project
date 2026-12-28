@@ -216,7 +216,12 @@ final class PreviewCoreClientTests: XCTestCase {
         let after = try await c.tasks()
         XCTAssertNil(after.first { $0.id == id })
         do { try await c.deleteTask(id: id); XCTFail("deleting twice fails") } catch { XCTAssertEqual(error as? CoreError, .notFound) }
-        let persona = try await c.setPersona(name: String(repeating: "x", count: 41), text: nil)
-        XCTAssertEqual(persona.name, "Heron", "a name over 40 characters is ignored, as the core does")
+        let before = try await c.persona()
+        do {
+            _ = try await c.setPersona(name: String(repeating: "x", count: 41), text: "Do not apply this.")
+            XCTFail("An invalid name must reject the entire edit.")
+        } catch CoreError.failed { }
+        let unchanged = try await c.persona()
+        XCTAssertEqual(unchanged, before)
     }
 }

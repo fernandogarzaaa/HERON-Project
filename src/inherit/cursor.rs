@@ -203,8 +203,8 @@ fn ide_one(path: &Path, id: &str) -> Result<Option<Parsed>> {
     let Some(raw) = raw else { return Ok(None) };
     let Ok(meta) = serde_json::from_str::<Value>(&raw) else { return Ok(None) };
     let mut out = Parsed { id: id.into(), title: s(&meta, "name").trim().into(), ..Default::default() };
-    let mut bubbles = db.prepare("SELECT value FROM cursorDiskKV WHERE key LIKE ?1")?;
-    let found = bubbles.query_map([format!("bubbleId:{id}:%")], |r| r.get::<_, String>(0))?;
+    let mut bubbles = db.prepare("SELECT value FROM cursorDiskKV WHERE substr(key, 1, length(?1)) = ?1")?;
+    let found = bubbles.query_map([format!("bubbleId:{id}:")], |r| r.get::<_, String>(0))?;
     let mut rows: Vec<Value> = found.flatten().filter_map(|v| serde_json::from_str(&v).ok()).collect();
     rows.sort_by_key(|v| v["timestamp"].as_i64().unwrap_or(0));
     for b in rows {

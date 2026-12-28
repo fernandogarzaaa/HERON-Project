@@ -4,6 +4,8 @@ import SwiftUI
 /// Compact treat picker. Choosing a treat feeds Heron and closes the panel.
 struct FeedPanel: View {
     let care: VisitCare
+    let name: String
+    let localOnly: Bool
     var most: CGFloat = 420
     let feed: (VisitTreat) -> Void
 
@@ -12,6 +14,7 @@ struct FeedPanel: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     PanelHead("Feed treat", careLine)
+                    if localOnly { Text("The count stays on this phone.").font(.footnote) }
                     PanelRow(spacing: 8) {
                         ForEach(VisitTreat.allCases) { treat in
                             treatChip(treat)
@@ -27,7 +30,7 @@ struct FeedPanel: View {
     }
 
     private var careLine: String {
-        if care.fedCount == 0 { return "Pick something warm. Heron keeps count." }
+        if care.fedCount == 0 { return "Pick something warm. \(name) keeps count." }
         let fav = VisitTreat(rawValue: care.favoriteTreat)?.title ?? "a treat"
         return "Fed \(care.fedCount)× · favourite \(fav)"
     }

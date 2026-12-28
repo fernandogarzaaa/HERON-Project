@@ -16,7 +16,7 @@ private final class Desk: @unchecked Sendable {
         asked.append(request)
         let all = #"[{"id":"heron","name":"Heron","blocked":null},{"id":"claude-code","name":"Claude Code","blocked":null},{"id":"codex","name":"Codex","blocked":"Codex works only with a ChatGPT sign-in."}]"#
         switch request {
-        case .agent: return Data(#"{"harness":"claude-code","harnesses":\#(all),"check":{"command":"npm test","tries":2}}"#.utf8)
+        case .agent: return Data(#"{"harness":"claude-code","session_auto":{"id":"auto","name":"Auto"},"harnesses":\#(all),"check":{"command":"npm test","tries":2}}"#.utf8)
         case .session: return Data(#"{"harness":null,"agent_harness":"claude-code","harnesses":\#(all),"check":null,"agent_check":{"command":"npm test","tries":2},"last_check":{"outcome":"not_run","command":"npm test","tries":1,"at":1795003200}}"#.utf8)
         case .setAgent, .setSession:
             if refuses { throw CoreError.failed("Claude Code works only with a Claude sign-in.") }
@@ -52,6 +52,17 @@ final class WorkStoreTests: XCTestCase {
         store.command = "  "
         await store.save()
         XCTAssertEqual(desk.requests.last, .setAgent("ada", WorkChoice(harness: "heron", check: nil)))
+    }
+
+    func testAutoIsAvailableForOneConversationEvenWhenTheBotUsesAFixedHarness() async {
+        let (client, _) = make()
+        let store = WorkStore(client: client)
+        await store.load(.agent("ada"))
+        XCTAssertFalse(store.harnesses.contains { $0.id == "auto" })
+        await store.load(.new(agent: "ada"), chosen: WorkChoice(harness: "auto", check: nil))
+        XCTAssertEqual(store.choice.harness, "auto")
+        XCTAssertEqual(store.harnesses.filter { $0.id == "auto" }.map(\.name), ["Auto"])
+        XCTAssertEqual(store.botsHarness, "Claude Code")
     }
 
     func test_aConversationSaysWhatItsBotDoes() async {

@@ -257,38 +257,47 @@ fn merge_stored(store: &Store, mut summary: RunSummary) -> Result<RunSummary> {
     Ok(summary)
 }
 
-fn slug_taken(store: &Store, cfg: &Config, slug: &str) -> bool {
-    store.kv_get(&card_key(slug)).is_some() || crate::skills::find(&cfg.skills_dir(), slug).is_some()
+fn saved_for_run(store: &Store, run_id: &str) -> Result<Option<SkillCard>> {
+    store.with_conn(|db| {
+        let mut query = db.prepare(
+            "SELECT v FROM kv WHERE k GLOB ?1
+             AND CASE WHEN json_valid(v) THEN json_extract(v, '$.source_run_id') END = ?2
+             ORDER BY k LIMIT 1",
+        )?;
+        let mut rows = query.query([&format!("{CARD_PREFIX}*"), run_id])?;
+        match rows.next()? {
+            Some(row) => Ok(Some(serde_json::from_str(&row.get::<_, String>(0)?)?)),
+            None => Ok(None),
+        }
+    })
 }
 
-fn unique_id(store: &Store, cfg: &Config, base: &str, source_run_id: &str) -> String {
-    if let Ok(existing) = get_card(store, base) {
-        if existing.source_run_id == source_run_id {
-            return base.to_string();
-        }
-    } else if !slug_taken(store, cfg, base) {
-        return base.to_string();
+fn unique_id(store: &Store, cfg: &Config, base: &str, source_run_id: &str) -> Result<String> {
+    let skills = crate::skills::load_all(&cfg.skills_dir());
+    let taken = |slug: &str| -> Result<bool> {
+        Ok(store.kv_read(&card_key(slug))?.is_some() || skills.iter().any(|s| s.name.eq_ignore_ascii_case(slug)))
+    };
+    if !taken(base)? {
+        return Ok(base.to_string());
     }
     for n in 2..100 {
         let candidate = format!("{base}-{n}");
-        if let Ok(existing) = get_card(store, &candidate) {
-            if existing.source_run_id == source_run_id {
-                return candidate;
-            }
-            continue;
-        }
-        if !slug_taken(store, cfg, &candidate) {
-            return candidate;
+        if !taken(&candidate)? {
+            return Ok(candidate);
         }
     }
     let digest = crate::util::sha256_hex(source_run_id.as_bytes());
-    format!("{base}-{}", &digest[..8])
+    let candidate = format!("{base}-{}", &digest[..8]);
+    if taken(&candidate)? {
+        bail!("A skill with this name is already saved.");
+    }
+    Ok(candidate)
 }
 
 fn card_from_summary(store: &Store, cfg: &Config, summary: &RunSummary) -> Result<SkillCard> {
     let title = if summary.title.trim().is_empty() { summary.goal.trim() } else { summary.title.trim() };
     let title = if title.is_empty() { "Saved run" } else { title };
-    let slug = unique_id(store, cfg, &slugify(title)?, &summary.id);
+    let slug = unique_id(store, cfg, &slugify(title)?, &summary.id)?;
     let steps = if summary.steps.is_empty() {
         format!("1. Repeat the work from run {}.", summary.id)
     } else {
@@ -328,24 +337,24 @@ fn markdown_for(card: &SkillCard) -> String {
     )
 }
 
-fn persist_card(store: &Store, cfg: &Config, card: &SkillCard) -> Result<()> {
+fn persist_card(store: &Store, cfg: &Config, card: &SkillCard, lock: &crate::config::ConfigLock) -> Result<()> {
     let text = markdown_for(card);
     crate::skills::validate_skill_size(&text)?;
     // Windows skill file writes stay fail-closed. The card itself is kept in the store so the
     // Mac and iPhone screens can still open and edit it.
     #[cfg(unix)]
     {
-        let path = cfg.skills_dir().join(format!("{}.md", card.slug));
-        let previous = std::fs::read(&path).ok();
-        crate::skills::write_or_replace(cfg, &card.slug, &text)?;
-        if let Err(error) = store.kv_set(&card_key(&card.id), &serde_json::to_string(card)?) {
-            match previous {
-                Some(bytes) => {
-                    let _ = crate::skills::write_or_replace(cfg, &card.slug, &String::from_utf8_lossy(&bytes));
-                }
-                None => {
-                    let _ = crate::skills::remove(&cfg.skills_dir(), &card.slug);
-                }
+        let previous = crate::skills::review_target(&cfg.skills_dir(), &card.slug)?;
+        if !previous.is_empty() && store.kv_read(&card_key(&card.id))?.is_none() {
+            bail!("A skill with this name is already saved.");
+        }
+        let json = serde_json::to_string(card)?;
+        crate::skills::write_locked(cfg, &card.slug, &text, lock)?;
+        if let Err(error) = store.kv_set(&card_key(&card.id), &json) {
+            if previous.is_empty() {
+                crate::skills::remove(&cfg.skills_dir(), &card.slug)?;
+            } else {
+                crate::skills::write_locked(cfg, &card.slug, &previous, lock)?;
             }
             return Err(error);
         }
@@ -353,7 +362,7 @@ fn persist_card(store: &Store, cfg: &Config, card: &SkillCard) -> Result<()> {
     }
     #[cfg(not(unix))]
     {
-        let _ = cfg;
+        let _ = (cfg, lock);
         store.kv_set(&card_key(&card.id), &serde_json::to_string(card)?)
     }
 }
@@ -372,8 +381,12 @@ pub fn save_summary(store: &Store, cfg: &Config, summary: RunSummary) -> Result<
     }
     refuse_incomplete(&summary)?;
     refuse_untrusted(&summary)?;
+    let lock = crate::skills::lock_skill_writes(&cfg.home)?;
+    if let Some(saved) = saved_for_run(store, &summary.id)? {
+        return Ok(saved);
+    }
     let card = card_from_summary(store, cfg, &summary)?;
-    persist_card(store, cfg, &card)?;
+    persist_card(store, cfg, &card, &lock)?;
     Ok(card)
 }
 
@@ -398,6 +411,7 @@ pub fn list_cards(store: &Store) -> Result<Vec<SkillCard>> {
 
 /// Update an editable card. The slug stays.
 pub fn update_card(store: &Store, cfg: &Config, id: &str, mut card: SkillCard) -> Result<SkillCard> {
+    let lock = crate::skills::lock_skill_writes(&cfg.home)?;
     let current = get_card(store, id)?;
     if !current.editable {
         bail!("This skill card cannot be edited.");
@@ -407,7 +421,7 @@ pub fn update_card(store: &Store, cfg: &Config, id: &str, mut card: SkillCard) -
     card.source_run_id = current.source_run_id;
     card.created_at = current.created_at;
     card.editable = true;
-    persist_card(store, cfg, &card)?;
+    persist_card(store, cfg, &card, &lock)?;
     Ok(card)
 }
 
@@ -485,8 +499,14 @@ pub fn export_card(store: &Store, id: &str) -> Result<SkillPack> {
 }
 
 pub fn export_clean(card: &SkillCard) -> Result<SkillPack> {
-    let (clean, redaction) = redact_card(card);
+    let (mut clean, redaction) = redact_card(card);
     let markdown = markdown_for(&clean);
+    let name = slugify(&clean.title).unwrap_or_else(|_| "shared-skill".into());
+    if clean.id != name || clean.slug != name {
+        let digest = crate::util::sha256_hex(markdown.as_bytes());
+        clean.slug = format!("{name}-{}", &digest[..12]);
+        clean.id.clone_from(&clean.slug);
+    }
     let json = serde_json::to_string_pretty(&clean)?;
     let digest_src = format!("{markdown}\n{json}");
     let sha256 = crate::util::sha256_hex(digest_src.as_bytes());
@@ -613,6 +633,85 @@ mod tests {
     }
 
     #[test]
+    fn exporting_a_saved_skill_never_reuses_private_title_fragments() {
+        let (_dir, cfg, store) = setup();
+        for (id, title, fragment) in [
+            ("first", "Plan [[memory:amberorchard]]", "amberorchard"),
+            ("second", "Review APP_TOKEN=copperlily", "copperlily"),
+        ] {
+            let run = RunSummary { id: id.into(), title: title.into(), status: "done".into(), ..Default::default() };
+            let card = save_summary(&store, &cfg, run).unwrap();
+            assert!(card.slug.contains(fragment));
+            let pack = export_card(&store, &card.id).unwrap();
+            let exported: SkillCard = serde_json::from_str(&pack.json).unwrap();
+            assert!(!serde_json::to_string(&pack).unwrap().contains(fragment));
+            assert_eq!(exported.id, pack.manifest.slug);
+            assert_eq!(exported.slug, pack.manifest.slug);
+            assert!(crate::skills::name_ok(&exported.slug));
+            assert!(pack.redaction.total > 0);
+            assert_eq!(pack, export_card(&store, &card.id).unwrap());
+            assert_eq!(card, get_card(&store, &card.id).unwrap());
+        }
+    }
+
+    #[test]
+    fn renaming_a_skill_leaves_its_old_local_slug_out_of_every_export_field() {
+        let (_dir, cfg, store) = setup();
+        let run = RunSummary {
+            id: "renamed".into(),
+            goal: "Write [[memory:glassfern]] report".into(),
+            status: "done".into(),
+            ..Default::default()
+        };
+        let original = save_summary(&store, &cfg, run).unwrap();
+        let mut edit = original.clone();
+        edit.title = "Monthly report".into();
+        edit.when_to_use = "On the first day".into();
+        let saved = update_card(&store, &cfg, &original.id, edit).unwrap();
+        assert_eq!(saved.slug, original.slug);
+        let pack = export_card(&store, &saved.id).unwrap();
+        let exported: SkillCard = serde_json::from_str(&pack.json).unwrap();
+        assert!(!serde_json::to_string(&pack).unwrap().contains("glassfern"));
+        assert_eq!(exported.title, "Monthly report");
+        assert_eq!(exported.when_to_use, saved.when_to_use);
+        assert_eq!(exported.id, pack.manifest.slug);
+        assert_eq!(exported.slug, pack.manifest.slug);
+        assert_eq!(saved, get_card(&store, &saved.id).unwrap());
+    }
+
+    #[test]
+    fn repeating_a_run_save_keeps_the_edited_card_and_skill_file() {
+        let (_dir, cfg, store) = setup();
+        let sid = store.create_session("Weekly report", "user").unwrap();
+        finished_run(&store, "turn:owned", &sid, "done");
+        let original = save_run(&store, &cfg, "turn:owned").unwrap();
+        let mut edit = original.clone();
+        edit.title = "My weekly review".into();
+        edit.prompt_body = "Summarise the approved notes.".into();
+        edit.steps = "Open the notes.".into();
+        edit.tags.push("owner".into());
+        let saved = update_card(&store, &cfg, &original.id, edit).unwrap();
+        #[cfg(unix)]
+        let file = cfg.skills_dir().join(format!("{}.md", saved.slug));
+        #[cfg(unix)]
+        let bytes = std::fs::read(&file).unwrap();
+        assert_eq!(save_run(&store, &cfg, "turn:owned").unwrap(), saved);
+        let retitled = RunSummary {
+            id: "turn:owned".into(),
+            title: "A new session title".into(),
+            status: "done".into(),
+            ..Default::default()
+        };
+        assert_eq!(save_summary(&store, &cfg, retitled).unwrap(), saved);
+        assert_eq!(get_card(&store, &original.id).unwrap(), saved);
+        assert_eq!(list_cards(&store).unwrap(), vec![saved]);
+        #[cfg(unix)]
+        assert_eq!(std::fs::read(file).unwrap(), bytes);
+        store.kv_set(&format!("tainted:{sid}"), "1").unwrap();
+        assert!(save_run(&store, &cfg, "turn:owned").is_err());
+    }
+
+    #[test]
     fn same_title_runs_get_distinct_cards() {
         let (_dir, cfg, store) = setup();
         let sid = store.create_session("Plan the week", "user").unwrap();
@@ -644,7 +743,8 @@ mod tests {
         let card = save_run(&store, &cfg, "turn:win").unwrap();
         assert_eq!(get_card(&store, &card.id).unwrap().slug, card.slug);
         assert!(crate::skills::find(&cfg.skills_dir(), &card.slug).is_none());
-        let err = crate::skills::write_or_replace(&cfg, &card.slug, "# should not land").unwrap_err();
+        let lock = crate::skills::lock_skill_writes(&cfg.home).unwrap();
+        let err = crate::skills::write_locked(&cfg, &card.slug, "# should not land", &lock).unwrap_err();
         assert!(err.to_string().contains("Windows skill writes are disabled"), "{err}");
         assert!(crate::skills::find(&cfg.skills_dir(), &card.slug).is_none());
     }

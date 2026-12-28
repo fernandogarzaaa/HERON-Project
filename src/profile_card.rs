@@ -7,6 +7,7 @@ use anyhow::Result;
 
 const KINDS: &[&str] = &["profile", "preference", "workflow"];
 const MAX_LINES: usize = 40;
+const EMPTY_CARD: &str = "No confirmed facts about you yet.";
 
 pub fn one_line(raw: &str) -> String {
     let flat: String = raw
@@ -34,7 +35,7 @@ pub fn build(memories: &[MemoryItem]) -> String {
         }
     }
     if lines.is_empty() {
-        "Heron has no confirmed facts about you yet.".into()
+        EMPTY_CARD.into()
     } else {
         lines.join("\n")
     }
@@ -49,7 +50,12 @@ pub fn load(store: &Store) -> Result<String> {
 /// `was` is the card they edited: only a line that was on it can have been removed. A memory it had
 /// no room for, or one confirmed since, stays.
 pub fn save(store: &Store, was: &str, text: &str) -> Result<String> {
-    let lines = |card: &str| -> Vec<String> { card.lines().map(one_line).filter(|l| !l.is_empty() && l != "Heron has no confirmed facts about you yet.").collect() };
+    let lines = |card: &str| -> Vec<String> {
+        card.lines()
+            .map(one_line)
+            .filter(|line| !matches!(line.as_str(), "" | EMPTY_CARD | "Heron has no confirmed facts about you yet."))
+            .collect()
+    };
     let (was, wanted) = (lines(was), lines(text));
     for memory in &store.list_confirmed_memories(KINDS, 200)? {
         let line = one_line(&memory.content);
@@ -57,9 +63,10 @@ pub fn save(store: &Store, was: &str, text: &str) -> Result<String> {
             store.retire_memory(memory.id)?;
         }
     }
-    let still = store.list_confirmed_memories(KINDS, 200)?;
+    let mut known: std::collections::HashSet<_> = was.into_iter().collect();
+    known.extend(store.list_confirmed_memories(KINDS, 200)?.iter().map(|m| one_line(&m.content)));
     for line in &wanted {
-        if !still.iter().any(|m| one_line(&m.content) == *line) {
+        if known.insert(line.clone()) {
             store.insert_memory("profile", line, "profile-card", 0.8, "user", None, true, "")?;
         }
     }
@@ -69,6 +76,45 @@ pub fn save(store: &Store, was: &str, text: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saving_a_stale_card_only_adds_the_lines_this_editor_added() {
+        let store = Store::in_memory().unwrap();
+        let old = save(&store, "", "Prefers trains\nLives in York").unwrap();
+        let updated = save(&store, &old, "Prefers trains\nLives in Bath").unwrap();
+        assert!(!updated.contains("York"));
+
+        let latest = save(&store, &old, &format!("{old}\nLikes long walks")).unwrap();
+        assert!(latest.contains("Lives in Bath") && latest.contains("Likes long walks"));
+        assert!(!latest.contains("York"));
+        assert_eq!(store.list_confirmed_memories(KINDS, 20).unwrap().len(), 3);
+
+        let restored = save(&store, &latest, &format!("{latest}\nLives in York")).unwrap();
+        assert!(restored.contains("Lives in York"));
+    }
+
+    #[test]
+    fn repeated_lines_in_one_edit_create_one_confirmed_fact() {
+        let store = Store::in_memory().unwrap();
+        let edit = "Prefers trains\n Prefers  trains \nPrefers\ttrains";
+        for _ in 0..2 {
+            assert_eq!(save(&store, "", edit).unwrap(), "Prefers trains");
+            assert_eq!(store.list_confirmed_memories(KINDS, 20).unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn saving_an_empty_profile_never_confirms_the_placeholder() {
+        let store = Store::in_memory().unwrap();
+        let empty = load(&store).unwrap();
+        assert_eq!(empty, "No confirmed facts about you yet.");
+        for shown in [empty.as_str(), "Heron has no confirmed facts about you yet."] {
+            assert_eq!(save(&store, shown, shown).unwrap(), empty);
+            assert!(store.list_memories(None, 1).unwrap().is_empty());
+        }
+        let edited = format!("{empty}\nPrefers mornings");
+        assert_eq!(save(&store, &empty, &edited).unwrap(), "Prefers mornings");
+    }
 
     #[test]
     fn the_card_uses_confirmed_memories_and_an_edit_does_not_keep_an_unconfirmed_one() {

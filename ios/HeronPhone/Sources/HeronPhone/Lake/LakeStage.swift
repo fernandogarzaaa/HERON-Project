@@ -13,9 +13,18 @@ struct LakeStage: View {
     let sky: LakeSky
     let place: HeronPlace
     let still: Bool
+    var visit: VisitPlace = .lake
     let tapped: (String?) -> Void
 
     var body: some View {
+        if visit.usesReality {
+            Color.clear.ignoresSafeArea().allowsHitTesting(false)
+        } else {
+            lake
+        }
+    }
+
+    private var lake: some View {
         ZStack {
             Group {
                 if place.isPlainLake { LakeBackdrop(sky: sky, still: still, pan: { world?.pan ?? 0 }, moves: { world?.pace.isMoving ?? false }) } else {

@@ -5,6 +5,7 @@ import SwiftUI
 /// Nothing is downloaded before a tap.
 struct VoiceDownloads: View {
     let model: PhoneModel
+    let agent: String
     @State private var access: PersonalVoice.Access?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
@@ -52,7 +53,7 @@ struct VoiceDownloads: View {
 
     @ViewBuilder
     private var personal: some View {
-        Text("Your own voice, made by your iPhone. Heron can speak with it on this phone, for you alone. The character's mouth stays still, because no app can hear a Personal Voice.")
+        Text("Your own voice, made by your iPhone. \(model.name(of: agent)) can speak with it on this phone, for you alone. The character's mouth stays still, because no app can hear a Personal Voice.")
         switch access {
         case nil: Button("Use my Personal Voice") { Task { await ask() } }
         case .unsupported: Text("This phone can't make a Personal Voice.").foregroundStyle(Look.ink2)

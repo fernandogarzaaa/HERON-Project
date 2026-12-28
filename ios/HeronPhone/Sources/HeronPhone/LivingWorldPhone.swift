@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 import HeronGlance
 import HeronPlaces
+import Observation
 
 #if canImport(AppIntents)
 import AppIntents
@@ -10,8 +11,20 @@ import AppIntents
 import WidgetKit
 #endif
 
+extension PhoneFocus {
+    func clearContext() { publish(briefing: "", waiting: 0) }
+
+    /// A computer switch clears its inbox and briefing before the idle snapshot is sent.
+    func clear() {
+        briefing = ""
+        waiting = 0
+        reset()
+    }
+}
+
 /// Local focus session on the phone, with a snapshot the widgets read. Demo and offline stay on this phone.
 @MainActor
+@Observable
 final class PhoneFocus {
     static let shared = PhoneFocus()
     private(set) var session = FocusSession()
@@ -143,7 +156,15 @@ public struct PhoneMorningBriefingIntent: AppIntent {
     public init() {}
     @MainActor
     public func perform() async throws -> some IntentResult & ProvidesDialog {
-        let words = PhoneBriefing.compose(model: Stage.shared.model)
+        let model = Stage.shared.model
+        let selected = model.visitSelection
+        let words: String
+        if await model.wakes(within: 5), selected == model.visitSelection, let briefing = await model.freshBriefing() {
+            model.focus?.publish(briefing: "Morning briefing", waiting: model.focusWaiting)
+            words = briefing
+        } else {
+            words = "I couldn’t load your briefing. Check your connection to the computer and try again."
+        }
         return .result(dialog: IntentDialog(stringLiteral: words))
     }
 }
@@ -157,8 +178,15 @@ public struct PhoneCheckInboxIntent: AppIntent {
     public init() {}
     @MainActor
     public func perform() async throws -> some IntentResult & ProvidesDialog {
-        let waiting = Stage.shared.model.needs.count
-        let words = waiting == 0 ? "Nothing needs your answer." : waiting == 1 ? "One thing needs your answer." : "\(waiting) things need your answer."
+        let model = Stage.shared.model
+        let selected = model.visitSelection
+        let words: String
+        if await model.wakes(within: 5), selected == model.visitSelection, await model.loadNeeds(), model.status == .awake {
+            let waiting = model.focusWaiting
+            words = waiting == 0 ? "Nothing needs your answer." : waiting == 1 ? "One thing needs your answer." : "\(waiting) things need your answer."
+        } else {
+            words = "I couldn’t check your inbox. Check your connection to the computer and try again."
+        }
         return .result(dialog: IntentDialog(stringLiteral: words))
     }
 }
@@ -172,7 +200,7 @@ public struct PhoneAskHeronIntent: AppIntent {
     public init() {}
     @MainActor
     public func perform() async throws -> some IntentResult {
-        Stage.shared.wanted = "heron"
+        Stage.shared.wantsChat = true
         return .result()
     }
 }
@@ -182,6 +210,12 @@ enum PhoneSpeech {
     #if os(iOS)
     private static let speaker = AVSpeechSynthesizer()
     #endif
+
+    static func stop() {
+        #if os(iOS)
+        speaker.stopSpeaking(at: .immediate)
+        #endif
+    }
 
     static func say(_ words: String) {
         #if os(iOS)
@@ -196,11 +230,11 @@ enum PhoneSpeech {
 enum PhoneBriefing {
     @MainActor
     static func compose(model: PhoneModel) -> String {
-        MorningBriefing.compose(
-            events: model.today.events.map(\.title),
-            tasks: model.today.dueTasks.map(\.title),
-            mail: model.today.newMail,
-            waiting: model.needs.count
-        ).spoken
+        compose(today: model.today, waiting: model.needs.count)
+    }
+
+    static func compose(today: Today, waiting: Int) -> String {
+        MorningBriefing.compose(events: today.events.map(\.title), tasks: today.dueTasks.map(\.title),
+                                mail: today.newMail, waiting: waiting).spoken
     }
 }

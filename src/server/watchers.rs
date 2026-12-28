@@ -14,7 +14,7 @@ pub(super) async fn get_awareness(State(st): super::S) -> super::ApiResult {
         "insights": st.app.store.memories_by_source("observed", 20)?, "workspace": st.app.workspace.display().to_string(),
         "proactive_status": st.app.store.kv_get("proactive_last_status").unwrap_or_else(|| "not_checked".to_string()),
         "proactive_status_at": st.app.store.kv_get("proactive_last_status_at").and_then(|v| v.parse::<i64>().ok()).unwrap_or(0),
-        "sources": cfg.agent.proactive_sources,
+        "sources": cfg.agent.proactive_sources.iter().filter(|s| crate::proactive::evidence::Source::SETTINGS.contains(&s.as_str())).collect::<Vec<_>>(),
         "cards_last_pass": st.app.store.kv_get("proactive_cards_last_pass").and_then(|v| serde_json::from_str::<Value>(&v).ok()),
     })))
 }

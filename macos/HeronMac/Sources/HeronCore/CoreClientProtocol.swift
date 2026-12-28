@@ -153,7 +153,7 @@ public protocol CoreClientProtocol: Sendable {
     func agents() async throws -> [NamedAgent]                               // GET /api/agents
     func addAgent(name: String) async throws -> NamedAgent                   // POST /api/agents
     /// `POST /api/agents` with the fields the daemon already accepts on create. Nil leaves the daemon default.
-    func addAgent(name: String, instructions: String?, modeCeiling: PermissionMode?, identity: AgentIdentity?, look: AgentLook?) async throws -> NamedAgent
+    func addAgent(name: String, instructions: String?, modeCeiling: PermissionMode?, identity: AgentIdentity?, look: AgentLook?, starter: String?) async throws -> NamedAgent
     /// `POST /api/agents/{id}`. The ceiling is the one the screen already clamped to the desktop mode.
     /// `voice` is sent only when the screen chose one. Nil leaves the agent's voice as it is.
     /// `model`: nil leaves the agent's model as it is, an empty string clears it (Same as Heron). `account` works the same way.
@@ -375,7 +375,7 @@ public extension CoreClientProtocol {
     }
 
     func addAgent(name: String, instructions: String?, modeCeiling: PermissionMode?, identity: AgentIdentity?, look: AgentLook?) async throws -> NamedAgent {
-        try await addAgent(name: name)
+        try await addAgent(name: name, instructions: instructions, modeCeiling: modeCeiling, identity: identity, look: look, starter: nil)
     }
 
     func agentStarters() async throws -> [AgentStarter] { [] }

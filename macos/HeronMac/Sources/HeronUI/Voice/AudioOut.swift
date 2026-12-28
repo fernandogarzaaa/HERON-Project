@@ -91,9 +91,10 @@ public final class AudioOut: PlaybackTiming, AvatarVoice {
     @ObservationIgnored public private(set) var recentlySaid: [String] = []
     /// The sentence being heard, for the avatar's mouth, and when its sound began.
     @ObservationIgnored private var heard: (motion: SpeechMotion, from: CFTimeInterval)?
-    @ObservationIgnored private var speaker: String? {
+    private(set) var speaker: String? {
         didSet {
             guard speaker != oldValue else { return }
+            saying = nil
             if let oldValue { onVoice?(oldValue, false) }
             if let speaker { onVoice?(speaker, true) }
         }
@@ -195,6 +196,10 @@ public final class AudioOut: PlaybackTiming, AvatarVoice {
     }
 
     public func mouth(at time: CFTimeInterval) -> AvatarMouth? { heard.map { $0.motion.mouth(at: time - $0.from) } }
+
+    func mouth(for agent: String, at time: CFTimeInterval) -> AvatarMouth? {
+        speaker == agent ? mouth(at: time) : nil
+    }
 
     // MARK: One item
 

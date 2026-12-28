@@ -64,6 +64,9 @@ public struct RootView: View {
             stage.show(.phone)
             stage.ring(agent)
         }
+        .onChange(of: stage.wantsChat, initial: true) { _, requested in
+            if requested { openQuickAsk() }
+        }
         .onChange(of: model.chosen) {
             stage.switched()
             if phase == .active { notifier.onScreen = model.chosen }
@@ -81,6 +84,38 @@ public struct RootView: View {
         }
         .modifier(PairQuestion(model: model, offered: $offered))
         .sheet(isPresented: $offersFace) { ApproveSetup(model: model) }
+    }
+
+    private func showNeeds(first request: GlanceWire.Question) {
+        Task {
+            guard await model.selectWatchQuestion(request) else { return }
+            page = nil
+            showsNeeds = true
+        }
+    }
+
+    private var canOpenQuickAsk: Bool {
+        !model.usesVoices && !call.isOn && !call.isConnecting && !stage.isRinging
+    }
+
+    private func openQuickAsk() {
+        stage.wantsChat = false
+        guard model.chosen != nil else { return }
+        guard canOpenQuickAsk else {
+            model.problem = "End the call or voice preview before starting a chat."
+            return
+        }
+        let selected = model.visitSelection
+        Task {
+            guard selected == model.visitSelection, canOpenQuickAsk else { return }
+            let result = await PhoneOffice.run(.quickAsk, model: model, focus: .shared)
+            guard selected == model.visitSelection, canOpenQuickAsk else { return }
+            switch result {
+            case .conversation: (page, showsNeeds, offersFace) = (.conversation, false, false)
+            case .note(let reason): model.problem = reason
+            default: break
+            }
+        }
     }
 
     /// Nothing covers the lake, and nobody listens to voices or records one.
@@ -105,9 +140,16 @@ public struct RootView: View {
 
     private func showNeeds(first need: String? = nil) {
         guard model.chosen != nil else { return }
-        model.askedFor = need
+        let selected = model.notificationSession
         Task {
+            guard selected == model.notificationSession, !Task.isCancelled else { return }
             await model.refresh()
+            guard selected == model.notificationSession, !model.usesVoices, !Task.isCancelled else { return }
+            if let need, !model.needs.contains(where: { $0.id == need }) {
+                model.problem = "That question is no longer in this computer’s list."
+                return
+            }
+            model.askedFor = need
             page = nil
             showsNeeds = true
         }

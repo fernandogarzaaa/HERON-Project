@@ -31,6 +31,7 @@ struct MacVisitControls: View {
             if panel == .dress { dress }
             if panel == .feed { feed }
         }
+        .disabled(store.isSaving)
         .padding(Spacing.s3)
         .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(theme.raised))
     }

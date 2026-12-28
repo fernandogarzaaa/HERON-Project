@@ -58,6 +58,22 @@ final class HeronAvatarTests: XCTestCase {
         }
     }
 
+    func testAStillNeverFallsBackToAnotherPortraitWhileItsImageIsUnavailable() throws {
+        let context = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let image = try XCTUnwrap(context.makeImage())
+        let initial = AvatarStill.Wish(look: AgentLook(), mood: .idle, framing: .portrait, pixels: 96)
+        let drawn = (wish: initial, picture: image)
+        XCTAssertTrue(initial.fallback(drawn) === image)
+        XCTAssertNil(initial.fallback(nil))
+        var fox = AgentLook()
+        fox.body = "fox"
+        XCTAssertNil(AvatarStill.Wish(look: fox, mood: .idle, framing: .portrait, pixels: 96).fallback(drawn))
+        XCTAssertNil(AvatarStill.Wish(look: AgentLook(), mood: .speaking, framing: .portrait, pixels: 96).fallback(drawn))
+        XCTAssertNil(AvatarStill.Wish(look: AgentLook(), mood: .idle, framing: .full, pixels: 96).fallback(drawn))
+        XCTAssertNil(AvatarStill.Wish(look: AgentLook(), mood: .idle, framing: .portrait, pixels: 192).fallback(drawn))
+    }
+
     func test_aStillFigureIsInItsPoseAtOnceAndACheerPasses() async throws {
         let stage = AvatarStage(look: AgentLook(), mood: .idle, framing: .full, light: true)
         XCTAssertFalse(stage.show(look: AgentLook(), mood: .idle), "nothing new is nothing to draw")

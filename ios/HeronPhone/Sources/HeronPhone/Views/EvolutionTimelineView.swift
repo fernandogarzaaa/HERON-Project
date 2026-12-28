@@ -41,7 +41,7 @@ struct EvolutionTimelineView: View {
         }
         .navigationTitle("Memory & Evolution")
         .navigationBarTitleDisplayMode(.inline)
-        .task { await model.loadEvolutionStudio() }
+        .task(id: model.chosen) { await model.loadEvolutionStudio() }
         .refreshable { await model.loadEvolutionStudio() }
     }
 
@@ -87,9 +87,24 @@ struct EvolutionTimelineView: View {
                     if proposal.originTainted || proposal.outside {
                         Text("Outside content").font(.caption).foregroundStyle(Look.outside)
                     }
+                    if proposal.members.isEmpty {
+                        Text("Memory details are unavailable.").font(.footnote).foregroundStyle(Look.ink2)
+                    }
                     ForEach(proposal.members) { member in
-                        Text(member.content.isEmpty ? "Memory \(member.id)" : member.content)
-                            .font(.footnote).foregroundStyle(Look.ink2)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(member.content.isEmpty ? "Memory \(member.id)" : member.content)
+                                .font(.footnote).foregroundStyle(Look.ink)
+                            let source = member.source.isEmpty ? "Unknown source" : member.source
+                            Text("\(source) · \(member.confirmed ? "confirmed" : "waiting")")
+                                .font(.caption).foregroundStyle(Look.ink2)
+                            if member.outside {
+                                Text("Outside content").font(.caption).foregroundStyle(Look.outside)
+                            }
+                            if let decision = proposal.disposition(of: member) {
+                                Text(decision).font(.caption.bold()).foregroundStyle(Look.ink2)
+                            }
+                        }
+                        .padding(.top, 4)
                     }
                 }
             }
@@ -100,9 +115,10 @@ struct EvolutionTimelineView: View {
                     if proposal.originTainted {
                         Text("Outside content").font(.caption).foregroundStyle(Look.outside)
                     }
-                    if !proposal.diff.isEmpty {
-                        Text(proposal.diff).font(.system(.caption, design: .monospaced)).foregroundStyle(Look.ink2).lineLimit(8)
+                    if !proposal.body.isEmpty && proposal.body != proposal.title {
+                        Text(verbatim: proposal.body).font(.footnote).foregroundStyle(Look.ink2)
                     }
+                    if !proposal.diff.isEmpty { changes(proposal.diff) }
                 }
             }
         } header: { Text("Proposals") }
@@ -116,7 +132,11 @@ struct EvolutionTimelineView: View {
             ForEach(model.evolutionRevisions) { revision in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(revision.name.isEmpty ? revision.id : revision.name).foregroundStyle(Look.ink)
-                    Text(revision.isRolledBack ? "Rolled back" : "Applied").font(.footnote).foregroundStyle(revision.isRolledBack ? Look.danger : Look.ink2)
+                    Text("Applied · \(when(revision.appliedAt))").font(.footnote).foregroundStyle(Look.ink2)
+                    if revision.isRolledBack {
+                        Text("Rolled back · \(when(revision.rolledBackAt))").font(.footnote).foregroundStyle(Look.danger)
+                    }
+                    if !revision.diff.isEmpty { changes(revision.diff) }
                 }
             }
         } header: { Text("Revisions") }
@@ -132,9 +152,22 @@ struct EvolutionTimelineView: View {
                     Text(card.name).foregroundStyle(Look.ink)
                     Text("Uses \(card.uses) · passed \(card.doneCheckPass) · failed \(card.doneCheckFail) · undo \(card.undoCount)")
                         .font(.footnote).foregroundStyle(Look.ink2)
+                    Text(card.checkSummary).font(.footnote).foregroundStyle(Look.ink2)
                 }
             }
         } header: { Text("Scorecards") }
+    }
+
+    private func changes(_ diff: String) -> some View {
+        DisclosureGroup("View changes") {
+            Text(verbatim: diff)
+                .font(.system(.caption, design: .monospaced))
+                .foregroundStyle(Look.ink2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+        }
+        .font(.footnote)
     }
 
     private func label(_ kind: String) -> String {

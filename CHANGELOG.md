@@ -8,6 +8,17 @@
 - When Heron's core stops because the database is from a newer version, or a pre-upgrade snapshot is missing, the Mac card shows a concrete `heron restore` command with Copy when a real snapshot path is known, and Open Backups Folder either way.
 
 AI use runs on your own provider account. No credits are included.
+- A [one-time page watch](docs/features/page-watches.md) saves its result and switches off in one step. An unsuccessful manual save appears in the Inbox.
+- In [Bills](docs/features/bills.md) and [Follow-ups](docs/features/follow-ups.md), late replies keep newer draft edits. A failed save or reload leaves the last confirmed mail setting visible.
+- When two conversations use different providers at the same time, [the reply and activity log](docs/features/smart-routing.md) identify the provider that answered each one.
+- Background recording of apps, screen text and typing stays off. [Apps to leave out](docs/features/quick-heron.md#apps-to-leave-out) lets you manage exclusions and delete earlier visits.
+- When a [character](docs/features/avatars.md) needs a different part, the preview tells you what to change. You can retry a failed description.
+- [Office](docs/features/living-world.md) opens the matching chat, question, job or briefing. A new chat on iPhone keeps unsent drafts with their recipients.
+- The name you choose follows your bot through setup, Today, Focus, team notices, spending, second opinions, signed approval cards and iPhone Pages. Renaming it leaves past messages intact. A failed memory edit on Mac keeps your draft for another try. Once you answer a suggestion, an older view cannot change that answer or save a rule for it. All 13 team templates use the same rules on Mac and iPhone. If choosing a model fails after adding a bot, you can retry without adding the bot twice.
+- AI sessions keep their source when tools have the same name. A second pass reaches older sessions, and a failed import leaves no half-saved memory. Memory Studio checks the reviewed words again before applying a choice.
+- Travel, Dress-Up and feeding keep changes from the other device. A new treat plays once in the same room. The apps tell you when a change could not be saved.
+- The Mac and paired iPhone check for changes to unrestricted mode. The phone shows when the mode is due to end and can retry a failed status check.
+- The Mac can start a text check in Evolution. Both apps show what ran. A missing verification stays with the reply in chat history. Retrying a habit decision keeps a single disabled job.
 
 - The Mac Office and the iPhone visit stage follow local time of day and weather: dawn, morning, golden hour, dusk and night change the loft lights and sky, rain falls instead of dust, and a missing weather reading keeps the golden-hour fallback. Office props open New Chat, Focus, Inbox, Schedules or the morning briefing. A shared focus timer runs on both apps, the beak follows voice amplitude, and Voice Morning Briefing speaks the day. Mac Quick Ask has a Settings switch, Siri and Shortcuts can ask, focus, brief or check the inbox, and a Home Screen widget plus Lock Screen card can show the focus clock ([docs/features/living-world.md](docs/features/living-world.md)).
 - The Mac office and the iPhone visit stage share the same DreamWorks companion. Travel, Dress-Up finish, and feeding write through the daemon and show up live on the other app. The Mac office page has Take it somewhere, Dress it up, and Feed treat.

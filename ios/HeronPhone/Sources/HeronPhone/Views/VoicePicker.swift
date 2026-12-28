@@ -96,7 +96,7 @@ struct VoicePicker: View {
         }
         .sheet(item: $sheet) { sheet in
             switch sheet {
-            case .more: VoiceDownloads(model: model)
+            case .more: VoiceDownloads(model: model, agent: agent)
             case .clone: CloneVoice(model: model, agent: agent)
             }
         }

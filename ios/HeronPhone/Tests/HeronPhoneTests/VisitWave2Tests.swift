@@ -63,6 +63,20 @@ final class VisitWave2Tests: XCTestCase {
         XCTAssertEqual(synced.finish, .glass)
     }
 
+    @MainActor
+    func testPhoneRefreshUsesWeatherAndClearsItWhenSwitchingComputers() async throws {
+        let identifier = "weather-\(UUID().uuidString)"
+        let settings = try XCTUnwrap(UserDefaults(suiteName: identifier))
+        defer { settings.removePersistentDomain(forName: identifier) }
+        let computers = ["one", "two"].map { Computer(id: $0, name: $0, hosts: [], port: 7879, fingerprint: "A", key: "k") }
+        let demo = DemoLink()
+        let model = PhoneModel(vault: MemoryVault(computers), settings: settings, connect: { _ in demo })
+        await model.refresh()
+        XCTAssertEqual(model.lakeWeather, "clear")
+        model.choose("two")
+        XCTAssertNil(model.lakeWeather)
+    }
+
     func testDemoComputerKeepsTravelFinishAndFeeding() async throws {
         let demo = DemoLink()
         var record = VisitRecord(visit: VisitPlace(kind: .office, id: "seaside"), finish: .anodized)
@@ -96,6 +110,58 @@ final class VisitWave2Tests: XCTestCase {
         XCTAssertEqual(record.fedCount, 2)
         XCTAssertEqual(record.favoriteTreat, "berry-tart")
     }
+
+    #if os(iOS)
+    @MainActor
+    func testCallAndLookEditorShowTheSelectedAgentWithoutChangingTravel() async {
+        let office = VisitPlace(kind: .office, id: "loft")
+        let deck = VisitPlace(kind: .outdoor, id: "deck")
+        for visit in [office, deck, .lake] {
+            XCTAssertEqual(LakeHome.stage(visit, caller: "oak", mainBody: "heron", panel: nil), .lake)
+            XCTAssertEqual(LakeHome.stage(visit, caller: "heron", mainBody: "bear", panel: nil), .lake)
+            XCTAssertEqual(LakeHome.stage(visit, caller: "heron", mainBody: "heron", panel: nil), visit)
+            XCTAssertEqual(LakeHome.stage(visit, caller: nil, mainBody: "heron", panel: .outfits("oak")), .lake)
+            XCTAssertEqual(LakeHome.stage(visit, caller: nil, mainBody: "heron", panel: .outfits("heron")), .lake)
+            XCTAssertEqual(LakeHome.stage(visit, caller: nil, mainBody: "heron", panel: .dressUp), visit)
+            XCTAssertEqual(LakeHome.stage(visit, caller: nil, mainBody: "bear", panel: nil), visit)
+        }
+    }
+
+    @MainActor
+    func testCallerOutsideTheFiveLakeSlotsReplacesOneBotEvenIfAllAreBusy() async throws {
+        let busy = (1...LakeWorld.most).map { i in
+            Worker(id: "a\(i)", name: "Agent \(i)", state: .working, saved: true, sessionId: nil, tool: nil, detail: nil)
+        }
+        let caller = Worker(id: "oak", name: "Orla", state: .idle, saved: true, sessionId: nil, tool: nil, detail: nil)
+        let all = busy + [caller]
+        let here = busy.map(\.id)
+        let now = LakeHome.visibleBots(all, here: here, selected: "oak")
+        XCTAssertEqual(now.count, LakeWorld.most)
+        XCTAssertEqual(now.filter { $0 == caller }.count, 1)
+        XCTAssertEqual(LakeHome.visibleBots(all, here: now.map(\.id), selected: nil), busy)
+        XCTAssertEqual(LakeHome.visibleBots(all, here: here, selected: "heron"), busy)
+    }
+
+    @MainActor
+    func testVisitBeakFollowsOnlyTheMainBotsPlayback() async {
+        final class Voice: AvatarVoice {
+            var ownerLevel: Float? { 0.9 }
+            var reply: AvatarMouth? = AvatarMouth(open: 0.65)
+            func mouth(at time: CFTimeInterval) -> AvatarMouth? { reply }
+        }
+        let voice = Voice()
+        let office = VisitPlace(kind: .office, id: "loft")
+        for phase in [PhoneCall.Phase.listening, .hearing, .muted, .thinking, .connecting] {
+            XCTAssertEqual(LakeHome.visitLevel(agent: "heron", phase: phase, voice: voice, visit: office), 0)
+        }
+        XCTAssertEqual(LakeHome.visitLevel(agent: "oak", phase: .speaking, voice: voice, visit: office), 0)
+        XCTAssertEqual(LakeHome.visitLevel(agent: "heron", phase: .speaking, voice: voice, visit: office), 0.65)
+        XCTAssertEqual(LakeHome.visitLevel(agent: "heron", phase: .speaking, voice: voice, visit: .lake), 0)
+        XCTAssertEqual(LakeHome.visitLevel(agent: nil, phase: .speaking, voice: voice, visit: office), 0)
+        voice.reply = nil
+        XCTAssertEqual(LakeHome.visitLevel(agent: "heron", phase: .speaking, voice: voice, visit: office), 0)
+    }
+    #endif
 
     func testVoicePollRunsOnlyWhileACallIsLive() {
         XCTAssertEqual(VisitSpeechPoll.intervalMs, 33)

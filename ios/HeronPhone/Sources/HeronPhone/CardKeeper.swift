@@ -171,7 +171,7 @@ final class CardKeeper {
         if let link { leaving = Task { try? await link.follow(card: nil) } }
     }
 
-    private static func finish<A: ActivityAttributes>(_ card: Activity<A>) { Task { await card.end(nil, dismissalPolicy: .immediate) } }
+    private static func finish<A: ActivityAttributes & Sendable>(_ card: Activity<A>) { Task { await card.end(nil, dismissalPolicy: .immediate) } }
 
     // MARK: A call
 

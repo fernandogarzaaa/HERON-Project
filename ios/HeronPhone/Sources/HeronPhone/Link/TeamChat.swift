@@ -53,7 +53,17 @@ public struct TeamChat: Decodable, Equatable, Identifiable, Sendable {
     public var names: String { members.map(\.name).formatted(.list(type: .and)) }
 
     /// One post of the chat, without the line that says whose it is.
-    public struct Post: Equatable, Sendable { public var name: String; public var about: String; public var text: String }
+    public struct Post: Equatable, Sendable {
+        public var name: String
+        public var about: String
+        public var text: String
+
+        /// A notice has no role, even when an account on the team is also named Heron.
+        func speaker(in members: [Member], mainName: String) -> (name: String, look: AgentLook?) {
+            if name == "Heron", about.isEmpty { return (mainName, nil) }
+            return (name, members.first { $0.name == name }?.look)
+        }
+    }
 
     /// Reads the first line of a post, "**Willow** · builder · model". Nil when no member's name is in it.
     public func post(_ whole: String) -> Post? {

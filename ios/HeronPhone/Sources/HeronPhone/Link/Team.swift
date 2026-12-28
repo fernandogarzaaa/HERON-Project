@@ -63,8 +63,10 @@ public struct Starter: Equatable, Identifiable, Sendable {
     /// The name to put in the field. A name the owner already typed is left alone.
     public static func prefilledName(current: String, userEdited: Bool, defaultName: String?, fallback: String) -> String {
         if userEdited { return current }
-        let suggested = (defaultName ?? fallback).trimmingCharacters(in: .whitespacesAndNewlines)
-        return suggested.isEmpty ? current : suggested
+        let suggested = defaultName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !suggested.isEmpty { return suggested }
+        let legacy = fallback.trimmingCharacters(in: .whitespacesAndNewlines)
+        return legacy.isEmpty ? current : legacy
     }
 }
 

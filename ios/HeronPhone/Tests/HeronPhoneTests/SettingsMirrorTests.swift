@@ -52,6 +52,26 @@ struct SettingsMirrorTests {
         #expect(decoded.usage.models.first?.model == "claude-sonnet-4-6")
         #expect(decoded.usage.spending.dayLimit == 5.0)
         #expect(decoded.usage.spending.monthLimit == nil)
+        #expect(decoded.usage.spending.todayEstimate == 0.12.formatted(.currency(code: "USD")) + " (priced only)")
+        #expect(decoded.usage.spending.monthEstimate == 3.45.formatted(.currency(code: "USD")) + " (priced only)")
+    }
+
+    @Test func unpricedCallsQualifyOnlyAffectedSpendingEstimates() throws {
+        let json = #"{"today":0.0,"today_unpriced_calls":1,"month":2.25,"unpriced_calls":2}"#
+        let amount = try Wire.decode(ComputerSettings.Usage.Spending.self, Data(json.utf8))
+        #expect(amount.todayEstimate == "Cost unknown")
+        #expect(amount.monthEstimate == 2.25.formatted(.currency(code: "USD")) + " (partial)")
+        let free = #"{"today":0.0,"today_unpriced_calls":0,"month":0.0,"unpriced_calls":1}"#
+        let other = try Wire.decode(ComputerSettings.Usage.Spending.self, Data(free.utf8))
+        #expect(other.todayEstimate == 0.0.formatted(.currency(code: "USD")))
+        #expect(other.monthEstimate == "Cost unknown")
+    }
+
+    @Test func aSubcentLimitIsNeverPresentedAsZero() {
+        typealias Spending = ComputerSettings.Usage.Spending
+        #expect(Spending.currency(0.004) == "under $0.01")
+        #expect(Spending.currency(0.0) == 0.0.formatted(.currency(code: "USD")))
+        #expect(Spending.currency(0.01) == 0.01.formatted(.currency(code: "USD")))
     }
 
     @Test func encodesOnlySafePatchFieldsInSnakeCase() throws {

@@ -40,14 +40,14 @@ public struct VisitCare: Codable, Equatable, Sendable {
 
     public static func clean(_ care: VisitCare) -> VisitCare {
         var next = care
-        if next.fedCount < 0 { next.fedCount = 0 }
+        next.fedCount = min(Int(UInt32.max), max(0, next.fedCount))
         if next.lastFedAt < 0 || !next.lastFedAt.isFinite { next.lastFedAt = 0 }
         if !next.favoriteTreat.isEmpty, VisitTreat(rawValue: next.favoriteTreat) == nil { next.favoriteTreat = "" }
         return next
     }
 
     public func fed(_ treat: VisitTreat, at: Double) -> VisitCare {
-        VisitCare.clean(VisitCare(lastFedAt: at, favoriteTreat: treat.rawValue, fedCount: fedCount + 1))
+        VisitCare.clean(VisitCare(lastFedAt: at, favoriteTreat: treat.rawValue, fedCount: VisitCare.clean(self).fedCount + 1))
     }
 }
 

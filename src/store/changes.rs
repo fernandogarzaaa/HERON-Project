@@ -261,6 +261,7 @@ impl Store {
             tx.execute("UPDATE memories SET invalid_at=NULL, superseded_by=NULL WHERE id=? AND superseded_by=?", params![old, id])?;
         }
         tx.execute("DELETE FROM memories WHERE id=?", [id])?;
+        Self::forget_proposal_members(&tx, &[id])?;
         tx.execute("DELETE FROM kv WHERE k='corrects:' || ?", [id])?;
         tx.commit()?;
         let mut touched = replaced.to_vec();

@@ -90,8 +90,12 @@ public enum AvatarPicture {
 
 /// A still picture of a character that appears as soon as it is drawn. It is decoration, so say who it is in words beside it.
 public struct AvatarStill: View {
-    private struct Wish: Hashable {
+    struct Wish: Hashable {
         let look: AgentLook, mood: AvatarMood, framing: AvatarFraming, pixels: Int
+
+        func fallback(_ drawn: (wish: Wish, picture: CGImage)?) -> CGImage? {
+            drawn?.wish == self ? drawn?.picture : nil
+        }
     }
 
     private let wish: Wish
@@ -105,13 +109,15 @@ public struct AvatarStill: View {
     public var body: some View {
         ZStack {
             // The last picture stays until the next one is ready.
-            if let picture = AvatarPicture.ready(look: wish.look, mood: wish.mood, framing: wish.framing, pixels: wish.pixels) ?? drawn?.picture {
+            if let picture = AvatarPicture.ready(look: wish.look, mood: wish.mood, framing: wish.framing, pixels: wish.pixels) ?? wish.fallback(drawn) {
                 Image(decorative: picture, scale: 2).resizable().interpolation(.high)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: wish) {
-            if let picture = await AvatarPicture.load(look: wish.look, mood: wish.mood, framing: wish.framing, pixels: wish.pixels) { drawn = (wish, picture) }
+            if let picture = await AvatarPicture.load(look: wish.look, mood: wish.mood, framing: wish.framing, pixels: wish.pixels), !Task.isCancelled {
+                drawn = (wish, picture)
+            }
         }
         .accessibilityHidden(true)
     }

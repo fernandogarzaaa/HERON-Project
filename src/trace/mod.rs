@@ -251,7 +251,7 @@ pub(crate) fn finish_run(store: &Store, run_id: &str, status: &str, verification
         "error" => "error",
         _ => "done",
     };
-    let _ = store::update(store, run_id, |rec| {
+    let _ = store::finish(store, run_id, |rec| {
         if rec.ended_ms.is_some() {
             return;
         }
@@ -682,6 +682,90 @@ mod tests {
         let otlp = otel::to_otlp(&rec).to_string();
         assert!(otlp.contains("invoke_agent") || otlp.contains("gen_ai.operation.name"));
         assert!(!otlp.contains("sk-abcdefghijklmnopqrstuvwxyz"));
+    }
+
+    #[tokio::test]
+    async fn an_open_span_survives_two_hundred_newer_runs_then_ages_out() {
+        let store = Store::in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let id = "turn:long";
+        let frame = RunFrame::new(id.into(), dir.path().to_path_buf(), store.clone(), null_sink());
+        let span = in_run(frame, async {
+            let span = begin_model(&store, "parent", "slow", "demo").unwrap();
+            let other = store.clone();
+            for n in 0..200 {
+                let child = format!("turn:child-{n}");
+                begin_run(&other, &child);
+                end_run(&other, &child, "done");
+            }
+            let rows = list(&store).unwrap();
+            assert_eq!(rows.len(), 200);
+            assert_eq!(rows[0]["id"], "turn:child-199");
+            assert!(rows.iter().any(|r| r["id"] == id && r["status"] == "running"));
+            assert!(get(&store, "turn:child-0").unwrap().is_none());
+            let open = get(&store, id).unwrap().unwrap();
+            assert!(open.spans.iter().any(|s| s.id == span && s.ended_ms.is_none()));
+            end_model(&store, &span, true, &Usage { prompt_tokens: 8, ..Default::default() }, 25, None);
+            span
+        }).await;
+        let trace = get(&store, id).unwrap().unwrap();
+        assert_eq!(trace.input_tokens, 8);
+        assert!(trace.spans.iter().any(|s| s.id == span && s.status == "ok" && s.latency_ms == Some(25)));
+        assert!(trace.steps.iter().any(|s| s.kind == "llm_response" && s.span_id.as_deref() == Some(span.as_str())));
+        assert!(list(&store).unwrap().iter().any(|r| r["id"] == id && r["status"] == "done"));
+        begin_run(&store, "turn:after");
+        assert!(get(&store, id).unwrap().is_none());
+        end_run(&store, id, "cancelled");
+        assert!(get(&store, id).unwrap().is_none());
+    }
+
+    #[test]
+    fn restarting_releases_abandoned_traces_and_late_writes_never_recreate_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("history.db");
+        {
+            let store = Store::open(&db).unwrap();
+            begin_run(&store, "abandoned");
+        }
+        let store = Store::open(&db).unwrap();
+        for n in 0..200 {
+            let id = format!("task:{n}");
+            begin_run(&store, &id);
+            end_run(&store, &id, "done");
+        }
+        assert_eq!(list(&store).unwrap().len(), 200);
+        assert!(get(&store, "abandoned").unwrap().is_none());
+        end_run(&store, "abandoned", "done");
+        assert!(get(&store, "abandoned").unwrap().is_none());
+    }
+
+    #[test]
+    fn an_index_failure_must_not_leave_a_partial_run() {
+        let store = Store::in_memory().unwrap();
+        store.execute_batch_for_test(
+            "CREATE TEMP TRIGGER stop_index BEFORE INSERT ON kv WHEN NEW.k='traces:order' BEGIN SELECT RAISE(FAIL, 'full'); END;",
+        );
+        begin_run(&store, "retry");
+        assert!(list(&store).unwrap().is_empty());
+        assert!(get(&store, "retry").unwrap().is_none());
+        store.execute_batch_for_test("DROP TRIGGER stop_index");
+        begin_run(&store, "retry");
+        end_run(&store, "retry", "done");
+        assert_eq!(list(&store).unwrap().len(), 1);
+        assert_eq!(get(&store, "retry").unwrap().unwrap().status, "done");
+    }
+
+    #[test]
+    fn even_an_entirely_open_history_stays_bounded() {
+        let store = Store::in_memory().unwrap();
+        for n in 0..201 {
+            begin_run(&store, &format!("live:{n}"));
+        }
+        let rows = list(&store).unwrap();
+        assert_eq!(rows.len(), 200);
+        assert_eq!(rows[0]["id"], "live:200");
+        end_run(&store, "live:0", "done");
+        assert!(get(&store, "live:0").unwrap().is_none());
     }
 
     #[test]

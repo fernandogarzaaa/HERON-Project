@@ -4,7 +4,7 @@
 
 use super::App;
 use crate::llm::Llm;
-use crate::proactive::{code, evidence, offer, parse, session};
+use crate::proactive::{catalog::Kind, code, evidence, offer, parse, session};
 use anyhow::Result;
 
 /// kv keys this pass owns.
@@ -17,6 +17,11 @@ const ANNOUNCED: &str = "proactive_cards_announced";
 const FAILS: &str = "proactive_cards_failures";
 /// After this many failures in a row at one cursor value, the mail is skipped.
 const MAX_FAILS: u32 = 3;
+
+/// Retained activity cards stay local until the owner forgets them.
+fn from_observation(card: &crate::store::Card) -> bool {
+    matches!(Kind::parse(&card.kind), Some(Kind::HelpWith | Kind::AutomateRoutine))
+}
 
 impl App {
     /// Whether suggestion cards are on: a proactivity level other than off, and at least one card source.
@@ -98,7 +103,8 @@ impl App {
             Ok(())
         };
         // A meeting in the window is evidence on every pass until it starts; the card key stops repeats.
-        let recent = self.store.cards_since(now - parse::REPEAT_WINDOW_SECS)?;
+        let mut recent = self.store.cards_since(now - parse::REPEAT_WINDOW_SECS)?;
+        recent.retain(|c| !from_observation(c));
         let unfinished = if cfg.agent.proactive_sources.iter().any(|s| s == evidence::Source::Code.as_str()) {
             let ws = self.workspace.clone();
             let copies = crate::project_copy::all(&self.store)?.into_iter().map(|c| c.branch).collect();
@@ -106,11 +112,7 @@ impl App {
         } else {
             vec![]
         };
-        let observed = {
-            let (store, home, sources) = (self.store.clone(), cfg.home.clone(), cfg.agent.proactive_sources.clone());
-            tokio::task::spawn_blocking(move || crate::observe::evidence(&store, &home, &sources, now)).await.unwrap_or_default()
-        };
-        let (local, shown) = evidence::gather_local(&self.store, &cfg.agent.proactive_sources, &unfinished, observed, &recent, now, &ruleset);
+        let (local, shown) = evidence::gather_local(&self.store, &cfg.agent.proactive_sources, &unfinished, &recent, now, &ruleset);
         let fresh = !local.is_empty() || items.iter().any(|e| e.source == evidence::Source::Mail || !recent.iter().any(|c| c.evidence.to_string().contains(&format!("\"{}\"", e.reference))));
         items.extend(local);
         evidence::number(&mut items);
@@ -172,12 +174,12 @@ impl App {
         }
         let last: i64 = self.store.kv_get(ANNOUNCED).and_then(|v| v.parse().ok()).unwrap_or(0);
         let now = crate::util::now_ts();
-        let cards: Vec<_> = self.store.list_cards(true, 100)?.into_iter().filter(|c| c.id > last && c.expires_at.is_none_or(|t| t > now)).collect();
+        let cards: Vec<_> = self.store.list_cards(true, 100)?.into_iter().filter(|c| c.id > last && !from_observation(c) && c.expires_at.is_none_or(|t| t > now)).collect();
         let Some(newest) = cards.iter().map(|c| c.id).max() else { return Ok(0) };
         self.store.kv_set(ANNOUNCED, &newest.to_string())?;
         let (title, body, card) = match cards.as_slice() {
             [one] => (one.title.clone(), one.why.clone(), Some(one.id)),
-            many => (format!("{} things Heron can do for you", many.len()), many.iter().map(|c| c.title.as_str()).collect::<Vec<_>>().join("\n"), None),
+            many => (format!("{} things {} can do for you", many.len(), cfg.agent.name), many.iter().map(|c| c.title.as_str()).collect::<Vec<_>>().join("\n"), None),
         };
         match self.delivery(&cfg) {
             super::Delivery::Command => super::notify_with_command(&cfg.agent.notify_command, &title, &body),
@@ -336,6 +338,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn passive_observation_alone_cannot_trigger_a_card_pass() {
+        let (_d, app, llm) = app_with(vec![Message::assistant("[]")], |c| {
+            on(c);
+            c.agent.proactive_sources = vec!["activity".into()];
+        }).await;
+        crate::observe::tests::seed_history(&app.store, &app.cfg().home, crate::util::now_ts());
+        assert!(app.card_tick().await.unwrap().is_empty());
+        assert!(llm.requests.lock().unwrap().is_empty());
+        assert!(!app.cards_enabled());
+    }
+
+    #[tokio::test]
+    async fn passive_observation_history_stays_out_of_other_suggestion_prompts() {
+        let (_d, app, llm) = app_with(vec![Message::assistant("[]")], |c| {
+            on(c);
+            c.agent.proactive_sources = vec!["tasks".into(), "activity".into()];
+        }).await;
+        crate::observe::tests::seed_history(&app.store, &app.cfg().home, crate::util::now_ts());
+        app.store.add_task("Renew the domain", "", 2, None).unwrap();
+        for (kind, source) in [("help_with", "activity"), ("automate_routine", "routine")] {
+            app.store.add_card(&crate::store::NewCard {
+                kind: kind.into(), class: "run".into(), title: format!("Legacy {source} title"), why: String::new(), prompt: String::new(),
+                evidence: json!([{"source": source}]), params: json!({}), expires_at: None,
+            }).unwrap();
+        }
+        assert!(app.card_tick().await.unwrap().is_empty());
+        assert_eq!(llm.requests.lock().unwrap().len(), 1);
+        let prompt = prompt_of(&llm, 0);
+        assert!(prompt.contains("Renew the domain"));
+        for old in ["Legacy window", "Legacy activity title", "Legacy routine title", "help_with:", "automate_routine:"] {
+            assert!(!prompt.contains(old), "{old}");
+        }
+        assert_eq!(app.announce_cards().unwrap(), 0);
+        assert_eq!(app.store.list_cards(true, 10).unwrap().len(), 2);
+    }
+
+    #[tokio::test]
     async fn cards_are_off_until_a_level_and_a_source_are_set() {
         let (_d, app, llm) = app_with(vec![], |c| c.agent.proactive = "suggest".into()).await;
         app.store.upsert_knowledge("google_email", "m1", "Q3", "From: ana@example.com\nPreview: numbers?", crate::util::now_ts()).unwrap();
@@ -435,7 +474,10 @@ mod tests {
 
     #[tokio::test]
     async fn new_cards_are_announced_once_and_one_card_can_be_answered_from_its_notification() {
-        let (_d, app, _llm) = app_with(vec![], on).await;
+        let (_d, app, _llm) = app_with(vec![], |c| {
+            on(c);
+            c.agent.name = "Kestrel".into();
+        }).await;
         app.native_app.store(true, std::sync::atomic::Ordering::SeqCst);
         let offer = |t: &str| crate::proactive::offer::save(&app.store, &app.cfg(), "s1", t, "It is ready.", "Do the thing that is ready.", crate::util::now_ts()).unwrap();
         let mut events = app.events.subscribe(None);
@@ -448,7 +490,7 @@ mod tests {
         offer("Write the notes");
         assert_eq!(app.announce_cards().unwrap(), 2);
         let two = events.next().await.unwrap().json();
-        assert_eq!((two["title"].as_str(), two["suggestion_id"].is_null()), (Some("2 things Heron can do for you"), true));
+        assert_eq!((two["title"].as_str(), two["suggestion_id"].is_null()), (Some("2 things Kestrel can do for you"), true));
     }
 
     /// CUJ P-2: a meeting in the prep window gets one card, which expires at its start.

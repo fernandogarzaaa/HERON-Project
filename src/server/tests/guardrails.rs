@@ -2,6 +2,48 @@ use super::*;
 use serde_json::json;
 
 #[tokio::test]
+async fn unpriced_calls_qualify_only_applicable_dollar_caps() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    h.json("POST", "/spend/caps", json!({
+        "global": {"tokens": 50}, "bots": {"scout": {"usd": 1.0}, "other": {"usd": 1.0}}
+    })).await;
+    crate::spending::as_bot("scout".into(), async {
+        crate::spend_guardrails::note_call(&h.app.store, "http:provider.example", "missing-rate", 40, 10, "ok");
+    }).await;
+    let r = h.json("GET", "/spend", Value::Null).await;
+    assert_eq!(r["report"]["utc"]["usd"], 0.0);
+    assert_eq!(r["report"]["utc"]["unpriced_calls"], 1);
+    assert_eq!(r["report"]["usd_cap_incomplete"], true);
+    for (bot, incomplete) in [("scout", true), ("other", false)] {
+        let result = h.json("POST", "/spend/evaluate", json!({"bot_id": bot})).await;
+        assert_eq!(result["usd_cap_incomplete"], incomplete);
+        assert_eq!(result["state"], "SoftCapReached");
+        assert_eq!(result["allows_owner_call"], true);
+    }
+}
+
+#[tokio::test]
+async fn usage_distinguishes_unpriced_calls_from_zero_cost_by_bot() {
+    let h = harness(scripted(vec![]), true, |cfg| cfg.llm.base_url = "https://provider.example/v1".into()).await;
+    let day = crate::usage::day_key(chrono::Local::now().date_naive());
+    h.app.store.record_spending(&day, "unknown", None).unwrap();
+    h.app.store.record_spending(&day, "free", Some(0)).unwrap();
+    let unknown = h.json("GET", "/usage", Value::Null).await;
+    assert_eq!(unknown["spending"]["today"], 0.0);
+    assert_eq!(unknown["spending"]["today_unpriced_calls"], 1);
+    h.app.store.record_spending(&day, "paid", Some(2_000_000)).unwrap();
+    let mixed = h.json("GET", "/usage", Value::Null).await;
+    let totals = &mixed["spending"];
+    assert_eq!(totals["today"], 2.0);
+    assert_eq!(totals["month"], 2.0);
+    assert_eq!(totals["unpriced_calls"], 1);
+    let bots = totals["bots"].as_array().unwrap();
+    for (id, count) in [("unknown", 1), ("free", 0), ("paid", 0)] {
+        assert_eq!(bots.iter().find(|bot| bot["id"] == id).unwrap()["unpriced_calls"], count);
+    }
+}
+
+#[tokio::test]
 async fn spend_caps_and_failover_round_trip() {
     let h = harness(scripted(vec![]), true, |_| {}).await;
 

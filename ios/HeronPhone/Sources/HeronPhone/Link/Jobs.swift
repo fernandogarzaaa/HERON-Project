@@ -38,6 +38,7 @@ public struct Jobs: Decodable, Equatable, Sendable {
 
     /// Heron starts nothing by itself. That is switched at the computer.
     public var paused: Bool
+    public var readOnly: Bool? = nil
     public var now: [Now]
     public var jobs: [Job]
 
@@ -54,6 +55,7 @@ public struct QuietHours: Decodable, Equatable, Sendable {
     public var to: String?
     /// How far the computer's clock is from UTC, in seconds.
     public var utcOffset: Int?
+    public var readOnly: Bool? = nil
 
     public init(from: String?, to: String?, utcOffset: Int? = nil) { (self.from, self.to, self.utcOffset) = (from, to, utcOffset) }
 }

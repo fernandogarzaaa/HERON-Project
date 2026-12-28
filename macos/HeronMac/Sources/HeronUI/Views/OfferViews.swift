@@ -33,7 +33,7 @@ struct OffersPanel: View {
     var body: some View {
         if model.offers.settings != nil || !offers.isEmpty {
             VStack(alignment: .leading, spacing: Spacing.s2) {
-                SectionLabel("Heron can do these for you")
+                SectionLabel("\(model.agentName) can do these for you")
                 if !offers.isEmpty {
                     RowGroup {
                         ForEach(Array(offers.prefix(5).enumerated()), id: \.element.id) { i, s in
@@ -86,8 +86,8 @@ struct OffersPanel: View {
     private var turnOn: some View {
         HStack(spacing: Spacing.s4) {
             VStack(alignment: .leading, spacing: Spacing.s1) {
-                Text("Let Heron find work it can do").font(HeronFont.title3).foregroundStyle(theme.ink)
-                Text("Heron looks through your email, calendar, open tasks and unfinished code, and brings you tasks to approve. What it reads goes to your model provider. Nothing starts until you approve it.")
+                Text("Let \(model.agentName) find work it can do").font(HeronFont.title3).foregroundStyle(theme.ink)
+                Text("\(model.agentName) looks through your email, calendar, open tasks and unfinished code, and brings you tasks to approve. What it reads goes to your model provider. Nothing starts until you approve it.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: Spacing.s4)
@@ -108,7 +108,7 @@ struct OffersSettings: View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             Toggle("Bring me tasks to approve", isOn: Binding(get: { offers.isOn }, set: { on in Task { await offers.setOn(on) } }))
                 .disabled(offers.settings == nil)
-            Text("Heron looks for work it can do and offers it on Today and in a notification. What it reads goes to your model provider. Nothing starts until you approve it.")
+            Text("\(model.agentName) looks for work it can do and offers it on Today and in a notification. What it reads goes to your model provider. Nothing starts until you approve it.")
                 .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             if offers.isOn {
                 ForEach(OfferSource.allCases) { source in

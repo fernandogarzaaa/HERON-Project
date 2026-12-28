@@ -87,16 +87,18 @@ public final class TeamsStore {
     // MARK: A new team
 
     public func candidates(agents: [NamedAgent], heronModel: String) -> [Candidate] {
+        let mainName = agents.first(where: \.isDefault)?.name ?? FirstRunStore.defaultBotName
         let named = agents.filter { !$0.isDefault }.map { agent in
             let account = accounts.accounts.first { $0.id == agent.account }
             let model = agent.model ?? account?.model ?? ""
+            let provider = account?.name ?? "\(mainName)'s provider"
             return Candidate(pick: .agent(agent.id), name: agent.name,
-                             note: "\(model.isEmpty ? "its default model" : model) · \(account?.name ?? "Heron's provider")", blocked: account?.blocked)
+                             note: "\(model.isEmpty ? "its default model" : model) · \(provider)", blocked: account?.blocked)
         }
         let own = accounts.accounts.map {
             Candidate(pick: .account($0.id), name: $0.name, note: "\($0.model.isEmpty ? "its default model" : $0.model) · \($0.providerName)", blocked: $0.blocked)
         }
-        return named + [Candidate(pick: .heron, name: "Heron's model", note: heronModel, blocked: nil)] + own
+        return named + [Candidate(pick: .heron, name: "\(mainName)'s model", note: heronModel, blocked: nil)] + own
     }
 
     /// Keeps the picks among who is there now. The first time, it picks the owner's model accounts.

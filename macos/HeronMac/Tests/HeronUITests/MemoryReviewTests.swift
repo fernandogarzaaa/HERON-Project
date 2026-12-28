@@ -59,7 +59,7 @@ final class MemoryReviewTests: XCTestCase {
         store.beginEdit()
         store.draft = "x"
         await store.saveEdit()
-        XCTAssertNotNil(store.error)
+        XCTAssertEqual(store.error, "Write at least 3 characters.")
         XCTAssertEqual(store.current?.content, "Maria leads procurement at Northwind")
     }
 
@@ -77,6 +77,18 @@ final class MemoryReviewTests: XCTestCase {
         XCTAssertTrue(all.allSatisfy(\.confirmed))
     }
 
+    func testReviewNamesTheChosenAssistantAndKeepsOutsideSourcesDistinct() {
+        XCTAssertTrue(MemoryReviewCopy.intro(agentName: "Pip").hasPrefix("Pip uses confirmed memories"))
+        var memory = Memory(id: 1, kind: "fact", content: "I like tea", source: "user", confirmed: true, uses: 0, createdAt: .now)
+        XCTAssertEqual(MemoryReviewCopy.source(memory, agentName: "Pip"), "You told Pip")
+        for source in ["auto", "agent"] {
+            memory.source = source
+            XCTAssertEqual(MemoryReviewCopy.source(memory, agentName: "Pip"), "Pip noticed")
+        }
+        memory.source = "email"
+        XCTAssertEqual(MemoryReviewCopy.source(memory, agentName: "Pip"), "From email")
+    }
+
     func testConfirmAllSaysHowManyCameFromOutsideSources() async throws {
         let client = try await client()
         _ = try await client.addMemory(content: "Sam likes tea", kind: "preference", source: "auto", confirmed: false)
@@ -88,8 +100,11 @@ final class MemoryReviewTests: XCTestCase {
         XCTAssertEqual(MemoryReviewCopy.confirmAllLabel(waiting: 4, outside: 3), "Confirm all 4 waiting (3 from outside sources)…")
         XCTAssertEqual(MemoryReviewCopy.confirmAllLabel(waiting: 3, outside: 1), "Confirm all 3 waiting (1 from an outside source)…")
         XCTAssertEqual(MemoryReviewCopy.confirmAllLabel(waiting: 2, outside: 0), "Confirm all 2 waiting…")
-        XCTAssertTrue(MemoryReviewCopy.confirmAllMessage(outside: 3).contains("3 of them came from outside sources"))
-        XCTAssertEqual(MemoryReviewCopy.confirmAllMessage(outside: 0), MemoryReviewCopy.confirmAllWarning)
+        let warning = "Pip will use each of them in every conversation. You can still edit or forget any of them later."
+        let outside = MemoryReviewCopy.confirmAllMessage(outside: 3, agentName: "Pip")
+        XCTAssertTrue(outside.contains("3 of them came from outside sources"))
+        XCTAssertTrue(outside.hasSuffix(warning))
+        XCTAssertEqual(MemoryReviewCopy.confirmAllMessage(outside: 0, agentName: "Pip"), warning)
         // Skipping one moves it out of what Confirm all would confirm, and out of the count.
         XCTAssertEqual(store.current?.source, "email", "the fixture order puts the oldest waiting memory first")
         await store.skip()
@@ -116,14 +131,14 @@ final class MemoryReviewTests: XCTestCase {
         let client = try await client()
         let store = MemoryReviewStore(client: client)
         await store.start()
-        try snapshotOnceRecorded(MemoryReviewView(store: store, onDone: {}), name: "memory-review-light", size: CGSize(width: 560, height: 0), dark: false)
+        try snapshotOnceRecorded(MemoryReviewView(store: store, agentName: "Heron", onDone: {}), name: "memory-review-light", size: CGSize(width: 560, height: 0), dark: false)
     }
 
     func testReviewSheetDark() async throws {
         let client = try await client()
         let store = MemoryReviewStore(client: client)
         await store.start()
-        try snapshotOnceRecorded(MemoryReviewView(store: store, onDone: {}), name: "memory-review-dark", size: CGSize(width: 560, height: 0), dark: true)
+        try snapshotOnceRecorded(MemoryReviewView(store: store, agentName: "Heron", onDone: {}), name: "memory-review-dark", size: CGSize(width: 560, height: 0), dark: true)
     }
 
     /// The usual record-and-fail-once snapshot once a reference exists for any macOS. Until the owner records one

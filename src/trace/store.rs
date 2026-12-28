@@ -18,8 +18,23 @@ pub fn load(store: &Store, id: &str) -> Result<Option<RunTrace>> {
     }
 }
 
-pub fn save(store: &Store, rec: &RunTrace) -> Result<()> {
-    store.kv_set(&rec_key(&rec.id), &serde_json::to_string(rec)?)
+fn resume(trace: &mut RunTrace, rec: &RunTrace) {
+    if trace.ended_ms.take().is_none() {
+        return;
+    }
+    trace.status = "running".into();
+    trace.verification = None;
+    if let Some(root) = trace.spans.iter_mut().find(|span| span.parent_id.is_none()) {
+        root.status = "running".into();
+        root.ended_ms = None;
+        root.latency_ms = None;
+    }
+    let mut step = rec.steps[0].clone();
+    step.seq = trace.steps.len() as u64;
+    step.kind = "run_resumed".into();
+    step.id = format!("{}:resume:{}", rec.id, step.seq);
+    trace.steps.push(step);
+    trace.step_count = trace.steps.len();
 }
 
 pub fn list_ids(store: &Store) -> Vec<String> {
@@ -27,53 +42,57 @@ pub fn list_ids(store: &Store) -> Vec<String> {
 }
 
 pub fn begin(store: &Store, rec: &RunTrace) -> Result<()> {
-    if let Some(previous) = load(store, &rec.id)? {
-        if previous.ended_ms.is_none() {
-            return Ok(());
-        }
-        update(store, &rec.id, |trace| {
-            if trace.ended_ms.take().is_none() {
-                return;
-            }
-            trace.status = "running".into();
-            trace.verification = None;
-            if let Some(root) = trace.spans.iter_mut().find(|span| span.parent_id.is_none()) {
-                root.status = "running".into();
-                root.ended_ms = None;
-                root.latency_ms = None;
-            }
-            let mut resume = rec.steps[0].clone();
-            resume.seq = trace.steps.len() as u64;
-            resume.kind = "run_resumed".into();
-            resume.id = format!("{}:resume:{}", rec.id, resume.seq);
-            trace.steps.push(resume);
-            trace.step_count = trace.steps.len();
-        })?;
-    } else {
-        save(store, rec)?;
+    use rusqlite::OptionalExtension;
+    let mut active = store.active_traces.lock().unwrap_or_else(|e| e.into_inner());
+    if active.contains(&rec.id) {
+        return Ok(());
     }
-    let mut dropped = Vec::new();
-    store.kv_update(INDEX, |old| {
-        let mut ids: Vec<String> = old.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    let key = rec_key(&rec.id);
+    let mut evicted = Vec::new();
+    store.with_conn(|db| {
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let read = |key: &str| tx.query_row("SELECT v FROM kv WHERE k=?", [key], |r| r.get::<_, String>(0)).optional();
+        let encoded = if let Some(raw) = read(&key)? {
+            let mut trace = serde_json::from_str(&raw)?;
+            resume(&mut trace, rec);
+            serde_json::to_string(&trace)?
+        } else {
+            serde_json::to_string(rec)?
+        };
+        let mut ids: Vec<String> = read(INDEX)?.map(|raw| serde_json::from_str(&raw)).transpose()?.unwrap_or_default();
         ids.retain(|id| id != &rec.id);
-        ids.insert(0, rec.id.clone());
-        if ids.len() > KEEP {
-            dropped = ids.split_off(KEEP);
+        while ids.len() >= KEEP {
+            let slot = ids.iter().rposition(|id| !active.contains(id)).unwrap_or(ids.len() - 1);
+            let victim = ids.remove(slot);
+            tx.execute("DELETE FROM kv WHERE k=?", [rec_key(&victim)])?;
+            evicted.push(victim);
         }
-        serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into())
+        ids.insert(0, rec.id.clone());
+        Store::kv_set_in(&tx, &key, &encoded)?;
+        Store::kv_set_in(&tx, INDEX, &serde_json::to_string(&ids)?)?;
+        tx.commit()?;
+        Ok(())
     })?;
-    for id in dropped {
-        let _ = store.kv_delete(&rec_key(&id));
+    for id in evicted {
+        active.remove(&id);
     }
+    active.insert(rec.id.clone());
     Ok(())
+}
+
+pub fn finish(store: &Store, id: &str, change: impl FnOnce(&mut RunTrace)) -> Result<()> {
+    let mut active = store.active_traces.lock().unwrap_or_else(|e| e.into_inner());
+    let result = update(store, id, change);
+    active.remove(id);
+    result
 }
 
 pub fn update(store: &Store, id: &str, change: impl FnOnce(&mut RunTrace)) -> Result<()> {
-    store.kv_update(&rec_key(id), |old| {
-        let mut rec: RunTrace = old.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_else(|| RunTrace::fresh(id));
+    store.try_kv_update(&rec_key(id), |old| {
+        let text = old.ok_or_else(|| anyhow::anyhow!("This trace is no longer available."))?;
+        let mut rec: RunTrace = serde_json::from_str(&text)?;
         change(&mut rec);
-        serde_json::to_string(&rec).unwrap_or_else(|_| "{}".into())
+        Ok(serde_json::to_string(&rec)?)
     })?;
     Ok(())
 }
-

@@ -28,10 +28,14 @@ struct QuietView: View {
 
     @ViewBuilder
     private func content(_ hours: QuietHours) -> some View {
-        Toggle("Quiet hours", isOn: Binding { day != nil } set: { save($0 ? .usual : nil) }).fontWeight(.semibold).disabled(saving)
+        if hours.readOnly == true {
+            Label("You can view quiet hours here. Make changes on your Mac.", systemImage: "eye")
+                .font(.subheadline).foregroundStyle(Look.ink2)
+        }
+        Toggle("Quiet hours", isOn: Binding { day != nil } set: { save($0 ? .usual : nil) }).fontWeight(.semibold).disabled(saving || hours.readOnly == true)
         if let day {
             Text("Quiet from \(QuietDay.words(day.sleep)) to \(QuietDay.words(day.wake))").font(Look.panelTitle).monospacedDigit().contentTransition(.numericText())
-            QuietBar(day: day, move: { self.day = $0 }, done: { save(self.day) }).disabled(saving)
+            QuietBar(day: day, move: { self.day = $0 }, done: { save(self.day) }).disabled(saving || hours.readOnly == true)
         }
         VStack(alignment: .leading, spacing: 8) {
             Text("In quiet hours, news arrives without a sound and no agent calls you.")

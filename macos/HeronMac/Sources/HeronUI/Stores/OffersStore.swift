@@ -65,7 +65,6 @@ public final class OffersStore {
         case .tasks: "Open tasks"
         case .code: "Unfinished code"
         case .sessions: "Unfinished AI sessions"
-        case .activity: "What you do on this Mac"
         }
     }
 
@@ -76,7 +75,6 @@ public final class OffersStore {
         case .tasks: "Your open tasks: title, notes and due date."
         case .code: "Branches in the working folder with work that was never pushed or committed: names and commit titles, no code."
         case .sessions: "Sessions in other AI tools that hit a usage limit, failed or were interrupted. Heron sees them once you turn that on under AI sessions."
-        case .activity: "The window you work in and routines you repeat, once you turn on watching below."
         }
     }
 }

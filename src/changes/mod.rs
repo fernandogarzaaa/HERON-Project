@@ -288,7 +288,7 @@ fn describe(cfg: &Config, store: &Store, row: ChangeRow) -> Result<Option<Change
     let state = state(cfg, store, &row, &record)?;
     let (title, path) = match record.back.first() {
         Some(Back::File { path, existed, .. }) if row.tool != "save_skill" => (words::file_title(path, *existed), Some(path.clone())),
-        Some(back) => (back_title(store, back, &row)?, None),
+        Some(back) => (back_title(cfg, store, back, &row)?, None),
         None => (words::title(&row.tool, &crate::util::redact_secrets(&row.summary)), None),
     };
     let origin = store.session_origin(&row.session_id).unwrap_or_default();
@@ -307,7 +307,7 @@ fn text<'a>(row: &'a Option<RowJson>, key: &str) -> Option<&'a str> {
     row.as_ref()?.get(key)?.as_str()
 }
 
-fn back_title(store: &Store, back: &Back, row: &ChangeRow) -> Result<String> {
+fn back_title(cfg: &Config, store: &Store, back: &Back, row: &ChangeRow) -> Result<String> {
     Ok(match back {
         Back::File { path, existed, .. } => {
             let name = std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -337,7 +337,7 @@ fn back_title(store: &Store, back: &Back, row: &ChangeRow) -> Result<String> {
             Some(m) => format!("Updated the memory “{}”", m.content),
             None => "Updated a memory".into(),
         },
-        Back::Character { .. } => "Changed Heron's character or tone".into(),
+        Back::Character { .. } => format!("Changed {}'s character or tone", cfg.agent.name),
         Back::Notes { .. } => format!("Saved {}", if row.summary.is_empty() { "meeting notes" } else { &row.summary }),
     })
 }
@@ -400,10 +400,10 @@ fn back_state(cfg: &Config, store: &Store, back: &Back) -> Result<State> {
         }
         Back::Row { table, id, before, left } => blocked(store.row_undo_blocked(*table, *id, before.as_ref(), left.as_ref())?),
         Back::Memory { id, content_hash, confirmed, .. } => blocked(store.memory_undo_blocked(*id, content_hash, *confirmed)?),
-        Back::Reworded { .. } => State::Never("Heron updated a memory it already had. You can edit or delete it in Memories.".into()),
+        Back::Reworded { .. } => State::Never("This changed an existing memory. You can edit or delete it in Memories.".into()),
         Back::Character { left, .. } => {
             let same = crate::persona::latest(store, crate::persona::DEFAULT_PERSONA_ID)?.is_some_and(|v| v.id == *left && v.persona_md_sha256 == crate::util::sha256_hex(crate::persona::load(cfg).as_bytes()));
-            blocked((!same).then_some("Heron's character was changed again since. You can go back to any version in Settings."))
+            blocked((!same).then_some("The character changed again. You can go back to any version in Settings."))
         }
         Back::Notes { meeting, left, .. } => match crate::meeting::get(store, meeting)? {
             None => State::Blocked(crate::store::ROW_GONE.into()),
@@ -438,11 +438,11 @@ pub fn preview(cfg: &Config, store: &Store, id: i64) -> Result<Option<Preview>> 
                 let Some(saved) = checkpoint(store, back)? else { continue };
                 let now = std::fs::read(path).ok();
                 files.push(compare(path, now.as_deref(), saved.prev.as_deref()));
-                lines.push(if *existed { format!("{path} goes back to how it was before Heron changed it.") } else { format!("Heron created {path}, so undoing deletes it.") });
+                lines.push(if *existed { format!("{path} goes back to how it was before this change.") } else { format!("Undoing this change deletes the new file {path}.") });
             }
             Back::Row { table, before, left, .. } => lines.push(row_preview(*table, before, left)),
-            Back::Memory { replaced, .. } => lines.push(if replaced.is_empty() { "Heron will no longer remember this.".into() } else { "Heron goes back to what it remembered before.".into() }),
-            Back::Character { .. } => lines.push("Heron's character and tone go back to how they were before this change.".into()),
+            Back::Memory { replaced, .. } => lines.push(if replaced.is_empty() { "This memory will be removed.".into() } else { "The previous memory will be restored.".into() }),
+            Back::Character { .. } => lines.push(format!("{}'s character and tone go back to how they were before this change.", cfg.agent.name)),
             Back::Notes { before, .. } => lines.push(if before.is_empty() { "The notes are removed. The transcript stays.".into() } else { "The notes go back to how they were. The transcript stays.".into() }),
             Back::Reworded { .. } => {}
         }
@@ -538,7 +538,10 @@ fn undo_one(cfg: &Config, store: &Store, id: i64) -> Result<Option<String>> {
         record.undone = Some(crate::util::now_ts());
         store.kv_set(&key(id), &serde_json::to_string(&record)?)?;
         if change.row.tool == "save_skill" {
-            if let Some(name) = change.path.as_deref().and_then(crate::self_evolution::scorecard::skill_name_from_path) {
+            if let Some(name) = record.back.iter().find_map(|back| match back {
+                Back::File { path, .. } => crate::self_evolution::scorecard::skill_name_from_path(path),
+                _ => None,
+            }) {
                 crate::self_evolution::scorecard::note_undo(store, &name);
             }
         }

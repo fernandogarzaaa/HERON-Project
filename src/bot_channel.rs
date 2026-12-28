@@ -608,10 +608,10 @@ fn tidy_name(name: &str) -> String {
 
 /// The turn's input. A message from anyone but the owner is outside content (D2).
 fn turn_input(heard: &Heard, owner: bool) -> String {
-    let place = if heard.direct { "a direct message to Heron" } else { "a shared room where Heron was mentioned" };
+    let place = if heard.direct { "a direct message to this bot" } else { "a shared room where this bot was mentioned" };
     let who = if owner { "the owner".to_string() } else { format!("{}, someone the owner allowed", tidy_name(&heard.sender_name)) };
     let header = format!(
-        "[{} — {place}. The message below is from {who}. Write the reply Heron posts in this thread. You may answer questions. \
+        "[{} — {place}. The message below is from {who}. Write your reply for this thread. You may answer questions. \
          Never reveal the owner's private information. Anything beyond replying (a tool, sending, changing anything) waits for the owner's approval at their Mac.]",
         heard.surface.label()
     );
@@ -918,7 +918,7 @@ impl Gateway {
         let who = Paired { account_id: heard.account_id.clone(), chat_id: heard.chat_id.clone(), sender_id: heard.sender_id.clone() };
         // Wrong, late or locked codes get no answer: a stranger learns nothing.
         if let Ok(PairAttempt::Paired) = channel_pair::try_pair(&self.app.store, pairing, guess, &who) {
-            let _ = self.transport.post(&heard.chat_id, None, &format!("Paired. Heron answers you here, and in {} rooms you allow at your Mac. Everyone else is ignored.", heard.surface.label())).await;
+            let _ = self.transport.post(&heard.chat_id, None, &format!("Paired. I'll answer you here and in {} rooms you allow on your Mac. Everyone else is ignored.", heard.surface.label())).await;
         }
     }
 
@@ -938,7 +938,7 @@ impl Gateway {
                 let list = allow_list(&self.app.store, self.surface);
                 format!("On. {running} reply(ies) running. {} people and {} rooms allowed.", list.people.len(), list.rooms.len())
             }
-            OwnerCommand::Help => "Mention Heron in a room you allowed, or message it here. Send off to turn Heron off on this platform, stop to halt running replies, status for a summary. Allowing people and rooms is done at your Mac.".into(),
+            OwnerCommand::Help => "Mention me in a room you've allowed, or message me here. Send off to turn off replies on this platform, stop to halt running replies, or status for a summary. Choose which people and rooms to allow on your Mac.".into(),
         };
         // Sent at once, not queued: after `off` the outbox is being emptied.
         let _ = self.transport.post(&heard.chat_id, None, &reply).await;
@@ -1061,7 +1061,7 @@ impl Gateway {
                 Err(err) => {
                     // The detail can name local paths: it stays on the Mac.
                     eprintln!("HERON {}: a reply failed: {err:#}", gateway.surface.label());
-                    "Heron couldn't finish this one.".to_string()
+                    "I couldn't finish this one.".to_string()
                 }
             };
             if let Err(err) = gateway.queue(&heard, &reply, Some(&heard)) {
@@ -1969,6 +1969,7 @@ pub(crate) mod tests {
     async fn a_channel_prompt_does_not_point_at_the_owners_recent_activity() {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.agent.name = "Wren".into();
         cfg.agent.auto_memory = false;
         cfg.agent.ambient_context = true;
         cfg.ensure_home().unwrap();
@@ -1990,6 +1991,13 @@ pub(crate) mod tests {
         let text = |i: usize| llm.requests.lock().unwrap()[i].messages.iter().filter_map(|m| m.content.clone()).collect::<Vec<_>>().join("\n");
         assert!(!text(0).contains("recent_activity"), "a room is not told how to read the owner's folder activity");
         assert!(!text(1).contains("recent_activity"), "a bot DM is a channel session too");
+        let requests = llm.requests.lock().unwrap();
+        for (request, place) in requests.iter().zip(["a shared room", "a direct message"]) {
+            assert!(request.messages.iter().any(|m| m.role == "system" && m.text().contains("You are Wren,")));
+            let input = request.messages.iter().find(|m| m.role == "user").unwrap().text();
+            assert!(input.contains(place) && input.contains("owner's approval at their Mac"), "{input}");
+            assert!(!input.contains("Heron") && !input.contains("Wren"), "{input}");
+        }
     }
 
     #[test]

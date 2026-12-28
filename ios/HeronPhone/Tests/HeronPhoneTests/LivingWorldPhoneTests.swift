@@ -1,7 +1,13 @@
 import HeronGlance
 import HeronPlaces
+import HeronPush
 import XCTest
 @testable import HeronPhone
+
+struct OfficeKeys: PushKeys {
+    func key(for computer: String) throws -> Data { throw LinkError.unreachable }
+    func forget(_ computer: String) {}
+}
 
 @MainActor
 final class LivingWorldPhoneTests: XCTestCase {
@@ -40,8 +46,14 @@ final class LivingWorldPhoneTests: XCTestCase {
         XCTAssertEqual(focus.session.phase, .idle)
     }
 
-    func testBriefingUsesTodayWithoutAComputer() {
-        let model = PhoneModel(vault: MemoryVault([]), connect: { _ in DemoLink() })
+    func testBriefingUsesTodayWithoutAComputer() throws {
+        let suite = "phone-briefing-\(UUID().uuidString)"
+        let settings = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { settings.removePersistentDomain(forName: suite) }
+        let folder = FileManager.default.temporaryDirectory.appending(path: "phone-outbox-\(UUID().uuidString)")
+        let reach = PhoneReach(data: NoPhoneData(), places: PlaceJobs(), settings: settings)
+        let model = PhoneModel(vault: MemoryVault([]), pushKeys: OfficeKeys(), signer: OpenSigner(),
+                               settings: settings, outbox: Outbox(folder: folder), reach: reach, connect: { _ in DemoLink() })
         let words = PhoneBriefing.compose(model: model)
         XCTAssertFalse(words.isEmpty)
         XCTAssertTrue(words.contains("calendar") || words.contains("Good"))

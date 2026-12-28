@@ -5,6 +5,7 @@ import HeronCore
 /// earlier wordings, and Confirm all (which asks first).
 struct MemoryReviewView: View {
     let store: MemoryReviewStore
+    let agentName: String
     let onDone: () -> Void
     @Environment(\.heronTheme) private var theme
     @State private var confirmingAll = false
@@ -12,7 +13,7 @@ struct MemoryReviewView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
             HStack {
-                Text("Review what Heron remembers").font(HeronFont.title2).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
+                Text("Review what \(agentName) remembers").font(HeronFont.title2).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
                 Spacer()
                 Picker("Show", selection: Bindable(store).scope) {
                     ForEach(MemoryReviewStore.Scope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -20,7 +21,7 @@ struct MemoryReviewView: View {
                 .pickerStyle(.segmented).labelsHidden().frame(width: 200)
                 .onChange(of: store.scope) { Task { await store.start() } }
             }
-            Text(MemoryReviewCopy.intro).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            Text(MemoryReviewCopy.intro(agentName: agentName)).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             if let message = store.error {
                 Text(message).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel("Couldn't change this memory. \(message)")
@@ -49,7 +50,7 @@ struct MemoryReviewView: View {
             // Return cancels.
             Button("Cancel", role: .cancel) {}.keyboardShortcut(.defaultAction)
         } message: {
-            Text(MemoryReviewCopy.confirmAllMessage(outside: store.waitingOutsideCount))
+            Text(MemoryReviewCopy.confirmAllMessage(outside: store.waitingOutsideCount, agentName: agentName))
         }
     }
 
@@ -57,7 +58,7 @@ struct MemoryReviewView: View {
         VStack(alignment: .leading, spacing: Spacing.s3) {
             HStack(spacing: Spacing.s2) {
                 if !m.confirmed { HTag("Not used until you confirm", tone: .waiting) }
-                Text(MemoryReviewCopy.sourceLine(m)).font(HeronFont.sub).foregroundStyle(theme.ink3)
+                Text("\(MemoryReviewCopy.source(m, agentName: agentName)) · \(m.kind)").font(HeronFont.sub).foregroundStyle(theme.ink3)
                 Spacer()
                 Text("\(store.remaining) left").font(HeronFont.sub).foregroundStyle(theme.ink3).monospacedDigit()
             }
@@ -106,32 +107,33 @@ struct MemoryReviewView: View {
 
 /// The review sheet's words. Public so tests check them directly.
 public enum MemoryReviewCopy {
-    public static let intro = "Heron uses confirmed memories in every conversation. Ones it learned from email, documents or the web wait until you confirm them. Rewording one keeps the old wording, and keeps it waiting."
-    public static let confirmAllWarning = "Heron will use each of them in every conversation. You can still edit or forget any of them later."
+    public static func intro(agentName: String) -> String {
+        "\(agentName) uses confirmed memories in every conversation. Ones it learned from email, documents or the web wait until you confirm them. Rewording one keeps the old wording, and keeps it waiting."
+    }
 
     public static func confirmAllLabel(waiting: Int, outside: Int) -> String {
         outside == 0 ? "Confirm all \(waiting) waiting…"
             : "Confirm all \(waiting) waiting (\(outside) from \(outside == 1 ? "an outside source" : "outside sources"))…"
     }
 
-    public static func confirmAllMessage(outside: Int) -> String {
-        outside == 0 ? confirmAllWarning
-            : "\(outside) of them came from outside sources such as email, documents or your calendar, so someone other than you may have written them. \(confirmAllWarning)"
+    public static func confirmAllMessage(outside: Int, agentName: String) -> String {
+        let warning = "\(agentName) will use each of them in every conversation. You can still edit or forget any of them later."
+        return outside == 0 ? warning
+            : "\(outside) of them came from outside sources such as email, documents or your calendar, so someone other than you may have written them. \(warning)"
     }
 
     public static func finished(reviewed: Int) -> String {
         reviewed == 0 ? "Nothing is waiting for you." : "All done. You went through \(reviewed) memor\(reviewed == 1 ? "y" : "ies")."
     }
 
-    public static func sourceLine(_ m: Memory) -> String {
-        let source: String = switch m.source {
-        case "user": "You told Heron"
+    public static func source(_ m: Memory, agentName: String) -> String {
+        switch m.source {
+        case "user": "You told \(agentName)"
         case "email": "From email"
         case "calendar": "From your calendar"
         case "documents": "From documents"
-        case "agent", "auto": "Heron noticed"
+        case "agent", "auto": "\(agentName) noticed"
         default: "From \(m.source)"
         }
-        return "\(source) · \(m.kind)"
     }
 }

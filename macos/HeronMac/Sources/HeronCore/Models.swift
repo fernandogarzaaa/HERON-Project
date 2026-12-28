@@ -249,6 +249,11 @@ public struct NamedAgent: Sendable, Equatable, Identifiable, Hashable {
         self.borrowed = borrowed
     }
 
+    func matchesName(_ candidate: String) -> Bool {
+        let folded = candidate.lowercased()
+        return name.lowercased() == folded || callNames.contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == folded }
+    }
+
     /// The same id the core makes from a display name: lowercase letters, digits and single hyphens.
     public static func id(from name: String) -> String {
         var id = ""
@@ -285,6 +290,19 @@ public struct NamedAgent: Sendable, Equatable, Identifiable, Hashable {
     }
 }
 
+/// The core alone decides whether the window has ended. The Mac uses the deadline to check again.
+public struct UnrestrictedMode: Decodable, Sendable, Equatable {
+    public let active: Bool
+    public let expiresAt: Int64?
+    public let remainingSecs: Int?
+    public let expired: Bool?
+
+    public var activeUntil: Date? {
+        guard active && expired != true, let expiresAt, expiresAt > 0 else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(expiresAt))
+    }
+}
+
 /// `GET /api/state`.
 public struct CoreState: Sendable, Equatable {
     public var name: String
@@ -306,8 +324,8 @@ public struct CoreState: Sendable, Equatable {
     public var hasKey: Bool
     /// Unrestricted mode: in conversations typed on this Mac nothing asks, and commands run without the sandbox.
     public var unrestricted: Bool = false
-    /// When unrestricted mode ends, if the core said so. Filled from `unrestricted_mode`, not a CoreState wire field of its own.
-    public var unrestrictedUntil: Date?
+    public var unrestrictedMode: UnrestrictedMode?
+    public var unrestrictedUntil: Date? { unrestrictedMode?.activeUntil }
 
     /// On macOS the sandbox is on when the core reports anything but `none`.
     public var sandboxOn: Bool { sandbox != "none" }
@@ -1041,6 +1059,26 @@ public struct EgressEntry: Sendable, Equatable, Identifiable {
 // MARK: Persona, risk notice, providers, settings
 
 public struct Persona: Sendable, Equatable {
+    public static let nameLimit = 40
+
+    public static func nameProblem(_ input: String) -> String? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "Give the main bot a name." }
+        guard trimmed.unicodeScalars.count <= nameLimit else { return "Use at most \(nameLimit) characters." }
+        // The core also checks contextual joiners and selectors, which ordinary emoji can contain.
+        let hidden = input.unicodeScalars.contains { scalar in
+            switch scalar.value {
+            case 0xAD, 0x34F, 0x61C, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180E, 0x200B, 0x200E, 0x200F,
+                 0x2028...0x202E, 0x2060...0x2064, 0x2066...0x206F, 0x3164, 0xFEFF, 0xFFA0: true
+            default: false
+            }
+        }
+        if hidden || trimmed.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) {
+            return "Remove hidden characters and line breaks from the name."
+        }
+        return nil
+    }
+
     public var name: String
     public var text: String
     public var isDefault: Bool
@@ -1455,6 +1493,7 @@ public struct CoreSettings: Sendable, Equatable {
     /// Heron may ask to run one command outside the sandbox. It asks every time.
     public var askOutsideSandbox: Bool = false
     public var unrestricted: Bool = false
+    public var unrestrictedMode: UnrestrictedMode?
 
     public init(workspace: String, mode: PermissionMode, ruleNotices: [RuleNotice], allowSubscriptionUnattended: Bool, connections: [ConnectionInfo], awareness: Bool, phoneConnected: Bool,
                 cliModel: String = "", egress: String = "allowlist", egressAllow: [String] = [], denyLocalPorts: [Int] = [], maxRepeats: Int = 4,

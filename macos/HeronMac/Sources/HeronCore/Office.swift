@@ -1,4 +1,5 @@
 import Foundation
+import HeronVisit
 // The looks and the characters. Whoever imports HeronCore has them too.
 @_exported import HeronAvatar
 
@@ -21,8 +22,8 @@ public enum OfficeRequest: Sendable, Equatable {
     case redecorate(words: String, plan: Data)
     /// Travel, Dress-Up finish, and feeding (`GET /api/visit`).
     case visit
-    /// Saves Travel, finish, and feeding.
-    case keepVisit(Data)
+    /// Select a field to update it alone. Omit the selection to save both room and finish.
+    case keepVisit(Data, change: VisitChange? = nil)
     /// Gives Heron a treat.
     case feed(treat: String, at: Double)
 
@@ -40,7 +41,10 @@ public enum OfficeRequest: Sendable, Equatable {
         case let .arrange(plan): return ("POST", "/office/room", .object(["plan": Self.json(plan)]))
         case let .redecorate(words, plan): return ("POST", "/office/room/describe", .object(["words": .string(words), "plan": Self.json(plan)]))
         case .visit: return ("GET", "/visit", nil)
-        case let .keepVisit(data): return ("POST", "/visit", .object(["visit": Self.json(data)]))
+        case let .keepVisit(data, change):
+            var body = ["visit": Self.json(data)]
+            if let change { body["change"] = .string(change.rawValue) }
+            return ("POST", "/visit", .object(body))
         case let .feed(treat, at): return ("POST", "/visit/feed", .object(["treat": .string(treat), "at": .number(at)]))
         }
     }

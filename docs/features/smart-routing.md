@@ -23,10 +23,18 @@ Set `fast_model` for short questions and `deep_model` for hard typed turns. Leav
 
 The fallback list is only models you already configured: the one chosen, then the main model, `fast_model`, `deep_model`, and `fallback_models`. Heron never invents a provider or a key.
 
+The debugger keeps the requested provider on the original step. Check the reply and the activity log to see which provider answered. Two conversations can use the same account and get replies from different providers.
+
 ## Harnesses
 
 Heron's own agent stays the default. Set a conversation or Heron itself to **Auto**, and a hard clean typed turn may go to Claude Code or Codex when that harness matches the signed-in account. Outside content and jobs stay on Heron's own agent. A harness that cannot use the current account falls back to Heron, as before.
 
+Choose **Auto** for the main bot or for one conversation. A named bot can keep a
+fixed choice while a single conversation uses Auto. If a new done check is invalid,
+your previous routing choice stays in place.
+
 The activity log records the structured reasons for the choice (`model.route`).
 
 The code is in `src/router.rs`.
+
+AI use runs on your own provider account. No credits are included.

@@ -965,6 +965,11 @@ fn is_forwarded(message: &Value) -> bool {
 
 /// The reply to a message that arrives before the risk notice is accepted.
 const RISK_NOTICE_REPLY: &str = "Heron needs you to accept its risk notice in the Mac app first.";
+const PAIRED_REPLY: &str = "Paired. I'll only answer messages from this chat.";
+
+fn reply_error(error: &anyhow::Error) -> String {
+    format!("I couldn't finish. {}", crate::llm::explain::for_user(&format!("{error:#}")))
+}
 
 /// The text a turn runs on. A forwarded message holds someone else's words, not the owner's: it is
 /// wrapped as outside content, and the conversation is tainted before the turn runs (M-8).
@@ -992,7 +997,7 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
     if lower == "/pause" {
         app.set_paused(true);
         stop_reply(app, shared).await;
-        bot.answer(chat, "Paused. Heron will start nothing on its own (reminders, triggers, suggestions) until you send /resume.", &accepted).await;
+        bot.answer(chat, "Paused. I won't start anything on my own (reminders, triggers, suggestions) until you send /resume.", &accepted).await;
         return;
     }
     if lower == "/catchup" {
@@ -1064,7 +1069,13 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
             return;
         }
         "/start" | "/help" => {
-            bot.answer(chat, "This is your Heron. Send a message to ask for something. /new starts a fresh conversation, /stop halts a running reply, /pause stops everything Heron does on its own, /resume turns it back on. /status and /pending report state without message text. /mute 2h holds scheduled notes. /catchup runs messages held after a reconnect.", &accepted).await;
+            let name = crate::agents::main_agent_name(&app.store);
+            let help = format!(
+                "Hi, I'm {name}. Send a message to ask for something. /new starts a fresh conversation. /stop halts a running reply. \
+                 /pause stops everything I do on my own. /resume turns it back on. /status and /pending report state without message text. \
+                 /mute 2h holds scheduled notes. /catchup runs messages held after a reconnect."
+            );
+            bot.answer(chat, &help, &accepted).await;
             return;
         }
         _ => {}
@@ -1091,7 +1102,7 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
         }
     };
     if let Some(e) = failed {
-        bot.answer(chat, &format!("Heron could not finish: {}", crate::llm::explain::for_user(&format!("{e:#}"))), &accepted).await;
+        bot.answer(chat, &reply_error(&e), &accepted).await;
         return;
     }
     bot.answer(chat, "Still working on your last message. Send /stop to halt it.", &accepted).await;
@@ -1136,7 +1147,7 @@ fn start_reply(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, mut s
             Ok(t) if t.trim().is_empty() => "(done)".to_string(),
             Ok(t) => t,
             Err(e) if e.chain().any(|c| c.downcast_ref::<crate::risk_notice::RiskNoticeNotAccepted>().is_some()) => RISK_NOTICE_REPLY.to_string(),
-            Err(e) => format!("Heron could not finish: {}", crate::llm::explain::for_user(&format!("{e:#}"))),
+            Err(e) => reply_error(&e),
         };
         bot.answer(chat, &reply, &answers).await;
     });
@@ -1257,8 +1268,8 @@ async fn replay_held(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64)
 }
 
 fn held_notice(held: usize, dropped: usize) -> String {
-    let gone = if dropped > 0 { format!(" {dropped} older one(s) are gone, because Heron keeps the newest {held}. Send them again if you still need them.") } else { String::new() };
-    format!("Held {held} message(s) from while Heron was away. Send /catchup to run them.{gone}")
+    let gone = if dropped > 0 { format!(" I kept the newest {held} and dropped {dropped} older one(s). Send the older ones again if you still need them.") } else { String::new() };
+    format!("Held {held} message(s) while I was offline. Send /catchup to run them.{gone}")
 }
 
 async fn take_owner_update(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, text: String, forwarded: bool, update_id: i64) -> Result<(), ()> {
@@ -1661,7 +1672,7 @@ async fn run_with_generation(app: Arc<App>, api_base: String, token: String, sta
                                 replay_held(&app, &bot, &shared, chat).await;
                             }
                         }
-                        None => bot.send(chat, "Heron can only read text messages for now.").await,
+                        None => bot.send(chat, "I can only read text messages for now.").await,
                     },
                     Some(_) => {} // A different person: no response, no action
                     None => {
@@ -1680,7 +1691,7 @@ async fn run_with_generation(app: Arc<App>, api_base: String, token: String, sta
                                 // older cloned Bots retain their previous epoch and cannot
                                 // send queued results after re-pairing.
                                 bot.pairing_epoch = pairing_epoch(&app);
-                                bot.send(chat, "Paired. This chat now talks to your Heron, and nobody else's messages will be answered.").await;
+                                bot.send(chat, PAIRED_REPLY).await;
                             }
                         } else if wrong_code(&app) {
                             bot.notice_unpaired(chat, "Too many wrong codes. Pairing is locked and the code has been replaced. If this Heron is yours, open it on your computer (Settings) to see the new code.").await;
@@ -1702,7 +1713,7 @@ async fn run_with_generation(app: Arc<App>, api_base: String, token: String, sta
         if app.store.kv_get("telegram_rebind_announce").as_deref() == Some("1") {
             if let Some(chat) = paired_chat(&app) {
                 bot.pairing_epoch = pairing_epoch(&app);
-                bot.send(chat, "Paired. This chat now talks to your Heron, and nobody else's messages will be answered.").await;
+                bot.send(chat, PAIRED_REPLY).await;
                 let _ = app.store.kv_set("telegram_rebind_announce", "");
             }
         }
@@ -3068,6 +3079,49 @@ mod tests {
         app.store.kv_set("telegram_rebind_expires", "1").unwrap();
         assert!(!confirm_rebind(&app).unwrap());
         assert_eq!(paired_chat(&app), Some(7), "an expired confirmation does not switch chats");
+    }
+
+    #[tokio::test]
+    async fn paired_commands_follow_the_main_bots_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = paired_heron(dir.path()).await;
+        app.share();
+        let bot = Bot {
+            client: reqwest::Client::new(),
+            base: "http://127.0.0.1:1/botOFFLINE".into(),
+            app: app.clone(),
+            account_id: "help-bot".into(),
+            pairing_epoch: pairing_epoch(&app),
+            spool: ChannelStore::in_memory().unwrap(),
+            dispatch_lock: Arc::new(tokio::sync::Mutex::new(())),
+        };
+        let shared = Arc::<Shared>::default();
+        let reply = || {
+            let now = crate::util::now_ts();
+            let row = bot.spool.due(ChannelKind::Telegram, &bot.outbox_account_id(), now, 1).unwrap().pop().unwrap();
+            assert_eq!(row.identity.chat_id, "42");
+            bot.spool.delivered(row.id, &row.identity, &row.lease, None, now).unwrap();
+            row.text
+        };
+        for (command, name) in [("/start", "Wren"), ("/help", "Élan")] {
+            app.update_config(crate::app::ConfigChange::edit(|c| c.agent.name = name.into())).unwrap();
+            handle_message(&app, &bot, &shared, 42, command.into(), false, accepted_update(&bot, 42)).await;
+            let text = reply();
+            assert!(text.starts_with(&format!("Hi, I'm {name}.")), "{text}");
+            assert!(text.contains("/pause") && text.contains("/resume") && !text.contains("Heron"), "{text}");
+        }
+        app.store.execute_batch_for_test(
+            "CREATE TRIGGER reject_session BEFORE INSERT ON kv WHEN NEW.k = 'telegram_session'
+             BEGIN SELECT RAISE(ABORT, 'session unavailable'); END;",
+        );
+        for (message, expected) in [("/staus", "Did you mean /status?"), ("hello", "I couldn't finish."), ("/pause", "/resume")] {
+            handle_message(&app, &bot, &shared, 42, message.into(), false, accepted_update(&bot, 42)).await;
+            let text = reply();
+            assert!(text.contains(expected) && !text.contains("Heron") && !text.contains("Élan"), "{text}");
+        }
+        rotate_pairing_epoch(&app);
+        handle_message(&app, &bot, &shared, 42, "/help".into(), false, accepted_update(&bot, 42)).await;
+        assert_eq!(bot.spool.count_pending().unwrap(), 0, "a revoked pairing gets no greeting");
     }
 
     #[tokio::test]

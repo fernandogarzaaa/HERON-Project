@@ -63,14 +63,14 @@ public final class LakeStore {
 enum FocusWords {
     static let lengths = [15, 25, 50, 90]
 
-    static func left(until: Double, now: Date) -> String {
+    static func left(until: Double, now: Date, agentName: String) -> String {
         let seconds = until - now.timeIntervalSince1970
-        return "Heron is fishing while you work. " + (seconds > 60 ? "\(Int((seconds / 60).rounded(.up))) minutes left." : "Less than a minute left.")
+        return "\(agentName) is fishing while you work. " + (seconds > 60 ? "\(Int((seconds / 60).rounded(.up))) minutes left." : "Less than a minute left.")
     }
 
-    static func resting(_ focus: LakeDay.Focus) -> String {
+    static func resting(_ focus: LakeDay.Focus, agentName: String) -> String {
         let run = focus.streak == 1 ? "one day" : "\(focus.streak) days in a row"
-        let so = focus.today > 0 ? "Done for today: \(run)." : focus.streak > 0 ? "So far: \(run)." : "Heron fishes quietly while you work."
+        let so = focus.today > 0 ? "Done for today: \(run)." : focus.streak > 0 ? "So far: \(run)." : "\(agentName) fishes quietly while you work."
         guard let next = focus.next else { return so }
         return so + " “\(next.name)” comes after \(next.days) days in a row. Weekends off are fine."
     }

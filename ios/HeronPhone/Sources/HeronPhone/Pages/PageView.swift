@@ -11,7 +11,7 @@ struct PageView: View {
     @State private var words = ""
     @State private var asking = false
     /// What was asked for, so the page can say so.
-    @State private var asked: String?
+    @State private var asked: PageNotice?
     @State private var link: ArtifactLink?
     @State private var row: RowSheet.Row?
     @State private var schedules = false
@@ -51,11 +51,11 @@ struct PageView: View {
             Button("Cancel", role: .cancel) {}
         } message: { link in Text(link.shown.prefix(300)) }
         .sheet(item: $row) { row in RowSheet(page: page, row: row) }
-        .confirmationDialog("When should Heron look after it?", isPresented: $schedules, titleVisibility: .visible) {
+        .confirmationDialog("When should \(model.mainName) look after it?", isPresented: $schedules, titleVisibility: .visible) {
             ForEach(PageWish.Often.allCases) { often in
-                Button(often.rawValue) { send("Heron is setting it up. It asks you before it starts.") { await model.keepUpToDate(page.id, often) } }
+                Button(often.rawValue) { send(.schedule) { await model.keepUpToDate(page.id, often) } }
             }
-        } message: { Text("Heron checks your calendar, mail and tasks for anything that belongs on this page, and keeps what you ticked.") }
+        } message: { Text("\(model.mainName) checks your calendar, mail and tasks for anything that belongs on this page, and keeps what you ticked.") }
     }
 
     // MARK: Around the page
@@ -111,11 +111,11 @@ struct PageView: View {
                 }
             }
             if let problem = model.pages.problem { note(problem, Look.danger) }
-            if let asked { note(asked, Look.ink2) }
-            WishField(prompt: "Tell Heron what to change", label: "Send", words: $words, busy: asking, off: model.status != .awake) {
+            if let asked { note(model.pageNotice(asked), Look.ink2) }
+            WishField(prompt: "Tell \(model.mainName) what to change", label: "Send", words: $words, busy: asking, off: model.status != .awake) {
                 let wish = words
                 words = ""
-                send(PhoneModel.pageChanging(model.name(of: "heron"))) {
+                send(.change) {
                     let went = await model.changePage(page.id, wish)
                     if !went, words.isEmpty { words = wish }
                     return went
@@ -129,7 +129,7 @@ struct PageView: View {
 
     private func note(_ text: String, _ color: Color) -> some View { Text(text).font(.footnote).foregroundStyle(color).padding(.horizontal, 6) }
 
-    private func send(_ then: String, _ wish: @escaping () async -> Bool) {
+    private func send(_ then: PageNotice, _ wish: @escaping () async -> Bool) {
         (asking, asked) = (true, nil)
         Buzz.tap()
         Task {

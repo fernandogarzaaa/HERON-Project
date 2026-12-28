@@ -58,9 +58,29 @@ use where your own choice was a subscription.
 
 ## Agents
 
+Choose a name for your main bot during setup or change it in Settings.
+You can address it with that name. Names and calling names must be distinct
+even when only capitalization differs. The built-in address `@Heron` still works.
+Your spending report, year in review and second opinions use the name you chose.
+Team notices on the Mac and iPhone show the current name. Renaming the bot
+leaves your chat history and team members’ names intact. In the browser,
+Jobs, Awareness, page watches, Today, Focus and Activity use the name you chose.
+So do Mac memory review, iPhone Pages and the greeting in a paired Telegram chat.
+The app and its permissions still use the product name Heron.
+
+You can answer a suggestion just once. If you approve it twice, you return to the
+same conversation. Refresh Today if another window already answered it. If the
+computer cannot save a rule, the card stays open. If you dismiss a card through
+the API with a note and the note fails to save, the response tells you that the
+dismissal took effect. Check Memory before adding the preference again.
+
+Mac and iPhone get the same starter list. Pick a template to fill in a name,
+look and identity. Your computer applies its instructions and limits. If a name
+is already taken, the apps can suggest a numbered name. You can still type your own.
+
 Each named agent has an identity of its own: who it is ("Careful code reviewer"),
 a personality, what it is good at, and how it works. Write your own or start from
-one of five ready-made ones and change what you like. The identity goes with the
+one of 13 templates and change what you like. The identity goes with the
 agent into every conversation. On a team, the other bots are told who it is and
 what it is good at, so the lead can hand out tasks to fit. An identity shapes how
 an agent works and speaks. It never changes what the agent may do: the permission
@@ -118,3 +138,5 @@ changes there and bring them in, or use `heron copy` with the chat's id. It
 starts from the last commit, and Heron says in the chat when files you have not
 committed are missing.
 If a copy can't be made, the team does not start and you are told why.
+
+AI use runs on your own provider account. No credits are included.

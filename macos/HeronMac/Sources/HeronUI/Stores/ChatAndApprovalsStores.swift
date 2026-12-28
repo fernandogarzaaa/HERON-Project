@@ -56,7 +56,7 @@ public struct ChatErrorCard: Equatable, Sendable {
     /// The card for a failed reply. The core says what failed in `code`; the message text is shown, never
     /// searched, so a hint inside it ("If OpenCode is logged out: …") can't turn into the wrong card.
     /// `login` is only ever a command that runs as is; `hint` says how to sign in, in words.
-    public static func from(message: String, code: String?, provider: String?, version: String?, login: String? = nil, hint: String? = nil) -> ChatErrorCard {
+    public static func from(message: String, code: String?, provider: String?, version: String?, login: String? = nil, hint: String? = nil, agentName: String = "Heron") -> ChatErrorCard {
         switch code {
         case "cli_logged_out":
             let cli = provider ?? "The model's CLI"
@@ -82,11 +82,11 @@ public struct ChatErrorCard: Equatable, Sendable {
             return ChatErrorCard(title: "Read the risk notice first",
                                  text: "Heron starts nothing until you accept the current risk notice.", actions: [])
         case "session_busy":
-            return ChatErrorCard(title: "Heron is still working on this conversation",
-                                 text: "Your message is kept in the box. Send it when Heron finishes, or stop the current reply.",
+            return ChatErrorCard(title: "\(agentName) is still working on this conversation",
+                                 text: "Your message is kept in the box. Send it when \(agentName) finishes, or stop the current reply.",
                                  actions: [.stopReply])
         default:
-            return ChatErrorCard(title: message, text: "Heron stopped this reply.", actions: [.tryAgain])
+            return ChatErrorCard(title: message, text: "\(agentName) stopped this reply.", actions: [.tryAgain])
         }
     }
 }
@@ -133,6 +133,8 @@ public struct ChatMessage: Identifiable, Equatable, Sendable {
     public var sources: [FileSource] = []
     /// How much of `text` came before the last step. What follows is the part that `done` gives again, with its sources.
     var settledCharacters = 0
+    /// The stream joins a team member's post and the following system notice in one message.
+    var teamPostLength: Int? = nil
 
     /// The text to show. While it is still being written, Heron's marks for sources are left out.
     public var shownText: String { finished ? text : FileMarks.removed(from: text, live: true) }
@@ -176,8 +178,10 @@ public final class ChatStore {
     /// Reads one file. Tests pass their own.
     @ObservationIgnored public var readAttachment: @Sendable (URL) async throws -> SharedItem = { try await AttachmentReader.read($0) }
     /// The composer chip. An empty send still names Heron, so a later message can leave a named agent.
-    public private(set) var selectedAgentID = NamedAgent.defaultID
-    public private(set) var selectedAgentName = "Heron"
+    var mainAgentName = "Heron"
+    private var selectedAgent: NamedAgent?
+    public var selectedAgentID: String { selectedAgent?.id ?? NamedAgent.defaultID }
+    public var selectedAgentName: String { selectedAgent?.name ?? mainAgentName }
     public private(set) var isRunning = false
     /// Between Stop and the core's answer: the Stop button is disabled so a second click sends nothing more.
     public private(set) var isStopping = false
@@ -212,8 +216,10 @@ public final class ChatStore {
     @ObservationIgnored private var holds: Set<Int> = []
     @ObservationIgnored private var lastHold = 0
     /// Counts `open` and `startNewConversation`, so a slow answer never replaces what was chosen after it.
-    @ObservationIgnored private var openings = 0
-    @ObservationIgnored private var openingID: String?
+    private var openings = 0
+    private var openingID: String?
+    private var submitting: Int?
+    private var readyToSubmit: Bool { submitting != openings && openingID == nil }
     /// A reply that was under way when its conversation was opened: the words so far are missing.
     @ObservationIgnored private var joined: JoinedReply?
     private struct JoinedReply {
@@ -226,7 +232,7 @@ public final class ChatStore {
     /// after the core has learned from it, which can be well into the next turn) must not end this one.
     @ObservationIgnored public private(set) var currentRunID: String?
     /// The agent each recent run was started with, so its reply is read in that agent's voice.
-    @ObservationIgnored private var runAgents: [(runID: String, agent: String)] = []
+    @ObservationIgnored private var runAgents: [(runID: String, agent: String, name: String?)] = []
     /// Events that arrived while `sendMessage` was in flight. The core starts the run before it answers
     /// `/api/chat`, so a fast reply can come before the turn's messages exist; they are replayed in order.
     @ObservationIgnored private var heldEvents: [CoreEvent] = []
@@ -259,7 +265,7 @@ public final class ChatStore {
     public var conversations: [SessionSummary] { sessions.filter { !$0.isHeardAtTheDesk && !$0.isHeronsOwnRun } }
     /// Talk and hands-free sessions. They are outside content and stay out of the owner's conversations.
     public var heardAtDesk: [SessionSummary] { sessions.filter(\.isHeardAtTheDesk) }
-    public var canSend: Bool { !readOnlyTranscript && (!composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty) && readingAttachments == 0 && (!isRunning || team != nil || addsToReply) && liveApproval == nil }
+    public var canSend: Bool { readyToSubmit && !readOnlyTranscript && (!composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty) && readingAttachments == 0 && (!isRunning || team != nil || addsToReply) && liveApproval == nil }
     /// Files are in the box, and they can only go once the reply under way is done.
     public var filesWaitForTheReply: Bool { isRunning && team == nil && !attachments.isEmpty }
     /// What is in the box can go to the reply under way.
@@ -267,31 +273,48 @@ public final class ChatStore {
 
     /// The composer chip. Sending names this agent, which beats an `@Name` at the start of the message.
     public func select(_ agent: NamedAgent) {
-        selectedAgentID = agent.id
-        selectedAgentName = agent.name
+        if agent.isDefault { mainAgentName = agent.name }
+        selectedAgent = agent.isDefault ? nil : agent
     }
 
-    /// Keeps the chip on an agent that is still listed. An archived agent falls back to Heron.
+    public func selectMainAgent() { selectedAgent = nil }
+
+    /// Keep the chip on a listed agent. An archived agent falls back to the main bot.
     public func keepSelection(among agents: [NamedAgent]) {
-        if let match = agents.first(where: { $0.id == selectedAgentID }) {
-            selectedAgentName = match.name
-            return
-        }
-        selectedAgentID = NamedAgent.defaultID
-        selectedAgentName = agents.first { $0.isDefault }?.name ?? "Heron"
+        if let main = agents.first(where: \.isDefault) { mainAgentName = main.name }
+        if let current = selectedAgent { selectedAgent = agents.first { $0.id == current.id } }
+    }
+
+    /// The owner may pick a different agent for the next turn while this one is still replying.
+    public var replyAgentName: String {
+        if team != nil { return "the team" }
+        guard let run = currentRunID, let speaker = runAgents.last(where: { $0.runID == run }) else { return selectedAgentName }
+        return speaker.agent == NamedAgent.defaultID ? mainAgentName : speaker.name ?? selectedAgentName
+    }
+
+    /// Only a team system post has this exact heading. Member headings include their role.
+    func teamNotice(for message: ChatMessage) -> (memberPost: String, name: String, body: String)? {
+        guard team != nil, message.role == .assistant else { return nil }
+        let heading = "**Heron**\n\n"
+        let boundary = message.teamPostLength ?? 0
+        guard message.text.dropFirst(boundary).hasPrefix(heading) else { return nil }
+        let shown = message.shownText
+        let post = shown.dropFirst(boundary)
+        guard post.hasPrefix(heading) else { return nil }
+        return (String(shown.prefix(boundary)), mainAgentName, String(post.dropFirst(heading.count)))
     }
 
     /// The composer's placeholder while a run waits for an answer.
     public var composerPlaceholder: String {
-        if liveApproval != nil { return "Heron is waiting for your answer above." }
+        if liveApproval != nil { return team == nil ? "\(replyAgentName) is waiting for your answer above." : "The team is waiting for your answer above." }
         if team != nil { return "Message the team, or @name" }
-        return isRunning ? "Add something while Heron works" : "Ask \(selectedAgentName) anything"
+        return isRunning ? "Add something while \(replyAgentName) works" : "Ask \(selectedAgentName) anything"
     }
 
     /// When Heron gets to a waiting message, in words.
-    public nonisolated static func note(on message: WaitingMessage) -> String {
+    public nonisolated static func note(on message: WaitingMessage, agentName: String = "Heron") -> String {
         if message.held { return "Not sent: the reply it waited for ended early" }
-        return message.when == .now ? "Heron reads this at its next step" : "Heron answers this after its reply"
+        return message.when == .now ? "\(agentName) reads this at its next step" : "\(agentName) answers this after its reply"
     }
 
     /// "Thinking. Esc stops Heron." until a step or text shows, then the latest step ("Reading your calendar…").
@@ -299,8 +322,10 @@ public final class ChatStore {
         guard isRunning, let last = messages.last, last.role == .assistant, last.text.isEmpty else { return nil }
         if let step = last.steps.last(where: { $0.status == .running }) { return step.sentence }
         if let team, let turn = team.turn, team.members.indices.contains(turn) { return "\(team.members[turn].name) is working. Esc stops the team." }
-        return "Thinking. Esc stops Heron."
+        return thinkingLine
     }
+
+    var thinkingLine: String { "Thinking. Esc stops \(replyAgentName)." }
 
     public func loadSessions() async {
         do {
@@ -639,7 +664,7 @@ public final class ChatStore {
     }
 
     public func selectProject(_ id: Int?) async {
-        guard !isRunning, messages.isEmpty else {
+        guard readyToSubmit, !isRunning, messages.isEmpty else {
             projectError = "Start a new conversation to change projects."
             return
         }
@@ -656,7 +681,12 @@ public final class ChatStore {
     /// Sends the composer text (or `text` when given, as "Prep my day" does). While Heron replies, what is typed
     /// is added to that reply, at its next step or after it.
     public func send(_ text: String? = nil, title: String? = nil, when: WaitingMessage.When = .now) async {
-        let body = (text ?? composer).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard readyToSubmit else { return }
+        let opening = openings
+        let draft = composer
+        submitting = opening
+        defer { if submitting == opening { submitting = nil } }
+        let body = (text ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
         if text == nil, addsToReply, !readOnlyTranscript, let id = currentSessionID {
             if !body.isEmpty { await add(body, to: id, when: when) }
             return
@@ -666,23 +696,35 @@ public final class ChatStore {
         guard !body.isEmpty || !shared.isEmpty, !readOnlyTranscript else { return }
         composerError = nil
         let hold = holdEvents()
+        defer { release(hold) }
         do {
             let agent = selectedAgentID
             if !projectBindingKnown, let session = currentSessionID {
-                projectID = try await IntelligenceStore(client: client).conversationProject(session: session)
+                let project = try await IntelligenceStore(client: client).conversationProject(session: session)
+                guard opening == openings else { return }
+                projectID = project
                 projectBindingKnown = true
                 projectError = nil
             }
             guard projectBindingKnown else { throw CoreError.failed("Reload this conversation to check its project before sending.") }
-            if text == nil, currentSessionID == nil, let id = try await startInCopy?(Self.said(body, shared)) {
-                currentSessionID = id
-                if let projectID { _ = try await client.intelligence(.bindProject(id, projectID)) }
+            if text == nil, currentSessionID == nil {
+                let copy = try await startInCopy?(Self.said(body, shared))
+                guard opening == openings else { return }
+                if let id = copy {
+                    currentSessionID = id
+                    if let projectID { _ = try await client.intelligence(.bindProject(id, projectID)) }
+                    guard opening == openings else { return }
+                }
             }
             if currentSessionID == nil, let projectID {
-                currentSessionID = try await IntelligenceStore(client: client).newConversation(project: projectID)
+                let id = try await IntelligenceStore(client: client).newConversation(project: projectID)
+                guard opening == openings else { return }
+                currentSessionID = id
             }
             if let chosenWork { try await begin(with: chosenWork, agent: agent) }
+            guard opening == openings else { return }
             let start = try await client.sendMessage(sessionID: currentSessionID, message: body, title: title, agent: agent, attachments: shared)
+            guard opening == openings else { return }
             remember(agent: agent, ofRun: start.runID)
             currentSessionID = start.sessionID
             currentRunID = start.runID
@@ -690,29 +732,37 @@ public final class ChatStore {
             beginTurn(after: Self.shown(body, shared))
             clear(shared)
             isRunning = true
-            if text == nil { composer = "" }
+            if text == nil, composer == draft { composer = "" }
             release(hold)
             await loadSessions()
         } catch CoreError.sessionBusy {
-            composerError = ChatErrorCard.from(message: "", code: "session_busy", provider: nil, version: nil)
+            guard opening == openings else { return }
+            composerError = ChatErrorCard.from(message: "", code: "session_busy", provider: nil, version: nil, agentName: replyAgentName)
         } catch CoreError.riskNoticeNotAccepted {
+            guard opening == openings else { return }
             needsRiskNotice = true
         } catch CoreError.coreStopped {
+            guard opening == openings else { return }
             coreWentAway()
             composerError = .coreStopped
         } catch {
+            guard opening == openings else { return }
             composerError = ChatErrorCard(title: describe(error), text: "Your message is kept in the box.", actions: [.tryAgain])
         }
-        release(hold)
     }
 
     // MARK: Messages sent while Heron replies
 
     private func add(_ words: String, to id: String, when: WaitingMessage.When) async {
+        let opening = openings
+        let draft = composer
         composerError = nil
         let hold = holdEvents()
+        defer { release(hold) }
         do {
-            switch try await client.sendWhileBusy(sessionID: id, message: words, when: when) {
+            let result = try await client.sendWhileBusy(sessionID: id, message: words, when: when)
+            guard opening == openings else { return }
+            switch result {
             case .waiting(let kept):
                 if currentSessionID == id, !waiting.contains(where: { $0.id == kept.id }) { waiting.append(kept) }
             case .started(let start):
@@ -723,16 +773,18 @@ public final class ChatStore {
                     isRunning = true
                 }
             }
-            if currentSessionID == id { composer = "" }
+            if currentSessionID == id, composer == draft { composer = "" }
         } catch CoreError.riskNoticeNotAccepted {
+            guard opening == openings else { return }
             needsRiskNotice = true
         } catch CoreError.coreStopped {
+            guard opening == openings else { return }
             coreWentAway()
             composerError = .coreStopped
         } catch {
+            guard opening == openings else { return }
             composerError = ChatErrorCard(title: describe(error), text: "Your message is kept in the box.", actions: [])
         }
-        release(hold)
     }
 
     /// Says when a waiting message is read. A held one is let go, and is sent at once when Heron is idle.
@@ -849,19 +901,22 @@ public final class ChatStore {
     /// The agent whose voice reads the reply of `runID`.
     /// Gives the conversation its choice before its first message, so it holds from the first word.
     private func begin(with work: WorkChoice, agent: String) async throws {
-        let made = try await currentSessionID == nil ? IntelligenceStore(client: client).newConversation(project: nil) : nil
-        guard let id = currentSessionID ?? made else { return }
+        let opening = openings
+        let prior = currentSessionID
+        let made = try await prior == nil ? IntelligenceStore(client: client).newConversation(project: nil) : nil
+        guard opening == openings, let id = prior ?? made else { return }
         do { _ = try await client.work(.setSession(id, work, agent: agent)) } catch {
             // The message was not sent, so no empty conversation stays behind.
             if let made { try? await client.deleteSession(id: made) }
             throw error
         }
+        guard opening == openings else { return }
         currentSessionID = id
         chosenWork = nil
     }
 
     func remember(agent: String, ofRun runID: String) {
-        runAgents.append((runID: runID, agent: agent))
+        runAgents.append((runID: runID, agent: agent, name: agent == selectedAgentID ? selectedAgentName : nil))
         if runAgents.count > 32 { runAgents.removeFirst(runAgents.count - 32) }
     }
 
@@ -915,7 +970,7 @@ public final class ChatStore {
         } catch CoreError.coreStopped {
             coreWentAway() // nothing is left to stop
         } catch {
-            composerError = ChatErrorCard(title: "Heron couldn't stop the reply", text: describe(error), actions: [.stopReply])
+            composerError = ChatErrorCard(title: "\(replyAgentName) couldn't stop the reply", text: describe(error), actions: [.stopReply])
         }
     }
 
@@ -939,6 +994,7 @@ public final class ChatStore {
     /// Answers the open sheet. `scope` is once, session or always; `deny` refuses.
     public func answer(_ decision: ApprovalDecision) async {
         guard let request = liveApproval else { return }
+        let recipient = team == nil ? replyAgentName : "The team"
         answerProblem = nil
         locallyAnswered.insert(request.id)
         do {
@@ -948,11 +1004,11 @@ public final class ChatStore {
             locallyAnswered.remove(request.id)
             guard liveApproval?.id == request.id else { return }
             liveApproval = nil
-            composerError = ChatErrorCard(title: "Heron is no longer waiting for that answer",
+            composerError = ChatErrorCard(title: "\(recipient) is no longer waiting for that answer",
                                           text: "It was answered somewhere else, or it waited too long.", actions: [])
         } catch {
             locallyAnswered.remove(request.id)
-            if liveApproval?.id == request.id { answerProblem = "Heron didn't get your answer. \(describe(error))" }
+            if liveApproval?.id == request.id { answerProblem = "\(recipient) didn't get your answer. \(describe(error))" }
         }
     }
 
@@ -1059,7 +1115,7 @@ public final class ChatStore {
             joined = nil
             endRun()
         case .error(let message, let code, let provider, let version, let login, let hint):
-            let card = ChatErrorCard.from(message: message, code: code, provider: provider, version: version, login: login, hint: hint)
+            let card = ChatErrorCard.from(message: message, code: code, provider: provider, version: version, login: login, hint: hint, agentName: replyAgentName)
             mutateAssistant { $0.text = FileMarks.removed(from: $0.text, live: true); $0.error = card }
             joined = nil
             endRun()
@@ -1089,8 +1145,10 @@ public final class ChatStore {
         case .teamMessage(let words):
             if let sent = sentToTeam.firstIndex(of: words) { sentToTeam.remove(at: sent) } else { beginTurn(after: words) }
         case .teamTasks:
+            // The core posts tasks after the member's turn and before any separate notice.
+            if team != nil { mutateAssistant { $0.teamPostLength = $0.text.count } }
             Task { await loadTeam() }
-        case .usage, .model, .notice, .notification, .presence, .speak, .ringAsk, .ring, .ringEnd, .lookRequest, .agentVoice, .teamSaid, .learned, .verdict, .resync, .feedbackTick, .contextPressure, .sessionHandoff, .artifactChanged, .visitChanged, .browserWaiting:
+        case .usage, .model, .notice, .notification, .presence, .speak, .ringAsk, .ring, .ringEnd, .lookRequest, .agentVoice, .teamSaid, .learned, .verdict, .resync, .feedbackTick, .contextPressure, .sessionHandoff, .artifactChanged, .officeChanged, .visitChanged, .unrestrictedChanged, .browserWaiting:
             break
         }
     }
@@ -1158,8 +1216,8 @@ public final class ApprovalsStore {
             live.removeAll { $0.id == request.id }
         } catch CoreError.notFound {
             live.removeAll { $0.id == request.id }
-            error = "Heron is no longer waiting for that answer. It was answered somewhere else, or it waited too long."
-        } catch { self.error = "Heron didn't get your answer. \(describe(error))" }
+            error = "This request was answered somewhere else or has expired."
+        } catch { self.error = "Couldn't send your answer. \(describe(error))" }
     }
 
     /// Approving a parked item runs this one step now; dismissing drops it.

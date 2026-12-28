@@ -1649,6 +1649,39 @@ final class AgentLinkTests: XCTestCase {
         XCTAssertEqual(rig.store.statusText, "Paused")
     }
 
+    func testFailedUnmuteKeepsTheMutedLineAndOffersRetry() async throws {
+        let preview = try await client()
+        let rig = linkRig(preview)
+        await rig.turnLinkOn()
+        await rig.store.notNow()
+        let previous = try XCTUnwrap(rig.store.mutedUntil)
+        preview.failWrites(with: .failed("offline"))
+        await rig.store.clearNotNow()
+        XCTAssertEqual(rig.store.mutedUntil, previous)
+        XCTAssertNotNil(rig.store.mutedLine)
+        XCTAssertNotNil(rig.store.muteError)
+        XCTAssertFalse(rig.store.isUpdatingMute)
+        preview.failWrites(with: nil)
+        await rig.store.clearNotNow()
+        XCTAssertNil(rig.store.mutedLine)
+        XCTAssertNil(rig.store.muteError)
+        XCTAssertNil(preview.mutedUntilMs)
+    }
+
+    func testFailedPauseSyncKeepsLocalPauseAndRetries() async throws {
+        let preview = try await client()
+        let rig = linkRig(preview)
+        await rig.turnLinkOn()
+        preview.failWrites(with: .failed("offline"))
+        await rig.store.setPaused(true)
+        XCTAssertTrue(rig.store.isPaused)
+        XCTAssertNotNil(rig.store.pauseError)
+        preview.failWrites(with: nil)
+        await rig.store.tellCoreAboutPause()
+        XCTAssertEqual(preview.pauseRequests, [true])
+        XCTAssertNil(rig.store.pauseError)
+    }
+
     func test_menuNotNowMutesOneHour() async throws {
         let preview = try await client()
         let rig = linkRig(preview)

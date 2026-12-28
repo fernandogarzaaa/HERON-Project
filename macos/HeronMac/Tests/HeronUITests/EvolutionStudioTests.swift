@@ -49,10 +49,16 @@ final class EvolutionStudioTests: XCTestCase {
         XCTAssertTrue(state.consolidated)
         await store.runDistill()
         XCTAssertTrue(state.distilled)
-        store.organismGoal = "Ship the marker"
+        store.organismGoal = "Review a sample"
+        store.organismSample = "The sky is blue."
+        store.organismPhrase = "sky"
         await store.startOrganismRun()
-        XCTAssertEqual(state.startedGoal, "Ship the marker")
-        XCTAssertEqual(store.organismRuns.map(\.goal), ["Ship the marker"])
+        XCTAssertEqual(state.startedGoal, "Review a sample")
+        XCTAssertEqual(store.organismRuns.map(\.goal), ["Review a sample"])
+        XCTAssertEqual(store.organismRuns.first?.statusText, "Check queued")
+        XCTAssertEqual(store.studioNote, "Text check submitted. Refresh to see its result.")
+        XCTAssertTrue(store.organismSample.isEmpty)
+        XCTAssertNil(store.actionError)
 
         state.failApprove = true
         await store.load()
@@ -90,8 +96,28 @@ final class EvolutionStudioTests: XCTestCase {
         await store.load()
         XCTAssertEqual(store.loadState, .loaded)
         XCTAssertEqual(store.studioLoadError, "timeline unavailable")
-        XCTAssertEqual(store.actionError, "timeline unavailable")
+        XCTAssertNil(store.actionError)
         XCTAssertTrue(store.desktopControlsAvailable)
+    }
+
+    func testKeepNeverSendsAnApprovalWhenTheOtherMemoryIsMissing() async throws {
+        let state = StudioState()
+        let store = EvolutionStore(fetch: { request in
+            if case .proposals = request {
+                return Data(#"""
+                {"memory":[{"id":"m1","status":"pending","memory_ids":[1,2],"detail":{"keep_id":1,
+                    "members":[{"id":1,"content":"Lives in Lisbon","confirmed":false},{"id":2,"confirmed":false}]}}]}
+                """#.utf8)
+            }
+            return try await state.handle(request)
+        })
+        await store.load()
+        let proposal = try XCTUnwrap(store.memoryProposals.first)
+        await store.approveMemory(proposal)
+        XCTAssertNil(state.approvedKeep)
+        XCTAssertNotNil(store.actionError)
+        XCTAssertTrue(store.studioNote.isEmpty)
+        XCTAssertNil(store.inFlight)
     }
 
     func testApprovingAMemoryProposalSendsTheChosenKeepId() async {
@@ -102,6 +128,61 @@ final class EvolutionStudioTests: XCTestCase {
         XCTAssertEqual(store.memoryProposals[0].members.map(\.content), ["Lives in Lisbon", "Lives in Porto"])
         await store.approveMemory(store.memoryProposals[0], keepId: 2)
         XCTAssertEqual(state.approvedKeep, 2)
+        XCTAssertEqual(store.memoryProposals.first?.keepId, 2)
+        XCTAssertEqual(store.studioNote, "Approved.")
+        XCTAssertNil(store.actionError)
+    }
+
+    func testAResponseWithoutTheRequestedCheckDoesNotClaimSuccessOrEraseTheInput() async {
+        let store = EvolutionStore(fetch: { request in
+            switch request {
+            case .createOrganismRun: return Data(#"{"id":"run","status":"active","steps":[]}"#.utf8)
+            case .history: return Data(#"{"history":[]}"#.utf8)
+            default: return Data("{}".utf8)
+            }
+        })
+        store.organismGoal = "Check example"
+        store.organismSample = "The sky is blue."
+        store.organismPhrase = "sky"
+        await store.startOrganismRun()
+        XCTAssertNotNil(store.actionError)
+        XCTAssertTrue(store.studioNote.isEmpty)
+        XCTAssertEqual(store.organismSample, "The sky is blue.")
+        XCTAssertNil(store.inFlight)
+    }
+
+    func testPartialFailureStillShowsWorkingSectionsAndControls() async {
+        let state = StudioState()
+        let store = EvolutionStore(fetch: { request in
+            switch request {
+            case .signals: throw CoreError.failed("Signals unavailable")
+            case .scorecards: throw CoreError.failed("Scorecards unavailable")
+            default: return try await state.handle(request)
+            }
+        })
+        await store.load()
+        XCTAssertEqual(store.loadState, .loaded)
+        XCTAssertTrue(store.desktopControlsAvailable)
+        XCTAssertEqual(store.pendingProposalCount, 2)
+        XCTAssertEqual(store.loadErrors[.signals], "Signals unavailable")
+        XCTAssertEqual(store.loadErrors[.scorecards], "Scorecards unavailable")
+        XCTAssertNil(store.actionError)
+    }
+
+    func testFailedKeepChoiceIsNotReportedAsApproved() async throws {
+        let state = StudioState()
+        let store = EvolutionStore(fetch: { request in
+            if case .approveProposal = request {
+                return Data(#"{"kind":"memory","proposal":{"id":"m1","status":"approved","detail":{"keep_id":1}}}"#.utf8)
+            }
+            return try await state.handle(request)
+        })
+        await store.load()
+        let proposal = try XCTUnwrap(store.memoryProposals.first)
+        await store.approveMemory(proposal, keepId: 2)
+        XCTAssertNotNil(store.actionError)
+        XCTAssertTrue(store.studioNote.isEmpty)
+        XCTAssertNil(store.inFlight)
     }
 
     func testRollbackConflictSurfacesTheCoreMessage() async {
@@ -144,20 +225,23 @@ private final class StudioState: @unchecked Sendable {
         case .proposals:
             if contradiction {
                 return Data(#"""
-                {"memory":[{"id":"m1","kind":"contradiction","status":"\#(memoryStatus)","memory_ids":[1,2],"summary":"2 waiting memories disagree. Choose which wording to keep.","detail":{"keep_id":1,"members":[{"id":1,"content":"Lives in Lisbon","source":"outside","confirmed":false,"outside":true},{"id":2,"content":"Lives in Porto","source":"user","confirmed":false,"outside":false}]},"origin_tainted":true,"outside":true,"created_at":20,"decided_at":0}],
+                {"memory":[{"id":"m1","kind":"contradiction","status":"\#(memoryStatus)","memory_ids":[1,2],"summary":"2 waiting memories disagree. Choose which wording to keep.","detail":{"keep_id":\#(approvedKeep ?? 1),"members":[{"id":1,"content":"Lives in Lisbon","source":"outside","confirmed":false,"outside":true},{"id":2,"content":"Lives in Porto","source":"user","confirmed":false,"outside":false}]},"origin_tainted":true,"outside":true,"created_at":20,"decided_at":0}],
                  "skills":[{"id":"s1","kind":"skill","status":"\#(skillStatus)","name":"buffer","title":"Offer a buffer","body":"Always.","diff":"+x","previous_body":"","signal_ids":[],"origin_tainted":false,"created_at":21,"decided_at":0}]}
                 """#.utf8)
             }
             return Data(#"""
-            {"memory":[{"id":"m1","kind":"duplicate","status":"\#(memoryStatus)","memory_ids":[1,2],"summary":"Keep one","detail":{"keep_id":1,"members":[{"id":1,"content":"Lives in Lisbon","source":"user","confirmed":false,"outside":false},{"id":2,"content":"Lives in Lisbon near the river","source":"user","confirmed":false,"outside":false}]},"origin_tainted":false,"outside":false,"created_at":20,"decided_at":0}],
+            {"memory":[{"id":"m1","kind":"duplicate","status":"\#(memoryStatus)","memory_ids":[1,2],"summary":"Keep one","detail":{"keep_id":\#(approvedKeep ?? 1),"members":[{"id":1,"content":"Lives in Lisbon","source":"user","confirmed":false,"outside":false},{"id":2,"content":"Lives in Lisbon near the river","source":"user","confirmed":false,"outside":false}]},"origin_tainted":false,"outside":false,"created_at":20,"decided_at":0}],
              "skills":[{"id":"s1","kind":"skill","status":"\#(skillStatus)","name":"buffer","title":"Offer a buffer","body":"Always.","diff":"+x","previous_body":"","signal_ids":[],"origin_tainted":false,"created_at":21,"decided_at":0}]}
             """#.utf8)
-        case .approveProposal(_, let keepId):
+        case .approveProposal(let id, let keepId):
             if failApprove { throw CoreError.failed("no") }
+            if id == "s1" {
+                skillStatus = "applied"
+                return Data(#"{"kind":"skill","proposal":{"id":"s1","status":"applied"}}"#.utf8)
+            }
             approvedKeep = keepId
             memoryStatus = "approved"
-            skillStatus = "applied"
-            return Data(#"{"kind":"memory","proposal":{"id":"m1","kind":"duplicate","status":"approved","memory_ids":[1,2],"summary":"Keep one","detail":{"keep_id":1},"origin_tainted":false,"outside":false,"created_at":20,"decided_at":22}}"#.utf8)
+            return Data(#"{"kind":"memory","proposal":{"id":"m1","kind":"duplicate","status":"approved","memory_ids":[1,2],"summary":"Keep one","detail":{"keep_id":\#(keepId ?? 1)},"origin_tainted":false,"outside":false,"created_at":20,"decided_at":22}}"#.utf8)
         case .rejectProposal:
             rejectedSkill = true
             skillStatus = "rejected"
@@ -182,10 +266,14 @@ private final class StudioState: @unchecked Sendable {
             return Data(#"{"proposals":[]}"#.utf8)
         case .organismRuns:
             return Data(runsJSON.utf8)
-        case .createOrganismRun(let goal):
-            startedGoal = goal
-            runsJSON = #"{"runs":[{"id":"run1","goal":"\#(goal)","status":"active","stop_reason":"","iteration":0,"created_at":1,"updated_at":1}]}"#
-            return Data(#"{"id":"run1","goal":"\#(goal)","status":"active"}"#.utf8)
+        case .createOrganismRun(let plan):
+            startedGoal = plan.goal
+            let body = try XCTUnwrap(request.wire.body)
+            var run = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            run["id"] = "run1"
+            run["status"] = "active"
+            runsJSON = String(decoding: try JSONSerialization.data(withJSONObject: ["runs": [run]]), as: UTF8.self)
+            return try JSONSerialization.data(withJSONObject: run)
         default:
             return Data("{}".utf8)
         }

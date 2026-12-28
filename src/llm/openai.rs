@@ -346,9 +346,12 @@ impl Llm for HttpLlm {
             shown.store(true, std::sync::atomic::Ordering::Relaxed);
             on_delta(text);
         };
-        for model in &models {
+        for (index, model) in models.iter().enumerate() {
             let max_retries = super::standby::retries(self.max_retries);
             for attempt in 0..=max_retries {
+                if index != 0 || attempt != 0 {
+                    super::before_retry(model)?;
+                }
                 match self.chat_once(model, &req, &forward).await {
                     Ok(r) => return Ok(r),
                     Err(e) => {

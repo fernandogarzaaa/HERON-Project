@@ -11,6 +11,8 @@ public final class BillsStore {
     public private(set) var hasLoaded = false
     public private(set) var loadError: String?
     public private(set) var settingsError: String?
+    public private(set) var saving = false
+    @ObservationIgnored private var generation = 0
     /// What went wrong with the last thing asked of a row.
     public private(set) var problems: [String: String] = [:]
     public private(set) var busy: Set<String> = []
@@ -32,14 +34,22 @@ public final class BillsStore {
         list.bills.filter { !$0.isNew && $0.ended == nil && $0.events.isEmpty }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
-    public func load() async {
+    public func load() async { _ = await refresh() }
+
+    private func refresh() async -> Bool {
+        generation += 1
+        let request = generation
         do {
-            list = try await client.billList()
+            let updated = try await client.billList()
+            guard request == generation else { return false }
+            list = updated
             loadError = nil
         } catch {
+            guard request == generation else { return false }
             loadError = describe(error)
         }
         hasLoaded = true
+        return loadError == nil
     }
 
     public func setOn(_ on: Bool) async { await save(.settings(on: on, days: nil)) }
@@ -47,8 +57,15 @@ public final class BillsStore {
     public func forget() async { await save(.forget) }
 
     private func save(_ request: BillRequest) async {
+        guard !saving else { return }
+        saving = true
+        defer { saving = false }
         do {
-            list = try await client.billList(request)
+            let saved = try await client.billList(request)
+            generation += 1
+            list = saved
+            hasLoaded = true
+            loadError = nil
             settingsError = nil
         } catch {
             settingsError = describe(error)
@@ -62,22 +79,23 @@ public final class BillsStore {
     }
 
     public func writeCancellation(_ bill: Bill) async {
-        await ask(bill) {
-            _ = try await self.client.bills(.draft(bill.id))
-            self.typed[bill.id] = nil
-        }
+        await ask(bill, writing: true) { _ = try await self.client.bills(.draft(bill.id)) }
     }
 
     /// One thing at a time for each row.
-    private func ask(_ bill: Bill, _ body: @MainActor () async throws -> Void) async {
+    private func ask(_ bill: Bill, writing: Bool = false, _ body: @MainActor () async throws -> Void) async {
         guard busy.insert(bill.id).inserted else { return }
         defer { busy.remove(bill.id) }
+        let before = typed[bill.id]
         do {
             try await body()
             problems[bill.id] = nil
         } catch {
             problems[bill.id] = describe(error)
         }
-        await load()
+        let refreshed = await refresh()
+        if writing, refreshed, problems[bill.id] == nil, typed[bill.id] == before {
+            typed[bill.id] = nil
+        }
     }
 }

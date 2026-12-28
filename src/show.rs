@@ -706,7 +706,8 @@ mod tests {
 
     #[test]
     fn windows_heron_leaves_out_leave_no_trace() {
-        let settings = Settings { exclude: vec!["com.test.diary".into()], ..Default::default() };
+        let mut settings = Settings::default();
+        settings.exclude.push("com.test.diary".into());
         for a in [
             act(Did::Click, "Safari", "Example Bank", "Transfer 500", ""),
             act(Did::Type, "Diary", "Monday", "Body", "dear diary"),

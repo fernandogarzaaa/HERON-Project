@@ -135,10 +135,17 @@ pub fn tools(heron_home: &Path) -> Result<Vec<ToolStatus>> {
     Ok(directive::load(heron_home)?.into_iter().map(|s| ToolStatus { present: s.sessions.iter().any(|p| p.exists()), readable: s.format.is_some(), id: s.id, name: s.name }).collect())
 }
 
-/// What the last pass read, by file, change time and size. Session files run to hundreds of
-/// megabytes, and most have not changed by the next pass. A source renamed since keeps its old name
-/// here until its file changes or Heron restarts.
-type Seen = HashMap<(PathBuf, String, i64, u64), Option<Found>>;
+#[derive(PartialEq, Eq, Hash)]
+struct Stamp {
+    source: String,
+    label: String,
+    format: Format,
+    path: PathBuf,
+    session: String,
+    changed: i64,
+    size: u64,
+}
+type Seen = HashMap<Stamp, Option<Found>>;
 static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
 
 /// Every session changed in the last `[inherit] days` days, newest first. Empty while inheritance is off.
@@ -156,7 +163,10 @@ pub fn list(cfg: &Config) -> Result<Vec<Found>> {
         let Some(format) = source.format else { continue };
         for file in registry::sessions(&source, format, since) {
             // An open turn turns from running to interrupted with time alone, so it is read again.
-            let stamp = (file.path.clone(), file.session.clone(), file.changed, file.size);
+            let stamp = Stamp {
+                source: source.id.clone(), label: source.name.clone(), format,
+                path: file.path.clone(), session: file.session.clone(), changed: file.changed, size: file.size,
+            };
             let found = match seen.remove(&stamp) {
                 Some(kept) if kept.as_ref().is_none_or(|f| f.stop != Stop::Running) => kept,
                 _ => open(&source, format, &file, now).map(|d| d.found),
@@ -195,6 +205,8 @@ pub fn find(cfg: &Config, key: &str) -> Result<Option<Detail>> {
         for file in registry::sessions(&source, format, 0).into_iter().filter(|f| {
             if !f.session.is_empty() {
                 f.session == id
+            } else if format == Format::Muse {
+                f.path.parent().and_then(Path::file_name).is_some_and(|name| name == id)
             } else {
                 f.path.file_name().is_some_and(|n| {
                     let name = n.to_string_lossy();

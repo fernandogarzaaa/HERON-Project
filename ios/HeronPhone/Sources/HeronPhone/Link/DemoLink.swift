@@ -52,13 +52,14 @@ public actor DemoLink: HeronLink {
     private var inheritOnLimit = InheritedSessions.OnLimit.auto
     private var continuedKeys: Set<String> = []
 
-    public init() {
+    public init(visit: VisitRecord = VisitRecord(), look mainLook: AgentLook = AgentLook()) {
+        stage = visit
         func look(_ body: String, _ color: String, _ outfit: String, _ hat: String = "none", _ glasses: String = "none") -> AgentLook {
             var look = AgentLook()
             (look.body, look.color, look.outfit, look.hat, look.glasses, look.wear) = (body, color, outfit, hat, glasses, "none")
             return look
         }
-        clothes = ["heron": AgentLook(), "willow": look("fox", "clay", "lagoon", "headphones"), "mango": look("robot", "sky", "clay"), "reed": look("frog", "reed", "rose", "none", "round")]
+        clothes = ["heron": mainLook, "willow": look("fox", "clay", "lagoon", "headphones"), "mango": look("robot", "sky", "clay"), "reed": look("frog", "reed", "rose", "none", "round")]
         asks[0].askRule = .init(id: "files", words: "Before changing a file")
     }
 
@@ -68,7 +69,9 @@ public actor DemoLink: HeronLink {
 
     public func today() -> Today {
         let ten = Calendar.current.date(bySettingHour: 10, minute: 0, second: 0, of: .now)
-        return Today(events: [.init(title: "Design review", start: ten?.timeIntervalSince1970)], dueTasks: [.init(id: 1, title: "Write the invoice", overdue: false, outside: false)], newMail: 3)
+        var today = Today(events: [.init(title: "Design review", start: ten?.timeIntervalSince1970)], dueTasks: [.init(id: 1, title: "Write the invoice", overdue: false, outside: false)], newMail: 3)
+        today.lakeWeather = "clear"
+        return today
     }
 
     public func workers() -> [Worker] {
@@ -151,8 +154,13 @@ public actor DemoLink: HeronLink {
     }
 
     public func saveComputerSettings(_ patch: ComputerSettingsPatch) async throws -> ComputerSettings {
-        if let name = patch.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
-            demoSettings.persona.name = String(name.prefix(40))
+        if let name = patch.name?.trimmingCharacters(in: .whitespacesAndNewlines) {
+            guard ComputerSettings.Persona.validName(name) else { throw LinkError.refused("Choose a visible name of 1 to 40 characters.") }
+            guard !team.contains(where: { $0.0 != "heron" && $0.1.caseInsensitiveCompare(name) == .orderedSame }) else {
+                throw LinkError.refused("Someone on the team already has that name.")
+            }
+            demoSettings.persona.name = name
+            if let i = team.firstIndex(where: { $0.0 == "heron" }) { team[i].1 = name }
         }
         if patch.resetPersonality == true {
             demoSettings.persona.text = "Helpful, calm, and concise."
@@ -196,12 +204,18 @@ public actor DemoLink: HeronLink {
     }
 
     public func place() -> HeronPlace { home }
-    public func lakeWeather() async throws -> String? { "clear" }
     public func settle(in place: HeronPlace) { home = place }
 
     public func visit() async throws -> VisitRecord { stage }
     public func keepVisit(_ record: VisitRecord) async throws -> VisitRecord {
         stage = VisitRecord.clean(record)
+        return stage
+    }
+    public func keepVisit(_ record: VisitRecord, change: VisitChange) async throws -> VisitRecord {
+        switch change {
+        case .travel: stage.visit = VisitCatalog.clean(record.visit)
+        case .finish: stage.finish = record.finish
+        }
         return stage
     }
     public func feed(_ treat: VisitTreat, at: Double) async throws -> VisitRecord {
@@ -228,7 +242,9 @@ public actor DemoLink: HeronLink {
     }
 
     public func add(_ bot: BotDraft) throws -> String {
-        guard !team.contains(where: { $0.1.caseInsensitiveCompare(bot.name) == .orderedSame }) else { throw LinkError.refused("Someone on the team already has that name.") }
+        guard bot.name.lowercased() != "heron", !team.contains(where: { $0.1.caseInsensitiveCompare(bot.name) == .orderedSame }) else {
+            throw LinkError.refused("Someone on the team already has that name.")
+        }
         let id = "bot-\(team.count)"
         team.append((id, bot.name))
         clothes[id] = bot.look
@@ -350,7 +366,7 @@ public actor DemoLink: HeronLink {
         change(id) { $0.messages.append(.init(role: "user", content: text)); $0.busy = true }
         working[id] = (agent ?? "heron", "Getting ready")
         if let ask = Self.ask(text) {
-            Task { await look(id, ask) }
+            Task { look(id, ask) }
             return id
         }
         let wish = text.hasPrefix(PageWish.start) ? text.dropFirst(PageWish.start.count).prefix { !$0.isNewline } : nil

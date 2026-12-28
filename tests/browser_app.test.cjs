@@ -1,0 +1,962 @@
+// Run the browser's inline script with inert timers, a small DOM and only scripted API responses.
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { test } = require('node:test');
+const vm = require('node:vm');
+
+const html = readFileSync(join(__dirname, '../assets/index.html'), 'utf8');
+const script = html.slice(html.lastIndexOf('<script>') + 8, html.lastIndexOf('</script>'));
+const settle = () => new Promise(resolve => setImmediate(resolve));
+const submit = { preventDefault() {} };
+
+class Element {
+  constructor(tag) {
+    this.tag = tag;
+    this.value = this.className = '';
+    this.children = [];
+    this.dataset = {};
+    this.style = { setProperty() {} };
+    this.classList = { add() {}, remove() {}, toggle() {} };
+  }
+  setAttribute(key, value) { this[key] = value; }
+  getAttribute(key) { return this[key]; }
+  removeAttribute(key) { delete this[key]; }
+  addEventListener() {}
+  focus() { this.focused = true; }
+  scrollIntoView() {}
+  showModal() { this.open = true; }
+  close() { this.open = false; this.onclose?.(); }
+  get lastElementChild() { return this.children.at(-1); }
+  prepend(child) { child.parent = this; this.children.unshift(child); }
+  remove() { if (this.parent) this.parent.children = this.parent.children.filter(n => n !== this); }
+  append(...nodes) {
+    for (const n of nodes) {
+      if (n instanceof Element) n.parent = this;
+      this.children.push(n);
+    }
+  }
+  replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
+  set textContent(s) { this.replaceChildren(String(s)); }
+  get textContent() { return this.children.map(n => n instanceof Element ? n.textContent : n).join(''); }
+  get childElementCount() { return this.children.filter(n => n instanceof Element).length; }
+  get options() { return this.querySelectorAll('option'); }
+  querySelectorAll(s) {
+    const all = this.children.filter(n => n instanceof Element);
+    return all.filter(n => s === n.tag || (s === '[data-assistant]' && 'assistant' in n.dataset) || n.className.split(' ').some(c => '.' + c === s))
+      .concat(...all.map(n => n.querySelectorAll(s)));
+  }
+  querySelector(s) { return s === '.surface' ? new Element('svg') : this.querySelectorAll(s)[0]; }
+  button(text) {
+    const button = this.querySelectorAll('button').find(n => n.textContent === text);
+    assert.ok(button, 'Missing action ' + text);
+    return button;
+  }
+}
+
+function roomPanel() {
+  class PanelElement extends Element {
+    get childNodes() { return this.children; }
+    get lastChild() { return this.children.at(-1); }
+    toggleAttribute(name, flag) { if (flag) this.setAttribute(name, ''); else this.removeAttribute(name); }
+    contains() { return false; }
+  }
+  const listeners = {};
+  const document = {
+    head: new PanelElement('head'), getElementById() { return null; },
+    createElement: tag => new PanelElement(tag),
+    addEventListener(name, fn) { listeners[name] = fn; },
+    removeEventListener(name) { delete listeners[name]; },
+  };
+  const context = vm.createContext({ document, HeronOffice: {}, Option: PanelElement });
+  for (const path of ['shared/HeronAvatar/Characters/room.js', 'assets/office/decorate.js']) {
+    vm.runInContext(readFileSync(join(__dirname, '..', path), 'utf8'), context);
+  }
+  const host = new PanelElement('div'), bar = new PanelElement('div'), saves = [];
+  const office = {
+    plan: context.HeronRoom.clean(null), layout: { rows: 2, pieces: [] },
+    setPlan(p) { this.plan = context.HeronRoom.clean(p); }, pick() {}, edit() {},
+  };
+  let reply;
+  const editor = context.HeronOffice.decorator(host, bar, office, {
+    describe: () => new Promise(resolve => { reply = resolve; }),
+    onChange: p => saves.push([p.big, p.view]),
+  });
+  const form = host.querySelector('form'), words = form.querySelector('input');
+  words.value = 'Look out to sea';
+  const pending = form.onsubmit(submit);
+  const finish = async () => { reply({ change: { view: 'sea' } }); await pending; };
+  return { office, host, bar, editor, words, saves, finish, listeners };
+}
+
+test('an Office design reply cannot save changes after the panel closes', async () => {
+  const room = roomPanel();
+  room.editor.destroy();
+  await room.finish();
+  assert.deepEqual(room.saves, []);
+});
+
+test('a newer room edit keeps its layout and draft when a design reply arrives', async () => {
+  const room = roomPanel(), initialView = room.office.plan.view;
+  room.host.button('Big').onclick();
+  await room.finish();
+  assert.deepEqual(room.saves, [[true, initialView]]);
+  assert.equal(room.words.value, 'Look out to sea');
+  assert.equal(room.host.button('Change it').disabled, false);
+});
+
+test('a current design saves once and keeps text typed while waiting', async () => {
+  const room = roomPanel();
+  room.words.value = 'Add a lamp';
+  await room.finish();
+  assert.deepEqual(room.saves, [[false, 'sea']]);
+  assert.equal(room.words.value, 'Add a lamp');
+});
+
+async function openApp(routes = {}, window = {}, setTimer = () => {}) {
+  const controls = new Map();
+  for (const [, tag, attrs, id] of html.matchAll(/<(\w+)([^>]*\bid="([^"]+)"[^>]*)>/g)) {
+    controls.set(id, Object.assign(new Element(tag), { id, hidden: /\bhidden\b/.test(attrs), disabled: /\bdisabled\b/.test(attrs) }));
+  }
+  const get = id => controls.get(id), views = [...controls.values()].filter(n => n.id.startsWith('v-'));
+  get('u-bots').append(new Element('tbody'));
+  const nav = new Element('nav'), main = new Element('main');
+  const document = {
+    body: new Element('body'), createElement: tag => new Element(tag), createTextNode: String, addEventListener() {},
+    querySelector: s => s === 'nav' ? nav : s === 'main' ? main : s === '#c-cmd button' ? new Element('button')
+      : s === '#u-bots tbody' ? get('u-bots').querySelector('tbody')
+      : s === '.brand .av' ? { cloneNode: () => new Element('svg') } : get(s.slice(1)),
+    querySelectorAll: s => s === '.view' ? views
+      : s === '#u-bots input' ? get('u-bots').querySelectorAll('input')
+      : s === '#u-prices input' ? get('u-prices').querySelectorAll('input')
+      : [...controls.values()].flatMap(n => n.querySelectorAll(s)),
+  };
+  const calls = [], alerts = [];
+  const defaults = {
+    'GET /state': { name: 'Pip', mode: 'ask', onboarded: true, model_ready: true, usage: {} },
+    'GET /sessions': [], 'GET /approvals': [], 'GET /suggestions': [], 'GET /copies': { copies: [] },
+    'GET /settings': { mcp: [], daemon_mode: 'ask' }, 'GET /telegram': {}, 'GET /tools': [],
+    'GET /agents': [{ id: 'heron', name: 'Pip' }], 'GET /accounts': { accounts: [], clis: [], presets: [] },
+    'GET /teams': { teams: [] }, 'GET /opinions': { opinions: [] }, 'GET /schedules': [], 'GET /inbox': [],
+  };
+  const fetch = async (url, options) => {
+    const key = (options.method || 'GET') + ' ' + url.slice('/api'.length);
+    calls.push({ key, body: options.body && JSON.parse(options.body) });
+    const route = routes[key] ?? defaults[key];
+    const answer = typeof route === 'function' ? await route() : route;
+    if (answer?.body?.getReader) return answer;
+    const ok = answer !== undefined && !answer.error;
+    return { ok, json: async () => answer ?? { error: key + ' unavailable' } };
+  };
+  class Observer { observe() {} }
+  vm.runInNewContext(script, {
+    document, fetch, URL, URLSearchParams, location: { search: '' }, window, innerHeight: 640, AbortController, TextDecoder,
+    matchMedia: () => ({ matches: true }), Option: Element, MutationObserver: Observer, ResizeObserver: Observer,
+    confirm: () => true, alert: s => alerts.push(s), addEventListener() {}, requestAnimationFrame() {}, setTimeout: setTimer,
+    setInterval() {}, clearTimeout() {}, clearInterval() {},
+  });
+  await settle();
+  const show = async view => {
+    nav.onclick({ target: { closest: () => ({ dataset: { view } }) } });
+    await settle();
+    assert.deepEqual(alerts, []);
+  };
+  return { get, show, sent: key => calls.filter(c => c.key === key).map(c => c.body) };
+}
+
+async function openSpending(overrides = {}) {
+  const spending = {
+    today: 0, month: 0, day_limit: 10, month_limit: 50, today_unpriced_calls: 0, unpriced_calls: 0,
+    bots: [], unpriced: [], own_prices: [], prices_read: '2026-12-24', ...overrides,
+  };
+  const usage = {
+    budget: { today: { used: 2, limit: 10, left: 8 }, month: { used: 9 }, projected_month: 27, level: 'normal' },
+    days: [], models: [], background_today: 0, main_model: 'reader', spending,
+  };
+  const app = await openApp({ 'GET /usage': usage, 'POST /usage/spending': {} });
+  await app.show('usage');
+  const tile = title => app.get('u-tiles').querySelectorAll('.tile').find(t => t.querySelector('h4').textContent === title);
+  return { ...app, day: tile('Spent today'), month: tile('Spent this month'), tokens: tile('Today') };
+}
+
+test('spending keeps free, unpriced and partially priced calls distinct', async () => {
+  const { get, day, month, tokens } = await openSpending({
+    today_unpriced_calls: 1, month: 2.25, unpriced_calls: 2,
+    bots: [
+      { id: 'arbol', name: 'Árbol', month: 0, unpriced_calls: 1, limit: null },
+      { id: 'tomi', name: '富', month: 0, unpriced_calls: 0, limit: 0 },
+      { id: 'pip', name: 'Pip', month: 2.25, unpriced_calls: 1, limit: 3 },
+    ],
+  });
+  assert.equal(day.querySelector('b').textContent, 'Cost unknown');
+  assert.equal(month.querySelector('b').textContent, '$2.25 (partial)');
+  assert.equal(day.querySelectorAll('.meter').length, 0);
+  assert.equal(month.querySelectorAll('.meter').length, 0);
+  assert.equal(tokens.querySelector('.meter').getAttribute('aria-valuenow'), 20);
+  assert.match(get('u-money-note').textContent, /2 calls this month/);
+  assert.deepEqual(get('u-bots').querySelectorAll('tr').map(row => row.querySelectorAll('td').slice(0, 2).map(c => c.textContent)),
+    [['Árbol', 'Cost unknown'], ['富', '$0.00'], ['Pip', '$2.25 (partial)']]);
+});
+
+test('spending shows a real zero today when only earlier calls lack prices', async () => {
+  const { day, month } = await openSpending({ unpriced_calls: 1 });
+  assert.equal(day.querySelector('b').textContent, '$0.00');
+  assert.equal(day.querySelector('.meter').getAttribute('aria-valuenow'), 0);
+  assert.equal(month.querySelector('b').textContent, 'Cost unknown');
+  assert.equal(month.querySelectorAll('.meter').length, 0);
+});
+
+test('spending on an older server preserves the subtotal without claiming full coverage', async () => {
+  const { get, day, month } = await openSpending({
+    today: 0.004, today_unpriced_calls: undefined, month: 3, unpriced_calls: 1,
+    bots: [{ id: 'pip', name: 'Pip', month: 3, limit: null }],
+  });
+  assert.equal(day.querySelector('b').textContent, 'under $0.01 (priced only)');
+  assert.equal(day.querySelectorAll('.meter').length, 0);
+  assert.equal(month.querySelector('b').textContent, '$3.00 (partial)');
+  assert.equal(get('u-bots').querySelector('.n').textContent, '$3.00 (priced only)');
+});
+
+test('spending never invents a positive cap or reports over 100 percent to assistive tools', async () => {
+  const { day, month } = await openSpending({ day_limit: 0, month: 5.75, month_limit: 5 });
+  assert.match(day.querySelector('small').textContent, /\$0\.00/);
+  assert.equal(day.querySelectorAll('.meter').length, 0);
+  assert.equal(month.querySelector('b').textContent, '$5.75');
+  const meter = month.querySelector('.meter');
+  assert.equal(meter.getAttribute('aria-valuenow'), 100);
+  assert.equal(meter.querySelector('i').style.width, '100%');
+});
+
+test('spending saves exact bot and model keys, zero prices and cleared limits', async () => {
+  const { get, sent } = await openSpending({
+    bots: [{ id: 'río', name: 'Río', month: 0, unpriced_calls: 0, limit: 0 }],
+    unpriced: ['例/小'], own_prices: [{ model: 'plan/à', input: 0, output: 0.5 }],
+  });
+  const fields = get('u-prices').querySelectorAll('input');
+  assert.deepEqual(fields.map(f => f.value), ['', '', '0', '0.5']);
+  get('u-usd-day').value = ' $ 1\u202f234,50 ';
+  get('u-usd-month').value = ' ';
+  fields[0].value = '0';
+  await get('u-money').onsubmit(submit);
+  assert.deepEqual(sent('POST /usage/spending'), []);
+  assert.equal(get('u-money-err').hidden, false);
+  fields[1].value = '0,125';
+  await get('u-money').onsubmit(submit);
+  assert.deepEqual(sent('POST /usage/spending'), [{
+    day: 1234.5, month: null, bots: { 'río': 0 },
+    prices: { '例/小': { input: 0, output: 0.125 }, 'plan/à': { input: 0, output: 0.5 } },
+  }]);
+});
+
+test('spending rejects invalid amounts instead of clearing a cap', async () => {
+  const { get, sent } = await openSpending();
+  for (const typed of ['1 2', '1\n234', '$', '9'.repeat(400)]) {
+    get('u-usd-month').value = typed;
+    await get('u-money').onsubmit(submit);
+    assert.equal(sent('POST /usage/spending').length, 0, typed);
+    assert.equal(get('u-money-err').hidden, false);
+    assert.equal(get('u-usd-month').value, typed);
+  }
+});
+
+test('a removed desk loses its keyboard controls when the team shrinks', async () => {
+  const room = roomPanel();
+  await room.finish();
+  room.office.layout = { rows: 3, pieces: [{ id: 'desk8', kind: 'desk' }] };
+  room.editor.choose('desk8');
+  assert.equal(room.bar.querySelector('.o-piece').hidden, false);
+  room.office.layout = { rows: 2, pieces: [] };
+  room.editor.refresh();
+  assert.equal(room.bar.querySelector('.o-piece').hidden, true);
+  let intercepted = false;
+  room.listeners.keydown({ key: 'ArrowRight', target: { tagName: 'BODY' }, preventDefault() { intercepted = true; } });
+  assert.equal(intercepted, false);
+  assert.deepEqual(room.saves, [[false, 'sea']]);
+});
+
+const planner = {
+  id: 'planner', title: 'Planner', default_name: 'Pip', instructions: 'Prepare a plan.',
+  personality: 'Calm', expertise: ['planning'], skills: ['planning/week'], look: { body: 'owl' },
+  suggested_ceiling: 'ask', suggested_rules: [{ verdict: 'ask', pattern: 'mail:*' }], suggested_harness: 'codex',
+};
+
+test('cancelling an Office drag restores the drawn desk without saving a move', () => {
+  const handlers = {}, ctx2d = new Proxy({ measureText: text => ({ width: text.length * 10 }), createLinearGradient: () => ({ addColorStop() {} }) },
+    { get: (target, name) => target[name] ?? (() => {}) });
+  class StageElement extends Element {
+    clientWidth = 800;
+    clientHeight = 500;
+    getContext() { return ctx2d; }
+    setPointerCapture() {}
+    getBoundingClientRect() { return { left: 0, top: 0, width: 800, height: 500 }; }
+    addEventListener(key, fn) { handlers[key] = fn; }
+    removeEventListener() {}
+    toggleAttribute() {}
+  }
+  const document = {
+    head: new StageElement('head'), documentElement: new StageElement('html'),
+    getElementById() { return null; }, createElement: tag => new StageElement(tag),
+    addEventListener() {}, removeEventListener() {},
+  };
+  const context = vm.createContext({
+    document, devicePixelRatio: 1, performance, cancelAnimationFrame() {},
+    ResizeObserver: class { observe() {} disconnect() {} },
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    HeronFigures: { ready: Promise.resolve(), room() { return { dispose() {} }; } },
+  });
+  const load = path => vm.runInContext(readFileSync(join(__dirname, '..', path), 'utf8'), context);
+  load('assets/office/three.min.js');
+  load('shared/HeronAvatar/Characters/room.js');
+  const T = context.HeronThree;
+  let drawn, saved = 0;
+  class WebGLRenderer {
+    domElement = new StageElement('canvas');
+    shadowMap = {};
+    setPixelRatio() {}
+    setSize() {}
+    render(scene) {
+      scene.traverse(obj => { if (obj.userData.piece === 'desk0') drawn = obj.position.clone(); });
+    }
+    dispose() {}
+    forceContextLoss() {}
+  }
+  class Raycaster {
+    ray = { origin: new T.Vector3(), direction: new T.Vector3(0, -1, 0) };
+    setFromCamera(point) { this.ray.origin.set(point.x, 2, 0); }
+    intersectObjects(objects) { return [{ object: objects.find(o => o.userData.piece === 'desk0') }]; }
+  }
+  context.HeronThree = { ...T, WebGLRenderer, Raycaster };
+  load('assets/office/office.js');
+  const office = context.HeronOffice.mount(new StageElement('div'), { manual: true, still: true, plan: { things: [] } });
+  office.edit({ onPick() {}, onRefuse() {}, onChange() { saved++; } });
+  function pointer(type, clientX) {
+    handlers[type]({ type, pointerId: 1, clientX, clientY: 120 });
+    office.frame(0);
+    return drawn.toArray();
+  }
+  const original = pointer('pointerdown', 400);
+  assert.notDeepEqual(pointer('pointermove', 500), original);
+  assert.deepEqual(pointer('pointercancel', 500), original);
+  assert.equal(saved, 0);
+  office.destroy();
+});
+
+test('a starter uses a free name, sends its id and cannot raise the desktop ceiling', async () => {
+  const routes = {
+    'GET /state': { name: 'Pip', mode: 'readonly', onboarded: true, model_ready: true, usage: {} },
+    'GET /agents': [{ id: 'heron', name: 'Pip' }, { id: 'tea', name: 'Tea', call_names: ['pip 2'], identity: { title: 'Tester' } }],
+    'GET /agent-starters': [planner], 'POST /agents': { id: 'pip-3', name: 'Pip 3' },
+  };
+  const { get, show, sent } = await openApp(routes);
+  await show('agents');
+  assert.equal(get('a-list').querySelector('h4').textContent, 'Pip');
+  const pick = get('a-starter');
+  assert.ok(pick.options.some(o => o.value === 'planner'));
+  pick.value = 'planner';
+  pick.onchange();
+  assert.equal(get('a-name').value, 'Pip 3');
+  await get('a-add').onsubmit(submit);
+  assert.deepEqual(sent('POST /agents'), [{
+    name: 'Pip 3', starter: 'planner', mode_ceiling: 'readonly', look: { body: 'owl' },
+    identity: { title: 'Planner', personality: 'Calm', expertise: ['planning'] },
+    instructions: 'Prepare a plan.\n\nRecommended skills: planning/week',
+  }]);
+});
+
+test('a failed template request leaves manual creation available and retry preserves a typed name', async () => {
+  const routes = { 'GET /agent-starters': { error: 'Template list offline' }, 'POST /agents': { id: 'robin' } };
+  const { get, show, sent } = await openApp(routes);
+  await show('agents');
+  assert.match(get('a-starter-error').textContent, /Template list offline/);
+  const name = get('a-name');
+  name.value = 'Robin';
+  name.oninput();
+  routes['GET /agent-starters'] = [planner];
+  await get('a-starter-retry').onclick();
+  const pick = get('a-starter');
+  pick.value = 'planner';
+  pick.onchange();
+  assert.equal(name.value, 'Robin');
+  pick.value = '';
+  pick.onchange();
+  await get('a-add').onsubmit(submit);
+  assert.deepEqual(sent('POST /agents'), [{ name: 'Robin' }]);
+});
+
+test('personality errors leave drafts intact and a successful save renames the assistant', async () => {
+  const routes = { 'GET /persona': { error: 'Personality offline' } };
+  const { get, show, sent } = await openApp(routes);
+  await show('settings');
+  const save = get('s-persona-save'), name = get('s-name'), text = get('s-persona');
+  assert.ok(save.disabled && get('s-persona-reset').disabled);
+  assert.match(get('s-persona-error').textContent, /Personality offline/);
+  routes['GET /persona'] = { name: 'Pip', text: 'Short', is_default: false };
+  await get('s-persona-retry').onclick();
+  assert.equal(text.value, 'Short');
+  name.value = ' Wren $& ';
+  text.value = 'Direct';
+  routes['POST /persona'] = { error: 'Name already in use' };
+  await save.onclick();
+  assert.match(get('s-persona-error').textContent, /Name already in use/);
+  assert.equal(get('agent-name').textContent, 'Pip');
+  assert.equal(text.value, 'Direct');
+  routes['POST /persona'] = { name: 'Wren $&', text: 'Direct', is_default: false };
+  await save.onclick();
+  assert.deepEqual(sent('POST /persona').at(-1), { name: 'Wren $&', text: 'Direct' });
+  assert.equal(get('agent-name').textContent, 'Wren $&');
+  assert.ok(get('input').placeholder.includes('Wren $&'));
+  assert.ok(get('s-persona-error').hidden);
+  routes['DELETE /persona'] = { error: 'Reset failed' };
+  await get('s-persona-reset').onclick();
+  assert.match(get('s-persona-error').textContent, /Reset failed/);
+  assert.equal(text.value, 'Direct');
+});
+
+test('Enter in the name field saves a 40-scalar name without submitting general settings', async () => {
+  const name = '🦉'.repeat(40), original = { name: 'Pip', text: 'Brief', is_default: true };
+  const { get, show, sent } = await openApp({ 'GET /persona': original, 'POST /persona': { ...original, name } });
+  await show('settings');
+  const field = get('s-name');
+  field.value = name + 'x';
+  await get('s-persona-save').onclick();
+  assert.equal(sent('POST /persona').length, 0);
+  field.value = name;
+  let prevented = false;
+  await field.onkeydown({ key: 'Enter', preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.deepEqual(sent('POST /persona'), [{ name, text: 'Brief' }]);
+  assert.equal(sent('POST /settings').length, 0);
+});
+
+test('a rename updates Today and attributes automatic runs without renaming saved titles', async () => {
+  const persona = { name: 'Pip', text: 'Brief', is_default: false };
+  const { get, show } = await openApp({
+    'GET /persona': persona, 'POST /persona': { ...persona, name: 'Wren $&' },
+    'GET /today': { events: [], due_tasks: [], heron_tasks: 2, unconfirmed: 1 },
+    'GET /changes?limit=100': { changes: [] }, 'GET /audit': { entries: [] },
+    'GET /sessions?include_scheduled=true': ['proactive', 'organism', 'schedule', 'automation', 'chat'].map(origin =>
+      ({ id: origin, origin, messages: 1, title: 'Heron and Pip', updated_at: 100 })),
+  });
+  assert.match(get('thread').textContent, /Pip is handling 2 tasks/);
+  await show('settings');
+  get('s-name').value = 'Wren $&';
+  await get('s-persona-save').onclick();
+  await show('chat');
+  assert.ok(get('thread').textContent.includes('Wren $& is handling 2 tasks'));
+  assert.ok(get('thread').textContent.includes('Wren $& picked up 1 thing'));
+  await show('activity');
+  assert.ok(get('changes').textContent.includes('anything else Wren $& changes'));
+  assert.ok(get('audit').textContent.includes('as Wren $& works'));
+  const runs = get('runs').querySelectorAll('button');
+  assert.deepEqual(runs.map(b => b.querySelector('span').textContent),
+    ['Started by Wren $&', 'Started by Wren $&', 'Scheduled', 'Automation']);
+  assert.ok(runs.every(b => b.querySelector('b').textContent === 'Heron and Pip'));
+});
+
+test('setup, learned jobs, awareness and price watches use the saved name without rewriting a page title', async () => {
+  const persona = { name: 'Pip', text: 'Brief', is_default: false };
+  const { get, show } = await openApp({
+    'GET /persona': persona, 'POST /persona': { ...persona, name: 'Wren $&' },
+    'GET /sources': { about: { saved: 1 }, computer: { connected: true }, documents: {}, calendar: {}, email: {} },
+    'GET /shared': { files: [], ready: [], shown: [] },
+    'GET /awareness': { enabled: true, reflect: true, proactive: 'suggest', budget_limit: 500, budget_used: 10,
+      focus: [], insights: [], journal: [] },
+    'GET /habits': { open: [] },
+    'POST /page-watches/look': { title: 'Heron and Pip', prices: [] },
+  });
+  await show('onboarding');
+  assert.match(get('ab-saved').textContent, /Pip remembers/);
+  await show('settings');
+  get('s-name').value = 'Wren $&';
+  await get('s-persona-save').onclick();
+  await show('onboarding');
+  for (const id of ['ab-saved', 'ob-model-st', 'ob-sources']) {
+    assert.ok(get(id).textContent.includes('Wren $&'), id);
+  }
+  await show('jobs');
+  assert.ok(get('j-list').textContent.includes('Wren $&'));
+  await show('awareness');
+  for (const id of ['aw-pro-note', 'aw-now', 'aw-insights']) {
+    assert.ok(get(id).textContent.includes('Wren $&'), id);
+  }
+  await show('reminders');
+  assert.ok(get('pw-list').textContent.includes('Wren $&'));
+  get('pw-url').value = 'https://example.invalid/birds';
+  await get('pw-look').onclick();
+  assert.ok(get('pw-seen').textContent.includes('Wren $& can read “Heron and Pip”'));
+});
+
+test('returning to setup after a rename preserves feedback about the last save', async () => {
+  const persona = { name: 'Pip', text: 'Brief', is_default: false };
+  const { get, show } = await openApp({
+    'GET /persona': persona, 'POST /persona': { ...persona, name: 'Wren' },
+    'GET /sources': { about: { saved: 1 }, computer: {}, documents: {}, calendar: {}, email: {} },
+    'GET /awareness': { proactive: 'off' },
+    'POST /sources/about': { saved: ['work'] },
+  });
+  await show('onboarding');
+  get('ab-work').value = 'I study birds.';
+  await get('ob-about-form').onsubmit(submit);
+  await settle();
+  assert.equal(get('ab-saved').textContent, 'Saved to memory');
+  await show('settings');
+  get('s-name').value = 'Wren';
+  await get('s-persona-save').onclick();
+  await show('onboarding');
+  assert.ok(get('ob-model-st').textContent.includes('Wren'));
+  assert.equal(get('ab-saved').textContent, 'Saved to memory');
+});
+
+test('an office change refreshes the name while a reply is still running', async () => {
+  const routes = {};
+  const { get } = await openApp(routes);
+  let finish;
+  const event = new TextEncoder().encode([
+    { type: 'session', id: 'one' },
+    { type: 'waiting', waiting: [
+      { id: 1, text: 'Ask Pip about Heron', when: 'now' }, { id: 2, text: 'Next', when: 'next' },
+      { id: 3, text: 'Keep this', held: true },
+    ] },
+    { type: 'office_changed' },
+  ].map(e => 'data: ' + JSON.stringify(e) + '\n\n').join(''));
+  let pending = true;
+  const read = () => {
+    if (!pending) return new Promise(resolve => { finish = resolve; });
+    pending = false;
+    return { done: false, value: event };
+  };
+  routes['GET /state'] = { name: 'Wren', onboarded: true, model_ready: true, usage: {} };
+  routes['POST /chat'] = { ok: true, body: { getReader: () => ({ read }) } };
+  get('input').value = 'What is on my list?';
+  get('send').onsubmit(submit);
+  await settle();
+  assert.equal(get('agent-name').textContent, 'Wren');
+  assert.match(get('hint').textContent, /Wren/);
+  assert.match(get('undo').title, /Wren changed/);
+  assert.deepEqual(get('waits').querySelectorAll('small').map(n => n.textContent),
+    ['Wren reads this at its next step', 'Wren answers this after its reply', 'Not sent: the reply it waited for ended early']);
+  assert.equal(get('waits').querySelector('p').textContent, 'Ask Pip about Heron');
+  assert.equal(get('go').textContent, 'Stop');
+  finish({ done: true });
+  await settle();
+});
+
+test('a late read cannot restore an older personality or discard a local edit', async () => {
+  let finish;
+  const routes = { 'GET /persona': () => new Promise(resolve => { finish = resolve; }) };
+  const { get, show } = await openApp(routes);
+  await show('settings');
+  routes['GET /persona'] = { name: 'Finch', text: 'New', is_default: false };
+  await show('settings');
+  get('s-persona').value = 'My edit';
+  finish({ name: 'Pip', text: 'Old', is_default: true });
+  await settle();
+  assert.equal(get('s-name').value, 'Finch');
+  assert.equal(get('s-persona').value, 'My edit');
+  routes['GET /persona'] = { error: 'Offline' };
+  await show('settings');
+  routes['GET /persona'] = { name: 'Finch', text: 'New', is_default: false };
+  await get('s-persona-retry').onclick();
+  assert.equal(get('s-persona').value, 'My edit');
+  assert.ok(!get('s-persona-save').disabled);
+  routes['GET /persona'] = { name: 'Finch', text: 'Edited elsewhere', is_default: false };
+  await show('settings');
+  assert.equal(get('s-persona').value, 'My edit');
+  assert.ok(get('s-persona-save').disabled);
+  assert.ok(!get('s-persona-retry').hidden);
+  await get('s-persona-retry').onclick();
+  assert.equal(get('s-persona').value, 'Edited elsewhere');
+});
+
+test('a failed settings load prevents accidental saves but leaves personality available', async () => {
+  const routes = { 'GET /settings': { error: 'Settings offline' }, 'GET /persona': { name: 'Pip', text: 'Brief', is_default: true } };
+  const { get, show, sent } = await openApp(routes);
+  await show('settings');
+  assert.match(get('s-err').textContent, /Settings offline/);
+  assert.ok(get('s-save').disabled);
+  await get('settings').onsubmit(submit);
+  assert.equal(sent('POST /settings').length, 0);
+  get('s-persona').value = 'Pending edits';
+  routes['GET /settings'] = { mcp: [], daemon_mode: 'ask' };
+  await get('s-retry').onclick();
+  assert.ok(!get('s-save').disabled);
+  assert.equal(get('s-persona').value, 'Pending edits');
+});
+
+const proposal = { id: 'h7', title: 'Three requests', prompt: 'Plan my week' };
+
+test('a stale list cannot bring back a dismissed proposal', async () => {
+  let finish;
+  const routes = { 'GET /habits': { open: [proposal] }, 'POST /habits/h7/dismiss': { id: proposal.id, status: 'dismissed' } };
+  const { get, show } = await openApp(routes);
+  await show('reminders');
+  routes['GET /habits'] = () => new Promise(resolve => { finish = resolve; });
+  await show('reminders');
+  routes['GET /habits'] = { open: [] };
+  await get('inbox-list').button('Dismiss').onclick();
+  finish({ open: [proposal] });
+  await settle();
+  assert.doesNotMatch(get('inbox-list').textContent, /Plan my week/);
+});
+
+test('unavailable habits show a retry alongside delivered messages', async () => {
+  const routes = { 'GET /inbox': [{ title: 'Weekly report', body: 'Done', read: true }], 'GET /habits': { error: 'Offline' } };
+  const { get, show } = await openApp(routes);
+  await show('reminders');
+  const inbox = get('inbox-list');
+  assert.match(inbox.textContent, /Weekly report/);
+  assert.match(inbox.textContent, /Offline/);
+  routes['GET /habits'] = { open: [proposal] };
+  await inbox.button('Try again').onclick();
+  assert.match(inbox.textContent, /Plan my week/);
+  assert.doesNotMatch(inbox.textContent, /Offline/);
+});
+
+for (const [action, status] of [['Confirm', 'confirmed'], ['Dismiss', 'dismissed']]) {
+  test(action + ' shows the error, permits a retry and never repeats a successful write', async () => {
+    let finish;
+    const key = 'POST /habits/h7/' + action.toLowerCase();
+    const routes = { 'GET /habits': { open: [proposal] }, [key]: () => new Promise(resolve => { finish = resolve; }) };
+    const { get, show, sent } = await openApp(routes);
+    await show('reminders');
+    const inbox = get('inbox-list'), pending = inbox.button(action).onclick();
+    assert.ok(inbox.button('Confirm').disabled && inbox.button('Dismiss').disabled);
+    finish({ error: 'Try later' });
+    await pending;
+    assert.match(inbox.textContent, /Try later/);
+    assert.ok(!inbox.button(action).disabled);
+    routes[key] = { id: proposal.id, status, schedule_id: action === 'Confirm' ? 9 : null };
+    routes['GET /habits'] = { error: 'Refresh failed' };
+    await inbox.button(action).onclick();
+    assert.match(inbox.textContent, /Refresh failed/);
+    routes['GET /habits'] = { open: [] };
+    await inbox.button('Try again').onclick();
+    assert.equal(sent(key).length, 2);
+    assert.equal(sent('POST /schedules/9').length, 0);
+  });
+}
+
+test('a failed turn off keeps the warning and checking the mode does not repeat the change', async () => {
+  const state = { name: 'Kestrel', mode: 'ask', onboarded: true, model_ready: true, usage: {},
+    unrestricted: true, unrestricted_mode: { active: true, expires_at: 1999999999 } };
+  const routes = { 'GET /state': state, 'POST /unrestricted': { error: 'No response' } };
+  const { get, sent } = await openApp(routes);
+  assert.equal(get('unrestricted').hidden, false);
+  assert.match(get('unrestricted-until').textContent, /Scheduled to end/);
+  await get('unrestricted-off').onclick();
+  assert.equal(get('unrestricted').hidden, false);
+  assert.equal(get('mode-problem').hidden, false);
+  assert.match(get('mode-error').textContent, /No response/);
+  routes['GET /state'] = {};
+  await get('mode-refresh').onclick();
+  assert.equal(get('unrestricted').hidden, false);
+  assert.match(get('mode-error').textContent, /Check the connection/);
+  routes['GET /state'] = { ...state, unrestricted: false, unrestricted_mode: { active: false, expired: true } };
+  await get('mode-refresh').onclick();
+  assert.equal(get('unrestricted').hidden, true);
+  assert.equal(get('mode-problem').hidden, true);
+  assert.equal(get('unrestricted-until').textContent, '');
+  assert.deepEqual(sent('POST /unrestricted'), [{ on: false }]);
+});
+
+test('a previously supported server never shows a fabricated expiry time', async () => {
+  const state = { name: 'Kestrel', mode: 'ask', onboarded: true, model_ready: true, usage: {}, unrestricted: true };
+  const { get, sent } = await openApp({ 'GET /state': state, 'POST /mode': { error: 'Try later.' } });
+  assert.equal(get('unrestricted-until').textContent, '');
+  await get('modes').onclick({ target: { dataset: { mode: 'readonly' } } });
+  assert.deepEqual(sent('POST /mode'), [{ mode: 'readonly' }]);
+  assert.equal(get('unrestricted').hidden, false);
+  assert.match(get('mode-error').textContent, /Try later/);
+});
+
+for (const { view, url, toggle, box, prefix, data } of [
+  { view: 'followups', url: '/follow-ups', toggle: 'fu-mail', box: 'fu-theirs', prefix: 'fu',
+    data: { mail: true, can_read_mail: true, wait_days: 3, open: [{ id: 'a', what: 'Confirm the date', who: 'Sam',
+      side: 'theirs', at: 7, place: 'Call', quote: 'This week', draft: 'Which day?' }], closed: [] } },
+  { view: 'bills', url: '/bills', toggle: 'bl-on', box: 'bl-subs', prefix: 'bl',
+    data: { on: true, can_read_mail: true, days: 3, a_month: [], bills: [{ id: 'a', name: 'Lights',
+      subscription: true, events: [], address: 'office', draft: 'Please cancel.' }] } },
+]) {
+  test(view + ' keeps the last confirmed switch if both the save and refresh fail', async () => {
+    const routes = { ['GET ' + url]: data };
+    const { show, get, sent } = await openApp(routes);
+    await show(view);
+    const checkbox = get(toggle);
+    assert.equal(checkbox.checked, true);
+    routes['POST ' + url] = { error: 'Did not save.' };
+    routes['GET ' + url] = { error: 'Offline.' };
+    checkbox.checked = false;
+    await checkbox.onchange({target: checkbox});
+    await settle();
+    assert.equal(checkbox.checked, true);
+    assert.match(get(prefix + '-err').textContent, /Did not save/);
+    assert.match(get(prefix + '-err').textContent, /Offline/);
+    assert.equal(checkbox.disabled, false);
+    assert.equal(sent('POST ' + url).length, 1);
+    routes['POST ' + url] = { ...data, mail: false, on: false };
+    checkbox.checked = false;
+    await checkbox.onchange({target: checkbox});
+    assert.equal(checkbox.checked, false);
+    assert.equal(get(prefix + '-err').textContent, '');
+  });
+
+  test(view + ' keeps a typed edit if another draft fails or finishes late', async () => {
+    const write = 'POST ' + url + '/a/draft';
+    const routes = { ['GET ' + url]: data, [write]: { error: 'Try again' } };
+    const { show, get } = await openApp(routes);
+    await show(view);
+    const field = () => get(box).querySelectorAll('textarea')[0];
+    const type = words => { field().value = words; field().oninput(); };
+    const another = () => get(box).querySelectorAll('button').find(b => b.textContent === 'Write another').onclick();
+    type('Keep this version');
+    await another();
+    assert.match(get(box).textContent, /Try again/);
+    await show(view);
+    assert.equal(field().value, 'Keep this version');
+
+    let finish;
+    routes[write] = () => new Promise(resolve => { finish = resolve; });
+    const pending = another();
+    await settle();
+    type('Also change the date');
+    finish({});
+    await pending;
+    assert.equal(field().value, 'Also change the date');
+
+    routes[write] = {};
+    routes['GET ' + url] = { error: 'Cannot refresh' };
+    await another();
+    routes['GET ' + url] = data;
+    await show(view);
+    assert.equal(field().value, 'Also change the date');
+    await another();
+    assert.equal(field().value, view === 'bills' ? 'Please cancel.' : 'Which day?');
+  });
+}
+const permission = setting => ({ name: 'shell', about: 'Run a command', setting, always_safe: false });
+
+test('a rejected permission restores the last saved value and explains why', async () => {
+  const routes = { 'GET /tools': [permission('ask')], 'POST /tools/shell': { error: 'Save failed' } };
+  const { get, show, sent } = await openApp(routes);
+  await show('settings');
+  const panel = get('s-tools');
+  const pick = panel.querySelector('select');
+  pick.value = 'never';
+  await pick.onchange();
+  assert.equal(pick.value, 'ask');
+  assert.match(panel.textContent, /Save failed/);
+  assert.ok(!pick.disabled);
+  routes['POST /tools/shell'] = permission('never');
+  pick.value = 'never';
+  await pick.onchange();
+  assert.equal(pick.value, 'never');
+  assert.doesNotMatch(panel.textContent, /Save failed/);
+  assert.equal(sent('POST /tools/shell').length, 2);
+});
+
+test('a tool setting follows the confirmed choice and rejects a receipt for another tool', async () => {
+  const routes = { 'GET /tools': [permission('allow')], 'POST /tools/shell': permission('ask') };
+  const { get, show } = await openApp(routes);
+  await show('settings');
+  const panel = get('s-tools');
+  const pick = panel.querySelector('select');
+  pick.value = 'never';
+  await pick.onchange();
+  assert.equal(pick.value, 'ask');
+  assert.match(panel.textContent, /differs/);
+  routes['POST /tools/shell'] = { name: 'other', setting: 'never' };
+  pick.value = 'never';
+  await pick.onchange();
+  assert.equal(pick.value, 'ask');
+  assert.match(panel.textContent, /confirm/);
+});
+
+test('reopening Settings waits for a permission save and blocks duplicate changes', async () => {
+  let finish;
+  const routes = {
+    'GET /tools': [permission('ask')],
+    'POST /tools/shell': () => new Promise(resolve => { finish = resolve; }),
+  };
+  const { get, sent, show } = await openApp(routes);
+  await show('settings');
+  const panel = get('s-tools');
+  const pick = panel.querySelector('select');
+  pick.value = 'never';
+  const pending = pick.onchange();
+  assert.ok(pick.disabled);
+  await pick.onchange();
+  assert.equal(sent('POST /tools/shell').length, 1);
+  await show('settings');
+  assert.equal(sent('GET /tools').length, 1);
+  routes['GET /tools'] = [permission('never')];
+  finish(permission('never'));
+  await pending;
+  await settle();
+  assert.equal(sent('GET /tools').length, 2);
+  assert.equal(panel.querySelector('select').value, 'never');
+});
+
+test('retrying a failed tool list replaces old choices and ignores a late response', async () => {
+  let late;
+  const routes = { 'GET /tools': () => new Promise(resolve => { late = resolve; }) };
+  const { get, show } = await openApp(routes);
+  await show('settings');
+  const panel = get('s-tools');
+  routes['GET /tools'] = { error: 'Connection lost' };
+  await show('settings');
+  assert.match(panel.textContent, /Connection lost/);
+  assert.equal(panel.querySelectorAll('select').length, 0);
+  routes['GET /tools'] = [permission('never')];
+  await panel.button('Retry tool settings').onclick();
+  late([permission('allow')]);
+  await settle();
+  assert.equal(panel.querySelectorAll('select').length, 1);
+  assert.equal(panel.querySelector('select').value, 'never');
+  assert.doesNotMatch(panel.textContent, /Connection lost/);
+});
+
+async function appPicker(signIn, answer) {
+  const pages = [], ticks = [];
+  const tool = { id: 'manual', name: 'Manuals', category: 'Work', about: 'Find guides', sign_in: signIn,
+    url: 'https://manual.example/tools', state: 'not_added' };
+  const routes = { 'GET /apps': { apps: [tool], vault: true },
+    'GET /plugins': { installed: [], suggested: [], offered: [] }, 'POST /apps/connect': answer };
+  const view = await openApp(routes, {
+    open() {
+      const page = { location: '', close() { this.closed = true; } };
+      pages.push(page);
+      return page;
+    },
+  }, (fn, ms) => { if (ms === 1500) ticks.push(fn); });
+  await view.show('plugins');
+  const pick = () => {
+    view.get('p-apps').button('Connect').onclick();
+    return view.get('sheet-in');
+  };
+  const tick = async () => {
+    await settle();
+    assert.equal(ticks.length, 1);
+    ticks.shift()();
+    await settle();
+  };
+  return { ...view, routes, pages, tick, pick, tool };
+}
+
+test('finding an app matches words across its address and description without a public search', async () => {
+  const { get, sent } = await appPicker('open', {});
+  const query = get('p-q');
+  query.value = 'GUIDES   manual.example work';
+  query.oninput();
+  assert.equal(get('p-apps').button('Connect')['aria-label'], 'Connect Manuals');
+  query.value = 'work finance';
+  query.oninput();
+  assert.doesNotMatch(get('p-apps').textContent, /Manuals/);
+  assert.equal(sent('GET /apps/directory?q=work%20finance').length, 0);
+});
+
+test('public documentation shows the exact service, keeps focus on Close and opens no tab', async () => {
+  const { sent, pages, pick, tool } = await appPicker('open', { error: 'Service unavailable' });
+  const box = pick();
+  assert.ok(box.textContent.includes(tool.url));
+  assert.equal(box.button('Close').focused, true);
+  assert.ok(!box.button('Connect').focused);
+  assert.equal(sent('POST /apps/connect').length, 0);
+  await box.button('Connect').onclick();
+  assert.deepEqual(sent('POST /apps/connect'), [{ id: tool.id, key: '', client_id: '' }]);
+  assert.equal(pages.length, 0);
+  assert.match(box.textContent, /Service unavailable/);
+});
+
+test('public documentation never prompts for credentials', async () => {
+  for (const status of ['sign_in', 'needs_key', 'other_site']) {
+    const { pages, pick } = await appPicker('open', { status, site: 'login.example', url: 'https://login.example', attempt: 'sample' });
+    const box = pick();
+    const pending = box.button('Connect').onclick();
+    await settle();
+    assert.match(box.textContent, /unexpected sign-in/);
+    assert.equal(box.querySelector('input'), undefined);
+    assert.equal(pages.length, 0);
+    await pending;
+  }
+});
+
+test('key entry requires a value and stays locked during the request without opening a tab', async () => {
+  let reply;
+  const { sent, pages, pick } = await appPicker('key', () => new Promise(resolve => { reply = resolve; }));
+  const box = pick(), input = box.querySelector('input'), connect = box.button('Connect');
+  assert.equal(input.type, 'password');
+  assert.equal(connect.disabled, true);
+  input.value = '   '; input.oninput();
+  assert.equal(connect.disabled, true);
+  input.value = ' fixture '; input.oninput();
+  assert.equal(connect.disabled, false);
+  const first = connect.onclick();
+  input.oninput();
+  assert.equal(connect.disabled, true);
+  assert.deepEqual(sent('POST /apps/connect'), [{ id: 'manual', key: 'fixture', client_id: '' }]);
+  assert.equal(pages.length, 0);
+  reply({ error: 'Request failed' });
+  await first;
+  assert.equal(connect.disabled, false);
+});
+
+const signInReply = { status: 'sign_in', url: 'https://auth.example/allow', attempt: 'sample' };
+
+test('a failed sign-in status check can resume the same attempt without registering twice', async () => {
+  const { sent, routes, pages, tick, pick } = await appPicker('browser', signInReply);
+  const box = pick();
+  routes['GET /apps/sign-ins/sample'] = { error: 'Unavailable' };
+  const first = box.button('Connect').onclick();
+  await tick();
+  assert.equal(pages[0].location, signInReply.url);
+  assert.equal(pages[0].opener, null);
+  await tick();
+  await tick();
+  assert.match(box.textContent, /check sign-in/i);
+  await first;
+  routes['GET /apps/sign-ins/sample'] = { status: 'expired', message: 'Sign-in ended.' };
+  const second = box.button('Check again').onclick();
+  await tick();
+  await second;
+  assert.match(box.textContent, /Sign-in ended/);
+  assert.equal(sent('GET /apps/sign-ins/sample').length, 4);
+  assert.equal(sent('POST /apps/connect').length, 1);
+  assert.equal(pages.length, 1);
+});
+
+test('unexpected sign-in addresses and mismatched connection receipts never leave setup', async () => {
+  const withUser = new URL(signInReply.url);
+  withUser.username = 'staff';
+  for (const answer of [
+    { ...signInReply, url: 'http://outside.example/' },
+    { ...signInReply, url: withUser.href },
+    { ...signInReply, status: 'unknown' },
+    { ...signInReply, attempt: '' },
+    { status: 'connected', app: { id: 'other' } },
+  ]) {
+    const { pages, pick, sent } = await appPicker('browser', answer);
+    const box = pick();
+    const pending = box.button('Connect').onclick();
+    await settle();
+    assert.equal(pages[0].location, '');
+    assert.equal(pages[0].closed, true);
+    assert.equal(sent('GET /apps/other').length, 0);
+    assert.match(box.textContent, /unexpected|could not verify/i);
+    await pending;
+  }
+});
+
+test('closing sign-in drops a late poll response for the previous app', async () => {
+  const { get, sent, routes, tick, pick } = await appPicker('browser', signInReply);
+  let reply;
+  routes['GET /apps/sign-ins/sample'] = () => new Promise(resolve => { reply = resolve; });
+  const first = pick().button('Connect').onclick();
+  await tick();
+  get('sheet').close();
+  await settle();
+  const again = pick();
+  reply({ status: 'connected', id: 'manual' });
+  await first;
+  assert.match(again.textContent, /Connect Manuals/);
+  assert.equal(sent('GET /apps/manual').length, 0);
+});

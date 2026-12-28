@@ -1,25 +1,41 @@
-# Living 3D world
+# Using the 3D office
 
-The Mac Office page and the iPhone visit stage share one sunlit lakeside loft. The sky, the lamps and the air follow the local clock and the day's weather. Location is never asked: with no weather reading the loft stays golden and clear.
+AI use runs on your own provider account. No credits are included.
 
-## Time of day and weather
+Open Office on the Mac or visit the office from the lake on your iPhone.
+The light follows the local time of day. The room uses the lake's weather
+when available and clear skies otherwise. The scene itself requests no
+location permission.
 
-Dawn, sunlit morning, golden hour, dusk and cozy night each set the key, fill and rim light, the window sky, and how warm the room feels. Clear weather keeps golden dust in the air. Rain turns those motes into soft rain and cools the light. Overcast and partly cloudy sit in between.
+| Tap or click | What happens |
+| --- | --- |
+| Desk or laptop | Open a new conversation. On the phone, let a pending message finish sending first. |
+| Coffee mug | Start, pause or resume focus. |
+| Paper plane | Check the inbox. On the phone, a single question can open with the teammate who asked it. |
+| Task cards | Open Schedules on the Mac or Your jobs on the phone. |
+| Desk lamp | Hear the morning briefing. |
 
-The mapping lives in `shared/HeronPlaces` (`PlaceAtmosphere`). Both apps read it. If the clock cannot be read, golden hour is used.
+Opening a question leaves the decision to you. You can leave it for later.
 
 ## Focus together
 
-A 25-minute focus session, or a custom length, can start on the Office page or from the iPhone lake. Pause, resume and reset stay on the device when the computer is away. The companion sits at the desk while the timer runs, and takes the lounge on a break.
+Start Focus begins a fresh 25 minutes. The mug can pause and resume either
+the work period or the break. A paused timer keeps its remaining time.
 
-## Office props
+The clock belongs to the device where you started it. The iPhone widget
+and Lock Screen card use the phone's timer. An inbox count and a generic
+briefing label can appear there. Calendar and task titles stay out of the
+timer snapshot. If the connection drops, the timer keeps running without
+the previous inbox information. Switching computers or forgetting the
+active computer clears that session.
 
-On the RealityKit office, the walnut desk and MacBook open a new chat, the coffee mug starts or pauses focus, the golden paper plane opens the inbox, and the task cards open schedules. The desk lamp speaks the morning briefing. On the Mac SceneKit office, furniture kinds map the same way. Every mapped prop does something.
+## Shortcuts and the morning briefing
 
-## Voice
+Ask Heron opens a place to type. On the phone, choose Call Heron for a
+voice call. The Shortcuts app also offers Start Focus Session, Morning
+Briefing and Check Inbox. The Mac Quick Ask hotkey is in Settings under
+General.
 
-While Heron speaks, playback amplitude opens the beak and adds a small head and crest motion. **Voice Morning Briefing** on the Office page and the iPhone lake reads today's calendar, tasks and inbox. If the voice cannot play, the words stay on screen.
-
-## Apple shortcuts
-
-On the Mac, Settings › General turns the Quick Ask hotkey on or off. Siri and Shortcuts can Ask Heron, start a focus session, speak the morning briefing, or check the inbox. The iPhone has the same Shortcuts. A Home Screen widget and a Lock Screen card can show the focus clock from an App Group snapshot. They do not add a new signed extension target.
+The briefing uses the current calendar, tasks, mail count and waiting
+requests. On the Mac you can read it in Office. If the inbox or briefing
+can't load, reconnect to the computer and try again.

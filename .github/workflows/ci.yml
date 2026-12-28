@@ -141,6 +141,9 @@ jobs:
         if: runner.os == 'Linux'
         # Installs the service on this throwaway machine, checks it and removes it.
         run: cargo build --locked --bin heron && sudo bash tests/linux-server-smoke.sh target/debug/heron
+      - name: Browser app wiring on scripted responses
+        if: runner.os == 'Linux'
+        run: env -u OPENROUTER_API_KEY -u TYPESAFE_API_KEY HERON_TEST_ISOLATION=1 node --test tests/browser_app.test.cjs
       - name: Relay tests
         if: runner.os == 'Linux'
         # The relay runs here in Cloudflare's own runtime, and Heron connects to it. Nothing leaves this machine.

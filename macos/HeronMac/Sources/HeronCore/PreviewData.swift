@@ -237,6 +237,7 @@ struct PreviewData {
     var awareness = true
     var proactivity = ProactivitySettings()
     var watching = WatchSettings()
+    var watchChangeFailure: CoreError?
     var suggestionFailure: CoreError?
     var egress = "allowlist"
     var egressAllow = [

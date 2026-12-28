@@ -55,6 +55,15 @@ impl Store {
         Ok(micros as f64 / 1e6)
     }
 
+    pub(crate) fn spending_total(&self, since: &str) -> Result<(f64, u64)> {
+        let (micros, unpriced): (i64, i64) = self.read().query_row(
+            "SELECT COALESCE(SUM(micros), 0), COALESCE(SUM(unpriced), 0) FROM spending WHERE day>=?1",
+            [since],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok((micros as f64 / 1e6, u64::try_from(unpriced)?))
+    }
+
 
     /// Per bot from `since` on: (bot, dollars, calls without a price), most expensive first.
     pub fn spending_by_bot(&self, since: &str) -> Result<Vec<(String, f64, u64)>> {
@@ -79,9 +88,14 @@ impl Store {
 
 
     pub fn kv_set(&self, k: &str, v: &str) -> Result<()> {
+        Self::kv_set_in(&self.db(), k, v)
+    }
+
+
+    pub(crate) fn kv_set_in(db: &Connection, k: &str, v: &str) -> Result<()> {
         #[cfg(test)]
         crate::backup_file::tests::has_a_place(k);
-        self.db().execute("INSERT INTO kv(k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", params![k, v])?;
+        db.execute("INSERT INTO kv(k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", params![k, v])?;
         Ok(())
     }
 
@@ -173,12 +187,16 @@ impl Store {
 
 
     pub fn kv_update(&self, k: &str, change: impl FnOnce(Option<String>) -> String) -> Result<String> {
+        self.try_kv_update(k, |old| Ok(change(old)))
+    }
+
+    pub(crate) fn try_kv_update(&self, k: &str, change: impl FnOnce(Option<String>) -> Result<String>) -> Result<String> {
         #[cfg(test)]
         crate::backup_file::tests::has_a_place(k);
         let mut db = self.db();
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let old: Option<String> = tx.query_row("SELECT v FROM kv WHERE k=?", [k], |r| r.get(0)).optional()?;
-        let new = change(old);
+        let new = change(old)?;
         tx.execute("INSERT INTO kv(k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", params![k, new])?;
         tx.commit()?;
         Ok(new)

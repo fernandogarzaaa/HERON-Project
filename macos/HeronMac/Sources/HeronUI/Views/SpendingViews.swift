@@ -18,16 +18,16 @@ struct SpendingSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s3) {
             SectionLabel("Spending limits")
-            Text("Spent about \(Spending.dollars(spending.today)) today and \(Spending.dollars(spending.month)) this month")
+            Text("Today \(spending.todayEstimate) · This month \(spending.monthEstimate)")
                 .foregroundStyle(theme.ink).monospacedDigit()
             note("In US dollars, for models you pay for by use. Heron tells you when 80% of a limit is spent. When all of it is spent, Heron stops and says so, until the next day or month begins or you raise the limit. Subscriptions and models on this Mac are not counted and not stopped.")
             RowGroup {
-                row("Everything, per day", spent: spending.today, text: $draft.day)
+                row("Everything, per day", spent: spending.todayEstimate, text: $draft.day)
                 RowDivider()
-                row("Everything, per month", spent: spending.month, text: $draft.month)
+                row("Everything, per month", spent: spending.monthEstimate, text: $draft.month)
                 ForEach(spending.bots) { bot in
                     RowDivider()
-                    row("\(bot.name), per month", spent: bot.month, text: limit(of: bot.id))
+                    row("\(bot.name), per month", spent: bot.monthEstimate, text: limit(of: bot.id))
                 }
             }
             if !draft.prices.isEmpty { prices }
@@ -49,12 +49,12 @@ struct SpendingSection: View {
         isSaving = false
     }
 
-    private func row(_ title: String, spent: Double, text: Binding<String>) -> some View {
+    private func row(_ title: String, spent: String, text: Binding<String>) -> some View {
         HStack(spacing: Spacing.s3) {
             Text(title).foregroundStyle(theme.ink)
             Spacer()
-            Text(Spending.dollars(spent)).font(HeronFont.callout).monospacedDigit().foregroundStyle(theme.ink2)
-                .accessibilityLabel("Spent \(Spending.dollars(spent))")
+            Text(spent).font(HeronFont.callout).monospacedDigit().foregroundStyle(theme.ink2)
+                .accessibilityLabel("Estimated spend \(spent)")
             amount("No limit", text: text).accessibilityLabel("Limit for \(title), in dollars")
         }
         .padding(.horizontal, Spacing.s4).padding(.vertical, 8)

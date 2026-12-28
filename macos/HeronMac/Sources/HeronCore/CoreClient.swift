@@ -577,8 +577,9 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         try await addAgent(name: name, instructions: nil, modeCeiling: nil, identity: nil, look: nil)
     }
 
-    public func addAgent(name: String, instructions: String?, modeCeiling: PermissionMode?, identity: AgentIdentity?, look: AgentLook?) async throws -> NamedAgent {
+    public func addAgent(name: String, instructions: String?, modeCeiling: PermissionMode?, identity: AgentIdentity?, look: AgentLook?, starter: String?) async throws -> NamedAgent {
         var body: [String: Any] = ["name": name]
+        if let starter { body["starter"] = starter }
         if let instructions { body["instructions"] = instructions }
         if let modeCeiling { body["mode_ceiling"] = modeCeiling.rawValue }
         if let identity {

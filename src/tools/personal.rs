@@ -394,6 +394,9 @@ async fn save_automation(args: &Value, ctx: &ToolCtx) -> Result<String> {
     // Like any job the agent creates, it starts with no extra permissions; the user grants those in the app.
     let (id, runs) = match crate::schedule::parse_trigger(&when_text) {
         Some(trigger) => {
+            if let Some(why) = crate::sources::trigger_problem(&ctx.cfg, &ctx.store, &trigger) {
+                bail!("this job would never start. {why}");
+            }
             crate::page_watch::may_add(&ctx.store, &trigger).await?;
             (ctx.store.add_trigger(&name, &trigger, "automation", "")?, crate::schedule::describe_trigger(&trigger))
         }
@@ -474,7 +477,7 @@ fn proposed_bot_from(args: &Value) -> Result<ProposedBot> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
-        .or_else(|| starter.map(|s| s.instructions.to_string()))
+        .or_else(|| starter.map(|s| s.instructions_with_skills()))
         .unwrap_or_default();
     if instructions.is_empty() {
         bail!("pass instructions or choose a starter template");
@@ -482,10 +485,14 @@ fn proposed_bot_from(args: &Value) -> Result<ProposedBot> {
     let ceiling = opt_str(args, "mode_ceiling")
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| starter.map_or_else(|| "ask".to_string(), |s| s.suggested_ceiling.to_string()));
+        .unwrap_or_else(|| "ask".to_string());
     if ceiling != "ask" && ceiling != "readonly" {
         bail!("a proposed bot's mode_ceiling can only be \"ask\" or \"readonly\" (got \"{ceiling}\"); only the owner can grant more freedom in Settings");
     }
+    let ceiling = match starter {
+        Some(starter) => starter.capped_mode(&ceiling)?,
+        None => ceiling,
+    };
     let identity = crate::agents::checked_identity(crate::agents::Identity { title, personality, expertise })?;
     let look = starter.and_then(|s| s.look).map(|l| l.to_look().checked()).transpose()?;
     let suggested_apps = starter.map(|s| s.suggested_apps.to_vec()).unwrap_or_default();
@@ -567,17 +574,15 @@ async fn propose_team_bot(args: &Value, ctx: &ToolCtx) -> Result<String> {
         bail!("Team bots can only be added from a conversation the owner typed that holds no outside content.");
     }
     let bot = proposed_bot_from(args)?;
-    let created = crate::agents::create(&ctx.store, &bot.name, &bot.instructions, &bot.mode_ceiling, vec![])?;
-    let identity = crate::agents::Identity { title: bot.title, personality: bot.personality, expertise: bot.expertise };
-    let _ = crate::agents::set_identity(&ctx.store, &created.id, identity)?;
-    if let Some(look) = bot.look {
-        let _ = crate::agents::set_look(&ctx.store, &created.id, Some(look))?;
-    }
-    if !bot.suggested_rules.is_empty() {
-        let _ = crate::agents::set_rules(&ctx.store, &created.id, bot.suggested_rules)?;
-    }
-    if let Some(harness) = bot.suggested_harness {
-        let _ = crate::agents::set_harness(&ctx.store, &created.id, harness)?;
+    let created = crate::agents::create_with(&ctx.store, &bot.name, &bot.instructions, &bot.mode_ceiling, vec![], |agent, _| {
+        agent.identity = crate::agents::Identity { title: bot.title, personality: bot.personality, expertise: bot.expertise };
+        agent.look = bot.look;
+        agent.rules = bot.suggested_rules;
+        agent.harness = bot.suggested_harness.filter(|h| *h != crate::harness::Harness::Heron).map(|h| h.id().into());
+        Ok(())
+    })?;
+    if let Some(app) = ctx.store.live_app() {
+        app.events.publish("", "", json!({"type": "office_changed"}));
     }
     let apps_note = if bot.suggested_apps.is_empty() {
         String::new()
@@ -1120,6 +1125,24 @@ mod tests {
         ToolCtx { workspace: dunce::canonicalize(ws.path()).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "s".into(), cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default(), from_phone: false }
     }
 
+    #[tokio::test]
+    async fn a_file_automation_requires_awareness_before_it_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = ctx_for(&dir);
+        Arc::make_mut(&mut ctx.cfg).agent.ambient_context = false;
+        let args = json!({"name": "Watch notes", "when": "when notes/*.md changes", "steps": [
+            {"id": "tell", "do": "notify", "text": "Notes changed"}
+        ]});
+        let token = crate::capability_gate::harness_token(&ctx, "save_automation", &args, Effect::Privileged).unwrap();
+        let error = crate::capability_gate::scope(token, save_automation(&args, &ctx)).await.unwrap_err();
+        assert!(error.to_string().contains("Awareness"), "{error}");
+        assert!(ctx.store.list_schedules().unwrap().is_empty());
+        Arc::make_mut(&mut ctx.cfg).agent.ambient_context = true;
+        let token = crate::capability_gate::harness_token(&ctx, "save_automation", &args, Effect::Privileged).unwrap();
+        crate::capability_gate::scope(token, save_automation(&args, &ctx)).await.unwrap();
+        assert_eq!(ctx.store.triggers().unwrap().len(), 1);
+    }
+
     async fn save_skill_armed(args: &Value, ctx: &ToolCtx) -> Result<String> {
         let token = crate::capability_gate::harness_token(ctx, "save_skill", args, Effect::Privileged)?;
         crate::capability_gate::scope(token, save_skill(args, ctx)).await
@@ -1393,6 +1416,20 @@ mod tests {
         assert_eq!(learned.len(), 2, "{learned:?}");
         assert_eq!(learned[0], format!("{reworded}{WAITING_NOTE}"));
         assert_eq!(learned[1], "The user's sister lives in Lisbon", "an ordinary item is reported as learned");
+    }
+
+    #[test]
+    fn team_proposals_respect_all_starter_limits_and_explicit_instructions() {
+        for starter in crate::agents::STARTERS {
+            let proposal = proposed_bot_from(&json!({"name":"Otter", "starter":starter.id, "mode_ceiling":"ask"})).unwrap();
+            assert_eq!(proposal.mode_ceiling, starter.suggested_ceiling, "{}", starter.id);
+            assert_eq!(proposal.instructions, starter.instructions_with_skills(), "{}", starter.id);
+            let custom = proposed_bot_from(&json!({
+                "name": "Otter", "starter": starter.id, "mode_ceiling": "readonly", "instructions": "Read my agenda."
+            })).unwrap();
+            assert_eq!(custom.mode_ceiling, "readonly");
+            assert_eq!(custom.instructions, "Read my agenda.");
+        }
     }
 
     #[test]

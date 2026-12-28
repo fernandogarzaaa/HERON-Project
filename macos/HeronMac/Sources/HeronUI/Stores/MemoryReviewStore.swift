@@ -105,7 +105,7 @@ public final class MemoryReviewStore {
     public func saveEdit() async {
         guard let m = current else { return }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.count >= 3 else { error = "Write what Heron should remember."; return }
+        guard text.count >= 3 else { error = "Write at least 3 characters."; return }
         guard text != m.content else { isEditing = false; return }
         var newID = m.id
         guard await act({ newID = try await client.reviseMemory(id: m.id, content: text) }) else { return }

@@ -1,5 +1,6 @@
 import HeronInspector
 import Foundation
+import HeronVisit
 
 /// One `setSandbox` call the preview client saw (a test hook).
 public struct PreviewSandboxRequest: Sendable, Equatable {
@@ -83,6 +84,10 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var beforeStateReturns: (@Sendable () async -> Void)?
     private var sendFailure: CoreError?
     private var writeFailure: CoreError?
+    private var starterResult: Result<[AgentStarter], CoreError> = .success([])
+    private var createdStarter: String?
+    private var previewVisit = VisitRecord()
+    private var agentLooks: [String: AgentLook] = [:]
     private var beforeSessionReturns: (@Sendable (String) async -> Void)?
     private var forgotten: Memory?
     /// The install the preview is "running" (test hook state): its lines, and whether it waits for Cancel.
@@ -462,7 +467,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         switch request {
         case .proposePlan(let task, _, _):
             lock.withLock { _ = slowPending.insert(task) }
-            return Data(#"{"status":"proposing","task_id":\#(task),"message":"Heron is still drafting the plan\u2026"}"#.utf8)
+            return Data(#"{"status":"proposing","task_id":\#(task),"message":"The plan is still being written. It will appear in this task's plans when it is ready."}"#.utf8)
         case .taskExecutions(let task):
             return try encoder.encode(["executions": drafts[task].map { [$0] } ?? []])
         case .execution(let id):
@@ -494,29 +499,41 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func office(_ request: OfficeRequest) async throws -> Data {
         if let hook = lock.withLock({ officeHook }), let data = try await hook(request) { return data }
         switch request {
-        case .now: return Data(#"{"agents":[{"id":"heron","name":"Heron","look":{},"saved":true,"state":"idle","team":false,"outside":false}],"board":null}"#.utf8)
-        case .looks: return Data(#"{"looks":[{"id":"heron","name":"Heron","look":{}}]}"#.utf8)
+        case .now, .looks:
+            let rows = try await agents()
+            let looks = lock.withLock { agentLooks }
+            let records = rows.map { agent in
+                IntelligenceJSON.object(["id": .string(agent.id), "name": .string(agent.name), "look": (looks[agent.id] ?? AgentLook()).json,
+                                         "saved": .bool(true), "state": .string("idle"), "team": .bool(false), "outside": .bool(false)])
+            }
+            let key = request == .now ? "agents" : "looks"
+            return try JSONEncoder().encode([key: records])
         case .describe, .redecorate: throw CoreError.failed("The preview has no model to ask.")
         case .room: return Data(#"{"plan":{"style":"lakeside"}}"#.utf8)
         case .arrange(let plan): return try JSONEncoder().encode(["plan": JSONDecoder().decode(IntelligenceJSON.self, from: plan)])
         case let .manner(agent, manner): return try JSONEncoder().encode(IntelligenceJSON.object(["id": .string(agent), "manner": .string(manner)]))
         case let .wear(agent, look):
-            let row: IntelligenceJSON = .object(["id": .string(agent), "name": .string(agent), "look": (look ?? AgentLook()).json])
+            lock.withLock { agentLooks[agent] = look }
+            let name = try await agents().first { $0.id == agent }?.name ?? agent
+            let row: IntelligenceJSON = .object(["id": .string(agent), "name": .string(name), "look": (look ?? AgentLook()).json])
             return try JSONEncoder().encode(row)
         case .visit:
-            return Data(#"{"visit":{"visit":{"kind":"lake","id":"lake"},"finish":"satin","lastFedAt":0,"favoriteTreat":"","fedCount":0}}"#.utf8)
-        case .keepVisit(let data):
-            return try JSONEncoder().encode(["visit": JSONDecoder().decode(IntelligenceJSON.self, from: data)])
+            return try JSONEncoder().encode(["visit": lock.withLock { previewVisit }])
+        case let .keepVisit(data, change):
+            let request = try JSONDecoder().decode(VisitRecord.self, from: data)
+            let saved = lock.withLock {
+                if change != .finish { previewVisit.visit = request.visit }
+                if change != .travel { previewVisit.finish = request.finish }
+                return previewVisit
+            }
+            return try JSONEncoder().encode(["visit": saved])
         case let .feed(treat, at):
-            return try JSONEncoder().encode(IntelligenceJSON.object([
-                "visit": .object([
-                    "visit": .object(["kind": .string("lake"), "id": .string("lake")]),
-                    "finish": .string("satin"),
-                    "lastFedAt": .number(at),
-                    "favoriteTreat": .string(treat),
-                    "fedCount": .number(1),
-                ]),
-            ]))
+            guard let treat = VisitTreat(rawValue: treat) else { throw CoreError.failed("Choose a treat from the list.") }
+            let saved = lock.withLock {
+                previewVisit.care = previewVisit.care.fed(treat, at: at)
+                return previewVisit
+            }
+            return try JSONEncoder().encode(["visit": saved])
         }
     }
 
@@ -673,8 +690,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
             beforeStateReturns = nil
             return hook
         }
-        if let hook { await hook() }
-        return try with { d in
+        let snapshot = try with { d in
             if let failure = d.stateFailure { throw failure }
             var state = CoreState(name: d.persona.name, version: "1.0.0-preview", model: d.activeModel, modelLabel: d.servesModelLabel ? (d.modelLabel ?? d.activeModel) : nil, mode: d.mode,
                       workspace: d.workspace, paused: d.paused, waiting: d.parked.filter { $0.status == "pending" }.count,
@@ -684,6 +700,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
             state.unrestricted = d.unrestricted
             return state
         }
+        if let hook { await hook() }
+        return snapshot
     }
 
     /// As the core lists them: no empty sessions, pinned first, then the most recent.
@@ -1010,9 +1028,10 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     /// As the core does: the new wording gets a new row, the old one becomes history, and the standing is kept.
     public func reviseMemory(id: Int, content: String) async throws -> Int {
-        try with { d in
+        if let failure = lock.withLock({ writeFailure }) { throw failure }
+        return try with { d in
             let text = content.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard text.count >= 3 else { throw CoreError.failed("Write what Heron should remember.") }
+            guard text.count >= 3 else { throw CoreError.failed("Enter at least three characters.") }
             guard let i = d.memories.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
             let old = d.memories[i]
             if old.content == text { return id }
@@ -1224,9 +1243,19 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     /// The agent id the last `sendMessage` named, if it named one.
     public func lastSentAgent() -> String? { with { $0.lastSentAgent } }
 
+    public func setAgentStarters(_ result: Result<[AgentStarter], CoreError>) {
+        lock.withLock { starterResult = result }
+    }
+
+    public func agentStarters() async throws -> [AgentStarter] {
+        try lock.withLock { try starterResult.get() }
+    }
+
+    public var lastCreatedStarter: String? { lock.withLock { createdStarter } }
+
     public func agents() async throws -> [NamedAgent] {
         with { d in
-            [NamedAgent(id: NamedAgent.defaultID, name: "Heron", callNames: ["heron"], instructions: "", modeCeiling: d.mode)] + d.namedAgents
+            [NamedAgent(id: NamedAgent.defaultID, name: d.persona.name, callNames: ["heron"], instructions: "", modeCeiling: d.mode)] + d.namedAgents
         }
     }
 
@@ -1234,17 +1263,18 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         try await addAgent(name: name, instructions: nil, modeCeiling: nil, identity: nil, look: nil)
     }
 
-    public func addAgent(name: String, instructions: String?, modeCeiling: PermissionMode?, identity: AgentIdentity?, look: AgentLook?) async throws -> NamedAgent {
+    public func addAgent(name: String, instructions: String?, modeCeiling: PermissionMode?, identity: AgentIdentity?, look: AgentLook?, starter: String?) async throws -> NamedAgent {
         try with { d in
             let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
             let id = NamedAgent.id(from: trimmed)
             if trimmed.isEmpty || id.isEmpty || id == NamedAgent.defaultID || NamedAgent.isReservedName(trimmed) {
                 throw CoreError.failed("Give the agent a name that is not reserved.")
             }
-            if d.namedAgents.contains(where: { $0.id == id }) {
+            if d.persona.name.lowercased() == trimmed.lowercased() || d.namedAgents.contains(where: { $0.id == id || $0.matchesName(trimmed) }) {
                 throw CoreError.failed("An agent already uses that name.")
             }
-            _ = look
+            createdStarter = starter
+            agentLooks[id] = look
             let ceiling = (modeCeiling ?? .ask).clamped(to: d.mode)
             let agent = NamedAgent(id: id, name: trimmed, callNames: [trimmed], instructions: instructions ?? "", modeCeiling: ceiling, voice: .kokoroDefault, identity: identity ?? AgentIdentity())
             d.namedAgents.append(agent)
@@ -1254,7 +1284,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?, account: String?, identity: AgentIdentity?) async throws -> NamedAgent {
         try with { d in
-            if id == NamedAgent.defaultID { throw CoreError.failed("Heron is edited in Settings.") }
+            if id == NamedAgent.defaultID { throw CoreError.failed("\(d.persona.name) is edited in Settings.") }
             guard let index = d.namedAgents.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
             if let voice {
                 guard VoiceCatalog.isAllowed(voice) else {
@@ -1280,9 +1310,10 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func archiveAgent(id: String) async throws {
         try with { d in
-            if id == NamedAgent.defaultID { throw CoreError.failed("Heron is the default agent and stays.") }
+            if id == NamedAgent.defaultID { throw CoreError.failed("\(d.persona.name) is the default agent and stays.") }
             guard d.namedAgents.contains(where: { $0.id == id }) else { throw CoreError.notFound }
             d.namedAgents.removeAll { $0.id == id }
+            agentLooks[id] = nil
         }
     }
 
@@ -1292,8 +1323,15 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func setPersona(name: String?, text: String?) async throws -> Persona {
         if let failure = lock.withLock({ writeFailure }) { throw failure }
-        return with { d in
-            if let name = name?.trimmingCharacters(in: .whitespaces), !name.isEmpty, name.count <= 40 { d.persona.name = name }
+        return try with { d in
+            if let name {
+                if let problem = Persona.nameProblem(name) { throw CoreError.failed(problem) }
+                let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !d.namedAgents.contains(where: { $0.matchesName(trimmed) }) else {
+                    throw CoreError.failed("An agent already uses that name.")
+                }
+                d.persona.name = trimmed
+            }
             if let text { d.persona.text = text; d.persona.isDefault = false }
             return d.persona
         }
@@ -1415,8 +1453,10 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func setCLIModel(_ model: String) async throws { with { $0.cliModel = model } }
     public func setAwareness(_ enabled: Bool) async throws { with { $0.awareness = enabled } }
     public func watching() async throws -> WatchSettings { with { $0.watching } }
+    public func failNextWatchChange(with error: CoreError) { with { $0.watchChangeFailure = error } }
     public func setWatching(_ change: WatchChange) async throws -> WatchSettings {
-        with { d in
+        try with { d in
+            if let failure = d.watchChangeFailure { d.watchChangeFailure = nil; throw failure }
             if let apps = change.apps { d.watching.apps = apps }
             if let screen = change.screen { d.watching.screen = screen }
             if let keys = change.keys { d.watching.keys = keys }
@@ -1886,7 +1926,10 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
-    public func setLinkPaused(_ paused: Bool) async throws { with { $0.pauseRequests.append(paused) } }
+    public func setLinkPaused(_ paused: Bool) async throws {
+        if let failure = lock.withLock({ writeFailure }) { throw failure }
+        with { $0.pauseRequests.append(paused) }
+    }
 
     public func linkEnrollment() async throws -> (enrollment: LinkEnrollment?, trustVerifiedVoice: Bool) {
         with { ($0.enrollment, $0.trustVerifiedVoice) }
@@ -1927,7 +1970,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     @discardableResult
     public func muteSpokenAlerts(minutes: Int) async throws -> Int64? {
-        try with { d in
+        if let failure = lock.withLock({ writeFailure }) { throw failure }
+        return try with { d in
             guard (0...1_440).contains(minutes) else { throw CoreError.failed("minutes must be from 0 to 1440.") }
             d.muteRequests.append(minutes)
             d.mutedUntilMs = minutes == 0 ? nil : Int64(now.timeIntervalSince1970 * 1_000) + Int64(minutes) * 60_000
