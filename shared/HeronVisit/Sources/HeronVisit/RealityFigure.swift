@@ -189,14 +189,17 @@ public enum RealityFigure {
     }
 
     private static func apply(_ finish: PBRFinish, to material: inout PhysicallyBasedMaterial, plumage: Bool) {
-        material.roughness = .init(floatLiteral: finish.roughness)
+        material.roughness = .init(floatLiteral: plumage ? finish.plumageRoughness : finish.roughness)
         material.metallic = .init(floatLiteral: finish.metallic)
-        material.clearcoat = .init(floatLiteral: finish.clearcoat)
+        material.clearcoat = .init(floatLiteral: plumage ? min(finish.clearcoat, 0.18) : finish.clearcoat)
         material.clearcoatRoughness = .init(floatLiteral: finish.clearcoatRoughness)
         material.specular = .init(floatLiteral: finish.specular)
         if plumage {
             material.emissiveColor = .init(color: OfficeColor(0xF0C43A).platformColor)
             material.emissiveIntensity = finish.rim * 0.12 + finish.subsurface * 0.08
+            if #available(iOS 18.0, macOS 15.0, *) {
+                material.sheen = .init(tint: OfficeColor(0xF0D7A0).platformColor)
+            }
         }
         if finish == .glass, plumage {
             material.blending = .transparent(opacity: .init(floatLiteral: finish.figureOpacity))

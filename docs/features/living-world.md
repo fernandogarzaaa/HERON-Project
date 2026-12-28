@@ -8,6 +8,8 @@ Dawn, sunlit morning, golden hour, dusk and cozy night each set the key, fill an
 
 The mapping lives in `shared/HeronPlaces` (`PlaceAtmosphere`). Both apps read it. If the clock cannot be read, golden hour is used.
 
+The RealityKit visit stage uses one shared rig from that atmosphere: a warm key with contact shadows, a cooler sky fill, a golden rim, and a soft bounce. The daylight HDRI lights PBR materials; the backdrop stays the hour's sky colour. Camera presets keep the figure clear of sheets, typing, and the toolbar.
+
 ## Focus together
 
 A 25-minute focus session, or a custom length, can start on the Office page or from the iPhone lake. Pause, resume and reset stay on the device when the computer is away. The companion sits at the desk while the timer runs, and takes the lounge on a break.

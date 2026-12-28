@@ -221,7 +221,10 @@ struct HeronLookSection: View {
             HStack(alignment: .top, spacing: Spacing.s5) {
                 figure
                     .frame(width: 210, height: 260)
-                    .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(theme.raised))
+                    .background(
+                        RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+                            .fill(LinearGradient(colors: [Color(red: 0.96, green: 0.90, blue: 0.78), Color(red: 0.90, green: 0.82, blue: 0.68)], startPoint: .top, endPoint: .bottom))
+                    )
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(trying == nil ? "\(model.agentName)'s look" : "The described look, not saved yet")
                 LookEditor(store: store, agent: NamedAgent.defaultID, look: trying ?? saved) { look in

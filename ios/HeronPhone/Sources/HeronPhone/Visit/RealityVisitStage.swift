@@ -2,7 +2,6 @@
 import Combine
 import HeronAvatar
 import HeronPlaces
-import ImageIO
 import RealityKit
 import simd
 import SwiftUI
@@ -81,13 +80,12 @@ final class RealityVisitCanvas: UIView {
             view.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
         air = PlaceAtmosphere.live(weather: weather)
-        view.environment.background = .color(UIColor(red: CGFloat(air.sky.r), green: CGFloat(air.sky.g), blue: CGFloat(air.sky.b), alpha: 1))
         view.scene.addAnchor(root)
         VisitShaders.prepare()
         view.renderCallbacks.prepareWithDevice = { [weak self] device in self?.post.prepare(device) }
         view.renderCallbacks.postProcess = { [weak self] context in self?.post.render(context) }
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(onTap(_:))))
-        applyEnvironment()
+        VisitLighting.present(view, air: air)
         rebuild()
         update = view.scene.subscribe(to: SceneEvents.Update.self) { [weak self] event in
             self?.tick(Float(event.deltaTime))
@@ -131,9 +129,8 @@ final class RealityVisitCanvas: UIView {
         sparkles.removeAll()
         snack = nil
         air = PlaceAtmosphere.live(weather: weather)
-        view.environment.background = .color(UIColor(red: CGFloat(air.sky.r), green: CGFloat(air.sky.g), blue: CGFloat(air.sky.b), alpha: 1))
-        root.addChild(VisitLighting.rig())
-        root.addChild(atmosphereLights(air))
+        VisitLighting.present(view, air: air)
+        root.addChild(VisitLighting.rig(air))
         switch visit.kind {
         case .lake:
             break
@@ -235,6 +232,7 @@ final class RealityVisitCanvas: UIView {
         let target = VisitLighting.camera(visit: visit, typing: typing, sheet: sheet, closeUp: closeUp)
         (eye, aim) = (target.eye, target.aim)
         camera.look(at: aim, from: eye, relativeTo: nil)
+        if let lens = camera as? PerspectiveCamera { lens.camera.fieldOfViewInDegrees = target.fov }
     }
 
     private func addMotes() {
@@ -250,22 +248,6 @@ final class RealityVisitCanvas: UIView {
             root.addChild(mote)
             motes.append(mote)
         }
-    }
-
-    private func atmosphereLights(_ air: PlaceAtmosphere) -> Entity {
-        let group = Entity()
-        group.name = "living-lights"
-        let key = DirectionalLight()
-        key.light.intensity = Float(air.keyIntensity)
-        key.light.color = UIColor(red: CGFloat(air.key.r), green: CGFloat(air.key.g), blue: CGFloat(air.key.b), alpha: 1)
-        key.look(at: SIMD3(0, 0.8, 1.2), from: SIMD3(3.2, air.isNight ? 2.4 : 5.4, 4.6), relativeTo: nil)
-        group.addChild(key)
-        let fill = DirectionalLight()
-        fill.light.intensity = Float(air.fillIntensity)
-        fill.light.color = UIColor(red: CGFloat(air.fill.r), green: CGFloat(air.fill.g), blue: CGFloat(air.fill.b), alpha: 1)
-        fill.look(at: SIMD3(0, 1, 1.4), from: SIMD3(-3.0, 2.2, 2.0), relativeTo: nil)
-        group.addChild(fill)
-        return group
     }
 
     private func burst() {
@@ -305,24 +287,6 @@ final class RealityVisitCanvas: UIView {
             closeUp = sheet
         }
         tapped()
-    }
-
-    private func applyEnvironment() {
-        if #available(iOS 18.0, *) {
-            Task { @MainActor in
-                guard let image = Self.hdriImage() else { return }
-                if let env = try? await EnvironmentResource(equirectangular: image) {
-                    view.environment.lighting.resource = env
-                    view.environment.background = .skybox(env)
-                }
-            }
-        }
-    }
-
-    private static func hdriImage() -> CGImage? {
-        let url = VisitAssets.url("kloofendal_48d_partly_cloudy_puresky_1k.hdr") ?? VisitAssets.url("kloofendal_48d_partly_cloudy_puresky_1k.png")
-        guard let url, let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-        return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 }
 

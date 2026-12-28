@@ -290,10 +290,10 @@ final class LakeWorld {
 
     private func light() {
         let (color, strength, behind, room): (UInt32, Float, UInt32, CGFloat) = switch sky {
-        case .dawn: (0xFFD9C2, 2.4, 0xA9CCFF, 0.60)
-        case .day: (0xFFF3E0, 2.8, 0xBFE0FF, 0.72)
-        case .dusk: (0xFFB48A, 2.5, 0x8FA8E8, 0.50)
-        case .night: (0xBFD6FF, 1.5, 0x7FB0FF, 0.34)
+        case .dawn: (0xFFD9C2, 2.4, 0xFFD089, 0.64)
+        case .day: (0xFFF3E0, 2.8, 0xFFE0A8, 0.76)
+        case .dusk: (0xFFB48A, 2.5, 0xFFC078, 0.54)
+        case .night: (0xC9D6F2, 1.5, 0xFFD089, 0.38)
         }
         key.color = OfficeColor(color).platformColor
         key.intensity = CGFloat(strength / .pi * 1000)

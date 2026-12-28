@@ -67,6 +67,7 @@ final class MacVisitCanvas: NSView {
         ])
         view.scene.addAnchor(root)
         VisitShaders.prepare()
+        VisitLighting.present(view, air: PlaceAtmosphere.live(weather: nil))
         rebuild()
         update = view.scene.subscribe(to: SceneEvents.Update.self) { [weak self] event in
             self?.tick(Float(event.deltaTime))
@@ -164,9 +165,8 @@ final class MacVisitCanvas: NSView {
         snack = nil
         root.children.removeAll()
         air = PlaceAtmosphere.live(weather: weather)
-        view.environment.background = .color(VisitPaint.rgb(CGFloat(air.sky.r), CGFloat(air.sky.g), CGFloat(air.sky.b)))
-        root.addChild(VisitLighting.rig())
-        root.addChild(atmosphereLights(air))
+        VisitLighting.present(view, air: air)
+        root.addChild(VisitLighting.rig(air))
         switch visit.kind {
         case .lake:
             break
@@ -184,28 +184,8 @@ final class MacVisitCanvas: NSView {
         root.addChild(camera)
         let shot = VisitLighting.camera(visit: visit.usesReality ? visit : VisitPlace(kind: .office, id: "lakeside"), typing: false, sheet: false, closeUp: false)
         camera.look(at: shot.aim, from: shot.eye, relativeTo: nil)
+        if let lens = camera as? PerspectiveCamera { lens.camera.fieldOfViewInDegrees = shot.fov }
         addMotes()
-    }
-
-    private func atmosphereLights(_ air: PlaceAtmosphere) -> Entity {
-        let group = Entity()
-        group.name = "living-lights"
-        let key = DirectionalLight()
-        key.light.intensity = Float(air.keyIntensity)
-        key.light.color = VisitPaint.rgb(CGFloat(air.key.r), CGFloat(air.key.g), CGFloat(air.key.b))
-        key.look(at: SIMD3(0, 0.8, 1.2), from: SIMD3(3.2, air.isNight ? 2.4 : 5.4, 4.6), relativeTo: nil)
-        group.addChild(key)
-        let fill = DirectionalLight()
-        fill.light.intensity = Float(air.fillIntensity)
-        fill.light.color = VisitPaint.rgb(CGFloat(air.fill.r), CGFloat(air.fill.g), CGFloat(air.fill.b))
-        fill.look(at: SIMD3(0, 1, 1.4), from: SIMD3(-3.0, 2.2, 2.0), relativeTo: nil)
-        group.addChild(fill)
-        let rim = DirectionalLight()
-        rim.light.intensity = Float(air.rimIntensity)
-        rim.light.color = VisitPaint.rgb(CGFloat(air.rim.r), CGFloat(air.rim.g), CGFloat(air.rim.b))
-        rim.look(at: SIMD3(0, 0.9, 1.2), from: SIMD3(-2.2, 2.6, -1.5), relativeTo: nil)
-        group.addChild(rim)
-        return group
     }
 
     private func addMotes() {
