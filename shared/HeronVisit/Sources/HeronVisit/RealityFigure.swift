@@ -222,18 +222,16 @@ public enum RealityFigure {
     }
 
     private static func contactShadow() -> ModelEntity {
-        var material = PhysicallyBasedMaterial()
-        material.roughness = 1.0
-        material.metallic = 0.0
-        material.opacityThreshold = nil
+        // Unlit so HDRI and the key cannot catch a rectangular edge on the shadow quad.
+        var material = UnlitMaterial()
         if let url = VisitAssets.url("contact_shadow.png"), let texture = try? TextureResource.load(contentsOf: url) {
-            material.baseColor = .init(tint: .white, texture: .init(texture))
+            material.color = .init(tint: .white, texture: .init(texture))
             material.blending = .transparent(opacity: .init(scale: 1, texture: .init(texture)))
         } else {
-            material.baseColor = .init(tint: Self.hatTint(white: 0.12, alpha: 0.28))
+            material.color = .init(tint: Self.hatTint(white: 0.12, alpha: 0.28))
             material.blending = .transparent(opacity: 0.28)
         }
-        let shadow = ModelEntity(mesh: .generatePlane(width: 0.72, depth: 0.46), materials: [material])
+        let shadow = ModelEntity(mesh: .generatePlane(width: 0.78, depth: 0.50), materials: [material])
         shadow.position.y = 0.004
         shadow.name = "contact-shadow"
         return shadow

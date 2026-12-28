@@ -7,6 +7,12 @@ final class HeronVisitTests: XCTestCase {
         XCTAssertEqual(VisitCatalog.offices.count, 7)
         XCTAssertEqual(VisitCatalog.outdoors.count, 6)
         XCTAssertEqual(VisitCatalog.clean(VisitPlace(kind: .office, id: "attic")), .lake)
+        XCTAssertEqual(VisitCatalog.outdoor("deck")?.finish, .wood)
+    }
+
+    func testOutdoorDeckStaysMatteSatinTimber() {
+        XCTAssertGreaterThanOrEqual(VisitCatalog.deckRoughness, 0.78)
+        XCTAssertLessThanOrEqual(VisitCatalog.deckRoughness, 0.85)
     }
 
     func testFeedingAndFinishStayOnTheSharedRecord() {

@@ -12,14 +12,18 @@ public enum RealityOutdoors {
     public static func floor(_ floor: OutdoorFloor, night: Bool) -> Entity {
         let root = Entity()
         root.name = "outdoor:" + floor.id
-        let stone = floor.id == "deck" ? "floor_walnut" : "floor_flagstone"
-        let ground = RealityOffice.texturedBox(
-            SIMD3(18, 0.08, 18),
-            albedo: "\(stone)_albedo.jpg",
-            normal: "\(stone)_normal.jpg",
-            roughness: "\(stone)_roughness.jpg",
-            metallic: 0.04
-        )
+        let ground: ModelEntity
+        if floor.id == "deck" {
+            ground = ModelEntity(mesh: .generateBox(size: SIMD3(18, 0.08, 18)), materials: [deckTimber()])
+        } else {
+            ground = RealityOffice.texturedBox(
+                SIMD3(18, 0.08, 18),
+                albedo: "floor_flagstone_albedo.jpg",
+                normal: "floor_flagstone_normal.jpg",
+                roughness: "floor_flagstone_roughness.jpg",
+                metallic: 0.04
+            )
+        }
         ground.position.y = -0.04
         root.addChild(ground)
 
@@ -70,6 +74,21 @@ public enum RealityOutdoors {
             root.addChild(sky)
         }
         return root
+    }
+
+    /// Warm matte-satin oak. The walnut albedo stays, but roughness sits high and the normal is left off so the deck does not read as wet.
+    private static func deckTimber() -> PhysicallyBasedMaterial {
+        var wood = PhysicallyBasedMaterial()
+        if let url = VisitAssets.url("floor_walnut_albedo.jpg"), let texture = try? TextureResource.load(contentsOf: url) {
+            wood.baseColor = .init(tint: VisitPaint.rgb(0.78, 0.62, 0.40, 1), texture: .init(texture))
+        } else {
+            wood.baseColor = .init(tint: VisitPaint.rgb(0.72, 0.54, 0.34, 1))
+        }
+        wood.roughness = .init(floatLiteral: VisitCatalog.deckRoughness)
+        wood.metallic = 0
+        wood.specular = 0.22
+        wood.clearcoat = 0
+        return wood
     }
 
     /// Small distant pines on the far shore, never the giant egg bushes beside Heron.

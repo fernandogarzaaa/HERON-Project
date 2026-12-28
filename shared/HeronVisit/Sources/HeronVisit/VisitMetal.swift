@@ -86,7 +86,7 @@ public enum VisitMetal {
     void heronContactShadow(float2 uv, thread float &opacity) {
         float2 p = uv * 2.0 - 1.0;
         float d = length(p);
-        opacity = saturate(1.0 - smoothstep(0.15, 1.0, d)) * 0.38;
+        opacity = saturate(1.0 - smoothstep(0.12, 0.85, d)) * 0.38;
     }
 
     inline float3 heronACES(float3 x) {
