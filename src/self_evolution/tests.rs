@@ -250,8 +250,11 @@ fn an_idle_pass_reports_a_failed_session_ingest() {
     let (_dir, store, mut cfg) = home();
     cfg.inherit.enabled = true;
     std::fs::write(cfg.home.join(crate::inherit::directive::OVERRIDE_FILE), "not toml [[[").unwrap();
+    waiting(&store, "The user lives in Lisbon near the river", "outside");
+    waiting(&store, "The user lives in Lisbon near the river bank", "outside");
     let err = idle_pass(&store, &cfg).unwrap_err();
     assert!(err.to_string().contains("session_sources.toml") || format!("{err:#}").contains("session_sources.toml"), "{err:#}");
+    assert!(!persist::list_memory_proposals(&store).unwrap().is_empty(), "consolidation still runs when ingest fails");
     assert!(store.kv_get(LAST_IDLE).is_none(), "a failed ingest must not count as a finished overnight pass");
 }
 

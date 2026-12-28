@@ -228,7 +228,7 @@ fn rollback(paths: &EvolutionPaths, store: &Store, pending: &PendingUpgrade, rea
 }
 
 fn stayed_on_current(err: &anyhow::Error) -> bool {
-    err.downcast_ref::<BootFailure>().is_some_and(|failure| failure.stayed_on_current)
+    err.downcast_ref::<BootFailure>().map(|failure| failure.stayed_on_current).unwrap_or(true)
 }
 
 pub fn reconcile_on_boot(store: &Store, cfg: &crate::config::Config) -> Result<Option<BootOutcome>> {
@@ -636,6 +636,26 @@ mod tests {
         let inbox = store.inbox(false, 10).unwrap();
         assert!(inbox.iter().any(|item| item.title.contains("went back") && item.body.contains("version before is in place")), "{inbox:?}");
         assert!(!inbox.iter().any(|item| item.title.contains("still running this build")), "{inbox:?}");
+    }
+
+    #[test]
+    fn a_corrupt_sentinel_does_not_claim_a_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        rollback_ready(&paths);
+        std::fs::create_dir_all(paths.sentinel().parent().unwrap()).unwrap();
+        std::fs::write(paths.sentinel(), b"{not a sentinel").unwrap();
+        let store = Store::in_memory().unwrap();
+        let mut cfg = crate::config::Config { home: paths.home.clone(), ..Default::default() };
+        cfg.evolution.driver = "macos".into();
+        cfg.evolution.bundle_path = paths.bundle.display().to_string();
+        cfg.evolution.repo_path = paths.repo.display().to_string();
+        let err = reconcile_on_boot(&store, &cfg).unwrap_err();
+        assert!(!format!("{err:#}").is_empty());
+        let inbox = store.inbox(false, 10).unwrap();
+        assert!(inbox.iter().any(|item| item.title.contains("still running this build")), "{inbox:?}");
+        assert!(!inbox.iter().any(|item| item.title.contains("went back") || item.body.contains("version before is in place")), "{inbox:?}");
+        assert_eq!(std::fs::read(paths.bundle.join("marker")).unwrap(), b"bad");
     }
 
     #[test]

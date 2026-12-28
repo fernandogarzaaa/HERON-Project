@@ -1016,6 +1016,7 @@ mod tests {
         .unwrap();
         let primary_host = format!("primary-{}.example", uuid::Uuid::new_v4().simple());
         let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let answered = Arc::new(tokio::sync::Barrier::new(2));
         let primary = Arc::new(SplitPrimary { barrier: barrier.clone(), identity: format!("http:{primary_host}"), hits: AtomicUsize::new(0) });
         let llm = Arc::new(live_client(&store, &cfg, primary.clone()));
 
@@ -1023,6 +1024,7 @@ mod tests {
             let llm = llm.clone();
             let store = store.clone();
             let workspace = dir.path().to_path_buf();
+            let answered = answered.clone();
             async move {
                 crate::spending::as_bot("bot-failover".into(), crate::spend_guardrails::as_routine("routine-failover".into(), crate::llm::standby::run(crate::llm::standby::Rule { attended: true, ..Default::default() }, async move {
                     let frame = crate::agent::RunFrame::new("turn:failover".into(), workspace, store.clone(), Arc::new(|_| {}));
@@ -1030,6 +1032,7 @@ mod tests {
                         let span = crate::trace::begin_routed_model(&store, "s-failover", "asked", &llm.requested_provider(), Some("overlap"), false);
                         let req = ChatRequest { messages: vec![Message::user("please failover")], ..Default::default() };
                         let resp = llm.chat(req, &|_| {}).await.unwrap();
+                        answered.wait().await;
                         let (provider, cli_version) = llm.audit_identity();
                         if let Some(span) = span {
                             crate::trace::finish_model(&store, &span, true, &resp.usage, 1, None, Some((&resp.model, &provider)));
@@ -1046,6 +1049,7 @@ mod tests {
             let llm = llm.clone();
             let store = store.clone();
             let workspace = dir.path().to_path_buf();
+            let answered = answered.clone();
             async move {
                 crate::spending::as_bot("bot-primary".into(), crate::spend_guardrails::as_routine("routine-primary".into(), crate::llm::standby::run(crate::llm::standby::Rule { attended: true, ..Default::default() }, async move {
                     let frame = crate::agent::RunFrame::new("turn:primary".into(), workspace, store.clone(), Arc::new(|_| {}));
@@ -1053,6 +1057,7 @@ mod tests {
                         let span = crate::trace::begin_routed_model(&store, "s-primary", "asked", &llm.requested_provider(), Some("overlap"), false);
                         let req = ChatRequest { messages: vec![Message::user("please stay")], ..Default::default() };
                         let resp = llm.chat(req, &|_| {}).await.unwrap();
+                        answered.wait().await;
                         let (provider, cli_version) = llm.audit_identity();
                         if let Some(span) = span {
                             crate::trace::finish_model(&store, &span, true, &resp.usage, 1, None, Some((&resp.model, &provider)));

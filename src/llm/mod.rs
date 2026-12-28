@@ -372,6 +372,12 @@ impl SwappableLlm {
             }
             _ => current.chat(req, on_delta).await?,
         };
+        // CLI clients fill in their version during the call. Read it again after a primary answer.
+        if answered_by == provider {
+            let (now_provider, now_cli) = current.audit_identity();
+            answered_by = now_provider;
+            answered_cli = now_cli;
+        }
         // Callers enforce their own limits from the figures on the reply, so an estimate has to be
         // put there as well as in the record; otherwise a provider that reports nothing is never
         // counted against the background allowance.
@@ -824,5 +830,34 @@ mod tests {
         let report = model_credential(&cfg);
         assert!(!report.http_key && report.model_ready, "{:?}", report.line);
         assert!(report.line.contains("not used") && report.line.contains("Claude Code") && !report.line.contains("found"), "{:?}", report.line);
+    }
+
+    struct LazyCli {
+        version: std::sync::Mutex<String>,
+    }
+
+    #[async_trait]
+    impl Llm for LazyCli {
+        async fn chat(&self, _req: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
+            *self.version.lock().unwrap() = "2.2.0".into();
+            on_delta("ok");
+            Ok(ChatResponse { message: Message::assistant("ok"), usage: Usage { prompt_tokens: 2, completion_tokens: 1, ..Default::default() }, model: "cli".into() })
+        }
+        fn audit_identity(&self) -> (String, String) {
+            ("codex-cli".into(), self.version.lock().unwrap().clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn the_first_cli_call_records_the_version_read_during_that_call() {
+        let store = crate::store::Store::in_memory().unwrap();
+        crate::risk_notice::accept_current(&store).unwrap();
+        let llm = SwappableLlm::new(std::sync::Arc::new(LazyCli { version: std::sync::Mutex::new(String::new()) }));
+        llm.meter(store);
+        answering(async {
+            llm.chat(ChatRequest { messages: vec![Message::user("hi")], ..Default::default() }, &|_| {}).await.unwrap();
+            assert_eq!(llm.audit_identity(), ("codex-cli".into(), "2.2.0".into()));
+        })
+        .await;
     }
 }

@@ -160,11 +160,10 @@ pub fn unified_diff(before: &str, after: &str) -> String {
 
 /// Run consolidation and distillation. Never confirms memories or writes skills.
 pub fn idle_pass(store: &Store, cfg: &Config) -> Result<IdleReport> {
-    if cfg.inherit.enabled {
-        crate::inherit::ingest(store, cfg)?;
-    }
+    let ingest = if cfg.inherit.enabled { crate::inherit::ingest(store, cfg).map(|_| ()) } else { Ok(()) };
     let memories = consolidate::run(store)?;
     let skills = distill::run(store, cfg)?;
+    ingest?;
     store.kv_set(LAST_IDLE, &crate::util::now_ts().to_string())?;
     Ok(IdleReport { memory_proposals: memories, skill_proposals: skills })
 }
