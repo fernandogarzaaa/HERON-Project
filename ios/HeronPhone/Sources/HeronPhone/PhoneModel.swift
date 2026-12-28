@@ -150,10 +150,13 @@ public final class PhoneModel {
     /// Conversations started from the lake, and who works in them.
     @ObservationIgnored private var given: [String: String] = [:]
     @ObservationIgnored private let connect: @Sendable (Computer) -> any HeronLink
+    private(set) var linkSelection = UUID()
     @ObservationIgnored private var link: (any HeronLink)? {
         didSet {
             // A detail screen or pending export may outlive the connection it belongs to.
             clearPractice()
+            linkSelection = UUID()
+            stopClone()
             if let link, !isDemo { practice = practiceStore(over: link) }
             debugger?.invalidate()
             debugger = link.map { link in
@@ -376,6 +379,8 @@ public final class PhoneModel {
         debugger?.invalidate()
         notificationSession = UUID()
         debugger = nil
+        linkSelection = UUID()
+        stopClone()
         listening?.cancel()
         pendingPickup = nil
         clearPractice()
@@ -1043,19 +1048,31 @@ public final class PhoneModel {
         return chosenVoices[agent]
     }
 
+    @discardableResult
+    func voiceAction(for selection: UUID, _ action: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        Task {
+            guard selection == linkSelection, !Task.isCancelled else { return }
+            if case .notPaired = status { return }
+            await action()
+        }
+    }
+
+    var canUseVoiceAudio: Bool { !isPracticing && !callBusy() }
+
     public func loadVoices() async {
         guard let link else { return }
+        let selection = linkSelection
         async let all = link.voices()
         async let chosen = link.chosenVoices()
         async let cloning = link.cloning()
         async let packs = link.voicePacks()
         do {
             let got = try await (all, chosen, cloning, packs)
-            guard isCurrent(link) else { return }
+            guard selection == linkSelection, !Task.isCancelled else { return }
             let offered = got.0.filter(\.isOffered)
             voices = offered.filter(\.isClone) + offered.filter { !$0.isClone && $0.isHere } + (got.3.available ? offered.filter { !$0.isHere } : [])
             (chosenVoices, self.cloning, self.packs) = (got.1, got.2, got.3)
-        } catch { if isCurrent(link), !Task.isCancelled { problem = Self.describe(error) } }
+        } catch { if selection == linkSelection, !Task.isCancelled { problem = Self.describe(error) } }
     }
 
     /// True when it was kept.
@@ -1090,12 +1107,13 @@ public final class PhoneModel {
 
     /// Until the download ends. It goes on when nobody follows it.
     public func followDownload() async {
+        let selection = linkSelection
         while packs?.job?.isRunning == true, !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(700))
-            guard !Task.isCancelled, let now = await ask({ try await $0.voicePacks() }) else { return }
+            guard !Task.isCancelled, selection == linkSelection, let now = await ask({ try await $0.voicePacks() }) else { return }
             packs = now
         }
-        if !Task.isCancelled { await loadVoices() }
+        if !Task.isCancelled, selection == linkSelection { await loadVoices() }
     }
 
     public func cancelDownload() async { if await ask({ try await $0.cancelDownload() }) != nil { await loadVoices() } }
@@ -1106,16 +1124,90 @@ public final class PhoneModel {
         await loadVoices()
     }
 
-    public func startClone(_ name: String, mine: Bool) async -> Reading? { await ask { try await $0.startClone(name, mine: mine) } }
+    private struct CloneSession {
+        let id: UUID
+        let computer: String
+        let selection: UUID
+        let link: any HeronLink
+        var reading: Reading?
+    }
+
+    @ObservationIgnored private var activeClone: CloneSession?
+    @ObservationIgnored private var endingClones: Set<String> = []
+
+    public func startClone(_ name: String, mine: Bool) async -> Reading? {
+        await startClone(name, mine: mine, session: UUID())
+    }
+
+    func startClone(_ name: String, mine: Bool, session: UUID) async -> Reading? {
+        guard let link, let chosen, !Task.isCancelled else { return nil }
+        if case .notPaired = status { return nil }
+        guard activeClone == nil, !endingClones.contains(chosen) else {
+            problem = "Finish the previous reading first. Then try again."
+            return nil
+        }
+        let clone = CloneSession(id: session, computer: chosen, selection: linkSelection, link: link)
+        activeClone = clone
+        do {
+            var reading = try await link.startClone(name, mine: mine)
+            guard activeClone?.id == session else {
+                finishStopping(clone)
+                return nil
+            }
+            reading.session = session
+            activeClone?.reading = reading
+            guard !Task.isCancelled, !reading.pages.isEmpty else {
+                stopClone(session)
+                return nil
+            }
+            return reading
+        } catch {
+            guard activeClone?.id == session else {
+                endingClones.remove(chosen)
+                return nil
+            }
+            activeClone = nil
+            if !Task.isCancelled, !(error is CancellationError) { problem = Self.describe(error) }
+            return nil
+        }
+    }
 
     /// Give one read text to the computer. Throws in words for the reader when it has to be read again.
     func read(_ reading: Reading, page: Int, sound: Data) async throws -> Voice? {
-        guard let link else { throw LinkError.unreachable }
-        return try await link.read(reading, page: page, sound: sound)
+        guard let clone = activeClone, clone.reading == reading, !Task.isCancelled else { throw CancellationError() }
+        let voice: Voice?
+        do {
+            voice = try await clone.link.read(reading, page: page, sound: sound)
+        } catch {
+            guard activeClone?.id == clone.id, !Task.isCancelled else { throw CancellationError() }
+            throw error
+        }
+        guard activeClone?.id == clone.id, !Task.isCancelled else { throw CancellationError() }
+        if voice != nil || page == reading.pages.count - 1 { activeClone = nil }
+        return voice
     }
 
     /// The texts are not read to the end.
-    public func stopClone() { Task { [link] in try? await link?.stopClone() } }
+    public func stopClone() { if let clone = activeClone { stopClone(clone.id) } }
+
+    func stopClone(_ session: UUID) {
+        guard let clone = activeClone, clone.id == session else { return }
+        activeClone = nil
+        endingClones.insert(clone.computer)
+        if clone.reading != nil { finishStopping(clone) }
+    }
+
+    private func finishStopping(_ clone: CloneSession) {
+        Task {
+            defer { endingClones.remove(clone.computer) }
+            do {
+                try await clone.link.stopClone()
+            } catch {
+                guard clone.selection == linkSelection, !(error is CancellationError) else { return }
+                problem = "Could not confirm that recording stopped on this computer. Check its connection."
+            }
+        }
+    }
 
     public func deleteClone(_ id: String) async {
         if await ask({ try await $0.deleteClone(id) }) != nil { await loadVoices() }
@@ -1124,11 +1216,12 @@ public final class PhoneModel {
     /// Ask the computer. What goes wrong is shown, and what another computer answers late is dropped.
     private func ask<T>(_ what: (any HeronLink) async throws -> T) async -> T? {
         guard let link else { return nil }
+        let selection = linkSelection
         do {
             let answer = try await what(link)
-            return isCurrent(link) ? answer : nil
+            return selection == linkSelection ? answer : nil
         } catch {
-            if isCurrent(link), !(error is CancellationError) { problem = Self.describe(error) }
+            if selection == linkSelection, !(error is CancellationError) { problem = Self.describe(error) }
             return nil
         }
     }

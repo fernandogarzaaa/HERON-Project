@@ -26,6 +26,22 @@ final class VoiceRecorder: @unchecked Sendable {
     var level: Float { lock.withLock { loudness } }
 
     /// `ended` is called once when the recording ends by itself: thirty seconds are full, or something else needs the sound.
+    @MainActor private(set) var access: Task<Void, Never>?
+
+    @MainActor
+    func requestAccess(using ask: @escaping @MainActor () async throws -> Void = { try await PhoneCall.microphone() },
+                       completion: @escaping @MainActor (Result<Void, Error>) -> Void) {
+        access?.cancel()
+        access = Task {
+            guard !Task.isCancelled else { return }
+            let result: Result<Void, Error>
+            do { try await ask(); result = .success(()) } catch { result = .failure(error) }
+            guard !Task.isCancelled else { return }
+            access = nil
+            completion(result)
+        }
+    }
+
     @MainActor
     func start(ended: @escaping @MainActor (End) -> Void) throws {
         stop()
@@ -34,7 +50,7 @@ final class VoiceRecorder: @unchecked Sendable {
         let current = turn, session = AVAudioSession.sharedInstance()
         let interrupted: @Sendable () -> Void = { [weak self] in DispatchQueue.main.async { self?.end(.interrupted, current) } }
         do {
-            try AppSound.take(self, lost: interrupted) {
+            try AppSound.take(self, lost: interrupted, onlyIfFree: true) {
                 try session.setCategory(.record, mode: .default)
                 try session.setActive(true)
             }
@@ -69,6 +85,8 @@ final class VoiceRecorder: @unchecked Sendable {
     /// Stops and forgets.
     @MainActor
     func stop() {
+        access?.cancel()
+        access = nil
         ended = nil
         closeMicrophone()
         lock.withLock { (sound, converter, loudness) = (Data(), nil, 0) }

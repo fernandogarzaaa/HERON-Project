@@ -123,7 +123,7 @@ final class PhoneModelTests: XCTestCase {
         func forget(_ computer: String) {}
     }
 
-    private func offlinePhone(_ vault: MemoryVault) -> PhoneModel {
+    private func offlinePhone(_ vault: MemoryVault, connect: @escaping @Sendable (Computer) -> any HeronLink = { _ in DemoLink() }) -> PhoneModel {
         let id = "pairing-\(UUID().uuidString)"
         let settings = UserDefaults(suiteName: id)!
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(id)
@@ -133,7 +133,7 @@ final class PhoneModelTests: XCTestCase {
         }
         let reach = PhoneReach(data: NoPhoneData(), places: PlaceJobs(), settings: settings)
         return PhoneModel(vault: vault, pushKeys: PairingKeys(), signer: OpenSigner(), settings: settings,
-                          outbox: Outbox(folder: folder), reach: reach, connect: { _ in DemoLink() })
+                          outbox: Outbox(folder: folder), reach: reach, connect: connect)
     }
 
     private func demo() async -> PhoneModel {
@@ -143,6 +143,218 @@ final class PhoneModelTests: XCTestCase {
         await until("connected") { model.status == .awake }
         return model
     }
+
+    @MainActor private final class ReadingLink: HeronLink {
+        var starting: (() -> Void)?
+        var reading: (() -> Void)?
+        var pages: [Data] = []
+        var stops = 0
+        var onStop: (() throws -> Void)?
+        var deleted: [String] = []
+
+        func deleteClone(_ id: String) async throws { deleted.append(id) }
+
+        func startClone(_ name: String, mine: Bool) async throws -> Reading {
+            starting?()
+            return Reading(id: "same", pages: ["first", "second"])
+        }
+
+        func read(_ reading: Reading, page: Int, sound: Data) async throws -> Voice? {
+            pages.append(sound)
+            self.reading?()
+            return page == 0 ? nil : Voice(engine: "pocket", id: reading.id, name: "Fixture", cloned: true)
+        }
+
+        func stopClone() async throws {
+            stops += 1
+            try onStop?()
+        }
+        func hello() async throws -> Hello { throw LinkError.unreachable }
+        func today() async throws -> Today { throw LinkError.unreachable }
+        func workers() async throws -> [Worker] { throw LinkError.unreachable }
+        func conversations() async throws -> [Conversation] { throw LinkError.unreachable }
+        func transcript(_ id: String) async throws -> Transcript { throw LinkError.unreachable }
+        func needs() async throws -> [Need] { throw LinkError.unreachable }
+        func answer(_ need: Need, allow: Bool) async throws { throw LinkError.unreachable }
+        func send(_ message: Outgoing) async throws -> String { throw LinkError.unreachable }
+        func stop(_ session: String) async throws { throw LinkError.unreachable }
+        func notify(at address: PushAddress?) async throws { throw LinkError.unreachable }
+        nonisolated func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error> { AsyncThrowingStream { $0.finish() } }
+    }
+
+    private func clonePhone() -> (PhoneModel, ReadingLink, ReadingLink) {
+        let first = ReadingLink(), second = ReadingLink()
+        let model = offlinePhone(MemoryVault([computer("one"), computer("two", "B")])) {
+            $0.id == "one" ? first : second
+        }
+        return (model, first, second)
+    }
+
+    func testDelayedVoiceActionsCannotMoveToAnotherComputerOrAReusedLink() async {
+        let (model, first, second) = clonePhone()
+        let original = model.linkSelection
+        let delayed = model.voiceAction(for: original) { await model.deleteClone("stale") }
+        model.choose("two")
+        await delayed.value
+        XCTAssertTrue(first.deleted.isEmpty)
+        XCTAssertTrue(second.deleted.isEmpty)
+        model.choose("one")
+        await model.voiceAction(for: original) { await model.deleteClone("stale") }.value
+        XCTAssertTrue(first.deleted.isEmpty)
+        await model.voiceAction(for: model.linkSelection) { await model.deleteClone("current") }.value
+        XCTAssertEqual(first.deleted, ["current"])
+    }
+
+    func testAnInterruptedVoiceCleanupWarnsOnlyTheOriginalSelection() async throws {
+        let (model, first, _) = clonePhone()
+        first.onStop = { throw LinkError.unreachable }
+        let initial = await model.startClone("Fixture", mine: true)
+        XCTAssertNotNil(initial)
+        model.stopClone()
+        await until("Stop attempted") { first.stops == 1 }
+        XCTAssertNotNil(model.problem)
+        model.problem = nil
+
+        let next = await model.startClone("Fixture", mine: true)
+        XCTAssertNotNil(next)
+        first.onStop = { [weak model] in
+            model?.choose("two")
+            model?.choose("one")
+            throw LinkError.unreachable
+        }
+        model.stopClone()
+        await until("Second stop attempted") { first.stops == 2 }
+        XCTAssertNil(model.problem)
+    }
+
+    func testCloneNeverSendsARecordingOrCancellationToTheNextComputer() async throws {
+        let (model, first, second) = clonePhone()
+        let result = await model.startClone("Fixture", mine: true)
+        let reading = try XCTUnwrap(result)
+        model.choose("two")
+        do {
+            _ = try await model.read(reading, page: 0, sound: Data([1]))
+            XCTFail("The old page should be rejected")
+        } catch is CancellationError {}
+        model.stopClone()
+        await until("Only the initiating computer receives a stop") { first.stops + second.stops > 0 }
+        XCTAssertEqual(first.stops, 1)
+        XCTAssertEqual(second.stops, 0)
+        XCTAssertTrue(first.pages.isEmpty && second.pages.isEmpty)
+    }
+
+    func testCloneCanReuseTheSameRemoteIDWithoutAcceptingTheOldRecording() async throws {
+        let (model, first, second) = clonePhone()
+        let start = await model.startClone("Fixture", mine: true)
+        let old = try XCTUnwrap(start)
+        model.choose("two")
+        let restart = await model.startClone("Another", mine: false)
+        let current = try XCTUnwrap(restart)
+        XCTAssertEqual(current.id, old.id)
+        do {
+            _ = try await model.read(old, page: 0, sound: Data([1]))
+            XCTFail("Matching remote IDs must not join two readings")
+        } catch is CancellationError {}
+        let waiting = try await model.read(current, page: 0, sound: Data([2]))
+        let made = try await model.read(current, page: 1, sound: Data([3]))
+        XCTAssertNil(waiting)
+        XCTAssertEqual(made?.name, "Fixture")
+        XCTAssertTrue(first.pages.isEmpty)
+        XCTAssertEqual(second.pages, [Data([2]), Data([3])])
+        do {
+            _ = try await model.read(current, page: 1, sound: Data([4]))
+            XCTFail("A finished reading must reject further recordings")
+        } catch is CancellationError {}
+        XCTAssertEqual(second.pages.count, 2)
+    }
+
+    func testCloneDiscardsAnAnswerAfterSwitchingAwayAndBack() async throws {
+        let (model, first, second) = clonePhone()
+        let start = await model.startClone("Fixture", mine: true)
+        let reading = try XCTUnwrap(start)
+        first.reading = { [weak model] in
+            model?.choose("two")
+            model?.choose("one")
+        }
+        do {
+            _ = try await model.read(reading, page: 1, sound: Data([5]))
+            XCTFail("The previous selection must not publish its voice")
+        } catch is CancellationError {}
+        XCTAssertEqual(first.pages, [Data([5])])
+        XCTAssertTrue(second.pages.isEmpty)
+        XCTAssertNil(model.problem)
+    }
+
+    func testCloneDiscardsALateStartWhenTheSameLinkIsReused() async {
+        let (model, first, second) = clonePhone()
+        first.starting = { [weak model] in
+            model?.choose("two")
+            model?.choose("one")
+        }
+        let result = await model.startClone("Fixture", mine: true)
+        XCTAssertNil(result)
+        await until("The late reading is released") { first.stops == 1 }
+        XCTAssertEqual(second.stops, 0)
+        XCTAssertNil(model.problem)
+    }
+
+    #if os(iOS)
+    func testClosingTheRecorderInvalidatesDelayedPermission() async throws {
+        let recorder = VoiceRecorder()
+        var decisions = [Bool]()
+        var permission: CheckedContinuation<Void, Never>?
+        recorder.requestAccess(using: {
+            await withCheckedContinuation { permission = $0 }
+        }) { result in
+            decisions.append((try? result.get()) != nil)
+        }
+        let pending = try XCTUnwrap(recorder.access)
+        await until("Waiting for microphone permission") { permission != nil }
+        recorder.stop()
+        permission?.resume()
+        await pending.value
+        XCTAssertTrue(decisions.isEmpty)
+        XCTAssertNil(recorder.access)
+
+        recorder.requestAccess(using: {}) { result in decisions.append((try? result.get()) != nil) }
+        let next = try XCTUnwrap(recorder.access)
+        await next.value
+        XCTAssertEqual(decisions, [true])
+        recorder.requestAccess(using: { throw LinkError.unreachable }) { result in
+            decisions.append((try? result.get()) != nil)
+        }
+        let denied = try XCTUnwrap(recorder.access)
+        await denied.value
+        XCTAssertEqual(decisions, [true, false])
+        XCTAssertNil(recorder.access)
+    }
+
+    func testPreviewNeverTakesOverAMinimizedCall() {
+        let (model, _, _) = clonePhone()
+        model.callBusy = { true }
+        for engine in [Voice.personal, "pocket"] {
+            let sample = VoiceSample()
+            let voice = Voice(engine: engine, id: "test", name: "Test")
+            sample.toggle(voice, model)
+            XCTAssertNil(sample.now)
+            XCTAssertFalse(sample.isLoading)
+            XCTAssertNotNil(model.problem)
+            sample.stop()
+            model.problem = nil
+        }
+    }
+
+    func testPersonalPreviewRequiresAudioBeforeSpeaking() async throws {
+        var spoken = 0
+        do {
+            try await VoiceSample.playPersonal(open: { throw LinkError.unreachable }, say: { spoken += 1 })
+            XCTFail("Opening the sound failed")
+        } catch LinkError.unreachable {}
+        XCTAssertEqual(spoken, 0)
+        try await VoiceSample.playPersonal(open: {}, say: { spoken += 1 })
+        XCTAssertEqual(spoken, 1)
+    }
+    #endif
 
     func testAComputerPairedAgainReplacesItselfAndAnotherIsAdded() throws {
         let vault = MemoryVault()
