@@ -217,12 +217,33 @@ pub trait Llm: Send + Sync {
     }
 }
 
+tokio::task_local! {
+    /// The answering `(provider, cli_version)` of the turn or call on this task.
+    static ANSWERED: std::sync::Mutex<Option<(String, String)>>;
+}
+
+/// Run `work` with its own answering identity, so overlapping turns cannot share one slot.
+pub async fn answering<F: std::future::Future>(work: F) -> F::Output {
+    if ANSWERED.try_with(|_| ()).is_ok() {
+        work.await
+    } else {
+        ANSWERED.scope(std::sync::Mutex::new(None), work).await
+    }
+}
+
+fn answered() -> Option<(String, String)> {
+    ANSWERED.try_with(|slot| slot.lock().unwrap_or_else(|e| e.into_inner()).clone()).ok().flatten()
+}
+
+fn note_answered(now: Option<(String, String)>) {
+    let _ = ANSWERED.try_with(|slot| *slot.lock().unwrap_or_else(|e| e.into_inner()) = now);
+}
+
 /// Lets the app replace the model client at runtime (e.g. after the user changes settings).
 pub struct SwappableLlm(
     std::sync::RwLock<std::sync::Arc<dyn Llm>>,
     std::sync::OnceLock<crate::store::Store>,
     std::sync::OnceLock<LiveSettings>,
-    std::sync::Mutex<Option<(String, String)>>,
 );
 
 /// The owner's settings as they are at any moment.
@@ -230,7 +251,7 @@ pub type LiveSettings = std::sync::Arc<std::sync::RwLock<std::sync::Arc<Config>>
 
 impl SwappableLlm {
     pub fn new(inner: std::sync::Arc<dyn Llm>) -> Self {
-        SwappableLlm(std::sync::RwLock::new(inner), std::sync::OnceLock::new(), std::sync::OnceLock::new(), std::sync::Mutex::new(None))
+        SwappableLlm(std::sync::RwLock::new(inner), std::sync::OnceLock::new(), std::sync::OnceLock::new())
     }
     /// Keep a record of every call (tokens per day and model) in this store.
     pub fn meter(&self, store: crate::store::Store) {
@@ -247,7 +268,6 @@ impl SwappableLlm {
     }
     pub fn swap(&self, inner: std::sync::Arc<dyn Llm>) {
         *self.0.write().unwrap() = inner;
-        *self.3.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
     fn current(&self) -> std::sync::Arc<dyn Llm> {
         self.0.read().unwrap().clone()
@@ -267,10 +287,13 @@ impl Llm for Alone<'_> {
 #[async_trait]
 impl Llm for SwappableLlm {
     async fn chat(&self, req: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
-        let (Some(store), Some(settings)) = (self.1.get(), self.2.get()) else { return self.chat_alone(req, on_delta).await };
-        let cfg = settings.read().unwrap().clone();
-        let chosen = standby::Chosen { id: crate::accounts::SETTINGS, cfg: &cfg, settings: &cfg, main: None, store };
-        standby::chat(&Alone(self), chosen, req, on_delta).await
+        answering(async {
+            let (Some(store), Some(settings)) = (self.1.get(), self.2.get()) else { return self.chat_alone(req, on_delta).await };
+            let cfg = settings.read().unwrap().clone();
+            let chosen = standby::Chosen { id: crate::accounts::SETTINGS, cfg: &cfg, settings: &cfg, main: None, store };
+            standby::chat(&Alone(self), chosen, req, on_delta).await
+        })
+        .await
     }
     async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
         // Embeddings send memory text to the provider: gated like chat.
@@ -283,7 +306,7 @@ impl Llm for SwappableLlm {
         self.current().requested_provider()
     }
     fn audit_identity(&self) -> (String, String) {
-        if let Some(answered) = self.3.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        if let Some(answered) = answered() {
             return answered;
         }
         standby::identity().filter(|_| self.2.get().is_some()).unwrap_or_else(|| self.current().audit_identity())
@@ -307,7 +330,7 @@ impl SwappableLlm {
         if let (Some(store), Some(model)) = (self.1.get(), &billed) {
             crate::spending::before(store, model)?;
         }
-        *self.3.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        note_answered(None);
         let (provider, cli_version) = current.audit_identity();
         let mut answered_by = provider.clone();
         let mut answered_cli = cli_version.clone();
@@ -364,9 +387,7 @@ impl SwappableLlm {
                 let _ = crate::spending::after(store, asked, &resp.model, &resp.usage);
             }
             crate::spend_guardrails::note_call(store, &answered_by, &resp.model, prompt, completion, "ok");
-            if answered_by != provider {
-                *self.3.lock().unwrap_or_else(|e| e.into_inner()) = Some((answered_by.clone(), answered_cli.clone()));
-            }
+            note_answered(Some((answered_by.clone(), answered_cli.clone())));
             let (provider, _) = (answered_by, ());
             if let Some(host) = provider.strip_prefix("http:").or_else(|| provider.strip_prefix("anthropic:")) {
                 let bytes = (rough_prompt.saturating_mul(4) + resp.message.text().len()) as i64;

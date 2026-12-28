@@ -52,6 +52,10 @@ fn ide_tree(root: &Path, since: i64) -> Result<Vec<SessionFile>> {
     Ok(out)
 }
 
+fn cell_text(row: &rusqlite::Row<'_>, i: usize) -> String {
+    row.get::<_, String>(i).or_else(|_| row.get::<_, i64>(i).map(|n| n.to_string())).unwrap_or_default()
+}
+
 fn search_db(path: &Path, since: i64) -> Result<Vec<SessionFile>> {
     let db = sqlite::open(path)?;
     if !super::sqlite::has_table(&db, "conversations") {
@@ -63,7 +67,7 @@ fn search_db(path: &Path, since: i64) -> Result<Vec<SessionFile>> {
     let mut out = vec![];
     let mut found = rows.query([])?;
     while let Some(row) = found.next()? {
-        let id: String = row.get(id_at).unwrap_or_default();
+        let id = cell_text(row, id_at);
         if id.is_empty() {
             continue;
         }
@@ -119,8 +123,9 @@ fn search_one(path: &Path, id: &str) -> Result<Option<Parsed>> {
     while let Some(row) = rows.next()? {
         let mut doc = serde_json::Map::new();
         for (i, col) in cols.iter().enumerate() {
-            if let Ok(v) = row.get::<_, String>(i) {
-                doc.insert(col.clone(), Value::String(v));
+            let text = cell_text(row, i);
+            if !text.is_empty() {
+                doc.insert(col.clone(), Value::String(text));
             }
         }
         let v = Value::Object(doc);

@@ -245,6 +245,16 @@ fn scorecards_count_uses_done_checks_and_undos() {
     assert!((card.done_check_pass_rate() - 0.5).abs() < f64::EPSILON);
 }
 
+#[test]
+fn an_idle_pass_reports_a_failed_session_ingest() {
+    let (_dir, store, mut cfg) = home();
+    cfg.inherit.enabled = true;
+    std::fs::write(cfg.home.join(crate::inherit::directive::OVERRIDE_FILE), "not toml [[[").unwrap();
+    let err = idle_pass(&store, &cfg).unwrap_err();
+    assert!(err.to_string().contains("session_sources.toml") || format!("{err:#}").contains("session_sources.toml"), "{err:#}");
+    assert!(store.kv_get(LAST_IDLE).is_none(), "a failed ingest must not count as a finished overnight pass");
+}
+
 #[tokio::test]
 async fn timeline_lists_memory_and_proposals() {
     let (_dir, store, cfg) = home();

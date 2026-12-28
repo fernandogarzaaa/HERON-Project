@@ -736,23 +736,26 @@ mod tests {
         let identity = format!("http:bot-failover-{}", uuid::Uuid::new_v4().simple());
         let primary = Arc::new(BusyThenOk { hits: AtomicUsize::new(0), identity: identity.clone() });
         let llm = live_client(&store, &cfg, primary.clone());
-        let resp = llm.chat(req(), &|_| {}).await.unwrap();
-        assert!(resp.message.text().contains("from fallback"), "{}", resp.message.text());
-        assert_eq!(primary.hits.load(Ordering::SeqCst), 1);
-        let report = crate::spend_guardrails::report(&store).unwrap();
-        assert!(report.utc.calls >= 1, "{report:?}");
-        let (provider, model): (String, String) = store
-            .with_conn(|conn| Ok(conn.query_row("SELECT provider, model FROM spend_events ORDER BY id DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?)))?))
-            .unwrap();
-        assert_eq!(provider, "http:127.0.0.1", "spend is credited to the provider that answered");
-        assert_eq!(model, "local-ok", "spend is credited to the model that answered");
-        let usage_model: String = store.with_conn(|conn| Ok(conn.query_row("SELECT model FROM usage ORDER BY day DESC LIMIT 1", [], |r| r.get(0))?)).unwrap();
-        assert_eq!(usage_model, "local-ok");
-        assert_eq!(llm.audit_identity(), ("http:127.0.0.1".into(), String::new()), "the activity identity names the provider that answered");
-        assert!(in_cooldown(&identity));
-        let again = llm.chat(req(), &|_| {}).await.unwrap();
-        assert!(again.message.text().contains("from fallback"));
-        assert_eq!(primary.hits.load(Ordering::SeqCst), 1, "cooldown skips the rate-limited primary");
+        crate::llm::answering(async {
+            let resp = llm.chat(req(), &|_| {}).await.unwrap();
+            assert!(resp.message.text().contains("from fallback"), "{}", resp.message.text());
+            assert_eq!(primary.hits.load(Ordering::SeqCst), 1);
+            let report = crate::spend_guardrails::report(&store).unwrap();
+            assert!(report.utc.calls >= 1, "{report:?}");
+            let (provider, model): (String, String) = store
+                .with_conn(|conn| Ok(conn.query_row("SELECT provider, model FROM spend_events ORDER BY id DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?)))?))
+                .unwrap();
+            assert_eq!(provider, "http:127.0.0.1", "spend is credited to the provider that answered");
+            assert_eq!(model, "local-ok", "spend is credited to the model that answered");
+            let usage_model: String = store.with_conn(|conn| Ok(conn.query_row("SELECT model FROM usage ORDER BY day DESC LIMIT 1", [], |r| r.get(0))?)).unwrap();
+            assert_eq!(usage_model, "local-ok");
+            assert_eq!(llm.audit_identity(), ("http:127.0.0.1".into(), String::new()), "the activity identity names the provider that answered");
+            assert!(in_cooldown(&identity));
+            let again = llm.chat(req(), &|_| {}).await.unwrap();
+            assert!(again.message.text().contains("from fallback"));
+            assert_eq!(primary.hits.load(Ordering::SeqCst), 1, "cooldown skips the rate-limited primary");
+        })
+        .await;
     }
 
     async fn counting_ok() -> (String, Arc<AtomicUsize>) {
@@ -946,17 +949,168 @@ mod tests {
         let identity = format!("http:remote-ollama-{}", uuid::Uuid::new_v4().simple());
         let primary = Arc::new(BusyThenOk { hits: AtomicUsize::new(0), identity });
         let llm = live_client(&store, &cfg, primary.clone());
-        let resp = llm.chat(req(), &|_| {}).await.unwrap();
-        super::test_hops::clear(&url);
-        assert!(resp.message.text().contains("from remote ollama"), "{}", resp.message.text());
+        crate::llm::answering(async {
+            let resp = llm.chat(req(), &|_| {}).await.unwrap();
+            super::test_hops::clear(&url);
+            assert!(resp.message.text().contains("from remote ollama"), "{}", resp.message.text());
+            assert_eq!(hop.hits.load(Ordering::SeqCst), 1);
+            assert_eq!(llm.audit_identity(), (format!("http:{host}"), "cli-remote".into()));
+            let (provider, cost): (String, f64) = store
+                .with_conn(|conn| Ok(conn.query_row("SELECT provider, estimated_cost_usd FROM spend_events ORDER BY id DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?)))?))
+                .unwrap();
+            assert_eq!(provider, format!("http:{host}"));
+            assert!(cost > 0.0, "a remote ollama hop is priced, not treated as local: {cost}");
+            let logged: String = store.with_conn(|conn| Ok(conn.query_row("SELECT host FROM egress_log WHERE surface='model' ORDER BY id DESC LIMIT 1", [], |r| r.get(0))?)).unwrap();
+            assert_eq!(logged, host);
+        })
+        .await;
+    }
+
+    struct SplitPrimary {
+        barrier: Arc<tokio::sync::Barrier>,
+        identity: String,
+        hits: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl Llm for SplitPrimary {
+        async fn chat(&self, req: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
+            self.hits.fetch_add(1, Ordering::SeqCst);
+            self.barrier.wait().await;
+            let text = req.messages.last().map(|m| m.text()).unwrap_or_default();
+            if text.contains("failover") {
+                bail!("[bot] 429 Too Many Requests from https://api.example: rate limited");
+            }
+            on_delta("from primary");
+            Ok(ChatResponse {
+                message: Message::assistant("from primary"),
+                usage: Usage { prompt_tokens: 4, completion_tokens: 2, ..Default::default() },
+                model: "primary-ok".into(),
+            })
+        }
+        fn audit_identity(&self) -> (String, String) {
+            (self.identity.clone(), "cli-primary".into())
+        }
+    }
+
+    #[tokio::test]
+    async fn overlapping_turns_keep_their_own_answering_provider_and_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::config::Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        let store = Store::in_memory().unwrap();
+        crate::risk_notice::accept_current(&store).unwrap();
+        let fallback_host = format!("fallback-{}.example", uuid::Uuid::new_v4().simple());
+        let fallback_url = format!("https://{fallback_host}/v1");
+        let hop = Arc::new(RemoteHop { hits: AtomicUsize::new(0), identity: format!("http:{fallback_host}"), cli_version: "cli-fallback".into() });
+        super::test_hops::set(&fallback_url, hop.clone());
+        save_config(
+            &store,
+            FailoverConfig {
+                enabled: true,
+                chain: vec![FallbackTarget { provider: "http".into(), model: "remote-ollama".into(), base_url: fallback_url.clone() }],
+                max_attempts: 3,
+                cooldown_secs: 30,
+            },
+        )
+        .unwrap();
+        let primary_host = format!("primary-{}.example", uuid::Uuid::new_v4().simple());
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let primary = Arc::new(SplitPrimary { barrier: barrier.clone(), identity: format!("http:{primary_host}"), hits: AtomicUsize::new(0) });
+        let llm = Arc::new(live_client(&store, &cfg, primary.clone()));
+
+        let failover_turn = {
+            let llm = llm.clone();
+            let store = store.clone();
+            let workspace = dir.path().to_path_buf();
+            async move {
+                crate::spending::as_bot("bot-failover".into(), crate::spend_guardrails::as_routine("routine-failover".into(), crate::llm::standby::run(crate::llm::standby::Rule { attended: true, ..Default::default() }, async move {
+                    let frame = crate::agent::RunFrame::new("turn:failover".into(), workspace, store.clone(), Arc::new(|_| {}));
+                    crate::agent::in_run(frame, async move {
+                        let span = crate::trace::begin_routed_model(&store, "s-failover", "asked", &llm.requested_provider(), Some("overlap"), false);
+                        let req = ChatRequest { messages: vec![Message::user("please failover")], ..Default::default() };
+                        let resp = llm.chat(req, &|_| {}).await.unwrap();
+                        let (provider, cli_version) = llm.audit_identity();
+                        if let Some(span) = span {
+                            crate::trace::finish_model(&store, &span, true, &resp.usage, 1, None, Some((&resp.model, &provider)));
+                        }
+                        store.audit_row(&crate::store::AuditRow { session_id: "s-failover", tool: "chat", args: "failover", decision: "ok", result: resp.message.text(), provider: &provider, cli_version: &cli_version, tainted: false });
+                        (resp, provider, cli_version)
+                    })
+                    .await
+                })))
+                .await
+            }
+        };
+        let primary_turn = {
+            let llm = llm.clone();
+            let store = store.clone();
+            let workspace = dir.path().to_path_buf();
+            async move {
+                crate::spending::as_bot("bot-primary".into(), crate::spend_guardrails::as_routine("routine-primary".into(), crate::llm::standby::run(crate::llm::standby::Rule { attended: true, ..Default::default() }, async move {
+                    let frame = crate::agent::RunFrame::new("turn:primary".into(), workspace, store.clone(), Arc::new(|_| {}));
+                    crate::agent::in_run(frame, async move {
+                        let span = crate::trace::begin_routed_model(&store, "s-primary", "asked", &llm.requested_provider(), Some("overlap"), false);
+                        let req = ChatRequest { messages: vec![Message::user("please stay")], ..Default::default() };
+                        let resp = llm.chat(req, &|_| {}).await.unwrap();
+                        let (provider, cli_version) = llm.audit_identity();
+                        if let Some(span) = span {
+                            crate::trace::finish_model(&store, &span, true, &resp.usage, 1, None, Some((&resp.model, &provider)));
+                        }
+                        store.audit_row(&crate::store::AuditRow { session_id: "s-primary", tool: "chat", args: "primary", decision: "ok", result: resp.message.text(), provider: &provider, cli_version: &cli_version, tainted: false });
+                        (resp, provider, cli_version)
+                    })
+                    .await
+                })))
+                .await
+            }
+        };
+
+        let (failover, primary_ok) = tokio::join!(failover_turn, primary_turn);
+        super::test_hops::clear(&fallback_url);
+        assert!(failover.0.message.text().contains("from remote ollama"), "{}", failover.0.message.text());
+        assert!(primary_ok.0.message.text().contains("from primary"), "{}", primary_ok.0.message.text());
+        assert_eq!(failover.1, format!("http:{fallback_host}"));
+        assert_eq!(failover.2, "cli-fallback");
+        assert_eq!(primary_ok.1, format!("http:{primary_host}"));
+        assert_eq!(primary_ok.2, "cli-primary");
+        assert_eq!(primary.hits.load(Ordering::SeqCst), 2);
         assert_eq!(hop.hits.load(Ordering::SeqCst), 1);
-        assert_eq!(llm.audit_identity(), (format!("http:{host}"), "cli-remote".into()));
-        let (provider, cost): (String, f64) = store
-            .with_conn(|conn| Ok(conn.query_row("SELECT provider, estimated_cost_usd FROM spend_events ORDER BY id DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?)))?))
+
+        let audits = store.audit_log(10).unwrap();
+        let failover_audit = audits.iter().find(|row| row.session_id == "s-failover").expect("failover activity");
+        let primary_audit = audits.iter().find(|row| row.session_id == "s-primary").expect("primary activity");
+        assert_eq!(failover_audit.provider, format!("http:{fallback_host}"));
+        assert_eq!(failover_audit.cli_version, "cli-fallback");
+        assert_eq!(primary_audit.provider, format!("http:{primary_host}"));
+        assert_eq!(primary_audit.cli_version, "cli-primary");
+
+        let failover_trace = crate::trace::get(&store, "turn:failover").unwrap().unwrap();
+        let primary_trace = crate::trace::get(&store, "turn:primary").unwrap().unwrap();
+        let failover_step = failover_trace.steps.iter().find(|s| s.kind == "llm_response").expect("failover trace");
+        let primary_step = primary_trace.steps.iter().find(|s| s.kind == "llm_response").expect("primary trace");
+        assert_eq!(failover_step.provider.as_deref(), Some(format!("http:{fallback_host}").as_str()));
+        assert_eq!(failover_step.model.as_deref(), Some("remote-ollama"));
+        assert_eq!(primary_step.provider.as_deref(), Some(format!("http:{primary_host}").as_str()));
+        assert_eq!(primary_step.model.as_deref(), Some("primary-ok"));
+
+        let spend: Vec<(String, String, String, Option<String>)> = store
+            .with_conn(|conn| {
+                let mut st = conn.prepare("SELECT bot_id, provider, model, routine_id FROM spend_events ORDER BY id")?;
+                let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+                Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+            })
             .unwrap();
-        assert_eq!(provider, format!("http:{host}"));
-        assert!(cost > 0.0, "a remote ollama hop is priced, not treated as local: {cost}");
-        let logged: String = store.with_conn(|conn| Ok(conn.query_row("SELECT host FROM egress_log WHERE surface='model' ORDER BY id DESC LIMIT 1", [], |r| r.get(0))?)).unwrap();
-        assert_eq!(logged, host);
+        assert!(spend.iter().any(|(bot, provider, model, routine)| bot == "bot-failover" && provider == &format!("http:{fallback_host}") && model == "remote-ollama" && routine.as_deref() == Some("routine-failover")), "{spend:?}");
+        assert!(spend.iter().any(|(bot, provider, model, routine)| bot == "bot-primary" && provider == &format!("http:{primary_host}") && model == "primary-ok" && routine.as_deref() == Some("routine-primary")), "{spend:?}");
+
+        let egress: Vec<String> = store.with_conn(|conn| {
+            let mut st = conn.prepare("SELECT host FROM egress_log WHERE surface='model' ORDER BY id")?;
+            let rows = st.query_map([], |r| r.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        }).unwrap();
+        assert!(egress.iter().any(|host| host == &fallback_host), "{egress:?}");
+        assert!(egress.iter().any(|host| host == &primary_host), "{egress:?}");
+        assert_eq!(llm.audit_identity(), (format!("http:{primary_host}"), "cli-primary".into()), "outside a turn the client reports its own identity");
     }
 }

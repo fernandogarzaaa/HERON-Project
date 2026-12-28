@@ -80,7 +80,7 @@ tokio::task_local! {
 /// Do `work` under `rule`. Boxed at once and no `async fn`: a turn is a large future, and every layer
 /// that holds it by value would take its size on the stack again.
 pub fn run<F: Future>(rule: Rule, work: F) -> impl Future<Output = F::Output> {
-    RUN.scope(Run { rule, acting: Mutex::new(None), shared: Mutex::default() }, Box::pin(work))
+    RUN.scope(Run { rule, acting: Mutex::new(None), shared: Mutex::default() }, Box::pin(super::answering(work)))
 }
 
 /// Do a turn's work under the rule around it, or as unattended work when there is none.

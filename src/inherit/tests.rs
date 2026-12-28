@@ -835,3 +835,18 @@ fn muse_index_walk_stops_at_the_depth_cap() {
     std::fs::write(deep.join("deep-1/session.jsonl"), "{}\n").unwrap();
     assert!(list(&cfg).unwrap().iter().all(|f| f.key != "muse-index:deep-1" && f.key != "muse:deep-1"));
 }
+
+#[test]
+fn a_cursor_search_database_lists_integer_conversation_ids() {
+    let (dir, cfg) = setup();
+    let db_path = dir.path().join("cursor-ide/globalStorage/conversation-search.db");
+    std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+    let db = rusqlite::Connection::open(&db_path).unwrap();
+    db.execute_batch("CREATE TABLE conversations (id INTEGER PRIMARY KEY, title TEXT);").unwrap();
+    db.execute("INSERT INTO conversations VALUES (42, 'cart page')", []).unwrap();
+    drop(db);
+    let found = list(&cfg).unwrap();
+    assert!(found.iter().any(|f| f.key == "cursor-ide:42"), "{found:?}");
+    let detail = find(&cfg, "cursor-ide:42").unwrap().unwrap();
+    assert_eq!(detail.parsed.title, "cart page");
+}
