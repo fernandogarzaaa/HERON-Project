@@ -1372,6 +1372,8 @@ mod tests {
 /// Upgrades, copies and restores, tried against a database built exactly as Heron 0.1.0 built it.
 #[cfg(test)]
 pub(crate) mod upgrade_tests {
+    mod v0_4_1;
+
     use super::*;
 
     const RELEASED: &str = include_str!("../../tests/fixtures/schema-v0.1.0.sql");

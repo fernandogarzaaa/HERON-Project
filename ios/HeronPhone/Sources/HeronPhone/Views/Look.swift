@@ -43,8 +43,8 @@ enum AppName {
 
 /// The pages Apple wants within reach in the app.
 enum Web {
-    static let privacy = URL(string: "https://fernandogarzaaa.github.io/HERON-Project/privacy.html")!
-    static let help = URL(string: "https://fernandogarzaaa.github.io/HERON-Project/support.html")!
+    static let privacy = URL(string: "https://fernandogarzaaa.github.io/HERON-Project/#privacy")!
+    static let help = URL(string: "https://fernandogarzaaa.github.io/HERON-Project/#contact")!
 }
 
 /// An agent's face, as a still picture.

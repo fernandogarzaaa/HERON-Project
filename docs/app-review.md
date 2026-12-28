@@ -5,6 +5,8 @@ stops while a box below is empty. Tick a box only for the build being sent, and 
 The rules are [Apple's guidelines](https://developer.apple.com/app-store/review/guidelines/), read as of
 October 16, 2026. Read them again when that date on Apple's page changes.
 
+AI use runs on your own provider account. No credits are included.
+
 ## For people to check
 
 - [ ] 2.1 The build ran on a real iPhone: pairing, a job, a call, a real notification, a yes with Face ID.
@@ -18,6 +20,7 @@ October 16, 2026. Read them again when that date on Apple's page changes.
 - [ ] 2.3 Heron is free on the Mac and the iPhone. The price is set to free, and no text, picture or linked page names a price.
 - [ ] 2.3 The description says that AI use runs on the user's own account with a provider and that no AI credits are included.
 - [ ] 2.3 A Mac version that can pair with the iPhone is public. Without it, nobody who gets the app can use more than the demo.
+- [ ] 5.1.1(i) The iPhone privacy and support pages have separate approval. Both are published and the links in pairing and Settings open the approved iPhone pages. The preview links to the general site do not meet this check.
 - [ ] 5.1.1 The privacy answers in App Store Connect match PrivacyInfo.xcprivacy and docs/privacy.html.
 - [ ] 2.3.6 The age questions are answered as below, and the age is set to 16+ or higher.
 - [ ] 5.2.1 A lawyer has looked at the name, or its owner accepts the risk.

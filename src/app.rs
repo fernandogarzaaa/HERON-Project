@@ -592,6 +592,7 @@ struct CurrentState {
     ceilings: Vec<(String, String)>,
     /// The schedules enabled now.
     enabled_jobs: Vec<JobKey>,
+    spending: Vec<(String, String, i64, i64)>,
 }
 
 /// [`CurrentState`] of the database at `path`, read as [`peek_permissions`] reads; empty when there
@@ -605,7 +606,17 @@ fn peek_current(path: &std::path::Path) -> Result<CurrentState> {
     let has_ceilings = Store::peek(path, |c| c.prepare("SELECT 1 FROM sqlite_master WHERE name='channel_settings'")?.exists([]))?.unwrap_or(false);
     let ceilings = if has_ceilings { pairs("SELECT channel, ceiling FROM channel_settings")?.unwrap_or_default() } else { vec![] };
     let enabled_jobs = Store::peek(path, |c| job_keys(c, true))?.unwrap_or_default().into_iter().map(|(_, key)| key).collect();
-    Ok(CurrentState { permissions, kept_kv, servers_off, ceilings, enabled_jobs })
+    let spending = Store::peek(path, |c| {
+        let version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version < 17 {
+            return Ok(Vec::new());
+        }
+        let month = chrono::Local::now().format("%Y-%m-01").to_string();
+        let mut stmt = c.prepare("SELECT day, bot, micros, unpriced FROM spending WHERE day >= ?")?;
+        let rows = stmt.query_map([month], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+    }).context("could not read the spending already counted toward current limits")?.unwrap_or_default();
+    Ok(CurrentState { permissions, kept_kv, servers_off, ceilings, enabled_jobs, spending })
 }
 
 /// What a test runs on a restore's working copy (see [`RestoreHooks::after_write`]).
@@ -780,6 +791,15 @@ fn write_current_into(work: &std::path::Path, current: &CurrentState, allow: &st
     // A server disconnected now or in the copy stays off.
     for (k, v) in &current.servers_off {
         set(k, v)?;
+    }
+    for (day, bot, micros, unpriced) in &current.spending {
+        tx.execute(
+            "INSERT INTO spending(day, bot, micros, unpriced) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(day, bot) DO UPDATE SET
+                 micros = MAX(spending.micros, excluded.micros),
+                 unpriced = MAX(spending.unpriced, excluded.unpriced)",
+            rusqlite::params![day, bot, micros, unpriced],
+        )?;
     }
     // Each channel gets the lower ceiling of the two. One that was never set counts as the usual one.
     for channel in crate::permissions::CHANNELS {
