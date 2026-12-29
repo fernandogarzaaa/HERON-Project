@@ -193,8 +193,9 @@ impl Need {
         Ok(())
     }
 
-    fn daily(&self, tx: &Transaction<'_>, start: i64, bot: Option<&str>, cap: &SoftCap) -> Result<()> {
-        if cap.usd.is_none() && cap.tokens.is_none() {
+    fn daily(&self, tx: &Transaction<'_>, start: i64, bot: Option<&str>, cap: &SoftCap, check_dollars: bool) -> Result<()> {
+        let usd = cap.usd.filter(|_| check_dollars);
+        if usd.is_none() && cap.tokens.is_none() {
             return Ok(());
         }
         let (spent, tokens, unknown): (f64, i64, i64) = tx.query_row(
@@ -202,7 +203,7 @@ impl Need {
                     COUNT(CASE WHEN status='unpriced' THEN 1 END)
              FROM spend_events WHERE ts>=?1 AND ts<?2 AND (?3 IS NULL OR bot_id=?3)",
             params![start, start + 86_400, bot], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
-        if let Some(limit) = cap.usd {
+        if let Some(limit) = usd {
             ensure!(unknown == 0 && spent >= 0.0 && spent < limit && spent + self.micros as f64 / 1e6 <= limit,
                 "Check the daily spending cap and any unpriced requests.");
         }
@@ -229,10 +230,12 @@ fn allowance(tx: &Transaction<'_>, cfg: &Config, requests: &[(&Quote, u64)]) -> 
     let limits: spending::Limits = serde_json::from_str(&raw("spending_limits")?)?;
     let daily: GuardrailConfig = serde_json::from_str(&raw(spend_guardrails::CONFIG)?)?;
     let mut total = Need::default();
+    let mut check_dollars = false;
     let mut bots = BTreeMap::<&str, Need>::new();
     for &(quote, count) in requests {
         if count > 0 {
             if quote.trial.is_none() || quote.is_billable_trial() {
+                check_dollars = true;
                 let model = quote.model.trim();
                 let key = if quote.trial.is_some() { spending::routes::expected(&quote.provider, model) } else { model };
                 let prices: BTreeMap<String, Price> = serde_json::from_str(&raw(spending::PRICES)?)?;
@@ -245,13 +248,17 @@ fn allowance(tx: &Transaction<'_>, cfg: &Config, requests: &[(&Quote, u64)]) -> 
             bots.entry(quote.bot()).or_default().add(quote, count);
         }
     }
-    total.dollars(tx, &day, None, limits.day)?;
-    total.dollars(tx, &month, None, limits.month)?;
-    total.daily(tx, utc, None, &daily.global)?;
+    if check_dollars {
+        total.dollars(tx, &day, None, limits.day)?;
+        total.dollars(tx, &month, None, limits.month)?;
+    }
+    total.daily(tx, utc, None, &daily.global, check_dollars)?;
     for (bot, need) in bots {
-        need.dollars(tx, &month, Some(bot), limits.bots.get(bot).copied())?;
+        if check_dollars {
+            need.dollars(tx, &month, Some(bot), limits.bots.get(bot).copied())?;
+        }
         if let Some(cap) = daily.bots.get(bot) {
-            need.daily(tx, utc, Some(bot), cap)?;
+            need.daily(tx, utc, Some(bot), cap, check_dollars)?;
         }
     }
     for (from, limit) in [(&day, cfg.agent.daily_token_limit), (&month, cfg.agent.monthly_token_limit)] {

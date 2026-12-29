@@ -430,6 +430,17 @@ pub(crate) fn record_model_egress(store: &crate::store::Store, provider: &str, r
     }
 }
 
+tokio::task_local! {
+    static CONFIRMED_EMPTY: std::cell::Cell<bool>;
+}
+
+pub(crate) async fn watch_comparison<F: std::future::Future>(call: F) -> (F::Output, bool, bool) {
+    CONFIRMED_EMPTY.scope(Default::default(), async {
+        let (result, truncated) = cut::watch(call).await;
+        (result, truncated, CONFIRMED_EMPTY.with(std::cell::Cell::get))
+    }).await
+}
+
 pub(crate) fn comparison_client(cfg: &Config, approved: Option<&str>) -> Result<std::sync::Arc<dyn Llm>> {
     let usage = retry::ModelUse::Comparison;
     if !matches!(cfg.llm.provider.trim(), "" | "http" | "anthropic") || is_demo(cfg)

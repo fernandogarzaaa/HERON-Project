@@ -168,6 +168,9 @@ impl HttpLlm {
         }
         if plain_json {
             let v: Value = serde_json::from_slice(&buf).map_err(|e| CallError::retryable(format!("unreadable reply from model: {e}")))?;
+            if acc.comparison && (v["choices"][0]["message"]["role"] != "assistant" || v["object"] == "chat.completion.chunk") {
+                acc.uncertain_zero = true;
+            }
             acc.feed_value(&v, on_delta).map_err(|e| CallError::fatal(e.to_string(), 0))?;
         } else if !buf.is_empty() {
             let line = String::from_utf8_lossy(&buf).to_string();
@@ -186,6 +189,11 @@ impl HttpLlm {
             return Err(CallError::fatal("the model's reply was cut off before it finished".into(), 0));
         }
         self.use_for.check_usage(acc.complete_usage())?;
+        if acc.comparison && acc.usage.completion_tokens == 0 && acc.explicit_stop && (plain_json || acc.stream_end)
+            && acc.is_empty() && !acc.thought() && !acc.uncertain_zero
+        {
+            let _ = super::CONFIRMED_EMPTY.try_with(|flag| flag.set(true));
+        }
         Ok(())
     }
 }
@@ -197,6 +205,8 @@ pub struct StreamAccumulator {
     have_input: bool,
     have_output: bool,
     comparison: bool,
+    stream_end: bool,
+    uncertain_zero: bool,
     content: String,
     calls: Vec<ToolCall>,
     /// Gemini's signature for the call at each position.
@@ -211,6 +221,63 @@ pub struct StreamAccumulator {
 }
 
 impl StreamAccumulator {
+    fn consistent_with_empty(&self, v: &Value) -> bool {
+        if self.stream_end || self.have_output {
+            return false;
+        }
+        let Some(choices) = v["choices"].as_array() else { return false };
+        let usage = &v["usage"];
+        if !usage.is_null() {
+            if usage.get("output_tokens").is_some_and(|n| n.as_u64() != Some(0))
+                || usage.get("input_tokens").is_some_and(|n| n != &usage["prompt_tokens"]) {
+                return false;
+            }
+            let Some(input) = usage["prompt_tokens"].as_u64() else { return false };
+            if usage["completion_tokens"].as_u64() != Some(0)
+                || usage.get("total_tokens").is_some_and(|n| n.as_u64() != Some(input)) {
+                return false;
+            }
+            let prompt = &usage["prompt_tokens_details"];
+            let other = &usage["input_tokens_details"];
+            if [prompt, other].iter().any(|d| !d.is_null() && !d.is_object()) {
+                return false;
+            }
+            let mut remaining = input;
+            for key in ["cached_tokens", "cache_write_tokens"] {
+                let Some(count) = prompt.get(key).map_or(Some(0), Value::as_u64) else { return false };
+                if other.get(key).is_some_and(|n| n.as_u64() != Some(count)) || count > remaining {
+                    return false;
+                }
+                remaining -= count;
+            }
+            for key in ["completion_tokens_details", "output_tokens_details"] {
+                let details = &usage[key];
+                if !details.is_null() && !details.as_object().is_some_and(|d| d.values().all(|n| n.as_u64() == Some(0))) {
+                    return false;
+                }
+            }
+        }
+        let [choice] = choices.as_slice() else {
+            return choices.is_empty() && self.explicit_stop && !usage.is_null();
+        };
+        let reason = &choice["finish_reason"];
+        if self.explicit_stop || (reason != "stop" && (!reason.is_null() || !usage.is_null())) {
+            return false;
+        }
+        let part = match (choice.get("message"), choice.get("delta")) {
+            (Some(part), None) | (None, Some(part)) => part,
+            _ => return false,
+        };
+        part.as_object().is_some_and(|fields| fields.iter().all(|(key, value)| {
+            match key.as_str() {
+                "role" => value == "assistant",
+                "content" => value.is_null() || value == "",
+                "tool_calls" | "annotations" => value.is_null() || value.as_array().is_some_and(Vec::is_empty),
+                _ => value.is_null(),
+            }
+        }))
+    }
+
     pub fn is_empty(&self) -> bool {
         !self.saw_any
     }
@@ -227,6 +294,8 @@ impl StreamAccumulator {
         let Some(data) = line.strip_prefix("data:") else { return Ok(()) };
         let data = data.trim();
         if data == "[DONE]" {
+            self.uncertain_zero |= self.stream_end;
+            self.stream_end = true;
             self.done = true;
         }
         if data.is_empty() || data == "[DONE]" {
@@ -234,7 +303,10 @@ impl StreamAccumulator {
         }
         match serde_json::from_str::<Value>(data) {
             Ok(v) => self.feed_value(&v, on_delta),
-            Err(_) => Ok(()), // tolerate keep-alives / provider comments
+            Err(_) => {
+                self.uncertain_zero = true;
+                Ok(())
+            } // tolerate keep-alives / provider comments
         }
     }
 
@@ -254,6 +326,9 @@ impl StreamAccumulator {
         }
         let choice = v.get("choices").and_then(|c| c.get(0));
         let mut usage = v.get("usage").filter(|u| u.is_object());
+        if self.comparison && !self.consistent_with_empty(v) {
+            self.uncertain_zero = true;
+        }
         let terminal = choice.is_some_and(|c| c["finish_reason"].is_string() || c["message"].is_object());
         let trailing_usage = choice.is_none() && (self.saw_any || self.explicit_stop);
         if choice.is_some() && !terminal {

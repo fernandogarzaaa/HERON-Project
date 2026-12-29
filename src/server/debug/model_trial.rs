@@ -447,7 +447,7 @@ async fn observe(
         let rough_prompt = request.estimated_prompt_tokens();
         let discard = |_: &str| {};
         let call = llm::standby::as_chosen(inner.chat(request, &discard));
-        let (answer, truncated) = llm::cut::watch(call).await;
+        let (answer, truncated, confirmed_empty) = llm::watch_comparison(call).await;
         let latency_ms = Some(started.elapsed().as_millis());
         let missing = |detail| Observation { latency_ms, ..Observation::missing(detail) };
         let Ok(reply) = answer else {
@@ -471,7 +471,7 @@ async fn observe(
         if !exact {
             return missing(if unknown { "The provider did not confirm the model." } else { "The response used a different model." });
         }
-        if reply.usage.prompt_tokens == 0 || reply.usage.completion_tokens == 0 {
+        if reply.usage.prompt_tokens == 0 || (reply.usage.completion_tokens == 0 && (!confirmed_empty || truncated)) {
             return missing("Missing token counts. Check the provider bill. The estimate stays reserved.");
         }
         let cost = store.with_conn(|db| {
@@ -825,11 +825,141 @@ mod tests {
 
         let mut differences = Vec::new();
         for provider in ["http", "anthropic"] {
-            for mode in ["length", "empty", "partial", "different", "no-stop"] {
+            for mode in [
+                "length", "empty", "partial", "different", "no-stop",
+                "zero", "zero-plain", "zero-partial", "zero-no-stop", "zero-no-end", "zero-earlier",
+                "zero-reasoning", "zero-content", "zero-unknown", "zero-mismatch", "zero-conflict", "zero-duplicate",
+                "zero-alias", "zero-cache", "zero-plain-chunk", "zero-empty-detail",
+                "zero-plain-role", "zero-plain-malformed", "zero-plain-text",
+                "zero-detail-agrees", "zero-detail-subset", "zero-output-detail", "zero-cache-detail", "zero-cache-overflow", "zero-cache-only",
+            ] {
                 let model = if mode == "different" { "trial-next" } else { "trial-old" };
                 let complete = mode != "partial";
                 let empty = mode == "empty";
-                let (path, frames) = if provider == "http" {
+                let (path, frames) = if mode.starts_with("zero") {
+                    let id = if mode == "zero-mismatch" { "trial-next" } else { model };
+                    let stop = |normal| match mode {
+                        "zero-no-stop" => Value::Null,
+                        "zero-unknown" => json!("unknown"),
+                        _ => json!(normal),
+                    };
+                    if provider == "http" {
+                        let reason = stop("stop");
+                        let mut usage = json!({"prompt_tokens":7});
+                        if mode != "zero-partial" { usage["completion_tokens"] = json!(0); }
+                        if mode == "zero-conflict" { usage["total_tokens"] = json!(9); }
+                        if mode == "zero-alias" { usage["output_tokens"] = json!(12); }
+                        match mode {
+                            "zero-cache" => usage["prompt_tokens_details"] = json!({"cached_tokens":"missing"}),
+                            "zero-detail-subset" => usage["output_tokens_details"] = json!({"reasoning_tokens":0}),
+                            "zero-output-detail" => usage["output_tokens_details"] = json!({"reasoning_tokens":12}),
+                            "zero-cache-detail" => {
+                                usage["prompt_tokens_details"] = json!({"cached_tokens":1});
+                                usage["input_tokens_details"] = json!({"cached_tokens":3});
+                            }
+                            "zero-cache-only" => usage["input_tokens_details"] = json!({"cache_write_tokens":4}),
+                            "zero-cache-overflow" => {
+                                usage["prompt_tokens_details"] = json!({"cached_tokens":u64::MAX,"cache_write_tokens":1});
+                            }
+                            "zero-detail-agrees" => {
+                                usage["prompt_tokens_details"] = json!({"cached_tokens":0});
+                                usage["input_tokens_details"] = json!({"cached_tokens":0});
+                                usage["output_tokens_details"] = json!({"reasoning_tokens":0});
+                            }
+                            _ => {}
+                        }
+                        let frames = if mode == "zero-plain-chunk" {
+                            vec![json!({"model":id, "object":"chat.completion.chunk",
+                                "choices":[{"delta":{},"finish_reason":reason}],"usage":usage})]
+                        } else if mode == "zero-empty-detail" {
+                            vec![json!({"model":id,"choices":[{"message":{"role":"assistant","content":"","annotations":[]},
+                                "finish_reason":reason}],"usage":usage})]
+                        } else if mode.starts_with("zero-plain") {
+                            let mut message = json!({"role":"assistant","content":""});
+                            match mode {
+                                "zero-plain-role" => message["role"] = json!("user"),
+                                "zero-plain-malformed" => message["content"] = json!(17),
+                                "zero-plain-text" => message["content"] = Value::Null,
+                                _ => {}
+                            }
+                            vec![json!({"model":id,"choices":[{"message":message,"finish_reason":reason}],"usage":usage})]
+                        } else {
+                            let mut first = json!({"model":id,"choices":[{"delta":{"role":"assistant"}}]});
+                            match mode {
+                                "zero-earlier" => first["usage"] = json!({"prompt_tokens":7,"completion_tokens":1}),
+                                "zero-reasoning" => first["choices"][0]["delta"]["reasoning_content"] = json!("private thought"),
+                                "zero-content" => first["choices"][0]["delta"]["content"] = json!("answer"),
+                                _ => {}
+                            }
+                            let last = json!({"choices":[],"usage":usage});
+                            let mut frames = vec![first, json!({"choices":[{"delta":{},"finish_reason":reason}]}), last.clone()];
+                            if mode == "zero-duplicate" { frames.push(last); }
+                            frames
+                        };
+                        ("/v1/chat/completions", frames)
+                    } else {
+                        let reason = stop("end_turn");
+                        let frames = if mode == "zero-plain-chunk" {
+                            vec![json!({"type":"message_delta","model":id,"delta":{"stop_reason":reason},
+                                "usage":{"input_tokens":7,"output_tokens":0}})]
+                        } else if mode.starts_with("zero-plain") {
+                            let role = if mode == "zero-plain-role" { "user" } else { "assistant" };
+                            let content = match mode {
+                                "zero-plain-malformed" => json!([{"type":"text","text":17}]),
+                                "zero-plain-text" => json!([{"type":"text","text":""}]),
+                                _ => json!([]),
+                            };
+                            vec![json!({"type":"message","model":id,"role":role,"content":content,
+                                "stop_reason":reason,"usage":{"input_tokens":7,"output_tokens":0}})]
+                        } else {
+                            let mut frames = vec![json!({"type":"message_start","message":{"model":id,
+                                "usage":{"input_tokens":7,"output_tokens":u64::from(mode == "zero-earlier")}}})];
+                            match mode {
+                                "zero-cache" => frames[0]["message"]["usage"]["cache_read_input_tokens"] = json!(100),
+                                "zero-detail-subset" => frames[0]["usage"] = json!({"output_tokens":0}),
+                                "zero-output-detail" => frames[0]["usage"] = json!({"output_tokens":12}),
+                                "zero-cache-detail" => {
+                                    let usage = &mut frames[0]["message"]["usage"];
+                                    usage["cache_creation_input_tokens"] = json!(0);
+                                    usage["cache_creation"] = json!({"ephemeral_5m_input_tokens":1,"ephemeral_1h_input_tokens":4});
+                                }
+                                "zero-cache-only" => frames[0]["usage"] = json!({"cache_read_input_tokens":3}),
+                                "zero-cache-overflow" => {
+                                    frames[0]["message"]["usage"]["cache_creation"] =
+                                        json!({"ephemeral_5m_input_tokens":u64::MAX,"ephemeral_1h_input_tokens":1});
+                                }
+                                "zero-detail-agrees" => {
+                                    let usage = &mut frames[0]["message"]["usage"];
+                                    usage["cache_creation_input_tokens"] = json!(0);
+                                    usage["cache_creation"] = json!({"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0});
+                                    frames[0]["usage"] = usage.clone();
+                                }
+                                _ => {}
+                            }
+                            if mode == "zero-empty-detail" {
+                                frames.push(json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}));
+                                frames.push(json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":""}}));
+                                frames.push(json!({"type":"content_block_stop","index":0}));
+                            }
+                            if matches!(mode, "zero-reasoning" | "zero-content") {
+                                let block = if mode == "zero-content" { json!({"type":"text","text":"answer"}) }
+                                    else { json!({"type":"thinking","thinking":"private thought"}) };
+                                frames.push(json!({"type":"content_block_start","index":0,"content_block":block}));
+                                frames.push(json!({"type":"content_block_stop","index":0}));
+                            }
+                            let mut last = json!({"type":"message_delta","delta":{"stop_reason":reason}});
+                            if mode != "zero-partial" { last["usage"] = json!({"output_tokens":0}); }
+                            if mode == "zero-cache" { last["usage"]["cache_read_input_tokens"] = json!(0); }
+                            if mode == "zero-alias" { last["usage"]["total_tokens"] = json!(19); }
+                            if mode == "zero-conflict" { last["usage"]["prompt_tokens"] = json!(11); }
+                            if mode == "zero-duplicate" { frames.push(last.clone()); }
+                            frames.push(last);
+                            if mode != "zero-no-end" { frames.push(json!({"type":"message_stop"})); }
+                            frames
+                        };
+                        ("/v1/messages", frames)
+                    }
+                } else if provider == "http" {
                     let mut frames = vec![json!({"model":model, "choices":[{"delta":{"reasoning_content":"private thought"}}]})];
                     if mode != "no-stop" {
                         let reason = if empty { "stop" } else { "length" };
@@ -854,7 +984,13 @@ mod tests {
                     ("/v1/messages", frames)
                 };
                 let mut stream: String = frames.iter().map(|frame| format!("data: {frame}\n\n")).collect();
-                if provider == "http" { stream.push_str("data: [DONE]\n\n"); }
+                let content_type = if mode.starts_with("zero-plain") || (provider == "http" && mode == "zero-empty-detail") {
+                    stream = frames[0].to_string();
+                    "application/json"
+                } else {
+                    if provider == "http" && mode != "zero-no-end" { stream.push_str("data: [DONE]\n\n"); }
+                    "text/event-stream"
+                };
                 let calls = Arc::new(AtomicUsize::new(0));
                 let observed = calls.clone();
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -864,7 +1000,7 @@ mod tests {
                     observed.fetch_add(1, Ordering::SeqCst);
                     async move {
                         assert!(!headers.contains_key("authorization") && !headers.contains_key("x-api-key"));
-                        ([(CONTENT_TYPE, "text/event-stream")], stream)
+                        ([(CONTENT_TYPE, content_type)], stream)
                     }
                 }));
                 let server = tokio::spawn(async move { axum::serve(listener, router).await });
@@ -886,13 +1022,19 @@ mod tests {
                 assert!(report["rows"].as_array().unwrap().iter().all(|row| {
                     ["current", "candidate"].iter().all(|column| row[*column]["status"] == "untested")
                 }), "{provider}/{mode}");
-                if matches!(mode, "length" | "empty") {
+                if matches!(mode, "zero" | "zero-plain" | "zero-empty-detail" | "zero-plain-text" | "zero-detail-agrees" | "zero-detail-subset") {
+                    assert_eq!(current["cost_usd"], 0.000007, "{provider}/{mode}");
+                    assert_eq!(bill, (0.000007, 0), "{provider}/{mode}");
+                    assert_eq!((day.calls, day.tokens, day.unpriced_calls, day.usd), (1, 7, 0, 0.000007));
+                    assert_eq!(mac.st.app.store.usage_per_model("")?, vec![("trial-old".into(), 7, 0, 1)]);
+                } else if matches!(mode, "length" | "empty") {
                     if current["cost_usd"] != 0.000019 || bill != (0.000019, 0) || (day.calls, day.unpriced_calls) != (1, 0) {
                         differences.push((provider, mode, bill));
                     }
                 } else {
                     assert!(current["cost_usd"].is_null(), "{provider}/{mode}");
-                    assert_eq!(bill.1, 1, "{provider}/{mode}");
+                    assert_eq!(bill, (0.00256, 1), "{provider}/{mode}");
+                    assert_eq!((day.calls, day.tokens, day.unpriced_calls), (1, 2560, 1), "{provider}/{mode}");
                 }
             }
         }
@@ -1100,6 +1242,61 @@ mod tests {
         let fake = Arc::new(Fake::default());
         assert!(execute(&mac.st, &trials, approve(&retry), |_, _| Ok(fake.clone())).await.is_ok());
         assert_eq!(fake.calls.lock().unwrap().len(), 8);
+    }
+
+    #[tokio::test]
+    async fn only_local_trials_can_run_past_dollar_limits_and_unpriced_calls() -> Result<()> {
+        for (limit, priced) in [(0.0, true), (0.000008, true), (1.0, false)] {
+            let (mac, trials) = configured(|cfg| cfg.llm.base_url = "http://127.0.0.1:11434/v1".into()).await;
+            let store = &mac.st.app.store;
+            prices(store, 0);
+            spending::change(store, spending::Change { day: Some(Some(0.0)), ..Default::default() })?;
+            assert!(preview(&mac, &trials).await.is_ok());
+            spending::change(store, spending::Change { day: Some(None), ..Default::default() })?;
+            let prior = ChatResponse {
+                model: "trial-old".into(), message: Message::assistant(""),
+                usage: Usage { prompt_tokens: 7, completion_tokens: 1, ..Default::default() },
+            };
+            let charge = spend_guardrails::note_unanswered(store, "http:trial.invalid", "trial-old", &prior, priced)?;
+            assert_eq!(charge, priced.then_some(8));
+            let debt = if priced { (0.000008, 0) } else { (0.0, 1) };
+            assert_eq!(store.spending_total("")?, debt);
+            let (mut mixed, [_, mut remote]) = prepare(&mac.st, "model:trial-next").ok().unwrap();
+            remote.cfg.llm.base_url = "https://trial.invalid/v1".into();
+            mixed.offers[1] = remote.offer(store).ok().unwrap();
+            assert_eq!(mixed.offers[1].quote.hold_usd(), 0.0);
+            assert!(mixed.budget(&mac.st, [4, 4]).is_ok());
+
+            let mut caps = spend_guardrails::GuardrailConfig::default();
+            caps.global.usd = Some(limit);
+            caps.global.tokens = Some(20_488);
+            caps.bots.insert(spending::HERON.into(), caps.global.clone());
+            spend_guardrails::save_config(store, caps.clone())?;
+            assert!(mixed.budget(&mac.st, [4, 4]).is_err());
+            assert!(preview(&mac, &trials).await.is_ok());
+            spending::change(store, spending::Change {
+                day: Some(Some(limit)), month: Some(Some(limit)),
+                bots: [(spending::HERON.into(), Some(limit))].into(), ..Default::default()
+            })?;
+            caps.bots.get_mut(spending::HERON).unwrap().tokens = Some(20_487);
+            spend_guardrails::save_config(store, caps.clone())?;
+            assert!(preview(&mac, &trials).await.is_err());
+            caps.bots.clear();
+            caps.global.usd = None;
+            spend_guardrails::save_config(store, caps)?;
+            assert!(mixed.budget(&mac.st, [4, 4]).is_err());
+            let plan = preview(&mac, &trials).await.ok().unwrap().0;
+            assert_eq!(plan["estimated_usd"], 0.0);
+            let fake = Arc::new(Fake { provider: Some("http:127.0.0.1".into()), ..Default::default() });
+            let report = execute(&mac.st, &trials, approve(&plan), |_, _| Ok(fake.clone())).await.ok().unwrap().0;
+            assert_eq!(fake.calls.lock().unwrap().len(), 8);
+            assert_eq!(report["rows"][3]["candidate"]["cost_usd"], 0.0);
+            assert_eq!(store.spending_total("")?, debt);
+            let day = spend_guardrails::report(store)?.utc;
+            assert_eq!((day.calls, day.tokens, day.unpriced_calls, day.usd), (9, 968, debt.1, debt.0));
+            assert!(preview(&mac, &trials).await.is_err());
+        }
+        Ok(())
     }
 
     #[tokio::test]

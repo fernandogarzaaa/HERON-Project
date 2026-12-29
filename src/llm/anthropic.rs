@@ -359,6 +359,12 @@ impl AnthropicLlm {
             return Err(CallError::fatal("the model's reply was cut off before it finished".into(), 0));
         }
         self.use_for.check_usage(acc.usage.have_input && acc.usage.final_output)?;
+        if acc.comparison && acc.usage.output == 0 && acc.explicit_stop && (plain_json || acc.stream_end)
+            && acc.is_empty() && !acc.thought() && !acc.uncertain_zero
+            && acc.blocks.iter().all(|block| block.kind == "text" && block.text.is_empty())
+        {
+            let _ = super::CONFIRMED_EMPTY.try_with(|flag| flag.set(true));
+        }
         Ok(())
     }
 }
@@ -435,6 +441,9 @@ impl RawUsage {
 /// Assembles an Anthropic SSE stream (or one non-streamed message) into a [`ChatResponse`].
 #[derive(Default)]
 pub struct AnthropicAccumulator {
+    comparison: bool,
+    stream_end: bool,
+    uncertain_zero: bool,
     blocks: Vec<Block>,
     usage: RawUsage,
     saw_any: bool,
@@ -445,6 +454,72 @@ pub struct AnthropicAccumulator {
 }
 
 impl AnthropicAccumulator {
+    fn consistent_with_empty(&self, v: &Value, kind: Option<&str>) -> bool {
+        if self.stream_end || self.usage.output != 0 || (self.explicit_stop && !matches!(kind, Some("message_stop" | "ping"))) {
+            return false;
+        }
+        let usage = if kind == Some("message_start") {
+            let nested = &v["message"]["usage"];
+            if !v["usage"].is_null() && !v["usage"].as_object().is_some_and(|outer| {
+                outer.iter().all(|(key, n)| nested.get(key) == Some(n))
+            }) {
+                return false;
+            }
+            nested
+        } else {
+            &v["usage"]
+        };
+        if !usage.is_null() && !usage.is_object() {
+            return false;
+        }
+        if ["output_tokens", "completion_tokens"].iter().any(|key| usage.get(*key).is_some_and(|n| n.as_u64() != Some(0))) {
+            return false;
+        }
+        let mut input = self.usage.have_input.then_some(self.usage.input);
+        for value in ["input_tokens", "prompt_tokens"].iter().filter_map(|key| usage.get(*key)) {
+            let Some(tokens) = value.as_u64() else { return false };
+            if input.replace(tokens).is_some_and(|prior| prior != tokens) {
+                return false;
+            }
+        }
+        let mut total = input;
+        for (key, previous) in [("cache_creation_input_tokens", self.usage.cache_creation), ("cache_read_input_tokens", self.usage.cache_read)] {
+            let count = match usage.get(key) {
+                None => previous,
+                Some(n) => {
+                    let Some(tokens) = n.as_u64() else { return false };
+                    if self.usage.have_input && previous != tokens {
+                        return false;
+                    }
+                    tokens
+                }
+            };
+            if key == "cache_creation_input_tokens" && !usage["cache_creation"].is_null() {
+                let Some(parts) = usage["cache_creation"].as_object() else { return false };
+                if parts.values().try_fold(0_u64, |sum, n| sum.checked_add(n.as_u64()?)) != Some(count) {
+                    return false;
+                }
+            }
+            total = total.and_then(|t| t.checked_add(count));
+        }
+        if input.is_some() && total.is_none() || usage.get("total_tokens").is_some_and(|n| n.as_u64() != total) {
+            return false;
+        }
+        match kind {
+            Some("message_start") => !self.usage.have_input && input.is_some()
+                && v["message"].get("role").is_none_or(|role| role == "assistant")
+                && v["message"].get("content").is_none_or(|c| c.as_array().is_some_and(Vec::is_empty)),
+            Some("message_delta") => self.usage.have_input && v["delta"]["stop_reason"] == "end_turn",
+            Some("message") => !self.usage.have_input && v["stop_reason"] == "end_turn" && v["role"] == "assistant"
+                && v["content"].as_array().is_some_and(|blocks| blocks.iter().all(|b| b["type"] == "text" && b["text"] == "")),
+            Some("content_block_start") => v["content_block"]["type"] == "text" && v["content_block"]["text"] == "",
+            Some("content_block_delta") => v["delta"]["type"] == "text_delta" && v["delta"]["text"] == "",
+            Some("content_block_stop" | "ping") => true,
+            Some("message_stop") => self.explicit_stop,
+            _ => false,
+        }
+    }
+
     fn observe_model(&mut self, model: &str) {
         let id = crate::spending::routes::identifier(model);
         if self.model.is_empty() {
@@ -478,7 +553,10 @@ impl AnthropicAccumulator {
         }
         match serde_json::from_str::<Value>(data) {
             Ok(v) => self.feed_value(&v, on_delta),
-            Err(_) => Ok(()),
+            Err(_) => {
+                self.uncertain_zero = true;
+                Ok(())
+            }
         }
     }
 
@@ -487,6 +565,9 @@ impl AnthropicAccumulator {
             bail!("provider error: {}", crate::util::preview(&text, 400));
         }
         let kind = v.get("type").and_then(Value::as_str);
+        if self.comparison && !self.consistent_with_empty(v, kind) {
+            self.uncertain_zero = true;
+        }
         if matches!(kind, Some("content_block_start" | "content_block_delta")) {
             self.usage.final_output = false;
             self.explicit_stop = false;
@@ -517,6 +598,7 @@ impl AnthropicAccumulator {
                 Ok(())
             }
             Some("message_stop") => {
+                self.stream_end = true;
                 self.done = true;
                 Ok(())
             }
@@ -725,7 +807,10 @@ impl super::Llm for AnthropicLlm {
             let max_retries = super::standby::retries(self.max_retries);
             for attempt in 0..=max_retries {
                 super::meter::starting(model, index != 0 || attempt != 0)?;
-                let mut acc = AnthropicAccumulator::default();
+                let mut acc = AnthropicAccumulator {
+                    comparison: self.use_for == super::retry::ModelUse::Comparison,
+                    ..Default::default()
+                };
                 match self.chat_once(model, &req, &forward, &mut acc).await {
                     Ok(()) => return Ok(acc.finish(self.use_for.missing_identity(model))),
                     Err(e) => {
