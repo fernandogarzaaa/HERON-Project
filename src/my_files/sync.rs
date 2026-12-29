@@ -130,10 +130,18 @@ pub enum Citation {
     Unavailable,
 }
 
+/// The file is where its folder shows it: no link inside the folder leads elsewhere. The folder is
+/// compared by its real path, so how the owner spelled it (through a link, or a Windows `\\?\` or
+/// short name) does not hide its files.
+fn in_place(folder: &Path, path: &Path) -> bool {
+    let (Ok(real), Ok(rest)) = (dunce::canonicalize(folder), path.strip_prefix(folder)) else { return false };
+    dunce::canonicalize(path).is_ok_and(|p| p == real.join(rest))
+}
+
 pub(super) fn available(cfg: &Config, index: &Index, hit: &super::index::Hit) -> bool {
     let path = Path::new(&hit.path);
     let folder = Path::new(&hit.folder);
-    if !cfg.sources.folders.contains(&hit.folder) || dunce::canonicalize(path).ok().as_deref() != Some(path) {
+    if !cfg.sources.folders.contains(&hit.folder) || !in_place(folder, path) {
         return false;
     }
     look(folder, path).is_some_and(|seen| {
@@ -152,7 +160,7 @@ pub fn check_citation(cfg: &Config, hit: &super::index::Hit) -> Citation {
     if std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
         return Citation::Missing;
     }
-    let stable = || dunce::canonicalize(path).ok().as_deref() == Some(path);
+    let stable = || in_place(folder, path);
     let Some(seen) = look(folder, path).filter(|_| stable()) else { return Citation::Unavailable };
     let Ok(blocks) = read_blocks(cfg, &hit.folder, &seen) else { return Citation::Unavailable };
     if !stable() || look(folder, path).is_none_or(|after| after.stamp != seen.stamp) {

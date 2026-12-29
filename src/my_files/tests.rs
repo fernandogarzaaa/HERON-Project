@@ -194,6 +194,20 @@ fn files_that_hold_secrets_are_left_out_and_listed() {
     assert_eq!(desk.cited("Stripes [f1]").unwrap().1[0].quote, "");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_folder_picked_through_a_link_still_answers_and_cites() {
+    let mut desk = Desk::new();
+    let link = desk._dir.path().canonicalize().unwrap().join("Shortcut");
+    std::os::unix::fs::symlink(&desk.folder, &link).unwrap();
+    desk.cfg.sources.folders = vec![link.to_string_lossy().into()];
+    desk.write("rent.md", "The rent is 900 euros");
+    assert_eq!(desk.index(), 1);
+    let found = desk.ask("rent").expect("a file in a folder picked through a link is found");
+    assert!(found.contains("900"), "{found}");
+    assert_eq!(desk.cited("See [f1].").unwrap().1[0].quote, "The rent is 900 euros");
+}
+
 #[test]
 fn a_changed_file_is_read_again_and_a_deleted_one_is_gone() {
     let desk = Desk::new();
