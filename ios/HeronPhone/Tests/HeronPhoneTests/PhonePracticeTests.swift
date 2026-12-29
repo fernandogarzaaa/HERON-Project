@@ -47,6 +47,8 @@ private struct PracticeKeys: PushKeys {
 }
 
 private actor RehearsalLink: HeronLink {
+    private var viewOnly = false
+    func restrictToViewing() { viewOnly = true }
     private(set) var requests: [PracticeRequest] = []
     private(set) var agentMessages = 0
     let respond: @Sendable (PracticeRequest) async throws -> Data?
@@ -55,7 +57,23 @@ private actor RehearsalLink: HeronLink {
         self.respond = respond
     }
 
-    func hello() -> Hello { Hello(computer: "Mac", hosts: [], ready: true, ai: ["Practice provider"]) }
+    private var provider = "Practice provider"
+    private var onRoom: (@Sendable () async -> Void)?
+    func beforeNextRoom(_ work: @escaping @Sendable () async -> Void) { onRoom = work }
+    private var onAnswer: (@Sendable () async -> Void)?
+    func beforeConsentOrAnswer(_ work: @escaping @Sendable () async -> Void) { onHello = work; onAnswer = work }
+    private var onHello: (@Sendable () async -> Void)?
+    func switchProvider(to name: String) { provider = name }
+    func beforeNextHello(_ work: @escaping @Sendable () async -> Void) { onHello = work }
+    func hello() async -> Hello {
+        let response = Hello(computer: "Mac", hosts: [], ready: true, ai: [provider])
+        let work = onHello
+        onHello = nil
+        onAnswer = nil
+        await work?()
+        return response
+    }
+    func practiceSpeech(_ text: String, as person: PracticePerson) -> Data? { Data([0, 64]) }
     func today() -> Today { Today() }
     func workers() -> [Worker] { [] }
     func conversations() -> [Conversation] { [] }
@@ -92,11 +110,21 @@ private actor RehearsalLink: HeronLink {
 
     func practice(_ request: PracticeRequest) async throws -> Data {
         requests.append(request)
+        if case .say = request, let work = onAnswer {
+            onAnswer = nil
+            onHello = nil
+            await work()
+        }
+        if case .room = request {
+            let work = onRoom
+            onRoom = nil
+            await work?()
+        }
         if let reply = try await respond(request) { return reply }
         switch request {
         case .room:
             return Data(#"""
-            {"kinds":[{"id":"interview","title":"Interview","ask":"What is the job?","example":"A designer."}],
+            {"read_only":\#(viewOnly), "kinds":[{"id":"interview","title":"Interview","ask":"What is the job?","example":"A designer."}],
              "people":[{"id":"maple","name":"Maple","manner":"Kind and patient.",
              "look":{"body":"bear","wear":"scarf"},"voice":{"engine":"kokoro","voice_id":"bf_emma"}}],
              "practices":[{"id":"p1","kind":"interview","person":"maple","about":"A design job","minutes":10,
@@ -207,6 +235,297 @@ final class PhonePracticeTests: XCTestCase {
         XCTAssertEqual(model.chosen, PhoneModel.demoID)
         XCTAssertNil(model.openID)
         XCTAssertNil(model.transcript)
+    }
+
+    func testChangingTheProviderBeforeAnAnswerRequiresFreshConsent() async throws {
+        let link = RehearsalLink()
+        let model = phone(link)
+        defer { model.pause() }
+        let store = try await ready(model)
+        await store.start(.text)
+        await link.switchProvider(to: "Another provider")
+        let before = await link.requests
+        store.draft = "I led three projects."
+        await store.sendText()
+        let held = await link.requests
+        XCTAssertEqual(held, before)
+        XCTAssertTrue(model.asksAI)
+        XCTAssertEqual(model.aiToAllow, ["Another provider"])
+        XCTAssertEqual(store.pending, "I led three projects.")
+        XCTAssertNotNil(store.problem)
+        model.allowAI()
+        await store.retryTurn()
+        let sent = await link.requests
+        XCTAssertEqual(sent.count, before.count + 1)
+        XCTAssertTrue(store.pending.isEmpty)
+        XCTAssertEqual(store.practice?.lines.count, 3)
+    }
+
+    func testLateRefreshCannotRestoreConsentForAPreviousProvider() async throws {
+        let link = RehearsalLink()
+        let model = phone(link)
+        defer { model.pause() }
+        let store = try await ready(model)
+        let started = expectation(description: "The first refresh has read the old provider")
+        let (hold, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        await link.beforeNextHello {
+            started.fulfill()
+            for await _ in hold { return }
+        }
+        let slow = Task { await model.refresh() }
+        await fulfillment(of: [started], timeout: 5)
+        await link.switchProvider(to: "A new provider")
+        await model.refresh()
+        XCTAssertEqual(model.aiToAllow, ["A new provider"])
+        release.yield(())
+        await slow.value
+        XCTAssertEqual(model.aiToAllow, ["A new provider"])
+        XCTAssertTrue(model.asksAI)
+        await store.start(.text)
+        XCTAssertFalse(store.isActive)
+        let requests = await link.requests
+        XCTAssertEqual(requests, [.room])
+        model.allowAI()
+        await store.start(.text)
+        XCTAssertTrue(store.isOn)
+    }
+
+    func testPracticeRefusalClosesTheSessionButKeepsItsHistoryAvailable() async throws {
+        let link = RehearsalLink { request in
+            if case .say = request {
+                let url = URL(string: "https://mac.invalid/api/practice/p1/say")!
+                let response = HTTPURLResponse(url: url, statusCode: 403, httpVersion: nil, headerFields: nil)!
+                try ComputerLink.check(response, Data())
+            }
+            return nil
+        }
+        let model = phone(link)
+        defer { model.pause() }
+        let store = try await ready(model)
+        await store.start(.text)
+        store.draft = "I led three projects."
+        await store.sendText()
+        XCTAssertTrue(store.isReadOnly)
+        XCTAssertFalse(store.isActive)
+        XCTAssertTrue(store.pending.isEmpty)
+        XCTAssertFalse(store.canStart)
+        let denied = await link.requests
+        await store.retryTurn()
+        let after = await link.requests
+        XCTAssertEqual(after, denied)
+        await store.open("p1")
+        XCTAssertEqual(store.shown?.id, "p1")
+        await store.load()
+        XCTAssertFalse(store.isReadOnly)
+    }
+
+    func testOrdinaryRefusalsKeepTheAnswerAvailableForRetry() async throws {
+        for (status, path) in [(403, "/api/practice-extra"), (429, "/api/practice/p1/say")] {
+            let link = RehearsalLink { request in
+                if case .say = request {
+                    let url = URL(string: "https://mac.invalid" + path)!
+                    let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
+                    try ComputerLink.check(response, Data())
+                }
+                return nil
+            }
+            let model = phone(link)
+            defer { model.pause() }
+            let store = try await ready(model)
+            await store.start(.text)
+            store.draft = "I led three projects."
+            await store.sendText()
+            XCTAssertFalse(store.isReadOnly)
+            XCTAssertTrue(store.isOn)
+            XCTAssertNotNil(store.problem)
+            XCTAssertEqual(store.pending, "I led three projects.")
+        }
+    }
+
+    func testAnOlderConsentCheckCannotSendWhileANewerCheckIsPending() async throws {
+        let link = RehearsalLink()
+        let model = phone(link)
+        defer { model.pause() }
+        let store = try await ready(model)
+        await store.start(.text)
+        let before = await link.requests
+        let first = expectation(description: "The answer is checking the approved provider")
+        let second = expectation(description: "The refresh is checking the changed provider")
+        let (holdAnswer, releaseAnswer) = AsyncStream<Void>.makeStream()
+        let (holdRefresh, releaseRefresh) = AsyncStream<Void>.makeStream()
+        defer { releaseAnswer.finish(); releaseRefresh.finish() }
+        await link.beforeConsentOrAnswer {
+            first.fulfill()
+            for await _ in holdAnswer { return }
+        }
+        store.draft = "I led three projects."
+        let answer = Task { await store.sendText() }
+        await fulfillment(of: [first], timeout: 3)
+        await link.switchProvider(to: "Another provider")
+        await link.beforeNextHello {
+            second.fulfill()
+            for await _ in holdRefresh { return }
+        }
+        let refresh = Task { await model.refresh() }
+        await fulfillment(of: [second], timeout: 3)
+        releaseAnswer.finish()
+        await answer.value
+        let held = await link.requests
+        XCTAssertEqual(before, held)
+        XCTAssertEqual(store.pending, "I led three projects.")
+        releaseRefresh.finish()
+        await refresh.value
+        XCTAssertEqual(model.aiToAllow, ["Another provider"])
+        model.allowAI()
+        await store.retryTurn()
+        let sent = await link.requests
+        XCTAssertEqual(sent.count, before.count + 1)
+        XCTAssertTrue(store.pending.isEmpty)
+    }
+
+    func testHangingUpDuringTheGreetingDiscardsOnlyTheEmptySession() async throws {
+        try await interruptGreeting { _, _, store in await store.end() }
+    }
+
+    func testNewProviderDuringATextGreetingDiscardsTheEmptySession() async throws {
+        try await interruptGreeting { link, model, _ in
+            await link.switchProvider(to: "The new provider")
+            var event = HeronEvent("phone_approving")
+            event.approving = .on
+            await model.take(event)
+            XCTAssertEqual(model.aiToAllow, ["The new provider"])
+            XCTAssertTrue(model.asksAI)
+        }
+    }
+
+    func testWithdrawingConsentDuringATextGreetingDiscardsTheEmptySession() async throws {
+        try await interruptGreeting { _, model, _ in model.stopAI() }
+    }
+
+    private func interruptGreeting(_ interrupt: @MainActor (RehearsalLink, PhoneModel, PracticeStore) async -> Void) async throws {
+        let sent = expectation(description: "The Mac is preparing the greeting")
+        let (hold, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let greeting = Task { for await _ in hold { return } }
+        let link = RehearsalLink { request in
+            if case .start = request {
+                sent.fulfill()
+                await greeting.value
+            }
+            return nil
+        }
+        let model = phone(link)
+        defer { model.pause() }
+        let store = try await ready(model)
+        let opening = Task { await store.start(.text) }
+        await fulfillment(of: [sent], timeout: 3)
+        await interrupt(link, model, store)
+        XCTAssertFalse(store.isActive)
+        release.finish()
+        await opening.value
+        XCTAssertFalse(store.isActive)
+        XCTAssertNil(store.practice)
+        let requests = await link.requests
+        XCTAssertEqual(requests.filter { $0 == .discardEmpty("p1") }.count, 1)
+        XCTAssertFalse(requests.contains(.delete("p1")))
+    }
+
+    func testApprovalUpdateInvalidatesAnAnswerStillCheckingThePreviousProvider() async throws {
+        try await checkAnswer(during: .on, switchProvider: true)
+    }
+
+    func testApprovalOffDoesNotBlockAnAnswerToTheSameProvider() async throws {
+        try await checkAnswer(during: .off, switchProvider: false)
+    }
+
+    func testApprovalOffCannotSendAnAnswerToANewProvider() async throws {
+        try await checkAnswer(during: .off, switchProvider: true)
+    }
+
+    private func checkAnswer(during approval: Approving, switchProvider: Bool) async throws {
+        let link = RehearsalLink()
+        let model = phone(link)
+        defer { model.pause() }
+        let store = try await ready(model)
+        await store.start(.text)
+        let before = await link.requests
+        let reading = expectation(description: "The answer is checking the old provider")
+        let (hold, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        await link.beforeConsentOrAnswer {
+            reading.fulfill()
+            for await _ in hold { return }
+        }
+        store.draft = "I led three projects."
+        let answer = Task { await store.sendText() }
+        await fulfillment(of: [reading], timeout: 3)
+        if switchProvider { await link.switchProvider(to: "The new provider") }
+        var event = HeronEvent("phone_approving")
+        event.approving = approval
+        await model.take(event)
+        release.finish()
+        await answer.value
+        let held = await link.requests
+        if !switchProvider {
+            XCTAssertEqual(held.count, before.count + 1)
+            XCTAssertTrue(store.pending.isEmpty)
+            XCTAssertNil(store.problem)
+            XCTAssertTrue(model.aiToAllow.isEmpty)
+            return
+        }
+        XCTAssertEqual(held, before)
+        XCTAssertEqual(store.pending, "I led three projects.")
+        XCTAssertEqual(model.aiToAllow, ["The new provider"])
+        XCTAssertTrue(model.asksAI)
+        model.allowAI()
+        await store.retryTurn()
+        let sent = await link.requests
+        XCTAssertEqual(sent.count, before.count + 1)
+        XCTAssertTrue(store.pending.isEmpty)
+    }
+
+    func testRetryRecognizesTheOriginalProviderWithoutApprovingTheOtherOne() async throws {
+        let link = RehearsalLink()
+        let model = phone(link)
+        defer { model.pause() }
+        let store = try await ready(model)
+        await store.start(.text)
+        let before = await link.requests
+        await link.switchProvider(to: "Another provider")
+        store.draft = "I led three projects."
+        await store.sendText()
+        let denied = await link.requests
+        XCTAssertEqual(denied, before)
+        XCTAssertEqual(model.aiToAllow, ["Another provider"])
+        model.asksAI = false
+        await link.switchProvider(to: "Practice provider")
+        await store.retryTurn()
+        let sent = await link.requests
+        XCTAssertEqual(sent.count, before.count + 1)
+        XCTAssertEqual(model.aiAllowed, ["Practice provider"])
+        XCTAssertFalse(model.asksAI)
+        XCTAssertTrue(store.pending.isEmpty)
+        XCTAssertEqual(store.practice?.lines.count, 3)
+    }
+
+    func testPhoneRechecksWritePermissionBeforeResumingAPractice() async throws {
+        let link = RehearsalLink { request in
+            if case .one = request { return RehearsalLink.session(answered: true) }
+            return nil
+        }
+        let model = phone(link)
+        defer { model.pause() }
+        let store = try await ready(model)
+        await store.open("p1")
+        XCTAssertTrue(store.canResume)
+        await link.restrictToViewing()
+        await store.resume(.text)
+        XCTAssertFalse(store.isActive)
+        XCTAssertEqual(store.shown?.id, "p1")
+        XCTAssertTrue(store.isReadOnly)
+        let requests = await link.requests
+        XCTAssertEqual(requests, [.room, .one("p1"), .one("p1"), .room])
     }
 
     func testTheConnectionAndConsentAreRequiredBeforeSendingAndAfterAnAnswer() async throws {
@@ -551,8 +870,11 @@ private final class RehearsalAudio: PhonePracticeAudio {
     var playing = false
     var muted = false
 
-    func open(check: @escaping @MainActor () throws -> Void, receive: @escaping @MainActor (PracticeInput) -> Void) async throws {
+    func open(check: @MainActor () throws -> Void, authorize: @MainActor () async throws -> Void,
+              receive: @escaping @MainActor (PracticeInput) -> Void) async throws {
         await beforeOpening?()
+        try check()
+        try await authorize()
         try check()
         self.receive = receive
     }
@@ -569,6 +891,90 @@ private final class RehearsalAudio: PhonePracticeAudio {
 }
 
 extension PhonePracticeTests {
+    func testViewOnlyDuringPermissionCannotOpenTheMicrophone() async throws {
+        let link = RehearsalLink { request in
+            if case .one = request { return RehearsalLink.session(answered: true) }
+            return nil
+        }
+        let microphone = RehearsalAudio()
+        microphone.beforeOpening = { await link.restrictToViewing() }
+        let model = phone(link)
+        defer { model.pause() }
+        model.makePracticeAudio = { microphone }
+        let store = try await ready(model)
+        await store.open("p1")
+        await store.resume(.voice)
+        XCTAssertTrue(store.isReadOnly)
+        XCTAssertFalse(store.isActive)
+        XCTAssertEqual(store.shown?.id, "p1")
+        XCTAssertNil(microphone.receive)
+        XCTAssertTrue(microphone.closed)
+        let requests = await link.requests
+        XCTAssertEqual(requests, [.room, .one("p1"), .one("p1"), .room, .room])
+    }
+
+    func testNewProviderDuringPermissionCannotHearAPractice() async throws {
+        let link = RehearsalLink()
+        let microphone = RehearsalAudio()
+        microphone.beforeOpening = { await link.switchProvider(to: "Another provider") }
+        let model = phone(link)
+        defer { model.pause() }
+        model.makePracticeAudio = { microphone }
+        let store = try await ready(model)
+        await store.start(.voice)
+        XCTAssertNil(microphone.receive)
+        XCTAssertTrue(microphone.closed)
+        XCTAssertFalse(store.isActive)
+        XCTAssertEqual(model.aiToAllow, ["Another provider"])
+        let requests = await link.requests
+        XCTAssertEqual(requests, [.room, .room, .room])
+    }
+
+    func testANewReaderStopsVoiceWithoutSubmittingOrLosingTheDraft() async throws {
+        let link = RehearsalLink()
+        let model = phone(link)
+        defer { model.pause() }
+        let microphone = RehearsalAudio()
+        model.makePracticeAudio = { microphone }
+        let store = try await ready(model)
+        await store.start(.voice)
+        XCTAssertTrue(store.isVoice)
+        let receive = try XCTUnwrap(microphone.receive)
+        receive(.words("An unfinished thought"))
+        let before = await link.requests
+        await link.switchProvider(to: "Another provider")
+        await model.refresh()
+        receive(.words("Late words"))
+        XCTAssertTrue(microphone.closed)
+        XCTAssertTrue(store.isOn)
+        XCTAssertFalse(store.isVoice)
+        XCTAssertEqual(store.draft, "An unfinished thought")
+        XCTAssertEqual(model.aiToAllow, ["Another provider"])
+        let after = await link.requests
+        XCTAssertEqual(after, before)
+    }
+
+    func testProviderChangeDuringTheFinalRoomReadCannotStartListening() async throws {
+        let link = RehearsalLink()
+        let microphone = RehearsalAudio()
+        microphone.beforeOpening = {
+            await link.beforeNextRoom {
+                await link.switchProvider(to: "Another provider")
+            }
+        }
+        let model = phone(link)
+        defer { model.pause() }
+        model.makePracticeAudio = { microphone }
+        let store = try await ready(model)
+        await store.start(.voice)
+        XCTAssertNil(microphone.receive)
+        XCTAssertTrue(microphone.closed)
+        XCTAssertFalse(store.isActive)
+        XCTAssertEqual(model.aiToAllow, ["Another provider"])
+        let requests = await link.requests
+        XCTAssertEqual(requests, [.room, .room, .room])
+    }
+
     func testPhoneVoiceFiltersEchoAndNodsAndIgnoresThePreviousMicrophone() async throws {
         let model = phone(RehearsalLink())
         defer { model.pause() }
@@ -576,7 +982,7 @@ extension PhonePracticeTests {
         let character = try XCTUnwrap(store.person)
         let first = RehearsalAudio(), second = RehearsalAudio()
         var devices = [first, second]
-        let voice = PhonePracticeVoice(check: {}, render: { _, _ in Data([0, 64]) }, makeAudio: { devices.removeFirst() })
+        let voice = PhonePracticeVoice(check: {}, authorize: {}, render: { _, _ in Data([0, 64]) }, makeAudio: { devices.removeFirst() })
         var heard: [String] = []
         let receive: @MainActor (PracticeVoiceEvent) -> Void = { event in
             switch event {
@@ -620,7 +1026,7 @@ extension PhonePracticeTests {
         let store = try await ready(model)
         let person = try XCTUnwrap(store.person)
         let audio = RehearsalAudio()
-        let voice = PhonePracticeVoice(check: {}, render: { _, _ in Data([0, 64]) }, makeAudio: { audio })
+        let voice = PhonePracticeVoice(check: {}, authorize: {}, render: { _, _ in Data([0, 64]) }, makeAudio: { audio })
         var endings = 0
         try await voice.open(for: person) { event in
             if case .goodbye = event { endings += 1 }
@@ -650,7 +1056,7 @@ extension PhonePracticeTests {
         var requested: [String] = []
         var spokenLocally: [String] = []
         var fallback = false
-        let voice = PhonePracticeVoice(check: {}, render: { text, character in
+        let voice = PhonePracticeVoice(check: {}, authorize: {}, render: { text, character in
             XCTAssertEqual(character.voiceID, "bf_emma")
             XCTAssertEqual(character.voiceEngine, "kokoro")
             requested.append(text)
@@ -698,7 +1104,7 @@ extension PhonePracticeTests {
             requested.fulfill()
             for await _ in waiting { return }
         }
-        let voice = PhonePracticeVoice(check: {}, render: { _, _ in Data([0, 64]) }, makeAudio: { microphone })
+        let voice = PhonePracticeVoice(check: {}, authorize: {}, render: { _, _ in Data([0, 64]) }, makeAudio: { microphone })
         let store = PracticeStore(voice: voice) { try await link.practice($0) }
         await store.load()
         store.about = "A design job"
@@ -718,7 +1124,7 @@ extension PhonePracticeTests {
         let link = RehearsalLink()
         let call = PhoneCall(phone(link))
         let audio = RehearsalAudio()
-        let voice = PhonePracticeVoice(check: {}, render: { _, _ in Data([0, 64]) }, makeAudio: { audio })
+        let voice = PhonePracticeVoice(check: {}, authorize: {}, render: { _, _ in Data([0, 64]) }, makeAudio: { audio })
         let store = PracticeStore(voice: voice) { try await link.practice($0) }
         await store.load()
         store.about = "A design job"

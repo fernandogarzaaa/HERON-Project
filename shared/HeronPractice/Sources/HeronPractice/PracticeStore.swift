@@ -32,6 +32,7 @@ public final class PracticeStore {
         }
     }
     @ObservationIgnored private var retryStart: (setup: PracticeSetup, id: String)?
+    private let paired: Bool
     private let availability: @MainActor () -> String?
     private let activityChanged: @MainActor (PracticeStore) -> Void
     private var turn: Turn?
@@ -61,9 +62,11 @@ public final class PracticeStore {
 
     public init(voice: (any PracticeVoice)? = nil, now: @escaping () -> Date = Date.init,
                 sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+                paired: Bool = false,
                 availability: @escaping @MainActor () -> String? = { nil },
                 activityChanged: @escaping @MainActor (PracticeStore) -> Void = { _ in },
                 fetch: @escaping @Sendable (PracticeRequest) async throws -> Data) {
+        self.paired = paired
         self.availability = availability
         self.activityChanged = activityChanged
         self.voice = voice
@@ -86,7 +89,8 @@ public final class PracticeStore {
     public var pending: String { turn?.words ?? "" }
     public var note: String? { notice ?? loadProblem }
     public var kind: PracticeKind? { room.kinds.first { $0.id == kindID } }
-    public var person: PracticePerson? { person(personID) }
+    public var person: PracticePerson? { isConnecting ? castPreviewPerson : person(personID) }
+    public var castPreviewPerson: PracticePerson? { person(shown?.person ?? personID) }
 
     public func title(ofKind id: String) -> String { room.kinds.first { $0.id == id }?.title ?? "Practice" }
     public func person(_ id: String) -> PracticePerson? { room.people.first { $0.id == id } }
@@ -135,6 +139,19 @@ public final class PracticeStore {
         return item
     }
 
+    public func restrictToViewing() {
+        guard phase != .invalid else { return }
+        cancel(.room)
+        room.readOnly = true
+        stopWriting()
+    }
+
+    private func stopWriting() {
+        for job in Array(jobs.keys) where job != .room && job != .details { cancel(job) }
+        retryStart = nil
+        if isActive { leaveSession() }
+    }
+
     public func load() async {
         guard phase != .invalid else { return }
         await launch(.room) { store in
@@ -142,11 +159,7 @@ public final class PracticeStore {
                 let room: PracticeRoom = try await store.read(.room)
                 guard !Task.isCancelled else { return }
                 store.room = room
-                if store.isReadOnly {
-                    for job in Array(store.jobs.keys) where job != .room && job != .details { store.cancel(job) }
-                    store.retryStart = nil
-                    if store.isActive { store.leaveSession() }
-                }
+                if store.isReadOnly { store.stopWriting() }
                 store.loadProblem = nil
             } catch {
                 if !Task.isCancelled { store.loadProblem = message(error) }
@@ -165,6 +178,19 @@ public final class PracticeStore {
     public func resume(_ mode: PracticeMode) async {
         guard canResume, let shown, let character = person(shown.person) else { return }
         await connect(mode, .resume(shown.id), character: character)
+    }
+
+    public func checkPairedAccess() async throws {
+        guard paired else { return }
+        let current: PracticeRoom = try await read(.room)
+        try Task.checkCancellation()
+        guard let readOnly = current.readOnly else { throw PracticeError.permission }
+        if readOnly || isReadOnly {
+            cancel(.room)
+            room.readOnly = true
+            retryStart = nil
+            throw PracticeError.permission
+        }
     }
 
     private func connect(_ mode: PracticeMode, _ connection: Connection, character: PracticePerson) async {
@@ -189,6 +215,7 @@ public final class PracticeStore {
                     }
                     guard latest.person == character.id else { throw PracticeError.mismatch }
                 }
+                try await store.checkPairedAccess()
                 if mode == .voice {
                     guard let voice = store.voice else { throw PracticeError.noVoice }
                     let call = UUID()
@@ -433,7 +460,16 @@ public final class PracticeStore {
 
     // MARK: Hanging up
 
+    public func requireAIConsent() {
+        if isConnecting {
+            beginEnding("Choose which AI may read your words before practicing.")
+        } else {
+            continueInText()
+        }
+    }
+
     public func suspend() {
+        if phase == .idle, opening != nil { close() }
         guard isVoice else { return }
         beginEnding("The microphone closed because the practice was interrupted.")
     }
@@ -617,10 +653,11 @@ public final class PracticeStore {
 }
 
 private enum PracticeError: LocalizedError {
-    case mismatch, noVoice
+    case permission, mismatch, noVoice
 
     var errorDescription: String? {
         switch self {
+        case .permission: "Check Practice access on your Mac and refresh before continuing."
         case .mismatch: "This practice changed. Open it again to see the latest words."
         case .noVoice: "The microphone is unavailable. Try practicing by text."
         }

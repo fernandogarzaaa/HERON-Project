@@ -8,9 +8,15 @@ struct PracticeView: View {
     @Environment(\.accessibilityReduceMotion) private var still
     @Environment(\.heronSnapshotMode) private var snapshotMode
     @Environment(\.heronTheme) private var theme
+    @State private var showingCast = false
 
     var body: some View {
         VStack(spacing: 8) {
+            if !model.practice.isActive && !snapshotMode && AvatarPicture.canDraw {
+                PracticeCastButton(look: model.practice.castPreviewPerson?.look, isPresented: $showingCast)
+                    .frame(maxWidth: 760, alignment: .trailing)
+                    .padding(.horizontal)
+            }
             if model.practice.isActive, case .stopped = model.coreStatus, let restart = model.restartCore {
                 Button("Restart the core", action: restart)
             }
@@ -30,12 +36,13 @@ struct PracticeView: View {
                         AgentPortrait(look: person.look, size: 152)
                     }
                 } else {
-                    PracticePartnerStage(wardrobe: StageWardrobe(look: person.look, finish: .matte), still: still) {
+                    PracticePartnerStage(wardrobe: StageWardrobe(look: person.look, finish: .matte), still: still || showingCast) {
                         model.practice.mouthLevel
                     }
                 }
             }
         }
+        .onChange(of: model.practice.isActive) { if model.practice.isActive { showingCast = false } }
         .tint(theme.accent)
         .background(theme.surface)
     }

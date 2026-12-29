@@ -52,7 +52,8 @@ private struct StudioRehearsal: View {
         case .fallback:
             fallback
         case .ready:
-            Rehearsal(cast: cast, still: fallback.still || phase != .active || !inViewport, voice: fallback.voice)
+            let stopped = fallback.still || phase != .active || !inViewport
+            Rehearsal(cast: cast, motion: stopped ? .rest : .play(fallback.voice))
                 .overlay { if !cast.hasFrame { loading } }
                 .allowsHitTesting(false)
                 .onGeometryChange(for: Bool.self) { geometry in
@@ -65,9 +66,14 @@ private struct StudioRehearsal: View {
 
 @MainActor
 struct Rehearsal {
+    enum Motion {
+        case play(() -> Float)
+        case hold
+        case rest
+    }
+
     let cast: StudioCast
-    let still: Bool
-    let voice: () -> Float
+    let motion: Motion
 }
 
 #if os(macOS)
@@ -89,21 +95,21 @@ extension Rehearsal: UIViewRepresentable {
 final class PracticePlayback: NSObject {
     let cast: StudioCast
     private var last: CFTimeInterval?
-    private var voice: (() -> Float)?
+    private var motion = Rehearsal.Motion.rest
 
     init(_ cast: StudioCast) {
         self.cast = cast
     }
 
     func play(_ voice: @escaping () -> Float) {
-        self.voice = voice
+        motion = .play(voice)
     }
 
-    func pause() {
-        guard voice != nil else { return }
-        voice = nil
+    func pause(holding: Bool = false) {
+        if case .rest = motion { return }
+        motion = holding ? .hold : .rest
         last = nil
-        cast.step(0, still: true, level: 0)
+        if !holding { cast.step(0, still: true, level: 0) }
     }
 
     @objc func tick(_ link: CADisplayLink) {
@@ -111,7 +117,7 @@ final class PracticePlayback: NSObject {
     }
 
     func advance(at time: CFTimeInterval) {
-        guard let voice else { return }
+        guard case .play(let voice) = motion else { return }
         let elapsed = last.map { time - $0 } ?? 1.0 / 60
         last = time
         cast.step(Float(elapsed), still: false, level: voice())
@@ -122,7 +128,7 @@ final class PracticePlayback: NSObject {
 final class PracticeCanvas: SCNView, SCNSceneRendererDelegate {
     private(set) var playback: PracticePlayback?
     private var stageLink: CADisplayLink?
-    private var voice: (() -> Float)?
+    private var motion = Rehearsal.Motion.rest
 
     init() {
         super.init(frame: .zero, options: nil)
@@ -146,7 +152,7 @@ final class PracticeCanvas: SCNView, SCNSceneRendererDelegate {
     deinit { stageLink?.invalidate() }
 
     func show(_ rehearsal: Rehearsal) {
-        voice = rehearsal.still ? nil : rehearsal.voice
+        motion = rehearsal.motion
         if rehearsal.cast !== playback?.cast {
             stop()
             playback = PracticePlayback(rehearsal.cast)
@@ -170,14 +176,16 @@ final class PracticeCanvas: SCNView, SCNSceneRendererDelegate {
     func dismantle() {
         stop()
         delegate = nil
-        voice = nil
+        motion = .rest
         playback = nil
         pointOfView = nil
         scene = nil
     }
 
     private func visibilityChanged() {
-        guard let playback, let voice, let window, !isHidden, !bounds.isEmpty else { return stop() }
+        if case .hold = motion { return stop(holding: true) }
+        guard case .play(let voice) = motion, let playback,
+              let window, !isHidden, !bounds.isEmpty else { return stop() }
         #if os(macOS)
         guard window.occlusionState.contains(.visible), !isHiddenOrHasHiddenAncestor else { return stop() }
         #else
@@ -195,10 +203,10 @@ final class PracticeCanvas: SCNView, SCNSceneRendererDelegate {
         stageLink = link
     }
 
-    private func stop() {
+    private func stop(holding: Bool = false) {
         stageLink?.invalidate()
         stageLink = nil
-        playback?.pause()
+        playback?.pause(holding: holding)
     }
 
     #if os(macOS)
@@ -213,7 +221,7 @@ final class PracticeCanvas: SCNView, SCNSceneRendererDelegate {
 
     override func viewDidHide() {
         super.viewDidHide()
-        stop()
+        visibilityChanged()
     }
 
     override func viewDidUnhide() {

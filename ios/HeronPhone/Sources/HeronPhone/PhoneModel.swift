@@ -80,6 +80,9 @@ public final class PhoneModel {
     private(set) var practiceUsesPhoneVoice = false
     var isPracticing: Bool { practice?.isActive == true }
     @ObservationIgnored var practiceBusy: @MainActor () -> Bool = { false }
+    #if os(iOS)
+    @ObservationIgnored var makePracticeAudio: @MainActor () -> any PhonePracticeAudio = { PracticeMicrophone() }
+    #endif
     /// Heron and the bots of the chosen computer. Only their names are remembered, so they are known before it answers.
     public private(set) var callable = PhoneModel.onlyHeron
     /// True while unrestricted mode is on at the chosen computer.
@@ -495,6 +498,7 @@ public final class PhoneModel {
         guard let link else { return }
         async let today = try? link.today()
         async let workers = try? link.workers()
+        providerCheck = UUID()
         async let conversations = try? link.conversations()
         async let needs = try? link.needs()
         async let looks = try? link.looks()
@@ -516,6 +520,7 @@ public final class PhoneModel {
         await pullVisit()
         await loadRinging()
         await loadFinished()
+        await refreshProvidersIfNeeded(over: link)
         await pages.load()
         await loadJobs()
         if got.1 != nil, got.3 != nil, isCurrent(link) { heardAt = .now }
@@ -613,6 +618,11 @@ public final class PhoneModel {
 
     func take(_ event: HeronEvent) async {
         if let seq = event.seq { lastSeq = seq }
+        let approvalLink = event.type == "phone_approving" ? link : nil
+        if approvalLink != nil {
+            providerCheck = UUID()
+            if practice?.isActive == true { needsProviderRefresh = true }
+        }
         let id = event.sessionId ?? ""
         switch event.type {
         case "session":
@@ -690,6 +700,7 @@ public final class PhoneModel {
             await refresh()
         default: break
         }
+        if let approvalLink { await refreshProvidersIfNeeded(over: approvalLink) }
         await pages.take(event)
     }
 
@@ -917,7 +928,7 @@ public final class PhoneModel {
     public func stopAI() {
         guard let chosen else { return }
         allowedAI = []
-        practice?.suspend()
+        practice?.requireAIConsent()
         settings.removeObject(forKey: Self.aiKey(chosen))
     }
 
@@ -930,26 +941,58 @@ public final class PhoneModel {
 
     // MARK: Practice
 
+    @ObservationIgnored private var providerCheck: UUID?
+    @ObservationIgnored private var needsProviderRefresh = false
+
+    private func refreshProvidersIfNeeded(over link: any HeronLink) async {
+        guard needsProviderRefresh, let practice else { return }
+        try? await refreshPracticeProviders(link, room: practice)
+    }
+
+    private func refreshPracticeProviders(_ link: any HeronLink, room: PracticeStore) async throws {
+        guard !Task.isCancelled, isCurrent(link), practice === room else { throw CancellationError() }
+        let check = UUID()
+        providerCheck = check
+        let hello = try await link.hello()
+        guard !Task.isCancelled, isCurrent(link), practice === room else { throw CancellationError() }
+        let readers = Self.readers(hello)
+        guard check == providerCheck else {
+            if providerCheck == nil, ai == readers { return }
+            throw LinkError.refused("Your computer's AI settings are updating. Try again.")
+        }
+        providerCheck = nil
+        needsProviderRefresh = false
+        guard ai != readers else { return }
+        ai = readers
+        if let chosen { allowedAI = Self.allowed(chosen, settings) }
+        asksAI = !aiToAllow.isEmpty
+        if asksAI { room.requireAIConsent() }
+    }
+
     private func clearPractice() {
         practice?.invalidate()
         practice = nil
     }
 
-    private enum PracticeAccess { case history, start, turn }
+    private enum PracticeAccess { case history, setup, start, turn }
 
     private func practiceStore(over link: any HeronLink) -> PracticeStore {
         #if os(iOS)
         let voice = PhonePracticeVoice(check: { [weak self] in
             guard let self else { throw CancellationError() }
             try self.checkPractice(.start, over: link)
+        }, authorize: { [weak self] in
+            guard let self, self.isCurrent(link), let practice = self.practice else { throw CancellationError() }
+            try await practice.checkPairedAccess()
         }, render: { [weak self] text, person in
             guard let self else { throw CancellationError() }
             return try await self.withPractice(.turn, over: link) { try await link.practiceSpeech(text, as: person) }
-        }, fallback: { [weak self] in self?.practiceUsesPhoneVoice = $0 })
+        }, fallback: { [weak self] in self?.practiceUsesPhoneVoice = $0 },
+           makeAudio: { [weak self] in self?.makePracticeAudio() ?? PracticeMicrophone() })
         #else
         let voice: (any PracticeVoice)? = nil
         #endif
-        return PracticeStore(voice: voice) { [weak self] request in
+        return PracticeStore(voice: voice, paired: true) { [weak self] request in
             guard let self else { throw CancellationError() }
             return try await self.sendPractice(request, over: link)
         }
@@ -959,7 +1002,7 @@ public final class PhoneModel {
         guard isCurrent(link), practice != nil else { throw CancellationError() }
         guard status == .awake else { throw LinkError.unreachable }
         if access != .history, !mayTalk() { throw LinkError.refused("Choose which AI may read your words before practicing.") }
-        if access == .start, voicePickerBusy || practiceBusy() {
+        if access == .start || access == .setup, voicePickerBusy || practiceBusy() {
             throw LinkError.refused("End the call or voice preview, then try again.")
         }
     }
@@ -968,20 +1011,30 @@ public final class PhoneModel {
         let access: PracticeAccess = switch request {
         case .start: .start
         case .say, .finish: .turn
-        case .one: practice?.isConnecting == true ? .start : .history
-        case .room, .delete, .discardEmpty: .history
+        case .one, .room: practice?.isConnecting == true ? .setup : .history
+        case .delete, .discardEmpty: .history
         }
         return try await withPractice(access, over: link) { try await link.practice(request) }
     }
 
     private func withPractice<T: Sendable>(_ access: PracticeAccess, over link: any HeronLink, _ work: () async throws -> T) async throws -> T {
         guard let room = practice, !Task.isCancelled else { throw CancellationError() }
-        try checkPractice(access, over: link)
+        try checkPractice(.history, over: link)
         do {
+            if access == .start || access == .turn || (access == .setup && !aiToAllow.isEmpty) {
+                try await refreshPracticeProviders(link, room: room)
+            }
+            try checkPractice(access, over: link)
             let data = try await work()
-            guard practice === room else { throw CancellationError() }
+            guard practice === room, isCurrent(link) else { throw CancellationError() }
+            if Task.isCancelled && access == .start { return data }
+            try Task.checkCancellation()
+            if access == .setup { try await refreshPracticeProviders(link, room: room) }
             try checkPractice(access, over: link)
             return data
+        } catch let denial as PracticeViewOnly {
+            if !Task.isCancelled, practice === room, isCurrent(link) { room.restrictToViewing() }
+            throw denial
         } catch LinkError.notPaired(let why) {
             if practice === room, isCurrent(link) {
                 noLongerPaired(why)
@@ -1440,6 +1493,10 @@ public final class PhoneModel {
         }
         unrestrictedUntil = hello.unrestrictedUntil.map { Date(timeIntervalSince1970: $0) }
         follow(hello.approving ?? .off)
+        if ai != nil && ai != Self.readers(hello) {
+            providerCheck = UUID()
+            needsProviderRefresh = true
+        }
         // A computer too old to say which key it means has the only one there is.
         guard let key = hello.approveKey, let computer = computers.first(where: { $0.id == chosen }) else { return }
         switch approving {

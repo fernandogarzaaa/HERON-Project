@@ -9,6 +9,7 @@ struct PhonePracticeView: View {
     let model: PhoneModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var still
+    @State private var showingCast = false
 
     var body: some View {
         NavigationStack {
@@ -28,7 +29,7 @@ struct PhonePracticeView: View {
                                 .padding(.horizontal)
                         }
                         PracticeRoomView(store: store, portrait: PracticePartnerStage.portrait(for:)) { person in
-                            PracticePartnerStage(wardrobe: StageWardrobe(look: person.look, finish: .matte), still: still) {
+                            PracticePartnerStage(wardrobe: StageWardrobe(look: person.look, finish: .matte), still: still || showingCast) {
                                 store.mouthLevel
                             }
                         }
@@ -40,6 +41,11 @@ struct PhonePracticeView: View {
             .navigationTitle("Practice")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    PracticeCastButton(look: model.practice?.castPreviewPerson?.look, isPresented: $showingCast)
+                        .labelStyle(.iconOnly)
+                        .disabled(model.isPracticing)
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                         .disabled(model.isPracticing)
@@ -47,6 +53,7 @@ struct PhonePracticeView: View {
             }
         }
         .interactiveDismissDisabled(model.isPracticing)
+        .onChange(of: model.isPracticing) { if model.isPracticing { showingCast = false } }
         .onChange(of: model.chosen) { dismiss() }
         .modifier(Around(model: model))
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in

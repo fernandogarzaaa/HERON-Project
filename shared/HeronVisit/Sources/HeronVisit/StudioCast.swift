@@ -62,6 +62,7 @@ final class StudioCast: ObservableObject {
     private var width: Float = 0
     private var front: Float = 0
     private var performance = PracticePerformance()
+    var preview: CastPreview?
     private var loadTask: Task<Void, Never>?
 
     init(look: AgentLook, size: CGSize, immediate: Bool,
@@ -130,7 +131,8 @@ final class StudioCast: ObservableObject {
 
     func step(_ dt: Float, still: Bool, level: Float) {
         guard case let .ready(puppet) = presentation else { return }
-        puppet.apply(performance.step(dt, still: still, level: level))
+        let pose = preview?.advance(dt, still: still) ?? performance.step(dt, still: still, level: level)
+        puppet.apply(pose)
     }
 
     func fit(_ size: CGSize) {

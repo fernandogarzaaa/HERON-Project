@@ -161,6 +161,10 @@ public extension HeronLink {
     func start(_ job: PlaceJob) async throws { _ = try await send(Outgoing(job.words, agent: job.agent == "heron" ? nil : job.agent)) }
 }
 
+struct PracticeViewOnly: LocalizedError {
+    var errorDescription: String? { "This phone can only view practices. Check its access on your Mac." }
+}
+
 public enum LinkError: LocalizedError, Equatable {
     case unreachable
     /// The only way in from here is the relay, which carries nothing more before this moment.
@@ -320,12 +324,14 @@ public actor ComputerLink: HeronLink {
         return found
     }
 
-    private static func check(_ response: URLResponse, _ body: Data) throws {
+    static func check(_ response: URLResponse, _ body: Data) throws {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard !(200..<300).contains(status) else { return }
         let why = (try? Wire.decode(Refusal.self, body))?.error
         switch status {
         case 401: throw LinkError.notPaired(why ?? "This phone is not paired with this computer.")
+        case 403 where response.url?.path == "/api/practice" || response.url?.path.hasPrefix("/api/practice/") == true:
+            throw PracticeViewOnly()
         case 409 where response.url?.path.hasPrefix("/api/artifacts/") == true: throw LinkError.changed
         case 409: throw response.url?.path == "/api/chat" ? LinkError.busy : LinkError.refused(why ?? "This changed. Look at it again.")
         case 428: throw LinkError.refused("Open Heron on your computer and read its notice first.")

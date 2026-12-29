@@ -4,6 +4,118 @@ import XCTest
 
 @MainActor
 final class PracticeTests: XCTestCase {
+    func testResumingShowsTheSavedPartnerWhileConnectingAndKeepsSetupOnCancel() async {
+        for mode in [PracticeMode.text, .voice] {
+            let room = Room()
+            room.paired = mode == .voice
+            room.words = ["I led the project."]
+            let store = room.store
+            await store.load()
+            await store.open("p1")
+            XCTAssertEqual(store.shown?.person, "quill")
+            XCTAssertEqual(store.personID, "maple")
+            let held = Hold()
+            if mode == .voice {
+                room.voice.permission = held
+                room.intercept = { request in
+                    guard case .room = request else { return nil }
+                    return Data(#"{"read_only":false,"kinds":[],"people":[],"practices":[]}"#.utf8)
+                }
+            } else {
+                room.intercept = { request in
+                    if case .one = request { await held.wait() }
+                    return nil
+                }
+            }
+            let resuming = Task { await store.resume(mode) }
+            await until { held.waiting }
+            XCTAssertTrue(store.isConnecting)
+            XCTAssertEqual(store.person?.id, "quill")
+            await store.end()
+            held.release()
+            await resuming.value
+            XCTAssertFalse(store.isActive)
+            XCTAssertFalse(room.voice.live)
+            XCTAssertEqual(store.shown?.person, "quill")
+            store.close()
+            XCTAssertEqual(store.person?.id, "maple")
+        }
+    }
+
+    func testCastPreviewFollowsTheOpenPracticeWithoutChangingSetup() async {
+        let room = await Room.ready()
+        let store = room.store
+        store.personID = "maple"
+        XCTAssertEqual(store.castPreviewPerson?.id, "maple")
+        await store.open("p1")
+        XCTAssertEqual(store.castPreviewPerson?.id, "quill")
+        XCTAssertEqual(store.personID, "maple")
+        store.close()
+        XCTAssertEqual(store.castPreviewPerson?.id, "maple")
+        XCTAssertEqual(room.voice.opens, 0)
+    }
+
+    func testPairedPracticeChecksAccessBeforeOpeningAudioOrResumingText() async {
+        for mode in [PracticeMode.voice, .text] {
+            for reply in ["true", "null", "unreachable"] {
+                let room = Room()
+                room.paired = true
+                room.words = ["My saved answer"]
+                let store = room.store
+                await store.load()
+                await store.open("p1")
+                XCTAssertTrue(store.canResume)
+                room.intercept = { request in
+                    guard case .room = request else { return nil }
+                    if reply == "unreachable" { throw URLError(.notConnectedToInternet) }
+                    return Data(#"{"read_only":\#(reply),"kinds":[],"people":[],"practices":[]}"#.utf8)
+                }
+                await store.resume(mode)
+                XCTAssertFalse(store.isActive)
+                XCTAssertEqual(store.shown?.id, "p1")
+                XCTAssertEqual(room.voice.opens, 0)
+                XCTAssertEqual(store.isReadOnly, reply == "true")
+                XCTAssertNotNil(store.note)
+                XCTAssertEqual(room.requests, [.room, .one("p1"), .one("p1"), .room])
+                store.invalidate()
+            }
+        }
+    }
+
+    func testPairedStartCannotOpenTheMicrophoneAfterWriteAccessEnds() async {
+        let room = Room()
+        room.paired = true
+        let store = room.store
+        await store.load()
+        store.about = "A design job"
+        XCTAssertTrue(store.canStart)
+        room.intercept = { request in
+            guard case .room = request else { return nil }
+            return Data(#"{"read_only":true,"kinds":[],"people":[],"practices":[]}"#.utf8)
+        }
+        await store.start(.voice)
+        XCTAssertFalse(store.isActive)
+        XCTAssertTrue(store.isReadOnly)
+        XCTAssertEqual(room.voice.opens, 0)
+        XCTAssertEqual(room.requests, [.room, .room])
+        store.invalidate()
+    }
+
+    func testDismissingPracticeBeforeTheTranscriptLoadsCancelsThePendingOpen() async {
+        let room = await Room.ready()
+        let store = room.store
+        room.intercept = { [weak store] request in
+            guard case .one = request else { return nil }
+            store?.suspend()
+            return try Room.detail(words: ["Saved answer"])
+        }
+        await store.open("p1")
+        XCTAssertNil(store.shown)
+        XCTAssertFalse(store.isLoading)
+        XCTAssertFalse(store.isActive)
+        XCTAssertEqual(room.voice.opens, 0)
+    }
+
     func testWirePreservesPathSegmentsBodyAndTimeout() async throws {
         let request = PracticeRequest.say("a/b?c", text: "A \"quote\".", after: 3, cutIn: true, turnID: "turn-1")
         let wire = try request.wire
@@ -993,10 +1105,11 @@ private enum Failure: LocalizedError {
         }
     }
 
+    var paired = false
     lazy var store = PracticeStore(voice: voice, now: { [weak self] in self?.now ?? .distantPast }, sleep: { duration in
         if duration == .milliseconds(1_200) { await Task.yield() }
         else { try await Task.sleep(for: duration) }
-    }, fetch: { [weak self] request in
+    }, paired: paired, fetch: { [weak self] request in
         guard let self else { throw CancellationError() }
         return try await self.respond(request)
     })

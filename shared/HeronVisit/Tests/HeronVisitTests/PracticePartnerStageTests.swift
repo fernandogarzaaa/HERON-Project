@@ -71,7 +71,7 @@ final class PracticePartnerStageTests: XCTestCase {
                 let cast = StudioCast(look: look, size: phone, immediate: true)
                 guard case .ready(let puppet) = cast.presentation else { return XCTFail("Missing \(name)") }
                 let previous = canvas.scene
-                canvas.show(Rehearsal(cast: cast, still: true, voice: { 0 }))
+                canvas.show(Rehearsal(cast: cast, motion: .rest))
                 XCTAssertFalse(canvas.scene === previous)
                 XCTAssertTrue(canvas.scene === cast.scene)
                 XCTAssertTrue(canvas.pointOfView === cast.camera)
@@ -106,9 +106,9 @@ final class PracticePartnerStageTests: XCTestCase {
         let second = StudioCast(look: next, size: phone, immediate: true)
         let canvas = PracticeCanvas()
         defer { canvas.dismantle() }
-        canvas.show(Rehearsal(cast: first, still: true, voice: { 0 }))
+        canvas.show(Rehearsal(cast: first, motion: .rest))
         canvas.renderer(canvas, didRenderScene: first.scene, atTime: 0)
-        canvas.show(Rehearsal(cast: second, still: true, voice: { 0 }))
+        canvas.show(Rehearsal(cast: second, motion: .rest))
         await Task.yield()
         XCTAssertFalse(first.hasFrame)
         XCTAssertFalse(second.hasFrame)

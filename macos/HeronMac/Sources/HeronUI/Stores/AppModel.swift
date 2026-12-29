@@ -171,7 +171,13 @@ public final class AppModel {
     /// Last spoken or shown morning briefing, including the offline fallback.
     public var briefingNote: String?
 
-    public var selection: Destination = .today
+    public var selection: Destination = .today {
+        didSet {
+            if oldValue == .practice, selection != .practice, !practice.isActive {
+                practice.suspend()
+            }
+        }
+    }
     public var settingsTab: SettingsTab = .general
     public private(set) var state: CoreState?
     /// True until the first bootstrap says the user is onboarded.

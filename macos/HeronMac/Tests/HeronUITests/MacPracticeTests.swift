@@ -124,6 +124,52 @@ final class MacPracticeTests: XCTestCase {
         XCTAssertEqual(room.log.all, [.room], "the model was not asked")
     }
 
+    func testLeavingPracticeCancelsOnlyThePendingTranscript() async {
+        for viaSidebar in [true, false] {
+            let (reply, release) = AsyncStream<Void>.makeStream()
+            let room = await open { request in
+                guard case .one = request else { return nil }
+                for await _ in reply { break }
+                return Self.practice([(false, "Good afternoon.")])
+            }
+            room.model.selection = .practice
+            let opening = Task { await room.store.open("p1") }
+            await waitUntil("transcript request") { room.log.all.contains(.one("p1")) }
+
+            room.model.selection = .practice
+            XCTAssertTrue(room.store.isLoading)
+            if viaSidebar { room.model.go(.chat) } else { room.model.newConversation() }
+            XCTAssertEqual(room.model.selection, .chat)
+            XCTAssertFalse(room.store.isLoading)
+            room.model.selection = .practice
+            release.finish()
+            await opening.value
+            XCTAssertNil(room.store.shown)
+
+            await room.store.open("p1")
+            room.model.selection = .chat
+            room.model.selection = .practice
+            XCTAssertEqual(room.store.shown?.id, "p1")
+        }
+    }
+
+    func testSelectionChangesBehindTheOverlayKeepVoicePracticeRunning() async {
+        let room = await open()
+        room.model.selection = .practice
+        room.capture.holdsPrepare = true
+        let starting = Task { await room.store.start(.voice) }
+        await waitUntil("microphone permission") { room.capture.waiting == 1 }
+        room.model.selection = .chat
+        room.capture.answer()
+        await starting.value
+        XCTAssertTrue(room.store.isOn)
+        room.model.selection = .practice
+        room.model.selection = .inbox
+        XCTAssertTrue(room.store.isOn)
+        XCTAssertTrue(room.capture.started)
+        await room.store.end()
+    }
+
     func testLockDuringResumePreventsLateMicrophoneAccess() async {
         let watcher = FakeSessionWatcher()
         let (release, gate) = AsyncStream<Void>.makeStream()

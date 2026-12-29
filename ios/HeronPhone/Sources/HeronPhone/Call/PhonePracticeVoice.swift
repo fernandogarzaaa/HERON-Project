@@ -15,7 +15,8 @@ protocol PhonePracticeAudio: AnyObject {
     var playing: Bool { get }
     var mouthLevel: Float { get }
     var cancelsEcho: Bool { get }
-    func open(check: @escaping @MainActor () throws -> Void, receive: @escaping @MainActor (PracticeInput) -> Void) async throws
+    func open(check: @MainActor () throws -> Void, authorize: @MainActor () async throws -> Void,
+              receive: @escaping @MainActor (PracticeInput) -> Void) async throws
     func play(_ samples: [Float]) async throws
     func setMuted(_ on: Bool)
     func stop()
@@ -25,6 +26,7 @@ protocol PhonePracticeAudio: AnyObject {
 @MainActor
 final class PhonePracticeVoice: PracticeVoice {
     private let check: @MainActor () throws -> Void
+    private let authorize: @MainActor () async throws -> Void
     private let render: @MainActor (String, PracticePerson) async throws -> Data?
     private let local: @MainActor (String) async throws -> [Float]
     private let fallback: @MainActor (Bool) -> Void
@@ -37,11 +39,13 @@ final class PhonePracticeVoice: PracticeVoice {
     private var turn = 0
 
     init(check: @escaping @MainActor () throws -> Void,
+         authorize: @escaping @MainActor () async throws -> Void,
          render: @escaping @MainActor (String, PracticePerson) async throws -> Data?,
          local: @escaping @MainActor (String) async throws -> [Float] = { try await PhoneVoice.render($0) },
          fallback: @escaping @MainActor (Bool) -> Void = { _ in },
          makeAudio: @escaping @MainActor () -> any PhonePracticeAudio = { PracticeMicrophone() }) {
         self.check = check
+        self.authorize = authorize
         self.render = render
         self.local = local
         self.fallback = fallback
@@ -62,7 +66,7 @@ final class PhonePracticeVoice: PracticeVoice {
             try self.check()
         }
         do {
-            try await source.open(check: current) { [weak self, weak source] input in
+            try await source.open(check: current, authorize: authorize) { [weak self, weak source] input in
                 guard let self, let source, self.audio === source else { return }
                 if case .lost(let reason) = input {
                     self.close()
@@ -158,7 +162,7 @@ final class PhonePracticeVoice: PracticeVoice {
 }
 
 @MainActor
-private final class PracticeMicrophone: PhonePracticeAudio {
+final class PracticeMicrophone: PhonePracticeAudio {
     private let sound = CallSound()
     private var ears: CallEars?
     private var heard: (motion: SpeechMotion, from: CFTimeInterval)?
@@ -168,9 +172,12 @@ private final class PracticeMicrophone: PhonePracticeAudio {
     var mouthLevel: Float { heard.map { $0.motion.mouth(at: CACurrentMediaTime() - $0.from).open } ?? 0 }
     var cancelsEcho: Bool { sound.cancelsEcho }
 
-    func open(check: @escaping @MainActor () throws -> Void, receive: @escaping @MainActor (PracticeInput) -> Void) async throws {
+    func open(check: @MainActor () throws -> Void, authorize: @MainActor () async throws -> Void,
+              receive: @escaping @MainActor (PracticeInput) -> Void) async throws {
         guard AppSound.isFree else { throw LinkError.refused("Finish using audio, then try voice practice again.") }
         let recognizer = try await PhoneCall.recognizer()
+        try check()
+        try await authorize()
         try check()
         let ears = CallEars(recognizer: recognizer,
                             onWords: { text in Task { @MainActor in receive(.words(text)) } },
