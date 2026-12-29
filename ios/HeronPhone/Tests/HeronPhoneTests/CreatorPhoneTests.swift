@@ -1,4 +1,5 @@
 import XCTest
+import SwiftUI
 import HeronAvatar
 @testable import HeronPhone
 
@@ -109,6 +110,54 @@ final class CreatorPhoneTests: VisitPhoneTestCase {
         XCTAssertNil(model.visitRetry.outfit)
         XCTAssertEqual(phone().look(of: "heron"), preview.original)
     }
+
+    #if canImport(UIKit)
+    @MainActor
+    func testTheKeyboardDoneKeyClosesTheCreatorDescriptionAtEveryTextSize() async throws {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) }
+            ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            window.windowScene = nil
+        }
+        typealias Field = UIView & UITextInput
+        func views(_ root: UIView) -> [UIView] { [root] + root.subviews.flatMap(views) }
+        func text(_ input: Field) -> String? {
+            input.textRange(from: input.beginningOfDocument, to: input.endOfDocument).flatMap { input.text(in: $0) }
+        }
+        for size in [DynamicTypeSize.large, .accessibility2, .accessibility5] {
+            let studio = LookStudio(name: "Heron", saved: AgentLook(), describe: { _, _ in nil }, save: { _, _ in .failed("No computer.") })
+            let host = UIHostingController(rootView: studio.dynamicTypeSize(size))
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            var found: Field?
+            for _ in 0..<150 where found == nil {
+                host.view.layoutIfNeeded()
+                found = views(host.view).first { $0 is UITextView || $0 is UITextField } as? Field
+                if found == nil { try await Task.sleep(for: .milliseconds(20)) }
+            }
+            let input = try XCTUnwrap(found, "field \(size)")
+            XCTAssertTrue(input.becomeFirstResponder(), "focus \(size)")
+            for _ in 0..<25 {
+                host.view.layoutIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            let key = (input as? UITextView)?.returnKeyType ?? (input as? UITextField)?.returnKeyType
+            XCTAssertEqual(key, .done, "key \(size)")
+            input.insertText("Blue hat")
+            for _ in 0..<50 where text(input) != "Blue hat" { try await Task.sleep(for: .milliseconds(20)) }
+            input.insertText("\n")
+            for _ in 0..<150 where input.isFirstResponder || text(input) != "Blue hat" {
+                host.view.layoutIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertFalse(input.isFirstResponder, "closed \(size)")
+            XCTAssertEqual(text(input), "Blue hat", "kept \(size)")
+        }
+    }
+    #endif
 
     func testAllFieldsSurviveSaveRefreshAndReopen() async throws {
         let model = phone()

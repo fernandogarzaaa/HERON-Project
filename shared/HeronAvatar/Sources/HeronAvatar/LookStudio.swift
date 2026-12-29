@@ -18,6 +18,7 @@ public struct LookStudio: View {
     @State private var saving = false
     @State private var confirming = false
     @State private var wide = false
+    @FocusState private var typing: Bool
     @Environment(\.dynamicTypeSize) private var type
     @ScaledMetric private var tile: CGFloat = 107
 
@@ -241,9 +242,17 @@ public struct LookStudio: View {
     private var suggestions: some View {
         VStack(alignment: .leading, spacing: 10) {
             TextField("Describe a look for \(name)", text: $words, axis: .vertical)
-                .lineLimit(1...4).textFieldStyle(.roundedBorder)
+                .lineLimit(1...4).textFieldStyle(.roundedBorder).focused($typing).submitLabel(.done)
                 .accessibilityLabel("Describe a look for \(name)")
-                .onChange(of: words) { draft.cancel() }
+                .onChange(of: words) {
+                    draft.cancel()
+                    #if os(iOS)
+                    if words.contains(where: \.isNewline) {
+                        words.removeAll(where: \.isNewline)
+                        typing = false
+                    }
+                    #endif
+                }
             if query.unicodeScalars.count > 600 { Text("Use up to 600 characters.") }
             if draft.question != nil {
                 Button("Cancel suggestion") { draft.cancel() }
