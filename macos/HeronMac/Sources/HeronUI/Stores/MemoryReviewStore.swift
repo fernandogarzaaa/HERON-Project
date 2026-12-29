@@ -121,7 +121,7 @@ public final class MemoryReviewStore {
     public func confirm() async {
         guard let m = current, scope != .expired, !m.hasExpired else { return }
         if m.confirmed { await advance(); return }
-        if await act({ try await client.confirmMemory(id: m.id) }) { await advance() }
+        if await act({ try await client.confirmMemory(id: m.id, content: m.content) }) { await advance() }
     }
 
     public func forget() async {
@@ -168,7 +168,7 @@ public final class MemoryReviewStore {
                 error = "A memory expired. Refresh before confirming the remaining memories."
                 return
             }
-            guard await act({ try await client.confirmMemory(id: m.id) }) else { return }
+            guard await act({ try await client.confirmMemory(id: m.id, content: m.content) }) else { return }
             if let i = queue.firstIndex(where: { $0.id == m.id }) { queue[i].confirmed = true }
         }
         reviewed += waiting.count

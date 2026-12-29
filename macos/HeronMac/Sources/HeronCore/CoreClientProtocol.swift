@@ -114,7 +114,7 @@ public protocol CoreClientProtocol: Sendable {
     func memoryRequest(_ request: MemoryRequest) async throws -> Data
     func memories(query: String?) async throws -> [Memory]                   // GET /api/memories
     func addMemory(content: String, kind: String, source: String, confirmed: Bool) async throws -> Int  // POST /api/memories
-    func confirmMemory(id: Int) async throws                                 // POST /api/memories/{id}/confirm
+    func confirmMemory(id: Int, content: String) async throws                                 // POST /api/memories/{id}/confirm
     func deleteMemory(id: Int) async throws                                  // DELETE /api/memories/{id}
     /// `POST /api/memories/{id}/restore`: puts back the memory deleted last, as it was. `CoreError.notFound` when the core no longer has it.
     func restoreMemory(id: Int) async throws

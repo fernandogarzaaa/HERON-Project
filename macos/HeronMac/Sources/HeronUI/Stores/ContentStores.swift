@@ -215,7 +215,7 @@ public final class MemoryStore {
 
     public func confirm(_ m: Memory) async {
         do {
-            try await client.confirmMemory(id: m.id)
+            try await client.confirmMemory(id: m.id, content: m.content)
             await load()
             actionError = nil
         } catch { actionError = "That memory isn't confirmed yet. \(describe(error))" }

@@ -370,9 +370,13 @@ impl Store {
     /// The user vouches for a fact that came from an outside source. A fact it was meant to correct is
     /// retired with it, so the two are never both current.
     pub fn confirm_memory(&self, id: i64) -> Result<bool> {
+        self.confirm_shown_memory(id, None)
+    }
+
+    pub fn confirm_shown_memory(&self, id: i64, shown: Option<&str>) -> Result<bool> {
         let mut db = self.db();
         let tx = db.transaction()?;
-        let changed = tx.execute(&format!("UPDATE memories SET confirmed=1, importance=MAX(importance, 0.7) WHERE id=? AND invalid_at IS NULL AND id NOT IN ({EXPIRED})"), [id])? > 0;
+        let changed = tx.execute(&format!("UPDATE memories SET confirmed=1, importance=MAX(importance, 0.7) WHERE id=?1 AND (?2 IS NULL OR content=?2) AND invalid_at IS NULL AND id NOT IN ({EXPIRED})"), params![id, shown])? > 0;
         if !changed {
             return Ok(false);
         }

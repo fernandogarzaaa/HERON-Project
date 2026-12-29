@@ -16,7 +16,7 @@ final class MemoryControlsTests: XCTestCase {
         for reply in [#"{"confirmed":false}"#, #"{"deleted":true}"#, #"{"confirmed":1}"#, "{}"] {
             let api = client { _ in .init(json: reply) }
             do {
-                try await api.confirmMemory(id: 7)
+                try await api.confirmMemory(id: 7, content: "Sam prefers morning meetings")
                 XCTFail("A rejected confirmation must not count as a review.")
             } catch {}
         }
@@ -38,7 +38,7 @@ final class MemoryControlsTests: XCTestCase {
             default: return .init(404)
             }
         }
-        try await accepted.confirmMemory(id: 7)
+        try await accepted.confirmMemory(id: 7, content: "Sam prefers morning meetings")
         try await accepted.deleteMemory(id: 7)
         try await accepted.restoreMemory(id: 7)
     }

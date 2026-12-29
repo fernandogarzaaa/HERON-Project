@@ -50,8 +50,13 @@ pub(super) async fn add_memory(State(st): super::S, Json(b): Json<Value>) -> sup
     Ok(Json(json!({"id": out.id()})))
 }
 
-pub(super) async fn confirm_memory(State(st): super::S, Path(id): Path<i64>) -> super::ApiResult {
-    let confirmed = st.app.store.confirm_memory(id)?;
+pub(super) async fn confirm_memory(State(st): super::S, Path(id): Path<i64>, body: Option<Json<Value>>) -> super::ApiResult {
+    let shown = match body.as_ref().and_then(|Json(b)| b.get("content")) {
+        None => None,
+        Some(Value::String(text)) => Some(text.as_str()),
+        Some(_) => return Err(super::bad("Send the wording you confirmed.")),
+    };
+    let confirmed = st.app.store.confirm_shown_memory(id, shown)?;
     if confirmed {
         memory_changed(&st);
     }

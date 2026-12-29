@@ -116,6 +116,47 @@ async fn mail_resume_sparse_graph_inbox_reuses_the_saved_link_and_only_publishes
 }
 
 #[tokio::test]
+async fn mail_resume_a_throttled_calendar_waits_on_its_own_without_holding_back_mail() {
+    let t = test_app().await;
+    let a = sign_in(&t.app, SUB_A, "refresh", None, None).unwrap().account;
+    let (fake, http) = google_setup();
+    let sync = || sync_with(&t.app, &http, &a);
+    sync().await.unwrap();
+    fake.pages("access", GOOGLE_EVENTS, vec![(429, json!({"retry_seconds":300}))]);
+    assert!(sync().await.is_err());
+    let (mail, events) = (fake.requests_for(GMAIL_HISTORY).len(), fake.requests_for(GOOGLE_EVENTS).len());
+    let error = sync().await.expect_err("the calendar is still waiting");
+    assert!(!error.to_string().contains("mail"), "{error}");
+    assert_eq!(fake.requests_for(GMAIL_HISTORY).len(), mail + 1);
+    assert_eq!(fake.requests_for(GOOGLE_EVENTS).len(), events);
+    assert!(pending(&t.app.store).is_empty());
+}
+
+#[tokio::test]
+async fn mail_resume_a_failed_calendar_keeps_the_saved_inbox_page() {
+    let t = test_app().await;
+    let a = sign_in(&t.app, SUB_A, "refresh", None, None).unwrap().account;
+    let (fake, http) = google_setup();
+    let sync = || sync_with(&t.app, &http, &a);
+    sync().await.unwrap();
+    fake.api("access", GMAIL_HISTORY, json!({"history":[{"id":"101"}],"historyId":"101"}));
+    let mut pages = Vec::new();
+    for n in 1..=mail_sync::PAGE_BUDGET {
+        pages.push((200, json!({"messages":[],"nextPageToken":format!("page{n}")})));
+    }
+    pages.push((200, json!({"messages":[]})));
+    fake.pages("access", GMAIL_MESSAGES, pages);
+    fake.pages("access", GOOGLE_EVENTS, vec![(502, Value::Null)]);
+    assert!(sync().await.is_err());
+    assert_eq!(pending(&t.app.store).len(), 1);
+    assert_eq!(sync().await.unwrap(), (0, 1));
+    assert!(pending(&t.app.store).is_empty());
+    let lists = fake.requests_for(GMAIL_MESSAGES);
+    assert_eq!(lists.len(), 2 + mail_sync::PAGE_BUDGET);
+    assert_eq!(lists.last().unwrap()["pageToken"], format!("page{}", mail_sync::PAGE_BUDGET));
+}
+
+#[tokio::test]
 async fn mail_resume_sparse_inbox_recovers_after_a_repeated_saved_page() {
     let t = test_app().await;
     let a = sign_in(&t.app, SUB_A, "refresh", None, None).unwrap().account;

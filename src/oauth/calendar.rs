@@ -1,4 +1,4 @@
-use super::{preview, string, ChronoDuration, DateTime, NaiveDate, Provider, ReadSession, Record, Utc, Value, GOOGLE_EVENTS};
+use super::{mail_sync::Throttled, now_ts, preview, string, ChronoDuration, DateTime, NaiveDate, Provider, ReadSession, Record, Utc, Value, GOOGLE_EVENTS};
 use crate::brief::{calendar_changes::{self, Cursor}, Clock};
 use crate::util::sha256_hex;
 use anyhow::{bail, Context, Result};
@@ -104,6 +104,20 @@ fn window(clock: &Clock) -> Result<(String, String)> {
 }
 
 pub(super) async fn read(session: &ReadSession<'_>) -> Result<Snapshot> {
+    let store = &session.app.store;
+    let source = session.account.calendar_source();
+    if calendar_changes::retry_at(store, &source)? > now_ts() {
+        return Err(Throttled(None).into());
+    }
+    let result = fetch(session).await;
+    if let Some(Throttled(seconds)) = result.as_ref().err().and_then(|e| e.downcast_ref::<Throttled>()) {
+        let _guard = session.current()?;
+        calendar_changes::wait(store, &source, now_ts().saturating_add(seconds.unwrap_or(60).max(1)))?;
+    }
+    result
+}
+
+async fn fetch(session: &ReadSession<'_>) -> Result<Snapshot> {
     let clock = Clock::local_now();
     let (from, until) = window(&clock)?;
     match session.account.provider {

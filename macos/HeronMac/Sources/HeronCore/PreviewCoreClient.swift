@@ -1036,10 +1036,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
          "microsoft_email", "microsoft_calendar", "calendar_local", "mail_local"].contains(source.split(separator: ":").first.map(String.init) ?? source)
     }
 
-    public func confirmMemory(id: Int) async throws {
+    public func confirmMemory(id: Int, content: String) async throws {
         if let failure = lock.withLock({ writeFailure }) { throw failure }
         try with { d in
             guard let i = d.memories.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
+            guard d.memories[i].content == content else { throw CoreError.failed("This memory changed. Refresh before confirming it.") }
             d.memories[i].confirmed = true
         }
     }

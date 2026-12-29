@@ -2,6 +2,49 @@ import XCTest
 import SwiftUI
 import HeronCore
 @testable import HeronUI
+import os
+
+private final class ShownWording: URLProtocol, @unchecked Sendable {
+    static let shown = "Maria leads procurement at Northwind"
+    static let confirmations = OSAllocatedUnfairLock(initialState: [String]())
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url else { return }
+        let reply: String
+        switch url.path {
+        case "/api/memories":
+            reply = #"[{"id":7,"kind":"person","content":"Maria leads procurement at Northwind","source":"email","confirmed":false,"uses":0,"created_at":1}]"#
+        case "/api/memories/7/history":
+            reply = #"{"id":7,"history":[]}"#
+        case "/api/memories/7/confirm":
+            var body = Data()
+            if let stream = request.httpBodyStream {
+                stream.open()
+                var buffer = [UInt8](repeating: 0, count: 4096)
+                while stream.hasBytesAvailable {
+                    let count = stream.read(&buffer, maxLength: buffer.count)
+                    if count <= 0 { break }
+                    body.append(buffer, count: count)
+                }
+                stream.close()
+            } else if let data = request.httpBody {
+                body = data
+            }
+            let sent = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
+            Self.confirmations.withLock { $0.append(sent?["content"] as? String ?? "") }
+            reply = #"{"confirmed":true}"#
+        default:
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(reply.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
 
 /// Memory review (Phase 2): waiting memories come first, Confirm and Forget act through the core, a reworded waiting
 /// memory keeps waiting and shows its earlier wording, Confirm all confirms only what is still waiting, and the sheet
@@ -50,6 +93,25 @@ final class MemoryReviewTests: XCTestCase {
         XCTAssertEqual(store.history, ["Maria leads procurement at Northwind"])
         let saved = try await client.memories(query: nil)
         XCTAssertFalse(saved.contains { $0.content == "Maria leads procurement at Northwind" }, "only the new wording is current")
+    }
+
+    func testConfirmSendsTheWordingOnScreenSoALaterChangeNeedsItsOwnConfirmation() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ShownWording.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        ShownWording.confirmations.withLock { $0 = [] }
+        let client = CoreClient(endpoint: CoreEndpoint(port: 9, token: "test", backgroundOwner: true, version: "test"), session: session)
+        let review = MemoryReviewStore(client: client)
+        await review.start()
+        XCTAssertEqual(review.current?.content, ShownWording.shown)
+        await review.confirm()
+        XCTAssertNil(review.error)
+        let list = MemoryStore(client: client)
+        await list.load()
+        let waiting = try XCTUnwrap(list.toCheck.first)
+        await list.confirm(waiting)
+        XCTAssertEqual(ShownWording.confirmations.withLock { $0 }, [ShownWording.shown, ShownWording.shown])
     }
 
     func testTooShortWordingIsRefusedAndChangesNothing() async throws {

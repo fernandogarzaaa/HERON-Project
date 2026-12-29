@@ -188,6 +188,20 @@ async fn a_waiting_correction_shows_the_same_expiry_in_the_list_and_impact() {
 }
 
 #[tokio::test]
+async fn a_waiting_memory_reworded_after_it_was_shown_needs_its_own_confirmation() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let store = &h.app.store;
+    let shown = "Invoices over 1,500 dollars need a second approver";
+    let changed = "Invoices over 15,000 dollars need a second approver";
+    let id = store.insert_memory("fact", shown, "", 0.5, "agent", None, false, "").unwrap();
+    store.update_memory(id, changed, "", 0.5, None, false, "").unwrap();
+    let path = format!("/memories/{id}/confirm");
+    assert_eq!(h.json("POST", &path, json!({"content": shown})).await["confirmed"], false);
+    assert!(!store.get_memory(id).unwrap().unwrap().confirmed);
+    assert_eq!(h.json("POST", &path, json!({"content": changed})).await["confirmed"], true);
+}
+
+#[tokio::test]
 async fn only_a_desktop_owner_can_preview_expire_and_renew_a_fact() {
     let (h, _, chat, omit, _) = example(Message::assistant("never")).await;
     let route = format!("/memories/{omit}/impact");

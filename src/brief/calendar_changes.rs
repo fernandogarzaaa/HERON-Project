@@ -21,6 +21,8 @@ struct State {
     complete: bool,
     cursor: Option<Cursor>,
     brief: Option<Brief>,
+    #[serde(default)]
+    retry_at: i64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -133,6 +135,18 @@ pub(crate) fn cursor(store: &Store, source: &str) -> Result<Option<Cursor>> {
     Ok(store.checkpoint::<State>(source)?.and_then(|s| s.cursor))
 }
 
+pub(crate) fn retry_at(store: &Store, source: &str) -> Result<i64> {
+    Ok(store.checkpoint::<State>(source)?.map_or(0, |s| s.retry_at))
+}
+
+pub(crate) fn wait(store: &Store, source: &str, until: i64) -> Result<()> {
+    store.update_checkpoint(source, None, |old: Option<State>| {
+        let mut state = old.unwrap_or(State { complete: false, cursor: None, brief: None, retry_at: 0 });
+        state.retry_at = until;
+        Some(state)
+    })
+}
+
 pub(crate) fn save(store: &Store, source: &str, rows: &[Row], complete: bool, reset: bool, cursor: Option<Cursor>) -> Result<()> {
     store.update_checkpoint(source, Some(rows), |old: Option<State>| {
         let mut brief = old.and_then(|s| s.brief);
@@ -146,7 +160,7 @@ pub(crate) fn save(store: &Store, source: &str, rows: &[Row], complete: bool, re
                 }
             }
         }
-        Some(State { complete, cursor, brief })
+        Some(State { complete, cursor, brief, retry_at: 0 })
     })
 }
 

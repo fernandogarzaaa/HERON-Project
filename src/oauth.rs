@@ -1234,14 +1234,15 @@ pub async fn sync_with(app: &App, http: &ProviderHttp, account: &AccountRef) -> 
     let lock = sync_lock(account);
     let _sync_guard = lock.lock().await;
     let mut mail = mail_sync::begin(app, account)?;
-    let result = sync_pages(app, http, account, &mut mail).await;
-    if let Err(error) = &result {
+    let mut mail_read = false;
+    let result = sync_pages(app, http, account, &mut mail, &mut mail_read).await;
+    if let (Err(error), false) = (&result, mail_read) {
         mail_sync::pause(app, account, &mail, error);
     }
     result
 }
 
-async fn sync_pages(app: &App, http: &ProviderHttp, account: &AccountRef, mail: &mut mail_sync::State) -> Result<(usize, usize)> {
+async fn sync_pages(app: &App, http: &ProviderHttp, account: &AccountRef, mail: &mut mail_sync::State, mail_read: &mut bool) -> Result<(usize, usize)> {
     let cfg = app.cfg();
     // Bind the fetched data to the epoch that issued this access token. A disconnect or a new
     // sign-in during the fetch must never write old data into the account's sources.
@@ -1262,6 +1263,7 @@ async fn sync_pages(app: &App, http: &ProviderHttp, account: &AccountRef, mail: 
             app.store.set_mail_auth(&account.mail_source(), &rec.id, sender.as_deref(), None)?;
         }
     }
+    *mail_read = true;
     let calendar = calendar::read(&session).await?;
     let _guard = session.current()?;
     crate::brief::calendar_changes::save(

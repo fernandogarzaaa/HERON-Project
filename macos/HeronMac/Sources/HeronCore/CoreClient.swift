@@ -560,8 +560,8 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         try identifier(try await send("POST", "/memories", body: ["content": content, "kind": kind, "source": source, "confirmed": confirmed]))
     }
 
-    public func confirmMemory(id: Int) async throws {
-        let result = try CoreWire.decode(SavedMemoryChange.self, try await send("POST", "/memories/\(id)/confirm", body: [:]))
+    public func confirmMemory(id: Int, content: String) async throws {
+        let result = try CoreWire.decode(SavedMemoryChange.self, try await send("POST", "/memories/\(id)/confirm", body: ["content": content]))
         guard result.confirmed == true else { throw CoreError.failed("This memory changed. Refresh before confirming it.") }
     }
 
