@@ -25,11 +25,25 @@ enum Step {
     Snapshot(Cursor),
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+enum PartialInbox {
+    Google { next: String, ids: Vec<String> },
+    Microsoft { next: String, records: Vec<Record> },
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct PreviewProgress {
+    inbox: PartialInbox,
+    pages: HashSet<String>,
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 pub(super) struct State {
     generation: String,
     confirmed: Option<Cursor>,
     step: Option<Step>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    partial: Option<PreviewProgress>,
     pages: usize,
     changes: usize,
     completed_at: Option<i64>,
@@ -41,7 +55,7 @@ pub(super) struct State {
 impl State {
     fn fresh(generation: String) -> Self {
         Self {
-            generation, confirmed: None, step: Some(Step::Start), pages: 0, changes: 0,
+            generation, confirmed: None, step: Some(Step::Start), partial: None, pages: 0, changes: 0,
             completed_at: None, stalled: false, retry_at: 0, strikes: 0,
         }
     }
@@ -164,6 +178,8 @@ pub(super) fn pause(app: &App, account: &AccountRef, state: &State, error: &anyh
             let wait = seconds.unwrap_or(60_i64 << saved.strikes.min(6)).max(1);
             saved.retry_at = now_ts().saturating_add(wait);
             saved.strikes = saved.strikes.saturating_add(1);
+        } else {
+            saved.partial = None;
         }
         Some(saved)
     });
@@ -315,10 +331,15 @@ pub(super) async fn read(session: &ReadSession<'_>, state: &mut State) -> Result
                 let email = if !full && state.changes == 0 {
                     None
                 } else {
-                    Some(match session.account.provider {
-                        Provider::Google => google_previews(session, full).await?,
-                        Provider::Microsoft => microsoft_previews(session).await?,
-                    })
+                    let records = match session.account.provider {
+                        Provider::Google => google_previews(session, state, full).await?,
+                        Provider::Microsoft => microsoft_previews(session, state).await?,
+                    };
+                    if records.is_none() {
+                        state.save(session)?;
+                        return Ok(None);
+                    }
+                    records
                 };
                 state.confirmed = Some(cursor);
                 state.completed_at = Some(now_ts());
@@ -340,11 +361,22 @@ pub(super) fn commit(session: &ReadSession<'_>, state: &State, rows: Option<&[(S
     Ok(())
 }
 
-async fn google_preview_ids(session: &ReadSession<'_>) -> Result<Vec<String>> {
-    let mut ids = Vec::new();
-    let mut seen = HashSet::new();
-    let mut tokens = HashSet::new();
-    let mut page: Option<String> = None;
+fn follow_preview(pages: &mut HashSet<String>, next: &str) -> Result<()> {
+    ensure!(pages.len() < 1024, "Too many inbox pages. Refresh to try again.");
+    ensure!(pages.insert(sha256_hex(next.as_bytes())), "The provider repeated an inbox preview page.");
+    Ok(())
+}
+
+async fn google_preview_ids(session: &ReadSession<'_>, state: &mut State) -> Result<Option<Vec<String>>> {
+    let (mut page, mut ids, mut pages) = match state.partial.take() {
+        Some(PreviewProgress { inbox: PartialInbox::Google { next, ids }, pages }) => {
+            let page = next_page(&Value::String(next))?;
+            (page, ids, pages)
+        }
+        None => (None, Vec::new(), HashSet::new()),
+        _ => bail!("The saved inbox belongs to another provider."),
+    };
+    let mut seen: HashSet<_> = ids.iter().cloned().collect();
     for _ in 0..PAGE_BUDGET {
         let mut params = vec![("maxResults", "25"), ("labelIds", "INBOX"), ("fields", "messages(id),resultSizeEstimate,nextPageToken")];
         if let Some(token) = page.as_deref() {
@@ -358,21 +390,24 @@ async fn google_preview_ids(session: &ReadSession<'_>) -> Result<Vec<String>> {
                 if seen.insert(id.clone()) {
                     ids.push(id);
                     if ids.len() == KEEP {
-                        return Ok(ids);
+                        return Ok(Some(ids));
                     }
                 }
             }
         } else {
             ensure!(list.get("messages").is_none() && list["resultSizeEstimate"].as_u64() == Some(0), "Missing Gmail inbox page.");
         }
-        let Some(next) = next_page(&list["nextPageToken"])? else { return Ok(ids) };
-        ensure!(tokens.insert(next.clone()), "Gmail repeated an inbox page.");
+        let Some(next) = next_page(&list["nextPageToken"])? else { return Ok(Some(ids)) };
+        follow_preview(&mut pages, &next)?;
         page = Some(next);
     }
-    bail!("Gmail did not finish the inbox preview. Refresh to retry.")
+    let next = page.context("Missing Gmail continuation.")?;
+    state.partial = Some(PreviewProgress { inbox: PartialInbox::Google { next, ids }, pages });
+    Ok(None)
 }
 
-async fn google_previews(session: &ReadSession<'_>, full: bool) -> Result<Vec<Record>> {
+async fn google_previews(session: &ReadSession<'_>, state: &mut State, full: bool) -> Result<Option<Vec<Record>>> {
+    let Some(ids) = google_preview_ids(session, state).await? else { return Ok(None) };
     let mut cache = HashMap::new();
     if !full {
         for item in session.app.store.knowledge_of(&session.account.mail_source(), false, KEEP)? {
@@ -380,7 +415,7 @@ async fn google_previews(session: &ReadSession<'_>, full: bool) -> Result<Vec<Re
         }
     }
     let mut records = Vec::new();
-    for id in google_preview_ids(session).await? {
+    for id in ids {
         if let Some(old) = cache.remove(&id) {
             records.push(Record { id, title: old.title, body: old.body, timestamp: old.ts });
             continue;
@@ -402,7 +437,7 @@ async fn google_previews(session: &ReadSession<'_>, full: bool) -> Result<Vec<Re
             body: format!("From: {}\nPreview: {}", preview(header("From"), 300), preview(msg["snippet"].as_str().unwrap_or_default(), 700)),
         });
     }
-    Ok(records)
+    Ok(Some(records))
 }
 
 const GRAPH_PREVIEW_PARAMS: [(&str, &str); 3] = [
@@ -431,11 +466,16 @@ fn graph_preview_link(link: &str) -> Result<()> {
     Ok(())
 }
 
-async fn microsoft_previews(session: &ReadSession<'_>) -> Result<Vec<Record>> {
-    let mut seen = HashSet::new();
-    let mut records = Vec::new();
-    let mut pages = HashSet::new();
-    let mut link: Option<String> = None;
+async fn microsoft_previews(session: &ReadSession<'_>, state: &mut State) -> Result<Option<Vec<Record>>> {
+    let (mut link, mut records, mut pages) = match state.partial.take() {
+        Some(PreviewProgress { inbox: PartialInbox::Microsoft { next, records }, pages }) => {
+            graph_preview_link(&next)?;
+            (Some(next), records, pages)
+        }
+        None => (None, Vec::new(), HashSet::new()),
+        _ => bail!("The saved inbox belongs to another provider."),
+    };
+    let mut seen: HashSet<_> = records.iter().map(|r| r.id.clone()).collect();
     for _ in 0..PAGE_BUDGET {
         let list = match link.as_deref() {
             Some(next) => session.page(next, &[]).await?,
@@ -443,7 +483,7 @@ async fn microsoft_previews(session: &ReadSession<'_>) -> Result<Vec<Record>> {
         };
         for item in list["value"].as_array().context("Missing Microsoft inbox page.")? {
             let id = string(item, "id");
-            ensure!(!id.is_empty(), "Missing Microsoft message id.");
+            ensure!(!id.is_empty() && id.len() <= 4096, "Invalid Microsoft message id.");
             if !seen.insert(id.clone()) {
                 continue;
             }
@@ -453,16 +493,18 @@ async fn microsoft_previews(session: &ReadSession<'_>) -> Result<Vec<Record>> {
                 body: format!("From: {}\nPreview: {}", preview(item["from"]["emailAddress"]["address"].as_str().unwrap_or_default(), 300), preview(&string(item, "bodyPreview"), 700)),
             });
             if records.len() == KEEP {
-                return Ok(records);
+                return Ok(Some(records));
             }
         }
         if list["@odata.nextLink"].is_null() {
-            return Ok(records);
+            return Ok(Some(records));
         }
         let next = list["@odata.nextLink"].as_str().context("Invalid Microsoft inbox preview page.")?;
         graph_preview_link(next)?;
-        ensure!(pages.insert(next.to_owned()), "Microsoft repeated an inbox preview page.");
+        follow_preview(&mut pages, next)?;
         link = Some(next.to_owned());
     }
-    bail!("Microsoft did not finish the inbox preview. Refresh to retry.")
+    let next = link.context("Missing Microsoft continuation.")?;
+    state.partial = Some(PreviewProgress { inbox: PartialInbox::Microsoft { next, records }, pages });
+    Ok(None)
 }

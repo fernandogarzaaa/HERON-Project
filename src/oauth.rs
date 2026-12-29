@@ -1155,6 +1155,7 @@ fn parse_time(s: &str) -> i64 {
     }).unwrap_or_else(|_| now_ts())
 }
 
+#[derive(Clone, Serialize, Deserialize)]
 struct Record {
     id: String,
     title: String,
