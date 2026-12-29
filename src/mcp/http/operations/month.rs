@@ -6,6 +6,7 @@ pub(in crate::mcp::http) struct MonthRequest {
     lookup: Lookup,
     until: Instant,
     sender: watch::Sender<Option<String>>,
+    pub(super) reserves_task: bool,
 }
 
 pub(super) struct Prompt {
@@ -110,7 +111,7 @@ impl HttpMcpClient {
         form
     }
 
-    pub(super) fn ask_month(&self, lookup: &Lookup) -> Result<(Instant, watch::Receiver<Option<String>>)> {
+    pub(super) fn ask_month(&self, lookup: &Lookup, reserves_task: bool) -> Result<(Instant, watch::Receiver<Option<String>>)> {
         let app = lookup.ctx.store.live_app().ok_or_else(|| anyhow!("This request needs the Mac app."))?;
         let mut current = self.current_month();
         if current.is_some() || !lookup.current(self) || !lookup.may_ask() {
@@ -118,7 +119,7 @@ impl HttpMcpClient {
         }
         let until = Instant::now() + Duration::from_secs(90);
         let (sender, receiver) = watch::channel(None);
-        *current = Some(MonthRequest { id:crate::server::new_token(), lookup:lookup.clone(), until, sender });
+        *current = Some(MonthRequest { id:crate::server::new_token(), lookup:lookup.clone(), until, sender, reserves_task });
         let body = "Open the connected app under Plugins on your Mac to choose a report month.";
         app.events.publish("", "", json!({"type":"notification","title":"A lookup needs a month","body":body,"kind":"connector_month","priority":"normal"}));
         Ok((until, receiver))

@@ -769,6 +769,10 @@ impl HttpMcpClient {
     fn apply_token(&self, token: &TokenSet) {
         self.account_epoch.fetch_add(1, Ordering::SeqCst);
         self.clear_operations();
+        self.install_access(token);
+    }
+
+    fn install_access(&self, token: &TokenSet) {
         *self.catalog_until.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.access.lock().unwrap_or_else(|e| e.into_inner()) =
             Some(token.access_token.clone()).filter(|value| token_ok(value));
@@ -1125,6 +1129,7 @@ impl HttpMcpClient {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        let grant = self.account_epoch();
         let form = oauth::refresh_form(&client_id, &refresh, &resource);
         let response = self
             .http
@@ -1147,8 +1152,12 @@ impl HttpMcpClient {
         let token = oauth::parse_token(
             status, &text, &resource, &endpoint, &client_id, &refresh,
         )?;
+        self.ensure_open()?;
+        if self.account_epoch() != grant || self.token_now() != used {
+            return Err(self.sign_in_error());
+        }
         oauth::store(&cfg_for(&self.home), &self.name, &self.origin(), &token)?;
-        self.apply_token(&token);
+        self.install_access(&token);
         Ok(true)
     }
 

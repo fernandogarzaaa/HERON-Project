@@ -354,11 +354,13 @@ impl HttpTool {
         let offers_form = capabilities.is_object() && lookup.may_ask() && client.current_month().is_none();
         if supports_tasks {
             params["_meta"][CLIENT_CAPS] = json!({"extensions":{TASKS:{}}});
+            let reserved = client.current_month().as_ref().is_some_and(|form| form.reserves_task);
+            let capacity = MAX_OPERATIONS - usize::from(reserved);
             let mut entries = client.operations();
-            if entries.len() >= MAX_OPERATIONS {
+            if entries.len() >= capacity {
                 entries.retain(|_, item| item.unresolved());
             }
-            if entries.len() >= MAX_OPERATIONS {
+            if entries.len() >= capacity {
                 bail!("Check recent lookups under Plugins or wait for one to expire before starting another.");
             }
         }
@@ -381,7 +383,7 @@ impl HttpTool {
         let mut month_response = None;
         if result["resultType"] == "input_required" && offers_form {
             let prompt = month::Prompt::read(&result)?;
-            let (until, response) = client.ask_month(&lookup)?;
+            let (until, response) = client.ask_month(&lookup, supports_tasks)?;
             let choice = month_response.insert(response);
             drop(catalog);
             let answer = tokio::time::timeout_at(until.into(), choice.wait_for(Option::is_some)).await

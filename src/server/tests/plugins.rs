@@ -329,6 +329,61 @@ fn remote_task(kind: &str, status: &str) -> Value {
 }
 
 #[tokio::test]
+async fn connector_task_can_be_cancelled_after_normal_renewal_of_the_same_grant() {
+    for changed in [false, true] {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let mock = start(Options { auth: true, register: true, modern: true, ..Default::default() }).await;
+        h.app.attach_native_app();
+        {
+            let mut seen = mock.seen.lock().unwrap();
+            seen.tasks = true;
+            seen.catalog = json!({"resultType":"complete","tools":[
+                {"name":"search","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}}
+            ],"ttlMs":30000,"cacheScope":"private"});
+            seen.replies.extend([remote_task("task", "working"), json!({"resultType":"complete"})]);
+        }
+        let id = connect(&h, &mock).await;
+        let hub = h.app.tools.apps().unwrap();
+        hub.free_for_test(&id, "search");
+        let tool = hub.tool("mcp__team-wiki__search").unwrap();
+        let ctx = crate::tools::ToolCtx {
+            session_id: h.app.store.create_session("renewal", "user").unwrap(),
+            store: h.app.store.clone(), cfg: h.app.cfg(),
+            ..crate::permissions::test_ctx(false)
+        };
+        let _asked = crate::mcp::AskedTurn::begin(&ctx.session_id);
+        let args = json!({"query":"report"});
+        crate::capability_gate::harness_call(tool.as_ref(), &args, &ctx).await.unwrap();
+        let path = format!("/apps/{id}");
+        let view = h.json("GET", &path, Value::Null).await;
+        let op = &view["operations"][0];
+        assert_eq!(op["state"], "working");
+        {
+            let mut seen = mock.seen.lock().unwrap();
+            seen.tokens.clear();
+            if changed {
+                seen.catalog["tools"][0]["description"] = json!("New task scope");
+            }
+        }
+        let cancel = json!({"id":op["id"],"action":"cancel"});
+        let status = h.send("POST", &format!("{path}/operations"), cancel).await.status;
+        let result = h.json("GET", &path, Value::Null).await;
+        assert_eq!(mock.calls("search"), 1);
+        let seen = mock.seen.lock().unwrap();
+        assert_eq!(seen.token_forms.len(), 2);
+        assert_eq!(seen.token_forms[1]["grant_type"], "refresh_token");
+        assert_eq!(status, if changed { 409 } else { 200 });
+        assert_eq!(seen.requests.iter().filter(|(m, _, _)| m == "tasks/cancel").count(), usize::from(!changed));
+        if changed {
+            assert_eq!(result["app"]["operation_count"], 0);
+        } else {
+            assert_eq!(result["operations"][0]["id"], op["id"]);
+            assert_eq!(result["operations"][0]["state"], "cancelling");
+        }
+    }
+}
+
+#[tokio::test]
 async fn connector_task_survives_reopening_the_page_and_cancel_is_only_an_intent() {
     let h = harness(scripted(vec![]), true, |_| {}).await;
     let mock = start(Options { auth:true, modern:true, ..Default::default() }).await;
@@ -754,6 +809,56 @@ async fn catalog_owner_can_answer_a_month_or_check_a_long_lookup_after_opting_in
     assert!(!operations[0].to_string().contains("private-task-id"));
     assert_eq!(mock.calls("search"), 3);
     assert_eq!(mock.calls("send"), 0);
+}
+
+#[tokio::test]
+async fn connector_month_keeps_the_last_task_slot_until_an_answer_or_decline() {
+    for accept in [true, false] {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let mock = start(Options { auth: true, modern: true, ..Default::default() }).await;
+        let (id, ctx, tool) = lookup_context(&h, &mock).await;
+        let _asked = crate::mcp::AskedTurn::begin(&ctx.session_id);
+        {
+            let mut seen = mock.seen.lock().unwrap();
+            seen.tasks = true;
+            for n in 0..7 {
+                let mut task = remote_task("task", "working");
+                task["taskId"] = json!(format!("report-{n}"));
+                seen.replies.push_back(task);
+            }
+            seen.replies.extend([month_form(), remote_task("task", "working")]);
+        }
+        for n in 0..7 {
+            let args = json!({"query":format!("report {n}")});
+            crate::capability_gate::harness_call(tool.as_ref(), &args, &ctx).await.unwrap();
+        }
+        let args = json!({"query":"monthly"});
+        let mut waiting = Box::pin(crate::capability_gate::harness_call(tool.as_ref(), &args, &ctx));
+        let local = tokio::select! {
+            result = &mut waiting => panic!("Expected a month request, got {result:?}"),
+            local = pending_form(&h, &id) => local,
+        };
+        let other = json!({"query":"an unrelated report"});
+        assert!(crate::capability_gate::harness_call(tool.as_ref(), &other, &ctx).await.is_err());
+        assert_eq!(mock.calls("search"), 8);
+        let action = if accept { json!({"id":local,"action":"month","month":"2026-04"}) }
+            else { json!({"id":local,"action":"decline"}) };
+        let path = format!("/apps/{id}");
+        assert_eq!(h.send("POST", &format!("{path}/operations"), action).await.status, 200);
+        if accept {
+            assert!(crate::capability_gate::harness_call(tool.as_ref(), &other, &ctx).await.is_err());
+            assert_eq!(mock.calls("search"), 8);
+            assert!(waiting.await.unwrap().contains("Plugins"));
+        } else {
+            assert!(waiting.await.is_err());
+            crate::capability_gate::harness_call(tool.as_ref(), &other, &ctx).await.unwrap();
+        }
+        let page = h.json("GET", &path, Value::Null).await;
+        let entries = page["operations"].as_array().unwrap();
+        assert_eq!(entries.len(), 8);
+        assert!(entries.iter().all(|op| op["state"] == "working"));
+        assert_eq!(mock.calls("search"), 9);
+    }
 }
 
 #[tokio::test]
