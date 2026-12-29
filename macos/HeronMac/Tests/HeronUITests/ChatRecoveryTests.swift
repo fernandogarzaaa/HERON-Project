@@ -45,6 +45,22 @@ final class ChatRecoveryTests: XCTestCase {
         return held
     }
 
+    private func resync(in stream: AsyncStream<CoreEvent>, within seconds: UInt64) async -> CoreEvent? {
+        await withTaskGroup(of: CoreEvent?.self) { group in
+            group.addTask {
+                for await event in stream { if case .resync = event.kind { return event } }
+                return nil
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+    }
+
     private func isDone(_ k: CoreEvent.Kind) -> Bool { if case .done = k { return true } else { return false } }
     private func isApproval(_ k: CoreEvent.Kind) -> Bool { if case .approval = k { return true } else { return false } }
 
@@ -123,7 +139,8 @@ final class ChatRecoveryTests: XCTestCase {
         await model.chat.send("Draft a reply to Maria")
         _ = await feed(stream, to: model.chat, through: isApproval)
         client.simulateCoreRestart()
-        for await event in stream { if case .resync = event.kind { model.route(event); break } }
+        let restart = await resync(in: stream, within: 10)
+        model.route(try XCTUnwrap(restart))
         await model.resynchronize()
         XCTAssertFalse(model.chat.isRunning)
         XCTAssertNil(model.chat.liveApproval)
