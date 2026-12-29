@@ -89,13 +89,23 @@ final class MacVisitCanvas: NSView {
     func show(visit: VisitPlace, wardrobe: StageWardrobe, still: Bool, weather: String? = nil) {
         let next = PlaceAtmosphere.live(weather: weather)
         let dressed = wardrobe != self.wardrobe
-        let sceneChanged = visit != self.visit || next != air || still != self.still
+        let sceneChanged = visit != self.visit || next != air
+        let motionChanged = still != self.still
         (self.visit, self.wardrobe, self.still, air) = (visit, wardrobe, still, next)
         acting.reduceMotion(still)
         if sceneChanged {
             rebuild()
         } else if dressed {
             replaceFigure()
+        }
+        if motionChanged, !sceneChanged {
+            if still {
+                props.clearSparkles()
+                for mote in motes { mote.removeFromParent() }
+                motes.removeAll()
+            } else {
+                addMotes()
+            }
         }
         if dressed, !still, figure.isEnabled {
             acting.celebrate()

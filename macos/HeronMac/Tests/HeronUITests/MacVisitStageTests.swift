@@ -134,6 +134,52 @@ final class MacVisitStageTests: XCTestCase {
     }
 
     @MainActor
+    func testMacReduceMotionPreservesAnActiveTreatAndItsDeadline() async throws {
+        try XCTSkipUnless(MTLCreateSystemDefaultDevice() != nil, "RealityKit needs a Metal device")
+        let office = VisitPlace(kind: .office, id: "lakeside")
+        let plain = StageWardrobe()
+        _ = NSApplication.shared
+        let canvas = MacVisitCanvas(visit: office, wardrobe: plain, still: false, weather: "rain")
+        let view = try XCTUnwrap(canvas.subviews.compactMap { $0 as? ARView }.first)
+        let root = try XCTUnwrap(view.scene.anchors.first)
+        let plane = try XCTUnwrap(root.findEntity(named: "paper_airplane"))
+        let lens = try XCTUnwrap(root.children.first { $0 is PerspectiveCamera })
+        let lights = try XCTUnwrap(root.findEntity(named: "lights"))
+        let rain = root.children.filter { $0.name == "rain" }.count
+        XCTAssertGreaterThan(rain, 0)
+        func refresh(still: Bool) {
+            canvas.show(visit: office, wardrobe: plain, still: still, weather: "rain")
+            canvas.serve(treat: .berryTart, tick: 1)
+        }
+
+        refresh(still: false)
+        let name = "treat:" + VisitTreat.berryTart.rawValue
+        let snack = try XCTUnwrap(root.findEntity(named: name))
+        XCTAssertNotNil(root.findEntity(named: "sparkle"))
+        let dt: Float = 1 / 60
+        for _ in 0..<24 { canvas.tick(dt) }
+        let paused = snack.position
+        refresh(still: true)
+        XCTAssertTrue(root.findEntity(named: name) === snack)
+        XCTAssertTrue(root.findEntity(named: "paper_airplane") === plane)
+        XCTAssertTrue(lens.parent === root)
+        XCTAssertTrue(lights.parent === root)
+        XCTAssertNil(root.findEntity(named: "sparkle"))
+        XCTAssertNil(root.findEntity(named: "rain"))
+        for _ in 0..<30 { canvas.tick(dt) }
+        XCTAssertEqual(snack.position, paused)
+        refresh(still: false)
+        refresh(still: false)
+        XCTAssertEqual(root.children.filter { $0.name == "rain" }.count, rain)
+        XCTAssertNil(root.findEntity(named: "sparkle"))
+        for _ in 0..<24 { canvas.tick(dt) }
+        XCTAssertTrue(root.findEntity(named: name) === snack)
+        XCTAssertGreaterThan(snack.position.y, paused.y)
+        for _ in 0..<12 { canvas.tick(dt) }
+        XCTAssertNil(root.findEntity(named: name))
+    }
+
+    @MainActor
     func testDeskMovesBetweenFramesAndTreatsExpireWithReducedMotionToo() async throws {
         try XCTSkipUnless(MTLCreateSystemDefaultDevice() != nil, "RealityKit needs a Metal device")
         let office = VisitPlace(kind: .office, id: "lakeside")

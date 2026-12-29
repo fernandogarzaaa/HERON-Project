@@ -101,7 +101,8 @@ final class RealityVisitCanvas: UIView {
 
     func show(visit: VisitPlace, wardrobe: StageWardrobe, night: Bool, still: Bool, typing: Bool, sheet: Bool, weather: String? = nil) {
         let next = PlaceAtmosphere.live(weather: weather)
-        let sceneChanged = visit != self.visit || night != self.night || next != air || still != self.still
+        let sceneChanged = visit != self.visit || night != self.night || next != air
+        let motionChanged = still != self.still
         air = next
         let dressed = wardrobe != self.wardrobe
         (self.visit, self.wardrobe, self.night, self.still, self.typing, self.sheet) = (visit, wardrobe, night, still, typing, sheet)
@@ -111,6 +112,17 @@ final class RealityVisitCanvas: UIView {
             rebuild()
         } else if dressed {
             replaceFigure()
+        } else if motionChanged {
+            updateBreathing()
+        }
+        if motionChanged, !sceneChanged {
+            if still {
+                props.clearSparkles()
+                for mote in motes { mote.removeFromParent() }
+                motes.removeAll()
+            } else {
+                addMotes()
+            }
         }
         if dressed, !still, figure.isEnabled {
             acting.celebrate()
@@ -138,7 +150,15 @@ final class RealityVisitCanvas: UIView {
         acting.place(figure, in: visit)
         acting.typing = typing
         acting.reduceMotion(still)
-        if !still { figure.components.set(BreathingComponent()) }
+        updateBreathing()
+    }
+
+    private func updateBreathing() {
+        if still {
+            figure.components.remove(BreathingComponent.self)
+        } else {
+            figure.components.set(BreathingComponent())
+        }
     }
 
     private func rebuild() {
@@ -169,8 +189,8 @@ final class RealityVisitCanvas: UIView {
         acting.tick(dt: dt, voice: smoother.open)
         let target = VisitLighting.camera(visit: visit, typing: typing, sheet: sheet, closeUp: closeUp)
         let k = min(1, dt * 4.2)
-        let nextEye = eye + (target.eye - eye) * k
-        let nextAim = aim + (target.aim - aim) * k
+        let nextEye = still ? target.eye : eye + (target.eye - eye) * k
+        let nextAim = still ? target.aim : aim + (target.aim - aim) * k
         if nextEye != eye || nextAim != aim {
             (eye, aim) = (nextEye, nextAim)
             camera.look(at: aim, from: eye, relativeTo: nil)

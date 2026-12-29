@@ -48,6 +48,11 @@ public struct VisitProps {
         }
     }
 
+    public mutating func clearSparkles() {
+        for puff in sparkles { puff.entity.removeFromParent() }
+        sparkles.removeAll()
+    }
+
     private mutating func sparkle(_ mesh: MeshResource, at position: SIMD3<Float>, in root: Entity) {
         let puff = ModelEntity(mesh: mesh, materials: [UnlitMaterial(color: VisitPaint.rgb(1, 0.86, 0.45, 0.9))])
         puff.name = "sparkle"
