@@ -121,7 +121,7 @@ public final class IntelligenceStore {
             case .draft(let execution):
                 try await show(execution.id)
             case let .drafting(task, message):
-                let text = message.isEmpty || message.hasPrefix("The plan is still") ? "Heron is still drafting the plan\u{2026}" : message
+                let text = message.isEmpty || message.hasPrefix("The plan is still") ? "Still drafting the plan…" : message
                 drafting = Drafting(task: task, message: text, known: Set(before))
             }
         }

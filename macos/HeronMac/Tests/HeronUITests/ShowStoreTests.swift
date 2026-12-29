@@ -76,6 +76,33 @@ final class ShowStoreTests: XCTestCase {
         return (ShowStore(client: client, probe: probe), probe, core)
     }
 
+    func testStepPickerNamesOnlyTheAssistantAsTheChosenBot() {
+        XCTAssertEqual(ShowStore.title(.heron, agentName: "Pip"), "Pip")
+        XCTAssertEqual(ShowStore.title(.browser, agentName: "Pip"), "Heron's browser")
+        XCTAssertEqual(ShowStore.title(.you, agentName: "Pip"), "You")
+    }
+
+    func testShowingStillSkipsExcludedAppsAfterForgettingEarlierVisits() async {
+        let client = PreviewCoreClient(), probe = FakeProbe(), core = FakeCore()
+        client.interceptShow { try core.answer($0) }
+        let watch = WatchStore(client: client)
+        await watch.setExcluded(["com.apple.mail"])
+        await watch.forget()
+
+        let store = ShowStore(client: client, probe: probe)
+        store.name = "Example"
+        await store.start()
+        XCTAssertTrue(store.isShowing)
+        probe.click("Save")
+        await store.stop()
+        guard case .record(_, let actions)? = core.requests.first else { return XCTFail("Expected a hidden step") }
+        XCTAssertEqual(actions.map(\.did), [.hidden])
+        XCTAssertEqual(actions.first?.app, "")
+        XCTAssertEqual(actions.first?.bundle, "")
+        XCTAssertEqual(actions.first?.window, "")
+        XCTAssertEqual(actions.first?.target, "")
+    }
+
     func test_nothingIsRecordedWithoutANameOrThePermissions() async {
         let (store, probe, _) = makeStore()
         await store.start()
@@ -90,6 +117,7 @@ final class ShowStoreTests: XCTestCase {
         probe.allow(true)
         await store.start()
         XCTAssertEqual(store.phase, .recording)
+        XCTAssertEqual(store.statusText, "Recording task")
         await store.discard()
     }
 

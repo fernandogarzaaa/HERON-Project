@@ -233,7 +233,7 @@ pub(crate) fn last_answer(cfg: &Config, store: &Store, session: &str) -> Result<
     let text = crate::my_files::cited(&cfg.home, &session, text).map_or_else(|| text.to_string(), |(shown, _)| shown);
     let account = crate::accounts::session_account(store, &session)?.or_else(|| agent.as_ref().and_then(|a| a.account.clone())).unwrap_or_else(|| SETTINGS.into());
     let voice = Voice {
-        name: agent.as_ref().map_or_else(|| "Heron".into(), |a| a.name.clone()),
+        name: agent.as_ref().map_or_else(|| cfg.agent.name.clone(), |a| a.name.clone()),
         model: crate::team::model_on(cfg, store, agent.as_ref(), &account),
         agent: agent.map(|a| a.id),
         account,

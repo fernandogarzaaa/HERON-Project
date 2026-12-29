@@ -31,17 +31,9 @@ pub(super) fn describer(st: &ServerState) -> std::result::Result<String, ApiErro
     Ok(st.app.cfg().fast_model().to_string())
 }
 
-/// Wait for the model to turn words into choices, but not for ever. A phone isn't told why it failed: a
-/// provider's error can name an account or a server, or repeat part of a key.
-pub(super) async fn answered<T>(to_phone: bool, made: impl std::future::Future<Output = Result<T>>) -> std::result::Result<T, ApiError> {
+pub(super) async fn answered<T>(made: impl std::future::Future<Output = Result<T>>) -> std::result::Result<T, ApiError> {
     let made = tokio::time::timeout(PATIENCE, made).await.map_err(|_| ApiError(StatusCode::GATEWAY_TIMEOUT, "The model took too long. Try again.".into()))?;
-    made.map_err(|e| {
-        if to_phone {
-            eprintln!("heron: a description from the phone was not answered: {}", crate::util::redact_secrets(&format!("{e:#}")));
-            return ApiError(StatusCode::BAD_GATEWAY, "Heron couldn't make that. Try again, or say it another way. If it keeps failing, check the model on your computer.".into());
-        }
-        ApiError(StatusCode::BAD_GATEWAY, format!("{e:#}"))
-    })
+    made.map_err(|_| ApiError(StatusCode::BAD_GATEWAY, "The model couldn't make a preview. Try again or rephrase your description. If that fails, check the model settings on your computer.".into()))
 }
 
 pub(super) fn count(st: &ServerState, used: &crate::llm::Usage) {
@@ -76,19 +68,23 @@ pub(super) async fn wear(State(st): S, Path(id): Path<String>, Json(b): Json<Val
         crate::agents::set_look(&st.app.store, &id, look)?;
     }
     let (name, look) = whose(&st, &id)?;
-    let stage = crate::visit::saved(&st.app.store);
-    st.app.events.publish("", "", json!({"type": "visit_changed", "visit": stage}));
+    notify_look(&st);
     Ok(Json(row(&id, &name, look)))
+}
+
+pub(super) fn notify_look(st: &ServerState) {
+    let stage = crate::visit::saved(&st.app.store).ok();
+    st.app.events.publish("", "", json!({"type": "visit_changed", "visit": stage}));
 }
 
 /// Turn the owner's words into a look to try on. It starts from `look` when one is sent, or from the saved
 /// one, and saves nothing.
-pub(super) async fn describe(State(st): S, Path(id): Path<String>, phone: Option<axum::Extension<crate::phones::Phone>>, Json(b): Json<Value>) -> ApiResult {
+pub(super) async fn describe(State(st): S, Path(id): Path<String>, Json(b): Json<Value>) -> ApiResult {
     let words = words(&b)?;
     let (name, saved) = whose(&st, &id)?;
     let now = agents::agent_look_field(&b)?.flatten().unwrap_or(saved);
     let model = describer(&st)?;
-    let made = answered(phone.is_some(), looks::describe(&*st.app.llm, &model, &name, &now, words)).await?;
+    let made = answered(looks::describe(&*st.app.llm, &model, &name, &now, words)).await?;
     count(&st, &made.usage);
     Ok(Json(json!({"look": made.look, "note": made.note})))
 }

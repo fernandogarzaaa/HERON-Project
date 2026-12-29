@@ -1,13 +1,23 @@
 import Foundation
 
 extension PhoneModel {
+    func clearEvolutionStudio() {
+        evolutionLoadID = UUID()
+        (evolutionTimeline, memoryTimeline, evolutionProposals, evolutionRevisions, evolutionScorecards) = ([], [], EvolutionProposalList(), [], [])
+        (evolutionLoaded, evolutionProblem) = (false, nil)
+    }
+
     /// Load the read-only Evolution and Memory studio. Mutations are not offered on a paired phone.
     func loadEvolutionStudio() async {
         guard let link = line else {
-            evolutionProblem = "Your computer doesn't answer. Check that it is awake and online, and that Heron is open there."
+            clearEvolutionStudio()
+            evolutionProblem = Self.describe(LinkError.unreachable)
             evolutionLoaded = true
             return
         }
+        let request = UUID()
+        evolutionLoadID = request
+        if evolutionProblem != nil { (evolutionLoaded, evolutionProblem) = (false, nil) }
         do {
             async let evolution = link.evolutionTimeline()
             async let memory = link.memoryTimeline()
@@ -15,7 +25,7 @@ extension PhoneModel {
             async let revisions = link.evolutionRevisions()
             async let scorecards = link.evolutionScorecards()
             let loaded = try await (evolution, memory, proposals, revisions, scorecards)
-            guard isCurrent(link) else { return }
+            guard evolutionLoadID == request, isCurrent(link), !Task.isCancelled else { return }
             evolutionTimeline = loaded.0
             memoryTimeline = loaded.1
             evolutionProposals = loaded.2
@@ -24,7 +34,8 @@ extension PhoneModel {
             evolutionProblem = nil
             evolutionLoaded = true
         } catch {
-            guard isCurrent(link) else { return }
+            guard evolutionLoadID == request, isCurrent(link), !Task.isCancelled else { return }
+            clearEvolutionStudio()
             evolutionProblem = Self.describe(error)
             evolutionLoaded = true
         }

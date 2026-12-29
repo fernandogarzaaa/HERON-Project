@@ -69,6 +69,15 @@ public struct MemoryEvolutionProposal: Decodable, Identifiable, Equatable, Senda
 
     public var isPending: Bool { status == "pending" }
 
+    func disposition(of member: MemoryProposalMember) -> String? {
+        guard let keepId, members.contains(where: { $0.id == keepId }) else { return nil }
+        switch status {
+        case "pending": return member.id == keepId ? "Suggested to keep" : "Would retire"
+        case "approved": return member.id == keepId ? "Kept" : "Retired"
+        default: return nil
+        }
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
@@ -80,7 +89,7 @@ public struct MemoryEvolutionProposal: Decodable, Identifiable, Equatable, Senda
         outside = try c.decodeIfPresent(Bool.self, forKey: .outside) ?? false
         createdAt = try c.decodeIfPresent(Int64.self, forKey: .createdAt) ?? 0
         decidedAt = try c.decodeIfPresent(Int64.self, forKey: .decidedAt) ?? 0
-        let detail = try? c.decode(Detail.self, forKey: .detail)
+        let detail = try c.decodeIfPresent(Detail.self, forKey: .detail)
         keepId = detail?.keepId
         members = detail?.members ?? []
     }
@@ -182,6 +191,11 @@ public struct SkillEvolutionScorecard: Decodable, Identifiable, Equatable, Senda
 
     public var id: String { name }
 
+    var checkSummary: String {
+        guard doneCheckPass > 0 || doneCheckFail > 0 else { return "No checks yet." }
+        return String(format: "Done-check pass rate %.0f%%", doneCheckPassRate * 100)
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
@@ -192,7 +206,9 @@ public struct SkillEvolutionScorecard: Decodable, Identifiable, Equatable, Senda
         doneCheckFail = try c.decodeIfPresent(Int64.self, forKey: .doneCheckFail) ?? 0
         undoCount = try c.decodeIfPresent(Int64.self, forKey: .undoCount) ?? 0
         updatedAt = try c.decodeIfPresent(Int64.self, forKey: .updatedAt) ?? 0
-        doneCheckPassRate = try c.decodeIfPresent(Double.self, forKey: .doneCheckPassRate) ?? 0
+        let checks = Double(doneCheckPass) + Double(doneCheckFail)
+        let rate = checks > 0 ? Double(doneCheckPass) / checks : 0
+        doneCheckPassRate = try c.decodeIfPresent(Double.self, forKey: .doneCheckPassRate) ?? rate
     }
 
     private enum CodingKeys: String, CodingKey {

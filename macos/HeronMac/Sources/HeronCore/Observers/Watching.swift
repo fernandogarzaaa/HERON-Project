@@ -1,7 +1,6 @@
 import Foundation
 
-// What Heron may watch on this Mac (docs/designs/heron-harness2.md §8): the app and window in front, and with its
-// own switches the words on the screen and what is typed. The core keeps it sealed and decides what is offered from it (`src/observe.rs`).
+// Older cores can report enabled switches alongside the exclusions used by Quick Heron and Show Heron.
 
 /// `GET /api/observe`.
 public struct WatchSettings: Sendable, Equatable, Decodable {
@@ -107,7 +106,7 @@ public struct FrontWindow: Sendable, Equatable {
     }
 }
 
-/// What reads the Mac. The app target has the real one, so no test can look at a screen.
+/// Inputs to the legacy visit model. The Mac app supplies no probe.
 public protocol WatchProbe: Sendable {
     var canReadTitles: Bool { get }
     var canReadScreen: Bool { get }

@@ -2,7 +2,27 @@
 import HeronAvatar
 import SwiftUI
 
-/// Edit Heron's name and personality on the paired Mac.
+private struct SettingsLoad: View {
+    let model: PhoneModel
+    let loaded: () -> Void
+
+    var body: some View {
+        Section {
+            if let problem = model.computerSettingsProblem {
+                Text(problem).foregroundStyle(Look.danger)
+                Button("Try again") {
+                    Task {
+                        await model.loadComputerSettings()
+                        if model.computerSettingsProblem == nil { loaded() }
+                    }
+                }
+            } else {
+                ProgressView().frame(maxWidth: .infinity)
+            }
+        }
+    }
+}
+
 struct MacPersonaView: View {
     let model: PhoneModel
     @State private var name = ""
@@ -12,31 +32,34 @@ struct MacPersonaView: View {
     @State private var loaded = false
     @State private var isSaving = false
     @State private var saved = false
-    @State private var saveProblem: String?
     @State private var confirmReset = false
 
     private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var charactersLeft: Int { maxChars - text.count }
+    private var charactersLeft: Int { maxChars - text.unicodeScalars.count }
+    private var validName: Bool { ComputerSettings.Persona.validName(trimmedName) }
     private var canSave: Bool {
-        !isSaving && model.status == .awake && !trimmedName.isEmpty && trimmedName.count <= 40 && charactersLeft >= 0
+        !isSaving && model.status == .awake && validName && charactersLeft >= 0
     }
 
     var body: some View {
         List {
-            if !loaded && model.computerSettings == nil {
-                Section { ProgressView().frame(maxWidth: .infinity) }
+            if !loaded {
+                SettingsLoad(model: model) { sync() }
             } else {
                 Section {
-                    TextField("Heron", text: $name)
+                    TextField("Name", text: $name)
                         .autocorrectionDisabled()
+                        .disabled(isSaving)
                 } header: { Text("Name") } footer: {
-                    Text("1 to 40 characters.")
+                    Text(validName ? "1 to 40 characters." : "Choose a visible name of 1 to 40 characters.")
+                        .foregroundStyle(validName ? Look.ink2 : Look.danger)
                 }
 
                 Section {
                     TextEditor(text: $text)
                         .frame(minHeight: 150)
                         .accessibilityLabel("Personality")
+                        .disabled(isSaving)
                 } header: { Text("Personality") } footer: {
                     Text("\(charactersLeft) characters left")
                         .monospacedDigit()
@@ -49,12 +72,12 @@ struct MacPersonaView: View {
                     }
                     .disabled(!canSave)
 
-                    if saved {
+                    if saved, name == model.computerSettings?.persona.name, text == model.computerSettings?.persona.text {
                         Label("Saved on your Mac", systemImage: "checkmark.circle.fill")
                             .foregroundStyle(Look.ok)
                     }
-                    if let saveProblem, !saved {
-                        Text(saveProblem).foregroundStyle(Look.danger)
+                    if let problem = model.computerSettingsProblem {
+                        Text(problem).foregroundStyle(Look.danger)
                     }
 
                     if !isDefault {
@@ -68,11 +91,15 @@ struct MacPersonaView: View {
         }
         .navigationTitle("Name & personality")
         .navigationBarTitleDisplayMode(.inline)
-        .task {
+        .task(id: model.chosen) {
+            (loaded, saved) = (false, false)
             await model.loadComputerSettings()
-            sync()
+            if model.computerSettingsProblem == nil { sync() }
         }
-        .confirmationDialog("Reset Heron's personality to default?", isPresented: $confirmReset, titleVisibility: .visible) {
+        .onChange(of: model.computerSettings?.persona.name) { previous, current in
+            if let current, previous == name { name = current }
+        }
+        .confirmationDialog("Reset \(model.mainName)'s personality to default?", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("Reset", role: .destructive) { Task { await reset() } }
             Button("Cancel", role: .cancel) {}
         }
@@ -90,28 +117,24 @@ struct MacPersonaView: View {
     private func save() async {
         isSaving = true
         saved = false
-        saveProblem = nil
-        let ok = await model.saveComputerSettings(ComputerSettingsPatch(name: trimmedName, personality: text))
+        let renamed = trimmedName == model.computerSettings?.persona.name ? nil : trimmedName
+        let edited = text == model.computerSettings?.persona.text ? nil : text
+        let ok = await model.saveComputerSettings(ComputerSettingsPatch(name: renamed, personality: edited))
         isSaving = false
         if ok {
             sync()
             saved = true
-        } else {
-            saveProblem = model.problem
         }
     }
 
     private func reset() async {
         isSaving = true
         saved = false
-        saveProblem = nil
         let ok = await model.saveComputerSettings(ComputerSettingsPatch(resetPersonality: true))
         isSaving = false
         if ok {
             sync()
             saved = true
-        } else {
-            saveProblem = model.problem
         }
     }
 }
@@ -134,9 +157,12 @@ struct MacGeneralView: View {
 
     var body: some View {
         List {
-            if !loaded && model.computerSettings == nil {
-                Section { ProgressView().frame(maxWidth: .infinity) }
+            if !loaded {
+                SettingsLoad(model: model) { sync() }
             } else {
+                if let problem = model.computerSettingsProblem {
+                    Section { Text(problem).foregroundStyle(Look.danger) }
+                }
                 Section {
                     Picker("Delete old conversations", selection: $expiryDays) {
                         ForEach(Self.expiryChoices, id: \.days) { choice in
@@ -177,9 +203,10 @@ struct MacGeneralView: View {
         }
         .navigationTitle("General")
         .navigationBarTitleDisplayMode(.inline)
-        .task {
+        .task(id: model.chosen) {
+            loaded = false
             await model.loadComputerSettings()
-            sync()
+            if model.computerSettingsProblem == nil { sync() }
         }
     }
 
@@ -206,23 +233,23 @@ struct MacModelsView: View {
     @State private var failed = false
 
     private var bots: [Worker] {
-        model.workers.filter { $0.id != "heron" }
+        model.workers.filter { $0.saved && $0.id != "heron" }
     }
 
     var body: some View {
         List {
             if let menu {
                 Section {
-                    if let main = menu.choices.first {
+                    if let main = menu.choices.first(where: { $0.id.isEmpty }) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(main.model.isEmpty ? main.name : "\(main.name) · \(main.model)")
                                 .foregroundStyle(Look.ink)
-                            Text("Change Heron's main model in Settings on your Mac.")
+                            Text("Change \(model.mainName)'s model in Settings on your Mac.")
                                 .font(.footnote)
                                 .foregroundStyle(Look.ink2)
                         }
                     }
-                } header: { Text("Heron") }
+                } header: { Text(model.mainName) }
 
                 if !bots.isEmpty {
                     Section {
@@ -263,6 +290,7 @@ struct MacModelsView: View {
                 Section {
                     Text("Could not load models from your Mac.")
                         .foregroundStyle(Look.ink2)
+                    Button("Try again") { Task { await load() } }
                 }
             } else {
                 Section { ProgressView().frame(maxWidth: .infinity) }
@@ -270,10 +298,14 @@ struct MacModelsView: View {
         }
         .navigationTitle("Models")
         .navigationBarTitleDisplayMode(.inline)
-        .task {
-            menu = await model.models()
-            if menu == nil { failed = true }
-        }
+        .task(id: model.chosen) { await load() }
+    }
+
+    private func load() async {
+        failed = false
+        menu = nil
+        menu = await model.models()
+        failed = menu == nil
     }
 }
 
@@ -301,7 +333,7 @@ struct MacUsageView: View {
 
     var body: some View {
         List {
-            if let usage {
+            if let usage, model.computerSettingsProblem == nil {
                 Section {
                     LabeledContent("Today") {
                         Text("\(usage.todayTokens.formatted()) tokens").monospacedDigit()
@@ -326,22 +358,25 @@ struct MacUsageView: View {
 
                 Section {
                     LabeledContent("Today") {
-                        Text(currency(usage.spending.today)).monospacedDigit()
+                        Text(usage.spending.todayEstimate).monospacedDigit()
                     }
                     LabeledContent("This month") {
-                        Text(currency(usage.spending.month)).monospacedDigit()
+                        Text(usage.spending.monthEstimate).monospacedDigit()
                     }
                     if let cap = usage.spending.dayLimit {
                         LabeledContent("Daily cap") {
-                            Text(currency(cap)).monospacedDigit().foregroundStyle(Look.ink2)
+                            Text(ComputerSettings.Usage.Spending.currency(cap)).monospacedDigit().foregroundStyle(Look.ink2)
                         }
                     }
                     if let cap = usage.spending.monthLimit {
                         LabeledContent("Monthly cap") {
-                            Text(currency(cap)).monospacedDigit().foregroundStyle(Look.ink2)
+                            Text(ComputerSettings.Usage.Spending.currency(cap)).monospacedDigit().foregroundStyle(Look.ink2)
                         }
                     }
                 } header: { Text("Estimated spend") } footer: {
+                    if (usage.spending.unpricedCalls ?? 0) > 0 {
+                        Text("Estimates exclude calls with no known price.")
+                    }
                     Text("Limits and pricing rules are edited on your Mac.")
                 }
 
@@ -366,17 +401,14 @@ struct MacUsageView: View {
                     }
                 }
             } else {
-                Section { ProgressView().frame(maxWidth: .infinity) }
+                SettingsLoad(model: model) {}
             }
         }
         .navigationTitle("Usage")
         .navigationBarTitleDisplayMode(.inline)
-        .task { await model.loadComputerSettings() }
+        .task(id: model.chosen) { await model.loadComputerSettings() }
     }
 
-    private func currency(_ amount: Double) -> String {
-        amount.formatted(.currency(code: "USD"))
-    }
 }
 
 /// Voice picker shortcut hosted inside Settings navigation.
@@ -404,7 +436,12 @@ struct MacLookSettingsView: View {
                 model: model,
                 agent: "heron",
                 tryOn: { _ in },
-                keep: { look in Task { await model.wear(look, agent: "heron") } }
+                keep: { look in
+                    Task { [selection = model.visitSelection] in
+                        guard selection == model.visitSelection else { return }
+                        await model.wear(look, agent: "heron")
+                    }
+                }
             )
             .padding()
         }

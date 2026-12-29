@@ -591,9 +591,10 @@ struct DebuggerEvalItemRow: View {
             HStack {
                 Text(item.itemId).foregroundStyle(theme.ink)
                 Spacer()
-                Text(item.passed ? "Passed" : "Failed").foregroundStyle(item.passed ? theme.ok : theme.danger)
+                Text(item.error != nil ? "Error" : item.passed ? "Passed" : "Failed")
+                    .foregroundStyle(item.error == nil && item.passed ? theme.ok : theme.danger)
             }
-            Text("\(item.latencyMs) ms").font(HeronFont.sub).foregroundStyle(theme.ink3)
+            Text(verbatim: item.latencyText).font(HeronFont.sub).foregroundStyle(theme.ink3)
             ForEach(Array(item.scores.enumerated()), id: \.offset) { _, score in
                 Text("\(score.name): \(score.reason)").font(HeronFont.sub).foregroundStyle(theme.ink3)
             }
@@ -614,6 +615,9 @@ struct DebuggerEvalDiffView: View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             Text("Regressions \(diff.regressions.count) · improvements \(diff.improvements.count) · unchanged \(diff.unchanged)")
                 .font(HeronFont.callout).foregroundStyle(theme.ink)
+            ForEach(diff.coverageNotes, id: \.self) { note in
+                Text(verbatim: note).font(HeronFont.sub).foregroundStyle(theme.ink3)
+            }
             ForEach(Array(diff.regressions.enumerated()), id: \.offset) { _, item in
                 Text("Regression \(item.itemId)").foregroundStyle(theme.danger)
             }

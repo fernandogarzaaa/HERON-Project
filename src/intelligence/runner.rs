@@ -459,7 +459,6 @@ pub(crate) const MESSAGE_SOURCES: [&str; 6] = ["message", "telegram", "imessage"
 pub async fn run_trigger(app: &App, job: &crate::store::Schedule) -> usize {
     let Some(task_id) = trigger_task(job) else { return 0 };
     let Some((kind, pattern)) = job.cron.split_once(':') else { return 0 };
-    let pattern = pattern.to_lowercase();
     // v2: the first cursor was an exact-source id, stale against the real `<base>:<account>` rows.
     let key = format!("trigger_cursor_v2:{}", job.id);
     let Ok(raw) = serde_json::from_str::<Value>(&job.workflow) else { return 0 };
@@ -481,7 +480,10 @@ pub async fn run_trigger(app: &App, job: &crate::store::Schedule) -> usize {
     };
     let mut events: Vec<(i64, String, String)> = vec![];
     if kind == "@file" {
-        let Ok(glob) = globset::Glob::new(&pattern).map(|g| g.compile_matcher()) else { return 0 };
+        if pattern.trim().is_empty() {
+            return 0;
+        }
+        let Ok(glob) = globset::Glob::new(pattern).map(|g| g.compile_matcher()) else { return 0 };
         let mut seen = app.store.observations_since(cursor + 1, 500).unwrap_or_default();
         seen.sort();
         for (ts, k, subject) in seen {
@@ -491,6 +493,7 @@ pub async fn run_trigger(app: &App, job: &crate::store::Schedule) -> usize {
             }
         }
     } else {
+        let pattern = pattern.to_lowercase();
         const PAGE: usize = 50;
         let mut rows = vec![];
         // A source that filled its page may have more behind it: nothing past its last row is taken
@@ -578,6 +581,28 @@ mod tests {
         async fn chat(&self, _: crate::llm::ChatRequest, _: crate::llm::DeltaFn<'_>) -> Result<crate::llm::ChatResponse> {
             self.0.notify_one();
             std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn file_events_keep_legacy_blanks_inert_and_preserve_exact_path_case() {
+        let (_dir, app) = app_with(Arc::new(crate::llm::ScriptedLlm::new(vec![]))).await;
+        let blank = trigger(&app, "file", "");
+        let invalid = trigger(&app, "file", "Reports/[");
+        let all = trigger(&app, "file", "**");
+        let reports = trigger(&app, "file", "Reports/*.PDF");
+        for job in [&all, &reports, &blank, &invalid] {
+            assert_eq!(run_trigger(&app, job).await, 0);
+        }
+        let now = crate::util::now_ts();
+        assert!(app.store.observe("file", "Reports/June.PDF", now + 1));
+        assert!(app.store.observe("file", "Notes/today.md", now + 2));
+        assert_eq!(run_trigger(&app, &blank).await, 0);
+        assert_eq!(run_trigger(&app, &invalid).await, 0);
+        assert_eq!(run_trigger(&app, &all).await, 2);
+        assert_eq!(run_trigger(&app, &reports).await, 1);
+        for job in [&all, &reports, &blank, &invalid] {
+            assert_eq!(run_trigger(&app, job).await, 0);
         }
     }
 

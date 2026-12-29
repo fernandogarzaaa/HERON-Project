@@ -47,9 +47,9 @@ struct HomeView: View {
         .navigationTitle(GlanceLook.app)
         .toolbar {
             // Without a computer there is nobody to talk to.
-            if model.glance != nil {
+            if let glance = model.glance {
                 ToolbarItem(placement: .topBarTrailing) {
-                    NavigationLink { TalkView(model: model, agent: "heron") } label: { Image(systemName: "mic.fill") }.accessibilityLabel("Talk to Heron")
+                    NavigationLink { TalkView(model: model, agent: "heron") } label: { Image(systemName: "mic.fill") }.accessibilityLabel(dim ? "Talk to your main assistant" : glance.mainTalkLabel)
                 }
             }
         }
@@ -123,6 +123,7 @@ struct AskView: View {
     let model: WatchModel
     let ask: Glance.Ask
     @State private var sent = false
+    @State private var changed = false
 
     private var agent: Glance.Agent? { model.glance?.agents.first { $0.id == ask.agent } }
 
@@ -132,16 +133,20 @@ struct AskView: View {
                 VStack(spacing: 10) {
                     Image(systemName: "iphone").font(.system(size: 44)).foregroundStyle(GlanceLook.gold)
                     Text("Open \(GlanceLook.app) on your iPhone").font(.headline)
-                    Text("The question is waiting there").font(.footnote).foregroundStyle(GlanceLook.ink2)
+                    Text("Check that computer’s pending questions.").font(.footnote).foregroundStyle(GlanceLook.ink2)
                 }
             } else {
                 VStack(spacing: 8) {
                     if let agent { GlanceFace(agent, in: model.store, size: 52).id(model.pictures) }
                     Text(ask.words).font(.headline)
                     Text("See it all on your iPhone").font(.footnote).foregroundStyle(GlanceLook.ink2)
+                    let computer = model.glance?.computer
+                    if changed {
+                        Text("This question has changed. Check your iPhone.").font(.footnote)
+                    }
                     Button {
-                        model.show(ask.id)
-                        sent = true
+                        sent = model.show(ask, from: computer)
+                        changed = !sent
                     } label: { Text("Answer on iPhone").font(.headline) }
                         .buttonStyle(.borderedProminent).tint(GlanceLook.accent).foregroundStyle(GlanceLook.onAccent)
                 }
@@ -149,7 +154,7 @@ struct AskView: View {
             }
         }
         .multilineTextAlignment(.center)
-        .navigationTitle(agent?.name ?? "Heron")
+        .navigationTitle(agent?.name ?? "Question")
     }
 }
 

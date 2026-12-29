@@ -39,20 +39,20 @@ struct OfficeView: View {
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            if store.visit.record.visit.usesReality {
-                MacVisitStage(visit: store.visit.record.visit, wardrobe: store.visit.wardrobe, still: reduceMotion, feedTick: store.visit.feedTick, treat: store.visit.lastTreat,
+            if let place = store.visibleVisit {
+                MacVisitStage(visit: place, wardrobe: store.visit.wardrobe, still: reduceMotion, feedTick: store.visit.feedTick, treat: store.visit.lastTreat,
                               weather: model.lake.day?.weather,
-                              speechLevel: { model.audio.mouth(at: CACurrentMediaTime())?.open ?? 0 },
+                              speechLevel: { model.audio.mouth(for: NamedAgent.defaultID, at: CACurrentMediaTime())?.open ?? 0 },
                               onProp: { model.runOfficeProp($0) })
             } else {
                 OfficeSceneView(now: store.shown.hearing(model.agents.voices), picked: store.pickedID, cardWidth: cardWidth, plan: room.plan, hands: hands,
                                 weather: model.lake.day?.weather, onPick: { store.pickedID = $0 }, onProp: { model.runOfficeProp($0) })
             }
-            MacVisitControls(store: store.visit)
-                .frame(maxWidth: 720)
-                .padding(Spacing.s4)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             if !room.isEditing {
+                MacVisitControls(store: store.visit)
+                    .frame(maxWidth: 720)
+                    .padding(Spacing.s4)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 LivingWorldBar(model: model)
                     .padding(Spacing.s4)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
@@ -69,19 +69,19 @@ struct OfficeView: View {
                         .padding(.trailing, cardWidth)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 }
-            } else if room.plan != nil, store.pickedID == nil {
-                Button("Change the room") { room.edit() }
+            } else if room.plan != nil, store.pickedID == nil || store.visibleVisit != nil {
+                Button("Edit team room") { room.edit() }
                     .buttonStyle(HButtonStyle(.secondary))
                     .padding(Spacing.s4)
             }
-            if !room.isEditing, let agent = store.shown.hearing(model.agents.voices).agents.first(where: { $0.id == store.pickedID }) {
+            if !room.isEditing, store.visibleVisit == nil, let agent = store.shown.hearing(model.agents.voices).agents.first(where: { $0.id == store.pickedID }) {
                 card(agent)
                     .frame(width: Self.cardWidth)
                     .padding(Spacing.s4)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(x: 12)))
             }
             if case .failed(let why) = store.loadState {
-                Text("Heron is not answering, so the office may be behind. \(why)")
+                Text("\(model.agentName) is not answering, so the office may be behind. \(why)")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
                     .padding(Spacing.s3)
                     .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(theme.raised))

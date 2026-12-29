@@ -111,6 +111,9 @@ public struct VoicePacks: Decodable, Equatable, Sendable {
 public struct Reading: Decodable, Equatable, Sendable {
     public var id: String
     public var pages: [String]
+    var session: UUID?
+
+    private enum CodingKeys: String, CodingKey { case id, pages }
 }
 
 struct VoiceList: Decodable { var voices: [Voice] }

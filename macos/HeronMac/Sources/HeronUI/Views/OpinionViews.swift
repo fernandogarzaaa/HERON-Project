@@ -11,7 +11,7 @@ struct OpinionsSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s3) {
             SectionLabel("Second opinion")
-            Text("Ask several AIs the same question. They answer on their own, read each other's answers and argue, and Heron shows you where they still disagree.")
+            Text("Ask several AIs the same question. They answer on their own, read each other's answers and argue, and \(model.agentName) shows you where they still disagree.")
                 .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             if let error = store.listError { Text(error).font(HeronFont.callout).foregroundStyle(theme.danger) }
             if !store.list.isEmpty {
@@ -83,6 +83,10 @@ private struct OpinionForm: View {
 
     private var store: OpinionStore { model.opinions }
 
+    private var originalAnswer: String {
+        store.given == .heron ? "\(model.agentName)'s answer" : "the original answer"
+    }
+
     /// Everyone who can be asked. In a conversation, the one that answered takes part already.
     private var candidates: [TeamsStore.Candidate] {
         model.teams.candidates(agents: model.agents.agents, heronModel: model.state?.model ?? "").filter { $0.pick != store.given }
@@ -93,7 +97,7 @@ private struct OpinionForm: View {
             HScroll {
                 VStack(alignment: .leading, spacing: Spacing.s3) {
                     note(session == nil ? "Several AIs answer your question on their own. Then they argue, and you see where they disagree."
-                                        : "Other AIs answer the same question without seeing Heron's answer. Then they all argue, and you see where they disagree.")
+                                        : "Other AIs answer the same question without seeing \(originalAnswer). Then they all argue, and you see where they disagree.")
                     TextField("What do you want to know?", text: Bindable(store).question, axis: .vertical)
                         .lineLimit(3...8).textFieldStyle(.roundedBorder).accessibilityLabel("Question")
                     SectionLabel(session == nil ? "Who to ask" : "Who else to ask")
@@ -111,7 +115,7 @@ private struct OpinionForm: View {
                         Text("Up to two rounds").tag(2)
                     }
                     .fixedSize()
-                    note("\(session == nil ? "The question goes" : "The question and Heron's answer go") to every AI you tick. They answer from what they know: they can't search or open your files.")
+                    note("\(session == nil ? "The question goes" : "The question and \(originalAnswer) go") to every AI you tick. They answer from what they know: they can't search or open your files.")
                     if let plan = store.plan {
                         Text(plan.price).foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
                     } else if !store.allowed.contains(store.picks.count) {
@@ -267,7 +271,7 @@ private struct OpinionResult: View {
     private func actions(_ opinion: Opinion) -> some View {
         HStack(spacing: Spacing.s2) {
             if opinion.comparison != nil {
-                Button("Talk about it with Heron") { Task { if let chat = await store.toChat() { await model.openTeam(chat) } } }
+                Button("Discuss in chat") { Task { if let chat = await store.toChat() { await model.openTeam(chat) } } }
                     .buttonStyle(HButtonStyle(.primary))
             }
             if opinion.stage.isOver {

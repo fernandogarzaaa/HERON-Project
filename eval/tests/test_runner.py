@@ -336,6 +336,27 @@ class Runs(TempCase):
         code, runs = self.go([self.record(False, "limit"), self.record()], "--runs", "1", "--tasks", "t01")
         self.assertEqual((code, runs["t01"][0]["attempts"], runs["t01"][0]["first_error"]), (0, 2, "limit"))
 
+    def synthetic_resume(self, runs, *args, prompt="Example request"):
+        tasks = [{"id": "t01", "counts_toward_gate": True, "prompt": prompt}]
+        with mock.patch.object(rct, "load_tasks", return_value=tasks), \
+                mock.patch.object(rct, "git_commit", return_value="unknown"), \
+                mock.patch.object(rct, "tree_is_dirty", return_value=False):
+            return self.go(runs, "--runs", "1", "--tasks", "t01", *args)
+
+    def test_resume_rejects_changed_token_saver_and_keeps_the_old_report(self):
+        self.synthetic_resume([self.record()], "--axiom", "off")
+        code, runs = self.synthetic_resume([], "--axiom", "on", "--resume")
+        self.assertEqual((code, len(runs["t01"])), (2, 1))
+        with open(os.path.join(self.out, "summary.json")) as handle:
+            self.assertEqual(json.load(handle)["axiom"], "off")
+
+    def test_resume_rejects_changed_task_content_with_the_same_id(self):
+        self.synthetic_resume([self.record()])
+        code, runs = self.synthetic_resume([], "--resume")
+        self.assertEqual((code, len(runs["t01"])), (0, 1))
+        code, runs = self.synthetic_resume([], "--resume", prompt="Changed request")
+        self.assertEqual((code, len(runs["t01"])), (2, 1))
+
     def test_resuming_some_tasks_keeps_the_others(self):
         self.go([self.record(), self.record()], "--runs", "1", "--tasks", "t01,t02")
         _, runs = self.go([self.record()], "--runs", "1", "--tasks", "t03", "--resume")

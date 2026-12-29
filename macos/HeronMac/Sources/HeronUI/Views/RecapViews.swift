@@ -132,7 +132,7 @@ struct RecapView: View {
                     Text("And \(recap.more) before these. Activity has all of them.").font(HeronFont.callout).foregroundStyle(theme.ink2)
                 }
                 if items.isEmpty {
-                    Text("Your agents had nothing to do. Give Heron a job before you go, and you'll find it here.").foregroundStyle(theme.ink2)
+                    Text("Your agents had nothing to do. Give \(model.agentName) a job before you go, and you'll find it here.").foregroundStyle(theme.ink2)
                 }
             }
         }

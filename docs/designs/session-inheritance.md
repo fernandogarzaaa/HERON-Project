@@ -20,6 +20,18 @@ Read at commit `8e08b98` of [pingdotgg/t3code](https://github.com/pingdotgg/t3co
 | What happens at a limit? | If the owner chose it, the thread resumes **on the same account** when the limit resets (`usageLimitRecovery.ts`). | Go on with another account, or ask first. |
 | How does context move between providers? | A budget of 16,000 tokens. The last request, last answer and first request go in first, then the rest from the newest back (`handoffBudget.ts`). Tool state and reasoning do not move. | The same order, about 12,000 tokens. |
 
+## Picking up work on Mac or iPhone
+
+With discovery enabled, both apps group sessions by source ID. Two installations
+can have the same display name. Selecting one imports only sessions from that source.
+Import and Continue send text to the provider that takes over. Choose Ask first
+before enabling discovery if you want to review account switches.
+
+An idle pass can save redacted excerpts as unconfirmed outside memories. It
+considers up to 80 changed sessions at a time. Unchanged sessions leave room for
+older ones on the next pass. A memory and its import markers are saved together.
+Retrying the same excerpt does not add another memory.
+
 ## The directive
 
 `src/inherit/directive.toml` names each tool, its folders, what a session file is called, and which reader understands it. `~/.heron/session_sources.toml` changes an entry or adds one, such as a second Claude login.
@@ -126,3 +138,5 @@ Not checked: whether a thread of a Claude Code project can be brought over this 
 
 *   A reader for Copilot CLI, which the directive still only knows by place.
 *   The move in Telegram, Slack and other channels, schedules, and the command line. They report the limit as before.
+
+AI use runs on your own provider account. No credits are included.

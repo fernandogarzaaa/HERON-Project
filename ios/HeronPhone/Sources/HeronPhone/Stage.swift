@@ -8,7 +8,11 @@ import UIKit
 @MainActor
 @Observable
 public final class Stage {
-    public static let shared = Stage(model: PhoneModel())
+    public static let shared: Stage = {
+        let model = PhoneModel()
+        model.focus = .shared
+        return Stage(model: model)
+    }()
 
     public enum Screen: Sendable { case phone, car }
 
@@ -16,6 +20,7 @@ public final class Stage {
     let call: PhoneCall
     /// Whom the owner asked to call from outside the app, such as with the Action button, until the phone's screen takes it.
     public var wanted: String?
+    var wantsChat = false
     let cards = CardKeeper()
     /// Where the owner sees the app right now.
     private(set) var screens: Set<Screen> = []
@@ -29,6 +34,14 @@ public final class Stage {
 
     init(model: PhoneModel) {
         (self.model, call) = (model, PhoneCall(model))
+        model.callBusy = { [weak self] in
+            guard let self else { return true }
+            return self.call.isOn || self.call.isConnecting || self.isRinging || self.isTalkingOnWatch
+        }
+        model.practiceBusy = { [weak self] in
+            guard let self else { return true }
+            return !self.screens.contains(.phone) || self.model.callBusy()
+        }
         CardButtons.hangUp = { [weak self] in self?.call.hangUp() }
         // The microphone is never open without a sign of it.
         cards.onCallHidden = { [weak self] in
@@ -44,16 +57,17 @@ public final class Stage {
     }
 
     func show(_ screen: Screen) {
-        screens.insert(screen)
+        let appeared = screens.insert(screen).inserted
         call.isInCar = screens.contains(.car)
         call.isOutOfSight = false
-        model.resume()
+        model.resume(foreground: appeared && screen == .phone)
         if screen == .phone { cards.opened(model) }
     }
 
     /// When no screen is left, the app lets go of the computer, unless a call goes on.
     func hide(_ screen: Screen) {
         guard screens.remove(screen) != nil else { return }
+        if screen == .phone { model.practice?.suspend() }
         // Apple's rule for cars: nothing listens there without its screen.
         if screen == .car { call.end(nil) }
         call.isInCar = screens.contains(.car)
@@ -79,6 +93,7 @@ public final class Stage {
 
     /// Calls an agent as soon as the computer answers, which it may not have done yet when the app has just opened.
     func ring(_ agent: String) {
+        guard !model.isPracticing else { return model.problem = "End practice first, then start a call." }
         if call.isOn, call.agent == agent { return call.isSmall = false }
         ringing?.cancel()
         isRinging = true

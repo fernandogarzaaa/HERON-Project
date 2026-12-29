@@ -36,6 +36,38 @@ final class SpendingTests: XCTestCase {
         }
     }
 
+    func testOnlyAnEmptyAmountCanClearAnExistingLimit() async throws {
+        let store = SettingsStore(client: PreviewCoreClient())
+        await store.load()
+        let saved = try XCTUnwrap(store.usage?.spending)
+        XCTAssertNotNil(saved.monthLimit)
+        var draft = SpendingDraft(saved)
+        draft.month = "  $  "
+        await store.saveSpending(draft)
+        XCTAssertEqual(store.spendingError, SpendingDraft.Problem.notAnAmount.sentence)
+        XCTAssertEqual(store.usage?.spending, saved)
+        for typed in ["$", "$\u{00A0}", "1 2", "12 34", "1 234 56", "1\n234", String(repeating: "9", count: 400)] {
+            draft.month = typed
+            XCTAssertThrowsError(try draft.change(), typed) { error in
+                XCTAssertEqual(error as? SpendingDraft.Problem, .notAnAmount)
+            }
+        }
+        draft.month = " \t\n"
+        XCTAssertNil(try draft.change().month)
+    }
+
+    func testAmountsRetainCurrencyAndThousandsSeparators() async throws {
+        let store = SettingsStore(client: PreviewCoreClient())
+        await store.load()
+        var draft = SpendingDraft(try XCTUnwrap(store.usage?.spending))
+        for typed in ["$ 1 234.50", "1\u{00A0}234,50", " 1\u{202F}234.5 ", "$1,234.50"] {
+            draft.month = typed
+            XCTAssertEqual(try draft.change().month, 1_234.5, typed)
+        }
+        draft.month = " $ 0,125 "
+        XCTAssertEqual(try draft.change().month, 0.125)
+    }
+
     func test_somethingElseThanAnAmountChangesNothing() async throws {
         let store = SettingsStore(client: PreviewCoreClient())
         await store.load()

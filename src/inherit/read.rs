@@ -104,6 +104,11 @@ fn redact_parsed(out: &mut Parsed) {
     out.title = super::redact::text(&out.title);
     out.summary = super::redact::text(&out.summary);
     out.cwd = super::redact::text(&out.cwd);
+    out.branch = super::redact::text(&out.branch);
+    out.model = super::redact::text(&out.model);
+    if let End::Ended(Stop::Failed { detail } | Stop::Limited { detail, .. }) = &mut out.end {
+        *detail = super::redact::text(detail);
+    }
     if let Some(first) = out.first_request.as_mut() {
         first.text = super::redact::text(&first.text);
     }

@@ -112,6 +112,7 @@ pub const PAGES: usize = 3;
 #[derive(Debug, Clone, PartialEq)]
 struct Page {
     text: String,
+    statement: Option<&'static str>,
     words: Vec<&'static str>,
 }
 
@@ -121,13 +122,20 @@ fn pages(name: &str, mine: bool) -> Vec<Page> {
         .map(|n| {
             let words: Vec<&str> = (0..PER_PAGE).map(|_| left.swap_remove(uuid::Uuid::new_v4().as_u128() as usize % left.len())).collect();
             let [a, b, c, d] = [words[0], words[1], words[2], words[3]];
-            let text = match (n, mine) {
-                (0, true) => format!("This is my own voice, and I agree that Heron may copy it. My words for today are {a}, {b}, {c} and {d}."),
-                (0, false) => format!("My name is {name}. I agree that Heron may copy my voice. My words for today are {a}, {b}, {c} and {d}."),
+            let statement = match (n, mine) {
+                (0, true) => Some("This is my own voice, and I agree that Heron may copy it."),
+                (0, false) => Some("I agree that Heron may copy my voice."),
+                _ => None,
+            };
+            let text = match (n, statement) {
+                (0, Some(consent)) => {
+                    let intro = if mine { String::new() } else { format!("My name is {name}. ") };
+                    format!("{intro}{consent} My words for today are {a}, {b}, {c} and {d}.")
+                }
                 (1, _) => format!("Yesterday I found a {a} right beside the {b}. I put it down near the {c}, and then I went home to look for the {d}."),
                 _ => format!("Can you see the {a} from here? I would like a {b}, a {c} and a {d}, please, and after that we can all sit down for a while."),
             };
-            Page { text, words }
+            Page { text, words, statement }
         })
         .collect()
 }
@@ -150,8 +158,24 @@ fn close(a: &str, b: &str) -> bool {
 /// Whether `heard` is this page read aloud: most of it in order, and the random words, give or take a letter.
 /// One of those may be misheard. `name` is left out, since names are spelled many ways.
 fn was_read(page: &Page, name: &str, heard: &str) -> bool {
-    let (name, heard) = (tokens(name), tokens(heard));
-    let wanted: Vec<String> = tokens(&page.text).into_iter().filter(|w| !name.contains(w)).collect();
+    let mut heard = tokens(heard);
+    let mut wanted = tokens(&page.text);
+    if let Some(statement) = page.statement {
+        if page.text.starts_with("My name is ") {
+            let name = tokens(name);
+            let end = 3 + name.len();
+            let Some(spoken) = heard.get(3..end) else { return false };
+            if wanted.get(3..end) != Some(name.as_slice()) || heard[..3] != ["my", "name", "is"]
+                || (spoken != name && spoken.iter().any(|s| NO.contains(&s.as_str()))) {
+                return false;
+            }
+            heard.drain(..end);
+            wanted.drain(..end);
+        }
+        if !heard.starts_with(&tokens(statement)) || heard.iter().any(|s| NO.contains(&s.as_str())) {
+            return false;
+        }
+    }
     // The longest common subsequence.
     let mut row = vec![0usize; heard.len() + 1];
     for w in &wanted {
@@ -162,10 +186,8 @@ fn was_read(page: &Page, name: &str, heard: &str) -> bool {
             corner = above;
         }
     }
-    let has = |w: &str| heard.iter().any(|h| h == w);
-    let agreed = !page.text.contains("agree") || (has("agree") && has("copy") && !NO.iter().any(|w| has(w) && !name.iter().any(|n| n == w)));
     let read = page.words.iter().filter(|w| heard.iter().any(|h| close(w, h))).count();
-    agreed && row[heard.len()] * 10 >= wanted.len() * 7 && read + 1 >= page.words.len()
+    row[heard.len()] * 10 >= wanted.len() * 7 && read + 1 >= page.words.len()
 }
 
 /// What is wrong with a recording as sound, in words for the person who made it.
@@ -472,6 +494,22 @@ pub(crate) mod tests {
         studio.start(&store, "Ana", false).unwrap();
         assert!(why(take(2, said(&texts[2], 120.0))).contains("Start again"));
         assert!(list(&store).is_empty() && !folder(home.path()).exists());
+    }
+
+    #[test]
+    fn only_the_scripted_name_can_be_heard_differently_on_the_consent_page() {
+        for name in ["Don", "Don West", "No", "Not", "Never", "Agree", "Copy"] {
+            let page = &pages(name, false)[0];
+            assert!(was_read(page, name, &page.text));
+            for refusal in ["don't agree", "don’t agree", "do not agree", "never agree", "disagree"] {
+                assert!(!was_read(page, name, &page.text.replace("I agree", &format!("I {refusal}"))), "{name}");
+            }
+            assert!(!was_read(page, name, &format!("{} No.", page.text)));
+            assert!(!was_read(page, name, &page.text.replace("may copy", "may not copy")));
+        }
+        let mine = &pages("Don", true)[0];
+        assert!(!was_read(mine, "Don", &mine.text.replace("I agree", "I don't agree")));
+        assert!(!was_read(mine, "Don", &mine.text.replace("my own voice", "someone else's voice")));
     }
 
     #[test]

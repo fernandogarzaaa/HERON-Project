@@ -58,7 +58,7 @@ struct PagesView: View {
     private var wish: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("What should be on it?").font(Look.panelTitle).accessibilityAddTraits(.isHeader)
-            Text("Say what you need, and Heron makes a page you can tick off and keep on the lake.").foregroundStyle(Look.ink2)
+            Text("Say what you need, and \(model.mainName) makes a page you can tick off and keep on the lake.").foregroundStyle(Look.ink2)
             WishField(prompt: "A checklist for the trip to Lisbon", label: "Make this page", words: $words, busy: asking, off: model.status != .awake) { ask(words) }
                 .focused($typing)
             if words.isEmpty {
@@ -99,7 +99,7 @@ struct PagesView: View {
                 Face(look: model.look(of: "heron"), size: 40)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(wish).fontWeight(.semibold).lineLimit(2)
-                    Text(needs.isEmpty ? model.live[session]?.doing ?? PhoneModel.onIt(model.name(of: "heron")) : "\(model.name(of: "heron")) needs your answer").font(.subheadline).foregroundStyle(Look.ink2).lineLimit(1)
+                    Text(needs.isEmpty ? model.live[session]?.doing ?? PhoneModel.onIt(model.mainName) : "\(model.mainName) needs your answer").font(.subheadline).foregroundStyle(Look.ink2).lineLimit(1)
                 }
                 Spacer(minLength: 0)
                 if needs.isEmpty { ProgressView() }
@@ -112,7 +112,7 @@ struct PagesView: View {
 
     private func nothing(_ session: String, _ wish: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Heron answered without making a page").fontWeight(.semibold)
+            Text("\(model.mainName) answered without making a page").fontWeight(.semibold)
             Text(wish).font(.subheadline).foregroundStyle(Look.ink2).lineLimit(2)
             HStack(spacing: 10) {
                 Button("Read the answer") {

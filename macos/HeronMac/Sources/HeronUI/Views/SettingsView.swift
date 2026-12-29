@@ -58,7 +58,34 @@ struct SettingsTabContent: View {
     }
 }
 
+enum SettingsMainAction {
+    case setup, sessions, questions
+
+    @MainActor
+    func perform(on model: AppModel, existing: @MainActor () -> NSWindow? = {
+        NSApp.windows.first { $0.identifier?.rawValue == "main" && $0.isVisible }
+    }, open: (String) -> Void) {
+        switch self {
+        case .setup:
+            Task { await model.runSetupAgain() }
+        case .sessions:
+            model.go(.sessions)
+        case .questions:
+            model.chat.startNewConversation()
+            model.chat.selectMainAgent()
+            model.chat.composer = "Ask me a few questions so you can get to know me. One at a time, and remember what I tell you."
+            model.selection = .chat
+        }
+        if let window = existing() {
+            window.makeKeyAndOrderFront(nil)
+        } else {
+            open("main")
+        }
+    }
+}
+
 private struct GeneralTab: View {
+    @Environment(\.openWindow) private var openWindow
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
 
@@ -114,14 +141,12 @@ private struct GeneralTab: View {
             }
             group("Setup") {
                 Button("Run setup again…") {
-                    Task { await model.runSetupAgain() }
-                    NSApp.windows.first { $0.identifier?.rawValue.contains("main") == true }?.makeKeyAndOrderFront(nil)
+                    SettingsMainAction.setup.perform(on: model) { openWindow(id: $0) }
                 }.buttonStyle(HButtonStyle(.secondary))
                 Text("Goes through your name, the risk notice, your AI and a first job again. Nothing is reset: what Heron already knows stays.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
                 Button("Import past AI sessions") {
-                    model.go(.sessions)
-                    NSApp.windows.first { $0.identifier?.rawValue.contains("main") == true }?.makeKeyAndOrderFront(nil)
+                    SettingsMainAction.sessions.perform(on: model) { openWindow(id: $0) }
                 }.buttonStyle(HButtonStyle(.secondary))
                 Text("Find sessions from other AI tools on this Mac and continue them here.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
@@ -176,6 +201,7 @@ private struct GeneralTab: View {
 }
 
 private struct PersonaTab: View {
+    @Environment(\.openWindow) private var openWindow
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
     @Environment(\.dismiss) private var dismiss
@@ -186,8 +212,12 @@ private struct PersonaTab: View {
             Text("Name and personality").font(HeronFont.title3).foregroundStyle(theme.ink)
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 SectionLabel("Name")
-                TextField("Heron", text: Bindable(persona).draftName).textFieldStyle(.roundedBorder).frame(maxWidth: 320)
+                TextField(model.agentName, text: Bindable(persona).draftName).textFieldStyle(.roundedBorder).frame(maxWidth: 320)
                     .accessibilityLabel("Agent name")
+                    .disabled(persona.loadState.isLoading)
+                if persona.isDirty, let problem = persona.nameProblem {
+                    Text(problem).font(HeronFont.callout).foregroundStyle(theme.danger)
+                }
             }
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 SectionLabel("Personality")
@@ -195,6 +225,7 @@ private struct PersonaTab: View {
                     .scrollContentBackground(.hidden).padding(6)
                     .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(theme.raised))
                     .accessibilityLabel("Personality")
+                    .disabled(persona.loadState.isLoading)
                 Text("\(persona.charactersLeft) characters left").font(HeronFont.sub).monospacedDigit()
                     .foregroundStyle(persona.charactersLeft < 0 ? theme.danger : theme.ink3)
             }
@@ -208,13 +239,10 @@ private struct PersonaTab: View {
             Divider().overlay(theme.hairline)
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 SectionLabel("Getting to know you")
-                Text("Heron can ask a few questions about you and your work, then remember the answers. You confirm each one in Memory.")
+                Text("\(model.agentName) can ask a few questions about you and your work, then remember the answers. You confirm each one in Memory.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
                 Button("Start the questions") {
-                    model.chat.startNewConversation()
-                    model.chat.composer = "Ask me a few questions so you can get to know me. One at a time, and remember what I tell you."
-                    model.selection = .chat
-                    NSApp.windows.first { $0.identifier?.rawValue.contains("main") == true }?.makeKeyAndOrderFront(nil)
+                    SettingsMainAction.questions.perform(on: model) { openWindow(id: $0) }
                 }.buttonStyle(HButtonStyle(.secondary))
             }
         }
@@ -455,10 +483,10 @@ private struct ConnectionsTab: View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
             ConnectionsPanel(store: store)
             OffersSettings(model: model)
-            WatchSettingsView(watch: model.watch, offersOn: model.offers.isOn)
+            WatchSettingsView(watch: model.watch)
             VStack(alignment: .leading, spacing: Spacing.s1) {
                 Toggle("Awareness", isOn: Binding(get: { store.settings?.awareness ?? false }, set: { v in Task { await store.setAwareness(v) } }))
-                Text("Lets Heron notice what you're working on, so it can suggest things. Its suggestions appear in the Inbox.")
+                Text("Heron uses recent file changes in your working folder to suggest tasks in the Inbox.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
         }

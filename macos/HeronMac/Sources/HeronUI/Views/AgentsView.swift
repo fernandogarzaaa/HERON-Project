@@ -16,16 +16,21 @@ struct AgentsView: View {
     private var desktop: PermissionMode { model.state?.mode ?? .ask }
 
     var body: some View {
-        ScreenScaffold(loading: store.loadState.isLoading, failure: store.loadState.failureText, isEmpty: store.agents.isEmpty,
-                       empty: EmptyStateView(title: "No agents yet", text: "Heron is always here. A named agent appears once you add one.")) {
+        ScreenScaffold(loading: store.loadState.isLoading, failure: nil, isEmpty: store.agents.isEmpty,
+                       empty: EmptyStateView(title: "Couldn't load your agents", text: store.loadState.failureText ?? "Try loading the list again.",
+                                             actionTitle: "Try again") { Task { await store.load() } }) {
             VStack(alignment: .leading, spacing: Spacing.s4) {
                 TeamsSection(model: model)
                 OpinionsSection(model: model)
                 SectionLabel("Your agents")
+                if let error = store.loadState.failureText {
+                    Text("Couldn't refresh your agents. \(error)").foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                    Button("Reload agents") { Task { await store.load() } }.buttonStyle(HButtonStyle(.secondary))
+                }
                 Text("A named agent has its own instructions and a permission ceiling. The ceiling can never be higher than the desktop mode (\(desktop.title)). Pick who you are talking to from the chip in the composer.")
                     .foregroundStyle(theme.ink2)
                     .fixedSize(horizontal: false, vertical: true)
-                addRow
+                addRow.disabled(store.isAdding)
                 if let error = store.saveError {
                     Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
                 }
@@ -51,7 +56,7 @@ struct AgentsView: View {
             if model.settings.voiceListing == nil { await model.settings.loadVoice() }
         }
         .modifier(SharingSheets(store: model.jobs))
-        .sheet(isPresented: $showsHeronsWork) { WorkSheet(title: "How Heron works", client: store.client, target: .agent(NamedAgent.defaultID)) }
+        .sheet(isPresented: $showsHeronsWork) { WorkSheet(title: "How \(model.agentName) works", client: store.client, target: .agent(NamedAgent.defaultID)) }
         .confirmationDialog(archiveTitle, isPresented: Binding(get: { pendingArchive != nil }, set: { if !$0 { pendingArchive = nil } }),
                             titleVisibility: .visible) {
             Button("Archive", role: .destructive) {
@@ -70,6 +75,13 @@ struct AgentsView: View {
 
     private var addRow: some View {
         VStack(alignment: .leading, spacing: Spacing.s3) {
+            if store.starterState.isLoading {
+                ProgressView("Loading templates").controlSize(.small)
+            } else if let problem = store.starterState.failureText {
+                Text("Couldn't load templates. \(problem)").font(HeronFont.callout).foregroundStyle(theme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Reload templates") { Task { await store.loadStarters() } }.buttonStyle(HButtonStyle(.secondary))
+            }
             if !store.starters.isEmpty {
                 HStack(spacing: Spacing.s2) {
                     Text("Start from a template").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
@@ -80,19 +92,16 @@ struct AgentsView: View {
                             .accessibilityLabel("Clear template")
                     }
                 }
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: Spacing.s2) {
-                        ForEach(store.starters) { starter in
-                            starterChip(starter, selected: store.selectedStarter?.id == starter.id) {
-                                if store.selectedStarter?.id == starter.id {
-                                    store.clearStarter()
-                                } else {
-                                    store.choose(starter)
-                                }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 116), spacing: Spacing.s2, alignment: .top)], spacing: Spacing.s2) {
+                    ForEach(store.starters) { starter in
+                        starterChip(starter, selected: store.selectedStarter?.id == starter.id) {
+                            if store.selectedStarter?.id == starter.id {
+                                store.clearStarter()
+                            } else {
+                                store.choose(starter)
                             }
                         }
                     }
-                    .padding(.vertical, 2)
                 }
                 if let starter = store.selectedStarter {
                     starterPreview(starter)
@@ -103,7 +112,7 @@ struct AgentsView: View {
                     .textFieldStyle(.roundedBorder)
                     .onSubmit { Task { await store.add(desktop: desktop) } }
                     .accessibilityLabel("New agent name")
-                Button("Add agent") { Task { await store.add(desktop: desktop) } }
+                Button(store.isAdding ? "Adding…" : "Add agent") { Task { await store.add(desktop: desktop) } }
                     .buttonStyle(HButtonStyle(.primary))
                     .disabled(store.newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
@@ -117,45 +126,50 @@ struct AgentsView: View {
                 Text(starter.title)
                     .font(HeronFont.callout)
                     .foregroundStyle(selected ? theme.ink : theme.ink2)
-                    .lineLimit(2)
                     .multilineTextAlignment(.center)
-                    .frame(width: 88)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(width: 96)
             }
             .padding(Spacing.s2)
             .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(selected ? theme.raised : Color.clear))
             .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).stroke(selected ? theme.accent : theme.hairline, lineWidth: selected ? 1.5 : 1))
         }
         .buttonStyle(.plain)
+        .help(starter.title)
         .accessibilityLabel(starter.title)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func starterPreview(_ starter: AgentStarter) -> some View {
+    private func starterPreview(_ starter: AgentStarter, editing: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: Spacing.s1) {
             if !starter.skills.isEmpty {
                 Text("Skills: \(starter.skills.joined(separator: ", "))")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if let ceiling = starter.safeSuggestedCeiling {
-                Text("Ceiling: \(ceiling.title)")
+            if editing {
+                Text("This fills in the identity and instructions. Check the permission ceiling below. Rules and harness stay as set.")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if let ceiling = starter.safeSuggestedCeiling {
+                Text("Ceiling: \(ceiling.clamped(to: desktop).title)")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
-            if let harness = starter.suggestedHarness, !harness.isEmpty {
-                Text("Suggested harness (preview): \(harness)")
+            if !editing, let harness = starter.suggestedHarness, !harness.isEmpty {
+                Text("Harness: \(harness)")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
             if let room = starter.roomStyle?.trimmingCharacters(in: .whitespacesAndNewlines), !room.isEmpty {
-                Text("Office room: \(room.capitalized)")
+                Text("Suggested room: \(room.capitalized)")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
-            if !starter.suggestedRules.isEmpty {
-                Text("Suggested rules (preview): \(starter.suggestedRules.map(\.line).joined(separator: ", "))")
+            if !editing, !starter.suggestedRules.isEmpty {
+                Text("Template rules: \(starter.suggestedRules.map(\.line).joined(separator: ", "))")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if !starter.suggestedApps.isEmpty {
-                Text("Suggested apps — connect later: \(starter.suggestedApps.joined(separator: ", "))")
+                Text("Apps to connect later: \(starter.suggestedApps.joined(separator: ", "))")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -173,7 +187,7 @@ struct AgentsView: View {
 
     private var modelNote: String {
         if store.draftOwnModel { return "Used on the provider above. It does not change what this agent may do." }
-        return store.draftAccount.isEmpty ? "Runs on whichever model Heron uses." : "Runs on the model saved with the account."
+        return store.draftAccount.isEmpty ? "Runs on whichever model \(model.agentName) uses." : "Runs on the model saved with the account."
     }
 
     /// Who the agent is. It goes with the agent into every conversation and team.
@@ -188,7 +202,7 @@ struct AgentsView: View {
                 }
             }
             if let starter = store.editorStarter {
-                starterPreview(starter)
+                starterPreview(starter, editing: true)
             }
             TextField("Such as Careful code reviewer", text: Bindable(store).draftTitle)
                 .textFieldStyle(.roundedBorder).accessibilityLabel("Who it is")
@@ -225,7 +239,7 @@ struct AgentsView: View {
             VStack(alignment: .leading, spacing: Spacing.s1) {
                 Text("AI provider").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
                 Picker("AI provider", selection: Bindable(store).draftAccount) {
-                    Text("Same as Heron (default)").tag("")
+                    Text("Same as \(model.agentName) (default)").tag("")
                     ForEach(model.teams.accounts.accounts) { Text($0.name).tag($0.id) }
                 }
                 .labelsHidden()
@@ -234,7 +248,7 @@ struct AgentsView: View {
             VStack(alignment: .leading, spacing: Spacing.s1) {
                 Text("Model").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
                 Picker("Model", selection: Bindable(store).draftOwnModel) {
-                    Text(store.draftAccount.isEmpty ? "Same as Heron (default)" : "The account's own model").tag(false)
+                    Text(store.draftAccount.isEmpty ? "Same as \(model.agentName) (default)" : "The account's own model").tag(false)
                     Text("A specific model").tag(true)
                 }
                 .pickerStyle(.segmented)
@@ -326,7 +340,7 @@ struct AgentsView: View {
     }
 
     private func modelLine(_ agent: NamedAgent) -> String {
-        guard let id = agent.account else { return AgentsStore.modelLine(for: agent) }
+        guard let id = agent.account else { return AgentsStore.modelLine(for: agent, mainName: model.agentName) }
         let account = model.teams.accounts.accounts.first { $0.id == id }?.name ?? "a removed account"
         return agent.model.map { "Model: \($0) on \(account)" } ?? "Model: \(account)"
     }

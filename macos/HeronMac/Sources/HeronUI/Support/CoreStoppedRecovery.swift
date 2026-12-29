@@ -16,7 +16,7 @@ public struct CoreStoppedRecovery: Equatable, Sendable {
             || lower.contains("newer version of heron")
             || lower.contains("schema")
             || lower.contains("downgrade")
-            || lower.contains("before-upgrade")
+            || lower.contains("before-upgrade") || lower.contains("pre-upgrade")
             || (lower.contains("snapshot") && (lower.contains("missing") || lower.contains("backup") || lower.contains("pre-upgrade")))
             || (lower.contains("missing") && lower.contains("backup"))
         guard hit else { return nil }
@@ -26,9 +26,22 @@ public struct CoreStoppedRecovery: Equatable, Sendable {
 
     /// Newest `heron-before-upgrade-*.db` in `folder`, if the folder is there and holds one.
     public static func newestSnapshot(in folder: URL) -> URL? {
+        newestSnapshot(in: folder, matching: nil)
+    }
+
+    private static func sourceFormat(_ filename: String) -> Int? {
+        firstMatch(filename, #"^heron-(?:before-upgrade-from|pre-upgrade)-v([0-9]+)-"#).flatMap { Int($0) }
+    }
+
+    private static func newestSnapshot(in folder: URL, matching format: Int?) -> URL? {
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles])) ?? []
         return files
-            .filter { $0.lastPathComponent.hasPrefix("heron-before-upgrade-") && $0.pathExtension == "db" }
+            .filter { file in
+                guard file.pathExtension == "db" else { return false }
+                let name = file.lastPathComponent
+                if let format { return sourceFormat(name) == format }
+                return name.hasPrefix("heron-before-upgrade-") || sourceFormat(name) != nil
+            }
             .max { left, right in
                 let a = (try? left.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
                 let b = (try? right.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
@@ -38,8 +51,12 @@ public struct CoreStoppedRecovery: Equatable, Sendable {
     }
 
     private static func command(in details: String, folder: URL) -> String? {
-        if let path = concretePath(in: details) { return restore(path) }
-        if let snapshot = newestSnapshot(in: folder) {
+        let limit = firstMatch(details, #"(?i)this version understands up to\s+([0-9]+)\b"#).flatMap { Int($0) }
+        if let path = concretePath(in: details) {
+            if let limit, let version = sourceFormat((path as NSString).lastPathComponent), version > limit { return nil }
+            return restore(path)
+        }
+        if let snapshot = newestSnapshot(in: folder, matching: limit) {
             return restore(snapshot.standardizedFileURL.resolvingSymlinksInPath().path)
         }
         return nil
@@ -61,7 +78,7 @@ public struct CoreStoppedRecovery: Equatable, Sendable {
         let expanded = (path as NSString).expandingTildeInPath
         let name = (expanded as NSString).lastPathComponent
         let inBackups = expanded.contains("/backups/")
-        let snapshot = name.hasPrefix("heron-before-upgrade-") && name.hasSuffix(".db")
+        let snapshot = (name.hasPrefix("heron-before-upgrade-") || sourceFormat(name) != nil) && name.hasSuffix(".db")
         guard snapshot || (inBackups && name.hasSuffix(".db") && name != "heron.db") else { return nil }
         return expanded
     }
@@ -76,13 +93,9 @@ public struct CoreStoppedRecovery: Equatable, Sendable {
     }
 
     private static func backupsPath(in details: String) -> URL? {
-        if let path = firstMatch(details, #"((?:/|~)[^\s`"'<>]+/backups)\b"#) {
-            return URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
-        }
-        if let file = firstMatch(details, #"((?:/|~)[^\s`"'<>]+/backups/[^\s`"'<>]+)"#) {
-            return URL(fileURLWithPath: (file as NSString).expandingTildeInPath).deletingLastPathComponent()
-        }
-        return nil
+        let pattern = #"(?:^|[\s`"'(=:])((?:/|~)(?:(?![ \t][/~])[^\r\n`"<>])+?/backups)(?=$|[/\s`"'<>.,;:)])"#
+        guard let path = firstMatch(details, pattern) else { return nil }
+        return URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
     }
 
     private static func firstMatch(_ text: String, _ pattern: String) -> String? {

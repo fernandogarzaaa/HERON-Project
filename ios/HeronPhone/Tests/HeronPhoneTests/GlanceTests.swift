@@ -100,6 +100,25 @@ final class GlanceTests: XCTestCase {
         XCTAssertNil(PairLink(GlanceLink.needs.absoluteString))
     }
 
+    func testDelayedQuestionOpensOnlyItsOriginalPendingItem() {
+        let sent = Date(timeIntervalSince1970: 120)
+        let question = GlanceWire.Question(need: "q", computer: "one", sentAt: sent)
+        let packed = GlanceWire.pack(.question(question))
+        XCTAssertEqual(GlanceWire.open(packed), .question(question))
+        XCTAssertEqual(question.target(on: "one", waiting: ["other", "q"], at: sent), "q")
+        XCTAssertNil(question.target(on: "two", waiting: ["q"], at: sent))
+        XCTAssertNil(question.target(on: "one", waiting: ["other"], at: sent))
+        XCTAssertNil(question.target(on: "one", waiting: ["q"], at: sent.addingTimeInterval(600)))
+    }
+
+    func testTalkLabelFollowsTheMainAssistantAndDropsOutdatedNames() {
+        var snapshot = glance()
+        snapshot.agents.append(.init(id: "heron", name: "Indigo", state: .resting))
+        XCTAssertEqual(snapshot.mainTalkLabel, "Talk to Indigo")
+        XCTAssertTrue(snapshot.hear(working: 1, waiting: 0, from: snapshot.computer, at: snapshot.at.addingTimeInterval(10)))
+        XCTAssertEqual(snapshot.mainTalkLabel, "Talk to your main assistant")
+    }
+
     func testTheWatchReadsWhatTheIPhoneSends() {
         for message in [GlanceWire.Message.glance(glance()), .glance(nil), .want(["a"]), .show("live-1")] { XCTAssertEqual(GlanceWire.open(GlanceWire.pack(message)), message) }
         XCTAssertNil(GlanceWire.open(["glance": Data([1, 2])]), "a broken one is not an empty one")

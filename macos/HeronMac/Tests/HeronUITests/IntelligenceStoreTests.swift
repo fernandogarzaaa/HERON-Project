@@ -195,7 +195,7 @@ import HeronCore
         await store.propose(task: 4, instruction: "Tidy the inbox")
         XCTAssertNil(store.error)
         XCTAssertEqual(store.drafting?.task, 4)
-        XCTAssertEqual(store.drafting?.message, "Heron is still drafting the plan\u{2026}")
+        XCTAssertEqual(store.drafting?.message, "Still drafting the plan…")
         XCTAssertNil(store.detail)
     }
     func test_draftAppearsAfterPollingAndTheDraftingStateClears() async throws {

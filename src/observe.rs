@@ -1,16 +1,5 @@
-//! What the owner does on this Mac: which app and window is in front and, each with its own switch, the words on
-//! the screen and what is typed. The Mac app records it (`HeronCore/Observing`); this module keeps it, finds the work in hand and
-//! the routines in it, and turns those into evidence for suggestion cards.
-//! See docs/designs/heron-harness2.md §8.
-//!
-//! What holds:
-//! - every switch is off until the owner turns it on, and the core refuses what an off switch would record;
-//! - excluded apps, private windows, credentials, card numbers and one-time codes are dropped again here,
-//!   whatever the app sent;
-//! - app names, titles and words are sealed with the key of `heron.db`, in a file of their own that no backup
-//!   copies, and are deleted after 14 days;
-//! - the words on the screen and the typed text never leave this module. They only decide which of the owner's own emails and tasks
-//!   the work in hand is about. Cards are made from app names, window titles and minutes.
+//! This build accepts no passive Mac observation. Existing sealed visits remain available for
+//! counting, retention and Forget. Quick Heron and Show Heron still use the app exclusions.
 
 use crate::proactive::evidence::{sender_of, Evidence, Source};
 use crate::store::Store;
@@ -25,6 +14,7 @@ use std::sync::OnceLock;
 const DAY: i64 = 86_400;
 pub const RETENTION_DAYS: i64 = 14;
 const SETTINGS: &str = "observe_settings";
+pub(crate) const UNAVAILABLE: &str = "Watching this Mac is unavailable in this version.";
 /// Samples of the same window this close together are one visit.
 const JOIN_SECS: i64 = 90;
 const MAX_TITLE: usize = 200;
@@ -67,10 +57,15 @@ const PRIVATE_TITLES: &[&str] = &[
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    pub apps: bool,
-    pub screen: bool,
-    pub keys: bool,
-    /// Nothing is recorded before this time; `i64::MAX` until the owner resumes.
+    // Read old settings without reactivating any capture mode. Only the history fixtures
+    // construct enabled settings, so the recorder cannot be enabled by a caller.
+    #[serde(skip_deserializing)]
+    apps: bool,
+    #[serde(skip_deserializing)]
+    screen: bool,
+    #[serde(skip_deserializing)]
+    keys: bool,
+    /// Kept for clients that still display a pause deadline.
     pub paused_until: i64,
     /// Bundle ids the owner added to the fixed list.
     pub exclude: Vec<String>,
@@ -78,10 +73,18 @@ pub struct Settings {
 
 impl Settings {
     pub fn load(store: &Store) -> Settings {
-        store.kv_get(SETTINGS).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
+        Self::read(store).unwrap_or_default()
+    }
+
+    pub(crate) fn read(store: &Store) -> Result<Self> {
+        match store.kv_read(SETTINGS)? {
+            Some(raw) => Ok(serde_json::from_str(&raw)?),
+            None => Ok(Self::default()),
+        }
     }
 
     pub fn save(&self, store: &Store) -> Result<()> {
+        anyhow::ensure!(!self.on(), UNAVAILABLE);
         store.kv_set(SETTINGS, &serde_json::to_string(self)?)
     }
 
@@ -178,7 +181,11 @@ impl Log {
 
     /// The log, unless nothing was ever recorded.
     pub fn existing(home: &Path) -> Option<Log> {
-        folder(home).join("observe.db").is_file().then(|| Log::open(home).ok()).flatten()
+        Self::try_existing(home).ok().flatten()
+    }
+
+    pub(crate) fn try_existing(home: &Path) -> Result<Option<Log>> {
+        folder(home).join("observe.db").try_exists()?.then(|| Self::open(home)).transpose()
     }
 
     fn seal(&self, text: &str) -> Result<String> {
@@ -258,7 +265,7 @@ impl Log {
 /// Switch everything off and delete every visit, and every card made from one. Conversations the owner started
 /// from such a card are theirs and stay.
 pub fn forget(store: &Store, home: &Path) -> Result<usize> {
-    let keep = Settings { exclude: Settings::load(store).exclude, ..Default::default() };
+    let keep = Settings { exclude: Settings::read(store)?.exclude, ..Default::default() };
     keep.save(store)?;
     match std::fs::remove_dir_all(folder(home)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
@@ -426,7 +433,11 @@ fn routines(visits: &[Visit], now: i64) -> Vec<Evidence> {
 
 /// What the recorded visits offer a card pass.
 pub fn evidence(store: &Store, home: &Path, sources: &[String], now: i64) -> Vec<Evidence> {
-    if !Settings::load(store).on() || !sources.iter().any(|s| s == Source::Activity.as_str()) {
+    evidence_for(&Settings::load(store), store, home, sources, now)
+}
+
+fn evidence_for(settings: &Settings, store: &Store, home: &Path, sources: &[String], now: i64) -> Vec<Evidence> {
+    if !settings.on() || !sources.iter().any(|s| s == Source::Activity.as_str()) {
         return vec![];
     }
     let Some(log) = Log::existing(home) else { return vec![] };
@@ -438,7 +449,7 @@ pub fn evidence(store: &Store, home: &Path, sources: &[String], now: i64) -> Vec
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn visit(start: i64, mins: i64, app: &str, title: &str, text: &str) -> Visit {
@@ -448,12 +459,39 @@ mod tests {
     fn setup(settings: Settings) -> (tempfile::TempDir, Store, Log) {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::in_memory().unwrap();
-        settings.save(&store).unwrap();
+        store.kv_set(SETTINGS, &serde_json::to_string(&settings).unwrap()).unwrap();
         let log = Log::open(dir.path()).unwrap();
         (dir, store, log)
     }
 
     const BOTH: Settings = Settings { apps: true, screen: true, keys: false, paused_until: 0, exclude: vec![] };
+
+    /// The settings and two sealed rows an earlier install could leave behind.
+    pub(crate) fn seed_history(store: &Store, home: &Path, now: i64) {
+        let settings = Settings { keys: true, exclude: vec!["test.private".into()], ..BOTH };
+        store.kv_set(SETTINGS, &serde_json::to_string(&settings).unwrap()).unwrap();
+        let log = Log::open(home).unwrap();
+        for at in [now - 15 * DAY, now] {
+            let sample = visit(at - 1_500, 20, "Numbers", "Legacy window", "Old screen words");
+            assert_eq!(log.record(&settings, &[sample], at).unwrap(), 1);
+        }
+    }
+
+    #[test]
+    fn passive_observation_ignores_old_switches_and_preserves_exclusions() {
+        let now = crate::util::now_ts();
+        let (dir, store, log) = setup(Settings::default());
+        seed_history(&store, dir.path(), now);
+        let effective = Settings::load(&store);
+        assert!(!effective.on());
+        assert!(effective.excludes("TEST.PRIVATE", "Notes", "Draft"));
+        assert!(!effective.excludes("test.allowed", "Notes", "Draft"));
+        assert_eq!(log.record(&effective, &[visit(now - 200, 1, "Mail", "Draft", "text")], now).unwrap(), 0);
+        assert_eq!(log.held().unwrap(), (2, Some(now - 15 * DAY - 1_500)));
+        assert!(evidence(&store, dir.path(), &["activity".into()], now).is_empty());
+        assert!(BOTH.save(&store).is_err());
+        assert_eq!(Settings::load(&store), effective);
+    }
 
     #[test]
     fn nothing_is_kept_while_off_paused_or_excluded() {
@@ -495,15 +533,15 @@ mod tests {
     #[test]
     fn typing_has_its_own_switch_adds_up_and_only_matches() {
         let now = crate::util::now_ts();
-        let (dir, store, log) = setup(Settings { keys: true, screen: false, ..BOTH });
-        let settings = Settings::load(&store);
+        let settings = Settings { keys: true, screen: false, ..BOTH };
+        let (dir, store, log) = setup(settings.clone());
         store.add_task("Send harbor invoice", "", 2, None).unwrap();
         let typed = |start, mins, t: &str| Visit { typed: t.into(), ..visit(start, mins, "Notes", "Draft", "") };
         log.record(&settings, &[typed(now - 1_500, 10, "harbor invoice zebra my code is 48"), typed(now - 900, 10, "2913 done")], now).unwrap();
         let got = log.visits(0, true).unwrap();
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].typed, "harbor invoice zebra my code is [REDACTED] done");
-        let items = evidence(&store, dir.path(), &["tasks".to_string(), "activity".to_string()], now);
+        let items = evidence_for(&settings, &store, dir.path(), &["tasks".to_string(), "activity".to_string()], now);
         assert!(items[0].excerpt.contains("Send harbor invoice"), "{items:?}");
         assert!(!format!("{items:?}").contains("zebra"), "typed text stays here");
         // Off: what the app sent anyway is dropped.
@@ -520,15 +558,15 @@ mod tests {
         store.add_task("Send harbor invoice", "", 2, None).unwrap();
         log.record(&BOTH, &[visit(now - 1_500, 20, "Numbers", "Q3 sheet", "Harbor project invoice line zebra")], now).unwrap();
         let all: Vec<String> = ["mail", "tasks", "activity"].map(String::from).to_vec();
-        let items = evidence(&store, dir.path(), &all, now);
+        let items = evidence_for(&BOTH, &store, dir.path(), &all, now);
         assert_eq!(items.len(), 1, "{items:?}");
         let e = &items[0];
         assert_eq!((e.source, e.title.as_str(), e.key.as_str()), (Source::Activity, "Q3 sheet", "test.numbers"));
         assert!(e.excerpt.contains("ana@example.com") && e.excerpt.contains("Send harbor invoice"), "{}", e.excerpt);
         assert!(!e.excerpt.contains("Lunch"), "{}", e.excerpt);
         assert!(!format!("{e:?}").contains("zebra"), "the words on the screen stay here");
-        assert!(!evidence(&store, dir.path(), &["activity".to_string()], now)[0].excerpt.contains("ana@"), "mail is not read when it is not a source");
-        assert!(evidence(&store, dir.path(), &["mail".to_string()], now).is_empty());
+        assert!(!evidence_for(&BOTH, &store, dir.path(), &["activity".to_string()], now)[0].excerpt.contains("ana@"), "mail is not read when it is not a source");
+        assert!(evidence_for(&BOTH, &store, dir.path(), &["mail".to_string()], now).is_empty());
     }
 
     #[test]
@@ -563,7 +601,7 @@ mod tests {
         let now = crate::util::now_ts();
         let (dir, store, log) = setup(Settings { exclude: vec!["test.private".into()], ..BOTH });
         log.record(&BOTH, &[visit(now - 1_500, 20, "Numbers", "Q3 sheet", "")], now).unwrap();
-        let e = evidence(&store, dir.path(), &["activity".to_string()], now).remove(0);
+        let e = evidence_for(&BOTH, &store, dir.path(), &["activity".to_string()], now).remove(0);
         let card = |kind: &str, evidence| crate::store::NewCard { kind: kind.into(), class: "run".into(), title: "t".into(), why: "w".into(), prompt: "p".into(), evidence, params: serde_json::json!({}), expires_at: None };
         store.add_card(&card("help_with", serde_json::json!([e.stored()]))).unwrap();
         store.add_card(&card("draft_reply", serde_json::json!([{"source": "mail", "ref": "knowledge:1"}]))).unwrap();

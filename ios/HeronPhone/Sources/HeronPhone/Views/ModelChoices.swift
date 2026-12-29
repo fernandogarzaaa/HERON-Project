@@ -53,7 +53,7 @@ struct ModelChoices: View {
             HStack(spacing: 12) {
                 Image(systemName: isOn ? "checkmark.circle.fill" : "circle").foregroundStyle(isOn ? Look.accent : Look.ink2)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(choice.id.isEmpty ? "Same as Heron" : choice.name).fontWeight(.semibold)
+                    Text(choice.id.isEmpty ? "Same as \(model.mainName)" : choice.name).fontWeight(.semibold)
                     Text(!choice.ready ? "Finish setting it up on your computer" : choice.id.isEmpty ? choice.name : "On your computer").font(.subheadline).foregroundStyle(Look.ink2)
                 }
                 Spacer(minLength: 0)
@@ -72,27 +72,39 @@ struct ModelPanel: View {
     @State private var menu: ModelMenu?
     @State private var pick = ModelPick()
     @State private var isSaving = false
+    @State private var loadFailed = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             PanelHead("Who answers for \(model.name(of: agent))?", "It keeps its name, its look and its rules.")
             if let menu {
-                ModelChoices(model: model, menu: menu, pick: $pick)
+                ModelChoices(model: model, menu: menu, pick: $pick).disabled(isSaving)
                 Button(isSaving ? "Changing" : "Use this model") {
+                    guard !isSaving, let origin = model.line else { return }
                     isSaving = true
                     Task {
-                        let kept = await model.switchModel(of: agent, to: pick)
-                        isSaving = false
-                        if kept { done() }
+                        defer { isSaving = false }
+                        guard model.isCurrent(origin) else { return }
+                        if await model.switchModel(of: agent, to: pick) { done() }
                     }
                 }
                 .buttonStyle(WideButton()).disabled(isSaving || model.status != .awake || pick == menu.pick(of: agent))
+            } else if loadFailed {
+                Text("Could not load the models on your computer.").foregroundStyle(Look.ink2)
+                Button("Try again") { Task { await load() } }
             } else { ProgressView().frame(maxWidth: .infinity, minHeight: 80) }
         }
-        .task {
-            guard let found = await model.models() else { return done() }
-            (menu, pick) = (found, found.pick(of: agent))
+        .task(id: model.chosen) { await load() }
+    }
+
+    private func load() async {
+        menu = nil
+        loadFailed = false
+        guard let found = await model.models(quietly: true) else {
+            loadFailed = true
+            return
         }
+        (menu, pick) = (found, found.pick(of: agent))
     }
 }
 
@@ -102,6 +114,7 @@ struct ModelLine: View {
     let agent: String
     let open: () -> Void
     @State private var menu: ModelMenu?
+    @State private var loadFailed = false
 
     var body: some View {
         // A stack and not a group: a group with nothing in it never starts its task.
@@ -118,9 +131,17 @@ struct ModelLine: View {
                     }
                     .buttonStyle(.plain).disabled(model.status != .awake).accessibilityHint("Choose another model")
                 }
+            } else if loadFailed {
+                Button("Reload model details") { Task { await load() } }.disabled(model.status != .awake)
             }
         }
-        .task(id: agent) { menu = await model.models(quietly: true) }
+        .task(id: agent) { await load() }
+    }
+
+    private func load() async {
+        loadFailed = false
+        menu = await model.models(quietly: true)
+        loadFailed = menu == nil
     }
 
     private func line(_ words: String, _ more: String) -> some View {

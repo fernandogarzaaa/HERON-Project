@@ -126,8 +126,8 @@ public enum EvolutionRequest: Sendable {
     case distill
     /// `GET /api/organism/runs` → `{ "runs": [...] }`
     case organismRuns
-    /// `POST /api/organism/runs` with `{ "goal": ... }`
-    case createOrganismRun(goal: String)
+    /// Only a fixed, local check of supplied text can be started in the studio.
+    case createOrganismRun(EvolutionTextCheck)
 
     public var wire: (method: String, path: String, body: Data?) {
         func segment(_ value: String) -> String {
@@ -163,8 +163,20 @@ public enum EvolutionRequest: Sendable {
         case .consolidate: return ("POST", "/evolution/consolidate", Data("{}".utf8))
         case .distill: return ("POST", "/evolution/distill", Data("{}".utf8))
         case .organismRuns: return ("GET", "/organism/runs", nil)
-        case .createOrganismRun(let goal):
-            return ("POST", "/organism/runs", try? JSONSerialization.data(withJSONObject: ["goal": goal]))
+        case .createOrganismRun(let plan):
+            let step: [String: Any] = [
+                "id": "sample", "tool": "check_text", "effect": "local_read",
+                "summary": "Check supplied text", "output": plan.sample, "max_attempts": 1,
+            ]
+            let criterion: [String: Any] = [
+                "id": "phrase", "description": "Sample contains the expected phrase",
+                "check": ["kind": "output_contains", "step": "sample", "text": plan.phrase],
+            ]
+            let body: [String: Any] = [
+                "goal": plan.goal, "tainted": true, "taint_sources": ["sample_text"],
+                "steps": [step], "acceptance": [criterion],
+            ]
+            return ("POST", "/organism/runs", try? JSONSerialization.data(withJSONObject: body))
         }
     }
 }

@@ -14,8 +14,19 @@ struct OrganismContinuityBar: View {
                     .font(.caption)
                     .foregroundStyle(theme.ink2)
                 Spacer(minLength: Spacing.s2)
+                let runID = store.continuity.runID
+                let paused = store.continuity.isPaused
                 FeedbackLoopStatus(iteration: store.continuity.iteration, verdict: store.continuity.verdict,
-                                   paused: store.continuity.isPaused, pause: { store.pause() }, resume: { store.resume() })
+                                   paused: paused, canChange: store.continuity.canChangeStatus) {
+                    Task {
+                        guard store.continuity.runID == runID else { return }
+                        if paused { await store.resume() } else { await store.pause() }
+                    }
+                }
+                .disabled(store.isChanging)
+            }
+            if let error = store.commandError {
+                Text(error).font(.caption).foregroundStyle(theme.danger)
             }
             if !store.continuity.handoffs.isEmpty {
                 SessionHandoffBanner(chain: store.continuity.chainLabel, reason: store.continuity.lastReason,
@@ -107,8 +118,8 @@ struct FeedbackLoopStatus: View {
     var iteration: Int
     var verdict: String
     var paused: Bool
-    var pause: () -> Void
-    var resume: () -> Void
+    var canChange: Bool
+    var change: () -> Void
     @Environment(\.heronTheme) private var theme
 
     var body: some View {
@@ -124,13 +135,13 @@ struct FeedbackLoopStatus: View {
                     .font(.caption2)
                     .foregroundStyle(theme.ink3)
             }
-            Button(paused ? "Resume" : "Pause") {
-                if paused { resume() } else { pause() }
+            if canChange {
+                Button(paused ? "Resume" : "Pause", action: change)
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(theme.accent)
             }
-                .font(.caption.weight(.semibold))
-                .buttonStyle(.plain)
-                .foregroundStyle(theme.accent)
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
     }
 }

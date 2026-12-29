@@ -14,6 +14,31 @@ def samples():
         return json.load(handle)["samples"]
 
 
+class MergeResults(unittest.TestCase):
+    def test_only_matching_measurements_share_a_report(self):
+        with tempfile.TemporaryDirectory() as out:
+            parts = os.path.join(out, "parts")
+            os.makedirs(parts)
+
+            def write(tid, **changes):
+                header = dict(provider="example", binary_sha256="a", axiom="on")
+                header.update(changes)
+                with open(os.path.join(parts, tid + ".json"), "w") as f:
+                    json.dump(dict(header, tasks=[{"id": tid, "runs": []}]), f)
+
+            write("t01")
+            write("t02")
+            g7.main(["merge", out, "t01", "t02"])
+            report = os.path.join(out, "summary.json")
+            saved = g7.load(report)
+            self.assertEqual([t["id"] for t in saved["tasks"]], ["t01", "t02"])
+            for change in ({"provider": "other"}, {"binary_sha256": "b"}, {"axiom": "off"}):
+                with self.subTest(change=change):
+                    write("t02", **change)
+                    with self.assertRaises(SystemExit):
+                        g7.main(["merge", out, "t01", "t02"])
+                    self.assertEqual(g7.load(report), saved)
+
 class LimitClassifier(unittest.TestCase):
     def test_every_sample_gets_its_recorded_class(self):
         rows = samples()

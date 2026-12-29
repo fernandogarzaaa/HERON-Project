@@ -6,7 +6,7 @@
 //! only values from the lists are taken from its answer.
 
 use crate::llm::{ChatRequest, Llm, Message, Usage};
-use crate::looks::{answer, own_color};
+use crate::looks::{answer, description_note, own_color};
 use crate::store::Store;
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
@@ -181,11 +181,7 @@ fn read(reply: &str, now: &Place) -> Option<(Place, String)> {
         }
     }
     missed.dedup();
-    let mut note = crate::util::preview(answer["note"].as_str().unwrap_or("").trim(), 240);
-    if note.is_empty() && !missed.is_empty() {
-        note = format!("Heron could not make all that was asked for: {}.", missed.join(", "));
-    }
-    Some((place, note))
+    Some((place, description_note(&answer, &missed)))
 }
 
 #[cfg(test)]

@@ -4,6 +4,23 @@ import SwiftUI
 @testable import HeronUI
 
 /// The Plugins page: connecting an app, its switches, and adding a plugin only after it was shown.
+private final class MissingSignInStatus: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url, url.path.hasSuffix("/apps/connect") else {
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+            return
+        }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        let data = Data(#"{"status":"sign_in","url":"https://example.com/authorize","attempt":"one","message":""}"#.utf8)
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
 @MainActor
 final class PluginsTests: XCTestCase {
     private func loaded() async -> (PluginsStore, PreviewCoreClient, URLOpener) {
@@ -18,6 +35,106 @@ final class PluginsTests: XCTestCase {
         var open: AppDetail?
         if case .app(let detail, _) = store.step { open = detail }
         return try XCTUnwrap(open, "no app is open: \(String(describing: store.step))")
+    }
+
+    func testLocalSearchCombinesServiceTaskAndCategoryWithoutOpeningTheBrowser() async throws {
+        let (store, _, opener) = await loaded()
+        store.search = "  ISSUES   Work  "
+        XCTAssertEqual(store.available.flatMap(\.apps).map(\.id), ["linear"])
+        store.search = "issues developer"
+        XCTAssertTrue(store.available.isEmpty)
+        store.search = "   "
+        XCTAssertFalse(store.available.isEmpty)
+        XCTAssertTrue(opener.recorded.isEmpty)
+        XCTAssertNil(store.found)
+    }
+
+    func testPublicDocsShowTheEndpointAndExplainWhereTheQueryGoesBeforeConnecting() async throws {
+        let (store, _, opener) = await loaded()
+        let card = AppCard(id: "openai-docs", name: "OpenAI Docs", category: "Developer docs",
+                           url: "https://developers.openai.com/mcp", signIn: "open")
+        XCTAssertTrue(PluginsStore.matches(card, words: ["developer", "OPENAI.COM"]))
+        store.startConnecting(card)
+        guard case .connect(let target, let needsKey) = store.step else { return XCTFail("Missing connection sheet") }
+        XCTAssertEqual(target.url, card.url)
+        XCTAssertFalse(needsKey)
+        XCTAssertTrue(PluginsCopy.how(target, needsKey: needsKey).contains("sent to that service"))
+        XCTAssertTrue(opener.recorded.isEmpty)
+        XCTAssertFalse(store.connected.contains { $0.id == card.id })
+    }
+
+    func testAServiceListedAsPublicCannotTriggerSignIn() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MissingSignInStatus.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let client = CoreClient(endpoint: .init(port: 9, token: "test", backgroundOwner: true, version: "test"), session: session)
+        let opener = URLOpener(handler: { _ in true })
+        let store = PluginsStore(client: client, open: { opener.open($0) })
+        let target = AppCard(id: "manual", name: "Manuals", url: "https://docs.example/tools", signIn: "open")
+        store.startConnecting(target)
+        await store.connect(AppTarget(target))
+        XCTAssertTrue(opener.recorded.isEmpty)
+        XCTAssertFalse(store.canReopenSignIn)
+        XCTAssertNotNil(store.error)
+        guard case .connect(_, needsKey: false) = store.step else { return XCTFail("Unexpected setup step") }
+    }
+
+    func testASignInAddressNeedsAHostAndNoEmbeddedAccount() {
+        var page = URLComponents(string: "https://example.com/authorize")!
+        page.user = "staff"
+        XCTAssertFalse(PluginsStore.mayOpen(page.url!))
+        XCTAssertFalse(PluginsStore.mayOpen(URL(string: "https:account")!))
+    }
+
+    func testAStoppedPollCanStartOverWithoutRetainingTheLoginAddress() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MissingSignInStatus.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let client = CoreClient(endpoint: .init(port: 9, token: "test", backgroundOwner: true, version: "test"), session: session)
+        let opener = URLOpener(handler: { _ in true })
+        let store = PluginsStore(client: client, open: { opener.openWithoutRecording($0) })
+        store.pollInterval = .milliseconds(5)
+        let target = AppTarget(name: "Calendar", url: "https://example.com/mcp")
+        await store.connect(target)
+        guard case .signIn = store.step else { return XCTFail("Expected browser step") }
+        for _ in 0..<200 {
+            if !store.canReopenSignIn { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertFalse(store.canReopenSignIn)
+        XCTAssertTrue(store.error?.contains("start over") == true)
+        XCTAssertTrue(opener.recorded.isEmpty)
+        await store.connect(target)
+        XCTAssertTrue(store.canReopenSignIn)
+        XCTAssertNil(store.error)
+        store.startAddress()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertNil(store.error)
+        XCTAssertFalse(store.canReopenSignIn)
+    }
+
+    func testConnectionSummaryReflectsWhetherToolsCanActuallyRun() {
+        var app = AppCard(id: "review", name: "Review", url: "https://example.com/mcp", state: "connected")
+        XCTAssertEqual(PluginsCopy.status(app), "No tools available")
+        XCTAssertTrue(PluginsCopy.connectionSummary(app).contains("no supported tools"))
+        app.toolCount = 3
+        app.changed = true
+        XCTAssertTrue(PluginsCopy.connectionSummary(app).contains("Review"))
+        app.state = "off"
+        XCTAssertEqual(PluginsCopy.connectionSummary(app), "Switched off")
+        app.state = "connected"
+        app.changed = false
+        XCTAssertEqual(PluginsCopy.connectionSummary(app), PluginsCopy.eachUseAsks)
+    }
+
+    func testHelpScoutExplainsTheBrowserAndAccountRequirement() {
+        let app = AppCard(id: "helpscout", name: "Help Scout", category: "Customers",
+                          url: "https://mcp.helpscout.net/mcp", signIn: "browser")
+        let note = PluginsCopy.how(AppTarget(app), needsKey: false)
+        XCTAssertTrue(note.contains("API access"))
+        XCTAssertTrue(note.contains("browser"))
     }
 
     func testAnAppIsConnectedThroughItsOwnSignInPage() async throws {

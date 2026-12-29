@@ -100,7 +100,7 @@ public struct DebuggerCalibrationView: View {
 private struct SavedLabels: View {
     @Bindable var store: DebuggerStore
     let eval: DebuggerEvalRun
-    @State private var labels: [Int: Bool] = [:]
+    private var labels: [Int: Bool] { store.savedLabels(for: eval) }
     @State private var error: String?
 
     private struct Label: Encodable {
@@ -123,7 +123,7 @@ private struct SavedLabels: View {
                             Text(item.passed ? "Judge passed" : "Judge failed").font(.caption)
                             Picker("Your label", selection: Binding<Bool?>(
                                 get: { labels[index] },
-                                set: { labels[index] = $0 }
+                                set: { store.setSavedLabel($0, at: index, in: eval) }
                             )) {
                                 Text("Skip").tag(nil as Bool?)
                                 Text("Pass").tag(true as Bool?)
@@ -148,7 +148,7 @@ private struct SavedLabels: View {
                         error = problem.localizedDescription
                     }
                 }
-                .disabled(labels.isEmpty)
+                .disabled(labels.isEmpty || store.evalState == .loading)
                 if let error { Text(verbatim: error).foregroundStyle(.red) }
             }
             .padding(.vertical, 6)

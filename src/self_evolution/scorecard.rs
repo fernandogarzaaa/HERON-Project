@@ -53,12 +53,10 @@ pub fn note_undo(store: &Store, skill: &str) {
 }
 
 pub fn skill_name_from_path(path: &str) -> Option<String> {
-    let file = std::path::Path::new(path).file_name()?.to_str()?;
-    file.strip_suffix(".md").map(str::to_string).or_else(|| {
-        if file == "SKILL.md" {
-            std::path::Path::new(path).parent()?.file_name()?.to_str().map(str::to_string)
-        } else {
-            None
-        }
-    })
+    let path = std::path::Path::new(path);
+    let file = path.file_name()?.to_str()?;
+    if file == "SKILL.md" {
+        return path.parent()?.file_name()?.to_str().map(str::to_owned);
+    }
+    file.strip_suffix(".md").map(str::to_owned)
 }

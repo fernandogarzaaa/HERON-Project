@@ -15,7 +15,7 @@
 use super::connectors::local_connector_admin;
 use super::{bad, ApiError, ApiResult, ServerState, S};
 use crate::connect::{catalog, Connection, Hub, Started};
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
@@ -30,7 +30,7 @@ fn hub(st: &ServerState) -> std::result::Result<Arc<Hub>, ApiError> {
 }
 
 fn connected(hub: &Hub, app: &Connection) -> Value {
-    let entry = catalog::find(&app.id);
+    let entry = app.listed();
     let state = if !app.enabled {
         "off"
     } else if hub.is_signed_out(&app.id) {
@@ -111,12 +111,20 @@ async fn sign_in(State(st): S, Path(attempt): Path<String>, headers: HeaderMap) 
 
 /// The service sends the browser back here. Like the mail and calendar sign-ins, it is trusted only
 /// for its single-use state, only from this computer, and nothing it says is shown.
-pub(super) async fn callback(State(st): S, headers: HeaderMap, Query(query): Query<HashMap<String, String>>) -> Response {
+pub(super) async fn callback(State(st): S, headers: HeaderMap, RawQuery(raw): RawQuery) -> Response {
     use super::oauth::callback_page;
     if local_connector_admin(&st, &headers).is_err() {
         return callback_page(StatusCode::FORBIDDEN, "Sign-in not completed", "Sign in from the computer Heron runs on.");
     }
     let Ok(hub) = hub(&st) else { return callback_page(StatusCode::NOT_FOUND, "Sign-in not completed", "This Heron cannot connect apps.") };
+    let mut query = HashMap::new();
+    for (name, value) in url::form_urlencoded::parse(raw.as_deref().unwrap_or_default().as_bytes()) {
+        if matches!(name.as_ref(), "state" | "code" | "iss" | "error")
+            && query.insert(name.into_owned(), value.into_owned()).is_some()
+        {
+            return callback_page(StatusCode::BAD_REQUEST, "Sign-in not completed", "The sign-in response was ambiguous. Try again.");
+        }
+    }
     match hub.callback(&query).await {
         Ok(name) => {
             st.app.store.audit("connectors", "app.connect", &name, "user-local", "signed in");

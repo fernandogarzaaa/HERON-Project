@@ -12,30 +12,49 @@ struct EvolutionView: View {
     private var store: EvolutionStore { model.evolution }
 
     var body: some View {
-        ScreenScaffold(loading: store.loadState.isLoading, failure: store.loadState.failureText,
-                       isEmpty: false,
-                       empty: EmptyStateView(title: "Nothing to evolve yet", text: "When Heron hits a limit it can't get past, it shows up here with a diagnosis. You accept it on this Mac.")) {
+        let loading = store.loadState == .idle || store.loadState.isLoading
+        ScreenScaffold(loading: loading, failure: nil, isEmpty: loading, empty: EmptyView()) {
             VStack(alignment: .leading, spacing: Spacing.s5) {
-                if !store.progress.isEmpty {
-                    Text(store.progress).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                if let failure = store.loadState.failureText {
+                    Text("Couldn’t load Memory & Evolution. \(failure)")
+                        .foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                    Button("Try again") { Task { await store.refresh() } }
+                        .buttonStyle(HButtonStyle(.secondary))
+                        .disabled(store.inFlight != nil)
+                } else {
+                    if store.studioLoadError != nil {
+                        Text("Some sections couldn’t load. Refresh to try again.")
+                            .font(HeronFont.callout).foregroundStyle(theme.danger)
+                    }
+                    studioControls
+                    timeline
+                    proposals
+                    revisionsAndScorecards
+                    section("Sensed limitations", source: .signals) { signals }
+                    section("Evolution candidates", source: .candidates) { candidates }
+                    section("History", source: .history) { history }
                 }
-                if let error = store.studioLoadError ?? store.actionError {
-                    Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let error = store.actionError {
+                HStack {
+                    Text(error).font(HeronFont.callout).foregroundStyle(theme.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("Refresh") { Task { await store.refresh() } }
+                        .buttonStyle(HButtonStyle(.secondary))
+                        .disabled(store.inFlight != nil)
                 }
-                if !store.studioNote.isEmpty {
-                    Text(store.studioNote).font(HeronFont.callout).foregroundStyle(theme.ok)
-                }
-                studioControls
-                if store.signals.isEmpty && store.candidates.isEmpty && store.history.isEmpty && store.studioIsEmpty {
-                    Text("Nothing on the timeline yet. Use the desktop controls to look over waiting memories or propose skills.")
-                        .font(HeronFont.callout).foregroundStyle(theme.ink3)
-                }
-                timeline
-                proposals
-                revisionsAndScorecards
-                section("Sensed limitations") { signals }
-                section("Evolution candidates") { candidates }
-                section("History") { history }
+                .padding(Spacing.s3)
+                .background(theme.surface)
+            } else if !store.progress.isEmpty || !store.studioNote.isEmpty {
+                Text(store.progress.isEmpty ? store.studioNote : store.progress)
+                    .font(HeronFont.callout)
+                    .foregroundStyle(store.progress.isEmpty ? theme.ok : theme.ink2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(Spacing.s3)
+                    .background(theme.surface)
             }
         }
         .task { await store.load() }
@@ -53,7 +72,7 @@ struct EvolutionView: View {
     private var studioControls: some View {
         section("Desktop controls") {
             VStack(alignment: .leading, spacing: Spacing.s3) {
-                Text("Idle pass, consolidation, distillation, and starting a run stay on this Mac.")
+                Text("Review waiting memories and proposed skills on this Mac.")
                     .font(HeronFont.sub).foregroundStyle(theme.ink3)
                 HStack(spacing: Spacing.s2) {
                     controlButton("Idle pass", busy: "idle-pass") { await store.runIdlePass() }
@@ -64,15 +83,33 @@ struct EvolutionView: View {
                         .buttonStyle(HButtonStyle(.secondary))
                         .disabled(store.inFlight != nil)
                 }
-                HStack(spacing: Spacing.s2) {
-                    TextField("Goal for a persistent run", text: Bindable(store).organismGoal)
-                        .textFieldStyle(.roundedBorder)
-                    controlButton("Start run", busy: "organism") { await store.startOrganismRun() }
+                DisclosureGroup("Check sample text in a persistent run") {
+                    VStack(alignment: .leading, spacing: Spacing.s2) {
+                        Text("This checks for an exact phrase, including capital letters. It runs no tools. Use made-up text. Your Mac saves it and may add it as an unconfirmed memory.")
+                            .font(HeronFont.sub).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                        TextField("Name for this check", text: Bindable(store).organismGoal)
+                        TextField("Sample text", text: Bindable(store).organismSample, axis: .vertical)
+                            .lineLimit(2...5)
+                        TextField("Phrase to find", text: Bindable(store).organismPhrase)
+                        controlButton("Start text check", busy: "organism") { await store.startOrganismRun() }
+                            .disabled(store.textCheck == nil)
+                    }
+                    .padding(.top, Spacing.s2)
+                    .textFieldStyle(.roundedBorder)
+                    .disabled(store.inFlight == "organism")
                 }
-                if !store.organismRuns.isEmpty {
+                if let error = store.loadErrors[.runs] {
+                    unavailable(.runs, error)
+                } else if !store.organismRuns.isEmpty {
+                    Text("Recent runs").font(HeronFont.subLabel).foregroundStyle(theme.ink)
                     ForEach(Array(store.organismRuns.prefix(5))) { run in
-                        Text("\(run.goal.isEmpty ? run.id : run.goal) · \(run.status)")
-                            .font(HeronFont.sub).foregroundStyle(theme.ink3)
+                        VStack(alignment: .leading, spacing: Spacing.s1) {
+                            Text("\(run.goal.isEmpty ? run.id : run.goal) · \(run.statusText)")
+                                .font(HeronFont.sub).foregroundStyle(theme.ink2)
+                            if !run.stopReason.isEmpty {
+                                Text(run.stopReason).font(HeronFont.sub).foregroundStyle(theme.ink3)
+                            }
+                        }
                     }
                 }
             }
@@ -89,7 +126,9 @@ struct EvolutionView: View {
             }
             .pickerStyle(.segmented)
             .frame(maxWidth: 320)
-            if store.filteredTimeline.isEmpty {
+            if let error = store.loadErrors[.timeline] { unavailable(.timeline, error) }
+            if let error = store.loadErrors[.memoryTimeline] { unavailable(.memoryTimeline, error) }
+            if store.filteredTimeline.isEmpty && store.loadErrors[.timeline] == nil && store.loadErrors[.memoryTimeline] == nil {
                 Text("No timeline events yet.").foregroundStyle(theme.ink3)
             }
             ForEach(store.filteredTimeline) { item in
@@ -109,7 +148,7 @@ struct EvolutionView: View {
     }
 
     private var proposals: some View {
-        section("Proposals") {
+        section("Proposals", source: .proposals) {
             if store.memoryProposals.isEmpty && store.skillProposals.isEmpty {
                 Text("No proposals waiting.").foregroundStyle(theme.ink3)
             }
@@ -128,7 +167,7 @@ struct EvolutionView: View {
 
     private var revisionsAndScorecards: some View {
         VStack(alignment: .leading, spacing: Spacing.s5) {
-            section("Revisions") {
+            section("Revisions", source: .revisions) {
                 if store.revisions.isEmpty {
                     Text("No skill revisions yet.").foregroundStyle(theme.ink3)
                 }
@@ -150,7 +189,7 @@ struct EvolutionView: View {
                     .heronCard()
                 }
             }
-            section("Scorecards") {
+            section("Scorecards", source: .scorecards) {
                 if store.scorecards.isEmpty {
                     Text("No scorecards yet.").foregroundStyle(theme.ink3)
                 }
@@ -159,7 +198,7 @@ struct EvolutionView: View {
                         Text(card.name).foregroundStyle(theme.ink)
                         Text("Uses \(card.uses) · passed \(card.doneCheckPass) · failed \(card.doneCheckFail) · undo \(card.undoCount)")
                             .font(HeronFont.sub).foregroundStyle(theme.ink3)
-                        Text(String(format: "Done-check pass rate %.0f%%", card.doneCheckPassRate * 100))
+                        Text(card.checkSummary)
                             .font(HeronFont.sub).foregroundStyle(theme.ink3)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -170,7 +209,7 @@ struct EvolutionView: View {
     }
 
     private func memoryProposalCard(_ proposal: MemoryEvolutionProposal) -> some View {
-        let chosen = keepChoices[proposal.id] ?? proposal.keepId
+        let chosen = proposal.isPending ? (keepChoices[proposal.id] ?? proposal.keepId) : proposal.keepId
         return VStack(alignment: .leading, spacing: Spacing.s2) {
             Text(proposal.summary.isEmpty ? "Memory proposal" : proposal.summary)
                 .font(HeronFont.title3).foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
@@ -185,16 +224,24 @@ struct EvolutionView: View {
                 let keeping = chosen == member.id
                 VStack(alignment: .leading, spacing: Spacing.s1) {
                     HStack {
-                        Text(member.content.isEmpty ? "Memory \(member.id)" : member.content)
+                        Text(member.visibleContent ?? "Memory \(member.id) · wording unavailable")
                             .foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: Spacing.s2)
-                        Text(keeping ? "Keep" : "Retire").font(HeronFont.subLabel)
-                            .foregroundStyle(keeping ? theme.ok : theme.ink3)
+                        if let chosen, proposal.members.contains(where: { $0.id == chosen }) {
+                            if proposal.canKeep(chosen) {
+                                Text(keeping ? "Keep" : "Retire").font(HeronFont.subLabel)
+                                    .foregroundStyle(keeping ? theme.ok : theme.ink3)
+                            } else if proposal.status == "approved" {
+                                Text(keeping ? "Kept" : "Retired").font(HeronFont.subLabel)
+                                    .foregroundStyle(keeping ? theme.ok : theme.ink3)
+                            }
+                        }
                     }
-                    Text("\(member.source)\(member.confirmed ? " · confirmed" : " · waiting")")
+                    let state = member.confirmed.map { $0 ? "confirmed" : "waiting" } ?? "status unavailable"
+                    Text([member.source, state].filter { !$0.isEmpty }.joined(separator: " · "))
                         .font(HeronFont.sub).foregroundStyle(theme.ink3)
                     if member.outside { badge("Outside content", color: theme.outside, soft: theme.outsideSoft) }
-                    if proposal.isPending && proposal.needsKeepChoice {
+                    if proposal.canKeep(member.id) && proposal.needsKeepChoice {
                         Button(keeping ? "Keeping this wording" : "Keep this wording") {
                             keepChoices[proposal.id] = member.id
                         }
@@ -206,13 +253,17 @@ struct EvolutionView: View {
                 .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(theme.raised))
             }
             if proposal.isPending {
+                if !proposal.canKeep(chosen) {
+                    Text("Choose which wording to keep. If any wording or status is missing, or a memory is already confirmed, refresh before deciding.")
+                        .font(HeronFont.sub).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                }
                 HStack(spacing: Spacing.s2) {
-                    Button(store.inFlight == proposal.id ? "Approving…" : "Approve") {
+                    Button(store.inFlight == "approve:\(proposal.id)" ? "Approving…" : "Approve") {
                         Task { await store.approveMemory(proposal, keepId: chosen) }
                     }
                     .buttonStyle(HButtonStyle(.primary))
-                    .disabled(store.inFlight != nil || (proposal.needsKeepChoice && chosen == nil))
-                    Button(store.inFlight == proposal.id ? "Rejecting…" : "Reject") {
+                    .disabled(store.inFlight != nil || !proposal.canKeep(chosen))
+                    Button(store.inFlight == "reject:\(proposal.id)" ? "Rejecting…" : "Reject") {
                         Task { await store.rejectMemory(proposal) }
                     }
                     .buttonStyle(HButtonStyle(.secondary))
@@ -230,15 +281,15 @@ struct EvolutionView: View {
             Text(meta).font(HeronFont.sub).foregroundStyle(theme.ink3)
             if tainted { badge("Outside content", color: theme.outside, soft: theme.outsideSoft) }
             if !rationale.isEmpty && rationale != title {
-                Text(rationale).font(HeronFont.sub).foregroundStyle(theme.ink2).lineLimit(6).fixedSize(horizontal: false, vertical: true)
+                Text(rationale).font(HeronFont.sub).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             }
             if !diff.isEmpty { DiffBlock(diff: diff) }
             if pending {
                 HStack(spacing: Spacing.s2) {
-                    Button(store.inFlight == id ? "Approving…" : "Approve", action: approve)
+                    Button(store.inFlight == "approve:\(id)" ? "Approving…" : "Approve", action: approve)
                         .buttonStyle(HButtonStyle(.primary))
                         .disabled(store.inFlight != nil)
-                    Button(store.inFlight == id ? "Rejecting…" : "Reject", action: reject)
+                    Button(store.inFlight == "reject:\(id)" ? "Rejecting…" : "Reject", action: reject)
                         .buttonStyle(HButtonStyle(.secondary))
                         .disabled(store.inFlight != nil)
                 }
@@ -333,6 +384,7 @@ struct EvolutionView: View {
                 Button("Reject") { Task { await store.reject(candidate) } }
                     .buttonStyle(HButtonStyle(.secondary))
             }
+            .disabled(store.inFlight != nil)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .heronCard()
@@ -357,11 +409,21 @@ struct EvolutionView: View {
         }
     }
 
-    private func section<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
+    private func section<Content: View>(_ title: String, source: EvolutionStore.Section? = nil,
+                                        @ViewBuilder _ content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: Spacing.s3) {
             Text(title).font(HeronFont.title3).foregroundStyle(theme.ink)
-            content()
+            if let source, let error = store.loadErrors[source] {
+                unavailable(source, error)
+            } else {
+                content()
+            }
         }
+    }
+
+    private func unavailable(_ source: EvolutionStore.Section, _ error: String) -> some View {
+        Text("Couldn’t load \(source.rawValue). \(error)")
+            .font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
     }
 
     private func badge(_ text: String, color: Color, soft: Color) -> some View {

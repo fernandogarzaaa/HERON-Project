@@ -242,7 +242,7 @@ pub(super) struct ChatBody {
 pub(super) struct InSession(pub(super) String);
 
 pub(super) fn session_busy() -> Response {
-    (StatusCode::CONFLICT, Json(json!({"error": "session_busy", "message": "Heron is still replying in this conversation. Stop it first, or wait."}))).into_response()
+    (StatusCode::CONFLICT, Json(json!({"error": "session_busy", "message": "A reply is in progress. Stop it or wait for it to finish."}))).into_response()
 }
 
 pub(super) async fn chat(State(st): super::S, Json(body): Json<ChatBody>) -> std::result::Result<Response, super::ApiError> {

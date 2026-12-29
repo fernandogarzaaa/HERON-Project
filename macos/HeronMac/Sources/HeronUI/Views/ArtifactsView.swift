@@ -28,7 +28,7 @@ struct ArtifactsView: View {
     private var list: some View {
         ScreenScaffold(loading: store.loadState.isLoading, failure: store.loadState.failureText, isEmpty: store.artifacts.isEmpty,
                        empty: EmptyStateView(title: "Nothing made yet",
-                                             text: "Ask Heron for a document, a tracker or a page. What the bots make is kept here, with its earlier versions.",
+                                             text: "Ask for a document, a tracker or a page. What the bots make is kept here, with its earlier versions.",
                                              actionTitle: "Start a conversation") { model.newConversation() }) {
             VStack(alignment: .leading, spacing: Spacing.s5) {
                 HStack(spacing: Spacing.s2) {

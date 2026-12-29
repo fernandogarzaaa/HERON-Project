@@ -12,7 +12,7 @@ extension PhoneModel {
 
     /// Pause a job, or go on with it.
     func turn(_ job: Jobs.Job, on: Bool) async {
-        guard let link = line else { return }
+        guard jobs?.readOnly != true, let link = line else { return }
         do {
             let now = try await link.turn(job: job.id, on: on)
             if isCurrent(link) { jobs = now }
@@ -24,7 +24,7 @@ extension PhoneModel {
 
     /// Run a job once now, after `confirm` had the owner say so. True when it began.
     func run(_ job: Jobs.Job, confirm: () async -> Bool) async -> Bool {
-        guard let link = line, await confirm(), isCurrent(link) else { return false }
+        guard jobs?.readOnly != true, let link = line, await confirm(), isCurrent(link), jobs?.readOnly != true else { return false }
         do {
             try await link.run(job: job.id)
             if isCurrent(link) { began(job) }
@@ -54,13 +54,17 @@ extension PhoneModel {
     /// Nil for none. False when the computer didn't take them.
     @discardableResult
     func setQuiet(_ day: QuietDay?) async -> Bool {
-        guard let link = line else { return false }
+        guard quietHours?.readOnly != true, let link = line else { return false }
         do {
             let now = try await link.setQuietHours(from: day?.from, to: day?.to)
-            if isCurrent(link) { quietHours = now }
+            guard isCurrent(link) else { return false }
+            quietHours = now
             return true
         } catch {
-            if isCurrent(link) { problem = Self.describe(error) }
+            if isCurrent(link) {
+                problem = Self.describe(error)
+                await loadQuietHours()
+            }
             return false
         }
     }
@@ -108,30 +112,34 @@ extension PhoneModel {
     // MARK: Safe Mac settings mirror
 
     func loadComputerSettings() async {
-        guard let link = line else { return }
-        do {
-            let now = try await link.computerSettings()
-            if isCurrent(link) {
-                computerSettings = now
-                rememberMainBot(now.persona.name)
-            }
-        } catch {
-            if isCurrent(link) { problem = Self.describe(error) }
-        }
+        _ = await updateComputerSettings(nil)
     }
 
     @discardableResult
     func saveComputerSettings(_ patch: ComputerSettingsPatch) async -> Bool {
-        guard let link = line else { return false }
+        await updateComputerSettings(patch)
+    }
+
+    private func updateComputerSettings(_ patch: ComputerSettingsPatch?) async -> Bool {
+        settingsRequest += 1
+        let request = settingsRequest
+        computerSettingsProblem = nil
+        guard let link = line else {
+            computerSettingsProblem = "Pair this phone with a computer first."
+            return false
+        }
+        let previousName = mainName
         do {
-            let now = try await link.saveComputerSettings(patch)
-            if isCurrent(link) {
-                computerSettings = now
-                rememberMainBot(now.persona.name)
-            }
+            var now: ComputerSettings
+            if let patch { now = try await link.saveComputerSettings(patch) }
+            else { now = try await link.computerSettings() }
+            guard isCurrent(link), request == settingsRequest, !Task.isCancelled else { return false }
+            if patch?.name == nil, previousName != mainName { now.persona.name = mainName }
+            computerSettings = now
+            rememberMainBot(now.persona.name)
             return true
         } catch {
-            if isCurrent(link) { problem = Self.describe(error) }
+            if isCurrent(link), request == settingsRequest, !Task.isCancelled { computerSettingsProblem = Self.describe(error) }
             return false
         }
     }

@@ -532,6 +532,49 @@ pub fn find(dir: &Path, name: &str) -> Option<Skill> {
         .find(|skill| skill.name.eq_ignore_ascii_case(name))
 }
 
+pub(crate) fn review_target(dir: &Path, name: &str) -> anyhow::Result<String> {
+    anyhow::ensure!(name_ok(name), "invalid skill name");
+    if let Err(err) = std::fs::symlink_metadata(dir) {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            return Ok(String::new());
+        }
+        return Err(err.into());
+    }
+    let root = validate_skills_root(dir)?;
+    let entries = collect_bounded_entries(std::fs::read_dir(dir)?)
+        .ok_or_else(|| anyhow::anyhow!("could not inspect the skills directory"))?;
+    let filename = format!("{name}.md");
+    let mut exists = false;
+    for entry in entries {
+        let key = entry.file_name();
+        let key = key.to_string_lossy();
+        if key == filename.as_str() {
+            exists = true;
+        } else {
+            anyhow::ensure!(!key.eq_ignore_ascii_case(name) && !key.eq_ignore_ascii_case(&filename),
+                "another skill or folder has this name");
+        }
+    }
+    if !exists {
+        return Ok(String::new());
+    }
+    let file = secure_open(dir, &root, None, std::ffi::OsStr::new(&filename))?;
+    anyhow::ensure!(file.metadata()?.is_file() && !has_multiple_links(&file)?, "cannot review this skill file");
+    let mut text = String::new();
+    file.take(MAX_SKILL_BYTES + 1).read_to_string(&mut text)?;
+    validate_skill_size(&text)?;
+    anyhow::ensure!(!text.is_empty(), "cannot replace an empty skill file");
+    Ok(text)
+}
+
+pub(crate) fn review_preview(text: &str) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    let skill = parse("", text);
+    format!("---\ndescription: {}\n---\n{}\n", skill.description, skill.body)
+}
+
 /// Write one new skill file. One that is already there is never replaced.
 pub(crate) fn write(cfg: &crate::config::Config, name: &str, body: &str) -> anyhow::Result<()> {
     use std::io::Write as _;
@@ -551,7 +594,7 @@ pub(crate) fn write(cfg: &crate::config::Config, name: &str, body: &str) -> anyh
 
 /// Write a skill the owner approved, replacing one of the same name. The same directory checks as
 /// [`write`] apply: no symlink root, no write outside the inventory.
-pub(crate) fn write_or_replace(cfg: &crate::config::Config, name: &str, body: &str) -> anyhow::Result<()> {
+pub(crate) fn write_locked(cfg: &crate::config::Config, name: &str, body: &str, _lock: &crate::config::ConfigLock) -> anyhow::Result<()> {
     use std::io::Write as _;
     anyhow::ensure!(name_ok(name), "invalid skill name");
     validate_skill_size(body)?;
@@ -560,7 +603,6 @@ pub(crate) fn write_or_replace(cfg: &crate::config::Config, name: &str, body: &s
     if !dir.exists() {
         std::fs::create_dir_all(&dir)?;
     }
-    let _lock = lock_skill_writes(&cfg.home)?;
     let root = validate_skills_root(&dir)?;
     let filename = std::ffi::OsString::from(format!("{name}.md"));
     let _ = validate_entry_capacity(&dir, &filename)?;

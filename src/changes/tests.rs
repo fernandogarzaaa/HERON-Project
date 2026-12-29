@@ -293,20 +293,31 @@ async fn skills_are_taken_back() {
     b.call("save_skill", skill("Collect the numbers, then write two pages.")).await.unwrap();
     let list = b.all();
     assert_eq!(list[0].title, "Changed the skill “weekly-report”");
+    assert!(list[0].path.is_none());
+    let undos = || crate::self_evolution::persist::scorecard(&b.ctx.store, "weekly-report").unwrap().undo_count;
+    assert_eq!(undos(), 0);
     assert!(b.undo(list[0].row.id).undone);
+    assert_eq!(undos(), 1);
+    assert!(!b.undo(list[0].row.id).undone);
+    assert_eq!(undos(), 1);
     assert!(crate::skills::find(&cfg.skills_dir(), "weekly-report").unwrap().body.contains("one page"));
     assert!(b.undo(list[1].row.id).undone);
+    assert_eq!(undos(), 2);
     assert!(crate::skills::find(&cfg.skills_dir(), "weekly-report").is_none());
 }
 
 #[tokio::test]
 async fn character_and_meeting_notes_are_taken_back() {
-    let b = bench();
+    let mut b = bench();
+    Arc::make_mut(&mut b.ctx.cfg).agent.name = "Finch".into();
     let (cfg, s) = (&b.ctx.cfg, &b.ctx.store);
     let was = crate::persona::load(cfg);
     b.call("update_persona", json!({"persona": "You are Heron, a calm helper who answers in one sentence and likes ferries.", "what_changed": "shorter"})).await.unwrap();
     assert_ne!(crate::persona::load(cfg), was);
-    assert!(b.undo(b.all()[0].row.id).undone);
+    let change = b.all().remove(0);
+    assert_eq!(change.title, "Changed Finch's character or tone");
+    assert!(preview(cfg, s, change.row.id).unwrap().unwrap().text.starts_with("Finch's character"));
+    assert!(b.undo(change.row.id).undone);
     assert_eq!(crate::persona::load(cfg), was);
 
     let m = crate::meeting::save(s, "Kickoff", "Ana: hello").unwrap();

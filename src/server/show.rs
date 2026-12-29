@@ -60,7 +60,7 @@ async fn record(State(st): super::S, Json(b): Json<Value>) -> ApiResult {
         return Err(bad("That was too long for one task. Show a shorter part of it."));
     }
     let _one = CHANGE.lock().await;
-    let lines = show::lines(&crate::observe::Settings::load(&st.app.store), &actions);
+    let lines = show::lines(&super::observe::exclusions(&st.app.store)?, &actions);
     let d = Draft::new(b["name"].as_str().unwrap_or(""), lines, crate::util::now_ts()).map_err(|e| bad(&e.to_string()))?;
     d.save(&st.app.cfg().home)?;
     view(&st)

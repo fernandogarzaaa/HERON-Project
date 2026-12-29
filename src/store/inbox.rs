@@ -12,13 +12,17 @@ pub struct InboxItem {
 }
 
 
+pub(super) fn insert(db: &Connection, title: &str, body: &str) -> Result<()> {
+    db.execute("INSERT INTO inbox(ts, title, body) VALUES (?,?,?)", params![now_ts(), title, body])?;
+    Ok(())
+}
+
 impl Store {
 
     // ---------- inbox ----------
 
     pub fn add_inbox(&self, title: &str, body: &str) -> Result<()> {
-        self.db().execute("INSERT INTO inbox(ts, title, body) VALUES (?,?,?)", params![now_ts(), title, body])?;
-        Ok(())
+        insert(&self.db(), title, body)
     }
 
 

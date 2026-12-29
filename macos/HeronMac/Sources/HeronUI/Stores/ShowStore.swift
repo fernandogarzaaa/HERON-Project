@@ -238,12 +238,12 @@ public final class ShowStore {
 
     // MARK: Words
 
-    public static func title(_ how: ShownStep.How) -> String {
+    public static func title(_ how: ShownStep.How, agentName: String) -> String {
         switch how {
         case .connected: "A connected app"
         case .files: "Your files"
         case .browser: "Heron's browser"
-        case .heron: "Heron"
+        case .heron: agentName
         case .app: "You, in the app"
         case .you: "You"
         }
@@ -254,7 +254,7 @@ public final class ShowStore {
     public var statusText: String {
         if phase == .paused { return "Paused" }
         switch status {
-        case .recording: return "Showing Heron"
+        case .recording: return "Recording task"
         case .password: return "Not recording: password"
         case .terminal: return "Not recording: terminal"
         case .leftOut: return "Not recording this window"

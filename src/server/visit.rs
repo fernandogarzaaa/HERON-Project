@@ -4,27 +4,29 @@ use super::*;
 use crate::visit::{self, VisitStage};
 
 pub(super) async fn get_visit(State(st): S) -> ApiResult {
-    Ok(Json(json!({ "visit": visit::saved(&st.app.store) })))
+    let stage = visit::saved(&st.app.store).map_err(|_| save_error())?;
+    Ok(Json(json!({ "visit": stage })))
 }
 
 fn told(st: &ServerState, stage: &crate::visit::VisitStage) {
     st.app.events.publish("", "", json!({"type": "visit_changed", "visit": stage}));
 }
 
-/// Save Travel, finish, and feeding counters. Looks stay on `/looks`.
+fn save_error() -> ApiError {
+    ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "The Mac could not read or save your visit. Check the Mac and try again.")
+}
+
+#[derive(Deserialize)]
+struct Update {
+    visit: VisitStage,
+    change: Option<visit::Change>,
+}
+
 pub(super) async fn set_visit(State(st): S, Json(b): Json<Value>) -> ApiResult {
-    let Some(raw) = b.get("visit") else {
-        return Err(bad("Say which visit."));
-    };
-    let mut stage = serde_json::from_value::<VisitStage>(raw.clone())
+    let Update { visit: stage, change } = serde_json::from_value(b)
         .map_err(|_| bad("That visit is not one Heron can keep."))?;
-    // Feeding counters belong to POST /visit/feed. A Travel or finish save must not wipe them.
-    let current = visit::saved(&st.app.store);
-    stage.last_fed_at = current.last_fed_at;
-    stage.favorite_treat = current.favorite_treat;
-    stage.fed_count = current.fed_count;
-    let saved = visit::save(&st.app.store, stage)
-        .map_err(|_| bad("That visit is not one Heron can keep."))?;
+    let stage = stage.checked().map_err(|_| bad("Choose a room and finish from the list."))?;
+    let saved = visit::save(&st.app.store, stage, change).map_err(|_| save_error())?;
     told(&st, &saved);
     Ok(Json(json!({ "visit": saved })))
 }
@@ -35,11 +37,14 @@ pub(super) async fn feed(State(st): S, Json(b): Json<Value>) -> ApiResult {
     if treat.is_empty() {
         return Err(bad("Say which treat."));
     }
-    let at = b["at"]
-        .as_f64()
-        .unwrap_or_else(|| crate::util::now_ts() as f64);
-    let saved = visit::feed(&st.app.store, treat, at)
-        .map_err(|_| bad("That treat is not one Heron can eat."))?;
+    let at = match b.get("at") {
+        None | Some(Value::Null) => crate::util::now_ts() as f64,
+        Some(value) => value.as_f64().ok_or_else(|| bad("The feeding time is invalid."))?,
+    };
+    if !visit::TREATS.contains(&treat) || !at.is_finite() || at < 0.0 {
+        return Err(bad("Choose an available treat and a valid feeding time."));
+    }
+    let saved = visit::feed(&st.app.store, treat, at).map_err(|_| save_error())?;
     told(&st, &saved);
     Ok(Json(json!({ "visit": saved })))
 }

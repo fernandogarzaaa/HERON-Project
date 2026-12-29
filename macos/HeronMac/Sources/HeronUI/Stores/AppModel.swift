@@ -4,9 +4,10 @@ import Observation
 import HeronAvatar
 import HeronCore
 import HeronPlaces
+import HeronPractice
 
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
-    case today, chat, artifacts, inbox, memory, tasks, schedules, followUps, bills, activity, agents, office, sessions, shown, jobs, runs, evolution, debugger, calls, plugins, passwords
+    case today, chat, artifacts, inbox, memory, tasks, schedules, followUps, bills, activity, agents, office, sessions, shown, jobs, runs, evolution, debugger, calls, practice, plugins, passwords
     public var id: String { rawValue }
     public var title: String {
         switch self {
@@ -38,6 +39,7 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         case .evolution: "arrow.triangle.2.circlepath"
         case .debugger: "ladybug"
         case .calls: "video"
+        case .practice: "person.wave.2"
         case .passwords: "key"
         case .plugins: "puzzlepiece.extension"
         }
@@ -46,7 +48,7 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
     public static let everyday: [Destination] = [.today, .chat, .artifacts, .inbox, .memory, .tasks, .schedules, .followUps, .bills]
     public static let behindTheScenes: [Destination] = allCases.filter { !everyday.contains($0) }
     /// Pages reached from the sidebar and the Go menu only.
-    private static let unnumbered: Set<Destination> = [.artifacts, .followUps, .bills, .office, .sessions, .shown, .jobs, .evolution, .debugger, .calls, .plugins, .passwords]
+    private static let unnumbered: Set<Destination> = [.artifacts, .followUps, .bills, .office, .sessions, .shown, .jobs, .evolution, .debugger, .calls, .practice, .plugins, .passwords]
     /// ⌘1 to ⌘9 for nine of the pages.
     public var shortcutDigit: Int? {
         guard !Self.unnumbered.contains(self) else { return nil }
@@ -90,7 +92,7 @@ public final class AppModel {
     public let changes: ChangesStore
     /// Whether Heron looks for work to offer, and from what.
     public let offers: OffersStore
-    /// Watching the apps and the screen of this Mac.
+    /// App exclusions for Quick Heron and Show Heron, and any earlier visits.
     public let watch: WatchStore
     /// Offers approved without leaving the screen, newest first, so their conversations can be opened.
     public private(set) var startedOffers: [StartedOffer] = []
@@ -149,6 +151,7 @@ public final class AppModel {
     public let voice: VoiceStore
     /// A voice call with an agent.
     public let call: CallStore
+    public let practice: PracticeStore
     /// Heron's voice: what is said aloud, and the one place that stops it.
     public let audio: AudioOut
     /// Agent Link: the switch, Pause, "Not now", presence and hands-free listening, and the alerts Heron says on its own.
@@ -168,9 +171,18 @@ public final class AppModel {
     /// Last spoken or shown morning briefing, including the offline fallback.
     public var briefingNote: String?
 
-    public var selection: Destination = .today
+    public var selection: Destination = .today {
+        didSet {
+            if oldValue == .practice, selection != .practice, !practice.isActive {
+                practice.suspend()
+            }
+        }
+    }
     public var settingsTab: SettingsTab = .general
     public private(set) var state: CoreState?
+    public private(set) var unrestrictedCheckFailed = false
+    @ObservationIgnored private var unrestrictedAlarm: Task<Void, Never>?
+    @ObservationIgnored private var stateRequest = 0
     /// True until the first bootstrap says the user is onboarded.
     public private(set) var needsFirstRun = true
     /// "Find your way around" is open.
@@ -185,7 +197,14 @@ public final class AppModel {
     public var showsSetup: Bool { needsFirstRun || isRerunningSetup }
     /// After an update raised the risk register's version: the notice shows again as a sheet.
     public var showsRiskNoticeSheet = false
-    public var coreStatus: CoreStatus = .running
+    public var coreStatus: CoreStatus = .running {
+        didSet {
+            switch coreStatus {
+            case .stopped, .restarted: practice.suspend()
+            case .starting, .upgrading, .running: break
+            }
+        }
+    }
     public var dismissedAnotherHeronBanner = false
     public var dismissedRestartBanner = false
     /// Set by `CoreProcess` in U4b; the "Restart Heron's core" button calls it.
@@ -219,10 +238,10 @@ public final class AppModel {
     ///     does anything until the switch is on.
     ///   - callDesk: what a call from Heron sees of this Mac and rings with. Without one it rings without a sound.
     public init(client: any CoreClientProtocol, preferences: DisplayPreferences? = nil,
-                userFirstName: String? = nil, notifier: (any NotificationPosting)? = nil, watchProbe: (any WatchProbe)? = nil, showProbe: (any ShowProbe)? = nil, quickSource: (any QuickSource)? = nil,
+                userFirstName: String? = nil, notifier: (any NotificationPosting)? = nil, showProbe: (any ShowProbe)? = nil, quickSource: (any QuickSource)? = nil,
                 audio: AudioOut? = nil, capture: (any TalkCapture)? = nil, link: AgentLinkStore? = nil,
                 callDesk: (any CallDesk)? = nil, urlOpener: URLOpener = URLOpener(), keepWorkingSystem: (any KeepWorkingSystem)? = nil,
-                now: @escaping () -> Date = Date.init) {
+                voiceWatcher: (any SessionWatching)? = nil, now: @escaping () -> Date = Date.init) {
         self.client = client
         self.notifier = notifier
         let preferences = preferences ?? DisplayPreferences()
@@ -234,7 +253,7 @@ public final class AppModel {
         approvals = ApprovalsStore(client: client)
         inbox = InboxStore(client: client, approvals: approvals)
         offers = OffersStore(client: client)
-        watch = WatchStore(client: client, probe: watchProbe)
+        watch = WatchStore(client: client)
         let chosenName = self.preferences.ownerName
         today = TodayStore(client: client, userFirstName: userFirstName ?? (chosenName.isEmpty ? TodayStore.systemFirstName() : chosenName))
         memory = MemoryStore(client: client)
@@ -265,7 +284,7 @@ public final class AppModel {
         askRules = AskRulesStore(client: client)
         memoryReview = MemoryReviewStore(client: client)
         recipes = RecipesStore(client: client)
-        plugins = PluginsStore(client: client, open: { urlOpener.open($0) })
+        plugins = PluginsStore(client: client, open: { urlOpener.openWithoutRecording($0) })
         runs = RunsStore(client: client)
         evolution = EvolutionStore(client: client, poster: notifier)
         debugger = DebuggerStore { try await client.debugger($0) }
@@ -276,8 +295,18 @@ public final class AppModel {
         let voiceOut = audio ?? AudioOut(client: client, engine: SystemPlaybackEngine(shared: shared), system: SystemVoiceRenderer())
         self.audio = voiceOut
         self.link = link ?? AgentLinkStore.system(client: client, audio: voiceOut, shared: shared, defaults: preferences.defaults)
-        voice = VoiceStore(capture: capture ?? SystemTalkCapture(shared: shared))
+        voice = VoiceStore(capture: capture ?? SystemTalkCapture(shared: shared), watcher: voiceWatcher)
         call = CallStore(voice: voice, audio: voiceOut, client: client, now: now)
+        let desk = self.link
+        practice = PracticeStore(voice: MacPracticeVoice(voice: voice, audio: voiceOut), now: now, availability: { [weak voice, weak call] in
+            guard voice?.canRehearse == true, call?.isOn == false, call?.isConnecting == false else {
+                return "End Talk or your call before practicing."
+            }
+            return desk.isLocked ? "Unlock this Mac before practicing." : nil
+        }, activityChanged: { [weak voice] room in
+            voice?.watchPracticeStart(room)
+            desk.talkOpened(room.isActive)
+        }) { try await client.practice($0) }
         self.urlOpener = urlOpener
         settings = SettingsStore(client: client)
         keepWorking = KeepWorkingStore(client: client, system: keepWorkingSystem)
@@ -289,14 +318,28 @@ public final class AppModel {
         firstRun = FirstRunStore(client: client)
         firstJob = FirstJobStore(client: client, chat: chat)
         focus = FocusSessionStore(defaults: preferences.defaults)
-        watch.onSwitched = { [weak self] in Task { await self?.offers.load() } }
-        watch.isHeronPaused = { [weak self] in self?.paused ?? false }
+        persona.onNameChange = { [weak self] name in
+            self?.agents.updateMainName(name)
+            self?.applyMainName(name)
+        }
+        agents.onRosterChange = { [weak self] rows in
+            guard let self else { return }
+            if let main = rows.first(where: \.isDefault) {
+                self.persona.updateMainName(main.name)
+                self.applyMainName(main.name)
+            }
+            self.chat.keepSelection(among: rows)
+        }
+        watch.onForgotten = { [weak self] in await self?.inbox.loadSuggestions() }
         chat.startInCopy = { [weak self] words in try await self?.copies.startIfAsked(for: words) }
         quick.excluded = { [weak self] in
             guard let watch = self?.watch else { return nil }
-            // Not loaded yet, or the core didn't answer: known by the next press.
-            if watch.settings == nil { Task { await watch.load() } }
-            return watch.settings?.exclude
+            guard !watch.saving else { return nil }
+            guard watch.error == nil, let settings = watch.settings else {
+                Task { await watch.load() }
+                return nil
+            }
+            return settings.exclude
         }
         quick.onSent = { [weak self] in await self?.chat.loadSessions() }
         chat.onOtherApproval = { [weak self] event in self?.addToFeed(event) }
@@ -307,17 +350,15 @@ public final class AppModel {
                 await self?.sortLiveApprovals()
             }
         }
-        organism.onCommand = { [weak self] command in
-            Task { [weak self] in
-                guard let self else { return }
-                switch command {
-                case .pause(let id): try? await self.client.setOrganismPaused(id, true)
-                case .resume(let id): try? await self.client.setOrganismPaused(id, false)
-                }
+        organism.onCommand = { [client] command in
+            switch command {
+            case .pause(let id): try await client.setOrganismPaused(id, true)
+            case .resume(let id): try await client.setOrganismPaused(id, false)
             }
         }
-        incoming.isTalking = { [weak self] in self.map { $0.voice.microphoneIsOn || $0.call.isOn || $0.call.isConnecting } ?? false }
+        incoming.isTalking = { [weak self] in self.map { $0.voice.microphoneIsOn || $0.call.isOn || $0.call.isConnecting || $0.practice.isActive } ?? false }
         incoming.onAnswer = { [weak self] answered in await self?.pickedUp(answered) }
+        voice.practiceActive = { [weak practice] in practice?.isActive == true }
         voice.playback = voiceOut
         chat.spokenEvidence = { [weak self] phrase in await self?.link.identity.evidence(for: phrase) }
         // A Talk press or a stop command ends Heron's speech at once.
@@ -334,10 +375,11 @@ public final class AppModel {
         }
         // Hands-free listening gives the microphone to Talk while it is open, and a "not now" heard in Talk mutes alerts too.
         voice.onOpenChanged = { [weak self] open in
-            self?.link.talkOpened(open)
-            self?.talkOpened(open)
+            guard let self, !self.voice.isPracticing else { return }
+            self.link.talkOpened(open)
+            self.talkOpened(open)
             // Nobody listens any more, so what is still being written is not read out either.
-            if !open, let self, self.call.isOn {
+            if !open, self.call.isOn {
                 self.call.closed()
                 self.spokenRuns = self.spokenRuns.intersection(self.deskRuns)
             }
@@ -376,7 +418,14 @@ public final class AppModel {
 
     // MARK: Derived
 
-    public var agentName: String { persona.persona?.name ?? state?.name ?? "Heron" }
+    private func applyMainName(_ name: String) {
+        firstRun.updateSavedBotName(name)
+        chat.mainAgentName = name
+        quick.chat.mainAgentName = name
+        if state?.name != name { state?.name = name }
+    }
+
+    public var agentName: String { persona.persona?.name ?? agents.agents.first(where: \.isDefault)?.name ?? state?.name ?? "Heron" }
     public var paused: Bool { state?.paused ?? today.summary?.paused ?? false }
     /// `client.endpoint` isn't observable and is only the real endpoint once the core has answered, so the banner waits for `hasBootstrapped`.
     public var showsAnotherHeronBanner: Bool { hasBootstrapped && !client.endpoint.backgroundOwner && !dismissedAnotherHeronBanner }
@@ -415,10 +464,11 @@ public final class AppModel {
         // due jobs as soon as it starts, and the stream carries only events after it opens.
         startEvents()
         async let loadedPersona: Void = persona.load()
-        state = try? await client.state()
+        _ = await readState()
         startUnread = state == nil
         chooseFirstScreen()
         await loadedPersona
+        applyMainName(agentName)
         hasBootstrapped = true
         await loadFirstScreen()
     }
@@ -475,8 +525,8 @@ public final class AppModel {
     /// (`POST /api/persona`), so it shows everywhere the bot's name does, on the paired iPhone too.
     /// An empty field keeps the saved name. False, with the reason in the guide, when the name was not saved.
     public func keepBotName() async -> Bool {
-        guard !firstRun.botNameIsTooLong else {
-            firstRun.noteBotNameProblem("Keep the name under \(FirstRunStore.botNameLimit) characters.")
+        if let problem = firstRun.botNameValidation {
+            firstRun.noteBotNameProblem(problem)
             return false
         }
         guard let name = firstRun.botNameToSave else {
@@ -486,13 +536,17 @@ public final class AppModel {
         }
         do {
             let saved = try await client.setPersona(name: name, text: nil)
+            guard saved.name == name else {
+                firstRun.noteBotNameProblem("That name wasn't saved. Try a different name.")
+                return false
+            }
             firstRun.noteBotNameSaved(saved.name)
             firstRun.noteBotNameProblem(nil)
-            await persona.load()
-            await agents.load()
+            persona.receive(saved)
+            await agents.refreshRoster()
             return true
         } catch {
-            firstRun.noteBotNameProblem("Heron couldn't save that name. \(describe(error))")
+            firstRun.noteBotNameProblem("Couldn't save that name. \(describe(error))")
             return false
         }
     }
@@ -567,9 +621,43 @@ public final class AppModel {
         return ["http", "anthropic"].contains(s.provider) && s.keySource != "none"
     }
 
+    private func readState(checkingMode: Bool = false) async -> Bool {
+        stateRequest += 1
+        let request = stateRequest
+        let fresh = try? await client.state()
+        guard request == stateRequest, !Task.isCancelled else { return false }
+        guard let fresh else {
+            if checkingMode || state?.unrestrictedMode?.activeUntil.map({ $0 <= now() }) == true {
+                unrestrictedCheckFailed = true
+            }
+            return false
+        }
+        receiveState(fresh)
+        return true
+    }
+
+    func receiveState(_ fresh: CoreState) {
+        let previous = state?.unrestrictedMode?.activeUntil
+        state = fresh
+        settings.updateUnrestricted(fresh.unrestricted, window: fresh.unrestrictedMode)
+
+        let end = fresh.unrestrictedMode?.activeUntil
+        let delay = end?.timeIntervalSince(now())
+        unrestrictedCheckFailed = delay.map { $0 <= 0 } ?? false
+        guard previous != end || unrestrictedAlarm == nil else { return }
+        unrestrictedAlarm?.cancel()
+        unrestrictedAlarm = nil
+        // A still-active reply after the deadline needs a manual retry, never a zero-delay loop.
+        guard let delay, delay > 0 else { return }
+        unrestrictedAlarm = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            guard !Task.isCancelled else { return }
+            await self?.refreshState()
+        }
+    }
+
     public func refreshState() async {
-        guard let s = try? await client.state() else { return }
-        state = s
+        guard await readState() else { return }
         guard startUnread else { return }
         // The first answer of a core that was not up when the app opened.
         startUnread = false
@@ -595,12 +683,25 @@ public final class AppModel {
         }
     }
 
-    public func stopEvents() { eventTask?.cancel(); eventTask = nil }
+    public func stopEvents() {
+        eventTask?.cancel()
+        eventTask = nil
+        unrestrictedAlarm?.cancel()
+        unrestrictedAlarm = nil
+    }
 
     /// Sends one event to the avatar and the stores. Public so tests and U4b's replay can drive it directly.
     public func route(_ event: CoreEvent) {
         activity.observe(event)
         office.handle(event)
+        if case .unrestrictedChanged = event.kind {
+            Task { _ = await readState(checkingMode: true) }
+            return
+        }
+        if case .officeChanged = event.kind {
+            Task { await refreshOffice() }
+            return
+        }
         if case .notification(let title, let body, let kind, _, let suggestion) = event.kind {
             postNotification(seq: event.seq, title: title, body: body, suggestion: suggestion)
             if kind == "suggestion" { Task { await inbox.loadSuggestions(); await refreshState() } }
@@ -668,6 +769,7 @@ public final class AppModel {
             link.resynchronized()
             Task { await incoming.catchUp() }
             Task { await resynchronize() }
+            Task { await refreshOffice() }
         case .runEnd, .approvalParked:
             chat.handle(event)
             approvals.handle(event)
@@ -676,6 +778,11 @@ public final class AppModel {
             chat.handle(event)
             approvals.handle(event)
         }
+    }
+
+    private func refreshOffice() async {
+        await agents.refreshRoster()
+        await looks.load()
     }
 
     // MARK: Calls
@@ -690,11 +797,13 @@ public final class AppModel {
 
     /// Calls `agent`, or whoever the composer is set to. Its answers land in the conversation the core keeps for what is said.
     public func startCall(with agent: NamedAgent? = nil) async {
+        guard !practice.isActive else { return }
         if let agent { chat.select(agent) }
         if agents.agents.isEmpty { await agents.load() }
         if settings.voiceListing == nil { await settings.loadVoice() }
         if looks.look(of: chat.selectedAgentID) == nil { await looks.load() }
         let id = chat.selectedAgentID
+        guard !practice.isActive else { return }
         await call.start(agent: id, name: id == NamedAgent.defaultID ? agentName : chat.selectedAgentName)
     }
 
@@ -705,6 +814,7 @@ public final class AppModel {
         if let agent { chat.select(agent) }
         if settings.voiceListing == nil { await settings.loadVoice() }
         if looks.look(of: answered.agent) == nil { await looks.load() }
+        guard !practice.isActive else { return }
         await call.start(agent: agent?.id ?? NamedAgent.defaultID, name: agent?.name ?? agentName, opening: answered.text.isEmpty ? nil : answered.text)
     }
 
@@ -732,6 +842,7 @@ public final class AppModel {
     /// A spoken turn started a run: its reply is read aloud, whichever conversation it lands in. `fromDesk` is a hands-free
     /// phrase heard at the desk, which Pause, a locked screen and switching Agent Link off all silence (agent-link.md §5).
     public func replyIsSpoken(runID: String, fromDesk: Bool = false) {
+        guard !voice.isPracticing else { return }
         // The owner has moved on: what is still being said about the last question ends.
         if audio.isSpeaking { audio.stop() }
         spokenRuns.insert(runID)
@@ -834,7 +945,7 @@ public final class AppModel {
     /// nothing. While Agent Link is paused or off, only what the owner said to Talk is answered: a phrase heard at the desk
     /// is dropped, as it may have been heard before the owner paused it.
     private func mayRead(runID: String) -> Bool {
-        if link.isLocked { return false }
+        if link.isLocked || voice.isPracticing { return false }
         guard deskRuns.contains(runID) else { return true }
         return link.isOn && !link.isPaused
     }
@@ -875,18 +986,21 @@ public final class AppModel {
     }
 
     /// Shows what the open conversation waits on as its sheet, and the rest in the feed.
-    private func sortLiveApprovals() async {
-        guard let live = try? await client.liveApprovals() else { return }
+    @discardableResult
+    private func sortLiveApprovals() async -> Int? {
+        guard let live = try? await client.liveApprovals() else { return nil }
         var others: [ApprovalRequest] = []
         for request in live where request.id != chat.liveApproval?.id {
             if selection == .chat, request.sessionID == chat.currentSessionID { chat.restore(liveApproval: request) } else { others.append(request) }
         }
         approvals.replaceLive(with: others)
+        return live.count
     }
 
     // MARK: Actions
 
     public func go(_ destination: Destination) {
+        guard !practice.isActive else { return }
         selection = destination
         Task {
             // The page itself is the cards. `openArtifact` is the way to one of them.
@@ -929,6 +1043,8 @@ public final class AppModel {
         case .runs: await runs.load()
         case .evolution: await evolution.load()
         case .debugger: await debugger.load()
+        case .practice:
+            if !practice.isActive { await practice.load() }
         case .calls:
             await calls.load()
             await followUps.load()
@@ -938,15 +1054,21 @@ public final class AppModel {
     }
 
     public func newConversation() {
+        guard !practice.isActive else { return }
         chat.startNewConversation()
         selection = .chat
     }
 
     /// Office props and the living-world bar. Every action lands on a real page or the Quick Ask panel.
     public func runOfficeProp(_ action: OfficePropAction) {
+        guard !incoming.isTalking() else {
+            actionError = "Finish the current conversation before using the Office."
+            return
+        }
         switch action {
         case .newChat:
             newConversation()
+            chat.selectMainAgent()
         case .quickAsk:
             Task { await quick.open() }
         case .focusTimer:
@@ -961,41 +1083,72 @@ public final class AppModel {
             selection = .office
         case .inbox:
             selection = .inbox
+            Task { await refreshOfficeInbox() }
         case .schedules:
-            selection = .schedules
+            go(.schedules)
         case .morningBriefing:
             Task { await speakMorningBriefing() }
         }
     }
 
+    @discardableResult
+    func refreshOfficeInbox() async -> String {
+        let failure = "Couldn't check the Inbox. Try again."
+        inbox.filter = .all
+        await inbox.load()
+        guard inbox.loadState == .loaded, approvals.loadState == .loaded, let live = await sortLiveApprovals() else {
+            actionError = failure
+            return failure
+        }
+        if actionError == failure { actionError = nil }
+        let waiting = approvals.parked.count + live
+        return waiting == 0 ? "Nothing needs your answer." : waiting == 1 ? "One thing needs your answer." : "\(waiting) things need your answer."
+    }
+
     /// Speaks today's briefing. If the voice cannot play, the words stay on the Office page.
-    public func speakMorningBriefing() async {
-        if today.summary == nil { await today.load() }
+    @discardableResult
+    public func speakMorningBriefing() async -> String {
+        let busy = "Finish the current conversation before playing the briefing."
+        guard !incoming.isTalking() else {
+            briefingNote = busy
+            return busy
+        }
+        selection = .office
+        briefingNote = nil
+        await today.load()
         let summary = today.summary
+        guard today.loadState == .loaded, let summary, let live = await sortLiveApprovals() else {
+            let failure = "Couldn't load your morning briefing. Try again."
+            briefingNote = failure
+            return failure
+        }
         let briefing = MorningBriefing.compose(
             owner: preferences.ownerName.isEmpty ? today.userFirstName : preferences.ownerName,
-            events: summary?.events.map(\.title) ?? [],
-            tasks: summary?.dueTasks.map(\.title) ?? [],
-            mail: summary?.newMail ?? 0,
-            waiting: summary?.waiting ?? waitingCount
+            events: summary.events.map(\.title),
+            tasks: summary.dueTasks.map(\.title),
+            mail: summary.newMail,
+            waiting: summary.waiting + live
         )
-        briefingNote = briefing.spoken
-        selection = .office
-        await audio.speak(briefing.spoken)
-        if audio.fallbackReason != nil {
-            briefingNote = briefing.spoken
+        guard !incoming.isTalking() else {
+            briefingNote = busy
+            return busy
         }
+        briefingNote = briefing.spoken
+        await audio.speak(briefing.spoken)
+        return briefing.spoken
     }
 
     /// "New schedule": the core creates schedules from a described request, so this opens a new
     /// conversation with a starter sentence in the composer (DESIGN-CHOICES.md).
     public func newSchedule() {
         chat.startNewConversation()
+        chat.selectMainAgent()
         chat.composer = "Every weekday at 7:30, brief me on my day."
         selection = .chat
     }
 
     public func openConversation(_ id: String) async {
+        guard !practice.isActive else { return }
         selection = .chat
         await chat.open(id: id)
         // What it may be waiting on: that event came before this chat was open.
@@ -1087,18 +1240,22 @@ public final class AppModel {
     /// "Prep my day": a new conversation titled "Prep · Tue 18 Nov" that sends the D6 prompt.
     /// What is typed on Today starts a conversation of its own. If it can't be sent, the words wait in Chat's box.
     public func ask(_ words: String) async {
+        guard !practice.isActive else { return }
         newConversation()
+        chat.selectMainAgent()
         chat.composer = words
         await chat.send()
     }
 
     public func prepMyDay() async {
+        guard !practice.isActive else { return }
         chat.startNewConversation()
+        if selection != .chat { chat.selectMainAgent() }
         selection = .chat
         await chat.send(TodayStore.prepPrompt, title: TodayStore.prepTitle(now: now()))
     }
 
-    /// Why Pause or the permission mode did not change, shown as a banner until it is closed or the next try works.
+    /// An action that failed, shown as a banner until it is closed or the next try works.
     public private(set) var actionError: String?
     public func dismissActionError() { actionError = nil }
 
@@ -1132,7 +1289,7 @@ public final class AppModel {
 
     /// Nothing else has the owner's attention, so the recap may cover the window.
     public var recapMayOpen: Bool {
-        preferences.opensRecap && hasBootstrapped && !showsSetup && !showsRiskNoticeSheet && !showsWayAround && !call.isOn && !call.isConnecting && incoming.ringing == nil
+        preferences.opensRecap && hasBootstrapped && !showsSetup && !showsRiskNoticeSheet && !showsWayAround && !call.isOn && !call.isConnecting && !practice.isActive && incoming.ringing == nil
             && chat.liveApproval == nil && !chat.isRunning && chat.composer.isEmpty
     }
 

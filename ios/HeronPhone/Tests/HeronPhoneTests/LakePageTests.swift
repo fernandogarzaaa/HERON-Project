@@ -6,6 +6,80 @@ import XCTest
 /// The finished page must never be inside Heron: it stays hidden while the dive bends Heron forward over it.
 @MainActor
 final class LakePageTests: XCTestCase {
+    func testDismissalBeforeRiseCancelsThePageUntilTheNextDive() {
+        var page = LakePage()
+        page.dive()
+        page.hold(false)
+        page.rose()
+        page.step(LakePage.wait)
+        XCTAssertFalse(page.isShown)
+        page.step(LakePage.entrance)
+        XCTAssertFalse(page.isShown)
+        page.dive()
+        page.rose()
+        page.step(LakePage.wait)
+        XCTAssertTrue(page.isShown)
+        page.step(LakePage.entrance)
+        XCTAssertEqual(page.placement.scale, 1)
+    }
+
+    func testOnlyADiveCanRevealAPageOnRise() {
+        var page = LakePage()
+        page.rose()
+        page.step(LakePage.wait)
+        XCTAssertFalse(page.isShown)
+        page.dive()
+        page.rose()
+        page.hold(false)
+        page.step(LakePage.wait)
+        XCTAssertFalse(page.isShown)
+    }
+
+    #if os(iOS)
+    func testDryGroundCancelsTheLeapAndDelayedRipplesAcrossAReturnToWater() {
+        let world = LakeWorld(heron: AgentLook(), sky: .day)
+        world.fit(CGSize(width: 390, height: 844))
+        world.waiting = "heron"
+        let tap = CGPoint(x: 195, y: 700)
+        XCTAssertTrue(world.tapWater(tap))
+        world.step(1 / 60)
+        XCTAssertTrue(world.showsWaterEffects)
+        world.stageGround = .outdoor
+        XCTAssertFalse(world.tapWater(tap))
+        XCTAssertFalse(world.showsWaterEffects)
+        world.step(1 / 60)
+        XCTAssertFalse(world.showsWaterEffects)
+        world.stageGround = .water
+        XCTAssertFalse(world.showsWaterEffects)
+        for _ in 0..<30 {
+            world.step(1 / 60)
+            if world.showsWaterEffects { return XCTFail("Old splashes must not replay after returning to water") }
+        }
+        XCTAssertTrue(world.tapWater(tap))
+        world.step(1 / 60)
+        XCTAssertTrue(world.showsWaterEffects)
+    }
+
+    func testDryGroundSuppressesIdleRipplesAndSplashFeedback() {
+        let world = LakeWorld(heron: AgentLook(), sky: .day)
+        world.stageGround = .outdoor
+        for _ in 0..<150 { world.step(1 / 60) }
+        XCTAssertFalse(world.showsWaterEffects)
+        var splashes = 0
+        world.onSplash = { splashes += 1 }
+        world.stageGround = .indoor
+        world.heron.onSplash?()
+        world.step(1 / 60)
+        XCTAssertEqual(splashes, 0)
+        XCTAssertFalse(world.showsWaterEffects)
+        world.stageGround = .water
+        world.heron.onSplash?()
+        world.step(1 / 60)
+        XCTAssertEqual(splashes, 1)
+        XCTAssertTrue(world.showsWaterEffects)
+    }
+    #endif
+
     func test_thePageWaitsUntilHeronIsUpAndThenPopsOut() {
         var page = LakePage()
         page.dive()

@@ -317,7 +317,13 @@ public struct DebuggerEvalItemResult: Codable, Equatable, Sendable, Identifiable
     public var passed: Bool
     public var scores: [DebuggerEvalScore]
     public var latencyMs: UInt64
+    public var latencyRecorded: Bool?
     public var error: String?
+
+    public var latencyText: String {
+        let recorded = latencyRecorded ?? (latencyMs > 0)
+        return recorded ? "\(latencyMs) ms" : "Time unavailable"
+    }
 
     public var id: String { itemId }
 
@@ -325,6 +331,7 @@ public struct DebuggerEvalItemResult: Codable, Equatable, Sendable, Identifiable
         case itemId = "item_id"
         case passed, scores
         case latencyMs = "latency_ms"
+        case latencyRecorded = "latency_recorded"
         case error
     }
 }
@@ -362,11 +369,28 @@ public struct DebuggerEvalDiff: Codable, Equatable, Sendable {
     public var regressions: [DebuggerEvalItemDelta]
     public var improvements: [DebuggerEvalItemDelta]
     public var unchanged: Int
+    public var baselineOnly: [String]?
+    public var candidateOnly: [String]?
+    public var unscored: [String]?
+
+    public var coverageNotes: [String] {
+        guard let baselineOnly, let candidateOnly, let unscored else {
+            return ["This comparison has no coverage details."]
+        }
+        var notes = [String]()
+        for (label, ids) in [("only in baseline", baselineOnly), ("only in candidate", candidateOnly), ("without both verdicts", unscored)] where !ids.isEmpty {
+            let names = ids.prefix(3).joined(separator: ", ")
+            notes.append("\(ids.count) \(label) · \(names)\(ids.count > 3 ? "…" : "")")
+        }
+        return notes
+    }
 
     enum CodingKeys: String, CodingKey {
         case baselineId = "baseline_id"
         case candidateId = "candidate_id"
-        case regressions, improvements, unchanged
+        case regressions, improvements, unchanged, unscored
+        case baselineOnly = "baseline_only"
+        case candidateOnly = "candidate_only"
     }
 }
 

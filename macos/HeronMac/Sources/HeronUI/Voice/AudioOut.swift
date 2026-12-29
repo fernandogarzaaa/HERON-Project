@@ -91,9 +91,10 @@ public final class AudioOut: PlaybackTiming, AvatarVoice {
     @ObservationIgnored public private(set) var recentlySaid: [String] = []
     /// The sentence being heard, for the avatar's mouth, and when its sound began.
     @ObservationIgnored private var heard: (motion: SpeechMotion, from: CFTimeInterval)?
-    @ObservationIgnored private var speaker: String? {
+    private(set) var speaker: String? {
         didSet {
             guard speaker != oldValue else { return }
+            saying = nil
             if let oldValue { onVoice?(oldValue, false) }
             if let speaker { onVoice?(speaker, true) }
         }
@@ -108,6 +109,8 @@ public final class AudioOut: PlaybackTiming, AvatarVoice {
     @ObservationIgnored private let clock: @Sendable () -> Int64
     /// Bumped by `stop()`: work that started before it ends at its next step.
     @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var rehearsing = false
+    @ObservationIgnored private var practicePlaybackFailed = false
     @ObservationIgnored private var queued = 0
     @ObservationIgnored private var tail: Task<Void, Never>?
     @ObservationIgnored private var running: [UUID: Task<Void, Never>] = [:]
@@ -129,8 +132,30 @@ public final class AudioOut: PlaybackTiming, AvatarVoice {
     /// Speaks the sample line in `agent`'s saved voice (nil is Heron's own), or in `voice` before it is chosen. Returns when
     /// it has been said. Trying the next voice ends the last one.
     public func preview(agentName name: String, agent: String? = nil, voice: AgentVoice? = nil) async {
+        guard !rehearsing else { return }
         if voice != nil, isSpeaking { stop() }
         await enqueue(Self.sampleLine(for: name), agent: agent, voice: voice)?.value
+    }
+
+    func beginPractice() {
+        stop()
+        rehearsing = true
+        recentlySaid = []
+    }
+
+    func endPractice() {
+        stop()
+        recentlySaid = []
+        rehearsing = false
+    }
+
+    func rehearse(_ text: String, with voice: AgentVoice) async throws {
+        guard rehearsing else { throw CancellationError() }
+        practicePlaybackFailed = false
+        let failure = CoreError.failed("This line couldn’t play. You can still read it on screen.")
+        guard let playing = enqueueSpeech(text, agent: nil, voice: voice, ahead: false) else { throw failure }
+        await playing.value
+        if !playing.isCancelled && practicePlaybackFailed { throw failure }
     }
 
     // MARK: Speaking
@@ -145,6 +170,11 @@ public final class AudioOut: PlaybackTiming, AvatarVoice {
     /// With `ahead` the first sentence is made while earlier speech still plays, so a reply that comes in pieces has no gaps.
     @discardableResult
     public func enqueue(_ text: String, agent: String? = nil, voice: AgentVoice? = nil, ahead: Bool = false) -> Task<Void, Never>? {
+        guard !rehearsing else { return nil }
+        return enqueueSpeech(text, agent: agent, voice: voice, ahead: ahead)
+    }
+
+    private func enqueueSpeech(_ text: String, agent: String?, voice: AgentVoice?, ahead: Bool) -> Task<Void, Never>? {
         let sentences = SentenceSplitter.split(SpokenText.plain(text), limit: Self.maxSpokenCharacters)
         guard !sentences.isEmpty else { return nil }
         let gen = generation
@@ -196,6 +226,10 @@ public final class AudioOut: PlaybackTiming, AvatarVoice {
 
     public func mouth(at time: CFTimeInterval) -> AvatarMouth? { heard.map { $0.motion.mouth(at: time - $0.from) } }
 
+    func mouth(for agent: String, at time: CFTimeInterval) -> AvatarMouth? {
+        speaker == agent ? mouth(at: time) : nil
+    }
+
     // MARK: One item
 
     private func finished(id: UUID, generation gen: Int) {
@@ -211,9 +245,12 @@ public final class AudioOut: PlaybackTiming, AvatarVoice {
     }
 
     private func play(_ sentences: [String], first: Task<SpokenAudio?, Never>?, agent: String?, voice: AgentVoice?, generation gen: Int) async {
-        do { try engine.start() } catch { return }
+        do { try engine.start() } catch {
+            if rehearsing { practicePlaybackFailed = true }
+            return
+        }
         isSpeaking = true
-        speaker = agent ?? NamedAgent.defaultID
+        if !rehearsing { speaker = agent ?? NamedAgent.defaultID }
         if activeSince == nil { activeSince = clock() }
         var lastReport: Task<Void, Never>?
         var upcoming: Task<SpokenAudio?, Never>? = first ?? startRender(sentences[0], agent: agent, voice: voice)
@@ -225,7 +262,10 @@ public final class AudioOut: PlaybackTiming, AvatarVoice {
                 upcoming?.cancel()
                 break
             }
-            guard let spoken = rendered, !spoken.samples.isEmpty else { continue }
+            guard let spoken = rendered, !spoken.samples.isEmpty else {
+                if rehearsing { practicePlaybackFailed = true }
+                continue
+            }
             saying = sentences[index]
             recentlySaid = recentlySaid.suffix(2) + [sentences[index]]
             let start = clock()
@@ -236,6 +276,7 @@ public final class AudioOut: PlaybackTiming, AvatarVoice {
             record(PlaybackSpan(startMs: start, endMs: end))
             lastReport = report(sentences[index], start: start, end: end, after: lastReport)
             if !completed {
+                if rehearsing && gen == generation { practicePlaybackFailed = true }
                 upcoming?.cancel()
                 break
             }

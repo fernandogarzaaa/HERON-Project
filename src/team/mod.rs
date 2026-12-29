@@ -198,7 +198,7 @@ pub(crate) fn model_on(cfg: &Config, store: &Store, agent: Option<&crate::agents
 
 pub fn account_name(store: &Store, account: &str) -> String {
     if account == SETTINGS {
-        return "Heron's model".into();
+        return format!("{}'s model", crate::agents::main_agent_name(store));
     }
     crate::accounts::get(store, account).map(|a| a.name).unwrap_or_else(|_| "a removed account".into())
 }

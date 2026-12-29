@@ -41,7 +41,7 @@ enum Cmd {
     /// Interactive chat in the terminal (default)
     Chat {
         /// Continue the most recent conversation
-        #[arg(short = 'c', long = "continue")]
+        #[arg(short = 'c', long = "continue", conflicts_with = "session")]
         cont: bool,
         /// Resume a conversation by id (or unique prefix)
         #[arg(short, long)]
@@ -108,13 +108,13 @@ enum Cmd {
     /// Measure memory retrieval quality with the built-in test set
     Eval {
         /// Use the local neural model (needs a build with the `neural` feature; downloads it on first use)
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["spec", "diff", "calibrate"])]
         neural: bool,
         /// Score a structured eval spec (JSON) from recorded outputs. No model is called.
-        #[arg(long, value_name = "FILE")]
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["diff", "calibrate"])]
         spec: Option<std::path::PathBuf>,
         /// Compare two eval summaries or stored run JSON files: baseline then candidate
-        #[arg(long, num_args = 2, value_names = ["BASELINE", "CANDIDATE"])]
+        #[arg(long, num_args = 2, value_names = ["BASELINE", "CANDIDATE"], conflicts_with = "calibrate")]
         diff: Option<Vec<std::path::PathBuf>>,
         /// Judge calibration JSON: labelled items with human and judge verdicts
         #[arg(long, value_name = "FILE")]
@@ -2175,6 +2175,22 @@ fn default_workspace(uses_app_folder: bool, cfg: &Config, started_in: PathBuf) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contradictory_eval_modes_and_chat_targets_fail_before_any_work() {
+        let modes: &[&[&str]] = &[&["--neural"], &["--spec", "spec.json"], &["--diff", "before.json", "after.json"], &["--calibrate", "labels.json"]];
+        for (i, mode) in modes.iter().enumerate() {
+            let one = ["heron", "eval"].into_iter().chain(mode.iter().copied());
+            assert!(Cli::try_parse_from(one.clone()).is_ok());
+            for other in &modes[i + 1..] {
+                let both = one.clone().chain(other.iter().copied());
+                assert!(matches!(Cli::try_parse_from(both), Err(error) if error.kind() == clap::error::ErrorKind::ArgumentConflict));
+            }
+        }
+        assert!(Cli::try_parse_from(["heron", "chat", "--session", "work"]).is_ok());
+        assert!(Cli::try_parse_from(["heron", "chat", "--continue"]).is_ok());
+        assert!(matches!(Cli::try_parse_from(["heron", "chat", "--continue", "--session", "work"]), Err(error) if error.kind() == clap::error::ErrorKind::ArgumentConflict));
+    }
 
     #[test]
     fn the_app_never_takes_the_disk_or_the_home_folder_as_its_working_folder() {

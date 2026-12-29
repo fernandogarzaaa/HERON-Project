@@ -31,6 +31,13 @@ public enum UnrestrictedCopy {
     }
     public static let on = "On since you turned it on here. In conversations you type on this Mac, Heron asks only before paying, signing in with a saved login and a few other things, and commands run without the sandbox. Choosing a permission mode above ends it."
 
+    static let unconfirmed = "Couldn't confirm that unrestricted mode ended."
+
+    static func status(_ text: String, window: UnrestrictedMode?) -> String {
+        guard let end = window?.activeUntil else { return text }
+        return "\(text) Scheduled to end \(end.formatted(date: .abbreviated, time: .standard))."
+    }
+
     /// What the owner reads before turning it on.
     public static let changes = [
         "Commands can read, change and delete everything your Mac account can, and reach any address. That includes keys and passwords in files, and Heron's own data and settings.",
@@ -65,7 +72,7 @@ struct UnrestrictedSection: View {
             HStack(alignment: .top, spacing: Spacing.s3) {
                 Image(systemName: store.unrestricted ? "exclamationmark.shield.fill" : "shield.slash")
                     .foregroundStyle(store.unrestricted ? theme.danger : theme.ink2)
-                Text(store.unrestricted ? UnrestrictedCopy.on : UnrestrictedCopy.off)
+                Text(store.unrestricted ? UnrestrictedCopy.status(UnrestrictedCopy.on, window: store.unrestrictedMode) : UnrestrictedCopy.off)
                     .foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: Spacing.s3)
                 if store.unrestricted {
@@ -78,6 +85,12 @@ struct UnrestrictedSection: View {
             }
             .padding(Spacing.s3).frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(store.unrestricted ? theme.dangerSoft : theme.raised))
+            if model.unrestrictedCheckFailed {
+                HStack {
+                    Text(UnrestrictedCopy.unconfirmed).font(HeronFont.callout).foregroundStyle(theme.danger)
+                    Button("Retry") { Task { await model.refreshState() } }.buttonStyle(HButtonStyle(.link))
+                }
+            }
             if let message = store.unrestrictedError {
                 Text(message).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
             }

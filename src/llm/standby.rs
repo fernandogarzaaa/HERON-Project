@@ -54,9 +54,15 @@ pub struct Acting {
     identity: (String, String),
 }
 
+#[derive(Clone)]
+pub(super) enum Answer {
+    Provider((String, String)),
+    Fallback((String, String)),
+    Account(Acting),
+}
+
 struct Run {
     rule: Rule,
-    acting: Mutex<Option<Acting>>,
     shared: Mutex<Shared>,
 }
 
@@ -80,7 +86,7 @@ tokio::task_local! {
 /// Do `work` under `rule`. Boxed at once and no `async fn`: a turn is a large future, and every layer
 /// that holds it by value would take its size on the stack again.
 pub fn run<F: Future>(rule: Rule, work: F) -> impl Future<Output = F::Output> {
-    RUN.scope(Run { rule, acting: Mutex::new(None), shared: Mutex::default() }, Box::pin(work))
+    RUN.scope(Run { rule, shared: Mutex::default() }, Box::pin(super::answering(work)))
 }
 
 /// Do a turn's work under the rule around it, or as unattended work when there is none.
@@ -103,25 +109,41 @@ fn rule() -> Rule {
     RUN.try_with(|r| r.rule).unwrap_or_default()
 }
 
+pub(crate) fn permits_subscription(cfg: &Config) -> bool {
+    rule().attended || !accounts::subscription_held(cfg)
+}
+
+fn switches_at_limits(settings: &Config) -> bool {
+    !rule().own_limits && settings.inherit.on_limit != OnLimit::Ask
+}
+
+pub(crate) fn permits_backup(settings: &Config, failure: Option<&anyhow::Error>) -> bool {
+    settings.llm.switch_accounts
+        && (switches_at_limits(settings)
+            || failure.is_some_and(|error| accounts::limit_from_error(&format!("{error:#}"), chrono::Local::now()).is_none()))
+}
+
 /// The account that answered this turn's last call, when it was not the chosen one.
 pub fn acting() -> Option<Acting> {
-    RUN.try_with(|r| r.acting.lock().unwrap_or_else(|e| e.into_inner()).clone()).ok().flatten()
+    match super::answered()? {
+        Answer::Account(account) => Some(account),
+        Answer::Provider(_) | Answer::Fallback(_) => None,
+    }
 }
 
 /// Do `work` as if `account` were answering in place of the chosen one.
 #[cfg(test)]
 pub fn standing_in<T>(account: &str, model: &str, work: impl FnOnce() -> T) -> T {
     let acting = Acting { account: account.into(), model: model.into(), why: String::new(), identity: Default::default() };
-    RUN.sync_scope(Run { rule: Rule::default(), acting: Mutex::new(Some(acting)), shared: Mutex::default() }, work)
+    super::ANSWERED.sync_scope(Some(Answer::Account(acting)).into(), work)
 }
 
 /// The answering account's `(provider, cli_version)`, for the activity log.
 pub(super) fn identity() -> Option<(String, String)> {
-    acting().map(|a| a.identity)
-}
-
-fn note_acting(now: Option<Acting>) {
-    let _ = RUN.try_with(|r| *r.acting.lock().unwrap_or_else(|e| e.into_inner()) = now);
+    Some(match super::answered()? {
+        Answer::Account(account) => account.identity,
+        Answer::Provider(identity) | Answer::Fallback(identity) => identity,
+    })
 }
 
 /// Keep what was shared with this turn's message: a stand-in may see or hear what the chosen model can't.
@@ -272,7 +294,11 @@ fn others(settings: &Config, store: &Store, id: &str, cfg: &Config, attended: bo
 /// Is the model the owner's own: on this computer, or on another one of their network? This asks where
 /// the words go. Whether a key is needed is `endpoint_is_local`'s question, which is narrower.
 fn local(cfg: &Config) -> bool {
-    !crate::cli_llm::is_cli_provider(cfg.llm.provider.trim()) && at_home(&cfg.llm.base_url)
+    local_endpoint(&cfg.llm.provider, &cfg.llm.base_url)
+}
+
+pub(crate) fn local_endpoint(provider: &str, base_url: &str) -> bool {
+    !crate::cli_llm::is_cli_provider(provider.trim()) && at_home(base_url)
 }
 
 fn at_home(base_url: &str) -> bool {
@@ -333,17 +359,17 @@ fn none_works(failed: &[(String, String)]) -> NoneWorks {
 
 /// One call, answered by the chosen account or by the next one that works.
 pub(super) async fn chat(home: &dyn Llm, chosen: Chosen<'_>, req: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
+    super::note_answered(None);
     if TRYING.try_with(|_| ()).is_ok() {
         return home.chat(req, on_delta).await;
     }
     let (store, rule) = (chosen.store, rule());
     let others = others(chosen.settings, store, chosen.id, chosen.cfg, rule.attended);
     if others.is_empty() {
-        note_acting(None);
         return TRYING.scope((), home.chat(req, on_delta)).await;
     }
     // At a usage limit, someone else may decide: the owner, when asked for, or the team.
-    let limits_too = !rule.own_limits && chosen.settings.inherit.on_limit != OnLimit::Ask;
+    let limits_too = switches_at_limits(chosen.settings);
     let out = known(store, chosen.id, chosen.cfg).filter(|t| limits_too || !t.limit);
 
     // The chosen one, unless it is known not to work; the others; and last those with known trouble,
@@ -365,10 +391,7 @@ pub(super) async fn chat(home: &dyn Llm, chosen: Chosen<'_>, req: ChatRequest, o
     for next in queue {
         let Some((id, cfg)) = next else {
             match TRYING.scope((), QUICK.scope((), home.chat(req.clone(), &forward))).await {
-                Ok(resp) => {
-                    note_acting(None);
-                    return Ok(resp);
-                }
+                Ok(resp) => return Ok(resp),
                 Err(e) => {
                     let Some(t) = trouble(&e, chosen.cfg).filter(|t| !shown.load(Ordering::Relaxed) && (limits_too || !t.limit)) else { return Err(e) };
                     note(store, chosen.id, &t);
@@ -399,9 +422,11 @@ pub(super) async fn chat(home: &dyn Llm, chosen: Chosen<'_>, req: ChatRequest, o
         };
         let same = fitted(&req, chosen.cfg, &cfg);
         match TRYING.scope((), QUICK.scope((), client.chat(same, &forward))).await {
+            Ok(resp) if matches!(super::answered(), Some(Answer::Fallback(_))) => return Ok(resp),
             Ok(resp) => {
                 let why = format!("{home_name} {}, so {other} answers", home_why.as_deref().unwrap_or("could not answer"));
-                note_acting(Some(Acting { account: id, model: resp.model.clone(), why, identity: client.audit_identity() }));
+                let account = Acting { account: id, model: resp.model.clone(), why, identity: client.audit_identity() };
+                super::note_answered(Some(Answer::Account(account)));
                 return Ok(resp);
             }
             Err(e) if shown.load(Ordering::Relaxed) => return Err(e),
@@ -539,6 +564,40 @@ mod tests {
     const HERE: Rule = Rule { attended: true, own_limits: false };
 
     #[tokio::test]
+    async fn a_standby_account_replaces_a_previous_answer_until_a_successful_pin() {
+        struct Backup(Arc<ScriptedLlm>);
+
+        #[async_trait::async_trait]
+        impl Llm for Backup {
+            async fn chat(&self, req: ChatRequest, delta: DeltaFn<'_>) -> Result<ChatResponse> {
+                self.0.chat(req, delta).await
+            }
+            fn audit_identity(&self) -> (String, String) {
+                ("backup".into(), "backup-2".into())
+            }
+        }
+
+        let home = says("Home.");
+        let s = set(home.clone(), |_| {});
+        let other = Arc::new(Backup(says("Backup.")));
+        let id = s.add("Backup", OPENAI, other.clone());
+        let req = || ChatRequest { messages: vec![Message::user("hi")], ..Default::default() };
+        run(HERE, async {
+            assert_eq!(s.main.chat(req(), &|_| {}).await.unwrap().message.text(), "Home.");
+            assert_eq!(s.main.audit_identity(), home.audit_identity());
+            accounts::note_limited(&s.store, SETTINGS, crate::util::now_ts() + 600).unwrap();
+            assert_eq!(s.main.chat(req(), &|_| {}).await.unwrap().message.text(), "Backup.");
+            assert_eq!(s.main.audit_identity(), other.audit_identity());
+            assert_eq!(acting().unwrap().account, id);
+            assert_eq!(as_chosen(s.main.chat(req(), &|_| {})).await.unwrap().message.text(), "Home.");
+            assert_eq!(s.main.audit_identity(), home.audit_identity());
+            assert!(acting().is_none());
+        }).await;
+        assert_eq!(home.requests.lock().unwrap().len(), 2);
+        assert_eq!(other.0.requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
     async fn an_ai_asked_for_its_own_opinion_is_not_replaced() {
         let set = set(Fails::new(EXPIRED), |_| {});
         let other = Fails::new(DOWN);
@@ -549,6 +608,21 @@ mod tests {
         assert_eq!((other.asked(), by), (0, None));
         let _ = set.ask(attended).await;
         assert_eq!(other.asked(), 1, "an ordinary call does go on to it");
+    }
+
+    #[tokio::test]
+    async fn a_pinned_call_does_not_inherit_the_previous_account() {
+        let s = set(Fails::new(EXPIRED), |_| {});
+        let id = s.add("Other", OPENAI, says("I can help."));
+        run(HERE, async {
+            let request = ChatRequest { messages: vec![Message::user("hi")], ..Default::default() };
+            let answer = s.main.chat(request.clone(), &|_| {}).await.unwrap();
+            assert_eq!(answer.message.text(), "I can help.");
+            assert_eq!(acting().unwrap().account, id);
+            assert!(as_chosen(s.main.chat(request, &|_| {})).await.is_err());
+            assert!(acting().is_none());
+            assert!(identity().is_none());
+        }).await;
     }
 
     #[tokio::test]
@@ -568,6 +642,41 @@ mod tests {
         accounts::clear_limit(&s.store, SETTINGS).unwrap();
         s.ask(HERE).await.0.unwrap();
         assert_eq!(main.asked(), 2, "a new key is tried first");
+    }
+
+    #[tokio::test]
+    async fn a_nested_turn_keeps_the_parents_limits_and_restores_its_answer() {
+        let s = set(Fails::new(EXPIRED), |_| {});
+        let other = says("Backup.");
+        let id = s.add("Other", OPENAI, other.clone());
+        let request = || ChatRequest { messages: vec![Message::user("hi")], ..Default::default() };
+        let rule = Rule { attended: true, own_limits: true };
+        run(rule, async {
+            assert_eq!(s.main.chat(request(), &|_| {}).await.unwrap().message.text(), "Backup.");
+            let account = acting().unwrap();
+            assert_eq!(account.account, id);
+            assert_eq!(s.main.audit_identity(), other.audit_identity());
+            accounts::clear_limit(&s.store, SETTINGS).unwrap();
+            s.main.swap(Fails::new(USED_UP));
+            turn(async {
+                assert!(acting().is_none());
+                assert_eq!(s.main.audit_identity().0, "unknown");
+                let err = s.main.chat(request(), &|_| {}).await.unwrap_err();
+                assert_eq!(err.to_string(), USED_UP);
+                assert!(acting().is_none());
+            }).await;
+            s.main.swap(Fails::new(EXPIRED));
+            as_chosen(turn(async {
+                let err = s.main.chat(request(), &|_| {}).await.unwrap_err();
+                assert_eq!(err.to_string(), EXPIRED);
+                assert!(acting().is_none());
+            })).await;
+            assert_eq!(other.requests.lock().unwrap().len(), 1);
+            assert_eq!(acting(), Some(account));
+            assert_eq!(s.main.audit_identity(), other.audit_identity());
+        }).await;
+        assert!(acting().is_none());
+        assert_eq!(s.main.audit_identity().0, "unknown");
     }
 
     #[tokio::test]
@@ -611,6 +720,10 @@ mod tests {
         let written = |cfg: &Config| Message { images: [give(cfg, &earlier).media, give(cfg, &now).media].concat(), ..Message::user(format!("listen{}", give(cfg, &now).text)) };
         run(HERE, async {
             shared(&now, &earlier);
+            turn(async {
+                let req = ChatRequest { messages: vec![written(&gpt)], ..Default::default() };
+                assert_eq!(fitted(&req, &gpt, &gemini).messages, req.messages);
+            }).await;
             for (from, to) in [(&gpt, &gemini), (&gemini, &gpt)] {
                 let req = ChatRequest { messages: vec![Message::user("before"), written(from), Message::assistant("ok")], ..Default::default() };
                 assert_eq!(fitted(&req, from, to).messages, [Message::user("before"), written(to), Message::assistant("ok")]);

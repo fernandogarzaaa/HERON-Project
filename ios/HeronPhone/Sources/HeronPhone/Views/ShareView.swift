@@ -78,7 +78,7 @@ public struct ShareView: View {
         ThingsRow(links: model.links, things: model.things)
         if !model.links.isEmpty { Text("Heron asks you before it opens a link from another app.").font(.footnote).foregroundStyle(Look.ink2) }
         ForEach(model.left, id: \.self) { Text($0).font(.footnote).foregroundStyle(Look.ink2) }
-        TextField("What should Heron do with it?", text: $model.note, axis: .vertical)
+        TextField("What would you like done with it?", text: $model.note, axis: .vertical)
             .lineLimit(2...6).focused($typing)
             .padding(.horizontal, 16).padding(.vertical, 12)
             .background(Look.raised, in: .rect(cornerRadius: 18))
@@ -90,7 +90,7 @@ public struct ShareView: View {
             if model.phase == .sending { ProgressView().tint(Look.onAccent).accessibilityLabel("Sending") } else { Text("Send") }
         }
         .buttonStyle(WideButton()).disabled(model.phase == .sending)
-        Text("Goes to \(name). Leave the box empty and Heron tells you what matters.").font(.footnote).foregroundStyle(Look.ink2)
+        Text("Goes to \(name). Leave the box empty to ask what matters.").font(.footnote).foregroundStyle(Look.ink2)
     }
 
     private func words(_ title: String, _ more: String) -> some View {

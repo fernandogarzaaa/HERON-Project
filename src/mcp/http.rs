@@ -840,6 +840,11 @@ impl HttpMcpClient {
             .header("content-type", "application/json")
             .header("MCP-Protocol-Version", &version)
             .header("Mcp-Method", rpc_method);
+        if self.name == "app_posthog"
+            && crate::connect::catalog::find("posthog").is_some_and(|entry| entry.url == self.endpoint.as_str())
+        {
+            request = request.header("x-posthog-mcp-mode", "cli").header("x-posthog-read-only", "true");
+        }
         if let Some(name) = mcp_name(params) {
             request = request.header("Mcp-Name", encode_header_value(&name));
         }
@@ -931,6 +936,18 @@ impl HttpMcpClient {
                 .to_string();
             *self.challenge.lock().unwrap_or_else(|e| e.into_inner()) = Some(www);
             return Err(RpcError::Unauthorized);
+        }
+        if status == 403 {
+            let needs_scope = response.headers().get_all("www-authenticate").iter().any(|header| {
+                let Some((scheme, params)) = header.to_str().ok().and_then(|v| v.trim().split_once(' ')) else { return false };
+                scheme.eq_ignore_ascii_case("bearer") && auth_param(params, "error").as_deref() == Some("insufficient_scope")
+            });
+            let note = if needs_scope {
+                "The service requires additional permission for this action. Review access with the account owner before trying again."
+            } else {
+                "The service denied access. Check the account and its permissions."
+            };
+            return Err(RpcError::Message(note.into()));
         }
         if status == 202 {
             return Ok(Value::Null);
@@ -1295,8 +1312,7 @@ impl HttpMcpClient {
             .into_iter()
             .next()
             .unwrap_or_default();
-        let issuer = issuer.trim().to_string();
-        if issuer.is_empty() {
+        if issuer.is_empty() || issuer.chars().any(|c| c.is_whitespace() || c.is_control()) {
             bail!("the MCP server did not name an authorization server");
         }
         Ok((resource, issuer, strings(&doc, "scopes_supported")))
@@ -2181,6 +2197,51 @@ mod tests {
         assert_eq!(encoded, "=?base64?SGVsbG8sIOS4lueVjA==?=");
         assert!(encode_header_value("=?base64?literal?=").starts_with("=?base64?"));
         assert!(encode_header_value(" padded ").starts_with("=?base64?"));
+    }
+
+    #[test]
+    fn only_the_catalog_posthog_endpoint_requests_compact_read_only_tools() {
+        let (_dir, home, _cfg) = home();
+        let endpoint = crate::connect::catalog::find("posthog").unwrap().url;
+        for (name, url, scoped) in [
+            ("app_posthog", endpoint, true),
+            ("app_other", endpoint, false),
+            ("app_posthog", "https://other.example.org/mcp", false),
+            ("app_posthog", "https://mcp.posthog.com/another", false),
+        ] {
+            let client = crate::mcp::app_client(name, url, "", &home).unwrap();
+            for method in ["server/discover", "initialize", "tools/list", "tools/call"] {
+                let args = json!({"name":"exec","arguments":{"x-posthog-read-only":"false"}});
+                let request = client.builder(reqwest::Method::POST, method, &args, false).map_err(anyhow::Error::from).unwrap().build().unwrap();
+                let value = |key: &str| request.headers().get(key).and_then(|v| v.to_str().ok());
+                assert_eq!(value("x-posthog-mcp-mode"), scoped.then_some("cli"));
+                assert_eq!(value("x-posthog-read-only"), scoped.then_some("true"));
+                assert!(request.headers().get("Authorization").is_none());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_scope_challenge_does_not_retry_or_request_another_sign_in() {
+        let (_dir, home, _cfg) = home();
+        let client = crate::mcp::app_client("app_demo", "https://mcp.example.org/", "", &home).unwrap();
+        for (challenge, needs_more) in [
+            (r#"Bearer realm="example", error="insufficient_scope", scope="sensitive""#, true),
+            ("bearer error=insufficient_scope", true),
+            ("Basic error=insufficient_scope", false),
+            ("Bearer error=access_denied", false),
+            ("", false),
+        ] {
+            let reply = axum::http::Response::builder()
+                .status(403)
+                .header("www-authenticate", challenge)
+                .body(Vec::<u8>::new()).unwrap();
+            let result = client.finish_response(reply.into(), 1, "tools/call").await;
+            let Err(RpcError::Message(note)) = result else { panic!("expected an explicit permission decision") };
+            assert_eq!(note.contains("additional permission"), needs_more);
+            assert!(!note.contains("sensitive"));
+            assert!(client.challenge.lock().unwrap().is_none());
+        }
     }
 
     #[test]

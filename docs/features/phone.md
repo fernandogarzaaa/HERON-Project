@@ -5,6 +5,7 @@ On the phone you can:
 
 - talk to Heron or one of your agents, and go on with a conversation you began on the computer,
 - call Heron or an agent and talk,
+- rehearse in the [Practice room](practice.md) by voice or text, then see your score and feedback,
 - see who is working on what, and open it,
 - give the computer a new job, which goes on after you close the app,
 - bring a few bots together in one chat and watch them work it out,
@@ -89,12 +90,25 @@ The shirt button changes Heron's look with the same lists as Change look, and a 
 matte, satin, wood, ceramic, anodized or frosted glass. The finish applies in Mobile Office and outdoor floors, and it changes how light hits the visit figure.
 Keep saves the look at the computer, as Change look does, keeps the finish with the visit, and closes the panel.
 Each body, hat, glasses, and wear has its own 3D shape on the visit stage.
+If a change is only on this phone, you see that before leaving the panel.
+Retry an outfit or use the computer's saved choice. A treat is never sent twice
+automatically. Check the count on the computer before giving another.
 
 ## Someone new on the team
 
-Choose Add someone, then say who you need or start from a ready-made helper. You can change everything about them
-before you add them. A bot added from the phone always asks before it changes anything, has no rules of its own, and
-can't be given more freedom from the phone. Only the Mac can do that, and only the Mac can remove a bot.
+Choose Add someone. Describe the helper or start from one of the same 13 templates
+as on the Mac. Your computer applies the template's limits. The phone can ask for
+a more restrictive helper and cannot grant extra permissions. Remove a bot on the Mac.
+If a detail cannot be drawn, the draft tells you which part to change.
+Describing the character cannot give it extra permissions. If the bot was saved
+but its model could not be set, retry just the model change.
+
+## AI sessions
+
+Choose a source to see recent work on the paired computer. Discovery needs your
+consent. Importing or continuing can send text to a different AI provider. Choose
+**Ask before work moves to another account** to review a handoff at a usage limit.
+See [AI sessions](../designs/session-inheritance.md) for what gets stored.
 
 ## Which model answers
 
@@ -331,6 +345,10 @@ such an answer given there doesn't answer a question from a phone's own conversa
   in Settings, Phone, on the Mac. What a rule or a limit refuses stays refused, and anything the phone can't show in
   full (over 8,000 characters, or with hidden characters) is allowed at the Mac.
 
+- **Always on the Mac** are proposals from an agent to add a teammate and orders,
+  transfers or withdrawals through a connected financial tool. A signature on the
+  phone cannot approve those actions.
+
 ### Allowing with Face ID
 
 The iPhone makes a key in its Secure Enclave that works only after Face ID and never leaves it. The six numbers
@@ -350,10 +368,15 @@ Each signed yes is in the activity log with the phone's name and the card's SHA-
 on your iPhone". A phone has 20 of them an hour. Five signatures that are not right switch it off. "Switch off
 Face ID" in Settings, Phone does the same; to switch it on again, begin again on the iPhone.
 
-Team chats can be read on the phone and
-written to at the Mac. A phone can add an "ask me first" rule, set the quiet hours, pause a job, go on with a job a phone
-paused, and run a job once with what that job is already allowed. It can't take a rule away, or change what a job does or
-may do. Besides looks, the place, new bots and which model a bot uses, it can't change any other setting. The Mac says so each time, and the activity log has the phone's name.
+A phone can start a team chat and write to it. You can add an “ask me first”
+rule, set quiet hours, pause a job, resume a job paused by phone or run a job
+once with its existing permissions. You cannot remove a rule or expand a job’s
+permissions from the phone.
+
+In Settings, change the main bot’s name and personality, choose whether to
+read replies aloud and set preferences for automatic memory and how long to
+keep conversations. You can also choose a model already connected on the Mac
+for a named bot.
 
 ## How it connects
 
@@ -406,7 +429,5 @@ after the app's own.
 Before an upload to Apple, go through [app-review.md](../app-review.md).
 
 The name people see is `APP_NAME` in `ios/Heron/Signing.xcconfig`.
-
-Not there yet: writing in team chats from the phone.
 
 AI use runs on your own provider account. No credits are included.

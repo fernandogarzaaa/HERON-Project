@@ -1,5 +1,7 @@
 # Follow-ups
 
+AI use runs on your own provider account. No credits are included.
+
 The **Follow-ups** page lists who owes you an answer and what you said you would do. Every
 row shows the exact words it came from.
 
@@ -27,6 +29,10 @@ the sentence, the subject and the name. It does not keep the mail.
 - **Done**, **In a week**, or **Not a promise** when Heron got it wrong.
 
 You can also ask in a conversation: "Who still owes me an answer?"
+
+If you choose **Write another** and then edit the nudge, your edits take
+priority. A failed request or refresh also leaves your wording in place.
+Check the latest draft before opening Mail.
 
 ## Reminders
 

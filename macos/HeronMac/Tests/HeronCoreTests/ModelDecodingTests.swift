@@ -126,6 +126,47 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(s.workspace, "/tmp/heron-fixture/ws")
     }
 
+    func testUnrestrictedModeFromBothEndpointsAndOlderCores() throws {
+        for name in ["state.json", "settings.json"] {
+            var fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: Fixtures.data(name)) as? [String: Any])
+            func read() throws -> (Bool, UnrestrictedMode?) {
+                let data = try JSONSerialization.data(withJSONObject: fixture)
+                if name == "state.json" {
+                    let state = try CoreWire.state(data)
+                    return (state.unrestricted, state.unrestrictedMode)
+                }
+                let settings = try CoreWire.settings(data)
+                return (settings.unrestricted, settings.unrestrictedMode)
+            }
+
+            let (initiallyActive, idle) = try read()
+            XCTAssertFalse(initiallyActive)
+            XCTAssertEqual(idle?.active, false)
+            XCTAssertEqual(idle?.expired, false)
+            XCTAssertNil(idle?.expiresAt)
+
+            fixture["unrestricted_mode"] = nil
+            fixture["unrestricted"] = true
+            let (legacy, missing) = try read()
+            XCTAssertTrue(legacy)
+            XCTAssertNil(missing)
+
+            fixture["unrestricted"] = nil
+            fixture["unrestricted_mode"] = ["active": true, "expires_at": 1_900_000_000, "remaining_secs": 7, "expired": false] as [String: Any]
+            let (active, timed) = try read()
+            XCTAssertTrue(active)
+            XCTAssertEqual(timed?.activeUntil, Date(timeIntervalSince1970: 1_900_000_000))
+            XCTAssertEqual(timed?.remainingSecs, 7)
+
+            fixture["unrestricted_mode"] = ["active": false, "expires_at": 1_900_000_000, "remaining_secs": 0, "expired": true] as [String: Any]
+            let (stillOn, ended) = try read()
+            XCTAssertFalse(stillOn)
+            XCTAssertEqual(ended?.expired, true)
+            XCTAssertEqual(ended?.expiresAt, 1_900_000_000)
+            XCTAssertNil(ended?.activeUntil)
+        }
+    }
+
     func testStateModelLabelIsDecodedFromTheRecording() throws {
         let s = try CoreWire.state(try Fixtures.data("state.json"))
         XCTAssertEqual(s.modelLabel, "anthropic/claude-sonnet-5.5", "the recorded core serves model_label")

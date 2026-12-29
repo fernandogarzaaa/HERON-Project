@@ -93,7 +93,84 @@ async fn consolidation_http_never_confirms_outside_memories() {
     let id = report["memory_proposals"][0]["id"].as_str().unwrap().to_string();
     let approved = h.json("POST", &format!("/evolution/proposals/{id}/approve"), json!({"keep_id": a})).await;
     assert_eq!(approved["proposal"]["status"], "approved");
+    assert_eq!(approved["proposal"]["detail"]["keep_id"], a);
+    assert!(h.app.store.get_memory(b).unwrap().is_none());
+    let timeline = h.json("GET", "/memory/timeline", Value::Null).await;
+    let proposal = timeline["items"].as_array().unwrap().iter().find(|item| item["kind"] == "memory_proposal").unwrap();
+    assert_eq!(proposal["detail"]["proposal"], approved["proposal"]);
     assert!(!h.app.store.get_memory(a).unwrap().unwrap().confirmed, "owner grouping is not a confirmation of outside content");
+}
+
+async fn memory_group(h: &Harness) -> (i64, i64, String) {
+    let add = |text| h.app.store.insert_memory("fact", text, "", 0.5, "auto", None, false, "hash").unwrap();
+    let a = add("The studio opens every weekday morning");
+    let b = add("The studio opens every weekday morning early");
+    let report = h.json("POST", "/evolution/consolidate", json!({})).await;
+    let proposal = &report["proposals"][0];
+    assert_eq!(proposal["detail"]["keep_id"], b);
+    (a, b, proposal["id"].as_str().unwrap().to_string())
+}
+
+#[tokio::test]
+async fn consolidation_http_refuses_invalid_choices_and_keeps_the_default_when_unspecified() {
+    for default in [json!({}), json!({"keep_id": null})] {
+        let h = desk().await;
+        let (a, b, id) = memory_group(&h).await;
+        let path = format!("/evolution/proposals/{id}/approve");
+        for bad in [json!("1"), json!(true), json!(1.25), json!(b + 100)] {
+            let reply = h.send("POST", &path, json!({"keep_id": bad})).await;
+            assert_eq!(reply.status, 400, "{bad}");
+            assert!(reply.json().await["error"].is_string());
+            assert!(h.app.store.get_memory(a).unwrap().is_some());
+            assert!(h.app.store.get_memory(b).unwrap().is_some());
+        }
+        let approved = h.json("POST", &path, default).await;
+        assert_eq!(approved["proposal"]["detail"]["keep_id"], b);
+        assert!(h.app.store.get_memory(a).unwrap().is_none());
+        assert!(!h.app.store.get_memory(b).unwrap().unwrap().confirmed);
+    }
+}
+
+#[tokio::test]
+async fn consolidation_http_refuses_stale_reviews_and_hides_them_on_reload() {
+    for change in ["confirm", "edit", "revise", "forget"] {
+        let h = desk().await;
+        let (a, b, id) = memory_group(&h).await;
+        let memory = format!("/memories/{b}");
+        let edit = json!({"content": "The gallery now closes on Fridays"});
+        let survivor = match change {
+            "confirm" => {
+                assert_eq!(h.json("POST", &format!("{memory}/confirm"), json!({})).await["confirmed"], true);
+                Some(b)
+            }
+            "edit" => h.json("POST", &memory, edit).await["id"].as_i64(),
+            "revise" => h.json("POST", &format!("{memory}/revise"), edit).await["id"].as_i64(),
+            "forget" => {
+                assert_eq!(h.json("DELETE", &memory, Value::Null).await["deleted"], true);
+                None
+            }
+            _ => unreachable!(),
+        };
+        let path = format!("/evolution/proposals/{id}");
+        for action in ["approve", "reject"] {
+            let reply = h.send("POST", &format!("{path}/{action}"), json!({"keep_id": b})).await;
+            assert_eq!(reply.status, 400, "{change}: {action}");
+            assert!(reply.json().await["error"].as_str().unwrap().to_lowercase().contains("reload"));
+        }
+        assert!(!h.app.store.get_memory(a).unwrap().unwrap().confirmed);
+        if let Some(id) = survivor {
+            assert_eq!(h.app.store.get_memory(id).unwrap().unwrap().confirmed, change != "revise");
+        }
+        let listed = h.json("GET", "/evolution/proposals", Value::Null).await;
+        assert_eq!(listed["memory"], json!([]));
+        let timeline = h.json("GET", "/memory/timeline", Value::Null).await;
+        assert!(timeline["items"].as_array().unwrap().iter().all(|item| item["kind"] != "memory_proposal"));
+        if change == "forget" {
+            assert!(!timeline.to_string().contains("early"));
+            let direct = h.send("GET", &path, Value::Null).await;
+            assert!(!direct.text().await.contains("early"));
+        }
+    }
 }
 
 #[tokio::test]

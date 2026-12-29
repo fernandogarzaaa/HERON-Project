@@ -84,6 +84,7 @@ pub struct SkillProposal {
     pub title: String,
     pub body: String,
     pub diff: String,
+    #[serde(serialize_with = "distill::previous_for_display")]
     pub previous_body: String,
     pub signal_ids: Vec<String>,
     pub origin_tainted: bool,
@@ -96,6 +97,7 @@ pub struct SkillRevision {
     pub id: String,
     pub proposal_id: String,
     pub name: String,
+    #[serde(serialize_with = "distill::previous_for_display")]
     pub previous_body: String,
     pub new_body: String,
     pub diff: String,
@@ -160,11 +162,16 @@ pub fn unified_diff(before: &str, after: &str) -> String {
 
 /// Run consolidation and distillation. Never confirms memories or writes skills.
 pub fn idle_pass(store: &Store, cfg: &Config) -> Result<IdleReport> {
-    if cfg.inherit.enabled {
-        let _ = crate::inherit::ingest(store, cfg);
-    }
+    let ingest = crate::inherit::ingest(store, cfg);
     let memories = consolidate::run(store)?;
     let skills = distill::run(store, cfg)?;
+    ingest.map_err(|err| {
+        if err.is::<toml::de::Error>() {
+            anyhow::anyhow!("Could not read {}. Check the file and try again.", crate::inherit::directive::OVERRIDE_FILE)
+        } else {
+            anyhow::anyhow!("Could not import AI sessions. Check the sources and try again.")
+        }
+    })?;
     store.kv_set(LAST_IDLE, &crate::util::now_ts().to_string())?;
     Ok(IdleReport { memory_proposals: memories, skill_proposals: skills })
 }
@@ -221,21 +228,15 @@ pub async fn drive_run(app: &App, id: &str) -> Result<crate::organism::Persisten
 }
 
 pub fn approve_memory(store: &Store, id: &str, keep_id: Option<i64>) -> Result<MemoryProposal> {
-    let proposal = persist::get_memory_proposal(store, id)?.ok_or_else(|| persist::missing("that memory proposal"))?;
-    if proposal.status != ProposalStatus::Pending {
-        bail!("that memory proposal is not waiting for a decision");
-    }
-    consolidate::apply(store, &proposal, keep_id)?;
-    persist::set_memory_proposal_status(store, id, ProposalStatus::Approved, crate::util::now_ts())?;
-    persist::get_memory_proposal(store, id)?.ok_or_else(|| persist::missing("that memory proposal"))
+    persist::decide_memory(store, id, persist::MemoryDecision::Approve(keep_id))
 }
 
 pub fn reject_memory(store: &Store, id: &str) -> Result<MemoryProposal> {
-    persist::set_memory_proposal_status(store, id, ProposalStatus::Rejected, crate::util::now_ts())?;
-    persist::get_memory_proposal(store, id)?.ok_or_else(|| persist::missing("that memory proposal"))
+    persist::decide_memory(store, id, persist::MemoryDecision::Reject)
 }
 
 pub fn approve_skill(store: &Store, cfg: &Config, id: &str) -> Result<SkillProposal> {
+    let lock = skills::lock_skill_writes(&cfg.home)?;
     let proposal = persist::get_skill_proposal(store, id)?.ok_or_else(|| persist::missing("that skill proposal"))?;
     if proposal.status != ProposalStatus::Pending {
         bail!("that skill proposal is not waiting for a decision");
@@ -243,11 +244,8 @@ pub fn approve_skill(store: &Store, cfg: &Config, id: &str) -> Result<SkillPropo
     if distill::loosens_policy(&proposal.body) {
         bail!("that skill proposal would loosen security policy");
     }
-    let prior = current_skill_text(cfg, &proposal.name);
-    skills::write_or_replace(cfg, &proposal.name, &proposal.body)?;
-    if let Err(err) = verify_skill_text(cfg, &proposal.name, &proposal.body) {
-        restore_skill(cfg, &proposal.name, prior.as_deref())?;
-        return Err(err);
+    if proposal.body.is_empty() {
+        bail!("cannot approve an empty skill");
     }
     let revision = SkillRevision {
         id: new_id(),
@@ -259,32 +257,43 @@ pub fn approve_skill(store: &Store, cfg: &Config, id: &str) -> Result<SkillPropo
         applied_at: crate::util::now_ts(),
         rolled_back_at: 0,
     };
-    if let Err(err) = persist::commit_applied_revision(store, &revision, id, crate::util::now_ts()) {
-        restore_skill(cfg, &proposal.name, prior.as_deref())?;
-        return Err(err);
-    }
+    change_skill(cfg, &lock, &proposal.name, &proposal.previous_body, &proposal.body, || {
+        persist::commit_applied_revision(store, &revision, id, revision.applied_at)
+    })?;
     persist::get_skill_proposal(store, id)?.ok_or_else(|| persist::missing("that skill proposal"))
 }
 
-fn current_skill_text(cfg: &Config, name: &str) -> Option<String> {
-    std::fs::read_to_string(cfg.skills_dir().join(format!("{name}.md"))).ok()
-}
-
-fn verify_skill_text(cfg: &Config, name: &str, expected: &str) -> Result<()> {
-    if current_skill_text(cfg, name).unwrap_or_default() != expected {
-        bail!("the skill file did not match the approved text");
+fn change_skill(
+    cfg: &Config,
+    lock: &crate::config::ConfigLock,
+    name: &str,
+    before: &str,
+    after: &str,
+    commit: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let dir = cfg.skills_dir();
+    let replace = |expected: &str, next: &str| -> Result<()> {
+        if skills::review_target(&dir, name)? != expected {
+            bail!("that skill changed after review");
+        }
+        if next.is_empty() {
+            if !skills::remove(&dir, name)? {
+                bail!("could not remove the reviewed skill");
+            }
+        } else {
+            skills::write_locked(cfg, name, next, lock)?;
+        }
+        if skills::review_target(&dir, name)? != next {
+            bail!("the skill file did not match the approved text");
+        }
+        Ok(())
+    };
+    replace(before, after)?;
+    if let Err(err) = commit() {
+        replace(after, before)?;
+        return Err(err);
     }
     Ok(())
-}
-
-fn restore_skill(cfg: &Config, name: &str, prior: Option<&str>) -> Result<()> {
-    match prior {
-        Some(body) if !body.trim().is_empty() => skills::write_or_replace(cfg, name, body),
-        _ => {
-            let _ = skills::remove(&cfg.skills_dir(), name)?;
-            Ok(())
-        }
-    }
 }
 
 pub fn reject_skill(store: &Store, id: &str) -> Result<SkillProposal> {
@@ -293,6 +302,7 @@ pub fn reject_skill(store: &Store, id: &str) -> Result<SkillProposal> {
 }
 
 pub fn rollback_revision(store: &Store, cfg: &Config, id: &str) -> Result<SkillRevision> {
+    let lock = skills::lock_skill_writes(&cfg.home)?;
     let revision = persist::get_revision(store, id)?.ok_or_else(|| persist::missing("that skill revision"))?;
     if revision.rolled_back_at != 0 {
         bail!("that skill revision is already rolled back");
@@ -302,20 +312,9 @@ pub fn rollback_revision(store: &Store, cfg: &Config, id: &str) -> Result<SkillR
             bail!("a newer revision of that skill is still applied");
         }
     }
-    if let Some(current) = current_skill_text(cfg, &revision.name) {
-        if current != revision.new_body {
-            bail!("that skill changed after this revision was applied");
-        }
-    } else if !revision.new_body.trim().is_empty() {
-        bail!("that skill is no longer on disk");
-    }
-    if revision.previous_body.trim().is_empty() {
-        skills::remove(&cfg.skills_dir(), &revision.name)?;
-    } else {
-        skills::write_or_replace(cfg, &revision.name, &revision.previous_body)?;
-    }
-    persist::mark_revision_rolled_back(store, id, crate::util::now_ts())?;
-    let _ = persist::set_skill_proposal_status(store, &revision.proposal_id, ProposalStatus::Applied, ProposalStatus::RolledBack, crate::util::now_ts());
+    change_skill(cfg, &lock, &revision.name, &revision.new_body, &revision.previous_body, || {
+        persist::mark_revision_rolled_back(store, id, crate::util::now_ts())
+    })?;
     persist::get_revision(store, id)?.ok_or_else(|| persist::missing("that skill revision"))
 }
 

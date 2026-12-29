@@ -184,13 +184,17 @@ fn read_v2(db: &rusqlite::Connection, id: &str) -> Result<Option<Parsed>> {
         out.model = s(&model, "id").into();
         out.vendor = s(&model, "providerID").into();
     }
-    let _ = revert;
+    let revert: Value = revert.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or_default();
+    let undone = s(&revert, "messageID");
     if !sqlite::has_table(db, "session_message") {
         return Ok(Some(out));
     }
-    let mut messages = db.prepare("SELECT type, data FROM session_message WHERE session_id = ?1 ORDER BY seq")?;
+    let mut messages = db.prepare("SELECT type, data, id FROM session_message WHERE session_id = ?1 ORDER BY seq")?;
     let mut rows = messages.query([id])?;
     while let Some(row) = rows.next()? {
+        if !undone.is_empty() && row.get::<_, String>(2)? == undone {
+            break;
+        }
         let (kind, data): (String, String) = (row.get(0)?, row.get(1)?);
         let Ok(data) = serde_json::from_str::<Value>(&data) else { continue };
         match kind.as_str() {
@@ -206,7 +210,7 @@ fn read_v2(db: &rusqlite::Connection, id: &str) -> Result<Option<Parsed>> {
                 for part in data["content"].as_array().into_iter().flatten() {
                     match s(part, "type") {
                         "text" => text.push(s(part, "text").trim().to_string()),
-                        "tool" if matches!(s(part, "name"), "write" | "edit" | "patch") => {
+                        "tool" if matches!(s(part, "name"), "write" | "edit" | "patch") && s(&part["state"], "status") == "completed" => {
                             let input = &part["state"]["input"];
                             let file = if s(input, "path").is_empty() { s(input, "filePath") } else { s(input, "path") };
                             if !file.is_empty() {

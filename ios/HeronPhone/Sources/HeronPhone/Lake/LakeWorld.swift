@@ -110,7 +110,7 @@ final class LakeWorld {
     private struct Drop { let node: SCNNode; var at = SIMD3<Float>(0, -9, 0), speed = SIMD3<Float>.zero }
     private var drops: [Drop] = []
     private var nextDrop = 0
-    private var later: [(at: Float, what: () -> Void)] = []
+    private var later: [(at: Float, water: Bool, what: () -> Void)] = []
     private let fish = LakeProps.fish()
     private var leap: (at: Float, x: Float, z: Float, way: Float)?
 
@@ -130,6 +130,10 @@ final class LakeWorld {
     var talker: String?
     /// Something touched the water, for the buzz in the hand.
     var onSplash: (() -> Void)?
+
+    var showsWaterEffects: Bool {
+        !fish.isHidden || rings.contains { $0.node.opacity > 0 } || drops.contains { !$0.node.isHidden }
+    }
 
     init(heron look: AgentLook, sky: LakeSky) {
         self.sky = sky
@@ -261,22 +265,29 @@ final class LakeWorld {
 
     /// Water scenes keep the lake. Every other ground is a dry floor, never the circular pool.
     private func applyGround() {
-        let water = stageGround.usesWater
+        let water = isLake
         waterPlane.isHidden = !water
         shadePlane.isHidden = !water
         dryPlane.isHidden = water
         (pool.isHidden, edge.isHidden) = (true, true)
-        fish.isHidden = !water
-        if !water {
-            for ring in rings { ring.node.opacity = 0 }
-            for drop in drops { drop.node.isHidden = true }
+        guard !water else { return }
+        fish.isHidden = true
+        leap = nil
+        later.removeAll { $0.water }
+        for i in rings.indices {
+            rings[i].node.opacity = 0
+            rings[i].age = rings[i].life
+        }
+        for i in drops.indices {
+            drops[i].node.isHidden = true
+            drops[i].at.y = -9
         }
     }
 
     private func placeHeron() {
         heron.root.simdScale = SIMD3(repeating: Self.heronSize)
         heron.onSplash = { [weak self] in
-            guard let self else { return }
+            guard let self, self.isLake else { return }
             self.splash(-0.6, 0.5, 30, 1.15)
             self.onSplash?()
         }
@@ -441,7 +452,7 @@ final class LakeWorld {
         // A tap pokes first and greets right after. The wave waits until the hop is seen.
         if let at = pokedAt[id], time - at < Self.hopSeen {
             pokedAt[id] = nil
-            later.append((at + Self.hopSeen, { [weak self] in self?.body(id).greet() }))
+            later.append((at: at + Self.hopSeen, water: false, what: { [weak self] in self?.body(id).greet() }))
         } else { body(id).greet() }
     }
     func celebrate(_ id: String) { if !still { body(id).celebrate() } }
@@ -608,13 +619,13 @@ final class LakeWorld {
     // MARK: Water
 
     private func ring(_ x: Float, _ z: Float, _ size: Float = 1, life: Float = 2.4) {
-        guard !still, let i = rings.indices.max(by: { rings[$0].age / rings[$0].life < rings[$1].age / rings[$1].life }) else { return }
+        guard isLake, !still, let i = rings.indices.max(by: { rings[$0].age / rings[$0].life < rings[$1].age / rings[$1].life }) else { return }
         rings[i].node.simdPosition = SIMD3(x, Self.water + 0.004, z)
         (rings[i].age, rings[i].life, rings[i].size) = (0, life, size)
     }
 
     private func splash(_ x: Float, _ z: Float, _ count: Int = 22, _ power: Float = 1) {
-        guard !still else { return }
+        guard isLake, !still else { return }
         for _ in 0..<count {
             let a = Float.random(in: 0..<(2 * .pi)), out = Float.random(in: 0.25...1) * power
             drops[nextDrop].at = SIMD3(x + cos(a) * 0.06, Self.water + 0.02, z + sin(a) * 0.06)
@@ -622,20 +633,24 @@ final class LakeWorld {
             drops[nextDrop].node.simdScale = SIMD3(repeating: Float.random(in: 0.5...1.6))
             nextDrop = (nextDrop + 1) % drops.count
         }
-        for i in 0..<3 { later.append((time + Float(i) * 0.17, { [weak self] in self?.ring(x, z, 1 + Float(i) * 0.3, life: 1.6) })) }
+        for i in 0..<3 {
+            later.append((at: time + Float(i) * 0.17, water: true, what: { [weak self] in
+                self?.ring(x, z, 1 + Float(i) * 0.3, life: 1.6)
+            }))
+        }
     }
 
     private func sprinkle(_ at: SIMD2<Float>) {
-        guard isLake || at == .zero else { return }
+        guard isLake else { return }
         ring(at.x, at.y, 1.9, life: 1.6)
         for side: Float in [-0.8, 0.8] { splash(at.x + side, at.y + 0.7, 9, 0.7) }
     }
 
     private func jump(_ at: SIMD2<Float>? = nil) {
-        guard !still, leap == nil else { return }
+        guard isLake, !still, leap == nil else { return }
         let way: Float = Bool.random() ? 1 : -1
-        let x = at.map { $0.x - way * 0.35 } ?? -way * (isLake ? 0.1 : 0.35) + Float.random(in: isLake ? -0.6...0.6 : -0.15...0.15)
-        let z = at?.y ?? (isLake ? Float.random(in: -4.6 ... -1.6) : 0.8)
+        let x = at.map { $0.x - way * 0.35 } ?? -way * 0.1 + Float.random(in: -0.6...0.6)
+        let z = at?.y ?? Float.random(in: -4.6 ... -1.6)
         leap = (time, x, z, way)
         splash(x, z, 6, 0.45)
     }
@@ -654,7 +669,7 @@ final class LakeWorld {
         moveCharacters(dt, clock)
         boats.step(dt, time: time, water: Self.water, still: still)
         moveProps()
-        if !still {
+        if !still, isLake {
             moveWater(dt)
             moveFish(dt)
         }

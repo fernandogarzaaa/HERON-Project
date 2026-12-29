@@ -75,6 +75,9 @@ public struct CoreEvent: Sendable, Equatable {
         case teamTasks
         /// The owner changed, pinned or deleted an artifact in some window or on a phone.
         case artifactChanged
+        /// The main bot's name or the list of agents changed.
+        case officeChanged
+        case unrestrictedChanged
         /// Travel, Dress-Up finish, or feeding changed on this computer or a paired phone.
         case visitChanged
         /// One pass of a persistent run's verify loop.

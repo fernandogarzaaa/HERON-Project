@@ -4,21 +4,22 @@ import SwiftUI
 /// Take Heron to a Mobile Office room or an outdoor floor. The lake stays one tap away.
 struct TravelPanel: View {
     let visit: VisitPlace
+    let chosen: VisitPlace
+    let retry: VisitPlace?
+    let localOnly: Bool
     let show: (VisitPlace) -> Void
     let keep: (VisitPlace) -> Void
     var most: CGFloat = 420
-    @State private var chosen: VisitPlace
-
-    init(visit: VisitPlace, show: @escaping (VisitPlace) -> Void, keep: @escaping (VisitPlace) -> Void, most: CGFloat = 420) {
-        (self.visit, self.show, self.keep, self.most) = (visit, show, keep, most)
-        _chosen = State(initialValue: visit)
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
                     PanelHead("Take it somewhere", chosen.title)
+                    if let retry {
+                        Text("Your computer hasn't confirmed \(retry.title).").font(.footnote)
+                        if retry != chosen { Button("Show \(retry.title)") { go(retry) } }
+                    } else if localOnly { Text("Travel stays on this phone.").font(.footnote) }
                     title("Lake")
                     PanelRow {
                         tile("Lake", on: chosen.kind == .lake, width: 84) { go(.lake) } picture: {
@@ -52,7 +53,7 @@ struct TravelPanel: View {
             .scrollBounceBehavior(.basedOnSize)
             SideBySide {
                 Button("Put back") { go(visit) }.buttonStyle(WideButton(quiet: true)).disabled(chosen == visit)
-                Button("Stay here") { keep(chosen) }.buttonStyle(WideButton())
+                Button(chosen == retry ? "Try again" : "Stay here") { keep(chosen) }.buttonStyle(WideButton())
             }
             .padding(.horizontal, 16)
             .padding(.top, 6)
@@ -69,7 +70,6 @@ struct TravelPanel: View {
 
     private func go(_ next: VisitPlace) {
         guard next != chosen else { return }
-        chosen = next
         show(next)
     }
 

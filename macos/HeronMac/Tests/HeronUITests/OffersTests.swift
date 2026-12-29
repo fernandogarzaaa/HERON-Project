@@ -28,18 +28,42 @@ final class OffersTests: XCTestCase {
         return (model, client)
     }
 
+    func testForgetRefreshesTheInboxEvenAfterVisitsExpire() async {
+        let (model, client) = await makeModel([card(7), card(8)])
+        await model.watch.load()
+        XCTAssertEqual(model.watch.settings?.held, 0)
+        XCTAssertEqual(model.inbox.suggestions.map(\.id), [7, 8])
+
+        // The core returns only unrelated offers once it has cleared the old activity.
+        client.seedOffers([card(8)], settings: ProactivitySettings())
+        await model.watch.forget()
+        XCTAssertEqual(model.inbox.suggestions.map(\.id), [8])
+    }
+
+    func testOldActivitySourcesAreIgnoredWithoutLosingOtherChoices() async throws {
+        let old = try CoreWire.proactivity(Data(#"{"proactive":"suggest","sources":["activity","mail","routine","code"]}"#.utf8))
+        XCTAssertEqual(old.sources, [.mail, .code])
+        let (model, client) = await makeModel([], settings: old)
+        await model.offers.setOn(false)
+        await model.offers.setOn(true)
+        let saved = try await client.proactivity()
+        XCTAssertEqual(saved.sources, [.mail, .code])
+        let onlyOld = try CoreWire.proactivity(Data(#"{"proactive":"suggest","sources":["activity","routine"]}"#.utf8))
+        XCTAssertFalse(onlyOld.isOn)
+    }
+
     func testOffersAreOffUntilTurnedOnAndRememberTheirSources() async {
         let (model, _) = await makeModel([])
         XCTAssertFalse(model.offers.isOn)
         XCTAssertNil(model.offers.statusLine)
         await model.offers.setOn(true)
-        XCTAssertEqual(model.offers.settings?.sources, OfferSource.allCases)
+        XCTAssertEqual(model.offers.settings?.sources, [.mail, .calendar, .tasks, .code, .sessions])
         await model.offers.set(.mail, false)
-        XCTAssertEqual(model.offers.settings?.sources, [.calendar, .tasks, .code, .sessions, .activity])
+        XCTAssertEqual(model.offers.settings?.sources, [.calendar, .tasks, .code, .sessions])
         await model.offers.setOn(false)
         XCTAssertFalse(model.offers.isOn)
         await model.offers.setOn(true)
-        XCTAssertEqual(model.offers.settings?.sources, [.calendar, .tasks, .code, .sessions, .activity], "the owner's choice comes back")
+        XCTAssertEqual(model.offers.settings?.sources, [.calendar, .tasks, .code, .sessions], "the owner's choice comes back")
     }
 
     func testUnfinishedSessionsPointToTheirSwitchUntilItIsOn() async {

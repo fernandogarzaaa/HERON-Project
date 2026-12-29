@@ -1,3 +1,4 @@
+import Foundation
 import HeronCore
 
 /// The spending limits as the owner types them, in Settings › Usage.
@@ -54,12 +55,22 @@ struct SpendingDraft: Equatable {
 
     /// Empty is no limit. "1,000" is a thousand and "4,50" is four and a half: both ways of writing an amount are common.
     private static func amount(_ typed: String) throws -> Double? {
-        var text = typed.filter { !$0.isWhitespace }
-        if text.hasPrefix("$") { text.removeFirst() }
+        var text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { return nil }
+        if text.hasPrefix("$") {
+            text.removeFirst()
+            text = text.trimmingCharacters(in: .whitespaces)
+        }
+        if text.contains(where: \.isWhitespace) {
+            guard text.wholeMatch(of: #/[1-9][0-9]{0,2}(\p{Zs}[0-9]{3})+([.,][0-9]+)?/#) != nil else {
+                throw Problem.notAnAmount
+            }
+            text.removeAll(where: \.isWhitespace)
+        }
         let thousands = text.wholeMatch(of: #/[1-9][0-9]{0,2}(,[0-9]{3})+(\.[0-9]+)?/#) != nil
         text = text.replacing(",", with: thousands ? "" : ".")
-        if text.isEmpty { return nil }
-        guard text.allSatisfy({ $0.isASCII && $0.isNumber || $0 == "." }), let amount = Double(text) else { throw Problem.notAnAmount }
+        guard text.allSatisfy({ $0.isASCII && $0.isNumber || $0 == "." }),
+              let amount = Double(text), amount.isFinite else { throw Problem.notAnAmount }
         return amount
     }
 }

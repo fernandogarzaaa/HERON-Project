@@ -66,6 +66,41 @@ final class JobsTests: XCTestCase {
 
     private func fresh() -> UserDefaults { UserDefaults(suiteName: "heron-tests-\(UUID().uuidString)")! }
 
+    func testReadOnlyJobsCanBeReadWithoutAskingForAnAction() async throws {
+        let model = await demo(fresh())
+        let ordinary = try XCTUnwrap(model.jobs)
+        let job = try XCTUnwrap(ordinary.next.first)
+        var snapshot = try Wire.decode(Jobs.self, Data(#"{"paused":false,"read_only":true,"now":[],"jobs":[]}"#.utf8))
+        snapshot.jobs = ordinary.jobs
+        model.jobs = snapshot
+        await model.turn(job, on: false)
+        XCTAssertEqual(model.jobs, snapshot)
+        var asks = 0
+        let ran = await model.run(job) {
+            asks += 1
+            return true
+        }
+        XCTAssertFalse(ran)
+        XCTAssertEqual(asks, 0)
+        XCTAssertEqual(model.jobs, snapshot)
+        await model.loadJobs()
+        XCTAssertEqual(model.jobs?.next.first?.id, job.id)
+    }
+
+    func testReadOnlyQuietHoursRemainVisibleAfterAnAttemptedChange() async throws {
+        let model = await demo(fresh())
+        let saved = try Wire.decode(QuietHours.self, Data(#"{"from":"22:30","to":"07:00","read_only":true}"#.utf8))
+        model.quietHours = saved
+        let cleared = await model.setQuiet(nil)
+        let changed = await model.setQuiet(.usual)
+        XCTAssertFalse(cleared)
+        XCTAssertFalse(changed)
+        XCTAssertEqual(model.quietHours, saved)
+        await model.loadQuietHours()
+        XCTAssertEqual(model.quietHours?.from, saved.from)
+        XCTAssertEqual(model.quietHours?.to, saved.to)
+    }
+
     func testAJobIsPausedAndRunOnlyWhenTheOwnerSaysSo() async throws {
         let model = await demo(fresh())
         let job = try XCTUnwrap(model.jobs?.next.first)

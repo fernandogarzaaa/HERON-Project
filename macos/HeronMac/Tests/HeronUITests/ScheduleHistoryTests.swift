@@ -81,7 +81,9 @@ final class ScheduleHistoryTests: XCTestCase {
         XCTAssertFalse(model.activity.isEmpty)
         let sched = try XCTUnwrap(model.activity.visibleRuns.first { $0.id == "s-sched" })
         XCTAssertEqual(ActivityStore.runTitle(sched), "Morning briefing")
-        XCTAssertEqual(ActivityStore.runKind(sched), "Scheduled")
+        XCTAssertEqual(ActivityStore.runKind(sched, agentName: "Pip"), "Scheduled")
+        let started = try XCTUnwrap(model.activity.visibleRuns.first { $0.id == "s-self" })
+        XCTAssertEqual(ActivityStore.runKind(started, agentName: "Pip"), "Started by Pip")
 
         await model.openConversation("s-sched")
         XCTAssertEqual(model.selection, .chat)

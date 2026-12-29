@@ -15,10 +15,10 @@ struct JobsView: View {
 
     var body: some View {
         ScreenScaffold(loading: store.loadState.isLoading, failure: store.loadState.failureText, isEmpty: store.jobs == nil,
-                       empty: EmptyStateView(title: "Jobs", text: "Heron's list of jobs did not load.")) {
+                       empty: EmptyStateView(title: "Jobs", text: "The list of jobs did not load.")) {
             VStack(alignment: .leading, spacing: Spacing.s5) {
                 HStack(alignment: .top, spacing: Spacing.s3) {
-                    Text("A job is a list of steps Heron follows for you. Read the steps, fill in what is yours, and start.")
+                    Text("A job is a list of steps \(model.agentName) follows for you. Read the steps, fill in what is yours, and start.")
                         .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: Spacing.s2)
                     Button("Open a file…") { choosesFile = true }.buttonStyle(HButtonStyle(.secondary)).disabled(store.isBusy)
@@ -31,13 +31,14 @@ struct JobsView: View {
                 if let jobs = store.jobs {
                     if !jobs.files.isEmpty { section("From someone else", jobs.files) }
                     section("Ready to use", jobs.ready)
+                    let shownTitle = "Tasks you showed \(model.agentName)"
                     if jobs.shown.isEmpty {
                         VStack(alignment: .leading, spacing: Spacing.s2) {
-                            SectionLabel("Tasks you showed Heron")
-                            Text("Show Heron a task once, and it appears here.").font(HeronFont.callout).foregroundStyle(theme.ink2)
+                            SectionLabel(shownTitle)
+                            Text("Show \(model.agentName) a task once, and it appears here.").font(HeronFont.callout).foregroundStyle(theme.ink2)
                         }
                     } else {
-                        section("Tasks you showed Heron", jobs.shown)
+                        section(shownTitle, jobs.shown)
                     }
                 }
             }
@@ -179,7 +180,7 @@ private struct StartJobSheet: View {
             ForEach(row.job.inputs) { input in
                 VStack(alignment: .leading, spacing: Spacing.s1) {
                     Text(verbatim: input.name.prefix(1).uppercased() + input.name.dropFirst()).foregroundStyle(theme.ink)
-                    TextField(input.changes ? "Leave empty to let Heron find it or ask" : "", text: value(input)).textFieldStyle(.roundedBorder).accessibilityLabel(input.name)
+                    TextField(input.changes ? "Leave empty to let \(row.bot?.name ?? model.agentName) find it or ask" : "", text: value(input)).textFieldStyle(.roundedBorder).accessibilityLabel(input.name)
                 }
             }
         } buttons: {

@@ -631,7 +631,7 @@ def load_existing(summary_path, header):
             old = json.load(handle)
     except (OSError, ValueError):
         return {}
-    for key in ("schema", "provider", "topology", "mode", "driver", "build", "cli_version", "binary_sha256"):
+    for key in ("schema", "provider", "topology", "mode", "driver", "build", "cli_version", "binary_sha256", "axiom", "tasks_sha256"):
         if old.get(key) != header.get(key):
             raise UsageError("--resume: the summary in %s was made with %s=%r, not %r"
                              % (summary_path, key, old.get(key), header.get(key)))
@@ -669,7 +669,8 @@ def main(argv):
     header = {"schema": SCHEMA, "heron_commit": git_commit(), "provider": opts.provider,
               "cli_version": "" if opts.provider == "demo" else cli_version(opts.provider),
               "topology": opts.topology, "mode": "ask", "driver": opts.driver, "build": opts.build,
-              "runs_per_task": opts.runs}
+              "runs_per_task": opts.runs, "axiom": opts.axiom,
+              "tasks_sha256": hashlib.sha256(json.dumps(all_tasks, sort_keys=True).encode()).hexdigest()}
     binary = opts.heron_bin
     build_error = None
     if binary is None:

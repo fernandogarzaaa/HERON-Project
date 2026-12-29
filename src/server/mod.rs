@@ -7,6 +7,7 @@ mod calls;
 mod team;
 mod looks;
 mod office;
+mod practice;
 mod opinions;
 mod auth;
 mod chat;
@@ -38,6 +39,7 @@ mod show;
 mod schedules;
 mod agents;
 mod oauth;
+mod cloud;
 mod observe;
 mod connectors;
 mod channels;
@@ -110,6 +112,7 @@ pub struct ServerState {
     oauth_transition: tokio::sync::Mutex<()>,
     /// How the provider is reached: the network, or a test's fake.
     oauth_http: crate::oauth::ProviderHttp,
+    cloud: Mutex<Option<cloud::Session>>,
     /// Runs in progress, by conversation, with their run id: a run that is finishing can never
     /// clear the entry of the one that followed it. Only `POST /api/cancel` aborts a run.
     running: Mutex<HashMap<String, (String, tokio::task::JoinHandle<()>)>>,
@@ -141,7 +144,7 @@ impl ServerState {
         if let Err(e) = app.store.hold_all_waiting() {
             eprintln!("could not hold the waiting messages: {e:#}");
         }
-        Arc::new(ServerState { app, token, loopback_only, listens_on: Default::default(), hooks_running: Default::default(), approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default(), spoken: Default::default(), pieces: Default::default(), forgotten: Default::default(), installs: crate::install::Installs::real(), voice_packs: Default::default(), studio: Default::default(), logins: Default::default(), skill_checks: Default::default(), opinions: Default::default(), shared: Default::default(), phones: Default::default() })
+        Arc::new(ServerState { app, token, loopback_only, listens_on: Default::default(), hooks_running: Default::default(), approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, cloud: Default::default(), running: Default::default(), spoken: Default::default(), pieces: Default::default(), forgotten: Default::default(), installs: crate::install::Installs::real(), voice_packs: Default::default(), studio: Default::default(), logins: Default::default(), skill_checks: Default::default(), opinions: Default::default(), shared: Default::default(), phones: Default::default() })
     }
 
     /// The run is over: clear its entry. False when a cancel got there first, in which case the
@@ -233,6 +236,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(chat::routes())
         .merge(copies::routes())
         .merge(files::routes())
+        .route("/files/cloud", post(cloud::handle))
         .merge(artifacts::routes())
         .merge(move_backup::routes())
         .merge(computers::routes())
@@ -249,6 +253,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(looks::routes())
         .merge(visit::routes())
         .merge(office::routes())
+        .merge(practice::routes())
         .merge(schedules::routes())
         .merge(recap::routes())
         .merge(if crate::webhook::offered() { schedules::hook_routes() } else { Router::new() })
@@ -283,6 +288,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         // OAuth provider redirects cannot carry Heron\'s API bearer token; the callback is
         // authenticated by an unguessable, single-use state and a loopback Host check.
         .route("/oauth/callback/connector", get(apps_api::callback))
+        .route("/oauth/callback/files/{provider}", get(cloud::callback))
         .route("/oauth/callback/{provider}", get(oauth::oauth_callback))
         .merge(if crate::webhook::offered() { Router::new().route("/hooks/{name}", post(schedules::trigger_hook)) } else { Router::new() })
         .nest("/api", api)

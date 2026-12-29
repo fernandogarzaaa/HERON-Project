@@ -185,6 +185,32 @@ final class DebuggerWireTests: XCTestCase {
         XCTAssertNil(replay.steps[1].latencyMs)
     }
 
+    func testEvalCoverageAndTimingSurviveTheWire() throws {
+        let replay = try DebuggerWire.evalReplay(Data(#"""
+        {"id":"e","replayed":true,"results":[
+          {"item_id":"unknown","passed":false,"scores":[],"latency_ms":0,"latency_recorded":false,"error":"No measurement"},
+          {"item_id":"instant","passed":true,"scores":[],"latency_ms":0,"latency_recorded":true,"error":null}
+        ]}
+        """#.utf8))
+        XCTAssertEqual(replay.results.map(\.latencyText), ["Time unavailable", "0 ms"])
+        let rows = try JSONSerialization.jsonObject(with: JSONEncoder().encode(replay.results)) as? [[String: Any]]
+        XCTAssertEqual(rows?.first?["latency_recorded"] as? Bool, false)
+        XCTAssertEqual(rows?.last?["latency_recorded"] as? Bool, true)
+        let diff = try DebuggerWire.evalDiff(Data(#"""
+        {"baseline_id":"prev","candidate_id":"next","regressions":[],"improvements":[],"unchanged":1,
+         "baseline_only":["a"],"candidate_only":["b"],"unscored":["c"]}
+        """#.utf8))
+        XCTAssertEqual(diff.coverageNotes, [
+            "1 only in baseline · a",
+            "1 only in candidate · b",
+            "1 without both verdicts · c"
+        ])
+        let result = try JSONSerialization.jsonObject(with: JSONEncoder().encode(diff)) as? [String: Any]
+        XCTAssertEqual(result?["baseline_only"] as? [String], ["a"])
+        XCTAssertEqual(result?["candidate_only"] as? [String], ["b"])
+        XCTAssertEqual(result?["unscored"] as? [String], ["c"])
+    }
+
     func testEvalSummaryRunAndDiffDecodeLiveRustShape() throws {
         let listed = try DebuggerWire.evals(Data("""
         {"evals":[{"id":"eval-1","name":"base","started":10,"ended":11,"passed":1,"failed":0,"errors":0,"items":1}]}
@@ -198,6 +224,7 @@ final class DebuggerWireTests: XCTestCase {
                      "latency_ms":4,"error":null}]}
         """.utf8))
         XCTAssertEqual(run.results[0].itemId, "a")
+        XCTAssertEqual(run.results[0].latencyText, "4 ms")
         XCTAssertEqual(run.results[0].scores[0].name, "exact_match")
         XCTAssertNil(run.results[0].error)
 
@@ -208,6 +235,7 @@ final class DebuggerWireTests: XCTestCase {
         """.utf8))
         XCTAssertEqual(diff.baselineId, "eval-1")
         XCTAssertEqual(diff.candidateId, "eval-2")
+        XCTAssertEqual(diff.coverageNotes, ["This comparison has no coverage details."])
         XCTAssertEqual(diff.regressions[0].itemId, "a")
         XCTAssertTrue(diff.regressions[0].baselinePassed)
         XCTAssertFalse(diff.regressions[0].candidatePassed)

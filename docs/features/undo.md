@@ -2,13 +2,15 @@
 
 Activity › Changes lists everything Heron changed, by day and by job, with **Undo** on what can be taken back. `heron changes` shows the same list in Terminal, and `heron changes --undo <number>` takes one back.
 
+AI use runs on your own provider account. No credits are included.
+
 ## What can be taken back
 
 | Change | Undo |
 |---|---|
 | Files Heron created or edited with its file tools, documents and slides | Puts back the version from just before |
 | Tasks and reminders added, edited, finished or deleted | Puts the earlier one back. A reminder whose time has passed does not run late |
-| Memories Heron added or reworded | Removes the new one, or restores the old wording |
+| A new memory | Removes it and brings back any entries it replaced |
 | Skills, Heron's character, meeting notes | Puts the earlier text back |
 
 ## What can't, and says so on its row
@@ -16,7 +18,8 @@ Activity › Changes lists everything Heron changed, by day and by job, with **U
 - Anything sent or posted: email, messages, calendar invitations, changes in connected apps.
 - Commands. Heron can't know everything a command did.
 - What Heron did on a website or in another app.
-- A memory you or Heron deleted. Heron keeps no copy of a forgotten memory, on purpose.
+- A memory updated in place. To correct it, open Memories and choose **Edit**.
+- A forgotten memory. The Mac offers a separate **Undo** in Memories for five seconds after you choose **Forget**. If the core restarted, it can save the fact again but cannot recover the original dates and history.
 - Changes brought in from a project copy. Use git in that project.
 - Anything older than 30 days.
 

@@ -54,6 +54,7 @@ public final class WorkStore {
             case .session(let id): read = try await client.workSettings(.session(id))
             case .new(let agent):
                 read = try await client.workSettings(.agent(agent))
+                if let auto = read.sessionAuto { read.harnesses.append(auto) }
                 read.agentHarness = read.harness
                 read.agentCheck = read.check
                 read.harness = chosen?.harness

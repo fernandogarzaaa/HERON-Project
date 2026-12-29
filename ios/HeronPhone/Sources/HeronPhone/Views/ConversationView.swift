@@ -1,10 +1,31 @@
+import Foundation
+import Observation
+
+@MainActor @Observable
+final class PhoneDrafts {
+    enum Target: Hashable { case agent(String), team(String), conversation(String?) }
+    private var text: [Target: String] = [:]
+
+    subscript(_ target: Target) -> String {
+        get { text[target] ?? "" }
+        set { text[target] = newValue.isEmpty ? nil : newValue }
+    }
+
+    func send(in session: String?, model: PhoneModel, selection: UUID) async {
+        guard selection == model.visitSelection, session == model.openID, model.sending == nil else { return }
+        let target = Target.conversation(session), words = self[target]
+        self[target] = ""
+        if await !model.send(words), selection == model.visitSelection, self[target].isEmpty { self[target] = words }
+    }
+}
+
 #if os(iOS)
 import SwiftUI
 
 /// One conversation, to read along and to go on with it. Opens over the lake.
 struct ConversationView: View {
     let model: PhoneModel
-    @State private var words = ""
+    @Bindable var drafts: PhoneDrafts
     @FocusState private var typing: Bool
     @Environment(\.dismiss) private var dismiss
 
@@ -33,10 +54,11 @@ struct ConversationView: View {
             .background(Look.window)
             .foregroundStyle(Look.ink)
             .safeAreaInset(edge: .bottom, spacing: 0) { composer }
-            .navigationTitle(model.transcript.map { PageWish.short($0.title) }.flatMap { $0.isEmpty ? nil : $0 } ?? "Conversation").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(model.transcript.map { PageWish.short($0.title) }.flatMap { $0.isEmpty ? nil : $0 } ?? (model.openID == nil ? "Ask \(model.mainName)" : "Conversation")).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         .modifier(Around(model: model))
+        .onAppear { typing = model.openID == nil }
     }
 
     private var talk: some View {
@@ -90,10 +112,11 @@ struct ConversationView: View {
 
     /// What one bot said in a team's chat, with its face and name.
     private func theirs(_ post: TeamChat.Post) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Face(look: team?.members.first { $0.name == post.name }?.look ?? model.look(of: "heron"), size: 32)
+        let speaker = post.speaker(in: team?.members ?? [], mainName: model.mainName)
+        return HStack(alignment: .top, spacing: 12) {
+            Face(look: speaker.look ?? model.look(of: "heron"), size: 32)
             VStack(alignment: .leading, spacing: 4) {
-                Text(post.name).font(.subheadline.weight(.semibold)) + Text(post.about.isEmpty ? "" : "  \(post.about)").font(.footnote).foregroundStyle(Look.ink2)
+                Text(speaker.name).font(.subheadline.weight(.semibold)) + Text(post.about.isEmpty ? "" : "  \(post.about)").font(.footnote).foregroundStyle(Look.ink2)
                 ReplyText(text: post.text)
             }
             .padding(.top, 4)
@@ -101,9 +124,12 @@ struct ConversationView: View {
     }
 
     private var composer: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            TextField(team.map { "Write to \($0.names)" } ?? "Write here", text: $words, axis: .vertical)
+        let session = model.openID, selection = model.visitSelection
+        let target = PhoneDrafts.Target.conversation(session), words = drafts[target]
+        return HStack(alignment: .bottom, spacing: 10) {
+            TextField(team.map { "Write to \($0.names)" } ?? "Write here", text: $drafts[target], axis: .vertical)
                 .lineLimit(1...6).focused($typing)
+                .disabled(session == nil && model.sending != nil)
                 .padding(.horizontal, 16).padding(.vertical, 12)
                 .background(Look.window, in: .rect(cornerRadius: 23))
                 .overlay { RoundedRectangle(cornerRadius: 23).stroke(Look.hairline) }
@@ -112,7 +138,10 @@ struct ConversationView: View {
             }
             // A team reads along while it works.
             if !working || model.sending != nil || (team != nil && !words.isEmpty) {
-                round("arrow.up", "Send", action: send).disabled(words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.status != .awake || model.sending != nil)
+                round("arrow.up", "Send") {
+                    Task { await drafts.send(in: session, model: model, selection: selection) }
+                }
+                .disabled(words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.status != .awake || model.sending != nil)
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
@@ -124,15 +153,6 @@ struct ConversationView: View {
             Image(systemName: symbol).font(.body.weight(.bold)).foregroundStyle(Look.onAccent).frame(width: 46, height: 46).background(Look.accent, in: .circle)
         }
         .accessibilityLabel(label)
-    }
-
-    private func send() {
-        let text = words
-        words = ""
-        Task {
-            // Words that did not go out come back, unless something new was typed.
-            if await !model.send(text), words.isEmpty { words = text }
-        }
     }
 }
 

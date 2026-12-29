@@ -1,5 +1,7 @@
 # Watching web pages
 
+AI use runs on your own provider account. No credits are included.
+
 Heron can keep an eye on a web page and act when something happens on it: tell you, or do a job you
 set in advance. Ask in a message, for example "tell me when https://shop.example/lamp drops below $50",
 or open **Schedules** in the Mac app and press **Watch a page…** (in the browser app, **Reminders** and
@@ -37,6 +39,10 @@ now** at the watch runs the job anyway. **Run now** on a paired iPhone looks at 
 does at the computer.
 
 If Heron itself wants to watch an address you did not give it, it asks first.
+
+A one-time watch records the change and switches off together. If a manual
+check cannot be saved, the job does not start. Check your Inbox and try again.
+A failed write to the run counter no longer looks like a daily limit.
 
 ## Limits
 

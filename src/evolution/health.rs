@@ -81,7 +81,24 @@ pub fn live_report(store: &Store) -> HealthReport {
 pub enum BootOutcome {
     Healthy,
     RolledBack { reason: String },
+    /// The health check or database restore failed, and this build is still the one running.
+    StayedOnCurrent { reason: String },
 }
+
+/// A boot step that could not finish. `stayed_on_current` is true when the previous bundle was not put back.
+#[derive(Debug)]
+struct BootFailure {
+    stayed_on_current: bool,
+    message: String,
+}
+
+impl std::fmt::Display for BootFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for BootFailure {}
 
 pub fn write_sentinel(path: &Path, pending: &PendingUpgrade) -> Result<()> {
     if let Some(parent) = path.parent() {
@@ -168,47 +185,76 @@ pub fn reconcile(paths: &EvolutionPaths, store: &Store, probe: &dyn HealthProbe,
 fn rollback(paths: &EvolutionPaths, store: &Store, pending: &PendingUpgrade, reason: &str) -> Result<BootOutcome> {
     let known = std::path::PathBuf::from(&pending.known_good);
     let current = std::path::PathBuf::from(&pending.previous_bundle);
-    if known.exists() && !pending.restored {
-        super::apply::restore_known_good(&known, &current)?;
-    }
+    let bundle_restored = if pending.restored {
+        true
+    } else if known.exists() {
+        super::apply::restore_known_good(&known, &current).map_err(|err| BootFailure { stayed_on_current: true, message: format!("{err:#}") })?;
+        true
+    } else {
+        false
+    };
     let db_note = restore_db_for_previous(paths, pending);
     let reason = match &db_note {
         Ok(Some(note)) => format!("{reason}. {note}"),
         Ok(None) => reason.to_string(),
         Err(err) => format!("{reason}. {err:#}"),
     };
+    let status = if bundle_restored { CandidateStatus::RolledBack } else { CandidateStatus::Failed };
     if persist::get_candidate(store, &pending.candidate_id)?.is_some() {
-        persist::set_status(store, &pending.candidate_id, CandidateStatus::RolledBack, &reason, None)?;
-        if let Some(candidate) = persist::get_candidate(store, &pending.candidate_id)? {
-            let _ = persist::remember_rollback(store, &candidate, &reason);
+        persist::set_status(store, &pending.candidate_id, status, &reason, None)?;
+        if bundle_restored {
+            if let Some(candidate) = persist::get_candidate(store, &pending.candidate_id)? {
+                let _ = persist::remember_rollback(store, &candidate, &reason);
+            }
         }
     }
-    persist::add_event(store, &ProgressEvent { candidate_id: pending.candidate_id.clone(), ts: crate::util::now_ts(), kind: "rolled_back".into(), message: reason.clone() })?;
+    let kind = if bundle_restored { "rolled_back" } else { "health_failed" };
+    persist::add_event(store, &ProgressEvent { candidate_id: pending.candidate_id.clone(), ts: crate::util::now_ts(), kind: kind.into(), message: reason.clone() })?;
     if db_still_ahead(paths, pending) {
         let mut kept = pending.clone();
-        kept.restored = true;
+        kept.restored = bundle_restored;
         write_sentinel(&paths.sentinel(), &kept)?;
-    } else {
+    } else if db_note.is_ok() {
         let _ = std::fs::remove_file(paths.sentinel());
     }
-    db_note?;
-    Ok(BootOutcome::RolledBack { reason })
+    if let Err(err) = db_note {
+        return Err(BootFailure { stayed_on_current: !bundle_restored, message: format!("{err:#}") }.into());
+    }
+    if bundle_restored {
+        Ok(BootOutcome::RolledBack { reason })
+    } else {
+        Ok(BootOutcome::StayedOnCurrent { reason })
+    }
+}
+
+fn stayed_on_current(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<BootFailure>().map(|failure| failure.stayed_on_current).unwrap_or(true)
 }
 
 pub fn reconcile_on_boot(store: &Store, cfg: &crate::config::Config) -> Result<Option<BootOutcome>> {
     let paths = EvolutionPaths::from_config(cfg);
     match reconcile(&paths, store, &LiveProbe, crate::util::now_ts()) {
         Ok(outcome) => {
-            if let Some(BootOutcome::RolledBack { reason }) = &outcome {
-                if cfg.evolution.driver == "macos" {
-                    let _ = store.add_inbox("Heron went back to the version before", &format!("The rebuilt Heron did not start well ({reason}), so the version before is in place again. Quit Heron and open it again to start it."));
+            if cfg.evolution.driver == "macos" {
+                match &outcome {
+                    Some(BootOutcome::RolledBack { reason }) => {
+                        let _ = store.add_inbox("Heron went back to the version before", &format!("The rebuilt Heron did not start well ({reason}), so the version before is in place again. Quit Heron and open it again to start it."));
+                    }
+                    Some(BootOutcome::StayedOnCurrent { reason }) => {
+                        let _ = store.add_inbox("Heron is still running this build", &format!("The rebuilt Heron did not start well ({reason}). This build is still in place."));
+                    }
+                    Some(BootOutcome::Healthy) | None => {}
                 }
             }
             Ok(outcome)
         }
         Err(err) => {
             if cfg.evolution.driver == "macos" {
-                let _ = store.add_inbox("Heron went back to the version before", &format!("The rebuilt Heron did not start well, so the version before is in place again. {err:#}"));
+                if stayed_on_current(&err) {
+                    let _ = store.add_inbox("Heron is still running this build", &format!("The rebuilt Heron did not start well, and this build is still in place. {err:#}"));
+                } else {
+                    let _ = store.add_inbox("Heron went back to the version before", &format!("The rebuilt Heron did not start well, so the version before is in place again. {err:#}"));
+                }
             }
             Err(err)
         }
@@ -531,9 +577,85 @@ mod tests {
         assert!(text.contains("heron restore "), "{text}");
         assert!(text.contains(&backups.display().to_string()), "{text}");
         let inbox = store.inbox(false, 10).unwrap();
-        assert!(inbox.iter().any(|item| item.body.contains("heron restore ") && item.body.contains(&backups.display().to_string())), "{inbox:?}");
+        assert!(inbox.iter().any(|item| item.title.contains("went back") && item.body.contains("heron restore ") && item.body.contains(&backups.display().to_string())), "{inbox:?}");
+        assert_eq!(std::fs::read(paths.bundle.join("marker")).unwrap(), b"good");
         assert_eq!(crate::store::peek_user_version(&db).unwrap(), Some(n + 1), "the newer database was left in place");
         assert!(paths.sentinel().exists(), "the next start of the version before can try again");
+    }
+
+    #[test]
+    fn a_failed_restore_on_the_current_build_does_not_claim_a_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        std::fs::create_dir_all(&paths.bundle).unwrap();
+        std::fs::write(paths.bundle.join("marker"), b"current").unwrap();
+        let db = file_db(&paths.home);
+        let n = crate::store::SCHEMA_VERSION;
+        drop(Store::open(&db).unwrap());
+        bump_user_version(&db, n + 1);
+        let backups = crate::store::backup_dir(&db);
+
+        let mut pending = pending(&paths);
+        pending.boot_attempted = true;
+        pending.previous_schema_version = n;
+        write_sentinel(&paths.sentinel(), &pending).unwrap();
+
+        let store = Store::in_memory().unwrap();
+        let mut cfg = crate::config::Config { home: paths.home.clone(), ..Default::default() };
+        cfg.evolution.driver = "macos".into();
+        cfg.evolution.bundle_path = paths.bundle.display().to_string();
+        cfg.evolution.repo_path = paths.repo.display().to_string();
+        let err = reconcile_on_boot(&store, &cfg).unwrap_err();
+        let text = format!("{err:#}");
+        assert!(text.contains("heron restore "), "{text}");
+        assert!(text.contains(&backups.display().to_string()), "{text}");
+        let inbox = store.inbox(false, 10).unwrap();
+        assert!(inbox.iter().any(|item| item.title.contains("still running this build") && item.body.contains("heron restore ") && item.body.contains(&backups.display().to_string())), "{inbox:?}");
+        assert!(!inbox.iter().any(|item| item.title.contains("went back") || item.body.contains("version before is in place")), "{inbox:?}");
+        assert_eq!(std::fs::read(paths.bundle.join("marker")).unwrap(), b"current");
+        assert_eq!(crate::store::peek_user_version(&db).unwrap(), Some(n + 1), "the newer database was left in place");
+        assert!(paths.sentinel().exists(), "the next start can try the restore again");
+    }
+
+    #[test]
+    fn a_health_check_rollback_reports_the_previous_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        rollback_ready(&paths);
+        let mut pending = pending(&paths);
+        pending.boot_attempted = true;
+        write_sentinel(&paths.sentinel(), &pending).unwrap();
+        let store = Store::in_memory().unwrap();
+        let mut cfg = crate::config::Config { home: paths.home.clone(), ..Default::default() };
+        cfg.evolution.driver = "macos".into();
+        cfg.evolution.bundle_path = paths.bundle.display().to_string();
+        cfg.evolution.repo_path = paths.repo.display().to_string();
+        let outcome = reconcile_on_boot(&store, &cfg).unwrap();
+        assert!(matches!(outcome, Some(BootOutcome::RolledBack { .. })), "{outcome:?}");
+        assert_eq!(std::fs::read(paths.bundle.join("marker")).unwrap(), b"good");
+        let inbox = store.inbox(false, 10).unwrap();
+        assert!(inbox.iter().any(|item| item.title.contains("went back") && item.body.contains("version before is in place")), "{inbox:?}");
+        assert!(!inbox.iter().any(|item| item.title.contains("still running this build")), "{inbox:?}");
+    }
+
+    #[test]
+    fn a_corrupt_sentinel_does_not_claim_a_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        rollback_ready(&paths);
+        std::fs::create_dir_all(paths.sentinel().parent().unwrap()).unwrap();
+        std::fs::write(paths.sentinel(), b"{not a sentinel").unwrap();
+        let store = Store::in_memory().unwrap();
+        let mut cfg = crate::config::Config { home: paths.home.clone(), ..Default::default() };
+        cfg.evolution.driver = "macos".into();
+        cfg.evolution.bundle_path = paths.bundle.display().to_string();
+        cfg.evolution.repo_path = paths.repo.display().to_string();
+        let err = reconcile_on_boot(&store, &cfg).unwrap_err();
+        assert!(!format!("{err:#}").is_empty());
+        let inbox = store.inbox(false, 10).unwrap();
+        assert!(inbox.iter().any(|item| item.title.contains("still running this build")), "{inbox:?}");
+        assert!(!inbox.iter().any(|item| item.title.contains("went back") || item.body.contains("version before is in place")), "{inbox:?}");
+        assert_eq!(std::fs::read(paths.bundle.join("marker")).unwrap(), b"bad");
     }
 
     #[test]

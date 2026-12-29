@@ -1,3 +1,38 @@
+/// A bot and its model are saved separately. After creation, a retry only changes that bot's model.
+@MainActor
+final class BotAddition {
+    private let model: PhoneModel
+    private let origin: (any HeronLink)?
+    let draft: BotDraft
+    let pick: ModelPick
+    private(set) var createdID: String?
+    private var saving = false
+    private var finished = false
+    var canRetry: Bool {
+        guard let origin else { return false }
+        return createdID != nil && !finished && model.isCurrent(origin)
+    }
+
+    init(model: PhoneModel, draft: BotDraft, pick: ModelPick) {
+        self.model = model
+        self.origin = model.line
+        self.draft = draft
+        self.pick = pick
+    }
+
+    func save() async -> String? {
+        guard !saving, !finished, let origin, model.isCurrent(origin) else { return nil }
+        saving = true
+        defer { saving = false }
+        if createdID == nil { createdID = await model.add(draft) }
+        guard let id = createdID, model.isCurrent(origin) else { return nil }
+        if pick != ModelPick(), await !model.switchModel(of: id, to: pick) { return nil }
+        guard model.isCurrent(origin) else { return nil }
+        finished = true
+        return id
+    }
+}
+
 #if os(iOS)
 import HeronAvatar
 import SwiftUI
@@ -5,16 +40,20 @@ import SwiftUI
 /// Add someone to the team: say who is needed or start from a ready-made helper, change what isn't right, and add it.
 struct NewBot: View {
     let model: PhoneModel
-    let hire: (BotDraft, ModelPick) -> Void
+    let hired: (String) -> Void
+    @State private var saving = false
+    @State private var retry: BotAddition?
+    @State private var visible = false
     @State private var draft: BotDraft?
+    @State private var note: String?
     @State private var starters: [Starter] = []
     @State private var chosen: Starter?
     @State private var nameEdited = false
     @State private var menu: ModelMenu?
+    @State private var loadingModels = true
     @State private var pick = ModelPick()
     @State private var isChoosing = false
     @State private var loadingStarters = false
-    @State private var startersProblem: String?
 
     /// A name and a face for each ready-made helper an older computer still sends. One this app doesn't know gets a face by chance.
     private static let faces: [String: (name: String, look: AgentLook)] = {
@@ -39,42 +78,41 @@ struct NewBot: View {
 
     private func begin(_ starter: Starter) {
         let fallback = Self.faces[starter.id]?.name ?? starter.title
-        let preferred = Starter.prefilledName(current: draft?.name ?? "", userEdited: nameEdited && draft != nil, defaultName: starter.defaultName, fallback: fallback)
-        var taken = Set(model.workers.map { $0.name.lowercased() })
-        taken.insert(model.name(of: "heron").lowercased())
-        let name = ([preferred] + (2..<100).map { "\(preferred) \($0)" }).first { !taken.contains($0.lowercased()) } ?? preferred
+        let name = model.starterName(current: draft?.name ?? "", userEdited: nameEdited, defaultName: starter.defaultName, fallback: fallback)
         chosen = starter
         nameEdited = false
+        note = nil
         draft = BotDraft(name: name, title: starter.title, personality: starter.personality, expertise: starter.expertise, look: look(of: starter), starter: starter.id)
     }
 
     private func loadStarters() async {
+        guard !loadingStarters else { return }
         loadingStarters = true
-        startersProblem = nil
-        let previous = model.problem
-        starters = await model.starters()
-        loadingStarters = false
-        if starters.isEmpty {
-            startersProblem = model.problem
-            if model.problem != previous { model.problem = previous }
-        }
+        defer { loadingStarters = false }
+        starters = await model.starters(quietly: true)
     }
 
     private func make(_ words: String) async -> String? {
-        guard var made = await model.drawUp(words, from: draft) else { return nil }
-        made.draft.starter = draft?.starter
-        draft = made.draft
-        return made.note ?? ""
+        let previous = draft
+        guard var made = await model.drawUp(words, from: previous), draft == previous, !saving else { return nil }
+        made.draft.starter = previous?.starter
+        (draft, note) = (made.draft, made.note)
+        return ""
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if let shown = draft { card(shown) } else {
+            if let retry {
+                PanelHead("\(retry.draft.name) joined the team", "Your computer couldn't confirm the model. Try again or change it later in the bot's panel.")
+                if let words = menu?.words(retry.pick) { Text(words).fontWeight(.semibold) }
+                Button(saving ? "Saving model" : "Retry model") { save(retry) }
+                    .buttonStyle(WideButton()).disabled(model.status != .awake)
+            } else if let draft { card(draft) } else {
                 PanelHead("Who do you need?", "Say it in your own words, or start from one of these.")
                 DescribeBox(hint: "A pirate cat for my bills", label: "Make this teammate", make: make)
                 if loadingStarters {
                     HStack(spacing: 8) { ProgressView(); Text("Loading starter templates") }.foregroundStyle(Look.ink2)
-                } else if let startersProblem {
+                } else if let startersProblem = model.startersProblem {
                     Text(startersProblem).font(.subheadline).foregroundStyle(Look.danger)
                     Button("Try again") { Task { await loadStarters() } }
                 } else if starters.isEmpty {
@@ -92,12 +130,34 @@ struct NewBot: View {
                 }
             }
         }
+        .disabled(saving)
+        .onAppear { visible = true }
+        .onDisappear { visible = false }
         .task { await loadStarters() }
-        .task { menu = await model.models(quietly: true) }
+        .task { await loadModels() }
+    }
+
+    private func loadModels() async {
+        loadingModels = true
+        menu = await model.models(quietly: true)
+        loadingModels = false
+    }
+
+    private func save(_ addition: BotAddition) {
+        guard !saving else { return }
+        saving = true
+        Task {
+            defer { saving = false }
+            let id = await addition.save()
+            guard visible else { return }
+            if let id { hired(id) }
+            else if addition.canRetry { retry = addition }
+        }
     }
 
     @ViewBuilder
     private func card(_ shown: BotDraft) -> some View {
+        let name = shown.name.trimmingCharacters(in: .whitespacesAndNewlines)
         PanelHead("Your new teammate", "Change anything you like.")
         HStack(alignment: .top, spacing: 14) {
             Button { draft?.look = .random() } label: {
@@ -110,15 +170,19 @@ struct NewBot: View {
                 TextField("Name", text: Binding {
                     draft?.name ?? ""
                 } set: {
-                    draft?.name = String($0.prefix(24))
+                    draft?.name = $0
                     nameEdited = true
                 }).font(.system(.title2, design: .serif, weight: .semibold)).submitLabel(.done).autocorrectionDisabled()
+                if name.utf8.count > 40 {
+                    Text("Shorten this name. Some characters take more space than others.").font(.footnote).foregroundStyle(Look.danger)
+                }
                 Divider()
                 if !shown.title.isEmpty { Text(shown.title).fontWeight(.semibold) }
                 Text(shown.personality).font(.subheadline).foregroundStyle(Look.ink2)
             }
         }
         if let chosen { summary(chosen) }
+        if let note, !note.isEmpty { Text(note).font(.footnote).foregroundStyle(Look.ink2) }
         DescribeBox(hint: "Make it blue, call it Max", label: "Change this teammate", make: make)
         if let menu, let words = menu.words(pick) {
             Button { withAnimation { isChoosing.toggle() } } label: {
@@ -131,16 +195,28 @@ struct NewBot: View {
             }
             .buttonStyle(.plain).accessibilityHint("Choose another model")
             if isChoosing { ModelChoices(model: model, menu: menu, pick: $pick) }
+        } else if loadingModels {
+            ProgressView("Loading models")
+        } else {
+            Text("The model list is unavailable. New teammates use \(model.mainName)'s model by default.")
+                .font(.subheadline).foregroundStyle(Look.ink2)
+            Button("Reload models") { Task { await loadModels() } }
         }
         Text("It asks you before anything risky, like the others. Only your computer can give it more freedom.").font(.footnote).foregroundStyle(Look.ink2)
         SideBySide {
-            Button("Start over") { draft = nil; chosen = nil; nameEdited = false }.buttonStyle(WideButton(quiet: true))
-            Button("Add to the team") {
+            Button("Start over") {
+                (draft, note) = (nil, nil)
+                chosen = nil
+                nameEdited = false
+                pick = ModelPick()
+                isChoosing = false
+            }.buttonStyle(WideButton(quiet: true))
+            Button(saving ? "Adding" : "Add to the team") {
                 var bot = shown
-                bot.name = shown.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                hire(bot, pick)
+                bot.name = name
+                save(BotAddition(model: model, draft: bot, pick: pick))
             }
-            .buttonStyle(WideButton()).disabled(shown.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.status != .awake)
+            .buttonStyle(WideButton()).disabled(name.isEmpty || name.utf8.count > 40 || model.status != .awake)
         }
     }
 

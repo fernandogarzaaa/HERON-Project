@@ -84,6 +84,11 @@ def main(argv):
             part = load(path)
             if header is None:
                 header = {k: v for k, v in part.items() if k not in ("tasks", "totals")}
+            elif any(part.get(k) != header.get(k) for k in (
+                "schema", "heron_commit", "provider", "cli_version", "topology", "mode", "driver",
+                "build", "binary_sha256", "runs_per_task", "axiom", "tasks_sha256",
+            )):
+                sys.exit("Cannot combine results from different builds, tasks or settings")
             entries += [t for t in part["tasks"] if t["id"] == tid]
         if header is None:
             sys.exit("nothing to merge in %s" % out)

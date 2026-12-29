@@ -3,6 +3,7 @@
 
 mod migrations;
 mod pool;
+mod practice;
 mod messages;
 mod memory;
 mod tasks;
@@ -104,6 +105,7 @@ pub struct Store {
     live_policy: Arc<std::sync::RwLock<std::sync::Weak<crate::permissions::Policy>>>,
     /// The app that owns this store (see [`Store::live_app`]).
     live_app: Arc<std::sync::RwLock<std::sync::Weak<crate::app::App>>>,
+    pub(crate) active_traces: Arc<Mutex<HashSet<String>>>,
     /// Bumped when a fact's vector or visibility changes. Shared by every clone of this store.
     embed_generation: Arc<AtomicU64>,
     /// Decoded embedding rows for one embedder, confirmed-filter, and vector length.
@@ -649,9 +651,10 @@ impl Store {
         let opinions = opinions::about(id);
         tx.execute("DELETE FROM kv WHERE substr(k, 1, length(?1)) = ?1", [&opinions])?;
         crate::changes::session_deleted(tx, id)?;
-        for table in ["approvals", "checkpoints", "suggestions"] {
+        for table in ["approvals", "checkpoints"] {
             tx.execute(&format!("DELETE FROM {table} WHERE session_id=?"), [id])?;
         }
+        Self::delete_suggestions_in(tx, "session_id=?1", id)?;
         organism::forget_session(tx, id)
     }
 
@@ -1374,6 +1377,8 @@ mod tests {
 /// Upgrades, copies and restores, tried against a database built exactly as Heron 0.1.0 built it.
 #[cfg(test)]
 pub(crate) mod upgrade_tests {
+    mod v0_4_1;
+
     use super::*;
 
     const RELEASED: &str = include_str!("../../tests/fixtures/schema-v0.1.0.sql");

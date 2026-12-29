@@ -238,11 +238,15 @@ pub async fn describe(llm: &dyn Llm, model: &str, name: &str, now: &Look, words:
 fn read(reply: &str, now: &Look) -> Option<(Look, String)> {
     let answer = answer(reply)?;
     let (look, missed) = dressed(now, answer.get("look")?.as_object()?);
-    let mut note = crate::util::preview(answer["note"].as_str().unwrap_or("").trim(), 240);
+    Some((look, description_note(&answer, &missed)))
+}
+
+pub(crate) fn description_note(answer: &Value, missed: &[&'static str]) -> String {
+    let note = answer["note"].as_str().unwrap_or("").trim();
     if note.is_empty() && !missed.is_empty() {
-        note = format!("Heron could not draw what was asked for: {}.", missed.join(", "));
+        return format!("Some options were unavailable ({}). Try describing them another way.", missed.join(", "));
     }
-    Some((look, note))
+    crate::util::preview(note, 240)
 }
 
 /// The JSON object in a model's reply, whatever it wrote around it.
@@ -381,7 +385,7 @@ mod tests {
         let now = Look { hat: "cap".into(), ..Look::default() };
         let (look, note) = read("Sure!\n```json\n{\"look\": {\"body\": \"Fox\", \"outfit\": \"#22AA55\", \"glasses\": \"round\", \"wear\": \"jetpack\", \"admin\": \"yes\", \"skin\": 4}, \"note\": \"\"}\n```", &now).unwrap();
         assert_eq!(look, Look { body: "fox".into(), outfit: "#22aa55".into(), glasses: "round".into(), ..now.clone() });
-        assert_eq!(note, "Heron could not draw what was asked for: wear.");
+        assert_eq!(note, "Some options were unavailable (wear). Try describing them another way.");
         let (_, note) = read(&format!("{{\"look\": {{}}, \"note\": \"{}\"}}", "No jetpack. ".repeat(60)), &now).unwrap();
         assert!(note.starts_with("No jetpack.") && note.chars().count() < 260);
         for nothing in ["", "I can't do that.", "{\"look\": \"fox\"}", "} {", "{\"note\": \"x\"}"] {

@@ -15,35 +15,57 @@ public final class PersonaStore {
     public var draftText = ""
     public private(set) var loadState: LoadState = .idle
     public private(set) var saved = false
+    @ObservationIgnored var onNameChange: ((String) -> Void)?
 
     public init(client: any CoreClientProtocol) { self.client = client }
 
     public var name: String { persona?.name ?? "Heron" }
     public var maxCharacters: Int { persona?.maxCharacters ?? 2000 }
-    public var charactersLeft: Int { maxCharacters - draftText.count }
+    public var charactersLeft: Int { maxCharacters - draftText.unicodeScalars.count }
     public var isDirty: Bool { draftName != (persona?.name ?? "") || draftText != (persona?.text ?? "") }
-    public var canSave: Bool { isDirty && !draftName.trimmingCharacters(in: .whitespaces).isEmpty && draftName.count <= 40 && charactersLeft >= 0 }
+    public var nameProblem: String? { Persona.nameProblem(draftName) }
+    public var canSave: Bool { !loadState.isLoading && isDirty && nameProblem == nil && charactersLeft >= 0 }
+
+    func receive(_ value: Persona, afterSave: Bool = false) {
+        let previous = persona
+        if afterSave || draftName == (previous?.name ?? "") { draftName = value.name }
+        if afterSave || draftText == (previous?.text ?? "") { draftText = value.text }
+        persona = value
+        saved = afterSave
+        loadState = .loaded
+        if previous?.name != value.name { onNameChange?(value.name) }
+    }
+
+    func updateMainName(_ name: String) {
+        guard let previous = persona?.name, previous != name else { return }
+        if draftName == previous { draftName = name }
+        persona?.name = name
+        saved = false
+    }
 
     public func load() async {
+        guard !loadState.isLoading else { return }
         loadState = .loading
+        let previousName = persona?.name
         do {
-            let p = try await client.persona()
-            persona = p
-            draftName = p.name
-            draftText = p.text
-            loadState = .loaded
+            var value = try await client.persona()
+            if let newer = persona?.name, newer != previousName { value.name = newer }
+            receive(value)
         } catch { loadState = .failed(describe(error)) }
     }
 
     @discardableResult
     public func save() async -> Bool {
         guard canSave else { return false }
+        saved = false
+        loadState = .loading
+        let requested = draftName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let newName = requested == persona?.name ? nil : requested
+        let newText = draftText == persona?.text ? nil : draftText
         do {
-            let p = try await client.setPersona(name: draftName.trimmingCharacters(in: .whitespaces), text: draftText)
-            persona = p
-            draftName = p.name
-            draftText = p.text
-            saved = true
+            let value = try await client.setPersona(name: newName, text: newText)
+            if let newName, newName != value.name { throw CoreError.failed("That name wasn't saved. Try a different name.") }
+            receive(value, afterSave: true)
             return true
         } catch { loadState = .failed(describe(error)); return false }
     }
@@ -235,7 +257,7 @@ public final class SettingsStore {
         } catch {
             expiryError = describe(error)
         }
-        if let fresh = try? await client.settings() { settings = fresh }
+        await readSettings()
     }
 
     public func refreshLaunchAtLogin() async {
@@ -256,11 +278,39 @@ public final class SettingsStore {
     public var mode: PermissionMode { settings?.mode ?? state?.mode ?? .ask }
     public var ruleNotices: [RuleNotice] { settings?.ruleNotices ?? [] }
     public var unrestricted: Bool { settings?.unrestricted ?? state?.unrestricted ?? false }
+    public var unrestrictedMode: UnrestrictedMode? { settings?.unrestrictedMode ?? state?.unrestrictedMode }
+
+    @ObservationIgnored private var latestUnrestricted: (revision: Int, active: Bool, window: UnrestrictedMode?) = (0, false, nil)
+
+    func updateUnrestricted(_ active: Bool, window: UnrestrictedMode?) {
+        latestUnrestricted = (latestUnrestricted.revision + 1, active, window)
+        applyUnrestricted()
+    }
+
+    private func applyUnrestricted() {
+        let (_, active, window) = latestUnrestricted
+        if let current = settings, current.unrestricted != active || current.unrestrictedMode != window {
+            settings?.unrestricted = active
+            settings?.unrestrictedMode = window
+        }
+        if let current = state, current.unrestricted != active || current.unrestrictedMode != window {
+            state?.unrestricted = active
+            state?.unrestrictedMode = window
+        }
+    }
+
+    @discardableResult
+    private func readSettings() async -> Bool {
+        let revision = latestUnrestricted.revision
+        guard let fresh = try? await client.settings() else { return false }
+        settings = fresh
+        if revision != latestUnrestricted.revision { applyUnrestricted() }
+        return true
+    }
 
     /// Reads the settings again after something outside this page changed them.
     public func reloadSettings() async {
-        guard settings != nil, let fresh = try? await client.settings() else { return }
-        settings = fresh
+        if settings != nil { await readSettings() }
     }
 
     /// Turns unrestricted mode on, once the Mac has confirmed its owner.
@@ -278,12 +328,14 @@ public final class SettingsStore {
     public func load() async {
         loadState = .loading
         do {
+            let revision = latestUnrestricted.revision
             async let s = client.state()
             async let st = client.settings()
             async let p = client.providers()
             async let g = client.grants()
             async let u = client.usage()
             (state, settings, providers, grants, usage) = try await (s, st, p, g, u)
+            if revision != latestUnrestricted.revision { applyUnrestricted() }
             loadState = .loaded
         } catch { loadState = .failed(describe(error)) }
         if let providers = try? await client.oauthProviders() { oauthProviders = providers }
@@ -431,9 +483,7 @@ public final class SettingsStore {
             sandboxError = describe(error)
             return false
         }
-        if let fresh = try? await client.settings() {
-            settings = fresh
-        } else {
+        if !(await readSettings()) {
             settings?.egress = sent.egress
             settings?.egressAllow = sent.hosts
             settings?.denyLocalPorts = sent.denyPorts
@@ -478,8 +528,7 @@ public final class SettingsStore {
     /// Reads the Connections rows again, without the rest of Settings.
     @discardableResult
     public func reloadConnections() async -> Bool {
-        var refreshed = false
-        if let fresh = try? await client.settings() { settings = fresh; refreshed = true }
+        let refreshed = await readSettings()
         if let providers = try? await client.oauthProviders() { oauthProviders = providers }
         return refreshed
     }
@@ -764,7 +813,13 @@ public final class SettingsStore {
     }
 
     public func setMode(_ mode: PermissionMode) async {
-        do { try await client.setMode(mode); settings?.mode = mode; state?.mode = mode; settings?.unrestricted = false; state?.unrestricted = false; error = nil } catch { self.error = describe(error) }
+        do {
+            try await client.setMode(mode)
+            settings?.mode = mode
+            state?.mode = mode
+            updateUnrestricted(false, window: nil)
+            error = nil
+        } catch { self.error = describe(error) }
     }
 
     /// Reads `/api/providers` again, so a CLI installed outside Heron (or by the Install sheet) shows as installed.
@@ -847,17 +902,17 @@ public extension ProviderStatus {
 public enum NextStep: String, CaseIterable, Sendable, Identifiable {
     case sources, phone, look, team
     public var id: String { rawValue }
-    public var title: String {
+    public func title(for name: String) -> String {
         switch self {
         case .sources: "Connect email and calendar"
-        case .phone: "Take Heron with you"
-        case .look: "Dress Heron"
+        case .phone: "Take \(name) with you"
+        case .look: "Dress \(name)"
         case .team: "Bring a second bot"
         }
     }
-    public var about: String {
+    public func about(_ name: String) -> String {
         switch self {
-        case .sources: "So Heron can help with your real day"
+        case .sources: "So \(name) can help plan your day"
         case .phone: "Pair your iPhone with a code"
         case .look: "Say what it should wear"
         case .team: "One that writes, one that checks"
@@ -903,7 +958,7 @@ public final class FirstRunStore {
     public private(set) var botNameProblem: String?
     public static let defaultBotName = "Heron"
     /// The same limit as Settings › Heron and the core.
-    public static let botNameLimit = 40
+    public static let botNameLimit = Persona.nameLimit
     /// Names to pick with one click. Typing another name works too.
     public static let botNameIdeas = ["Heron", "Pip", "Mochi", "Sunny", "Atlas"]
     public private(set) var notice: RiskNotice?
@@ -939,21 +994,24 @@ public final class FirstRunStore {
 
     public func noteBotNameProblem(_ text: String?) { botNameProblem = text }
 
-    /// The name to save for the main bot, or nil when nothing changes: an empty field, the saved name again,
-    /// or a name over the limit.
+    func updateSavedBotName(_ name: String) {
+        if botName == savedBotName { botName = name }
+        savedBotName = name
+    }
+
+    var botNameValidation: String? {
+        botName.unicodeScalars.allSatisfy(\.properties.isWhitespace) ? nil : Persona.nameProblem(botName)
+    }
+
+    /// Leaving the field empty keeps the saved name.
     public var botNameToSave: String? {
         let name = botName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, name != savedBotName, name.count <= Self.botNameLimit else { return nil }
+        guard !name.isEmpty, name != savedBotName, botNameValidation == nil else { return nil }
         return name
     }
 
-    public var botNameIsTooLong: Bool { botName.trimmingCharacters(in: .whitespacesAndNewlines).count > Self.botNameLimit }
-
     /// The main bot's name as the guide should say it: what is typed, or the saved name when the field is empty.
-    public var botNameShown: String {
-        let name = botName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return name.isEmpty ? savedBotName : name
-    }
+    public var botNameShown: String { botNameToSave ?? savedBotName }
 
     public func noteBotNameSaved(_ name: String) { savedBotName = name; botName = name }
 

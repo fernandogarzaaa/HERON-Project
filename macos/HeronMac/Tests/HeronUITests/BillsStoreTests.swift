@@ -62,6 +62,61 @@ final class BillsStoreTests: XCTestCase {
         XCTAssertNil(bill.mailLink(text: "Hi"))
     }
 
+    func testSavingMailSettingsWinsOverAnOlderRefresh() async {
+        let client = PreviewCoreClient(endpoint: CoreEndpoint(port: 1, token: "t", backgroundOwner: true, version: "test"), now: Date(timeIntervalSince1970: 1_795_003_200))
+        let store = BillsStore(client: client)
+        client.interceptBills { request in
+            if request == .list {
+                await store.setOn(false)
+                return Self.list
+            }
+            return Data(#"{"bills":[],"a_month":[],"on":false,"days":3,"can_read_mail":true,"looked_at":0,"note":""}"#.utf8)
+        }
+        defer { client.interceptBills(nil) }
+        await store.load()
+        XCTAssertTrue(store.hasLoaded)
+        XCTAssertFalse(store.list.on)
+        XCTAssertNil(store.settingsError)
+    }
+
+    func testANewerDraftEditSurvivesALateReply() async throws {
+        let client = PreviewCoreClient(endpoint: CoreEndpoint(port: 1, token: "t", backgroundOwner: true, version: "test"), now: Date(timeIntervalSince1970: 1_795_003_200))
+        let store = BillsStore(client: client)
+        client.interceptBills { _ in Self.list }
+        await store.load()
+        let item = try XCTUnwrap(store.subscriptions.first)
+        store.typed[item.id] = "Keep this version"
+        client.interceptBills { request in
+            if case .draft = request {
+                await MainActor.run { store.typed[item.id] = "Changed while writing" }
+            }
+            return Self.list
+        }
+        defer { client.interceptBills(nil) }
+        await store.writeCancellation(item)
+        XCTAssertEqual(store.draft(for: item), "Changed while writing")
+    }
+
+    func testTypedDraftSurvivesAFailedRefreshAfterWriting() async throws {
+        let client = PreviewCoreClient(endpoint: CoreEndpoint(port: 1, token: "t", backgroundOwner: true, version: "test"), now: Date(timeIntervalSince1970: 1_795_003_200))
+        let store = BillsStore(client: client)
+        client.interceptBills { _ in Self.list }
+        await store.load()
+        let item = try XCTUnwrap(store.subscriptions.first)
+        store.typed[item.id] = "Keep this version"
+        client.interceptBills { request in
+            if request == .list { throw CoreError.failed("Offline") }
+            return Self.list
+        }
+        await store.writeCancellation(item)
+        XCTAssertNotNil(store.loadError)
+        XCTAssertEqual(store.draft(for: item), "Keep this version")
+        client.interceptBills { _ in Self.list }
+        await store.load()
+        XCTAssertNil(store.loadError)
+        XCTAssertEqual(store.draft(for: item), "Keep this version")
+    }
+
     func test_whatTheOwnerTypedStaysUntilAnotherIsWritten() async {
         let sent = BillsSent()
         let store = makeStore { request in

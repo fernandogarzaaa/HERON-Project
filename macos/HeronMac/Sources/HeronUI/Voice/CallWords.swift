@@ -85,3 +85,36 @@ enum CallWords {
         return farewells.contains(tokens(words).filter { !name.contains($0) }.joined(separator: " "))
     }
 }
+
+// A single utterance can start over the character's voice, stop playback, then be corrected
+// by the recognizer. Remember the overlap through the final phrase, including a delayed goodbye.
+enum PracticeHearing {
+    case listening, muted, overlapping, interrupted
+
+    enum Playback { case quiet, speaking, justFinished }
+    enum Action { case ignore, hear, interrupt }
+
+    mutating func consider(_ words: String, agent: String, playback: Playback, over said: [String], echoCancelled: Bool) -> Action {
+        guard self != .muted, !words.isEmpty else { return .ignore }
+        if self == .listening {
+            switch playback {
+            case .quiet: return .hear
+            case .speaking: self = .overlapping
+            case .justFinished: break
+            }
+        }
+        if CallWords.hangsUp(words, agent: agent) {
+            let name = Set(CallWords.tokens(agent))
+            let farewell = Set(CallWords.tokens(words)).subtracting(name)
+            if said.contains(where: { farewell.isSubset(of: CallWords.tokens($0)) }) { return .ignore }
+        } else if self == .overlapping {
+            guard CallWords.interrupt(words, over: said, echoCancelled: echoCancelled) else { return .ignore }
+        } else if self == .listening, !echoCancelled {
+            let echo = Set(said.flatMap(CallWords.tokens))
+            if CallWords.tokens(words).allSatisfy(echo.contains) { return .ignore }
+        }
+        guard self == .overlapping else { return .hear }
+        self = .interrupted
+        return .interrupt
+    }
+}

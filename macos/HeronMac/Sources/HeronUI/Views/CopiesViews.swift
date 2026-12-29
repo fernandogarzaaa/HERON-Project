@@ -252,13 +252,13 @@ struct CopyReviewView: View {
             }
         }
         if store.current?.doing == .working {
-            Label("Heron is still working here. You can act on the changes when the reply is done.", systemImage: "info.circle").foregroundStyle(theme.ink2)
+            Label("Work on this copy is still in progress. You can act on the changes when the reply is done.", systemImage: "info.circle").foregroundStyle(theme.ink2)
         }
         if !store.conflicts.isEmpty {
             HStack(alignment: .top, spacing: Spacing.s3) {
                 Text("The project and this copy changed the same lines in \(store.conflicts.joined(separator: ", ")). Settle them, then save.")
                     .foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
-                Button("Ask Heron to settle them") {
+                Button("Ask in chat to resolve conflicts") {
                     let request = CopiesStore.settleRequest(store.conflicts)
                     dismiss()
                     Task { await model.chat.send(request) }

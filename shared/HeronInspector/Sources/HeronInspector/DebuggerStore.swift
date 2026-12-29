@@ -57,6 +57,8 @@ private struct InspectorError: LocalizedError {
 @MainActor
 @Observable
 private final class InspectorLoad<Value> {
+    enum Retention { case none, whileLoading, throughFailure }
+
     private(set) var ticket = UUID()
     private(set) var state: DebuggerLoadState = .idle
     private(set) var value: Value?
@@ -68,11 +70,11 @@ private final class InspectorLoad<Value> {
     }
 
     @discardableResult
-    func load(keepingValue: Bool = false, _ body: () async throws -> Value) async -> UUID? {
+    func load(retaining policy: Retention = .none, _ body: () async throws -> Value) async -> UUID? {
         let request = UUID()
         ticket = request
         state = .loading
-        if !keepingValue { value = nil }
+        if policy == .none { value = nil }
         do {
             let result = try await body()
             guard ticket == request else { return nil }
@@ -82,6 +84,7 @@ private final class InspectorLoad<Value> {
             return request
         } catch {
             guard ticket == request else { return nil }
+            if policy != .throughFailure { value = nil }
             state = error is CancellationError || Task.isCancelled ? .idle : .failed(error.localizedDescription)
             return nil
         }
@@ -99,6 +102,7 @@ public final class DebuggerStore {
     private let runReplay = InspectorLoad<DebuggerReplay>()
     private let comparison = InspectorLoad<DebuggerRunDiff>()
     private let eval = InspectorLoad<DebuggerEvalRun>()
+    private var labelDraft: (source: DebuggerEvalRun, answers: [Int: Bool])?
     private let evalComparison = InspectorLoad<DebuggerEvalDiff>()
     private let storedReplay = InspectorLoad<DebuggerEvalReplay>()
     private let report = InspectorLoad<(value: DebuggerCalibration, json: String)>()
@@ -205,12 +209,15 @@ public final class DebuggerStore {
         let runTicket = run.ticket
         let evalTicket = eval.ticket
         let fetch = self.fetch
-        let ticket = await lists.load(keepingValue: true) {
+        let ticket = await lists.load(retaining: .throughFailure) {
             async let runs = fetch(.listRuns)
             async let evals = fetch(.listEvals)
             return try await (DebuggerWire.runs(runs), DebuggerWire.evals(evals))
         }
         guard let ticket, ticket == lists.ticket else { return }
+        if !statusFilter.isEmpty, !runs.contains(where: { $0.status == statusFilter }) {
+            statusFilter = ""
+        }
         if let id = selectedRunId, runTicket == run.ticket {
             if runs.contains(where: { $0.id == id }) { await selectRun(id) }
             else { clearRunDetail() }
@@ -271,11 +278,48 @@ public final class DebuggerStore {
     public func selectEval(_ id: String) async {
         guard active else { return }
         clearEvalDetail(selecting: id)
-        await eval.load {
+        let ticket = await eval.load(retaining: .whileLoading) {
             let value = try DebuggerWire.eval(await fetch(.eval(id)))
             guard value.id == id else { throw InspectorError.mismatch }
             return value
         }
+        guard let ticket, ticket == eval.ticket, let current = selectedEval else { return }
+        reconcileLabels(with: current)
+    }
+
+    func savedLabels(for run: DebuggerEvalRun) -> [Int: Bool] {
+        guard active, run == selectedEval, let draft = labelDraft, draft.source == run else { return [:] }
+        return draft.answers
+    }
+
+    func setSavedLabel(_ answer: Bool?, at index: Int, in run: DebuggerEvalRun) {
+        guard active, run == selectedEval, run.results.indices.contains(index), run.results[index].error == nil else { return }
+        var labels = savedLabels(for: run)
+        labels[index] = answer
+        labelDraft = labels.isEmpty ? nil : (run, labels)
+    }
+
+    private func reconcileLabels(with run: DebuggerEvalRun) {
+        guard let draft = labelDraft else { return }
+        let old = draft.source
+        guard old.id == run.id, old.started == run.started, old.ended == run.ended, old.name == run.name else {
+            labelDraft = nil
+            return
+        }
+        if old.results == run.results {
+            labelDraft = (run, draft.answers)
+            return
+        }
+        let before = Dictionary(grouping: old.results.indices, by: { old.results[$0].itemId })
+        let after = Dictionary(grouping: run.results.indices, by: { run.results[$0].itemId })
+        var kept: [Int: Bool] = [:]
+        for (index, answer) in draft.answers {
+            let item = old.results[index]
+            guard before[item.itemId]?.count == 1, let matches = after[item.itemId], matches.count == 1,
+                  let position = matches.first, run.results[position] == item else { continue }
+            kept[position] = answer
+        }
+        labelDraft = kept.isEmpty ? nil : (run, kept)
     }
 
     public func loadEvalDiff() async {
@@ -435,8 +479,11 @@ public final class DebuggerStore {
     }
 
     private func clearEvalDetail(selecting id: String? = nil) {
-        if id == nil || id != selectedEvalId { calibrationInput = "" }
-        eval.reset()
+        if id == nil || id != selectedEvalId {
+            calibrationInput = ""
+            labelDraft = nil
+            eval.reset()
+        }
         selectedEvalId = id
         evalComparison.reset()
         baselineEvalId = ""

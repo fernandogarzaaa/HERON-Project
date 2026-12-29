@@ -1,3 +1,4 @@
+import Observation
 import XCTest
 import HeronCore
 @testable import HeronUI
@@ -80,6 +81,132 @@ final class SandboxSettingsTests: XCTestCase {
         await model.endUnrestricted()
         XCTAssertEqual(model.state?.unrestricted, false)
         XCTAssertFalse(model.settings.unrestricted)
+    }
+
+    private func timedState() throws -> CoreState {
+        let json = """
+        {"name":"Sam","version":"test","model":"sample","mode":"ask","workspace":"workspace",
+         "paused":false,"waiting":0,"unread":0,"memories":0,"onboarded":true,"risk_notice_accepted":true,
+         "sandbox":"seatbelt","has_key":true,"unrestricted":true,
+         "unrestricted_mode":{"active":true,"expires_at":1900000000,"remaining_secs":1,"expired":false}}
+        """
+        return try CoreWire.state(Data(json.utf8))
+    }
+
+    func test_unrestrictedExpiryChecksBothScreensAndKeepsTheWarningUntilConfirmed() async throws {
+        let end = Date(timeIntervalSince1970: 1_900_000_000)
+        for fails in [false, true] {
+            let client = PreviewCoreClient()
+            var clock = end.addingTimeInterval(-0.01)
+            let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()),
+                                 userFirstName: "Sam", now: { clock })
+            await model.settings.load()
+            let original = try XCTUnwrap(model.settings.settings)
+            if fails { client.failStateReads(with: .failed("Core unavailable.")) }
+            model.receiveState(try timedState())
+            let date = end.formatted(date: .abbreviated, time: .standard)
+            XCTAssertTrue(UnrestrictedCopy.status(UnrestrictedCopy.banner, window: model.state?.unrestrictedMode).contains(date))
+            XCTAssertTrue(UnrestrictedCopy.status(UnrestrictedCopy.on, window: model.settings.unrestrictedMode).contains(date))
+            XCTAssertFalse(model.unrestrictedCheckFailed)
+            clock = end
+            let checked = expectation(description: "The scheduled read updates the warning")
+            withObservationTracking {
+                _ = model.state
+                _ = model.unrestrictedCheckFailed
+            } onChange: { checked.fulfill() }
+            await fulfillment(of: [checked], timeout: 2)
+            XCTAssertEqual(model.unrestrictedCheckFailed, fails)
+            XCTAssertEqual(model.state?.unrestricted, fails)
+            XCTAssertEqual(model.settings.unrestricted, fails)
+            XCTAssertEqual(model.settings.state?.unrestricted, fails)
+            if fails {
+                XCTAssertEqual(model.settings.unrestrictedMode?.activeUntil, end)
+                client.failStateReads(with: nil)
+                await model.refreshState()
+            }
+            XCTAssertFalse(model.unrestrictedCheckFailed)
+            XCTAssertEqual(model.state?.unrestricted, false)
+            XCTAssertEqual(model.settings.settings, original)
+            XCTAssertNil(model.settings.state?.unrestrictedMode)
+        }
+    }
+
+    func test_unrestrictedChangeIsReadFromTheCoreAndFailureCanBeRetried() async throws {
+        let client = PreviewCoreClient()
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
+        await model.refreshState()
+        try await client.setUnrestricted(true)
+        client.failStateReads(with: .failed("Core unavailable."))
+        let failed = expectation(description: "Surface the missed update")
+        withObservationTracking {
+            _ = model.unrestrictedCheckFailed
+        } onChange: { failed.fulfill() }
+        model.route(CoreEvent(kind: .unrestrictedChanged))
+        await fulfillment(of: [failed], timeout: 2)
+        XCTAssertTrue(model.unrestrictedCheckFailed)
+        client.failStateReads(with: nil)
+        await model.refreshState()
+        XCTAssertEqual(model.state?.unrestricted, true)
+        XCTAssertFalse(model.unrestrictedCheckFailed)
+        try await client.setUnrestricted(false)
+        let ended = expectation(description: "The current status replaces the notice")
+        withObservationTracking {
+            _ = model.state
+        } onChange: { ended.fulfill() }
+        model.route(CoreEvent(kind: .unrestrictedChanged))
+        await fulfillment(of: [ended], timeout: 2)
+        XCTAssertEqual(model.state?.unrestricted, false)
+        XCTAssertFalse(model.settings.unrestricted)
+    }
+
+    func test_unrestrictedPastDeadlineStillActiveDoesNotPoll() async throws {
+        let client = PreviewCoreClient()
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()),
+                             userFirstName: "Sam", now: { Date(timeIntervalSince1970: 1_900_000_001) })
+        let poll = expectation(description: "Only Retry should request another check")
+        poll.isInverted = true
+        client.runBeforeStateReturns { poll.fulfill() }
+        model.receiveState(try timedState())
+        await fulfillment(of: [poll], timeout: 0.05)
+        XCTAssertTrue(model.unrestrictedCheckFailed)
+        XCTAssertEqual(model.state?.unrestricted, true)
+        XCTAssertEqual(UnrestrictedCopy.status(UnrestrictedCopy.banner, window: nil), UnrestrictedCopy.banner)
+    }
+
+    func test_unrestrictedLateReadCannotUndoTurnOffOrModeSelection() async throws {
+        for chooseMode in [false, true] {
+            let client = PreviewCoreClient()
+            let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()),
+                                 userFirstName: "Sam", now: { Date(timeIntervalSince1970: 1_899_999_000) })
+            try await client.setUnrestricted(true)
+            await model.settings.load()
+            model.receiveState(try timedState())
+            client.runBeforeStateReturns {
+                if chooseMode { await model.setMode(.auto) } else { await model.endUnrestricted() }
+            }
+            await model.refreshState()
+            let latest = try await client.state()
+            XCTAssertFalse(latest.unrestricted)
+            XCTAssertEqual(model.state?.unrestricted, false)
+            XCTAssertFalse(model.settings.unrestricted)
+            XCTAssertNil(model.settings.unrestrictedMode)
+            XCTAssertFalse(model.unrestrictedCheckFailed)
+        }
+    }
+
+    func test_unrestrictedLateSettingsLoadCannotBringBackAnEndedWindow() async throws {
+        let client = PreviewCoreClient()
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()),
+                             userFirstName: "Sam", now: { Date(timeIntervalSince1970: 1_899_999_000) })
+        let off = try await client.state()
+        try await client.setUnrestricted(true)
+        model.receiveState(try timedState())
+        client.runBeforeStateReturns { await model.receiveState(off) }
+        await model.settings.load()
+        XCTAssertEqual(model.settings.loadState, .loaded)
+        XCTAssertEqual(model.state?.unrestricted, false)
+        XCTAssertEqual(model.settings.settings?.unrestricted, false)
+        XCTAssertEqual(model.settings.state?.unrestricted, false)
     }
 
     func test_workFoldersAndCommandsOutsideTheSandboxRoundTrip() async throws {

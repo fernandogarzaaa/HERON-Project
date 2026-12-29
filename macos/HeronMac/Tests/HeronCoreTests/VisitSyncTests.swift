@@ -11,6 +11,12 @@ final class VisitSyncTests: XCTestCase {
         let data = try! JSONEncoder().encode(VisitRecord(visit: VisitPlace(kind: .office, id: "loft"), finish: .ceramic))
         XCTAssertEqual(OfficeRequest.keepVisit(data).wire.path, "/visit")
         XCTAssertEqual(OfficeRequest.keepVisit(data).wire.method, "POST")
+        for change: VisitChange in [.travel, .finish] {
+            let request = OfficeRequest.keepVisit(data, change: change).wire
+            guard case .object(let body) = request.body else { return XCTFail("Missing visit") }
+            XCTAssertEqual(body["change"], .string(change.rawValue))
+            XCTAssertNotNil(body["visit"])
+        }
     }
 
     func test_visitChangedIsReadFromTheEventStream() throws {

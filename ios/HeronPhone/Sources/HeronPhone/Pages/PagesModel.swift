@@ -212,6 +212,17 @@ public final class PagesModel {
     public func forget(_ session: String) { empty[session] = nil }
 }
 
+enum PageNotice { case change, schedule }
+
+extension PhoneModel {
+    func pageNotice(_ notice: PageNotice) -> String {
+        switch notice {
+        case .change: Self.pageChanging(mainName)
+        case .schedule: "\(mainName) is setting it up. It asks you before it starts."
+        }
+    }
+}
+
 public extension PhoneModel {
     /// Ask Heron for a page in the owner's words. False when that did not go out.
     func makePage(_ words: String) async -> Bool {

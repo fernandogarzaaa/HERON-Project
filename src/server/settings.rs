@@ -110,6 +110,10 @@ pub(super) async fn set_settings(State(st): super::S, Json(body): Json<Value>) -
 /// Save what a `POST /api/settings` body asks for. True when the browser must be restarted for it.
 pub(crate) fn save_settings(app: &App, body: &Value) -> std::result::Result<bool, super::ApiError> {
     // Every value is checked first, on a copy, so a bad one changes nothing, the API key included.
+    let name = main_name_field(body)?;
+    if let Some(name) = name {
+        crate::agents::check_main_name(&app.store, name).map_err(name_error)?;
+    }
     let mut preview = (*app.cfg()).clone();
     apply_settings(body, &mut preview)?;
     super::voice::check_voice_settings(app, body, &preview.agent)?;
@@ -140,6 +144,9 @@ pub(crate) fn save_settings(app: &App, body: &Value) -> std::result::Result<bool
     let mut restart_browser = false;
     let before = app.cfg().agent.clone();
     let saved = app.update_config_choosing(ConfigChange::try_edit(|cfg| {
+        if let Some(name) = name {
+            crate::agents::check_main_name(&app.store, name)?;
+        }
         restart_browser = body.get("browser_visible").and_then(|v| v.as_bool()).is_some_and(|v| v != cfg.agent.browser_visible)
             || body.get("browser_minimized").and_then(|v| v.as_bool()).is_some_and(|v| v != cfg.agent.browser_minimized);
         apply_settings(body, cfg).map_err(|e| anyhow::anyhow!(e.1))?;
@@ -160,7 +167,7 @@ pub(crate) fn save_settings(app: &App, body: &Value) -> std::result::Result<bool
             eprintln!("heron: the settings were not saved, and the earlier API key could not be put back: {e:#}");
         }
     }
-    saved?;
+    saved.map_err(name_error)?;
     crate::owner_call::settings_changed(&app.store, &before, &app.cfg().agent, &crate::brief::Clock::local_now())?;
     app.policy.set_local_review(app.cfg().agent.local_reviewer);
     // Turning Agent Link off deletes the face and voice templates, so turning it on again starts
@@ -600,16 +607,49 @@ pub(super) async fn get_persona(State(st): super::S) -> super::ApiResult {
     Ok(Json(json!({"text": crate::persona::load(&cfg), "is_default": crate::persona::is_default(&cfg), "name": cfg.agent.name, "max": crate::persona::MAX_CHARS, "tone": tone.to_json()})))
 }
 
-pub(super) async fn set_persona(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
-    if let Some(text) = b.get("text").and_then(|t| t.as_str()) {
-        let change = crate::persona::Change { text: Some(text.to_string()), note: "edited in Settings".into(), ..Default::default() };
-        crate::persona::apply(&st.app.cfg(), &st.app.store, &change, crate::persona::Cause::Edit, crate::persona::Requester::settings())?;
+fn main_name_field(body: &Value) -> Result<Option<&str>, ApiError> {
+    body.get("name").map(|name| name.as_str().ok_or_else(|| bad("The bot's name must be text."))).transpose()
+}
+
+fn name_error(error: anyhow::Error) -> ApiError {
+    if error.to_string() == "name_taken" {
+        ApiError(StatusCode::CONFLICT, "An agent already uses that name or call name.".into())
+    } else {
+        error.into()
     }
-    if let Some(name) = b.get("name").and_then(|n| n.as_str()).map(str::trim).filter(|n| !n.is_empty() && n.chars().count() <= 40) {
-        if name != st.app.cfg().agent.name {
-            st.app.update_config(ConfigChange::edit(|c| c.agent.name = name.to_string()))?;
+}
+
+/// Check the name under the same lock as adding a team member, before writing a personality.
+pub(super) fn save_persona(
+    app: &App, name: Option<&str>, settings: Option<&dyn Fn(&mut Config)>,
+    edit: impl FnOnce(&Config) -> Result<()>,
+) -> Result<(), ApiError> {
+    if name.is_none() && settings.is_none() {
+        return app.with_settings_locked(edit).map_err(Into::into);
+    }
+    app.update_config(ConfigChange::try_edit(|cfg| {
+        if let Some(name) = name {
+            crate::agents::check_main_name(&app.store, name)?;
+            cfg.agent.name = name.trim().to_string();
         }
-    }
+        edit(cfg)?;
+        if let Some(settings) = settings {
+            settings(cfg);
+        }
+        Ok(())
+    })).map_err(name_error)
+}
+
+pub(super) async fn set_persona(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
+    let name = main_name_field(&b)?;
+    let text = b.get("text").map(|v| v.as_str().ok_or_else(|| bad("The personality must be text."))).transpose()?;
+    save_persona(&st.app, name, None, |cfg| {
+        if let Some(text) = text {
+            let change = crate::persona::Change { text: Some(text.to_string()), note: "edited in Settings".into(), ..Default::default() };
+            crate::persona::apply(cfg, &st.app.store, &change, crate::persona::Cause::Edit, crate::persona::Requester::settings())?;
+        }
+        Ok(())
+    })?;
     get_persona(State(st)).await
 }
 

@@ -8,18 +8,18 @@ struct WayAroundView: View {
     let onClose: () -> Void
     @Environment(\.heronTheme) private var theme
 
-    static func about(_ page: Destination) -> String? {
+    static func about(_ page: Destination, agentName: String = "Heron") -> String? {
         switch page {
         case .today: "Your day at a glance, and a box to ask for anything"
         case .chat: "One conversation at a time. Older ones are listed in the sidebar"
         case .artifacts: "Documents, trackers and pages your bots made for you"
         case .inbox: "What waits for your yes or no, and offers of work"
-        case .memory: "What Heron knows about you. Correct it or remove it here"
-        case .tasks: "Your to-do list. Heron can add to it"
+        case .memory: "What \(agentName) knows about you. Correct it or remove it here"
+        case .tasks: "Your to-do list. \(agentName) can add to it"
         case .schedules: "Jobs that run by themselves, like every Monday at 9"
         case .followUps: "Who owes you an answer, and what you promised"
         case .bills: "Subscriptions and bills found in your mail, once you turn it on"
-        case .agents: "More bots besides Heron, each with a job of its own"
+        case .agents: "More bots besides \(agentName), each with a job of its own"
         case .plugins: "Apps such as Notion and GitHub, and ready-made ways of working"
         default: nil
         }
@@ -41,7 +41,7 @@ struct WayAroundView: View {
                     HStack(spacing: Spacing.s3) {
                         Image(systemName: page.symbol).foregroundStyle(theme.accent).frame(width: 22)
                         Text(page.title).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink).frame(width: 84, alignment: .leading)
-                        Text(Self.about(page) ?? "").font(HeronFont.callout).foregroundStyle(theme.ink2)
+                        Text(Self.about(page, agentName: agentName) ?? "").font(HeronFont.callout).foregroundStyle(theme.ink2)
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, Spacing.s4).padding(.vertical, 7)

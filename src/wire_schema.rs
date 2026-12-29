@@ -90,6 +90,14 @@ pub struct NamedAgentWire {
 }
 
 #[derive(Serialize, JsonSchema)]
+pub struct UnrestrictedModeWire {
+    pub active: bool,
+    pub expires_at: Option<i64>,
+    pub remaining_secs: i64,
+    pub expired: bool,
+}
+
+#[derive(Serialize, JsonSchema)]
 pub struct CoreStateWire {
     pub name: String,
     pub version: String,
@@ -97,6 +105,7 @@ pub struct CoreStateWire {
     pub model_label: Option<String>,
     pub mode: String,
     pub unrestricted: bool,
+    pub unrestricted_mode: Option<UnrestrictedModeWire>,
     pub workspace: String,
     pub paused: bool,
     pub waiting: i64,
@@ -542,6 +551,7 @@ pub struct CoreSettingsWire {
     pub work_folders: Vec<String>,
     pub ask_outside_sandbox: bool,
     pub unrestricted: bool,
+    pub unrestricted_mode: Option<UnrestrictedModeWire>,
     pub max_repeats: i64,
     pub voice_engine: String,
     pub voice_id: String,
@@ -599,6 +609,7 @@ pub fn wire_fields() -> BTreeMap<&'static str, BTreeMap<String, ()>> {
     add!("SpeechUnavailable", SpeechUnavailableWire);
     add!("AgentSenses", AgentSensesWire);
     add!("NamedAgent", NamedAgentWire);
+    add!("UnrestrictedMode", UnrestrictedModeWire);
     add!("CoreState", CoreStateWire);
     add!("SessionSummary", SessionSummaryWire);
     add!("ScheduleRun", ScheduleRunWire);
@@ -662,6 +673,7 @@ pub fn openapi_json() -> String {
     put!("SpeechUnavailable", SpeechUnavailableWire);
     put!("AgentSenses", AgentSensesWire);
     put!("NamedAgent", NamedAgentWire);
+    put!("UnrestrictedMode", UnrestrictedModeWire);
     put!("CoreState", CoreStateWire);
     put!("SessionSummary", SessionSummaryWire);
     put!("ScheduleRun", ScheduleRunWire);

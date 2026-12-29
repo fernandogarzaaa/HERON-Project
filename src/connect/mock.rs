@@ -144,7 +144,7 @@ async fn mcp(State(mock): State<Mock>, headers: HeaderMap, body: Bytes) -> Respo
 }
 
 async fn resource(State(mock): State<Mock>) -> Json<Value> {
-    Json(json!({"resource": mock.options.resource.clone().unwrap_or_else(|| mock.url()), "authorization_servers": [mock.options.auth_server.clone().unwrap_or_else(|| format!("{}/", mock.origin))], "scopes_supported": ["read", "write"]}))
+    Json(json!({"resource": mock.options.resource.clone().unwrap_or_else(|| mock.url()), "authorization_servers": [mock.options.auth_server.clone().unwrap_or_else(|| mock.origin.clone())], "scopes_supported": ["read", "write"]}))
 }
 
 async fn server(State(mock): State<Mock>) -> Json<Value> {

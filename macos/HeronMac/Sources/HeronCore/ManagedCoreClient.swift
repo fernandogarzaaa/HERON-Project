@@ -1,5 +1,6 @@
 import HeronInspector
 import Foundation
+import HeronPractice
 
 /// The runtime client: a `CoreClientProtocol` that follows the core process.
 ///
@@ -130,6 +131,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func teams(_ request: TeamRequest) async throws -> Data { try await current().teams(request) }
     public func passwords(_ request: PasswordRequest) async throws -> Data { try await current().passwords(request) }
     public func artifacts(_ request: ArtifactRequest) async throws -> Data { try await current().artifacts(request) }
+    public func practice(_ request: PracticeRequest) async throws -> Data { try await current().practice(request) }
     public func calls(_ request: CallRequest) async throws -> Data { try await current().calls(request) }
     public func followUps(_ request: FollowUpRequest) async throws -> Data { try await current().followUps(request) }
     public func bills(_ request: BillRequest) async throws -> Data { try await current().bills(request) }
@@ -215,8 +217,8 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func agents() async throws -> [NamedAgent] { try await current().agents() }
     public func agentStarters() async throws -> [AgentStarter] { try await current().agentStarters() }
     public func addAgent(name: String) async throws -> NamedAgent { try await current().addAgent(name: name) }
-    public func addAgent(name: String, instructions: String?, modeCeiling: PermissionMode?, identity: AgentIdentity?, look: AgentLook?) async throws -> NamedAgent {
-        try await current().addAgent(name: name, instructions: instructions, modeCeiling: modeCeiling, identity: identity, look: look)
+    public func addAgent(name: String, instructions: String?, modeCeiling: PermissionMode?, identity: AgentIdentity?, look: AgentLook?, starter: String?) async throws -> NamedAgent {
+        try await current().addAgent(name: name, instructions: instructions, modeCeiling: modeCeiling, identity: identity, look: look, starter: starter)
     }
     public func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?, account: String?, identity: AgentIdentity?) async throws -> NamedAgent {
         try await current().editAgent(id: id, instructions: instructions, ceiling: ceiling, voice: voice, model: model, account: account, identity: identity)

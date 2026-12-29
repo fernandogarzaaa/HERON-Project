@@ -5,22 +5,24 @@ import SwiftUI
 /// Dress-Up: the same look lists as Change look, plus a PBR finish for the RealityKit figure.
 struct DressUpPanel: View {
     let wardrobe: StageWardrobe
+    let worn: StageWardrobe
+    let retry: StageWardrobe?
+    let localOnly: Bool
     var onVisitStage = false
     var most: CGFloat = 420
+    let saving: Bool
     let tryOn: (StageWardrobe) -> Void
     let keep: (StageWardrobe) -> Void
-    @State private var worn: StageWardrobe
-
-    init(wardrobe: StageWardrobe, onVisitStage: Bool = false, most: CGFloat = 420, tryOn: @escaping (StageWardrobe) -> Void, keep: @escaping (StageWardrobe) -> Void) {
-        (self.wardrobe, self.onVisitStage, self.most, self.tryOn, self.keep) = (wardrobe, onVisitStage, most, tryOn, keep)
-        _worn = State(initialValue: wardrobe)
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    PanelHead("Dress it up", "Looks stay the same as at the Mac. The finish is how the light hits.")
+                    PanelHead("Dress it up", localOnly ? "The finish stays on this phone." : "The finish changes how the light hits.")
+                    if let retry {
+                        Text("Your computer hasn't confirmed all your changes.").font(.footnote)
+                        if retry != worn { Button("Show my changes") { tryOn(retry) } }
+                    }
                     title("Body")
                     chips(AgentLook.bodies, worn.look.body) { next in change { $0.look.body = next } }
                     title("Colour")
@@ -47,8 +49,8 @@ struct DressUpPanel: View {
             }
             .scrollBounceBehavior(.basedOnSize)
             SideBySide {
-                Button("Put back") { wear(wardrobe) }.buttonStyle(WideButton(quiet: true)).disabled(worn == wardrobe)
-                Button("Keep") { keep(worn) }.buttonStyle(WideButton())
+                Button("Put back") { tryOn(wardrobe) }.buttonStyle(WideButton(quiet: true)).disabled(worn == wardrobe)
+                Button(saving ? "Saving…" : worn == retry ? "Try again" : "Keep") { keep(worn) }.buttonStyle(WideButton())
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)
@@ -62,12 +64,7 @@ struct DressUpPanel: View {
     private func change(_ edit: (inout StageWardrobe) -> Void) {
         var next = worn
         edit(&next)
-        wear(StageWardrobe.clean(next))
-    }
-
-    private func wear(_ next: StageWardrobe) {
-        worn = next
-        tryOn(next)
+        tryOn(StageWardrobe.clean(next))
     }
 
     private func chips(_ all: [String], _ on: String, pick: @escaping (String) -> Void) -> some View {

@@ -91,7 +91,7 @@ struct PluginsView: View {
                 Text(group.category).font(HeronFont.callout).foregroundStyle(theme.ink3).padding(.top, Spacing.s1)
                 LazyVGrid(columns: columns, alignment: .leading, spacing: Spacing.s3) {
                     ForEach(group.apps) { app in
-                        PluginTile(name: app.name, text: app.about, action: "Connect") { store.startConnecting(app) }
+                        PluginTile(name: app.name, text: app.about, detailLines: nil, action: "Connect") { store.startConnecting(app) }
                     }
                 }
             }
@@ -126,6 +126,7 @@ private struct PluginTile: View {
     let name: String
     let text: String
     var needsOwner = false
+    var detailLines: Int? = 3
     let action: String
     let perform: () -> Void
     @Environment(\.heronTheme) private var theme
@@ -139,7 +140,7 @@ private struct PluginTile: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(name).fontWeight(.semibold).foregroundStyle(theme.ink)
-                Text(text).font(HeronFont.callout).foregroundStyle(needsOwner ? theme.waiting : theme.ink2).lineLimit(3)
+                Text(text).font(HeronFont.callout).foregroundStyle(needsOwner ? theme.waiting : theme.ink2).lineLimit(detailLines)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
@@ -189,7 +190,9 @@ struct PluginsSheet: View {
         case let .signIn(target, _):
             title("Finish in your browser", PluginsCopy.finish(target.name))
             HStack(spacing: Spacing.s2) {
-                Button("Open \(target.name) again") { store.openSignInAgain() }.buttonStyle(HButtonStyle(.secondary))
+                if store.canReopenSignIn {
+                    Button("Open \(target.name) again") { store.openSignInAgain() }.buttonStyle(HButtonStyle(.secondary))
+                }
                 if store.error != nil { Button("Start over") { Task { await store.connect(target) } }.buttonStyle(HButtonStyle(.primary)) }
             }
         case let .app(detail, fresh): AppStep(store: store, detail: detail, fresh: fresh).id(detail.app.id)
@@ -267,6 +270,11 @@ private struct ConnectStep: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
             StepTitle(text: "Connect \(target.name)", lead: target.about)
+            if !target.id.isEmpty {
+                Text(verbatim: target.url)
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2)
+                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
             Text(PluginsCopy.how(target, needsKey: needsKey)).foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
             Text(PluginsCopy.eachUseAsks).font(HeronFont.callout).foregroundStyle(theme.ink2)
             if asksForKey {
@@ -280,8 +288,7 @@ private struct ConnectStep: View {
             }
             Button(store.isWorking ? "Connecting…" : "Connect") { Task { await store.connect(target, key: key, clientID: clientID) } }
                 .buttonStyle(HButtonStyle(.primary))
-                .keyboardShortcut(.defaultAction)
-                .disabled(store.isWorking || (asksForKey && key.isEmpty && clientID.isEmpty))
+                .disabled(store.isWorking || (asksForKey && key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && clientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
         }
     }
 }
@@ -313,8 +320,8 @@ private struct AppStep: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
-            StepTitle(text: fresh ? "\(app.name) is connected" : app.name,
-                      lead: fresh ? "Every agent can use it from now on. Just ask for something in it." : app.about.isEmpty ? app.url : app.about)
+            StepTitle(text: fresh && app.state == "connected" ? "\(app.name) is connected" : app.name,
+                      lead: fresh || app.toolCount == 0 ? PluginsCopy.connectionSummary(app) : app.about.isEmpty ? app.url : app.about)
             if app.state == "sign_in" {
                 Text("\(app.name) no longer accepts Heron's sign-in.").foregroundStyle(theme.ink)
                 Button("Sign in again") { store.startConnecting(app) }.buttonStyle(HButtonStyle(.primary))

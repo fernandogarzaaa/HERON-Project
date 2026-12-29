@@ -49,7 +49,8 @@ h1,h2,h3{font-family:var(--sans);font-weight:600;letter-spacing:-.005em;margin:0
 /* ---------- rail ---------- */
 .rail{display:flex;flex-direction:column;background:var(--side);border-right:1px solid var(--line);min-height:0;height:100vh;height:100dvh;padding:16px 8px 10px}
 .brand{display:flex;align-items:center;gap:11px;padding:0 8px 14px}
-.brand b{display:block;font-weight:600;font-size:16px;line-height:1.25}
+.brand b{display:block;font-weight:600;font-size:16px;line-height:1.25;overflow-wrap:anywhere}
+[data-assistant]{overflow-wrap:anywhere}
 .brand span{display:block;font-size:12.5px;line-height:1.35;color:var(--ink2)}
 /* Heron's avatar: the state shows without reading, by colour and motion */
 .av{width:36px;height:36px;flex:none;color:var(--slate);overflow:visible}
@@ -113,6 +114,7 @@ nav [data-view="usage"]{margin-top:12px}
 .runs button:hover{background:var(--hover)}
 .runs b{flex:1;min-width:0;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .runs span,.runs time{flex:none;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.runs span{flex-shrink:1;max-width:50%}
 .ch-only{display:inline-flex;gap:8px;align-items:center;margin:0 0 6px;font-size:14px;color:var(--ink2);min-height:32px}
 .ch-only input{width:16px;height:16px;accent-color:var(--slate)}
 .ch-day{font:600 13px/1.4 var(--sans);color:var(--muted);margin:18px 0 8px}
@@ -338,7 +340,7 @@ td select{padding:4px 8px;border:1px solid var(--line);border-radius:6px;backgro
 .agent form{margin-top:12px}
 .page #t-new{margin-top:20px}
 .src h4+.grid2{margin-top:10px}
-#u-bots td{vertical-align:middle;overflow-wrap:normal}
+#u-bots td{vertical-align:middle;overflow-wrap:anywhere;white-space:normal}
 #u-bots input{font:inherit;width:100%;max-width:120px;padding:5px 9px;border:1px solid var(--line);border-radius:8px;background:var(--paper);color:var(--ink)}
 .page h3.part{font-size:17px;margin:34px 0 8px}
 .page h3.part+p{color:var(--ink2);margin:0 0 12px;max-width:68ch}
@@ -425,6 +427,7 @@ td select{padding:4px 8px;border:1px solid var(--line);border-radius:6px;backgro
 .inline{display:flex;gap:8px;margin-bottom:18px;flex-wrap:wrap}
 .inline input{flex:1;min-width:180px}
 .inline select{width:auto}
+#a-starter{max-width:100%}
 .list{list-style:none;margin:0;padding:0;border:1px solid var(--line);border-radius:10px;background:var(--surface);overflow:hidden}
 .list li{display:flex;gap:12px;align-items:flex-start;padding:11px 16px;border-bottom:1px solid var(--line)}
 .list li:last-child{border-bottom:0}
@@ -692,7 +695,8 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
       <button data-mode="yolo" title="Heron rarely asks: for secrets, and after it has read outside content">Don't ask</button>
     </div>
   </header>
-  <div class="paused" id="unrestricted" role="status" hidden><p><b>Unrestricted mode is on.</b> In conversations typed on this computer Heron asks only before paying, signing in with a saved login and a few other things, and its commands run without the sandbox.</p><button type="button" class="btn quiet" id="unrestricted-off">Turn off</button></div>
+  <div class="paused" id="unrestricted" role="status" hidden><p><b>Unrestricted mode is on.</b> In conversations typed on this computer Heron asks only before paying, signing in with a saved login and a few other things, and its commands run without the sandbox. <span id="unrestricted-until"></span></p><button type="button" class="btn quiet" id="unrestricted-off">Turn off</button></div>
+  <div class="paused" id="mode-problem" hidden><p id="mode-error" role="alert"></p><button type="button" class="btn quiet" id="mode-refresh">Check mode</button></div>
 
   <section class="view" id="v-chat">
     <div class="col" id="team" hidden></div>
@@ -704,7 +708,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 
   <section class="view page" id="v-jobs" hidden><div class="col">
     <h2>Jobs</h2>
-    <p>Work Heron already knows the steps of. Fill in the blanks and start. You can send a job or a bot to someone as a file, and open one they sent you.</p>
+    <p>Work <bdi data-assistant>Heron</bdi> already knows the steps of. Fill in the blanks and start. You can send a job or a bot to someone as a file, and open one they sent you.</p>
     <div class="inline"><button class="btn quiet" id="j-open">Open a job or bot file</button><input type="file" id="j-file" accept=".heron,.json" aria-label="A job or bot file" hidden></div>
     <div class="fail" id="j-err" role="alert" hidden></div>
     <div id="j-panel" tabindex="-1"></div>
@@ -730,7 +734,14 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     <button class="btn quiet" type="button" id="so-new">Ask several AIs</button>
     <h3 class="part">Your agents</h3>
     <div id="a-list"></div>
-    <form class="inline" id="a-add"><input id="a-name" aria-label="Name of the new agent" placeholder="Name a new agent"><button class="btn quiet">Add agent</button></form>
+    <form class="inline" id="a-add">
+      <select id="a-starter" aria-label="Template for the new agent" disabled><option value="">No template</option></select>
+      <input id="a-name" aria-label="Name of the new agent" placeholder="Name a new agent" required>
+      <button class="btn quiet" id="a-create">Add agent</button>
+    </form>
+    <div class="fail" id="a-starter-error" role="alert" hidden></div>
+    <button type="button" class="btn quiet" id="a-starter-retry" hidden>Retry templates</button>
+    <div class="fail" id="a-error" role="alert" hidden></div>
     <h3 class="part">Model accounts</h3>
     <p>A subscription you sign in to, or an API key. Heron keeps keys in this computer’s password store and never shows them again.</p>
     <div id="m-list"></div>
@@ -858,18 +869,18 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 
   <section class="view page" id="v-memory" hidden><div class="col">
     <h2>Memory</h2>
-    <p>What Heron knows about you. It stays in a file on this computer, and you can remove anything.</p>
+    <p>What <bdi data-assistant>Heron</bdi> knows about you. It stays in a file on this computer, and you can remove anything.</p>
     <form class="inline" id="mem-add"><input id="mem-new" aria-label="Something to remember" placeholder="e.g. I'm vegetarian and allergic to peanuts"><select id="mem-kind" aria-label="Kind"><option value="profile">About me</option><option value="preference">Preference</option><option value="workflow">How I like things done</option><option value="project">Project</option><option value="person">Person</option><option value="fact" selected>Fact</option></select><button class="btn">Remember this</button></form>
     <div class="inline"><input id="mem-q" type="search" aria-label="Search memory" placeholder="Search memory"></div>
     <ul class="list" id="mem-list"></ul>
   </div></section>
 
   <section class="view page" id="v-onboarding" hidden><div class="col">
-    <h2>Help Heron get to know you</h2>
-    <p>The more Heron knows about you and your world, the more it can do without being told. Everything you connect is read-only and is indexed on this computer. When a request needs it, Heron looks things up there, and what it finds goes to your AI model with the conversation. “Learn from it” also sends excerpts so Heron can remember lasting facts.</p>
+    <h2>Help <bdi data-assistant>Heron</bdi> get to know you</h2>
+    <p>The more <bdi data-assistant>Heron</bdi> knows about you and your world, the more it can do without being told. Everything you connect is read-only and is indexed on this computer. When a request needs it, <bdi data-assistant>Heron</bdi> looks things up there, and what it finds goes to your AI model with the conversation. “Learn from it” also sends excerpts so <bdi data-assistant>Heron</bdi> can remember lasting facts.</p>
     <ol class="steps">
       <li id="ob-model"><h3>Connect an AI model</h3><p id="ob-model-st"></p><div class="row" id="ob-model-row" style="display:flex;gap:8px;flex-wrap:wrap"></div></li>
-      <li id="ob-about"><h3>Tell Heron about yourself</h3><p>A few sentences are enough. You can change or remove any of it later under Memory.</p>
+      <li id="ob-about"><h3>Tell <bdi data-assistant>Heron</bdi> about yourself</h3><p>A few sentences are enough. You can change or remove any of it later under Memory.</p>
         <form id="ob-about-form">
           <div class="grid2">
             <label class="field"><span>Your name</span><input id="ab-name" autocomplete="name"></label>
@@ -881,13 +892,13 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
           <label class="field"><span>Anything else</span><textarea id="ab-notes" rows="3" style="width:100%;padding:8px 11px;border:1px solid var(--line);border-radius:8px;background:var(--surface);resize:vertical" placeholder="Paste a bio, a CV, your routines, or notes another assistant kept about you"></textarea></label>
           <button class="btn">Save what I wrote</button><span class="saved" id="ab-saved" role="status"></span>
         </form></li>
-      <li id="ob-world"><h3>Connect your world</h3><p>Each connection lets Heron look things up for you. Connect as many or as few as you like.</p><div id="ob-sources"></div></li>
-      <li id="ob-pro"><h3>Decide how much Heron does on its own</h3><p>You can change this at any time under Awareness.</p>
+      <li id="ob-world"><h3>Connect your world</h3><p>Each connection lets <bdi data-assistant>Heron</bdi> look things up for you. Connect as many or as few as you like.</p><div id="ob-sources"></div></li>
+      <li id="ob-pro"><h3>Decide how much <bdi data-assistant>Heron</bdi> does on its own</h3><p>You can change this at any time under Awareness.</p>
         <div class="choices" id="ob-level">
-          <label><input type="radio" name="obpro" value="off"><div><b>Only when I ask</b><span>Heron stays aware but waits for you.</span></div></label>
-          <label><input type="radio" name="obpro" value="suggest"><div><b>Suggest work</b><span>Heron offers to take things off your hands. It does nothing until you say so.</span></div></label>
-          <label><input type="radio" name="obpro" value="prepare"><div><b>Prepare ahead</b><span>Heron also does the groundwork in advance without changing anything.</span></div></label>
-          <label><input type="radio" name="obpro" value="takeover"><div><b>Take over</b><span>Heron does the work itself: it may create and edit files in your working folder, and nothing beyond that.</span></div></label>
+          <label><input type="radio" name="obpro" value="off"><div><b>Only when I ask</b><span><bdi data-assistant>Heron</bdi> stays aware but waits for you.</span></div></label>
+          <label><input type="radio" name="obpro" value="suggest"><div><b>Suggest work</b><span><bdi data-assistant>Heron</bdi> offers to take things off your hands. It does nothing until you say so.</span></div></label>
+          <label><input type="radio" name="obpro" value="prepare"><div><b>Prepare ahead</b><span><bdi data-assistant>Heron</bdi> also does the groundwork in advance without changing anything.</span></div></label>
+          <label><input type="radio" name="obpro" value="takeover"><div><b>Take over</b><span><bdi data-assistant>Heron</bdi> does the work itself: it may create and edit files in your working folder, and nothing beyond that.</span></div></label>
         </div>
         <button class="btn" id="ob-finish">Finish setup</button></li>
     </ol>
@@ -897,23 +908,23 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     <h2>Awareness</h2>
     <p>While Heron is open, it quietly watches your working folder so it already knows what you are in the middle of. It sees file names and times, never what is inside, and never passwords or key files. What it notices stays on this computer, unless you turn on an option below that says it uses your AI model.</p>
     <div class="choices">
-      <label><input type="checkbox" id="aw-pause"><div><b>Pause everything Heron does on its own</b><span>Reminders, watches, suggestions and background checks all stop until you switch this off. From your phone, send /pause or /resume.</span></div></label>
+      <label><input type="checkbox" id="aw-pause"><div><b>Pause everything <bdi data-assistant>Heron</bdi> does on its own</b><span>Reminders, watches, suggestions and background checks all stop until you switch this off. From your phone, send /pause or /resume.</span></div></label>
       <label><input type="checkbox" id="aw-on"><div><b>Watch my folder in the background</b><span id="aw-ws"></span></div></label>
-      <label><input type="checkbox" id="aw-reflect"><div><b>Think about what it notices</b><span>A few times a day, Heron asks your AI model what the activity says about your projects and habits, and remembers the answer. This sends file names (not contents) to the model service.</span></div></label>
+      <label><input type="checkbox" id="aw-reflect"><div><b>Think about what it notices</b><span>A few times a day, <bdi data-assistant>Heron</bdi> asks your AI model what the activity says about your projects and habits, and remembers the answer. This sends file names (not contents) to the model service.</span></div></label>
     </div>
-    <h3>How much Heron does on its own</h3>
+    <h3>How much <bdi data-assistant>Heron</bdi> does on its own</h3>
     <div class="choices" id="aw-pro">
-      <label><input type="radio" name="pro" value="off"><div><b>Only when I ask</b><span>Heron stays aware but waits for you.</span></div></label>
-      <label><input type="radio" name="pro" value="suggest"><div><b>Suggest work</b><span>Heron offers to take things off your hands, based on what it sees you doing. It does nothing until you say so.</span></div></label>
-      <label><input type="radio" name="pro" value="prepare"><div><b>Prepare ahead</b><span>Heron also does the groundwork in advance (reading, researching, drafting) without changing anything, so the result is waiting for you.</span></div></label>
-      <label><input type="radio" name="pro" value="takeover"><div><b>Take over</b><span>Heron carries the work out itself: it may create and edit files in your working folder. It cannot run commands, touch anything outside the folder, or do anything risky, and every change can be undone from its conversation.</span></div></label>
+      <label><input type="radio" name="pro" value="off"><div><b>Only when I ask</b><span><bdi data-assistant>Heron</bdi> stays aware but waits for you.</span></div></label>
+      <label><input type="radio" name="pro" value="suggest"><div><b>Suggest work</b><span><bdi data-assistant>Heron</bdi> offers to take things off your hands, based on what it sees you doing. It does nothing until you say so.</span></div></label>
+      <label><input type="radio" name="pro" value="prepare"><div><b>Prepare ahead</b><span><bdi data-assistant>Heron</bdi> also does the groundwork in advance (reading, researching, drafting) without changing anything, so the result is waiting for you.</span></div></label>
+      <label><input type="radio" name="pro" value="takeover"><div><b>Take over</b><span><bdi data-assistant>Heron</bdi> carries the work out itself: it may create and edit files in your working folder. It cannot run commands, touch anything outside the folder, or do anything risky, and every change can be undone from its conversation.</span></div></label>
     </div>
-    <p class="note" id="aw-pro-note">Suggesting, preparing and taking over send what Heron noticed (file names, your tasks and what it knows about you) to your AI model about every half hour while there is new activity, which uses tokens.</p>
-    <h3>Heron suggests</h3>
+    <p class="note" id="aw-pro-note">Suggesting, preparing and taking over send what <bdi data-assistant>Heron</bdi> noticed (file names, your tasks and what it knows about you) to your AI model about every half hour while there is new activity, which uses tokens.</p>
+    <h3><bdi data-assistant>Heron</bdi> suggests</h3>
     <div id="aw-offers"></div>
     <h3>Right now</h3>
     <ul class="list" id="aw-now"></ul>
-    <h3>What Heron has concluded</h3>
+    <h3>What <bdi data-assistant>Heron</bdi> has concluded</h3>
     <ul class="list" id="aw-insights"></ul>
     <h3>Recently noticed</h3>
     <ul class="list" id="aw-journal"></ul>
@@ -922,22 +933,22 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 
   <section class="view page" id="v-tasks" hidden><div class="col">
     <h2>Tasks</h2>
-    <p>Your to-do list. Heron can add to it and tick things off when you ask.</p>
+    <p>Your to-do list. <bdi data-assistant>Heron</bdi> can add to it and tick things off when you ask.</p>
     <form class="inline" id="task-add"><input id="task-new" aria-label="New task" placeholder="Add a task"><button class="btn">Add task</button></form>
     <ul class="list" id="task-list"></ul>
   </div></section>
 
   <section class="view page" id="v-reminders" hidden><div class="col">
     <h2>Reminders</h2>
-    <p>Things Heron does on a schedule, or when something happens, while the app is open. For a job with fixed steps, ask Heron in a conversation to “automate” it: it builds the steps, shows them to you, and from then on they run without the AI model unless a step needs it. Scheduled runs can read and search but not change anything, unless you allow more in Settings.</p>
+    <p>Things <bdi data-assistant>Heron</bdi> does on a schedule, or when something happens, while the app is open. For a job with fixed steps, ask <bdi data-assistant>Heron</bdi> in a conversation to “automate” it: it builds the steps, shows them to you, and from then on they run without the AI model unless a step needs it. Scheduled runs can read and search but not change anything, unless you allow more in Settings.</p>
     <h3>Scheduled</h3>
     <ul class="list" id="rem-list"></ul>
     <details class="sec" id="rem-new"><summary>New reminder</summary>
     <form id="rem-add">
-      <label class="field"><span>What should Heron do?</span><input id="rem-what" placeholder="e.g. Summarize today's top technology news in five bullet points"></label>
+      <label class="field"><span>What should <bdi data-assistant>Heron</bdi> do?</span><input id="rem-what" placeholder="e.g. Summarize today's top technology news in five bullet points"></label>
       <label class="field"><span>When?</span><input id="rem-when" placeholder="tomorrow 9:00"><small>A time: “in 30m”, “tomorrow 9:00”, “daily 08:00”, “every 2h”. Or an event: “when notes/*.md changes”, “when a file changes in Drafts”, “when an email arrives from Maria”. To follow a web page, use “Watch a page” below.</small></label>
-      <label class="field"><span>While it runs, Heron may</span><select id="rem-may"><option value="read">Only read, search and look things up</option><option value="write">Also create and edit files in my folder</option><option value="commands">Also run commands in my folder</option></select><small>Nobody is there to approve things during a scheduled run, so it gets exactly this much and nothing more. Risky actions are always refused.</small></label>
-      <label class="field" style="display:flex;gap:10px;align-items:flex-start"><input id="rem-quiet" type="checkbox" style="width:18px;height:18px;margin-top:3px;accent-color:var(--slate)"><div><span style="margin:0">Only tell me when something needs my attention</span><small>For things Heron should keep an eye on. It checks, and stays silent if all is well.</small></div></label>
+      <label class="field"><span>While it runs, <bdi data-assistant>Heron</bdi> may</span><select id="rem-may"><option value="read">Only read, search and look things up</option><option value="write">Also create and edit files in my folder</option><option value="commands">Also run commands in my folder</option></select><small>Nobody is there to approve things during a scheduled run, so it gets exactly this much and nothing more. Risky actions are always refused.</small></label>
+      <label class="field" style="display:flex;gap:10px;align-items:flex-start"><input id="rem-quiet" type="checkbox" style="width:18px;height:18px;margin-top:3px;accent-color:var(--slate)"><div><span style="margin:0">Only tell me when something needs my attention</span><small>For things <bdi data-assistant>Heron</bdi> should keep an eye on. It checks, and stays silent if all is well.</small></div></label>
       <button class="btn">Schedule it</button> <button type="button" class="btn quiet" id="rem-brief">Fill in a daily briefing</button> <button type="button" class="btn quiet" id="rem-watch">Fill in an inbox watch</button>
       <div class="fail" id="rem-err" hidden></div>
     </form>
@@ -946,7 +957,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     <ul class="list" id="pw-list"></ul>
     <details class="sec" id="pw-new"><summary>Watch a page</summary>
     <form id="pw-add">
-      <label class="field"><span>Link to the page</span><input id="pw-url" type="url" placeholder="https://"><small>A public page, one you can read without signing in. Heron looks at it while the app is open, and looking never uses the AI model.</small></label>
+      <label class="field"><span>Link to the page</span><input id="pw-url" type="url" placeholder="https://"><small>A public page, one you can read without signing in. <bdi data-assistant>Heron</bdi> looks at it while the app is open, and looking never uses the AI model.</small></label>
       <button class="btn" type="button" id="pw-look">Look at the page</button>
       <div id="pw-rest" hidden>
         <p class="note" id="pw-seen"></p>
@@ -955,7 +966,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
         <label class="field" id="pw-price-row"><span>Which price?</span><select id="pw-price"></select></label>
         <label class="field" id="pw-amount-row"><span>At or under</span><input id="pw-amount" inputmode="decimal" placeholder="50"><small id="pw-currency"></small></label>
         <label class="field"><span>Check</span><select id="pw-every"><option value="15">every 15 minutes</option><option value="60" selected>every hour</option><option value="360">every 6 hours</option><option value="1440">every day</option></select></label>
-        <label class="field"><span>Then do this (optional)</span><textarea id="pw-do" rows="2" placeholder="e.g. Draft a message to my partner that the lamp is on sale"></textarea><small>Leave it empty and Heron just tells you. If you fill it in, Heron does it with the AI model. A web page can’t be trusted, so any step that changes or sends something waits for your approval.</small></label>
+        <label class="field"><span>Then do this (optional)</span><textarea id="pw-do" rows="2" placeholder="e.g. Draft a message to my partner that the lamp is on sale"></textarea><small>Leave it empty and <bdi data-assistant>Heron</bdi> just tells you. If you fill it in, <bdi data-assistant>Heron</bdi> does it with the AI model. A web page can’t be trusted, so any step that changes or sends something waits for your approval.</small></label>
         <label class="field" style="display:flex;gap:10px;align-items:flex-start"><input id="pw-once" type="checkbox" style="width:18px;height:18px;margin-top:3px;accent-color:var(--slate)"><div><span style="margin:0">Stop after the first time</span></div></label>
         <button class="btn">Watch this page</button>
       </div>
@@ -963,6 +974,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     </form>
     </details>
     <h3>Delivered</h3>
+    <div id="habit-status" role="status"></div>
     <ul class="list" id="inbox-list"></ul>
   </div></section>
 
@@ -1020,18 +1032,18 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 
   <section class="view page" id="v-activity" hidden><div class="col" style="max-width:980px">
     <h2>Activity log</h2>
-    <h3>What Heron changed</h3>
-    <p>The last 30 days. Undo puts a change back only while it is still as Heron left it, so nothing you did since is lost.</p>
+    <h3>What <bdi data-assistant>Heron</bdi> changed</h3>
+    <p>The last 30 days. Undo puts a change back only while it is still as <bdi data-assistant>Heron</bdi> left it, so nothing you did since is lost.</p>
     <label class="ch-only"><input type="checkbox" id="ch-only"> Show only what can be undone</label>
     <p class="note" id="ch-run" hidden></p>
     <div id="changes" aria-live="polite"></div>
     <button class="btn quiet" id="ch-more" type="button" hidden>Show older changes</button>
-    <h3>Heron's own runs</h3>
-    <p>Scheduled jobs, automations and work Heron started by itself. Open one to read the whole conversation.</p>
+    <h3><bdi data-assistant>Heron</bdi>’s own runs</h3>
+    <p>Scheduled jobs, automations and work <bdi data-assistant>Heron</bdi> started by itself. Open one to read the whole conversation.</p>
     <ul class="runs" id="runs"></ul>
     <button class="btn quiet" id="runs-more" type="button" hidden></button>
     <h3>Every action</h3>
-    <p>Everything Heron did or was refused, newest first. Passwords and keys are blanked out before anything is logged.</p>
+    <p>Everything <bdi data-assistant>Heron</bdi> did or was refused, newest first. Passwords and keys are blanked out before anything is logged.</p>
     <div id="audit"></div>
   </div></section>
 
@@ -1061,9 +1073,10 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
       </section>
       <section class="sec" id="set-persona">
       <h3>Personality</h3>
-      <label class="field"><span>What to call it</span><input id="s-name" maxlength="40"></label>
-      <label class="field"><span>Character</span><textarea id="s-persona" spellcheck="true"></textarea><small id="s-persona-note">This is how Heron behaves and speaks. Edit it here, or just tell Heron in a conversation (“be more casual”, “shorter answers”) and it will propose the change for you to approve.</small></label>
-      <p><button type="button" class="btn quiet" id="s-persona-save">Save personality</button> <button type="button" class="btn quiet" id="s-persona-reset">Reset to the original</button><span class="saved" id="s-persona-saved" role="status"></span></p>
+      <label class="field"><span>What to call your assistant</span><input id="s-name" disabled><small>Up to 40 characters.</small></label>
+      <label class="field"><span>Character</span><textarea id="s-persona" spellcheck="true" disabled></textarea><small id="s-persona-note">This is how your assistant behaves and speaks. Edit it here or ask for a change in a conversation. You can review the change before approving it.</small></label>
+      <div class="fail" id="s-persona-error" role="alert" hidden></div>
+      <p><button type="button" class="btn quiet" id="s-persona-retry" hidden>Try again</button> <button type="button" class="btn quiet" id="s-persona-save" disabled>Save personality</button> <button type="button" class="btn quiet" id="s-persona-reset" disabled hidden>Reset to the original</button><span class="saved" id="s-persona-saved" role="status"></span></p>
       </section>
       <section class="sec" id="set-mode">
       <h3>What Heron may do without asking</h3>
@@ -1102,7 +1115,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
       <p><button type="button" class="btn quiet" id="s-backup">Save a copy of my data</button><span class="saved" id="s-backup-saved" role="status"></span></p>
       <p class="note">A copy holds your conversations, memory, tasks, reminders, automations and activity log. Heron also saves one by itself before it upgrades your data. To go back to a copy, close Heron and run <code>heron restore</code> with the file’s name.</p>
       </section>
-      <div class="savebar"><div class="fail" id="s-err" role="alert" hidden></div><button class="btn">Save settings</button><span class="saved" id="s-saved" role="status"></span></div>
+      <div class="savebar"><div class="fail" id="s-err" role="alert" hidden></div><button type="button" class="btn quiet" id="s-retry" hidden>Reload settings</button><button class="btn" id="s-save" disabled>Save settings</button><span class="saved" id="s-saved" role="status"></span></div>
     </form>
   </div></section>
 
@@ -1115,7 +1128,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     <form id="send">
       <button class="btn quiet" id="attach" type="button" title="Share a picture, a recording or a text file">Attach</button>
       <input type="file" id="files" multiple hidden>
-      <label class="sr" for="input">Message Heron</label>
+      <label class="sr" id="input-label" for="input">Message Heron</label>
       <textarea id="input" rows="1" placeholder="Ask Heron to do something"></textarea>
       <button class="btn quiet" id="later" type="button" title="Heron answers this once the reply is done" hidden>After this reply</button>
       <button class="btn quiet" id="add" type="button" title="Heron reads this at its next step (Enter)" hidden>Add</button>
@@ -1240,18 +1253,61 @@ const setTitle = t => { curTitle = t; $('#title').textContent = t; };
 const thread = $('#thread'), input = $('#input');
 const fmtTime = ts => new Date(ts * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const toolLabel = { shell: 'Ran', read_file: 'Read', write_file: 'Wrote', edit_file: 'Edited', list_dir: 'Listed', search_files: 'Searched files for', find_files: 'Looked for files', web_fetch: 'Opened', browser_open: 'Opened in the browser', browser_read: 'Looked at the page', browser_click: 'In the browser:', browser_type: 'In the browser:', web_search: 'Searched the web for', remember: 'Remembered', recall: 'Checked memory for', forget: 'Forgot memory', task_add: 'Added task', task_list: 'Checked tasks', task_update: 'Updated task', schedule_add: 'Scheduled', schedule_list: 'Checked reminders', schedule_remove: 'Cancelled reminder', use_skill: 'Loaded skill', delegate: 'Handed off', save_automation: 'Set up automation', update_persona: 'Changed personality', save_skill: 'Saved skill', search_knowledge: 'Searched your email, calendar and files for', read_my_file: 'Read on in', if: 'Checked a condition', notify: 'Told you', ask: 'Asked the AI model', agent: 'Worked on it', for_each: 'Repeated for each item', set: 'Worked out a value', stop: 'Stopped' };
-const askTitleOf = t => ({ shell: 'Heron wants to run a command', write_file: 'Heron wants to write a file', edit_file: 'Heron wants to edit a file', read_file: 'Heron wants to read a sensitive file', list_dir: 'Heron wants to open a sensitive folder', search_files: 'Heron wants to search a sensitive folder', save_automation: 'Heron wants to set up an automation', update_persona: 'Heron wants to change its personality', save_skill: 'Heron wants to save a skill for next time' }[t] || `Heron wants to use ${t.replace(/^mcp__/, '').replace(/__/g, ' → ')}`);
+const askAction = t => ({ shell: 'run a command', write_file: 'write a file', edit_file: 'edit a file', read_file: 'read a sensitive file', list_dir: 'open a sensitive folder', search_files: 'search a sensitive folder', save_automation: 'set up an automation', update_persona: 'change its personality', save_skill: 'save a skill for next time' }[t] || `use ${t.replace(/^mcp__/, '').replace(/__/g, ' → ')}`);
 const label = n => toolLabel[n] || n.replace(/^mcp__/, '').replace(/__/g, ' → ');
 
-async function refreshState() {
-  state = await api('/state');
-  document.querySelectorAll('#modes button').forEach(b => b.setAttribute('aria-pressed', !state.unrestricted && b.dataset.mode === state.mode)); $('#unrestricted').hidden = !state.unrestricted;
+const assistantName = () => state.name || 'Heron';
+function nameLabel(tag = 'bdi') {
+  const node = el(tag, '', assistantName()); node.dataset.assistant = ''; return node;
+}
+function namedLine(tag, before, after = '', cls = '') {
+  const line = el(tag, cls); line.append(before, nameLabel(), after); return line;
+}
+function composerName() {
+  $('#input-label').textContent = team ? 'Message the team' : `Message ${assistantName()}`;
+  input.placeholder = team ? 'Message the team, or @name' : `Ask ${assistantName()} to do something`;
+  $('#undo').title = `Restore the last file ${team ? 'the team' : assistantName()} changed in this conversation`;
+}
+function showName() {
+  const name = assistantName(), me = $('#me');
+  $('#agent-name').textContent = name;
+  document.querySelectorAll('[data-assistant]').forEach(node => node.textContent = name);
+  me.title = `Change how ${name} looks`; me.setAttribute('aria-label', me.title);
+  composerName();
+  if (!$('#v-agents').hidden) suggestAgentName();
+  $('#j-list').querySelectorAll('.main-job-value').forEach(field => field.placeholder = jobHint(name));
+  $('#later').title = `${name} answers this once the reply is done`;
+  $('#add').title = `${name} reads this at its next step (Enter)`;
+  $('#waits').setAttribute('aria-label', `Messages waiting for ${name}`);
+}
+let stateRequest = 0;
+async function refreshState(refreshPersona = false) {
+  const request = ++stateRequest, next = await api('/state');
+  if (request !== stateRequest) return false;
+  if (!next?.usage || (state.unrestricted && typeof next.unrestricted !== 'boolean')) {
+    throw new Error('Check the connection to this computer.');
+  }
+  const renamed = state.name !== next.name;
+  state = next;
+  document.querySelectorAll('#modes button').forEach(b => b.setAttribute('aria-pressed', !state.unrestricted && b.dataset.mode === state.mode));
+  $('#unrestricted').hidden = !state.unrestricted;
+  const until = state.unrestricted_mode?.expires_at;
+  const end = new Date(until * 1000);
+  $('#unrestricted-until').textContent = state.unrestricted && until > 0 && Number.isFinite(end.getTime())
+    ? 'Scheduled to end ' + end.toLocaleString() + '.' : '';
   const u = $('#unread'); u.hidden = !state.unread; u.textContent = state.unread || '';
   const o = $('#offers-n'); o.hidden = !state.suggestions; o.textContent = state.suggestions || '';
   const w = $('#wait-n'); w.hidden = !state.waiting; w.textContent = state.waiting || '';
   const used = (state.usage.prompt_tokens || 0) + (state.usage.completion_tokens || 0);
   $('#foot').textContent = `${state.demo ? 'Demo mode' : state.model_label || state.model}${used ? `, ${used.toLocaleString()} tokens this session` : ''}`;
-  $('#agent-name').textContent = state.name || 'Heron'; presence();
+  if (renamed || !state.name) showName();
+  if ((renamed || refreshPersona) && !$('#v-settings').hidden) loadPersona();
+  presence();
+  return true;
+}
+function officeChanged() {
+  refreshState(true).catch(e => { $('#agent-state').textContent = `Could not refresh. ${e.message}`; });
+  loadLooks();
 }
 // What Heron is doing, in the sidebar: the avatar's colour and motion say it, and so do the words beside it.
 function presence() {
@@ -1289,13 +1345,19 @@ async function refreshSessions() {
   for (const s of shown) { const b = el('button', '', s.title || 'Untitled'); b.title = fmtTime(s.updated_at); if (s.id === current) b.setAttribute('aria-current', 'true'); b.onclick = () => openSession(s.id); box.append(b); }
 }
 // Conversations nobody was typing in, and what the activity log calls them.
-const OWN_RUN = { schedule: 'Scheduled', automation: 'Automation', proactive: 'Started by Heron', organism: 'Started by Heron' }; let allRuns = false;
+const startedBy = () => namedLine('span', 'Started by ');
+const OWN_RUN = {
+  __proto__: null,
+  schedule: () => el('span', '', 'Scheduled'), automation: () => el('span', '', 'Automation'),
+  proactive: startedBy, organism: startedBy,
+};
+let allRuns = false;
 async function renderRuns() {
   const runs = (await api('/sessions?include_scheduled=true')).filter(s => s.messages > 0 && OWN_RUN[s.origin]), box = $('#runs'), more = $('#runs-more'); box.replaceChildren();
-  if (!runs.length) box.append(el('li', 'blank', 'Nothing yet. Scheduled jobs and work Heron starts by itself appear here.'));
+  if (!runs.length) box.append(namedLine('li', 'Nothing yet. Scheduled jobs and work ', ' starts by itself appear here.', 'blank'));
   for (const s of allRuns ? runs : runs.slice(0, 5)) {
     const li = el('li'), b = el('button'), title = (s.title || 'Untitled').replace(/^[⏰⚙✦]\uFE0F?\s*/u, '');
-    b.append(el('b', '', title), el('span', '', OWN_RUN[s.origin]), el('time', '', fmtTime(s.updated_at))); b.onclick = () => openSession(s.id); li.append(b); box.append(li);
+    b.append(el('b', '', title), OWN_RUN[s.origin](), el('time', '', fmtTime(s.updated_at))); b.onclick = () => openSession(s.id); li.append(b); box.append(li);
   }
   more.hidden = runs.length <= 5; more.textContent = allRuns ? 'Show fewer' : `Show all ${runs.length} runs`; more.onclick = () => { allRuns = !allRuns; renderRuns(); };
 }
@@ -1385,11 +1447,13 @@ function lakeWords() {
   const send = async (method, body) => { note.textContent = ''; try { words.show(await api('/lake/focus', { method, body })); } catch (e) { note.textContent = 'That did not work. ' + e.message; } };
   go.onclick = () => until ? send('DELETE') : send('POST', { minutes: +long.value });
   words.focus = (f, box) => {
-    const ended = until && !f.until && until <= Date.now() / 1000 + 1; until = f.until || 0; clearInterval(clock); long.hidden = !!until; go.textContent = until ? 'Stop' : 'Focus with Heron'; if (ended) box.fish();
-    const left = () => { const s = until - Date.now() / 1000; if (s <= 0) { clearInterval(clock); words.tick(); } said.textContent = `Heron is fishing while you work. ${s > 60 ? Math.ceil(s / 60) + ' minutes' : 'Less than a minute'} left.`; };
+    const ended = until && !f.until && until <= Date.now() / 1000 + 1; until = f.until || 0; clearInterval(clock); long.hidden = !!until; if (until) go.textContent = 'Stop'; else go.replaceChildren('Focus with ', nameLabel()); if (ended) box.fish();
+    const left = () => { const s = until - Date.now() / 1000; if (s <= 0) { clearInterval(clock); words.tick(); } said.replaceChildren(nameLabel(), ` is fishing while you work. ${s > 60 ? Math.ceil(s / 60) + ' minutes' : 'Less than a minute'} left.`); };
     if (until) { clock = setInterval(() => box.isConnected ? left() : clearInterval(clock), 5000); left(); return; }
     const run = f.streak === 1 ? 'one day' : `${f.streak} days in a row`;
-    said.textContent = (f.today ? `Done for today: ${run}.` : f.streak ? `So far: ${run}.` : 'Heron fishes quietly while you work.') + (f.next ? ` “${f.next.name}” comes after ${f.next.days} days in a row. Weekends off are fine.` : '');
+    if (f.today || f.streak) said.textContent = f.today ? `Done for today: ${run}.` : `So far: ${run}.`;
+    else said.replaceChildren(nameLabel(), ' fishes quietly while you work.');
+    if (f.next) said.append(` “${f.next.name}” comes after ${f.next.days} days in a row. Weekends off are fine.`);
   }; words.append(el('summary'), el('ul'), focus, said); const place = field('select', 'Seasons', 'place'); for (const [v, t] of [['', 'From my time zone'], ...Object.entries(lakeSpot)]) place.append(new Option(t, v));
   words.fields = [place, field('checkbox', 'Always cheerful: no rain, clouds or fog, however busy the day is', 'cheerful', true), field('checkbox', 'Free agents chat with each other in the office. It costs nothing.', 'small_talk', true)]; words.append(note); return words;
 }
@@ -1413,16 +1477,16 @@ function showEmpty() {
   if (state.demo) banner('Demo mode: replies are canned, but the actions are real, so you can try approvals, memory and reminders. Connect a model for real answers.', connect('btn quiet'));
   else if (!(state.model_ready ?? state.has_key)) {
     const d = el('button', 'btn quiet', 'Try the demo first'); d.onclick = async () => { await api('/settings', { method: 'POST', body: { base_url: 'demo' } }); await refreshState(); showEmpty(); input.focus(); };
-    banner('Heron needs an AI model before it can reply. Add an API key, or point it at a model running on this computer.', connect('btn'), d);
+    banner('Your assistant needs an AI model before it can reply. Add an API key, or point it at a model running on this computer.', connect('btn'), d);
   }
-  if (state.paused) { const c = el('div', 'paused'); c.append(el('p', '', 'Heron is paused: it starts nothing on its own until you resume it. You can still ask it for things here.')); const b = el('button', 'btn quiet', 'Resume'); b.onclick = async () => { await api('/pause', { method: 'POST', body: { paused: false } }); await refreshState(); showEmpty(); }; c.append(b); box.append(c); }
+  if (state.paused) { const c = el('div', 'paused'); c.append(el('p', '', 'Background work is paused. Your assistant starts nothing on its own until you resume it. You can still ask it for things here.')); const b = el('button', 'btn quiet', 'Resume'); b.onclick = async () => { await api('/pause', { method: 'POST', body: { paused: false } }); await refreshState(); showEmpty(); }; c.append(b); box.append(c); }
   const waiting = el('div'); box.append(waiting); renderWaiting(waiting);
   const today = el('div'); box.append(today); renderToday(today, sum);
   const offers = el('div'); box.append(offers); renderOffers(offers, true);
   // The folder's own name is what people recognise; the full location is there on hover.
   const where = el('p', 'offers-h'), full = state.workspace || '', parts = full.split(/[\\/]/).filter(Boolean);
   const short = el('span', 'path', parts.length > 2 ? '…/' + parts.slice(-2).join('/') : (full || 'your folder')); short.title = full;
-  where.append('Things to try. Heron works in ', short);
+  where.append('Things to try. ', nameLabel(), ' works in ', short);
   const st = el('div', 'starters');
   for (const s of ['Look through this folder and tell me what is in it', 'Remind me tomorrow at 9:00 to call the dentist', 'Research the best way to learn Rust in a month and save a plan as plan.md', 'What do you remember about me?']) { const b = el('button', '', s); b.onclick = () => { input.value = s; input.focus(); grow(); }; st.append(b); }
   const own = el('div', 'owncopy'); own.hidden = true; renderOwnCopy(own);
@@ -1462,7 +1526,7 @@ function newTurn(into = thread) {
     end(id, name, ok, preview) { const li = steps[id] || T.step(id, name, '', 'run'); li.className = 'step ' + (ok ? 'ok' : 'err'); $('.res', li).textContent = preview || ''; },
     note(t) { turn.append(el('p', 'note', t)); prose = null; },
     ask(ev) {
-      const askTitle = t => ev.bot ? askTitleOf(t).replace('Heron', ev.bot) : askTitleOf(t);
+      const askTitle = t => `${ev.bot || assistantName()} wants to ${askAction(t)}`;
       const box = el('div', 'ask' + (['DANGEROUS', 'sensitive', 'sensitive-write'].includes(ev.risk) && !['save_automation', 'update_persona', 'save_skill'].includes(ev.tool) ? ' danger' : '')); box.setAttribute('role', 'alertdialog'); box.setAttribute('aria-label', askTitle(ev.tool));
       const h = el('h3', '', askTitle(ev.tool)); box.append(h);
       const standing = ['save_automation', 'update_persona', 'save_skill'].includes(ev.tool);
@@ -1487,7 +1551,7 @@ function newTurn(into = thread) {
       // The keyboard never lands on a button, and stays where someone is writing. The question is read out there instead.
       const at = document.activeElement; if (at?.matches('input, textarea, select, [contenteditable]')) h.setAttribute('role', 'alert'); else { box.tabIndex = -1; box.focus(); }
     },
-    fail(msg) { const f = el('div', 'fail'); f.append(el('b', '', 'Heron could not finish. '), document.createTextNode(msg)); if (/key|401|403/i.test(msg)) { const b = el('button', 'btn quiet', 'Open settings'); b.style.marginLeft = '10px'; b.onclick = () => show('settings'); f.append(b); } turn.append(f); },
+    fail(msg) { const f = el('div', 'fail'); f.append(el('b', '', `${team ? 'The team' : assistantName()} could not finish. `), document.createTextNode(msg)); if (/key|401|403/i.test(msg)) { const b = el('button', 'btn quiet', 'Open settings'); b.style.marginLeft = '10px'; b.onclick = () => show('settings'); f.append(b); } turn.append(f); },
   };
   return T;
 }
@@ -1527,7 +1591,7 @@ async function openSession(id) {
     renderHistory(s.messages); setReadOnly(s.origin === 'schedule' || s.origin === 'automation');
     // Heron is still replying here (the page was reloaded, or opened while a reply ran): show it, with Stop and anything it asks.
     if (s.busy && !readOnly) { rejoin(id); refreshSessions(); document.body.classList.remove('nav-open'); return; }
-    if (s.interrupted && !readOnly) { const t = newTurn(); t.note('This reply was cut short before Heron finished.'); const b = el('button', 'btn quiet', 'Continue from here'); b.onclick = () => { t.el.remove(); send('Continue from where you left off.'); }; t.el.append(b); scroll(true); } }
+    if (s.interrupted && !readOnly) { const t = newTurn(); t.note('This reply was cut short.'); const b = el('button', 'btn quiet', 'Continue from here'); b.onclick = () => { t.el.remove(); send('Continue from where you left off.'); }; t.el.append(b); scroll(true); } }
   catch (e) { current = null; setReadOnly(false); showEmpty(); }
   refreshSessions(); document.body.classList.remove('nav-open'); (readOnly ? $('#ro-new') : input).focus();
 }
@@ -1538,7 +1602,13 @@ $('#ro-new').onclick = () => startNew();
 function startNew() { if (!leave()) return; current = null; workNext = null; setReadOnly(false); setTitle('New conversation'); takeShares(); $('#undo').hidden = true; show('chat'); showEmpty(); refreshSessions(); refreshState().catch(() => {}); document.body.classList.remove('nav-open'); input.focus(); }
 
 // ----- sending -----
-function setBusy(b) { busy = b; const go = $('#go'); go.textContent = b ? 'Stop' : 'Send'; go.classList.toggle('stop', b); $('#hint').textContent = b ? (team ? 'The team is working. Enter sends them a message. Press Esc or Stop to halt them.' : 'Heron is working. Enter adds to this reply. Press Esc or Stop to halt it.') : 'Enter to send, Shift+Enter for a new line'; if (!b) $('#latest').hidden = true; offerAdd(); renderCopy(); }
+function setBusy(b) {
+  busy = b; const go = $('#go'), hint = $('#hint'); go.textContent = b ? 'Stop' : 'Send'; go.classList.toggle('stop', b);
+  if (!b) { hint.textContent = 'Enter to send, Shift+Enter for a new line'; $('#latest').hidden = true; }
+  else if (team) hint.textContent = 'The team is working. Enter sends them a message. Press Esc or Stop to halt them.';
+  else hint.replaceChildren(nameLabel(), ' is working. Enter adds to this reply. Press Esc or Stop to halt it.');
+  offerAdd(); renderCopy();
+}
 function thinking(label) { const t = el('div', 'thinking'); t.setAttribute('role', 'status'); t.append(el('i'), el('i'), el('i'), el('span', '', label || 'Thinking…')); return t; }
 async function send(text, shared = []) {
   if (copyNext.on && !current || workNext) try { if (!current && copyNext.on) await startCopy(text); if (workNext) await startWork(); } catch (e) { input.value = text; grow(); shares = shared; renderShares(); $('#hint').textContent = e.message; return; }
@@ -1550,7 +1620,7 @@ async function send(text, shared = []) {
 // ----- messages sent while Heron is still replying -----
 // `now`: read at the reply's next step. `next`: answered after it. Held: the reply it waited for ended early, so the owner decides.
 let waits = [];
-const FILES_WAIT = 'Files can’t be added to a reply. Send this message when Heron is done.';
+const FILES_WAIT = 'Files can’t be added to a reply. Send this message when the reply is done.';
 function offerAdd() { const on = busy && !team && !readOnly && !!current && !!input.value.trim() && !shares.length; $('#add').hidden = $('#later').hidden = !on; }
 function renderWaits() {
   const act = (text, fn) => { const b = el('button', 'link', text); b.type = 'button'; b.onclick = async () => { b.disabled = true; try { await fn(); } catch (e) { $('#hint').textContent = e.message; } await loadWaits(); input.focus(); }; return b; };
@@ -1559,7 +1629,7 @@ function renderWaits() {
     if (w.held) line.append(act('Send', () => busy ? when('now') : release(at)));
     else line.append(w.when === 'now' ? act('After this reply', () => when('next')) : act('Read it now', () => when('now')));
     line.append(act('Edit', async () => { const r = await api(at, { method: 'DELETE' }); input.value = [input.value, r.removed.text].filter(Boolean).join('\n'); grow(); offerAdd(); }), act('Remove', () => api(at, { method: 'DELETE' })),
-      el('small', '', w.held ? 'Not sent: the reply it waited for ended early' : w.when === 'now' ? 'Heron reads this at its next step' : 'Heron answers this after its reply'));
+      w.held ? el('small', '', 'Not sent: the reply it waited for ended early') : namedLine('small', '', w.when === 'now' ? ' reads this at its next step' : ' answers this after its reply'));
     return line; }));
   if (waits.length) scroll();
 }
@@ -1615,7 +1685,7 @@ function workFields(d, bots) {
   tries.type = 'number'; tries.min = 1; tries.max = 10; tries.value = had.tries || 3;
   const g = el('div', 'grid2'), left = field('Who leads the work', lead), right = field('Tries before it stops', tries), done = field('Done when this command passes', command);
   for (const why of new Set(d.harnesses.map(h => h.blocked).filter(Boolean))) left.append(el('small', '', why));
-  done.append(el('small', '', `Heron runs it after work that changed something, with your usual permissions. ${d.agent_check ? 'Leave it empty to use the bot’s.' : 'Leave it empty for no check.'}`)); g.append(left, right);
+  done.append(el('small', '', `The bot runs this command after making changes, with your usual permissions. ${d.agent_check ? 'Leave it empty to use the bot’s.' : 'Leave it empty for no check.'}`)); g.append(left, right);
   const asked = () => JSON.stringify([lead.value, command.value.trim(), command.value.trim() ? Number(tries.value) : 0]), was = asked();
   return { nodes: [g, done], changed: () => asked() !== was, body: () => ({ harness: lead.value || null, check: command.value.trim() ? { command: command.value.trim(), tries: Number(tries.value) } : null }) };
 }
@@ -1667,9 +1737,9 @@ function renderCopy() {
   if (c.error && seen) say('bad', c.error);
   if (c.done) { const p = say('good', c.done); if (c.url) { const a = el('a', '', 'Open the pull request'); a.href = c.url; a.target = '_blank'; a.rel = 'noopener noreferrer'; p.append(' ', a); } }
   if (c.show && seen) {
-    if (busy || c.info.doing === 'working') say('', 'Heron is still working here. You can act on the changes when the reply is done.');
+    if (busy || c.info.doing === 'working') say('', 'You can act on these changes when the current reply is done.');
     if (c.info.conflicts.length) { const names = c.info.conflicts.join(', '); say('', `The project and this copy changed the same lines in ${names}. Settle them, then save.`);
-      card.append(button('btn quiet', 'Ask Heron to settle them', held, () => { c.show = false; send(`The project changed the same lines as you in: ${names}. Those files have conflict marks now. Settle them so that both changes keep working, take the marks out, and tell me what you chose.`); })); }
+      card.append(button('btn quiet', 'Ask the bot to resolve conflicts', held, () => { c.show = false; send(`The project changed the same lines as you in: ${names}. Those files have conflict marks now. Settle them so that both changes keep working, take the marks out, and tell me what you chose.`); })); }
     else if (seen.behind) { say('', `The project has ${count(seen.behind, 'newer commit', 'newer commits')}. `).append(button('link', 'Update the copy', held, () => copyAct('Updating the copy…', async (at, body) => { await saveFirst(at, body); const r = await post(at + '/update'); if (!r.conflicts.length) c.done = 'The copy has the project’s newest commits.'; }))); }
     if (changed) { const files = el('div', 'files');
       for (const f of seen.files) { const d = el('details'), pre = el('pre'); d.append(el('summary', '', `${f.path}  +${f.added || 0} −${f.removed || 0}`)); d.open = c.open.has(f.path);
@@ -1762,6 +1832,7 @@ async function watch(open, only, next, joined) {
         const ev = JSON.parse(data);
         // The stream fell behind and was closed by Heron: pick the reply up again below.
         if (ev.type === 'resync') { dropped = !only; requestCtl.abort(); break; }
+        if (ev.type === 'office_changed') { officeChanged(); continue; }
         if (only && (ev.session_id !== only || ev.seq <= team?.joined) || next && ev.session_id !== next) continue;
         if (ev.seq) seq = ev.seq;
         if (ev.type === 'waiting') { waits = ev.waiting; renderWaits(); if (!begun && !waits.some(w => !w.held)) { requestCtl.abort(); break; } continue; }
@@ -1850,8 +1921,35 @@ async function undoLast(confirmed) {
 }
 $('#undo').onclick = () => undoLast(false);
 // It is turned on in the Mac app only, or in config.toml.
-$('#unrestricted-off').onclick = async () => { await api('/unrestricted', { method: 'POST', body: { on: false } }); refreshState(); };
-$('#modes').onclick = async e => { const m = e.target.dataset.mode; if (!m) return; if (m === 'yolo' && !confirm('Heron will change files and run commands without asking. Continue?')) return; await api('/mode', { method: 'POST', body: { mode: m } }); refreshState(); };
+function modeError(e) {
+  $('#mode-error').textContent = 'Could not confirm the permission mode. ' + e.message;
+  $('#mode-problem').hidden = false;
+}
+let changingMode = false;
+async function confirmMode(path, body) {
+  if (changingMode) return;
+  changingMode = true;
+  const controls = [$('#unrestricted-off'), $('#mode-refresh'), ...document.querySelectorAll('#modes button')];
+  controls.forEach(control => { control.disabled = true; });
+  try {
+    if (path) await api(path, { method: 'POST', body });
+    if (!await refreshState()) throw new Error('Check the current mode again.');
+    $('#mode-problem').hidden = true;
+  } catch (e) {
+    modeError(e);
+  } finally {
+    changingMode = false;
+    controls.forEach(control => { control.disabled = false; });
+  }
+}
+$('#mode-refresh').onclick = () => confirmMode();
+$('#unrestricted-off').onclick = () => confirmMode('/unrestricted', { on: false });
+$('#modes').onclick = e => {
+  const mode = e.target.dataset.mode;
+  if (!mode || changingMode) return;
+  if (mode === 'yolo' && !confirm('Heron will change files and run commands without asking. Continue?')) return;
+  return confirmMode('/mode', { mode });
+};
 
 // ----- views -----
 const loaders = { jobs: loadJobs, agents: loadAgents, office: loadOffice, calls: loadCalls, followups: loadFollowUps, bills: loadBills, onboarding: loadOnboarding, awareness: loadAwareness, memory: loadMemory, tasks: loadTasks, reminders: loadReminders, activity: loadActivity, settings: loadSettings, plugins: loadPlugins, usage: loadUsage };
@@ -1877,7 +1975,7 @@ const blank = (list, text) => { const li = el('li', 'blank', text); list.append(
 const roleNames = r => r.join(' and ');
 async function loadTeam(id, from) { try { const joined = team?.joined; const t = await api('/teams/' + id); if (current !== id) return null; team = t; if (from) team.joined = t.seq; else team.joined = joined; } catch (e) { return null; } renderTeam(); return team; }
 function renderTeam() {
-  const box = $('#team'); box.hidden = !team; box.replaceChildren(); input.placeholder = team ? 'Message the team, or @name' : 'Ask Heron to do something'; if (!team) return;
+  const box = $('#team'); box.hidden = !team; box.replaceChildren(); composerName(); if (!team) return;
   const wrap = el('div', 'team'), bots = el('ul', 'bots'); bots.setAttribute('aria-label', 'The team');
   for (const m of team.members) {
     const st = m.state || (team.busy || team.status === 'done' ? 'idle' : team.status === 'waiting' ? 'idle' : 'stopped');
@@ -1909,18 +2007,25 @@ function jobWords(job, other) {
 const jobErr = $('#j-err');
 async function loadJobs() {
   const d = await api('/shared'), box = $('#j-list'), open = new Set([...box.querySelectorAll('details[open]')].map(x => x.dataset.key)); box.replaceChildren();
-  const part = (title, rows, none) => { if (!rows.length && !none) return; box.append(el('h3', 'part', title)); if (!rows.length) box.append(el('p', 'note', none));
+  const part = (heading, rows, none) => { if (!rows.length && !none) return; box.append(heading); if (!rows.length) box.append(none);
     for (const r of rows) { const card = jobCard(r); card.open = open.has(r.key); box.append(card); } };
-  part('From someone else', d.files); part('Ready to use', d.ready); part('Tasks you showed Heron', d.shown, 'Show Heron a task once in the Mac app, and it appears here.');
+  part(el('h3', 'part', 'From someone else'), d.files);
+  part(el('h3', 'part', 'Ready to use'), d.ready);
+  part(namedLine('h3', 'Tasks you showed ', '', 'part'), d.shown, namedLine('p', 'Show ', ' a task once in the Mac app, and it appears here.', 'note'));
 }
+function jobHint(name) { return `Leave empty to let ${name} find it or ask`; }
 function jobCard(r) {
   const other = r.key.startsWith('file:'), card = el('details', 'src job'), head = el('summary'), form = el('form'), err = el('div', 'fail'), ins = {}; card.dataset.key = r.key; err.hidden = true; err.setAttribute('role', 'alert');
   head.append(el('h4', '', r.job.name)); if (other) head.append(el('span', 'from-other', 'From someone else')); if (r.job.about || r.bot) head.append(el('span', 'st', [r.job.about, r.bot ? `${r.bot.name} does this one.` : ''].filter(Boolean).join(' ')));
   form.append(...jobWords(r.job, other));
-  for (const i of r.job.inputs) { const x = ins[i.name] = el('input'); x.value = i.changes ? '' : i.value; x.maxLength = 120; x.required = !i.changes; if (i.changes) x.placeholder = 'Leave empty to let Heron find it or ask'; form.append(field(i.name[0].toUpperCase() + i.name.slice(1), x)); }
+  for (const i of r.job.inputs) {
+    const x = ins[i.name] = el('input'); x.value = i.changes ? '' : i.value; x.maxLength = 120; x.required = !i.changes;
+    if (i.changes) { if (!r.bot) x.className = 'main-job-value'; x.placeholder = jobHint(r.bot?.name || assistantName()); }
+    form.append(field(i.name[0].toUpperCase() + i.name.slice(1), x));
+  }
   const go = el('button', 'btn', 'Start'), share = el('button', 'btn quiet', 'Share'), line = el('div', 'row'); share.type = 'button'; share.onclick = () => shareThing({ job: r.key }); line.append(go, share);
   if (other) { const x = el('button', 'btn quiet', 'Remove'); x.type = 'button'; x.onclick = async () => { if (!confirm(`Remove “${r.job.name}”? Conversations you already had stay.`)) return; try { await api('/shared/jobs/' + r.key.slice(5), { method: 'DELETE' }); await loadJobs(); } catch (e) { say(err, e.message); } }; line.append(x); }
-  form.onsubmit = async e => { e.preventDefault(); say(err, ''); if (busy) { say(err, 'Heron is still replying in another conversation. Stop it first, or wait.'); return; }
+  form.onsubmit = async e => { e.preventDefault(); say(err, ''); if (busy) { say(err, `${assistantName()} is still replying in another conversation. Stop it first, or wait.`); return; }
     go.disabled = true; try { const run = await api('/shared/run', { method: 'POST', body: { key: r.key, values: Object.fromEntries(Object.entries(ins).map(([k, x]) => [k, x.value.trim()])) } }); joinJob(run, r.job.name, other); }
     catch (er) { say(err, er.message === 'risk_notice_not_accepted' ? 'Accept Heron’s risk notice first.' : er.message); } finally { go.disabled = false; } };
   form.append(line, err); card.append(head, form); return card;
@@ -1984,7 +2089,7 @@ function reviewFile(text, d) {
 
 // ----- agents -----
 const HERON_MODEL = 'settings';
-let ag = { agents: [], accounts: [], clis: [], presets: [], starters: [], roles: null };
+let ag = { agents: [], accounts: [], clis: [], presets: [], starters: [], roles: null, nameEdited: false };
 const say = (box, text) => { box.hidden = !text; box.textContent = text || ''; };
 const option = (value, text, chosen) => { const o = el('option', '', text); o.value = value; o.selected = value === chosen; return o; };
 const field = (label, control) => { const l = el('label', 'field'); l.append(el('span', '', label), control); return l; };
@@ -1994,9 +2099,35 @@ async function modelsOf(account) { const a = ag.accounts.find(x => x.id === acco
   if (a.cli) return ag.clis.find(c => c.id === a.provider)?.models || [];
   return modelLists[account] ||= api(`/accounts/${account}/check`, { method: 'POST' }).then(r => r.models, () => []); }
 async function fillModels(list, account) { const names = await modelsOf(account); list.replaceChildren(...names.map(n => option(n, n))); }
+function fillStarters(select, empty) {
+  select.replaceChildren(option('', empty, ''), ...ag.starters.map(s => option(s.id, s.title, '')));
+  select.disabled = !ag.starters.length;
+}
+async function loadStarters() {
+  const retry = $('#a-starter-retry'), error = $('#a-starter-error');
+  if (retry.disabled || ag.starters.length) return;
+  retry.disabled = true; say(error, '');
+  try {
+    const list = await api('/agent-starters');
+    if (!Array.isArray(list) || !list.length) throw new Error('No templates were returned.');
+    ag.starters = list;
+    fillStarters($('#a-starter'), 'No template');
+    $('#a-starter').disabled = $('#a-create').disabled;
+    document.querySelectorAll('[data-copy-profile]').forEach(select => fillStarters(select, 'Your own words'));
+  } catch (e) { say(error, `Could not load templates. ${e.message} You can still add an agent by name.`); }
+  finally { retry.hidden = !!ag.starters.length; retry.disabled = false; }
+}
+$('#a-starter-retry').onclick = loadStarters;
+let agentsRequest = 0;
 async function loadAgents() {
-  const [agents, acc, teams, starters] = await Promise.all([api('/agents'), api('/accounts'), api('/teams'), api('/agent-starters')]);
-  Object.assign(ag, { agents: agents.filter(a => a.id !== 'heron'), accounts: acc.accounts, clis: acc.clis, presets: acc.presets, starters });
+  const request = ++agentsRequest, previousName = state.name;
+  loadStarters();
+  const [agents, acc, teams] = await Promise.all([api('/agents'), api('/accounts'), api('/teams')]);
+  if (request !== agentsRequest) return;
+  Object.assign(ag, { agents: agents.filter(a => a.id !== 'heron'), accounts: acc.accounts, clis: acc.clis, presets: acc.presets });
+  const main = agents.find(a => a.id === 'heron');
+  if (main?.name && previousName === state.name && main.name !== state.name) { state.name = main.name; showName(); }
+  else suggestAgentName();
   const list = $('#t-list'); list.replaceChildren();
   for (const t of teams.teams) { const open = el('button', 'btn quiet', 'Open'); open.onclick = () => openSession(t.session_id);
     const li = row([el('b', '', t.title || 'Team')], `${{ working: 'Working', waiting: 'Waiting for you', done: 'Finished', stopped: 'Stopped' }[t.status]} · ${t.members.map(m => m.name).join(', ')}`); if (t.status === 'waiting') li.querySelector('.meta').classList.add('due'); li.append(open); list.append(li); }
@@ -2004,8 +2135,8 @@ async function loadAgents() {
   loadOpinions();
   renderAgentRows(); renderAccounts(); renderKinds(); renderKeyProviders(); renderPicks(); renderTeamCopy(); loadLooks();
 }
-const candidates = () => [...ag.agents.map(a => ({ key: 'agent:' + a.id, pick: { agent: a.id }, name: a.name, note: `${a.model || ag.accounts.find(x => x.id === a.account)?.model || 'its default model'} · ${ag.accounts.find(x => x.id === a.account)?.name || 'Heron’s provider'}` })),
-  { key: 'account:' + HERON_MODEL, pick: { account: HERON_MODEL }, name: 'Heron’s model', note: state.model || '' },
+const candidates = () => [...ag.agents.map(a => ({ key: 'agent:' + a.id, pick: { agent: a.id }, name: a.name, note: `${a.model || ag.accounts.find(x => x.id === a.account)?.model || 'its default model'} · ${ag.accounts.find(x => x.id === a.account)?.name || 'Provider in Settings'}` })),
+  { key: 'account:' + HERON_MODEL, pick: { account: HERON_MODEL }, name: `${assistantName()}’s model`, note: state.model || '' },
   ...ag.accounts.map(a => ({ key: 'account:' + a.id, pick: { account: a.id }, name: a.name, note: `${a.model || 'its default model'} · ${a.provider_name}`, blocked: a.blocked }))];
 function renderPicks() {
   const box = $('#t-picks'); box.replaceChildren(); const all = candidates();
@@ -2013,7 +2144,8 @@ function renderPicks() {
   ag.picked = ag.picked.filter(k => all.some(c => c.key === k && !c.blocked));
   for (const c of all) { const l = el('label', 'pick'), i = el('input'); i.type = 'checkbox'; i.checked = ag.picked.includes(c.key); i.disabled = !!c.blocked;
     i.onchange = () => { ag.picked = i.checked ? [...ag.picked, c.key] : ag.picked.filter(k => k !== c.key); renderRoles(); };
-    const d = el('div', '', c.name); d.append(el('span', '', c.blocked || c.note)); l.append(i, d); box.append(l); }
+    const d = el('div'); if (c.pick.account === HERON_MODEL) d.append(nameLabel(), '’s model'); else d.textContent = c.name;
+    d.append(el('span', '', c.blocked || c.note)); l.append(i, d); box.append(l); }
   renderRoles();
 }
 const chosen = () => candidates().filter(c => ag.picked.includes(c.key)).map(c => c.pick);
@@ -2036,7 +2168,7 @@ async function renderRoles() {
 const teamCopy = { on: false, folder: '' };
 function renderTeamCopy() { $('#t-copy').replaceChildren(...copyChoice(teamCopy, 'All its bots share the copy. The project stays as it is until you bring the changes in.')); }
 $('#t-new').onsubmit = async e => { e.preventDefault(); const goal = $('#t-goal').value.trim(), err = $('#t-err'); say(err, ''); if (!goal) { say(err, 'Say what the team should do.'); $('#t-goal').focus(); return; }
-  if (busy && !team) { say(err, 'Heron is still replying in another conversation. Stop it first, or wait.'); return; }
+  if (busy && !team) { say(err, `${assistantName()} is still replying in another conversation. Stop it first, or wait.`); return; }
   $('#t-go').disabled = true;
   try { const r = await api('/teams', { method: 'POST', body: { goal, members: chosen(), ...(ag.roles ? { roles: ag.roles } : {}), ...(teamCopy.on ? { copy: true, folder: teamCopy.folder.trim() || null } : {}) } }); $('#t-goal').value = ''; teamCopy.on = false; renderTeamCopy(); await openSession(r.session_id); }
   catch (er) { say(err, er.message === 'risk_notice_not_accepted' ? 'Accept Heron’s risk notice first.' : er.message); } finally { $('#t-go').disabled = false; } };
@@ -2059,7 +2191,7 @@ function priceOf(f) {
   return [known, often, f.paid_calls < f.calls ? `${f.paid_calls} of them are paid by use.` : '', f.unpriced.length ? `Heron doesn’t know the price of ${f.unpriced.join(' and ')}, so that is not in the amount.` : '', 'It counts towards your spending limits.'].filter(Boolean).join(' ');
 }
 async function askOpinion(session) {
-  const s = sheet('Second opinion', session ? 'Other AIs answer the same question without seeing Heron’s answer. Then they all argue, and you see where they disagree.' : 'Several AIs answer your question on their own. Then they argue, and you see where they disagree.');
+  const s = sheet('Second opinion', session ? 'Other AIs answer the same question without seeing the first answer. Then they all argue, and you see where they disagree.' : 'Several AIs answer your question on their own. Then they argue, and you see where they disagree.');
   const wait = el('p', 'note', 'Looking for your AIs…'); s.add(wait);
   try { await loadAgents(); } catch (e) { if (s.live()) { wait.remove(); s.end(); s.fail(e.message); } return; }
   if (!s.live()) return;
@@ -2092,13 +2224,13 @@ async function askOpinion(session) {
   let typing; ask.oninput = () => { clearTimeout(typing); typing = setTimeout(price, 500); };
   const go = button('Ask them', false, () => { if (!ask.value.trim()) { s.fail('Type the question first.'); ask.focus(); return; }
     working(s, go, 'Starting…', async () => { let o; try { o = await api('/opinions', { method: 'POST', body: body() }); } catch (e) { throw e.message === 'risk_notice_not_accepted' ? new Error('Accept Heron’s risk notice first.') : e; } if (s.live()) showOpinion(o.id); loadOpinions(); }); });
-  s.add(field('Question', ask), who, field('Arguing', rounds), el('p', 'note', `${session ? 'The question and Heron’s answer go' : 'The question goes'} to every AI you tick. They answer from what they know: they can’t search or open your files.`), cost);
+  s.add(field('Question', ask), who, field('Arguing', rounds), el('p', 'note', `${session ? 'The question and the first answer go' : 'The question goes'} to every AI you tick. They answer from what they know: they can’t search or open your files.`), cost);
   s.end(go); price(); ask.focus();
 }
 async function showOpinion(id) {
   const s = sheet('Second opinion'), box = el('div'), open = new Set(); let last = '';
   const act = (fn, words) => () => working(s, talk, words, fn);
-  const talk = button('Talk about it with Heron', false, act(async () => { const r = await api(`/opinions/${id}/chat`, { method: 'POST' }); if (busy && !team) throw new Error('It is in the conversation now. Open it when Heron has finished replying in the other one.'); $('#sheet').close(); await openSession(r.session_id); }, 'Opening…'));
+  const talk = button(`Talk about it with ${assistantName()}`, false, act(async () => { const r = await api(`/opinions/${id}/chat`, { method: 'POST' }); if (busy && !team) throw new Error('It is in the conversation now. Open it when the other reply is done.'); $('#sheet').close(); await openSession(r.session_id); }, 'Opening…'));
   const halt = button('Stop', true, async () => { halt.disabled = true; try { draw(await api(`/opinions/${id}/stop`, { method: 'POST' })); } catch (e) { s.fail(e.message); } halt.disabled = false; });
   const drop = button('Delete', true, async () => { try { await api('/opinions/' + id, { method: 'DELETE' }); $('#sheet').close(); loadOpinions(); } catch (e) { s.fail(e.message); } });
   s.add(box); s.end(talk, halt, drop); talk.hidden = halt.hidden = drop.hidden = true;
@@ -2141,7 +2273,7 @@ function agentWork(id, card) {
 }
 function heronRow(open) {
   const card = el('details', 'src agent'), head = el('summary'), f = el('form'), save = el('button', 'btn', 'Save'), out = el('span', 'saved'), r = el('div', 'row'); card.dataset.id = 'heron'; card.open = open; out.setAttribute('role', 'status');
-  head.append(face('heron'), el('h4', '', 'Heron'), el('span', 'st', 'Who leads its work, and when it is done')); const lead = agentWork('heron', card); r.append(save, out); f.append(lead.box, r); card.append(head, f);
+  head.append(face('heron'), nameLabel('h4'), el('span', 'st', 'Who leads its work, and when it is done')); const lead = agentWork('heron', card); r.append(save, out); f.append(lead.box, r); card.append(head, f);
   f.onsubmit = async e => { e.preventDefault(); out.textContent = ''; try { await lead.save(); out.textContent = 'Saved'; } catch (er) { out.textContent = er.message; } }; return card;
 }
 function renderAgentRows() {
@@ -2149,10 +2281,10 @@ function renderAgentRows() {
   for (const a of ag.agents) {
     const f = el('form'), card = el('details', 'src agent'); card.dataset.id = a.id; card.open = open.has(a.id) || !(a.identity && a.identity.title); const who = a.identity || {}, sub = el('span', 'st', who.title || ''), head = el('summary', '', ''); head.append(face(a.id), el('h4', '', a.name), ...(a.borrowed ? [el('span', 'from-other', 'From someone else')] : []), sub); card.append(head, f); if (senses(a)) f.append(el('p', 'note', senses(a))); const g = el('div', 'grid2');
     const title = el('input'), skills = el('input'), nature = el('textarea'), from = el('select'); title.value = who.title || ''; title.maxLength = 80; title.placeholder = 'e.g. Careful code reviewer'; skills.value = (who.expertise || []).join(', '); skills.placeholder = 'e.g. code review, security'; nature.rows = 2; nature.maxLength = 1000; nature.value = who.personality || ''; nature.placeholder = 'e.g. Sceptical but kind. Praises what is good.';
-    from.append(option('', 'Your own words', ''), ...ag.starters.map(s => option(s.id, s.title, '')));
-    from.onchange = () => { const s = ag.starters.find(s => s.id === from.value); if (!s) return; title.value = s.title; skills.value = s.expertise.join(', '); nature.value = s.personality; words.value = s.instructions; out.textContent = 'Not saved yet'; };
-    const id = el('div', 'grid2'); id.append(field('Start from', from), field('Who it is', title));
-    const acc = el('select'); acc.append(option('', 'Heron’s provider', a.account || ''), ...ag.accounts.map(x => option(x.id, x.name, a.account || '')));
+    from.dataset.copyProfile = ''; fillStarters(from, 'Your own words');
+    from.onchange = () => { const s = ag.starters.find(s => s.id === from.value); if (!s) return; title.value = s.title; skills.value = s.expertise.join(', '); nature.value = s.personality; words.value = starterInstructions(s); out.textContent = 'Not saved yet'; };
+    const id = el('div', 'grid2'); id.append(field('Copy profile text from', from), field('Who it is', title));
+    const acc = el('select'); acc.append(option('', 'Provider in Settings', a.account || ''), ...ag.accounts.map(x => option(x.id, x.name, a.account || '')));
     const model = el('input'), list = el('datalist'); model.value = a.model || ''; model.placeholder = 'The account’s own model'; list.id = 'models-' + a.id; model.setAttribute('list', list.id); model.onfocus = () => fillModels(list, acc.value);
     acc.onchange = () => { model.value = ''; list.replaceChildren(); };
     g.append(field('AI provider', acc), field('Model', model), list); const words = el('textarea'); words.rows = 2; words.value = a.instructions; const out = el('span', 'saved'); out.setAttribute('role', 'status');
@@ -2163,9 +2295,42 @@ function renderAgentRows() {
     const shareIt = el('button', 'btn quiet', 'Share'); shareIt.type = 'button'; shareIt.onclick = () => shareThing({ bot: a.id });
     const r = el('div', 'row'); r.append(save, shareIt, no, out); f.append(id, field('Personality', nature), field('Good at', skills), field('How it works', words), g, lead.box, r); box.append(card); }
 }
-$('#a-add').onsubmit = async e => { e.preventDefault(); const name = $('#a-name').value.trim(); if (!name) return; try { await api('/agents', { method: 'POST', body: { name } }); $('#a-name').value = ''; await loadAgents(); } catch (er) { alert(er.message); } };
+const selectedStarter = () => ag.starters.find(s => s.id === $('#a-starter').value);
+const starterInstructions = s => s.instructions + (s.skills?.length ? '\n\nRecommended skills: ' + s.skills.join(', ') : '');
+function suggestAgentName() {
+  if (ag.nameEdited) return;
+  const base = selectedStarter()?.default_name || '';
+  const taken = new Set([assistantName(), 'heron', ...ag.agents.flatMap(a => [a.name, ...(a.call_names || [])])].map(s => s.trim().toLowerCase()));
+  let name = base;
+  for (let n = 2; base && taken.has(name.toLowerCase()); n++) name = `${base} ${n}`;
+  $('#a-name').value = name;
+}
+$('#a-name').oninput = () => { ag.nameEdited = !!$('#a-name').value.trim(); };
+$('#a-starter').onchange = suggestAgentName;
+$('#a-add').onsubmit = async e => {
+  e.preventDefault();
+  const submit = $('#a-create'), input = $('#a-name'), pick = $('#a-starter'), err = $('#a-error');
+  if (submit.disabled) return;
+  const name = input.value.trim(), s = selectedStarter();
+  if (!name) return say(err, 'Give the agent a name.');
+  if (pick.value && !s) return say(err, 'Choose an available template.');
+  const body = { name };
+  if (s) Object.assign(body, {
+    starter: s.id, instructions: starterInstructions(s), look: s.look,
+    identity: { title: s.title, personality: s.personality, expertise: s.expertise },
+    mode_ceiling: state.mode === 'readonly' || s.suggested_ceiling === 'readonly' ? 'readonly' : 'ask',
+  });
+  say(err, ''); submit.disabled = input.disabled = pick.disabled = true;
+  try {
+    const created = await api('/agents', { method: 'POST', body });
+    if (!created?.id) throw new Error('Could not verify the new agent. Reopen Agents before trying again.');
+    input.value = pick.value = ''; ag.nameEdited = false;
+    try { await loadAgents(); } catch (e) { say(err, `Agent added. Reopen Agents to refresh the list. ${e.message}`); }
+  } catch (e) { say(err, e.message); }
+  finally { input.disabled = submit.disabled = false; pick.disabled = !ag.starters.length; }
+};
 function renderAccounts() {
-  const box = $('#m-list'); box.replaceChildren(); if (!ag.accounts.length) box.append(el('p', 'note', 'No accounts yet. Heron uses the model in Settings.'));
+  const box = $('#m-list'); box.replaceChildren(); if (!ag.accounts.length) box.append(namedLine('p', 'No accounts yet. ', ' uses the model in Settings.', 'note'));
   for (const a of ag.accounts) {
     const c = el('div', 'src'); c.append(el('h4', '', a.name)); const st = el('p', 'st', `${a.provider_name} · ${a.model || 'default model'}`); c.append(st);
     if (a.blocked) c.append(el('div', 'fail', a.blocked)); if (a.limited_until) c.append(el('p', 'st', `At its limit until ${fmtTime(a.limited_until)}. Another account stands in for it.`)); if (a.trouble) c.append(el('p', 'st', `${a.name} ${a.trouble}. Another account answers when it can.`));
@@ -2215,7 +2380,7 @@ $('#k-add').onsubmit = async e => { e.preventDefault(); const go = $('#k-go'), n
   try {
     const r = await api('/accounts/key', { method: 'POST', body: { provider: $('#k-provider').value, key: $('#k-key').value, model: $('#k-model').value } }); note.textContent = '';
     if (!r.account) { if (!r.models.length) throw new Error('This key opens no models.'); $('#k-model').replaceChildren(...r.models.map(m => option(m, m))); $('#k-model-row').hidden = false; $('#k-model').focus(); }
-    else { $('#k-key').value = ''; keyChanged(); await loadAgents(); note.textContent = `${r.account.name} works, with ${r.account.model}.` + (r.main ? ' Heron uses it from now on.' : ''); if (r.main) refreshState().catch(() => {}); }
+    else { $('#k-key').value = ''; keyChanged(); await loadAgents(); note.textContent = `${r.account.name} works, with ${r.account.model}.`; if (r.main) { note.append(' ', nameLabel(), ' uses it from now on.'); refreshState().catch(() => {}); } }
   } catch (er) { note.textContent = ''; say(err, er.message); } go.disabled = false; };
 $('#m-add').onsubmit = async e => { e.preventDefault(); const err = $('#m-err'); say(err, ''); const [kind, id] = $('#m-kind').value.split(':'), p = ag.presets.find(x => x.id === id) || { provider: 'http' };
   const body = { name: $('#m-name').value.trim() || $('#m-kind').selectedOptions[0].textContent.replace(/ \(.*/, ''), provider: kind === 'cli' ? id : p.provider, model: $('#m-model').value.trim(), base_url: kind === 'cli' ? '' : $('#m-url').value.trim(), separate_login: $('#m-separate').checked, ...(kind === 'key' && $('#m-key').value ? { key: $('#m-key').value } : {}) };
@@ -2294,12 +2459,61 @@ $('#c-server').onsubmit = async e => { e.preventDefault(); const err = $('#c-ser
   loadCalls().catch(() => {}); };
 
 // ----- follow-ups -----
-const fu = { typed: new Map(), data: null };
+function mailList(path, controls, error, draw) {
+  const state = { data: null, typed: new Map(), load, save, draft, replace };
+  let generation = 0, saving = false;
+  function render(data) {
+    state.data = data;
+    draw(data);
+    if (saving) for (const control of controls) control.disabled = true;
+  }
+  function replace(data) {
+    ++generation;
+    render(data);
+  }
+  async function load(beforeDraw) {
+    const request = ++generation;
+    const data = await api(path);
+    if (generation !== request) return;
+    if (beforeDraw) beforeDraw(data);
+    render(data);
+  }
+  async function save(body) {
+    if (saving) return;
+    saving = true;
+    ++generation;
+    for (const control of controls) control.disabled = true;
+    say(error, '');
+    try {
+      const data = await api(path, { method: 'POST', body });
+      ++generation;
+      state.data = data;
+    } catch (e) {
+      say(error, e.message);
+      try { await load(); } catch (failure) {
+        say(error, [e.message, failure.message, 'Check the connection and reload to confirm the settings.'].join(' '));
+      }
+    } finally {
+      saving = false;
+      for (const control of controls) control.disabled = false;
+      if (state.data) render(state.data);
+    }
+  }
+  async function draft(id) {
+    const previous = state.typed.get(id);
+    await api(path + '/' + id + '/draft', { method: 'POST', body: {} });
+    await load(() => {
+      if (state.typed.get(id) === previous) state.typed.delete(id);
+    });
+  }
+  return state;
+}
+
+const fu = mailList('/follow-ups', [$('#fu-mail'), $('#fu-wait'), $('#fu-forget')], $('#fu-err'), drawFollowUps);
 const fuDay = d => new Date(d + 'T12:00:00').toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
-async function loadFollowUps() { drawFollowUps(await api('/follow-ups')); }
+function loadFollowUps() { return fu.load(); }
 function drawFollowUps(d) {
-  fu.data = d;
-  for (const [side, box, none] of [['theirs', '#fu-theirs', 'Nobody owes you anything Heron knows of.'], ['mine', '#fu-mine', 'Nothing open. If something you said in a call is under the other list, press “That was me” there.']]) {
+  for (const [side, box, none] of [['theirs', '#fu-theirs', 'No outstanding replies.'], ['mine', '#fu-mine', 'Nothing open. If something you said in a call is under the other list, press “That was me” there.']]) {
     const rows = d.open.filter(f => f.side === side).sort((a, b) => b.is_due - a.is_due || a.at - b.at);
     $(box).replaceChildren(...rows.map(followUp)); if (!rows.length) $(box).append(el('p', 'blank', none));
   }
@@ -2308,7 +2522,7 @@ function drawFollowUps(d) {
   $('#fu-mail').checked = d.mail; $('#fu-mail').disabled = !d.mail && !d.can_read_mail;
   $('#fu-wait').replaceChildren(...[...new Set([1, 2, 3, 5, 7, 14, d.wait_days])].sort((a, b) => a - b).map(n => option(String(n), n === 1 ? '1 day' : `${n} days`, String(d.wait_days))));
   $('#fu-forget').hidden = d.mail || !d.has_mail;
-  say($('#fu-note'), !d.can_read_mail ? 'Connect Google, Microsoft or a mailbox under “Getting to know you” first.' : !d.mail ? '' : d.note || (d.looked_at ? `Last looked ${fmtTime(d.looked_at)}.` : 'Heron looks for the first time within a few minutes.'));
+  say($('#fu-note'), !d.can_read_mail ? 'Connect Google, Microsoft or a mailbox under “Getting to know you” first.' : !d.mail ? '' : d.note || (d.looked_at ? `Last looked ${fmtTime(d.looked_at)}.` : 'The first mail check starts within a few minutes.'));
 }
 function followUp(f) {
   const box = el('div', 'src'), err = el('div', 'fail'), row = el('div', 'row'), mine = f.side === 'mine', id = '/follow-ups/' + f.id;
@@ -2319,7 +2533,7 @@ function followUp(f) {
   const when = `${f.place}, ${fmtTime(f.at)}`, due = f.due ? `Due ${fuDay(f.due)}. ` : f.is_due && !mine ? 'No answer yet. ' : '';
   box.append(el('p', 'st' + (f.is_due ? ' due' : ''), due + (f.address ? `${mine ? `To ${f.who}, ` : ''}${f.address}. ` : '') + when + (f.quiet_until ? `. Quiet until ${fmtTime(f.quiet_until)}` : '')));
   box.append(el('p', 'said', `“${f.quote}”`));
-  const wasMe = me => async () => drawFollowUps(await api('/follow-ups/me', { method: 'POST', body: { call: f.call, name: f.who, me } }));
+  const wasMe = me => async () => fu.replace(await api('/follow-ups/me', { method: 'POST', body: { call: f.call, name: f.who, me } }));
   if (f.maybe_me) box.append(el('p', '', 'Was this you? Someone in the call had your name.'));
   if (f.maybe_me) row.append(button('Yes, that was me', false, wasMe(true)), button('No', true, wasMe(false)));
   else if (mine) row.append(f.session_id ? button('Open the conversation', false, () => openSession(f.session_id)) : button('Start on it', false, async () => { const r = await api(id + '/start', { method: 'POST', body: {} }); await openSession(r.session_id); }, 'Starting…'));
@@ -2331,35 +2545,34 @@ function followUp(f) {
     l.append(el('span', '', `A nudge for ${f.who}. Change it as you like; you send it.`), t);
     const copy = button('Copy', !!f.address, async () => { try { await navigator.clipboard.writeText(t.value); copy.textContent = 'Copied'; } catch (e) { t.select(); } copy.disabled = false; });
     if (f.address) send.append(button('Open in Mail', false, async () => { const a = el('a'); a.href = `mailto:${encodeURIComponent(f.address).replace('%40', '@')}?subject=${encodeURIComponent(/^re:/i.test(f.place) ? f.place : 'Re: ' + f.place)}&body=${encodeURIComponent(t.value)}`; a.click(); await loadFollowUps(); }));
-    send.append(copy, button('I sent it', true, () => change('/later', { days: fu.data.wait_days })), button('Write another', true, async () => { fu.typed.delete(f.id); await change('/draft', {}); }, 'Writing…'));
+    send.append(copy, button('I sent it', true, () => change('/later', { days: fu.data.wait_days })), button('Write another', true, () => fu.draft(f.id), 'Writing…'));
     box.append(l, send);
   }
   box.append(row, err); return box;
 }
-const saveFollowUps = async body => { say($('#fu-err'), ''); try { drawFollowUps(await api('/follow-ups', { method: 'POST', body })); } catch (e) { say($('#fu-err'), e.message); loadFollowUps().catch(() => {}); } };
-$('#fu-mail').onchange = e => saveFollowUps({ mail: e.target.checked });
-$('#fu-forget').onclick = () => saveFollowUps({ forget_mail: true });
-$('#fu-wait').onchange = e => saveFollowUps({ wait_days: Number(e.target.value) });
+$('#fu-mail').onchange = e => fu.save({ mail: e.target.checked });
+$('#fu-forget').onclick = () => fu.save({ forget_mail: true });
+$('#fu-wait').onchange = e => fu.save({ wait_days: Number(e.target.value) });
 
 // ----- bills -----
-const bl = { typed: new Map() };
+const bl = mailList('/bills', [$('#bl-on'), $('#bl-days'), $('#bl-forget')], $('#bl-err'), drawBills);
 const blDay = d => new Date(d + 'T12:00:00').toLocaleDateString([], { month: 'short', day: 'numeric', year: d.slice(0, 4) === String(new Date().getFullYear()) ? undefined : 'numeric' });
 const blMoney = m => { try { return new Intl.NumberFormat([], { style: 'currency', currency: m.currency }).format(m.cents / 100); } catch (e) { return `${m.currency} ${(m.cents / 100).toFixed(2)}`; } };
 const blEvery = { week: ' a week', month: ' a month', quarter: ' every 3 months', year: ' a year' };
-async function loadBills() { drawBills(await api('/bills')); }
+function loadBills() { return bl.load(); }
 function drawBills(d) {
   // What someone may only have made up stands apart until the owner says it is theirs.
   const live = d.bills.filter(b => !b.ended && !b.is_new), near = d.bills.filter(b => b.events.length && !b.is_new), rest = live.filter(b => !b.events.length);
   near.sort((a, b) => a.events[0].day.localeCompare(b.events[0].day)); rest.sort((a, b) => a.name.localeCompare(b.name));
   const fill = (id, rows, none) => { $('#bl-' + id).replaceChildren(...rows.map(bill)); if (!rows.length && none) $('#bl-' + id).append(el('p', 'blank', none)); const part = $(`#bl-${id}-part`); if (part) part.hidden = !rows.length; };
   fill('near', near); fill('new', d.bills.filter(b => b.is_new && !b.ended));
-  fill('subs', rest.filter(b => b.subscription), near.some(b => b.subscription && !b.ended) ? 'The others are listed above.' : d.on ? 'None found yet.' : 'Turn on the switch below, and Heron looks for them.');
+  fill('subs', rest.filter(b => b.subscription), near.some(b => b.subscription && !b.ended) ? 'The others are listed above.' : d.on ? 'None found yet.' : 'Turn on mail checks below to look for subscriptions.');
   fill('bills', rest.filter(b => !b.subscription));
   const ended = d.bills.filter(b => b.ended && !near.includes(b)); $('#bl-old').hidden = !ended.length; fill('ended', ended);
   say($('#bl-total'), d.a_month.length ? `About ${d.a_month.map(blMoney).join(' and ')} a month.` : '');
   $('#bl-on').checked = d.on; $('#bl-on').disabled = !d.on && !d.can_read_mail; $('#bl-forget').hidden = d.on || !d.bills.length;
   $('#bl-days').replaceChildren(...[...new Set([1, 2, 3, 5, 7, 14, d.days])].sort((a, b) => a - b).map(n => option(String(n), n === 1 ? '1 day' : `${n} days`, String(d.days))));
-  say($('#bl-note'), !d.can_read_mail ? 'Connect your mail under “Getting to know you” first.' : !d.on ? '' : d.note || (d.looked_at ? `Last looked ${fmtTime(d.looked_at)}.` : 'Heron looks for the first time within a few minutes.'));
+  say($('#bl-note'), !d.can_read_mail ? 'Connect your mail under “Getting to know you” first.' : !d.on ? '' : d.note || (d.looked_at ? `Last looked ${fmtTime(d.looked_at)}.` : 'The first mail check starts within a few minutes.'));
 }
 function billNews(e) {
   const price = e.amount ? `, ${blMoney(e.amount)}` : '', day = blDay(e.day);
@@ -2371,7 +2584,7 @@ function bill(b) {
   err.hidden = true; err.setAttribute('role', 'alert'); box.setAttribute('role', 'group'); box.setAttribute('aria-label', b.name);
   const button = (name, quiet, fn, waits) => { const x = el('button', 'btn' + (quiet ? ' quiet' : ''), name); x.type = 'button'; x.onclick = async () => { x.disabled = true; if (waits) x.textContent = waits; say(err, ''); try { await fn(); } catch (e) { say(err, e.message); x.disabled = false; x.textContent = name; } }; return x; };
   const mark = said => async () => { await api(id + '/mark', { method: 'POST', body: { said } }); await loadBills(); };
-  const draft = async () => { bl.typed.delete(b.id); await api(id + '/draft', { method: 'POST', body: {} }); await loadBills(); };
+  const draft = () => bl.draft(b.id);
   box.append(el('h4', '', b.name + (b.amount && b.subscription ? `, ${blMoney(b.amount)}${blEvery[b.every] || ''}` : '')));
   for (const e of b.events) box.append(el('p', 'st due', billNews(e)));
   const facts = [];
@@ -2405,25 +2618,30 @@ function bill(b) {
   }
   box.append(row, err); return box;
 }
-const saveBills = async body => { say($('#bl-err'), ''); try { drawBills(await api('/bills', { method: 'POST', body })); } catch (e) { say($('#bl-err'), e.message); loadBills().catch(() => {}); } };
-$('#bl-on').onchange = e => saveBills({ on: e.target.checked });
-$('#bl-days').onchange = e => saveBills({ days: Number(e.target.value) });
-$('#bl-forget').onclick = () => { if (confirm('Remove all bills and subscriptions Heron found?')) saveBills({ forget: true }); };
+$('#bl-on').onchange = e => bl.save({ on: e.target.checked });
+$('#bl-days').onchange = e => bl.save({ days: Number(e.target.value) });
+$('#bl-forget').onclick = () => { if (confirm('Remove all bills and subscriptions found in your mail?')) bl.save({ forget: true }); };
 
 // ----- onboarding -----
 const SOURCES = {
-  computer: { title: 'This computer', off: 'Heron looks at your system, time zone, installed tools and the names of your folders. Nothing is opened.', action: 'Look around', fields: [] },
-  documents: { title: 'Your files', off: 'Pick a folder and ask about what is in it: PDF, Word, slides, spreadsheets and notes. Heron answers from your files and shows the passage behind each answer. Files that look like they hold passwords or keys are left out.', action: 'Add folder', fields: [['path', 'Folder', 'e.g. ~/Documents/Contracts', 'text']] },
-  calendar: { title: 'Calendar', off: 'Paste the private ICS link of your calendar. Google Calendar: Settings → your calendar → “Secret address in iCal format”. iCloud and Outlook offer a similar link when you share or publish a calendar.', action: 'Connect calendar', fields: [['url', 'Private calendar link', 'https://… .ics', 'url']] },
-  email: { title: 'Email', off: 'Heron reads your recent inbox so it knows who you are talking to and what is pending. It can never send, delete or mark anything. Use an app password, not your normal password: Gmail, iCloud, Fastmail and Yahoo create one under their security settings. Outlook.com and Microsoft 365 no longer allow this kind of sign-in, so they cannot be connected yet.', action: 'Connect email', fields: [['host', 'Mail server', 'imap.gmail.com', 'text'], ['username', 'Email address', 'you@example.com', 'email'], ['password', 'App password', '', 'password']] },
+  computer: { title: 'This computer', off: () => [nameLabel(), ' looks at your system, time zone, installed tools and the names of your folders. Nothing is opened.'], action: 'Look around', fields: [] },
+  documents: { title: 'Your files', off: () => ['Pick a folder and ask about what is in it: PDF, Word, slides, spreadsheets and notes. ', nameLabel(), ' answers from your files and shows the passage behind each answer. Files that look like they hold passwords or keys are left out.'], action: 'Add folder', fields: [['path', 'Folder', 'e.g. ~/Documents/Contracts', 'text']] },
+  calendar: { title: 'Calendar', off: () => ['Paste the private ICS link of your calendar. Google Calendar: Settings → your calendar → “Secret address in iCal format”. iCloud and Outlook offer a similar link when you share or publish a calendar.'], action: 'Connect calendar', fields: [['url', 'Private calendar link', 'https://… .ics', 'url']] },
+  email: { title: 'Email', off: () => [nameLabel(), ' reads your recent inbox so it knows who you are talking to and what is pending. It can never send, delete or mark anything. Use an app password, not your normal password: Gmail, iCloud, Fastmail and Yahoo create one under their security settings. Outlook.com and Microsoft 365 no longer allow this kind of sign-in, so they cannot be connected yet.'], action: 'Connect email', fields: [['host', 'Mail server', 'imap.gmail.com', 'text'], ['username', 'Email address', 'you@example.com', 'email'], ['password', 'App password', '', 'password']] },
 };
 const MAIL_HOSTS = { 'gmail.com': 'imap.gmail.com', 'googlemail.com': 'imap.gmail.com', 'icloud.com': 'imap.mail.me.com', 'me.com': 'imap.mail.me.com', 'fastmail.com': 'imap.fastmail.com', 'yahoo.com': 'imap.mail.yahoo.com' };
 const obMessages = {};
 function sourceCard(name, st, info) {
   const def = SOURCES[name]; const on = st.connected; const c = el('div', 'src' + (on ? ' on' : '')); c.append(el('h4', '', def.title));
   const status = el('p', 'st');
-  if (on) { status.append(el('b', '', 'Connected. ')); status.append(name === 'computer' ? 'Heron knows its way around this computer.' : `${st.indexed} ${name === 'email' ? 'recent messages' : name === 'calendar' ? 'events' : 'files'} indexed on this computer${st.address ? ' from ' + st.address : ''}${st.folders?.length ? ' from ' + st.folders.join(', ') : ''}${st.hosts?.length ? ' from ' + st.hosts.join(', ') : ''}.${st.learned ? ` Heron learned ${st.learned} thing${st.learned === 1 ? '' : 's'} from it.` : ''}`); }
-  else status.textContent = def.off;
+  if (on) {
+    status.append(el('b', '', 'Connected. '));
+    if (name === 'computer') status.append(nameLabel(), ' knows its way around this computer.');
+    else {
+      status.append(`${st.indexed} ${name === 'email' ? 'recent messages' : name === 'calendar' ? 'events' : 'files'} indexed on this computer${st.address ? ' from ' + st.address : ''}${st.folders?.length ? ' from ' + st.folders.join(', ') : ''}${st.hosts?.length ? ' from ' + st.hosts.join(', ') : ''}.`);
+      if (st.learned) status.append(' ', nameLabel(), ` learned ${st.learned} thing${st.learned === 1 ? '' : 's'} from it.`);
+    }
+  } else status.append(...def.off());
   c.append(status);
   const form = el('form'); const inputs = {};
   if (!on || name === 'calendar') {
@@ -2438,8 +2656,8 @@ function sourceCard(name, st, info) {
   if (on && name !== 'computer') { const learn = el('button', 'btn' + (name === 'documents' ? ' quiet' : ''), 'Learn from it'); learn.type = 'button'; learn.disabled = info.demo || !info.has_model && !info.demo; learn.title = learn.disabled ? 'Connect an AI model first' : ''; learn.onclick = () => busy(learn, 'Reading…', async () => { const r = await api(`/sources/${name}/learn`, { method: 'POST' }); return r.learned.length ? r.learned : ['Nothing new worth remembering.']; }); row.append(learn); }
   if (on) { const off = el('button', 'btn quiet', 'Disconnect and forget'); off.type = 'button'; off.onclick = () => { if (confirm(`Disconnect ${def.title.toLowerCase()} and forget everything Heron indexed and learned from it?`)) busy(off, 'Removing…', async () => { await api('/sources/' + name, { method: 'DELETE' }); return null; }); }; row.append(off); }
   form.append(row); c.append(form);
-  if (name === 'documents' && !on) c.append(el('small', '', 'Adding a folder sends nothing anywhere. When you ask about your files, the passages Heron uses go to your AI model.'));
-  if (on && name !== 'computer') c.append(el('small', '', 'Learning sends excerpts to your AI model, which picks out lasting facts about people, projects and commitments. Without it, Heron still looks things up here when a request needs it, and what it finds goes to your AI model.'));
+  if (name === 'documents' && !on) c.append(namedLine('small', 'Adding a folder sends nothing anywhere. When you ask about your files, the passages ', ' uses go to your AI model.'));
+  if (on && name !== 'computer') c.append(namedLine('small', 'Learning sends excerpts to your AI model, which picks out lasting facts about people, projects and commitments. Without it, ', ' still looks things up here when a request needs it, and what it finds goes to your AI model.'));
   const m = obMessages[name];
   if (m?.err) c.append(el('div', 'fail', m.err));
   if (m?.ok) { const ul = el('ul'); for (const item of m.ok) ul.append(el('li', '', item)); c.append(ul); }
@@ -2447,7 +2665,8 @@ function sourceCard(name, st, info) {
 }
 // The folders Heron answers from, and what it left out of them.
 async function myFiles() {
-  const s = sheet('Your files', 'Heron answers from these folders and shows the passage behind each answer.');
+  const s = sheet('Your files');
+  s.add(namedLine('p', '', ' answers from these folders and shows the passage behind each answer.', 'lead'));
   const list = el('ul', 'folders'), reading = el('div', 'reading'), left = el('details'), privacy = el('p', 'where'), form = el('form'), [path, field] = labelled('Add a folder', 'Paste its path, such as ~/Documents/Contracts', 'text'), go = el('button', 'btn', 'Add folder');
   reading.setAttribute('role', 'status'); path.append(field); form.append(path, go); s.add(reading, list, left, form, privacy);
   let next;
@@ -2455,7 +2674,10 @@ async function myFiles() {
   const draw = v => {
     list.hidden = !v.folders.length;
     list.replaceChildren(...v.folders.map(f => {
-      const li = el('li'), what = el('div'); what.append(el('b', '', f.name), el('small', '', f.path), el('small', '', !f.found ? 'Heron can’t open this folder right now. It may be on a disk that isn’t connected.' : many(f.files, 'file') + ' ready' + (f.left_out ? `, ${f.left_out.toLocaleString()} left out` : '')));
+      const li = el('li'), what = el('div');
+      what.append(el('b', '', f.name), el('small', '', f.path), f.found
+        ? el('small', '', many(f.files, 'file') + ' ready' + (f.left_out ? `, ${f.left_out.toLocaleString()} left out` : ''))
+        : namedLine('small', '', ' can’t open this folder right now. It may be on a disk that isn’t connected.'));
       const off = button('Remove', true, () => { if (confirm(`Stop using ${f.name}? Heron forgets what it read there. Your files stay where they are.`)) working(s, off, 'Removing…', async () => draw(await api('/files/folders/remove', { method: 'POST', body: { path: f.path } }))); });
       off.setAttribute('aria-label', `Remove ${f.name}`); li.append(what, off); return li; }));
     reading.hidden = !v.reading;
@@ -2475,11 +2697,18 @@ async function loadOnboarding() {
   const [info, aw] = await Promise.all([api('/sources'), api('/awareness')]);
   const ready = info.has_model && !info.demo;
   $('#ob-model').className = ready ? 'ok' : ''; const mrow = $('#ob-model-row'); mrow.replaceChildren();
-  $('#ob-model-st').textContent = ready ? `Connected to ${info.model}.` : info.demo ? 'You are in demo mode: Heron can act, but it cannot think or learn yet. Connect a model whenever you are ready.' : 'Heron needs an AI model to think with. Add an API key, use a model running on this computer, or look around in demo mode first.';
+  const model = $('#ob-model-st');
+  if (ready) model.replaceChildren(nameLabel(), ` is connected to ${info.model}.`);
+  else if (info.demo) model.replaceChildren('You are in demo mode. ', nameLabel(), ' can act, but it cannot think or learn yet. Connect a model whenever you are ready.');
+  else model.replaceChildren(nameLabel(), ' needs an AI model to think with. Add an API key, use a model running on this computer, or look around in demo mode first.');
   const set = el('button', 'btn' + (ready ? ' quiet' : ''), ready ? 'Change model' : 'Connect a model'); set.onclick = () => show('settings'); mrow.append(set);
   if (!ready && !info.demo) { const d = el('button', 'btn quiet', 'Use the demo for now'); d.onclick = async () => { await api('/settings', { method: 'POST', body: { base_url: 'demo' } }); await refreshState(); loadOnboarding(); }; mrow.append(d); }
   $('#ob-about').className = info.about.saved ? 'ok' : '';
-  if (info.about.saved && !$('#ab-saved').textContent) $('#ab-saved').textContent = `Heron remembers ${info.about.saved} thing${info.about.saved === 1 ? '' : 's'} you told it`;
+  const saved = $('#ab-saved');
+  if (!saved.textContent || saved.querySelector('[data-assistant]')) {
+    if (info.about.saved) saved.replaceChildren(nameLabel(), ` remembers ${info.about.saved} thing${info.about.saved === 1 ? '' : 's'} you told it`);
+    else saved.replaceChildren();
+  }
   const box = $('#ob-sources'); box.replaceChildren();
   for (const name of ['computer', 'documents', 'calendar', 'email']) box.append(sourceCard(name, info[name], info));
   const more = el('div', 'src'); more.append(el('h4', '', 'Other apps'), el('p', 'st', 'Heron can use any app that offers an MCP connector, such as Slack, Notion, GitHub or Google Drive. Add the connector to the settings file in your Heron folder and its tools appear here after a restart.')); box.append(more);
@@ -2500,7 +2729,7 @@ async function renderWaiting(box) {
   box.replaceChildren(); if (!items.length) return;
   box.append(el('p', 'offers-h', 'Waiting for you'));
   for (const a of items.slice(0, 5)) {
-    const c = el('div', 'offer wait'); c.append(el('h3', '', askTitleOf(a.tool).replace('wants to', 'wanted to')));
+    const c = el('div', 'offer wait'), title = el('h3'); title.append(a.bot || nameLabel(), ' wanted to ' + askAction(a.tool)); c.append(title);
     c.append(el('p', 'why', `While working on “${a.origin}”, ${fmtTime(a.ts)}. It has not been done.${a.tainted ? ' Heron had read outside content (such as an email) at the time, so check this is something you want.' : ''}`));
     c.append(el('pre', '', a.detail || a.summary));
     const row = el('div', 'row'); const msg = el('p', 'why');
@@ -2517,7 +2746,7 @@ async function renderToday(box, sum) {
   const parts = [t.events.length && n(t.events.length, 'event', 'events'), t.due_tasks.length && n(t.due_tasks.length, 'task due', 'tasks due'), t.waiting && n(t.waiting, 'thing', 'things') + ' waiting for you'].filter(Boolean);
   if (sum) sum.textContent = new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' }) + '. ' + (parts.length ? parts.join(', ').replace(/, ([^,]*)$/, ' and $1') + '.' : 'Nothing is waiting for you.');
   const prep = el('div', 'prep'), words = el('div'), go = el('button', 'btn', 'Prep my day');
-  words.append(el('h3', '', 'Start with a plan'), el('p', '', 'Heron reads your calendar, open tasks and recent email, then suggests what to do first and what can wait.'));
+  const plan = el('p'); plan.append(nameLabel(), ' reads your calendar, open tasks and recent email, then suggests what to do first and what can wait.'); words.append(el('h3', '', 'Start with a plan'), plan);
   go.onclick = () => send('Prep my day. Look at my calendar, my open tasks, recent email and what I have been working on, then give me a short plan: what needs my attention first, what can wait, and anything you can take off my hands.');
   prep.append(face('heron'), AVATAR.cloneNode(true), words, go); box.append(prep);
   const panel = title => { const p = el('section', 'panel'); p.append(el('h3', '', title)); return p; };
@@ -2535,9 +2764,13 @@ async function renderToday(box, sum) {
   else due.append(el('p', '', t.open_tasks ? `Nothing is due. ${n(t.open_tasks, 'task is', 'tasks are')} open.` : 'Nothing is due.'), link(t.open_tasks ? 'See your tasks' : 'Add a task', 'tasks'));
   grid.append(cal, due); box.append(grid);
   // Smaller things worth a look, each with the page it lives on.
-  const more = [t.new_mail && [`${n(t.new_mail, 'new message', 'new messages')} since yesterday`], t.heron_tasks && [`Heron is handling ${n(t.heron_tasks, 'task', 'tasks')} for you`, 'See tasks', 'tasks'],
-    t.unconfirmed && [`Heron picked up ${n(t.unconfirmed, 'thing', 'things')} it would like you to confirm`, 'Check memory', 'memory'], t.unread && [`${n(t.unread, 'new result', 'new results')} from your reminders`, 'Read', 'reminders']].filter(Boolean);
-  if (more.length) { const p = panel('Also today'), ul = el('ul'); p.style.marginBottom = '16px'; for (const [text, act, view] of more) { const li = el('li'); li.append(el('span', '', text)); if (act) li.append(link(act, view)); ul.append(li); } p.append(ul); box.append(p); }
+  const more = [
+    t.new_mail && [el('span', '', `${n(t.new_mail, 'new message', 'new messages')} since yesterday`)],
+    t.heron_tasks && [namedLine('span', '', ` is handling ${n(t.heron_tasks, 'task', 'tasks')} for you`), 'See tasks', 'tasks'],
+    t.unconfirmed && [namedLine('span', '', ` picked up ${n(t.unconfirmed, 'thing', 'things')} it would like you to confirm`), 'Check memory', 'memory'],
+    t.unread && [el('span', '', `${n(t.unread, 'new result', 'new results')} from your reminders`), 'Read', 'reminders'],
+  ].filter(Boolean);
+  if (more.length) { const p = panel('Also today'), ul = el('ul'); p.style.marginBottom = '16px'; for (const [line, act, view] of more) { const li = el('li'); li.append(line); if (act) li.append(link(act, view)); ul.append(li); } p.append(ul); box.append(p); }
 }
 // A due date as people say it; only a late one is red. Anything that is not a date is shown as written.
 function dueTag(due) {
@@ -2549,15 +2782,15 @@ function dueTag(due) {
 async function renderOffers(box, compact) {
   let items = []; try { items = await api('/suggestions'); } catch (e) {}
   box.replaceChildren();
-  if (!items.length) { if (!compact) box.append(el('p', 'blank', 'No suggestions right now. When Heron sees something it could take off your hands, it appears here.')); return; }
-  if (compact) box.append(el('p', 'offers-h', 'Heron suggests'));
+  if (!items.length) { if (!compact) box.append(namedLine('p', 'No suggestions right now. When ', ' sees something it could take off your hands, it appears here.', 'blank')); return; }
+  if (compact) { const title = el('p', 'offers-h'); title.append(nameLabel(), ' suggests'); box.append(title); }
   const answer = (id, action) => api('/suggestions/' + id, { method: 'POST', body: { action } });
   for (const s of items.slice(0, compact ? 3 : 20)) {
     const c = el('div', 'offer'); c.append(el('h3', '', (s.status === 'done' ? 'Done for you: ' : s.status === 'prepared' ? 'Prepared: ' : s.status === 'failed' ? 'Could not finish: ' : '') + s.title));
     if (s.why) c.append(el('p', 'why', s.why));
     if (s.result) { const r = el('div', 'prose'); r.innerHTML = md(s.result); c.append(r); }
     const row = el('div', 'row'), err = el('p', 'fail'); err.hidden = true; err.setAttribute('role', 'alert');
-    if (s.status === 'new') { const go = el('button', 'btn', 'Do it'); go.onclick = async () => { if (busy) { say(err, 'Heron is still replying. Stop it first, or wait.'); return; } const r = await answer(s.id, 'accept'); if (!r.session_id) return; await openSession(r.session_id); if (current === r.session_id) send(r.prompt); else say(err, 'The conversation did not open. This is the job, to send yourself: ' + r.prompt); }; row.append(go); }
+    if (s.status === 'new') { const go = el('button', 'btn', 'Do it'); go.onclick = async () => { if (busy) { say(err, `${assistantName()} is still replying. Stop it first, or wait.`); return; } const r = await answer(s.id, 'accept'); if (!r.session_id) return; await openSession(r.session_id); if (current === r.session_id) send(r.prompt); else say(err, 'The conversation did not open. This is the job, to send yourself: ' + r.prompt); }; row.append(go); }
     if (s.session_id) { const open = el('button', 'btn' + (s.status === 'new' ? ' quiet' : ''), s.status === 'done' ? 'Review what changed' : 'Continue in a conversation'); open.onclick = async () => { await answer(s.id, 'accept'); refreshState(); openSession(s.session_id); }; row.append(open); }
     const no = el('button', 'btn quiet', s.status === 'new' ? 'Not now' : s.status === 'done' ? 'Got it' : 'Dismiss'); no.onclick = async () => { await answer(s.id, s.status === 'done' ? 'accept' : 'dismiss'); renderOffers(box, compact); refreshState(); }; row.append(no);
     c.append(row, err); box.append(c);
@@ -2567,21 +2800,29 @@ $('#aw-pause').onchange = async e => { await api('/pause', { method: 'POST', bod
 function renderAwareness(a) {
   $('#aw-pause').checked = !!state.paused;
   document.querySelectorAll('#aw-pro input').forEach(r => { r.checked = r.value === a.proactive; r.disabled = !a.enabled; });
-  $('#aw-pro-note').textContent = a.demo && a.proactive !== 'off' ? 'Demo mode cannot come up with suggestions. Connect a model in Settings.' : 'Suggesting, preparing and taking over send what Heron noticed (file names, your tasks and what it knows about you) to your AI model about every half hour while there is new activity, which uses tokens.';
-  if (a.budget_limit && a.proactive !== 'off') $('#aw-pro-note').textContent += ` Today Heron has used ${a.budget_used.toLocaleString()} of its ${a.budget_limit.toLocaleString()} token allowance for work it starts itself${a.budget_used >= a.budget_limit ? ', so it is paused until tomorrow' : ''}.`;
+  const note = $('#aw-pro-note');
+  if (a.demo && a.proactive !== 'off') note.textContent = 'Demo mode cannot come up with suggestions. Connect a model in Settings.';
+  else note.replaceChildren('Suggesting, preparing and taking over send what ', nameLabel(), ' noticed (file names, your tasks and what it knows about you) to your AI model about every half hour while there is new activity, which uses tokens.');
+  if (a.budget_limit && a.proactive !== 'off') note.append(' Today ', nameLabel(), ` has used ${a.budget_used.toLocaleString()} of its ${a.budget_limit.toLocaleString()} token allowance for work it starts itself${a.budget_used >= a.budget_limit ? ', so it is paused until tomorrow' : ''}.`);
   renderOffers($('#aw-offers'), false);
   $('#aw-on').checked = a.enabled; $('#aw-reflect').checked = a.reflect; $('#aw-reflect').disabled = !a.enabled;
   $('#aw-ws').textContent = `Watching ${a.workspace}`;
   const now = $('#aw-now'); now.replaceChildren();
-  if (!a.enabled) blank(now, 'Background watching is off. Heron only knows what you tell it.');
+  if (!a.enabled) now.append(namedLine('li', 'Background watching is off. ', ' only knows what you tell it.', 'blank'));
   else {
     if (a.focus.length) now.append(row('Your focus this week', a.focus.map(([area, n]) => `${area} (${n} change${n === 1 ? '' : 's'})`).join(', ')));
     if (a.branch) now.append(row('Git branch', a.branch));
-    now.append(row('Your usual hours', a.active_hours ? `Mostly active between ${a.active_hours[0]}:00 and ${a.active_hours[1]}:00` : 'Not enough history yet. Heron needs a few days before it says anything about your habits.'));
+    const hours = a.active_hours ? el('span', 'meta', `Mostly active between ${a.active_hours[0]}:00 and ${a.active_hours[1]}:00`)
+      : namedLine('span', 'Not enough history yet. ', ' needs a few days before it says anything about your habits.', 'meta');
+    now.append(row(['Your usual hours', hours]));
     if (!a.focus.length) now.append(row('Your focus this week', 'Nothing has changed in the folder yet.'));
   }
   const ins = $('#aw-insights'); ins.replaceChildren();
-  if (!a.insights.length) blank(ins, a.reflect ? (a.demo ? 'Demo mode cannot reflect. Connect a model to get insights.' : 'Nothing yet. Heron reflects after it has seen enough activity, at most every six hours.') : 'Turn on “Think about what it notices” to let Heron draw conclusions.');
+  if (!a.insights.length) {
+    if (!a.reflect) ins.append(namedLine('li', 'Turn on “Think about what it notices” to let ', ' draw conclusions.', 'blank'));
+    else if (a.demo) blank(ins, 'Demo mode cannot reflect. Connect a model to get insights.');
+    else ins.append(namedLine('li', 'Nothing yet. ', ' reflects after it has seen enough activity, at most every six hours.', 'blank'));
+  }
   for (const m of a.insights) ins.append(row(m.content, 'Noticed ' + fmtTime(m.updated_at), async () => { await api('/memories/' + m.id, { method: 'DELETE' }); loadAwareness(); }, 'Forget'));
   const j = $('#aw-journal'); j.replaceChildren();
   if (!a.journal.length) blank(j, a.enabled ? 'Nothing noticed yet. Changes in your folder appear here within a minute.' : 'Nothing is being recorded.');
@@ -2596,7 +2837,7 @@ $('#aw-clear').onclick = async () => { if (!confirm('Forget everything Heron has
 async function loadMemory() {
   const q = $('#mem-q').value.trim(); const items = await api('/memories' + (q ? '?q=' + encodeURIComponent(q) : '')); const list = $('#mem-list'); list.replaceChildren();
   const names = { profile: 'About me', preference: 'Preference', workflow: 'How I like things done', project: 'Project', person: 'Person', fact: 'Fact' };
-  if (!items.length) blank(list, q ? `Nothing in memory matches “${q}”.` : 'Nothing remembered yet. Tell Heron about yourself, or add something above.');
+  if (!items.length) blank(list, q ? `Nothing in memory matches “${q}”.` : `Nothing remembered yet. Tell ${assistantName()} about yourself, or add something above.`);
   const from = { email: 'your email', calendar: 'your calendar', documents: 'your documents', observed: 'watching your folder', computer: 'looking around this computer' };
   for (const m of items) { const li = row([el('span', 'kind', names[m.kind] || m.kind), document.createTextNode(m.content)], m.confirmed ? `${({ user: 'You added this', onboarding: 'You told Heron while getting set up', agent: 'Heron saved this during a conversation', auto: 'Heron picked this up from a conversation' })[m.source] || 'Saved'}, ${fmtTime(m.updated_at)}${m.uses === 0 && Date.now() / 1000 - m.updated_at > 30 * 86400 ? '. Not used in over a month' : ''}` : `Picked up from ${from[m.source] || 'outside'}, not confirmed by you. Heron treats it as possibly wrong.${m.corrects ? ` Confirming it replaces “${m.corrects}”.` : ''}`, async () => { await api('/memories/' + m.id, { method: 'DELETE' }); loadMemory(); refreshState(); }, 'Forget');
     if (!m.confirmed) { const ok = el('button', 'x', 'Confirm'); ok.style.color = 'var(--ok)'; ok.onclick = async () => { await api(`/memories/${m.id}/confirm`, { method: 'POST' }); loadMemory(); }; li.insertBefore(ok, li.lastChild); }
@@ -2607,15 +2848,15 @@ let memTimer; $('#mem-q').oninput = () => { clearTimeout(memTimer); memTimer = s
 
 async function loadTasks() {
   const items = await api('/tasks'); const list = $('#task-list'); list.replaceChildren();
-  if (!items.length) blank(list, 'No tasks yet. Add one above, or ask Heron to.');
-  for (const t of items) { const li = row(t.title, [t.owner === 'heron' && 'Heron is handling this', t.notes].filter(Boolean).join('. '), async () => { await api('/tasks/' + t.id, { method: 'DELETE' }); loadTasks(); });
+  if (!items.length) blank(list, `No tasks yet. Add one above, or ask ${assistantName()} to.`);
+  for (const t of items) { const li = row(t.title, [t.owner === 'heron' && `${assistantName()} is handling this`, t.notes].filter(Boolean).join('. '), async () => { await api('/tasks/' + t.id, { method: 'DELETE' }); loadTasks(); });
     const cb = el('input'); cb.type = 'checkbox'; cb.checked = t.status === 'done'; cb.setAttribute('aria-label', 'Done: ' + t.title); cb.onchange = async () => { await api('/tasks/' + t.id, { method: 'POST', body: { status: cb.checked ? 'done' : 'open' } }); loadTasks(); };
     cb.className = 'check'; li.prepend(cb); if (cb.checked) li.classList.add('done'); if (t.due) $('.body', li).after(cb.checked ? el('span', 'tag', 'Due ' + t.due) : dueTag(t.due)); list.append(li); }
 }
 $('#task-add').onsubmit = async e => { e.preventDefault(); const v = $('#task-new').value.trim(); if (!v) return $('#task-new').focus(); await api('/tasks', { method: 'POST', body: { title: v } }); $('#task-new').value = ''; loadTasks(); };
 
-async function loadReminders() {
-  const [items, inbox, habits] = await Promise.all([api('/schedules'), api('/inbox'), api('/habits').catch(() => ({ open: [] }))]); const list = $('#rem-list'); list.replaceChildren();
+function renderSchedules(items) {
+  const list = $('#rem-list'); list.replaceChildren();
   renderWatches(items.filter(s => s.page)); const live = items.filter(s => !s.page && (s.enabled || s.cron || s.trigger)); if (!live.length) $('#rem-new').open = true;
   if (!live.length) blank(list, 'Nothing scheduled.');
   for (const s of live) { const li = row(s.outline ? s.name : s.prompt, `${s.enabled ? '' : 'Off. '}${s.trigger ? s.trigger : (s.cron ? cronText(s.cron) + (s.enabled ? '. Next: ' : '') : 'Once, ') + (s.enabled && s.next_run ? fmtTime(s.next_run) : '')}. ${mayText(s.allow)}${s.quiet ? ', speaks up only when needed' : ''}${s.last_run ? `. Last ran ${fmtTime(s.last_run)}${s.last_tokens ? ', used ' + s.last_tokens.toLocaleString() + ' tokens' : ''}${s.quiet && s.last_result ? ': ' + s.last_result.replace(/```\w*/g, ' ').replace(/\s+/g, ' ').trim() : ''}` : ''}`, async () => { await api('/schedules/' + s.id, { method: 'DELETE' }); loadReminders(); }, 'Cancel');
@@ -2637,19 +2878,62 @@ async function loadReminders() {
         hist.replaceWith(ol); }; tools.append(hist); }
     if (!s.outline && s.last_run) { const open = el('button', 'btn quiet', 'Open last run'); open.style.cssText = 'padding:3px 10px;font-size:13px'; open.onclick = async () => { const last = (await api(`/schedules/${s.id}/runs`)).find(r => r.session_id); if (last) openSession(last.session_id); else out.textContent = 'That run has no saved conversation.'; }; tools.append(open); }
     tools.append(out); body.append(tools); list.append(li); }
+}
+function reminderError(list, what, error) {
+  const item = row(what + ' ' + (error?.message || 'The response was incomplete.'));
+  item.className = 'fail'; item.setAttribute('role', 'alert');
+  const retry = el('button', 'btn quiet', 'Try again');
+  retry.onclick = () => { retry.disabled = true; return loadReminders(); };
+  item.append(retry); list.append(item);
+}
+let reminderRequest = 0, answeringHabit = false;
+async function loadReminders() {
+  if (answeringHabit) return;
+  const request = ++reminderRequest;
+  const [schedules, messages, habits] = await Promise.allSettled([api('/schedules'), api('/inbox'), api('/habits')]);
+  if (request !== reminderRequest) return;
+  if (Array.isArray(schedules.value)) renderSchedules(schedules.value);
+  else {
+    const list = $('#rem-list'); list.replaceChildren(); $('#pw-list').replaceChildren();
+    reminderError(list, 'Could not load schedules.', schedules.reason);
+  }
   const il = $('#inbox-list'); il.replaceChildren();
-  const openHabits = (habits && habits.open) || [];
-  if (!inbox.length && !openHabits.length) blank(il, 'Results of scheduled runs appear here.');
+  const inbox = Array.isArray(messages.value) ? messages.value : [];
+  const openHabits = Array.isArray(habits.value?.open) ? habits.value.open : [];
+  if (!Array.isArray(habits.value?.open)) reminderError(il, 'Could not load habit proposals.', habits.reason);
+  if (!Array.isArray(messages.value)) reminderError(il, 'Could not load delivered messages.', messages.reason);
+  if (!il.childElementCount && !inbox.length && !openHabits.length) blank(il, 'Results of scheduled runs appear here.');
   for (const p of openHabits) {
     const body = el('div', 'prose'); body.textContent = p.prompt;
-    const li = row([el('strong', '', p.title), body], 'Nothing runs until you confirm it.');
+    const li = row([el('strong', '', p.title), body], 'Confirm saves a schedule that stays off until you turn it on.');
     const tools = el('div', 'row'); tools.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-top:8px';
-    const yes = el('button', 'btn', 'Confirm'); yes.onclick = async () => { await api(`/habits/${p.id}/confirm`, { method: 'POST' }); loadReminders(); };
-    const no = el('button', 'btn quiet', 'Dismiss'); no.onclick = async () => { await api(`/habits/${p.id}/dismiss`, { method: 'POST' }); loadReminders(); };
-    tools.append(yes, no); $('.body', li).append(tools); il.append(li);
+    const yes = el('button', 'btn', 'Confirm'), no = el('button', 'btn quiet', 'Dismiss'), error = el('div', 'fail');
+    error.setAttribute('role', 'alert'); error.hidden = true;
+    const answer = async action => {
+      if (answeringHabit || yes.disabled) return;
+      answeringHabit = true; reminderRequest++;
+      const buttons = il.querySelectorAll('button'), status = action === 'confirm' ? 'confirmed' : 'dismissed';
+      buttons.forEach(b => b.disabled = true); say(error, ''); $('#habit-status').textContent = '';
+      try {
+        const result = await api(`/habits/${encodeURIComponent(p.id)}/${action}`, { method: 'POST' });
+        if (result?.id !== p.id || result.status !== status) throw new Error('Reload to check its status.');
+      } catch (e) {
+        say(error, `Could not verify that the proposal was ${status}. ${e.message} `);
+        const reload = el('button', 'btn quiet', 'Reload proposals'); reload.onclick = loadReminders; error.append(reload);
+        buttons.forEach(b => b.disabled = false); return;
+      } finally { answeringHabit = false; }
+      li.remove();
+      $('#habit-status').textContent = status === 'confirmed' ? 'Schedule saved. It is off.' : 'Proposal dismissed.';
+      await loadReminders();
+    };
+    yes.onclick = () => answer('confirm'); no.onclick = () => answer('dismiss');
+    tools.append(yes, no); $('.body', li).append(tools, error); il.append(li);
   }
   for (const m of inbox) { const body = el('div', 'prose'); body.innerHTML = md(m.body); il.append(row([el('strong', '', m.title), body], fmtTime(m.ts))); }
-  if (inbox.some(m => !m.read)) { await api('/inbox/read', { method: 'POST' }); refreshState(); }
+  if (Array.isArray(habits.value?.open) && inbox.some(m => !m.read)) {
+    try { await api('/inbox/read', { method: 'POST' }); await refreshState(); }
+    catch (e) { if (request === reminderRequest) reminderError(il, 'Could not refresh the unread count.', e); }
+  }
 }
 $('#rem-add').onsubmit = async e => { e.preventDefault(); const err = $('#rem-err'); err.hidden = true;
   try { await api('/schedules', { method: 'POST', body: { prompt: $('#rem-what').value, when: $('#rem-when').value, may: $('#rem-may').value, quiet: $('#rem-quiet').checked } }); $('#rem-what').value = ''; $('#rem-when').value = ''; $('#rem-may').value = 'read'; $('#rem-quiet').checked = false; $('#rem-new').open = false; loadReminders(); }
@@ -2667,12 +2951,16 @@ function priceLine(history, shown) {
 }
 function renderWatches(items) {
   const list = $('#pw-list'); list.replaceChildren();
-  if (!items.length) blank(list, 'No pages watched. Heron can tell you when a price drops, tickets go on sale or a page changes.');
+  if (!items.length) list.append(namedLine('li', 'No pages watched. ', ' can tell you when a price drops, tickets go on sale or a page changes.', 'blank'));
   for (const s of items) { const p = s.page;
-    const state = p.finished ? `It happened ${fmtTime(p.hit_at)}, and this watch is done` : !s.enabled ? 'Paused' : p.looking_again ? 'Something changed. Heron is looking again to be sure' : p.checked_at ? `Checked ${fmtTime(p.checked_at)}, ${p.how_often}` : `Not checked yet, ${p.how_often}`;
-    const li = row(s.name, `${s.name === s.trigger ? '' : s.trigger + '. '}${p.tells_only ? 'Heron tells you' : 'Then: ' + (s.outline || s.prompt)}${p.once && !p.finished ? ', one time only' : ''}. ${state}${p.shows ? `. Now ${p.shows}` : ''}${p.hit_at && !p.finished ? `. Last happened ${fmtTime(p.hit_at)}` : ''}.`, async () => { await api('/schedules/' + s.id, { method: 'DELETE' }); loadReminders(); });
+    const state = p.finished ? `It happened ${fmtTime(p.hit_at)}, and this watch is done` : !s.enabled ? 'Paused' : p.looking_again ? namedLine('span', 'Something changed. ', ' is looking again to be sure') : p.checked_at ? `Checked ${fmtTime(p.checked_at)}, ${p.how_often}` : `Not checked yet, ${p.how_often}`;
+    const meta = el('span', 'meta', s.name === s.trigger ? '' : s.trigger + '. ');
+    if (p.tells_only) meta.append(nameLabel(), ' tells you');
+    else meta.append('Then: ' + (s.outline || s.prompt));
+    meta.append(p.once && !p.finished ? ', one time only. ' : '. ', state, `${p.shows ? '. Now ' + p.shows : ''}${p.hit_at && !p.finished ? '. Last happened ' + fmtTime(p.hit_at) : ''}.`);
+    const li = row([s.name, meta], null, async () => { await api('/schedules/' + s.id, { method: 'DELETE' }); loadReminders(); });
     const body = $('.body', li); if (p.history.length > 1) body.append(priceLine(p.history, p.shows));
-    if (p.problem && s.enabled) { const bad = el('span', 'meta', `Heron could not check it: ${p.problem}. It tries again by itself.`); bad.style.color = 'var(--danger)'; body.append(bad); }
+    if (p.problem && s.enabled) { const bad = namedLine('span', '', ` could not check it: ${p.problem}. It tries again by itself.`, 'meta'); bad.style.color = 'var(--danger)'; body.append(bad); }
     const tools = el('div', 'row'); tools.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px';
     const small = (text, does) => { const b = el('button', 'btn quiet', text); b.style.cssText = 'padding:3px 10px;font-size:13px'; b.onclick = () => does(b); tools.append(b); };
     const out = el('span', 'meta'); out.style.margin = '0';
@@ -2695,7 +2983,7 @@ async function pwLook() { const b = $('#pw-look'), err = $('#pw-err'), url = $('
     $('#pw-price').replaceChildren(...pwPrices.map((p, i) => { const o = el('option', '', `${p.shown}, ${p.pick.from === 'tag' ? 'the page’s own price' : p.pick.label ? `after “${p.pick.label}”` : 'on the page'}`); o.value = i; return o; }));
     for (const o of $('#pw-when').options) o.disabled = o.value.startsWith('price') && !pwPrices.length;
     $('#pw-when').value = pwPrices.length ? 'price_drops' : 'changes'; $('#pw-when').onchange();
-    $('#pw-seen').textContent = `Heron can read “${seen.title || seen.text}”${pwPrices.length ? '' : ', but found no price on it'}.${seen.cut ? ' It is long, so only the first part is watched.' : ''}`;
+    $('#pw-seen').replaceChildren(nameLabel(), ` can read “${seen.title || seen.text}”${pwPrices.length ? '' : ', but found no price on it'}.${seen.cut ? ' It is long, so only the first part is watched.' : ''}`);
     $('#pw-rest').hidden = false; b.hidden = true; $('#pw-when').focus(); }
   catch (er) { err.textContent = er.message; err.hidden = false; } finally { b.disabled = false; b.textContent = 'Look at the page'; } }
 $('#pw-look').onclick = pwLook;
@@ -2709,10 +2997,15 @@ const mayText = a => !a ? 'Read only' : a.includes('shell') ? 'May edit files an
 
 const tok = n => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1).replace(/\.0$/, '') + 'M' : n >= 1e4 ? Math.round(n / 1e3) + 'k' : Number(n).toLocaleString();
 const usd = n => n > 0 && n < .01 ? 'under $0.01' : '$' + n.toFixed(2);
+function spendAmount(used, unpriced) {
+  if (unpriced == null) return usd(used) + ' (priced only)';
+  if (!unpriced) return usd(used);
+  return used === 0 ? 'Cost unknown' : usd(used) + ' (partial)';
+}
 function renderSpending(m) {
   const show = n => n === null ? '' : String(n), rows = $('#u-bots tbody'); rows.replaceChildren(); $('#u-usd-day').value = show(m.day_limit); $('#u-usd-month').value = show(m.month_limit);
   const box = (label, value, data) => { const i = el('input'); i.inputMode = 'decimal'; i.autocomplete = 'off'; i.placeholder = 'No limit'; i.value = value; i.setAttribute('aria-label', label); Object.assign(i.dataset, data); return i; };
-  for (const b of m.bots) { const tr = el('tr'), td = el('td'); td.append(box(`Limit per month for ${b.name}, in dollars`, show(b.limit), { bot: b.id })); tr.append(el('td', '', b.name), el('td', 'n', usd(b.month)), td); rows.append(tr); }
+  for (const b of m.bots) { const tr = el('tr'), td = el('td'); td.append(box(`Limit per month for ${b.name}, in dollars`, show(b.limit), { bot: b.id })); tr.append(el('td', '', b.name), el('td', 'n', spendAmount(b.month, b.unpriced_calls)), td); rows.append(tr); }
   const prices = $('#u-prices'), known = Object.fromEntries(m.own_prices.map(p => [p.model, p])), names = [...m.unpriced, ...Object.keys(known)]; prices.replaceChildren();
   if (names.length) { prices.append(el('p', 'note', 'Heron does not know these models’ prices. Enter what your provider charges for a million tokens. With a limit set, a model without a price does not run.'));
     for (const name of names) { const g = el('div', 'grid2'); for (const [side, text] of [['input', 'sent to it'], ['output', 'written by it']]) { const f = el('label', 'field'), i = box('', show(known[name]?.[side] ?? null), { model: name, side }); i.removeAttribute('aria-label'); i.placeholder = 'Dollars'; f.append(el('span', '', `${name}, ${text}`), i); g.append(f); } prices.append(g); } }
@@ -2720,10 +3013,22 @@ function renderSpending(m) {
 }
 // Empty is no limit. A comma counts as the decimal point: many people write amounts that way.
 // "1,000" is a thousand and "4,50" is four and a half: both ways of writing an amount are common.
-function dollars(input) { let v = input.value.trim().replace(/^\$/, ''); v = /^[1-9]\d{0,2}(,\d{3})+(\.\d+)?$/.test(v) ? v.replaceAll(',', '') : v.replace(',', '.'); if (!v) return null; if (!/^\d+(\.\d+)?$/.test(v)) { input.focus(); throw new Error('Enter an amount in dollars, such as 20 or 4.50, or leave it empty.'); } return Number(v); }
+function dollars(input) {
+  let v = input.value.trim();
+  if (!v) return null;
+  v = v.replace(/^\$/, '').trimStart();
+  if (/^[1-9]\d{0,2}(\p{Zs}\d{3})+([.,]\d+)?$/u.test(v)) v = v.replace(/\p{Zs}/gu, '');
+  v = /^[1-9]\d{0,2}(,\d{3})+(\.\d+)?$/.test(v) ? v.replaceAll(',', '') : v.replace(',', '.');
+  const amount = Number(v);
+  if (!/^\d+(\.\d+)?$/.test(v) || !Number.isFinite(amount)) {
+    input.focus();
+    throw new Error('Enter an amount in dollars, such as 20 or 4.50, or leave it empty.');
+  }
+  return amount;
+}
 $('#u-money').onsubmit = async e => { e.preventDefault(); const err = $('#u-money-err'), saved = $('#u-money-saved'); say(err, ''); saved.textContent = '';
   try {
-    const body = { day: dollars($('#u-usd-day')), month: dollars($('#u-usd-month')), bots: {}, prices: {} }, typed = {};
+    const body = { day: dollars($('#u-usd-day')), month: dollars($('#u-usd-month')), bots: Object.create(null), prices: Object.create(null) }, typed = Object.create(null);
     for (const i of document.querySelectorAll('#u-bots input')) body.bots[i.dataset.bot] = dollars(i);
     for (const i of document.querySelectorAll('#u-prices input')) (typed[i.dataset.model] ||= {})[i.dataset.side] = dollars(i);
     for (const [name, p] of Object.entries(typed)) { if ((p.input === null) !== (p.output === null)) throw new Error(`Enter both prices for ${name}, or neither.`); body.prices[name] = p.input === null ? null : p; }
@@ -2761,7 +3066,12 @@ function drawPlugins() {
 }
 function drawApps() {
   const q = $('#p-q').value.trim().toLowerCase(), box = $('#p-apps'); box.replaceChildren();
-  const left = apps.filter(x => x.state === 'not_added' && (x.name + ' ' + x.about + ' ' + x.category).toLowerCase().includes(q));
+  const words = q.split(/\s+/);
+  const left = apps.filter(x => {
+    if (x.state !== 'not_added') return false;
+    const fields = [x.name, x.about, x.category, x.id, x.url].join(' ').toLowerCase();
+    return words.every(word => fields.includes(word));
+  });
   for (const group of new Set(left.map(x => x.category))) {
     const cards = el('div', 'cards'); box.append(el('p', 'offers-h', group), cards);
     for (const x of left.filter(x => x.category === group)) cards.append(card(x.name, x.about, button('Connect', true, () => connectApp(x))));
@@ -2806,6 +3116,17 @@ function otherSite(app, r, clientId) {
   s.add(el('p', '', r.message));
   const go = button(`Sign in at ${r.site}`, true, () => working(s, go, 'Connecting…', () => beginConnecting(s, app, { client_id: clientId, sign_in_at: r.site }, true)));
   s.end(go);
+  s.foot.lastElementChild.focus();
+}
+function signInAddress(r) {
+  if (r.status !== 'sign_in' || typeof r.attempt !== 'string' || !/^[A-Za-z0-9_-]+$/.test(r.attempt)) return false;
+  let url;
+  try { url = new URL(r.url); } catch { return false; }
+  if (url.username || url.password) return false;
+  return url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname));
+}
+function expectedApp(app, id) {
+  return typeof id === 'string' && /^[a-z0-9][a-z0-9-]{0,22}[a-z0-9]$/.test(id) && (!app.id || id === app.id);
 }
 async function beginConnecting(s, app, more, opens) {
   const body = { ...(app.id ? { id: app.id } : { name: app.name, url: app.url }), ...more };
@@ -2815,37 +3136,82 @@ async function beginConnecting(s, app, more, opens) {
     const r = await api('/apps/connect', { method: 'POST', body });
     if (r.status !== 'sign_in') page?.close();
     if (!s.live()) { page?.close(); refreshPlugins(); return; }
-    if (r.status === 'connected') return openApp(r.app.id, true);
+    if (app.sign_in === 'open' && r.status !== 'connected') throw new Error('This public service sent an unexpected sign-in response.');
+    if (r.status === 'connected') {
+      if (!expectedApp(app, r.app?.id)) throw new Error('Heron could not verify the connected app.');
+      return openApp(r.app.id, true);
+    }
     if (r.status === 'needs_key') { connectApp(app, true); return; }
     if (r.status === 'other_site') { otherSite(app, r, body.client_id); return; }
-    if (page) { page.opener = null; page.location = r.url; }
+    if (!opens || !signInAddress(r)) throw new Error('The service sent an unexpected sign-in response.');
+    if (page && !page.closed) { page.opener = null; page.location = r.url; }
     await waitForSignIn(app, r);
   } catch (e) { page?.close(); throw e; }
 }
 function connectApp(app, needsKey) {
   const key = app.sign_in === 'key' || needsKey;
   const s = sheet(`Connect ${app.name}`, app.about);
+  if (app.id && app.url) s.add(el('p', 'lead', app.url));
   s.add(el('p', '', key ? `Heron needs a key you make in ${app.name}. It is kept in this computer’s keychain, and no agent ever sees it.` : app.sign_in === 'open' ? 'There is nothing to sign in to. What agents look up there is sent to that service.' : `${app.name} opens in your browser and asks you to allow Heron. The sign-in is kept in this computer’s keychain, and no agent ever sees it.`));
   s.add(el('p', 'note', 'Agents can then use it when a task calls for it. Each use asks you first.'));
   let keyField, clientField;
   if (key) { let l; [l, keyField] = labelled('Key', '', 'password'); if (app.key_url) l.append(link(`Make a key in ${app.name}`, app.key_url)); s.add(l); }
   if (needsKey) { let l; [l, clientField] = labelled('Or a client ID', `Only if ${app.name} gave you one for apps like Heron.`); s.add(l); }
-  const go = button('Connect', false, () => working(s, go, 'Connecting…', async () => {
-    await beginConnecting(s, app, { key: keyField?.value || '', client_id: clientField?.value || '' }, !(key && keyField.value));
-  }));
-  s.end(go); (keyField || go).focus();
+  const credentials = () => ({ key: keyField?.value.trim() || '', client_id: clientField?.value.trim() || '' });
+  let busy = false;
+  const update = () => {
+    const { key: value, client_id } = credentials();
+    go.disabled = busy || !!key && !value && !client_id;
+  };
+  const go = button('Connect', false, async () => {
+    if (go.disabled || !s.live()) return;
+    busy = true;
+    const body = credentials();
+    await working(s, go, 'Connecting…', () => beginConnecting(s, app, body, app.sign_in !== 'open' && !body.key));
+    busy = false;
+    update();
+  });
+  if (keyField) keyField.oninput = update;
+  if (clientField) clientField.oninput = update;
+  update();
+  s.end(go);
+  (keyField || s.foot.lastElementChild).focus();
 }
 async function waitForSignIn(app, r) {
-  const s = sheet(`Finish in your browser`, `Allow Heron in the ${app.name} window that opened. This page goes on by itself. If the page that asks you belongs to another service, close it instead.`);
+  const s = sheet('Finish in your browser', `Allow Heron in the ${app.name} window. If it didn’t open, use the link below. Check that the sign-in page belongs to the service you chose.`);
   const p = el('p'); p.append(link(`Open ${app.name} again`, r.url)); s.add(p); s.end();
-  while (s.live()) {
-    await new Promise(done => setTimeout(done, 1500));
-    if (!s.live()) return;
-    const now = await api('/apps/sign-ins/' + r.attempt).catch(() => ({ status: 'waiting' }));
-    if (!s.live() || now.status === 'waiting') continue;
-    if (now.status === 'connected') return openApp(now.id, true);
-    s.fail(now.message); s.foot.prepend(button('Try again', false, () => connectApp(app))); return;
+  const deadline = Date.now() + 600000;
+  async function check() {
+    let failures = 0;
+    while (s.live()) {
+      await new Promise(done => setTimeout(done, 1500));
+      if (!s.live()) return;
+      if (Date.now() >= deadline) {
+        s.fail('Sign-in timed out. Check your connected apps or start over.');
+        break;
+      }
+      let now;
+      try {
+        now = await api('/apps/sign-ins/' + r.attempt);
+        failures = 0;
+      } catch {
+        if (!s.live()) return;
+        if (++failures < 3) continue;
+        s.fail('Couldn’t check sign-in. You can check again without starting a new sign-in.');
+        const retry = button('Check again', true, () => { retry.remove(); s.fail(''); return check(); });
+        s.foot.prepend(retry);
+        return;
+      }
+      if (!s.live()) return;
+      if (now.status === 'waiting') continue;
+      if (now.status === 'connected' && expectedApp(app, now.id)) return openApp(now.id, true);
+      s.fail(now.message || 'Heron could not verify the connected app.');
+      break;
+    }
+    p.remove();
+    s.foot.prepend(button('Try again', true, () => connectApp(app)));
   }
+  await check();
 }
 function customApp(found) {
   const s = sheet('Add an app by its address', 'For an app or service that offers an MCP address, such as one your team runs. Heron does not know who runs it, so connect only what you trust.');
@@ -2914,14 +3280,17 @@ $('#p-from').onsubmit = e => { e.preventDefault(); const v = $('#p-source').valu
 async function loadUsage() {
   const u = await api('/usage'), b = u.budget, tiles = $('#u-tiles'); tiles.replaceChildren();
   const tile = (title, big, small, w) => { const t = el('div', 'tile'); t.append(el('h4', '', title), el('b', '', big), el('small', '', small));
-    if (w && w.limit) { const m = el('div', 'meter' + (w.left === 0 ? ' out' : w.left / w.limit <= .25 ? ' low' : '')), bar = el('i'); bar.style.width = Math.min(100, Math.round(w.used / w.limit * 100)) + '%'; m.append(bar); m.setAttribute('role', 'progressbar'); m.setAttribute('aria-valuenow', Math.round(w.used / w.limit * 100)); m.setAttribute('aria-label', title + ' used'); t.append(m); }
+    if (w && w.limit) { const m = el('div', 'meter' + (w.left === 0 ? ' out' : w.left / w.limit <= .25 ? ' low' : '')), bar = el('i'); const percent = Math.min(100, Math.round(w.used / w.limit * 100)); bar.style.width = percent + '%'; m.append(bar); m.setAttribute('role', 'progressbar'); m.setAttribute('aria-valuenow', percent); m.setAttribute('aria-label', title + ' used'); t.append(m); }
     tiles.append(t); };
   const win = w => w.limit ? `${tok(w.left)} left of ${tok(w.limit)}` : 'No limit set';
   tile('Today', tok(b.today.used), win(b.today), b.today); const m = u.spending;
   tile('This month', tok(b.month.used), win(b.month), b.month);
   tile('Heading for', tok(b.projected_month), b.month.limit ? (b.limit_reached_on ? `Limit reached around ${new Date(b.limit_reached_on + 'T12:00').toLocaleDateString([], { month: 'short', day: 'numeric' })}` : 'Within your monthly limit') : 'by the end of this month, at the recent pace');
-  const paid = (used, limit) => [usd(used), limit === null ? 'estimate' : `of ${usd(limit)} (estimate)`, limit === null ? null : { used, limit: limit || 1, left: Math.max(0, limit - used) }];
-  tile('Spent today', ...paid(m.today, m.day_limit)); tile('Spent this month', ...paid(m.month, m.month_limit)); renderSpending(m);
+  const paid = (used, limit, unpriced) => [spendAmount(used, unpriced), limit === null ? 'estimate' : `of ${usd(limit)} (estimate)`,
+    limit > 0 && unpriced === 0 ? { used, limit, left: Math.max(0, limit - used) } : null];
+  tile('Spent today', ...paid(m.today, m.day_limit, m.today_unpriced_calls));
+  tile('Spent this month', ...paid(m.month, m.month_limit, m.unpriced_calls));
+  renderSpending(m);
   if (u.provider && u.provider.credits_bought > 0) tile(u.provider.name + ' credit', '$' + u.provider.credits_left.toFixed(2), `left of $${u.provider.credits_bought.toFixed(2)} bought`, { used: u.provider.credits_used, limit: u.provider.credits_bought, left: u.provider.credits_left });
   else if (u.provider) tile(u.provider.name + ' credit', 'None', 'No credit bought on this account, so only free models will answer.');
   if (u.axiom) { $('#u-axiom').checked = u.axiom.enabled; if (u.axiom.enabled || u.axiom.saved_month > 0) tile('Saved by AXIOM', tok(Math.max(0, u.axiom.saved_month)), `this month, about ${tok(Math.max(0, u.axiom.saved_today))} today (estimate)`); }
@@ -2975,7 +3344,9 @@ async function loadChanges(more) {
 function renderChanges() {
   const box = $('#changes'), note = $('#ch-run'); box.replaceChildren(); note.replaceChildren(); note.hidden = !changesRun;
   if (changesRun) note.append('Showing one job. ', button('Show everything', true, () => { changesRun = null; loadChanges(); }));
-  if (!changesShown.length) box.append(el('p', 'blank', changesNext ? 'Nothing in the newest changes. Older ones may have some.' : $('#ch-only').checked ? 'Nothing can be undone right now.' : 'Nothing yet. Files, tasks, reminders and anything else Heron changes appear here.'));
+  if (!changesShown.length) box.append(changesNext || $('#ch-only').checked
+    ? el('p', 'blank', changesNext ? 'Nothing in the newest changes. Older ones may have some.' : 'Nothing can be undone right now.')
+    : namedLine('p', 'Nothing yet. Files, tasks, reminders and anything else ', ' changes appear here.', 'blank'));
   let day, job, card, list;
   for (const c of changesShown) {
     const d = dayName(c.ts); if (d !== day) { box.append(el('h4', 'ch-day', d)); day = d; job = null; }
@@ -3006,7 +3377,7 @@ function diffBox(f) {
 }
 // Shows what would happen first. Nothing changes until the second press.
 async function undoChanges(items, job) {
-  const one = items.length === 1, s = sheet(one ? 'Undo this change?' : `Undo what Heron did in “${job}”?`, one ? items[0].title : 'Newest first. Anything changed since is left alone.'), body = el('div');
+  const one = items.length === 1, s = sheet(one ? 'Undo this change?' : `Undo all changes in “${job}”?`, one ? items[0].title : 'Newest first. Anything changed since is left alone.'), body = el('div');
   const go = button(one ? 'Undo this change' : 'Undo all', false, async () => {
     go.disabled = true; s.fail('');
     try {
@@ -3027,7 +3398,7 @@ $('#ch-only').onchange = () => loadChanges().catch(e => alert(e.message)); $('#c
 async function loadActivity() {
   await loadChanges(); await renderRuns();
   const log = await api('/audit'); const items = log.entries; const box = $('#audit'); box.replaceChildren();
-  if (!items.length) return box.append(el('p', 'blank', 'Nothing yet. Actions appear here as Heron works.'));
+  if (!items.length) return box.append(namedLine('p', 'Nothing yet. Actions appear here as ', ' works.', 'blank'));
   const seal = el('p', 'note', log.intact ? `The log is intact: ${log.checked.toLocaleString()} entries checked, none altered or removed.` : 'Warning: this log has been altered outside Heron. Entries may have been changed or removed.'); if (!log.intact) seal.style.color = 'var(--danger)'; box.append(seal);
   const t = el('table'); t.innerHTML = '<thead><tr><th>When</th><th>Action</th><th>Details</th><th>Outcome</th></tr></thead>'; const tb = el('tbody');
   for (const a of items) { const tr = el('tr'); tr.append(el('td', '', fmtTime(a.ts)), el('td', '', label(a.tool)), details(a.args));
@@ -3039,8 +3410,77 @@ $('#set-jump').onclick = e => { const to = e.target.dataset.to; if (to) $('#set-
 // Only the fields the chosen way of reaching a model uses.
 function providerFields() { const cli = $('#s-provider').value !== 'http'; document.querySelectorAll('#settings [data-for]').forEach(f => { f.hidden = (f.dataset.for === 'cli') !== cli; }); }
 $('#s-provider').onchange = providerFields;
+let settingsRequest = 0;
+const toolWrites = new Set();
+async function loadToolSettings() {
+  const panel = el('div');
+  $('#s-tools').replaceChildren(panel);
+  panel.textContent = 'Loading tool settings…';
+  try {
+    if (toolWrites.size) await Promise.allSettled(toolWrites);
+    const tools = await api('/tools');
+    const table = el('table'), rows = el('tbody');
+    for (const tool of tools.filter(t => !t.always_safe)) {
+      const row = el('tr'), cell = el('td'), pick = el('select'), note = el('p', 'err');
+      note.setAttribute('role', 'alert');
+      note.hidden = true;
+      pick.setAttribute('aria-label', 'Permission for ' + tool.name);
+      for (const [value, text] of [['ask', 'Ask as usual'], ['allow', 'Never ask'], ['never', 'Never allow']]) {
+        const option = el('option', '', text);
+        option.value = value;
+        pick.append(option);
+      }
+      pick.value = tool.setting;
+      pick.onchange = async () => {
+        if (pick.disabled) return;
+        pick.disabled = true;
+        say(note, '');
+        const setting = pick.value;
+        const save = api('/tools/' + encodeURIComponent(tool.name), { method: 'POST', body: { setting } });
+        toolWrites.add(save);
+        try {
+          const saved = await save;
+          if (saved.name !== tool.name || !['ask', 'allow', 'never'].includes(saved.setting)) {
+            throw new Error('Couldn’t confirm the change. Reload Settings to check.');
+          }
+          tool.setting = saved.setting;
+          if (saved.setting !== setting) say(note, 'The saved choice differs from your selection.');
+        } catch (e) {
+          say(note, e.message);
+        } finally {
+          pick.value = tool.setting;
+          pick.disabled = false;
+          toolWrites.delete(save);
+        }
+      };
+      cell.append(pick, note);
+      row.append(el('td', '', label(tool.name).replace(/ (for|a|the)$/, '')), el('td', '', tool.about), cell);
+      rows.append(row);
+    }
+    table.append(rows);
+    panel.replaceChildren(table);
+  } catch (e) {
+    const retry = el('button', 'btn quiet', 'Retry tool settings');
+    retry.type = 'button';
+    retry.onclick = loadToolSettings;
+    const error = el('p', 'err', 'Couldn’t load tool settings. ' + e.message);
+    error.setAttribute('role', 'alert');
+    panel.replaceChildren(error, retry);
+  }
+}
 async function loadSettings() {
-  const s = await api('/settings');
+  loadPersona();
+  const request = ++settingsRequest, save = $('#s-save'), retry = $('#s-retry'), error = $('#s-err');
+  save.disabled = retry.hidden = true; say(error, ''); $('#s-saved').textContent = '';
+  let s;
+  try {
+    s = await api('/settings');
+    if (!Array.isArray(s.mcp)) throw new Error('Settings were incomplete.');
+  } catch (e) {
+    if (request === settingsRequest) { say(error, `Could not load settings. ${e.message}`); retry.hidden = false; }
+    return;
+  }
+  if (request !== settingsRequest) return;
   $('#s-base').value = s.base_url; $('#s-model').value = s.model; $('#s-fallback').value = s.fallback_models; $('#s-fast').value = s.fast_model; $('#s-key').value = '';
   const prov = $('#s-provider'); if (prov.options.length === 1 && s.providers) { for (const p of s.providers) { const o = document.createElement('option'); o.value = p.id; o.textContent = `${p.name} — ${p.auth}`; prov.append(o); } }
   prov.value = s.provider || 'http'; $('#s-cli-command').value = s.cli_command || ''; $('#s-cli-model').value = s.cli_model || ''; providerFields();
@@ -3051,20 +3491,16 @@ async function loadSettings() {
   document.querySelectorAll('#s-mode input').forEach(r => r.checked = r.value === s.mode); daemonMode(s.daemon_mode);
   $('#s-sandbox').textContent = state.unrestricted ? 'Unrestricted mode is on: commands in conversations you type on this computer run without the sandbox. Choosing one of the modes above ends it.' : state.sandbox && state.sandbox !== 'none' ? 'Commands run inside a sandbox on this computer: they can change files only in your working folder, and cannot read Heron\'s own data or your key folders, whatever the command says.' : (state.os === 'windows' ? 'Commands are not sandboxed on Windows yet, so the approval settings above are the safeguard.' : 'No sandbox is available on this computer (on Linux, install bubblewrap), so the approval settings above are the safeguard.');
   loadPhone().catch(() => {});
-  api('/persona').then(p => { $('#s-name').value = p.name; $('#s-persona').value = p.text; $('#s-persona-reset').hidden = p.is_default; }).catch(() => {});
-  api('/tools').then(tools => { const box = $('#s-tools'); box.replaceChildren(); const t = el('table'); const tb = el('tbody');
-    for (const tool of tools.filter(x => !x.always_safe)) { const tr = el('tr'); tr.append(el('td', '', label(tool.name).replace(/ (for|a|the)$/, '')), el('td', '', tool.about));
-      const sel = el('select'); sel.setAttribute('aria-label', 'Permission for ' + tool.name); for (const [v, text] of [['ask', 'Ask as usual'], ['allow', 'Never ask'], ['never', 'Never allow']]) { const o = el('option', '', text); o.value = v; o.selected = tool.setting === v; sel.append(o); }
-      sel.onchange = async () => { try { await api('/tools/' + encodeURIComponent(tool.name), { method: 'POST', body: { setting: sel.value } }); } catch (e) { alert(e.message); } };
-      const td = el('td'); td.append(sel); tr.append(td); tb.append(tr); }
-    t.append(tb); box.append(t); }).catch(() => {});
+  loadToolSettings();
   const apps = $('#s-apps'); apps.replaceChildren();
   if (!s.mcp.length) apps.append(el('p', 'note', 'No apps connected through MCP.'));
   for (const line of s.mcp) { const name = line.split(':')[0]; const p = el('p', 'note', line); if (s.mcp_changed.includes(name)) { p.style.color = 'var(--danger)'; const b = el('button', 'btn quiet', 'Accept the changed tools'); b.type = 'button'; b.style.marginLeft = '10px'; b.onclick = async () => { if (!confirm(`Only accept if you expected ${name} to change (for example after updating it). Accept?`)) return; const r = await api(`/mcp/${name}/accept`, { method: 'POST' }); p.textContent = `${name}: accepted. ${r.note}`; p.style.color = ''; }; p.append(b); } apps.append(p); }
   $('#s-browser').checked = !!s.browser_visible; $('#s-browser').disabled = !s.browser;
   $('#s-browser-note').textContent = s.browser ? 'Heron can open websites, follow links and fill in forms using its own copy of your browser, kept apart from yours: it has none of your logins unless you sign in there. Typing and pressing buttons ask you first. Normally it works out of sight; switch this on to watch, or to sign in to a site yourself.' : 'Heron can use websites for you (open pages, fill in forms) when Chrome, Edge, Chromium or Brave is installed. None was found on this computer.';
   $('#s-auto').checked = s.auto_memory; $('#s-neural').checked = s.neural_memory; $('#s-neural-row').hidden = !s.neural_available; $('#s-ws').value = s.workspace; $('#s-home').textContent = `Conversations, memory and settings are stored in ${s.home}.`;
+  save.disabled = false;
 }
+$('#s-retry').onclick = loadSettings;
 async function loadPhone(t) {
   t = t || await api('/telegram');
   $('#tg-form').hidden = t.configured; $('#tg-remove').hidden = !t.configured; $('#tg-confirm').hidden = !t.rebind_pending;
@@ -3076,21 +3512,79 @@ async function loadPhone(t) {
 $('#tg-confirm').onclick = async () => { try { await loadPhone(await api('/telegram', { method: 'POST', body: { confirm: true } })); } catch (e) { $('#tg-status').textContent = e.message; } };
 $('#tg-save').onclick = async () => { try { await loadPhone(await api('/telegram', { method: 'POST', body: { token: $('#tg-token').value } })); $('#tg-token').value = ''; } catch (e) { $('#tg-status').textContent = e.message; } };
 $('#tg-remove').onclick = async () => { if (!confirm('Disconnect your phone from Heron?')) return; const r = await api('/telegram', { method: 'DELETE' }); await loadPhone(r); $('#tg-status').textContent = r.note; };
-$('#s-persona-save').onclick = async () => { const out = $('#s-persona-saved'); out.textContent = '';
-  try { const p = await api('/persona', { method: 'POST', body: { text: $('#s-persona').value, name: $('#s-name').value } }); out.textContent = 'Personality saved'; $('#s-persona-reset').hidden = p.is_default; refreshState(); } catch (e) { out.textContent = e.message; } };
+const personaName = $('#s-name'), character = $('#s-persona'), personaError = $('#s-persona-error'), personaRetry = $('#s-persona-retry');
+const personaSave = $('#s-persona-save'), personaReset = $('#s-persona-reset'), personaStatus = $('#s-persona-saved');
+let savedPersona = null, personaRequest = 0, writingPersona = false;
+const personaEdited = () => savedPersona && (personaName.value !== savedPersona.name || character.value !== savedPersona.text);
+function lockPersona(locked) {
+  personaName.readOnly = character.readOnly = locked;
+  personaName.disabled = character.disabled = locked && !savedPersona;
+  personaSave.disabled = personaReset.disabled = locked;
+}
+function presentPersona(p, discard = false) {
+  if (!p?.name || typeof p.text !== 'string' || typeof p.is_default !== 'boolean') throw new Error('The personality was incomplete.');
+  if (state.name !== p.name) { stateRequest++; state.name = p.name; showName(); }
+  if (!discard && personaEdited()) {
+    if (p.name !== savedPersona.name || p.text !== savedPersona.text) {
+      personaRetry.textContent = 'Reload saved personality';
+      personaRetry.onclick = () => { if (confirm('Discard your edits and reload the saved personality?')) return loadPersona(true); };
+      throw new Error('The personality changed elsewhere. Copy your edits before reloading.');
+    }
+  } else {
+    personaName.value = p.name; character.value = p.text;
+  }
+  savedPersona = p; personaReset.hidden = p.is_default;
+}
+async function loadPersona(discard = false) {
+  if (writingPersona) return;
+  const request = ++personaRequest;
+  lockPersona(true); personaRetry.hidden = true; personaRetry.textContent = 'Try again';
+  personaRetry.onclick = () => loadPersona();
+  say(personaError, ''); personaStatus.textContent = '';
+  try {
+    const p = await api('/persona');
+    if (request !== personaRequest) return;
+    presentPersona(p, discard); lockPersona(false);
+  } catch (e) {
+    if (request !== personaRequest) return;
+    say(personaError, 'Could not refresh the personality. ' + e.message); personaRetry.hidden = false;
+  }
+}
+async function writePersona(reset) {
+  if (personaSave.disabled) return;
+  const name = personaName.value.trim(), text = character.value;
+  if (reset && !confirm(`Restore the original personality for ${assistantName()}?`)) return;
+  personaStatus.textContent = ''; say(personaError, '');
+  if (!reset && (!name || [...name].length > 40)) return say(personaError, 'Enter a name of 1 to 40 characters.');
+  writingPersona = true; lockPersona(true);
+  try {
+    const p = await api('/persona', reset ? { method: 'DELETE' } : { method: 'POST', body: { name, text } });
+    if (!reset && p.name !== name) throw new Error('The name was not saved. Choose another name.');
+    const keepName = reset && personaName.value !== savedPersona.name ? personaName.value : null;
+    presentPersona(p, true);
+    if (keepName !== null) personaName.value = keepName;
+    personaStatus.textContent = reset ? 'Character reset' : 'Personality saved';
+  } catch (e) { say(personaError, e.message); }
+  finally { writingPersona = false; lockPersona(false); }
+}
+personaName.oninput = character.oninput = () => { personaStatus.textContent = ''; };
+personaName.onkeydown = e => {
+  if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); return writePersona(false); }
+};
+personaSave.onclick = () => writePersona(false);
+personaReset.onclick = () => writePersona(true);
 $('#s-backup').onclick = async () => { const b = $('#s-backup'), out = $('#s-backup-saved'); out.textContent = ''; b.disabled = true;
   try { const r = await api('/backup', { method: 'POST' }); out.textContent = 'Saved in the backups folder as ' + r.path.split(/[\\/]/).pop(); out.title = r.path; } catch (e) { out.textContent = 'Could not save a copy: ' + e.message; } finally { b.disabled = false; } };
-$('#s-persona-reset').onclick = async () => { if (!confirm('Put Heron back to its original personality?')) return; const p = await api('/persona', { method: 'DELETE' }); $('#s-persona').value = p.text; $('#s-persona-reset').hidden = true; $('#s-persona-saved').textContent = 'Back to the original'; };
 $('#presets').onclick = e => { const b = e.target.closest('button'); if (!b) return; $('#s-base').value = b.dataset.url; $('#s-model').value = b.dataset.model; };
 // The saved mode is shown as it is, and sent back only when the owner chose another one.
 function daemonMode(saved) { const pick = $('#s-daemon'); pick.querySelector('[data-saved]')?.remove();
   if (![...pick.options].some(o => o.value === saved)) { const o = el('option', '', saved === 'yolo' ? 'Don’t ask' : saved); o.value = saved; o.dataset.saved = ''; pick.append(o); }
   pick.value = saved; pick.dataset.was = saved; }
 const chosenDaemonMode = () => { const pick = $('#s-daemon'); return pick.value === pick.dataset.was ? undefined : pick.value; };
-$('#settings').onsubmit = async e => { e.preventDefault(); const err = $('#s-err'); err.hidden = true; $('#s-saved').textContent = '';
+$('#settings').onsubmit = async e => { e.preventDefault(); const err = $('#s-err'), save = $('#s-save'); if (save.disabled) return; save.disabled = err.hidden = true; $('#s-saved').textContent = '';
   try { await api('/settings', { method: 'POST', body: { base_url: $('#s-base').value, model: $('#s-model').value, fallback_models: $('#s-fallback').value, fast_model: $('#s-fast').value, provider: $('#s-provider').value, cli_command: $('#s-cli-command').value, cli_model: $('#s-cli-model').value, switch_accounts: $('#s-switch').checked, api_key: $('#s-key').value, mode: $('#s-mode input:checked')?.value, daemon_mode: chosenDaemonMode(), auto_memory: $('#s-auto').checked, neural_memory: $('#s-neural').checked, browser_visible: $('#s-browser').checked, workspace: $('#s-ws').value } });
-    $('#s-saved').textContent = 'Settings saved'; await refreshState(); loadSettings(); }
-  catch (er) { err.textContent = er.message; err.hidden = false; } };
+    await loadSettings(); $('#s-saved').textContent = personaEdited() ? 'Settings saved. Save your personality edits separately.' : 'Settings saved'; await refreshState(); }
+  catch (er) { say(err, er.message); save.disabled = !$('#s-retry').hidden; } };
 
 // ----- the office: the agents as characters, doing what they are really doing -----
 // The room is drawn by assets/office/office.js. It is fetched the first time it is opened, and put
@@ -3099,7 +3593,7 @@ let office = null, oData = { agents: [], board: null }, oPicked = null, oTurn = 
 const oVerb = { shell: 'Running a command', read_file: 'Reading', write_file: 'Writing', edit_file: 'Editing', create_document: 'Writing', create_slides: 'Making slides', create_artifact: 'Making something for you', update_artifact: 'Changing an artifact', read_artifact: 'Looking at the artifacts', list_artifacts: 'Looking at the artifacts', list_dir: 'Looking in', search_files: 'Searching files', find_files: 'Looking for files', web_fetch: 'Reading a web page', web_search: 'Searching the web', remember: 'Making a note', recall: 'Checking memory', delegate: 'Working with a helper', schedule_add: 'Setting a reminder', use_skill: 'Using a skill' };
 const heardAs = { speaking: 'Speaking', listening: 'Listening to you' };
 function officeDoing(a) {
-  if (a.state === 'waiting') return a.tool ? askTitleOf(a.tool).replace(/^Heron wants/, 'Wants') : 'Has a question for you';
+  if (a.state === 'waiting') return a.tool ? 'Wants to ' + askAction(a.tool) : 'Has a question for you';
   if (a.state !== 'working') return '';
   if (/^browser_/.test(a.tool)) return 'In the browser';
   const verb = oVerb[a.tool] || 'Using ' + (a.tool || '').replace(/^mcp__/, '').replace(/__/g, ' → '), file = ['Reading', 'Writing', 'Editing', 'Looking in'].includes(verb) && (a.detail || '').trim().split(/[\\/]/).filter(Boolean).pop();
@@ -3135,6 +3629,7 @@ async function listenOffice() {
       for (;;) { const { done, value } = await reader.read(); if (done) break; buf += dec.decode(value, { stream: true }); let i;
         while ((i = buf.indexOf('\n\n')) >= 0) { const line = buf.slice(0, i).split('\n').find(l => l.startsWith('data:')); buf = buf.slice(i + 2); if (!line) continue; let ev; try { ev = JSON.parse(line.slice(5)); } catch (e) { continue; }
           if (ev.type === 'agent_voice') { oVoice[ev.agent_id] = ev.state; drawOffice(); continue; }
+          if (ev.type === 'office_changed') officeChanged();
           // A reply arrives in many pieces: only the first one is news.
           if (ev.type === 'usage' || (ev.type === 'text' && talking === ev.session_id)) continue; talking = ev.type === 'text' ? ev.session_id : ''; officeSoon(); }
         if (buf.length > 4 * 1024 * 1024) buf = ''; }
@@ -3225,7 +3720,7 @@ $('#o-decorated').onclick = () => { decorate(false); $('#o-edit').focus(); };
 $('#o-close').onclick = () => pickAgent(null);
 $('#o-mix').onclick = () => { const l = HeronOffice.shuffle(); oEdit.set(l); wearLook(l); };
 $('#o-first').onclick = () => wearLook(null);
-$('#o-open').onclick = () => { const a = oAgent(); if (busy && !team) $('#o-err').textContent = 'Heron is still replying in another conversation. Stop it first, or wait.'; else openSession(a.session_id); };
+$('#o-open').onclick = () => { const a = oAgent(); if (busy && !team) $('#o-err').textContent = `${assistantName()} is still replying in another conversation. Stop it first, or wait.`; else openSession(a.session_id); };
 $('#o-talk').onclick = () => { const a = oAgent(); startNew(); if (!current && a.id !== 'heron') { input.value = `@${a.name} `; grow(); } };
 
 // ----- start -----
@@ -3233,7 +3728,9 @@ $('#o-talk').onclick = () => { const a = oAgent(); startNew(); if (!current && a
   try { await refreshState(); } catch (e) { thread.replaceChildren(); const f = el('div', 'fail'); f.append(el('b', '', 'Heron is not connected. '), document.createTextNode('Open it again from the Heron app or the link it printed at startup.')); thread.append(f); $('#composer').hidden = true; return; }
   showEmpty(); refreshSessions(); (window.requestIdleCallback || setTimeout)(loadLooks);
   if (!state.onboarded) show('onboarding'); else input.focus();
-  setInterval(() => { if (!busy) refreshState().catch(() => {}); }, 30000);
+  setInterval(() => {
+    if (!busy && !changingMode) refreshState().catch(e => { if (state.unrestricted) modeError(e); });
+  }, 30000);
 })();
 })();
 </script>

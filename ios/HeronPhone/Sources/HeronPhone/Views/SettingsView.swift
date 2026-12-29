@@ -116,7 +116,7 @@ struct SettingsView: View {
     private func row(_ id: String, _ name: String, _ more: String) -> some View {
         Button {
             if model.chosen != id { model.choose(id) }
-            dismiss()
+            if model.chosen == id { dismiss() }
         } label: {
             HStack {
                 VStack(alignment: .leading) {

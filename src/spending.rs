@@ -179,7 +179,7 @@ fn dollars(n: f64) -> String {
 
 fn name_of(store: &Store, bot: &str) -> String {
     if bot == HERON {
-        return "Heron".into();
+        return crate::agents::main_agent_name(store);
     }
     let name = match bot.strip_prefix("account:") {
         Some(id) => crate::accounts::get(store, id).ok().map(|a| a.name),
@@ -241,12 +241,17 @@ pub fn before(store: &Store, model: &str) -> Result<()> {
 
 /// Record what the call cost. `asked` is the model it was sent to; the provider may name it differently.
 pub fn after(store: &Store, asked: &str, answered: &str, usage: &Usage) -> Result<()> {
+    charge(store, asked, answered, usage).map(|_| ())
+}
+
+pub(crate) fn charge(store: &Store, asked: &str, answered: &str, usage: &Usage) -> Result<Option<u64>> {
     let price = match price(store, answered)? {
         Some(p) => Some(p),
         None => price(store, asked)?,
     };
     let cost = price.as_ref().map(|p| p.micros(usage));
-    store.record_spending(&crate::usage::day_key(today()), &bot(), cost)
+    store.record_spending(&crate::usage::day_key(today()), &bot(), cost)?;
+    Ok(cost)
 }
 
 /// What a call would cost, or did.
@@ -370,8 +375,7 @@ pub fn change(store: &Store, c: Change) -> Result<()> {
             None => prices.remove(&model),
         };
     }
-    store.kv_set(PRICES, &serde_json::to_string(&prices)?)?;
-    store.kv_set(LIMITS, &serde_json::to_string(&limits)?)
+    store.kv_set_many(&[(PRICES, &serde_json::to_string(&prices)?), (LIMITS, &serde_json::to_string(&limits)?)])
 }
 
 /// The model `cfg` pays for by use, if it does.
@@ -385,6 +389,7 @@ pub struct Bot {
     pub id: String,
     pub name: String,
     pub month: f64,
+    pub unpriced_calls: u64,
     pub limit: Option<f64>,
 }
 
@@ -399,6 +404,7 @@ pub struct OwnPriceRow {
 #[derive(Debug, Serialize)]
 pub struct Report {
     pub today: f64,
+    pub today_unpriced_calls: u64,
     pub month: f64,
     pub day_limit: Option<f64>,
     pub month_limit: Option<f64>,
@@ -425,23 +431,36 @@ pub fn report(store: &Store, cfg: &Config) -> Result<Report> {
             ids.push(id.clone());
         }
     }
-    let of = |id: &str| spent.iter().find(|(b, _, _)| b == id).map_or(0.0, |(_, n, _)| *n);
-    let bots = ids.into_iter().map(|id| Bot { name: name_of(store, &id), month: of(&id), limit: limits.bots.get(&id).copied(), id }).collect();
+    let bots = ids.into_iter().map(|id| {
+        let (month, unpriced_calls) = spent.iter().find(|(bot, _, _)| bot == &id).map_or((0.0, 0), |(_, amount, count)| (*amount, *count));
+        Bot { name: name_of(store, &id), month, unpriced_calls, limit: limits.bots.get(&id).copied(), id }
+    }).collect();
     let mut unpriced: Vec<String> = vec![];
     let configs = std::iter::once(cfg.clone()).chain(accounts.iter().map(|a| crate::accounts::config_for(cfg, a, None)));
-    for model in configs.filter_map(|c| billed_model(&c).map(str::to_string)) {
+    let models = configs.flat_map(|c| {
+        let routed = match billed_model(&c) {
+            Some(_) if c.llm.account.is_empty() => crate::router::fallback_chain(&c, None),
+            Some(model) => vec![model.to_owned()],
+            None => Vec::new(),
+        };
+        routed.into_iter().chain(crate::provider_failover::billed_fallbacks(store, &c))
+    });
+    for model in models {
         if price(store, &model)?.is_none() && !unpriced.contains(&model) {
             unpriced.push(model);
         }
     }
+    let (today, today_unpriced_calls) = store.spending_total(&crate::usage::day_key(now))?;
+    let (month, unpriced_calls) = store.spending_total(&month)?;
     Ok(Report {
-        today: store.spent(&crate::usage::day_key(now), None)?,
-        month: store.spent(&month, None)?,
+        today,
+        today_unpriced_calls,
+        month,
         day_limit: limits.day,
         month_limit: limits.month,
         bots,
         unpriced,
-        unpriced_calls: spent.iter().map(|(_, _, n)| n).sum(),
+        unpriced_calls,
         own_prices: own.into_iter().map(|(model, p)| OwnPriceRow { model, input: p.input, output: p.output }).collect(),
         prices_read: published().read.clone(),
     })
@@ -542,6 +561,24 @@ mod tests {
             assert!(change(&store, serde_json::from_value(bad).unwrap()).is_err());
         }
         assert_eq!(limits(&store).unwrap().month, Some(5.0), "a refused change changes nothing");
+    }
+
+    #[test]
+    fn saving_prices_and_limits_rolls_back_both_on_failure() {
+        let store = Store::in_memory().unwrap();
+        set(&store, serde_json::json!({ "day": 5, "prices": { "custom": { "input": 1, "output": 2 } } }));
+        store.execute_batch_for_test(
+            "CREATE TRIGGER reject_limit BEFORE INSERT ON kv
+             WHEN NEW.k = 'spending_limits'
+             BEGIN SELECT RAISE(ABORT, 'cannot save limit'); END;",
+        );
+        let body = serde_json::json!({ "day": 2, "prices": { "custom": null } });
+        assert!(change(&store, serde_json::from_value(body).unwrap()).is_err());
+        assert_eq!(limits(&store).unwrap().day, Some(5.0));
+        assert!(before(&store, "custom").is_ok());
+        after(&store, "custom", "custom", &used(1_000_000, 1_000_000)).unwrap();
+        let report = report(&store, &Config::default()).unwrap();
+        assert_eq!((report.today, report.unpriced_calls), (3.0, 0));
     }
 
     #[test]

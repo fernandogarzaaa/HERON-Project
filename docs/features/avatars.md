@@ -29,8 +29,9 @@ character's name and its look now, and nothing else about the agent.
 outfit, and hair, hats, glasses, faces, clothes, chest signs, body shapes and
 something for the desk.
 
-A description can only become something from those lists. When there is nothing
-like what you asked for, Heron takes the nearest and says so.
+A description can use only the shapes in those lists. If a part is unavailable,
+the preview tells you which choice to change. If the description fails, try
+again or choose the parts yourself.
 
 Gold and violet have a meaning in Heron ("waiting for you" and "outside
 content"), so a colour very close to one of them becomes the nearest yellow or
@@ -69,3 +70,5 @@ avatar takes its pose and stands still.
   forgotten.
 - `pictures.json` holds the small pictures of feathers, fur, wool and eyes.
   `scripts/build-character-pictures.cjs` draws them from code.
+
+AI use runs on your own provider account. No credits are included.

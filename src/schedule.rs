@@ -219,11 +219,11 @@ pub fn parse_trigger(expr: &str) -> Option<String> {
 /// The file or folder in "notes/*.md changes", "a file changes in notes" or "anything in drafts changes".
 fn changed_file(original_rest: &str) -> Option<String> {
     let lower_rest = original_rest.to_ascii_lowercase();
-    let target = if let Some(i) = lower_rest.find(" in ") {
-        original_rest[i + 4..].trim().trim_end_matches(" changes").trim_end_matches(" change").to_string()
-    } else {
-        let t = lower_rest.strip_suffix(" changes").or_else(|| lower_rest.strip_suffix(" change")).or_else(|| lower_rest.strip_suffix(" is changed"))?;
-        original_rest[..t.len()].trim().to_string()
+    let subject = lower_rest.strip_suffix(" changes").or_else(|| lower_rest.strip_suffix(" change")).or_else(|| lower_rest.strip_suffix(" is changed"));
+    let stem = subject.unwrap_or(&lower_rest);
+    let target = match stem.split_once(" in ") {
+        Some((prefix, _)) if subject.is_none() || generic_file_subject(prefix.trim()) => &original_rest[prefix.len() + 4..stem.len()],
+        _ => &original_rest[..subject?.len()],
     };
     Some(target.trim().trim_matches(['"', '\'']).trim_start_matches("./").trim_end_matches('/').to_string())
 }
@@ -232,8 +232,12 @@ fn has_extension(target: &str) -> bool {
     target.rsplit('/').next().is_some_and(|f| f.contains('.'))
 }
 
+fn generic_file_subject(subject: &str) -> bool {
+    matches!(subject, "a file" | "any file" | "anything" | "something" | "files" | "my files" | "a folder" | "any folder" | "folders" | "my folder")
+}
+
 fn file_trigger(target: &str) -> String {
-    if target.is_empty() || ["a file", "any file", "anything", "something", "files", "my files", "a folder", "any folder", "folders", "my folder"].contains(&target.to_lowercase().as_str()) {
+    if target.is_empty() || generic_file_subject(&target.to_ascii_lowercase()) {
         return "@file:**".into();
     }
     if target.contains(['*', '?']) || has_extension(target) { format!("@file:{target}") } else { format!("@file:{target}/**") }
@@ -480,6 +484,20 @@ mod tests {
         assert_eq!(next("0 8 1,15 * *", "2026-11-12 00:00"), "2026-11-15 08:00");
         // dom OR dow when both restricted
         assert_eq!(next("0 8 20 * 5", "2026-11-12 09:00"), "2026-11-13 08:00");
+    }
+
+    #[test]
+    fn a_file_watch_keeps_the_word_in_inside_a_path() {
+        for (phrase, trigger) in [
+            ("when projects/check in notes.md changes", "@file:projects/check in notes.md"),
+            ("when \"Reports in Progress/Calendar.ics\" is changed", "@file:Reports in Progress/Calendar.ics"),
+            ("whenever 'Days in May.md' changes", "@file:Days in May.md"),
+            ("when plans in progress/*.txt change", "@file:plans in progress/*.txt"),
+            ("when a file changes in Drafts/Days in May", "@file:Drafts/Days in May/**"),
+            ("WHENEVER anything in İzmir CHANGES", "@file:İzmir/**"),
+        ] {
+            assert_eq!(parse_trigger(phrase).as_deref(), Some(trigger), "{phrase}");
+        }
     }
 
     #[test]

@@ -63,6 +63,12 @@ public struct Glance: Codable, Equatable, Sendable {
     public func news(at now: Date = .now) -> News { now >= ends ? .old : waiting > 0 ? .needs : working > 0 ? .working : .quiet }
 
     /// The same but for the time.
+    public var mainTalkLabel: String {
+        let name = agents.first { $0.id == "heron" }?.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let name, !name.isEmpty else { return "Talk to your main assistant" }
+        return "Talk to \(name)"
+    }
+
     public func says(_ other: Glance) -> Bool {
         var other = other
         other.at = at
@@ -171,6 +177,26 @@ public enum GlanceLink {
 
 /// What the iPhone and the Watch send each other.
 public enum GlanceWire {
+    public struct Question: Equatable, Sendable {
+        public let need: String
+        public let computer: String
+        public let sentAt: Date
+
+        public init(need: String, computer: String, sentAt: Date = .now) {
+            self.need = need
+            self.computer = computer
+            self.sentAt = sentAt
+        }
+
+        public func isCurrent(on selected: String?, at now: Date = .now) -> Bool {
+            computer == selected && now.timeIntervalSince(sentAt) < 600
+        }
+
+        public func target(on selected: String?, waiting: [String], at now: Date = .now) -> String? {
+            isCurrent(on: selected, at: now) && waiting.contains(need) ? need : nil
+        }
+    }
+
     public enum Message: Equatable, Sendable {
         /// From the iPhone. Nil when there is no computer any more.
         case glance(Glance?)
@@ -178,6 +204,7 @@ public enum GlanceWire {
         case want([String])
         /// From the Watch: the question to show when the app opens.
         case show(String)
+        case question(Question)
     }
 
     public static func pack(_ message: Message) -> [String: Any] {
@@ -185,6 +212,7 @@ public enum GlanceWire {
         case .glance(let glance): ["glance": glance.flatMap { try? JSONEncoder().encode($0) } ?? Data()]
         case .want(let names): ["want": names]
         case .show(let need): ["show": need]
+        case .question(let question): ["show": question.need, "computer": question.computer, "sent": question.sentAt]
         }
     }
 
@@ -194,6 +222,10 @@ public enum GlanceWire {
             return (try? JSONDecoder().decode(Glance.self, from: data)).map { .glance($0) }
         }
         if let names = packed["want"] as? [String] { return .want(names) }
+        if let need = packed["show"] as? String, let computer = packed["computer"] as? String,
+           let sent = packed["sent"] as? Date {
+            return .question(.init(need: need, computer: computer, sentAt: sent))
+        }
         return (packed["show"] as? String).map { .show($0) }
     }
 }

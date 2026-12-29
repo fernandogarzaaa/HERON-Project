@@ -4,6 +4,7 @@ import OSLog
 import HeronAvatar
 import HeronInspector
 import HeronPlaces
+import HeronPractice
 
 /// Everything the phone asks of a computer.
 #endif
@@ -34,7 +35,10 @@ public protocol HeronLink: Sendable {
     /// Travel, Dress-Up finish, and feeding, as the computer keeps them.
     func visit() async throws -> VisitRecord
     func keepVisit(_ record: VisitRecord) async throws -> VisitRecord
+    func keepVisit(_ record: VisitRecord, change: VisitChange) async throws -> VisitRecord
     func feed(_ treat: VisitTreat, at: Double) async throws -> VisitRecord
+    func practice(_ request: PracticeRequest) async throws -> Data
+    func practiceSpeech(_ text: String, as person: PracticePerson) async throws -> Data?
     /// A place made from the owner's words, to try. Nothing is saved.
     func imagine(_ words: String, from place: HeronPlace) async throws -> ImaginedPlace
     /// Ready-made helpers to start a new bot from.
@@ -158,13 +162,19 @@ public extension HeronLink {
     func continueInherited(key: String, account: String?, copy: Bool) async throws -> ContinuedSession { throw LinkError.tooOld }
     func follow(card: CardAddress?) async throws {}
     func report(_ answer: PhoneAnswer) async throws {}
+    func practice(_ request: PracticeRequest) async throws -> Data { throw LinkError.tooOld }
+    func practiceSpeech(_ text: String, as person: PracticePerson) async throws -> Data? { nil }
     func visit() async throws -> VisitRecord { throw LinkError.tooOld }
     /// Today's lake weather name, such as `rain` or `clouds`. Nil when the computer is too old to say.
-    func lakeWeather() async throws -> String? { nil }
     func keepVisit(_ record: VisitRecord) async throws -> VisitRecord { throw LinkError.tooOld }
+    func keepVisit(_ record: VisitRecord, change: VisitChange) async throws -> VisitRecord { try await keepVisit(record) }
     func feed(_ treat: VisitTreat, at: Double) async throws -> VisitRecord { throw LinkError.tooOld }
     func start(_ job: PlaceJob) async throws { _ = try await send(Outgoing(job.words, agent: job.agent == "heron" ? nil : job.agent)) }
     #endif
+}
+
+struct PracticeViewOnly: LocalizedError {
+    var errorDescription: String? { "This phone can only view practices. Check its access on your Mac." }
 }
 
 public enum LinkError: LocalizedError, Equatable {
@@ -192,7 +202,7 @@ public enum LinkError: LocalizedError, Equatable {
         case .unreachable: "Your computer doesn't answer. Check that it is awake and online, and that Heron is open there."
         case .relayFull(let until): "Heron's free connection is full for today. It works again at \(until.formatted(date: .omitted, time: .shortened)). On the same Wi-Fi as your computer, Heron still works."
         case .notPaired(let why), .refused(let why): why
-        case .busy: "Heron is still replying in this conversation. Stop it first, or wait."
+        case .busy: "A reply is still coming in. Stop it first, or wait."
         case .changed: "This page changed while you wrote on it. Look at it again."
         }
     }
@@ -337,15 +347,20 @@ public actor ComputerLink: HeronLink {
         return found
     }
 
-    private static func check(_ response: URLResponse, _ body: Data) throws {
+    static func check(_ response: URLResponse, _ body: Data) throws {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard !(200..<300).contains(status) else { return }
         let why = (try? Wire.decode(Refusal.self, body))?.error
         switch status {
         case 401: throw LinkError.notPaired(why ?? "This phone is not paired with this computer.")
+        case 403 where response.url?.path == "/api/practice" || response.url?.path.hasPrefix("/api/practice/") == true:
+            throw PracticeViewOnly()
         case 409 where response.url?.path.hasPrefix("/api/artifacts/") == true: throw LinkError.changed
         case 409: throw response.url?.path == "/api/chat" ? LinkError.busy : LinkError.refused(why ?? "This changed. Look at it again.")
         case 428: throw LinkError.refused("Open Heron on your computer and read its notice first.")
+        case 404, 405:
+            if let path = response.url?.path, path == "/api/visit" || path == "/api/visit/feed" { throw LinkError.tooOld }
+            fallthrough
         default: throw LinkError.refused(why ?? "Your computer answered with an error (\(status)).")
         }
     }
@@ -486,6 +501,29 @@ public actor ComputerLink: HeronLink {
 
     public func finished() async throws -> Finished { try await get(Finished.self, "/jobs/finished") }
 
+    static func request(_ address: Address, practice: PracticeRequest, key: String) throws -> URLRequest {
+        let wire = try practice.wire
+        var parts = URLComponents()
+        parts.percentEncodedPath = "/api" + wire.path
+        var result = request(address, parts, method: wire.method, key: key, body: wire.body)
+        result.timeoutInterval = practice.timeout
+        return result
+    }
+
+    public func practice(_ request: PracticeRequest) async throws -> Data {
+        func send() async throws -> Data {
+            let outgoing = try Self.request(await address(), practice: request, key: computer.key)
+            try Task.checkCancellation()
+            return try await Self.fetch(outgoing, session)
+        }
+        do { return try await send() } catch LinkError.unreachable {
+            good = nil
+            // A start or turn may already have reached the computer.
+            guard try request.wire.method == "GET" else { throw LinkError.unreachable }
+            return try await send()
+        }
+    }
+
     public func looks() async throws -> [String: AgentLook] {
         Dictionary(try await get(Wardrobe.self, "/looks").looks.map { ($0.id, $0.look) }) { first, _ in first }
     }
@@ -514,16 +552,23 @@ public actor ComputerLink: HeronLink {
     private struct Offer: Decodable { var models: [String] }
 
     public func place() async throws -> HeronPlace { try await get(Home.self, "/place").place }
-    private struct LakeAir: Decodable { var weather: String }
-    public func lakeWeather() async throws -> String? { try await get(LakeAir.self, "/lake").weather }
     public func settle(in place: HeronPlace) async throws { _ = try await call("/place", body: JSONEncoder().encode(Home(place: place))) }
 
-    private struct VisitHome: Codable { var visit: VisitRecord }
+    struct VisitHome: Codable {
+        var visit: VisitRecord
+        var change: VisitChange?
+    }
     private struct TreatGift: Encodable { var treat: String; var at: Double }
 
     public func visit() async throws -> VisitRecord { try await get(VisitHome.self, "/visit").visit }
     public func keepVisit(_ record: VisitRecord) async throws -> VisitRecord {
-        try Wire.decode(VisitHome.self, try await call("/visit", body: JSONEncoder().encode(VisitHome(visit: VisitRecord.clean(record))))).visit
+        try await saveVisit(VisitHome(visit: VisitRecord.clean(record)))
+    }
+    public func keepVisit(_ record: VisitRecord, change: VisitChange) async throws -> VisitRecord {
+        try await saveVisit(VisitHome(visit: VisitRecord.clean(record), change: change))
+    }
+    private func saveVisit(_ request: VisitHome) async throws -> VisitRecord {
+        try Wire.decode(VisitHome.self, try await call("/visit", body: JSONEncoder().encode(request))).visit
     }
     public func feed(_ treat: VisitTreat, at: Double) async throws -> VisitRecord {
         try Wire.decode(VisitHome.self, try await call("/visit/feed", body: JSONEncoder().encode(TreatGift(treat: treat.rawValue, at: at)))).visit
@@ -547,8 +592,28 @@ public actor ComputerLink: HeronLink {
         try await sound([URLQueryItem(name: "text", value: text), URLQueryItem(name: "agent_id", value: agent)])
     }
 
+    static func request(_ address: Address, practiceSpeech text: String, as person: PracticePerson, key: String) -> URLRequest {
+        var parts = URLComponents()
+        parts.path = "/api/voice/speak"
+        parts.queryItems = [URLQueryItem(name: "text", value: text),
+                            URLQueryItem(name: "engine", value: person.voiceEngine),
+                            URLQueryItem(name: "voice_id", value: person.voiceID)]
+        parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        return request(address, parts, method: "GET", key: key, body: nil)
+    }
+
+    public func practiceSpeech(_ text: String, as person: PracticePerson) async throws -> Data? {
+        let request = Self.request(try await address(), practiceSpeech: text, as: person, key: computer.key)
+        try Task.checkCancellation()
+        return try await sound(request)
+    }
+
     func sound(_ query: [URLQueryItem]) async throws -> Data? {
         let request = Self.request(try await address(), "/voice/speak", query: query, key: computer.key)
+        return try await sound(request)
+    }
+
+    private func sound(_ request: URLRequest) async throws -> Data? {
         let (data, response): (Data, URLResponse)
         do { (data, response) = try await session.data(for: request) } catch let e as URLError {
             if e.code == .cancelled { throw CancellationError() }

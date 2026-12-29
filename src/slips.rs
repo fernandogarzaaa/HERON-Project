@@ -141,7 +141,7 @@ pub fn unknown_command(message: &str, known: &[&str]) -> Option<String> {
         Some(n) => format!(" Did you mean /{n}?"),
         None => String::new(),
     };
-    Some(format!("Heron has no command /{name}.{hint} Send /help for the list. To ask Heron about it in words, send the message without the slash."))
+    Some(format!("I don't recognize /{name}.{hint} Send /help for the list, or ask me without the slash."))
 }
 
 #[cfg(test)]
@@ -219,10 +219,10 @@ mod tests {
     fn a_mistyped_command_is_answered_and_ordinary_messages_are_not() {
         let known = ["/new", "/resume", "/start", "/help", "/stop", "/pause", "/status", "/pending", "/mute", "/catchup"];
         let said = unknown_command("/staus", &known).unwrap();
-        assert_eq!(said, "Heron has no command /staus. Did you mean /status? Send /help for the list. To ask Heron about it in words, send the message without the slash.");
+        assert_eq!(said, "I don't recognize /staus. Did you mean /status? Send /help for the list, or ask me without the slash.");
         assert!(unknown_command("/unmute", &known).unwrap().contains("Did you mean /mute?"));
         assert!(unknown_command("/paus now", &known).unwrap().contains("/pause"));
-        assert!(unknown_command("/xyzzy@MyHeronBot", &known).unwrap().starts_with("Heron has no command /xyzzy. Send /help"));
+        assert!(unknown_command("/xyzzy@MyHeronBot", &known).unwrap().starts_with("I don't recognize /xyzzy. Send /help"));
         for ordinary in ["/status", "/mute 2h", "/etc/hosts has a strange line", "/Users/me/notes.md", "what does /staus do?", "/", "/ hello", "hello", "", "/c++ tips", "/status@MyHeronBot"] {
             assert!(unknown_command(ordinary, &known).is_none(), "{ordinary}");
         }

@@ -111,10 +111,11 @@ final class LakeViewTests: XCTestCase {
     }
 
     func test_focusIsSaidInWords() {
-        XCTAssertEqual(FocusWords.left(until: now.timeIntervalSince1970 + 61, now: now), "Heron is fishing while you work. 2 minutes left.")
-        XCTAssertEqual(FocusWords.left(until: now.timeIntervalSince1970 + 5, now: now), "Heron is fishing while you work. Less than a minute left.")
-        XCTAssertEqual(FocusWords.resting(lake(streak: 1).focus), "Done for today: one day. “Water lilies” comes after 2 days in a row. Weekends off are fine.")
-        XCTAssertEqual(FocusWords.resting(.init(streak: 21)), "So far: 21 days in a row.")
+        XCTAssertEqual(FocusWords.left(until: now.timeIntervalSince1970 + 61, now: now, agentName: "Pip"), "Pip is fishing while you work. 2 minutes left.")
+        XCTAssertEqual(FocusWords.left(until: now.timeIntervalSince1970 + 5, now: now, agentName: "Heron"), "Heron is fishing while you work. Less than a minute left.")
+        XCTAssertEqual(FocusWords.resting(.init(), agentName: "Pip"), "Pip fishes quietly while you work.")
+        XCTAssertEqual(FocusWords.resting(lake(streak: 1).focus, agentName: "Pip"), "Done for today: one day. “Water lilies” comes after 2 days in a row. Weekends off are fine.")
+        XCTAssertEqual(FocusWords.resting(.init(streak: 21), agentName: "Pip"), "So far: 21 days in a row.")
     }
 
     /// The seasons, weather and visitors on the Mac's lake. Pictures when `HERON_PROOF_DIR` names a folder.

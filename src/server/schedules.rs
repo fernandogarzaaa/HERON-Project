@@ -87,7 +87,7 @@ pub(super) async fn add_schedule(State(st): super::S, Json(b): Json<Value>) -> s
             st.app.store.add_schedule(&name, &when.cron, prompt, when.next_run, allow)?
         }
     };
-    st.app.store.set_schedule_quiet(id, quiet)?;
+    st.app.store.finish_or_remove_schedule(id, st.app.store.set_schedule_quiet(id, quiet))?;
     st.app.wake_idle();
     Ok(Json(json!({"id": id})))
 }

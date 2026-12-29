@@ -36,6 +36,13 @@ pub enum Event {
 
 pub type EventSink = Arc<dyn Fn(Event) + Send + Sync>;
 
+struct TurnReply {
+    text: String,
+    message_to_save: Message,
+    changed_work: bool,
+    last_check: Option<crate::done_check::Receipt>,
+}
+
 pub fn null_sink() -> EventSink {
     Arc::new(|_| {})
 }
@@ -1127,7 +1134,6 @@ impl Agent {
     }
 
     pub async fn run_turn(&self, session: &mut Session, input: &str, sink: &EventSink) -> Result<String> {
-        let turn_start = crate::util::now_ts();
         let selected = self.turn_agent(session, input, sink);
         let frame = if self.depth == 0 && current_run().is_none() {
             let agent = selected.as_ref().ok().and_then(Option::as_ref).unwrap_or(self);
@@ -1137,7 +1143,7 @@ impl Agent {
         };
         let work = async {
             let result = match selected {
-                Ok(agent) => self.run_turn_in_frame(agent.as_ref().unwrap_or(self), session, input, sink, turn_start).await,
+                Ok(agent) => self.run_turn_in_frame(agent.as_ref().unwrap_or(self), session, input, sink).await,
                 Err(error) => Err(error),
             };
             if self.depth == 0 && result.is_err() {
@@ -1162,12 +1168,12 @@ impl Agent {
         Ok(agent)
     }
 
-    async fn run_turn_in_frame(&self, agent: &Agent, session: &mut Session, input: &str, sink: &EventSink, turn_start: i64) -> Result<String> {
+    async fn run_turn_in_frame(&self, agent: &Agent, session: &mut Session, input: &str, sink: &EventSink) -> Result<String> {
         let result = if self.depth == 0 {
             let bot = crate::spending::bot_of(&self.store, &session.id, &agent.cfg);
             crate::spending::as_bot(bot, crate::llm::standby::turn(agent.turn(session, input, sink))).await
         } else {
-            agent.turn(session, input, sink).await
+            crate::llm::standby::turn(agent.turn(session, input, sink)).await
         };
         // Camera frames only ride on the calls of the turn that took them.
         for m in &mut session.messages {
@@ -1181,46 +1187,41 @@ impl Agent {
                 let _ = crate::accounts::note_limited(&self.store, if id.is_empty() { crate::accounts::SETTINGS } else { id }, until);
             }
         }
-        // A sub-agent hands its marks on, so the agent it works for can cite them too.
-        if self.depth > 0 {
-            return result;
+        let mut reply = result?;
+        if self.depth == 0 {
+            self.after_turn(session, input, &mut reply, sink);
         }
-        match result {
-            Ok(text) => {
-                let text = crate::my_files::plain(&self.cfg.home, &session.id, &text);
-                Ok(self.after_turn(session, input, text, sink, turn_start))
-            }
-            Err(e) => {
-                let _ = self.store.kv_delete(&format!("verify_work:{}", session.id));
-                Err(e)
-            }
-        }
+        agent.push(session, reply.message_to_save, sink);
+        Ok(reply.text)
     }
 
     /// Post-turn verification and habit noticing. A failed check is already in the reply;
     /// this records the structured signal and, when the reply still reads as finished, says so.
-    fn after_turn(&self, session: &Session, input: &str, text: String, sink: &EventSink, turn_start: i64) -> String {
+    fn after_turn(&self, session: &Session, input: &str, reply: &mut TurnReply, sink: &EventSink) {
+        let text = crate::my_files::plain(&self.cfg.home, &session.id, &reply.text);
         let tainted = session.tainted.load(std::sync::atomic::Ordering::SeqCst);
-        let work = self.store.kv_get(&format!("verify_work:{}", session.id)).as_deref() == Some("1");
-        let _ = self.store.kv_delete(&format!("verify_work:{}", session.id));
-        let verdict = crate::verify::after_turn(&self.store, &session.id, &text, work, tainted, turn_start);
+        let verdict = crate::verify::after_turn(&self.store, &session.id, &text, reply.changed_work, tainted, reply.last_check.as_ref());
         if let Some(run) = current_run() {
             run.state().turn = TurnOutcome::Reply { verification: verdict.kind.clone(), tainted };
         }
         crate::verify::report(&self.store, &self.cfg, &session.id, &verdict, tainted);
-        let mut text = text;
+        reply.text = text;
         if let Some(note) = crate::verify::notice(&verdict) {
+            let text = &reply.text;
             if !text.contains("Not done yet") && !text.contains("Not checked") && !text.contains("Not verified") {
-                sink(Event::Notice(note.clone()));
-                text = format!("{}\n\n{note}", text.trim_end());
+                let gap = if text.trim().is_empty() { "" } else { "\n\n" };
+                sink(Event::Text(format!("{gap}{note}")));
+                reply.text = format!("{}{gap}{note}", text.trim_end());
+                reply.message_to_save.content = Some(format!("{}{gap}{note}", reply.message_to_save.text().trim_end()));
             }
         }
         if session.persist {
-            if let Ok(Some(proposal)) = crate::habits::notice(&self.store, input, session.owner_typed, tainted) {
-                sink(Event::Notice(format!("{} Nothing runs until you confirm it.", proposal.title)));
+            match crate::habits::notice(&self.store, input, session.owner_typed, tainted) {
+                Ok(Some(proposal)) => sink(Event::Notice(format!("{} A schedule would stay off until you turn it on.", proposal.title))),
+                Ok(None) => {}
+                Err(_) => sink(Event::Notice("Could not save this request to Habits. Check the Inbox before trying again.".into())),
             }
         }
-        text
     }
 
     /// This agent on the model account the conversation is bound to, or else on the one its named
@@ -1233,7 +1234,7 @@ impl Agent {
         }
         // An agent list that cannot be read holds the run to read-only elsewhere; it names no account.
         let named = crate::agents::bound_agent(&self.store, session_id).ok().flatten();
-        let who = named.as_ref().map_or("Heron", |n| n.name.as_str());
+        let who = named.as_ref().map_or(self.cfg.agent.name.as_str(), |n| n.name.as_str());
         let own = named.as_ref().and_then(|n| n.account.clone());
         let bound = crate::accounts::session_account(&self.store, session_id)?;
         let Some(id) = bound.clone().or(own.clone()) else { return Ok(None) };
@@ -1311,6 +1312,28 @@ impl Agent {
         result
     }
 
+    fn report_model_reply(&self, session: &Session, usage: &Usage, sink: &EventSink, stood_in: &mut Option<String>) {
+        let total = {
+            let mut u = self.usage.lock().unwrap();
+            u.prompt_tokens += usage.prompt_tokens;
+            u.completion_tokens += usage.completion_tokens;
+            u.cache_creation_tokens += usage.cache_creation_tokens;
+            u.cache_read_tokens += usage.cache_read_tokens;
+            u.clone()
+        };
+        sink(Event::Usage(total));
+        if let Some(now) = crate::llm::standby::acting().filter(|_| self.depth == 0) {
+            if stood_in.as_ref() != Some(&now.why) {
+                self.store.audit(&session.id, "model.switch", &now.account, "auto", &format!("{} ({})", now.why, now.model));
+                sink(Event::Model { name: now.model, why: now.why.clone() });
+                *stood_in = Some(now.why);
+            }
+        }
+        for warning in crate::spending::news(&self.store) {
+            sink(Event::Notice(warning));
+        }
+    }
+
     /// The model this turn is pinned to, and why. A job's pin wins. Otherwise the named agent the
     /// conversation runs as may carry one, and its delegates share the conversation, so they use it too.
     /// An agent list that cannot be read pins nothing: the run is already held to read-only.
@@ -1337,7 +1360,7 @@ impl Agent {
         }
     }
 
-    async fn turn(&self, session: &mut Session, input: &str, sink: &EventSink) -> Result<String> {
+    async fn turn(&self, session: &mut Session, input: &str, sink: &EventSink) -> Result<TurnReply> {
         // A working folder inside Heron's home, a CLI login or a personal store never starts a turn,
         // whichever surface asked for it.
         crate::permissions::check_workspace(&self.workspace, &self.cfg)?;
@@ -1387,7 +1410,8 @@ impl Agent {
         let mut stopped: Option<String> = None;
         // Only the turn itself answers to the owner's check; a helper's work is checked with it.
         let check = if self.depth == 0 { crate::done_check::chosen(&self.store, &session.id) } else { None };
-        let (mut to_check, mut tries) = (false, 0);
+        let (mut changed_work, mut tries) = (false, 0);
+        let mut last_check = None;
 
         // How carefully to spend, and which model should take this request.
         let budget = crate::usage::Budget::now(&self.store, &self.cfg);
@@ -1480,13 +1504,21 @@ impl Agent {
             let has_images = messages.iter().any(|m| !m.images.is_empty());
             let request = ChatRequest { messages, tools: offered.tools.clone(), model, max_tokens: budget.reply_tokens(self.cfg.llm.max_tokens) };
             let live = self.live_text(session, s);
-            let on_delta = |t: &str| live.add(t);
+            let streamed = std::sync::atomic::AtomicBool::new(false);
+            let on_delta = |t: &str| {
+                if !t.is_empty() {
+                    streamed.store(true, std::sync::atomic::Ordering::Relaxed);
+                    live.add(t);
+                }
+            };
             let (answered, cut) = crate::llm::cut::watch(self.traced_chat(session, request, reason, &on_delta)).await;
-            let resp = match answered {
-                Ok(resp) => resp,
+            let (resp, cut) = match answered {
+                Ok(resp) => (resp, cut),
                 // The provider cannot take the camera frame: drop it, say so, and ask again once
                 // without it. Settings › Model shows the note.
-                Err(e) if has_images && crate::link::look::is_vision_rejection(&format!("{e:#}")) => {
+                Err(e) if has_images
+                    && !streamed.load(std::sync::atomic::Ordering::Relaxed)
+                    && crate::link::look::is_vision_rejection(&format!("{e:#}")) => {
                     let camera = session.messages.iter().any(|m| !m.images.is_empty() && !crate::browser::page_check::is_tool_picture(m));
                     crate::link::look::drop_frames(&mut session.messages);
                     let _ = self.store.kv_set(crate::link::look::VISION_NOTE_KEY, &crate::link::look::provider_label(&self.cfg));
@@ -1496,32 +1528,16 @@ impl Agent {
                     messages.extend(session.messages.iter().cloned());
                     let (model, _) = select_model(route.escalate_after.is_some_and(|n| step >= n));
                     let request = ChatRequest { messages, tools: offered.tools, model, max_tokens: budget.reply_tokens(self.cfg.llm.max_tokens) };
-                    self.traced_chat(session, request, reason, &on_delta).await?
+                    let (retry, cut) = crate::llm::cut::watch(self.traced_chat(session, request, reason, &on_delta)).await;
+                    (retry?, cut)
                 }
                 Err(e) => return Err(e),
             };
             live.end();
-            {
-                let mut u = self.usage.lock().unwrap();
-                u.prompt_tokens += resp.usage.prompt_tokens;
-                u.completion_tokens += resp.usage.completion_tokens;
-                u.cache_creation_tokens += resp.usage.cache_creation_tokens;
-                u.cache_read_tokens += resp.usage.cache_read_tokens;
-                sink(Event::Usage(u.clone()));
-            }
-            if let Some(now) = crate::llm::standby::acting().filter(|_| self.depth == 0) {
-                if stood_in.as_ref() != Some(&now.why) {
-                    self.store.audit(&session.id, "model.switch", &now.account, "auto", &format!("{} ({})", now.why, now.model));
-                    sink(Event::Model { name: now.model, why: now.why.clone() });
-                    stood_in = Some(now.why);
-                }
-            }
-            for warning in crate::spending::news(&self.store) {
-                sink(Event::Notice(warning));
-            }
+            self.report_model_reply(session, &resp.usage, sink, &mut stood_in);
             let mut resp = resp;
             // The model is finished: then the owner's check follows, as a call on this last message.
-            let checking = check.as_ref().filter(|_| to_check && !cut && resp.message.tool_calls.is_empty());
+            let checking = check.as_ref().filter(|_| changed_work && !cut && resp.message.tool_calls.is_empty());
             resp.message.tool_calls.extend(checking.map(|c| c.call()));
             let calls = resp.message.tool_calls.clone();
             // A step spent only on loading tools is what AXIOM cost, not work the user asked for.
@@ -1532,20 +1548,22 @@ impl Agent {
             }
             saved = Default::default();
             let text = resp.message.text().to_string();
-            self.push(session, resp.message, sink);
             if calls.is_empty() {
                 // Half an answer must not pass for a whole one.
                 if cut && self.depth == 0 {
                     sink(Event::Notice(crate::llm::cut::NOTICE.into()));
                 }
-                return Ok(text);
+                return Ok(TurnReply { text, message_to_save: resp.message, changed_work, last_check });
             }
+            self.push(session, resp.message, sink);
             if let (Some(check), [call]) = (checking, &calls[..]) {
                 tries += 1;
                 let again = tries < check.tries && step + 1 < max_steps;
-                let Some(receipt) = self.run_check(session, check, call, tries, again, sink).await else { continue };
-                let said = if text.trim().is_empty() { receipt } else { format!("{}\n\n{receipt}", text.trim_end()) };
-                return Ok(said);
+                let (receipt, line) = self.run_check(session, check, call, tries, again, sink).await;
+                last_check = Some(receipt);
+                let Some(line) = line else { continue };
+                let said = if text.trim().is_empty() { line.clone() } else { format!("{}\n\n{line}", text.trim_end()) };
+                return Ok(TurnReply { text: said, message_to_save: Message::assistant(line), changed_work, last_check });
             }
 
             // Read-only calls run concurrently; anything with side effects runs in order.
@@ -1563,10 +1581,7 @@ impl Agent {
                 out
             };
 
-            to_check |= check.is_some() && calls.iter().zip(&results).any(|(c, r)| self.leaves_work(c, r, &ctx));
-            if self.depth == 0 && calls.iter().zip(&results).any(|(c, r)| self.leaves_work(c, r, &ctx)) {
-                let _ = self.store.kv_set(&format!("verify_work:{}", session.id), "1");
-            }
+            changed_work |= self.depth == 0 && calls.iter().zip(&results).any(|(c, r)| self.leaves_work(c, r, &ctx));
 
             let mut stop = None;
             for (call, mut result) in calls.iter().zip(results) {
@@ -1640,11 +1655,15 @@ impl Agent {
         let (model, reason) = select_model(route.escalate_after.is_some());
         let live = self.live_text(session, s);
         let request = ChatRequest { messages, tools: vec![], model, max_tokens: budget.reply_tokens(self.cfg.llm.max_tokens) };
-        let resp = self.traced_chat(session, request, reason, &|t| live.add(t)).await?;
+        let (answered, cut) = crate::llm::cut::watch(self.traced_chat(session, request, reason, &|t| live.add(t))).await;
+        let resp = answered?;
         live.end();
+        self.report_model_reply(session, &resp.usage, sink, &mut stood_in);
+        if cut && self.depth == 0 {
+            sink(Event::Notice(crate::llm::cut::NOTICE.into()));
+        }
         let text = resp.message.text().to_string();
-        self.push(session, Message::assistant(text.clone()), sink);
-        Ok(text)
+        Ok(TurnReply { message_to_save: Message::assistant(text.clone()), text, changed_work, last_check })
     }
 
     /// Did this call do something the owner's check could find fault with?
@@ -1654,9 +1673,9 @@ impl Agent {
         !result.starts_with("Permission denied") && (many || self.assess(call, ctx).is_some_and(crate::done_check::counts_as_work))
     }
 
-    /// Run the owner's check as the call on the model's last message. None: it failed and the model goes
-    /// on. Otherwise the turn is over, with this at the end of the reply.
-    async fn run_check(&self, session: &mut Session, check: &crate::done_check::Check, call: &ToolCall, tries: u32, again: bool, sink: &EventSink) -> Option<String> {
+    /// Keep the receipt even when the model gets another try. It may run out of steps before
+    /// the next check. Only the final attempt adds a line to the reply.
+    async fn run_check(&self, session: &mut Session, check: &crate::done_check::Check, call: &ToolCall, tries: u32, again: bool, sink: &EventSink) -> (crate::done_check::Receipt, Option<String>) {
         use crate::done_check::Outcome;
         let mut ctx = self.ctx(&session.id);
         ctx.tainted = session.tainted.clone();
@@ -1690,12 +1709,11 @@ impl Agent {
             crate::done_check::note(&self.store, &session.id, &receipt);
         }
         if go_on {
-            return None;
+            return (receipt, None);
         }
         let text = receipt.text();
         sink(Event::Text(format!("\n\n{text}")));
-        self.push(session, Message::assistant(text.clone()), sink);
-        Some(text)
+        (receipt, Some(text))
     }
 
     /// Call one tool on behalf of an automation step, through exactly the same checks as a tool call the
@@ -2685,6 +2703,121 @@ pub(crate) mod tests {
         assert!(crate::link::look::is_vision_rejection(&format!("{:#}", cli.unwrap_err())));
     }
 
+    #[derive(Clone, Copy, PartialEq)]
+    enum PictureFailure {
+        AfterText,
+        CutPicture,
+        CutRetry,
+        FailedRetry,
+    }
+
+    async fn check_vision_rejection(case: PictureFailure) {
+        use crate::link::look::{VISION_NOTE_KEY, VISION_REJECTED};
+        use crate::llm::cut;
+        use PictureFailure::*;
+
+        struct Provider {
+            case: PictureFailure,
+            pictures: Mutex<Vec<bool>>,
+        }
+
+        #[async_trait::async_trait]
+        impl Llm for Provider {
+            async fn chat(&self, req: ChatRequest, on_delta: crate::llm::DeltaFn<'_>) -> Result<crate::llm::ChatResponse> {
+                let picture = req.messages.iter().any(|m| !m.images.is_empty());
+                self.pictures.lock().unwrap().push(picture);
+                if picture {
+                    match self.case {
+                        AfterText => on_delta("I see"),
+                        CutPicture => cut::mark(),
+                        CutRetry | FailedRetry => on_delta(""),
+                    }
+                    anyhow::bail!("HTTP 400: unsupported image input");
+                }
+                assert!(req.messages.iter().any(|m| m.text().contains(VISION_REJECTED)));
+                on_delta("Text only.");
+                if self.case == FailedRetry {
+                    anyhow::bail!("retry interrupted");
+                }
+                if self.case == CutRetry {
+                    cut::mark();
+                }
+                let usage = Usage { prompt_tokens: 13, completion_tokens: 4, ..Default::default() };
+                Ok(crate::llm::ChatResponse { message: Message::assistant("Text only."), usage, model: "scripted".into() })
+            }
+        }
+
+        let ws = tempfile::tempdir().unwrap();
+        let (mut agent, _) = agent_with(ScriptedLlm::new(vec![]), Mode::Auto, Arc::new(DenyAll), ws.path());
+        let provider = Arc::new(Provider { case, pictures: Mutex::new(vec![]) });
+        agent.llm = provider.clone();
+        let mut s = Session::create(&agent.store, "").unwrap();
+        let image = crate::llm::ImagePart { mime: "image/jpeg".into(), data: vec![1] };
+        s.messages.push(crate::link::look::frame_message("scripted", image));
+        let (sink, events) = recording_sink();
+        let reply = agent.run_turn(&mut s, "Describe the picture", &sink).await;
+        let stored = agent.store.load_messages(&s.id).unwrap();
+        let saved: Vec<_> = stored.iter().filter(|m| m.role == "assistant").map(Message::text).collect();
+        let notes = notices(&events);
+        let events = events.lock().unwrap();
+        let mut text = String::new();
+        let mut usage = Vec::new();
+        for event in events.iter() {
+            match event {
+                Event::Text(t) => text.push_str(t),
+                Event::Usage(u) => usage.push((u.prompt_tokens, u.completion_tokens)),
+                _ => {}
+            }
+        }
+        assert!(s.messages.iter().all(|m| m.images.is_empty()));
+        let total = agent.usage.lock().unwrap();
+        assert_eq!((total.prompt_tokens, total.completion_tokens), usage.last().copied().unwrap_or_default());
+        if case == AfterText {
+            assert!(reply.unwrap_err().to_string().contains("unsupported image input"));
+            assert_eq!(provider.pictures.lock().unwrap().as_slice(), [true]);
+            assert_eq!(text, "I see");
+            assert!(notes.is_empty() && usage.is_empty() && saved.is_empty());
+            assert!(agent.store.kv_get(VISION_NOTE_KEY).is_none());
+            return;
+        }
+        assert_eq!(provider.pictures.lock().unwrap().as_slice(), [true, false]);
+        assert_eq!(text, "Text only.");
+        if case == FailedRetry {
+            assert!(reply.unwrap_err().to_string().contains("retry interrupted"));
+            assert_eq!(notes, [VISION_REJECTED]);
+            assert!(usage.is_empty() && saved.is_empty());
+            return;
+        }
+        assert_eq!(reply.unwrap(), text);
+        assert_eq!(saved, ["Text only."]);
+        assert_eq!(usage, [(13, 4)]);
+        if case == CutRetry {
+            assert_eq!(notes, [VISION_REJECTED, cut::NOTICE]);
+        } else {
+            assert_eq!(notes, [VISION_REJECTED]);
+        }
+    }
+
+    #[tokio::test]
+    async fn vision_rejection_after_text_does_not_restart_the_reply() {
+        check_vision_rejection(PictureFailure::AfterText).await;
+    }
+
+    #[tokio::test]
+    async fn vision_rejection_discards_a_cut_on_the_rejected_attempt() {
+        check_vision_rejection(PictureFailure::CutPicture).await;
+    }
+
+    #[tokio::test]
+    async fn vision_rejection_reports_a_cut_on_the_text_retry_once() {
+        check_vision_rejection(PictureFailure::CutRetry).await;
+    }
+
+    #[tokio::test]
+    async fn vision_rejection_preserves_the_failed_retry_without_double_delivery() {
+        check_vision_rejection(PictureFailure::FailedRetry).await;
+    }
+
     #[tokio::test]
     async fn vision_rejection_drops_frame() {
         /// A provider that refuses any image with a 400, as a text-only model does.
@@ -2794,6 +2927,38 @@ pub(crate) mod tests {
         }
         assert_eq!(llm.requests.lock().unwrap().len(), 1);
         assert_eq!(agent.store.load_messages(&s.id).unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_saved_receipt_cannot_verify_or_fail_a_later_turn() {
+        use crate::done_check::{self, Check, Outcome, Receipt};
+
+        let ws = tempfile::tempdir().unwrap();
+        let llm = ScriptedLlm::new(vec![
+            Message::assistant("Four."),
+            ScriptedLlm::tool_call("write_file", json!({"path": "sample.txt", "content": "x"})),
+            Message::assistant("Checked: `sample-check` passed."),
+        ]);
+        let (mut agent, llm) = agent_with(llm, Mode::Auto, Arc::new(DenyAll), ws.path());
+        Arc::make_mut(&mut agent.cfg).agent.max_steps = 1;
+        let mut session = Session::create(&agent.store, "").unwrap();
+        let check = Check::new("sample-check", None).unwrap();
+        done_check::set_session(&agent.store, &session.id, Some(&check)).unwrap();
+
+        // A clock correction can put even an older receipt ahead of both turns.
+        let mut old = Receipt { outcome: Outcome::Failed, command: check.command, tries: 1, at: i64::MAX };
+        done_check::note(&agent.store, &session.id, &old);
+        assert_eq!(agent.run_turn(&mut session, "Two plus two?", &null_sink()).await.unwrap(), "Four.");
+        assert!(agent.store.kv_get(&format!("verify:{}", session.id)).is_none());
+
+        old.outcome = Outcome::Passed;
+        done_check::note(&agent.store, &session.id, &old);
+        let reply = agent.run_turn(&mut session, "Write a sample.", &null_sink()).await.unwrap();
+        assert_eq!(std::fs::read_to_string(ws.path().join("sample.txt")).unwrap(), "x");
+        assert_eq!(reply.matches("Not verified").count(), 1);
+        assert_eq!(agent.store.load_messages(&session.id).unwrap().last().unwrap().text(), reply);
+        assert_eq!(done_check::last(&agent.store, &session.id), Some(old));
+        assert_eq!(llm.requests.lock().unwrap().len(), 3);
     }
 
     #[tokio::test]
@@ -3545,9 +3710,63 @@ pub(crate) mod tests {
         cfg.agent.max_steps = 2;
         agent.cfg = Arc::new(cfg);
         let mut s = Session::create(&agent.store, "").unwrap();
-        let out = agent.run_turn(&mut s, "go", &null_sink()).await.unwrap();
+        let (sink, events) = recording_sink();
+        let out = agent.run_turn(&mut s, "go", &sink).await.unwrap();
         assert!(out.contains("ran out of steps"));
         assert!(llm.requests.lock().unwrap().last().unwrap().tools.is_empty());
+        let totals: Vec<_> = events.lock().unwrap().iter().filter_map(|event| match event {
+            Event::Usage(u) => Some((u.prompt_tokens, u.completion_tokens)),
+            _ => None,
+        }).collect();
+        assert_eq!(totals, [(10, 5), (20, 10), (30, 15)]);
+        assert_eq!(*agent.usage.lock().unwrap(), Usage { prompt_tokens: 30, completion_tokens: 15, ..Default::default() });
+    }
+
+    #[tokio::test]
+    async fn step_limit_reports_cached_usage_and_truncation_only_on_success() {
+        struct Closing(Arc<ScriptedLlm>, bool);
+        #[async_trait::async_trait]
+        impl Llm for Closing {
+            async fn chat(&self, req: ChatRequest, on_delta: crate::llm::DeltaFn<'_>) -> Result<crate::llm::ChatResponse> {
+                if !req.tools.is_empty() {
+                    return self.0.chat(req, on_delta).await;
+                }
+                crate::llm::cut::mark();
+                if self.1 {
+                    anyhow::bail!("closing request failed");
+                }
+                let mut response = self.0.chat(req, on_delta).await?;
+                response.usage.cache_creation_tokens = 3;
+                response.usage.cache_read_tokens = 4;
+                Ok(response)
+            }
+        }
+
+        for fail in [false, true] {
+            let ws = tempfile::tempdir().unwrap();
+            let call = ScriptedLlm::tool_call("list_dir", json!({"path": "."}));
+            let (mut agent, llm) = agent_with(ScriptedLlm::new(vec![call, Message::assistant("partial report")]), Mode::Auto, Arc::new(DenyAll), ws.path());
+            Arc::make_mut(&mut agent.cfg).agent.max_steps = 1;
+            agent.llm = Arc::new(Closing(llm, fail));
+            let mut session = Session::create(&agent.store, "").unwrap();
+            let (sink, events) = recording_sink();
+            let result = agent.run_turn(&mut session, "go", &sink).await;
+            let mut expected = vec![Usage { prompt_tokens: 10, completion_tokens: 5, ..Default::default() }];
+            if fail {
+                assert!(result.unwrap_err().to_string().contains("closing request failed"));
+                assert!(session.messages.iter().all(|m| m.text() != "partial report"));
+            } else {
+                assert_eq!(result.unwrap(), "partial report");
+                expected.push(Usage { prompt_tokens: 20, completion_tokens: 10, cache_creation_tokens: 3, cache_read_tokens: 4 });
+            }
+            let totals: Vec<_> = events.lock().unwrap().iter().filter_map(|event| match event {
+                Event::Usage(u) => Some(u.clone()),
+                _ => None,
+            }).collect();
+            assert_eq!(totals, expected);
+            assert_eq!(&*agent.usage.lock().unwrap(), expected.last().unwrap());
+            assert_eq!(notices(&events).iter().filter(|n| n.as_str() == crate::llm::cut::NOTICE).count(), if fail { 0 } else { 1 });
+        }
     }
 
     /// A scripted model whose first reply the provider cut at the length limit.

@@ -29,9 +29,9 @@ pub enum Source {
     Task,
     /// Unfinished branches in the working folder (`super::code`).
     Code,
-    /// What the owner is working on right now (`crate::observe`).
+    /// A retained offer about a window from an earlier build.
     Activity,
-    /// Steps the owner repeats on this Mac (`crate::observe`); read when `activity` is on.
+    /// A retained offer about a sequence of apps from an earlier build.
     Routine,
     /// Sessions other AI tools left unfinished (`super::session`).
     Session,
@@ -44,7 +44,7 @@ pub enum Source {
 impl Source {
     pub const ALL: [Source; 9] = [Source::Mail, Source::Calendar, Source::Task, Source::Code, Source::Activity, Source::Routine, Source::Session, Source::Promise, Source::Bot];
     /// The names `agent.proactive_sources` takes.
-    pub const SETTINGS: [&'static str; 6] = ["mail", "calendar", "tasks", "code", "sessions", "activity"];
+    pub const SETTINGS: [&'static str; 5] = ["mail", "calendar", "tasks", "code", "sessions"];
 
     pub fn parse(s: &str) -> Option<Source> {
         Source::ALL.into_iter().find(|k| k.as_str() == s)
@@ -291,9 +291,9 @@ fn fingerprint(e: &Evidence, detail: &str) -> String {
     crate::util::sha256_hex(format!("{}\n{}\n{}\n{detail}", e.reference, e.title, e.excerpt).as_bytes())[..24].to_string()
 }
 
-/// Open tasks, unfinished code and what `crate::observe` found (`observed`) that no recent card used and no recent pass showed, with the
+/// Open tasks and unfinished code that no recent card used and no recent pass showed, with the
 /// fingerprints to mark as seen once this pass has succeeded.
-pub fn gather_local(store: &Store, sources: &[String], unfinished: &[Unfinished], observed: Vec<Evidence>, recent: &[Card], now: i64, ruleset: &[SuggestionRule]) -> (Vec<Evidence>, Vec<String>) {
+pub fn gather_local(store: &Store, sources: &[String], unfinished: &[Unfinished], recent: &[Card], now: i64, ruleset: &[SuggestionRule]) -> (Vec<Evidence>, Vec<String>) {
     let on = |s: Source| sources.iter().any(|x| x == s.as_str());
     let seen = super::code::seen(store, now);
     let used: std::collections::HashSet<&str> = recent.iter().flat_map(|c| c.evidence.as_array().into_iter().flatten()).filter_map(|e| e["ref"].as_str()).collect();
@@ -307,16 +307,11 @@ pub fn gather_local(store: &Store, sources: &[String], unfinished: &[Unfinished]
     if on(Source::Code) {
         found.push((MAX_CODE, unfinished.iter().map(|c| (code_item(c), c.tip.clone())).collect()));
     }
-    found.push((observed.len(), observed.into_iter().map(|e| (e, String::new())).collect()));
     let (mut items, mut marks) = (vec![], vec![]);
     for (cap, group) in found {
         let fresh = group
             .into_iter()
-            .map(|(e, detail)| match e.source {
-                // Its reference names its state: the minutes and days in it change all the time.
-                Source::Activity | Source::Routine => (e.reference.clone(), e),
-                _ => (fingerprint(&e, &detail), e),
-            })
+            .map(|(e, detail)| (fingerprint(&e, &detail), e))
             .filter(|(f, e)| !seen.contains(f) && !used.contains(e.reference.as_str()) && !rules::excluded(ruleset, e))
             .take(cap);
         for (f, e) in fresh {
@@ -403,17 +398,17 @@ pub(crate) mod tests {
         store.set_task_owner(own, "heron").unwrap();
         let mut branch = Unfinished { repo: "site".into(), branch: "feat/login".into(), tip: "abc1234".into(), subject: "wip".into(), unpushed: 2, changed: 0, ts: now - 90_000 };
         let all = vec!["tasks".to_string(), "code".to_string()];
-        let (items, marks) = gather_local(&store, &all, std::slice::from_ref(&branch), vec![], &[], now, &[]);
+        let (items, marks) = gather_local(&store, &all, std::slice::from_ref(&branch), &[], now, &[]);
         let refs: Vec<&str> = items.iter().map(|e| e.reference.as_str()).collect();
         assert_eq!(refs, [format!("task:{soon}").as_str(), "task:1", "code:site#feat/login"], "due first, Heron's own left out");
         assert!(items[2].label.contains("2 commits on no other branch"));
         crate::proactive::code::mark_seen(&store, marks.into_iter(), now);
-        assert!(gather_local(&store, &all, std::slice::from_ref(&branch), vec![], &[], now, &[]).0.is_empty());
+        assert!(gather_local(&store, &all, std::slice::from_ref(&branch), &[], now, &[]).0.is_empty());
         branch.tip = "def5678".into();
-        assert_eq!(gather_local(&store, &all, std::slice::from_ref(&branch), vec![], &[], now, &[]).0.len(), 1, "new commits make it news again");
+        assert_eq!(gather_local(&store, &all, std::slice::from_ref(&branch), &[], now, &[]).0.len(), 1, "new commits make it news again");
         let rule = SuggestionRule { id: 1, kind: "finish_code".into(), source: "code".into(), key: "site".into(), label: String::new(), origin: "card".into(), created_at: 0 };
-        assert!(gather_local(&store, &all, std::slice::from_ref(&branch), vec![], &[], now, &[rule]).0.is_empty());
-        assert!(gather_local(&store, &["mail".to_string()], &[branch], vec![], &[], now, &[]).0.is_empty(), "sources that are off are not read");
+        assert!(gather_local(&store, &all, std::slice::from_ref(&branch), &[], now, &[rule]).0.is_empty());
+        assert!(gather_local(&store, &["mail".to_string()], &[branch], &[], now, &[]).0.is_empty(), "sources that are off are not read");
     }
 
     #[test]

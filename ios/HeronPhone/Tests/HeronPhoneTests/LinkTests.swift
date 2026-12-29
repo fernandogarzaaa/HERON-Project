@@ -92,6 +92,13 @@ final class LinkTests: XCTestCase {
     }
 
     /// As `get_today` in src/server/watchers.rs answers.
+    func testTodayReadsWeatherWhenPresentAndAcceptsOlderComputers() throws {
+        let day = try Wire.decode(Today.self, Data(#"{"events":[],"due_tasks":[],"new_mail":0,"paused":false,"lake_weather":"rain"}"#.utf8))
+        XCTAssertEqual(day.lakeWeather, "rain")
+        let old = try Wire.decode(Today.self, Data(#"{"events":[],"due_tasks":[],"new_mail":0,"paused":false}"#.utf8))
+        XCTAssertNil(old.lakeWeather)
+    }
+
     func testTodayIsReadWithItsMeetings() throws {
         let today = try Wire.decode(Today.self, Data("""
         {"events":["(invite) [Google Calendar] Design review — Thu 14:00","[Draft] Lunch — 12:30","Walk"],"due_tasks":[{"id":3,"title":"Write the invoice","due":"2026-12-24","overdue":false}],

@@ -422,6 +422,9 @@ impl Hub {
         let apps = self.list()?;
         let client_id = request.client_id.trim().to_string();
         if let Some(known) = apps.iter().find(|app| app.id == request.id) {
+            if catalog::find(&known.id).is_some() && known.listed().is_none() {
+                bail!("An older connection uses this name at {}. Disconnect it before connecting the listed app.", known.host());
+            }
             let mut app = known.clone();
             if !client_id.is_empty() {
                 app.client_id = client_id;
@@ -492,7 +495,14 @@ impl Hub {
     pub async fn connect(&self, request: &Request, redirect: &str) -> Result<Started> {
         let app = self.plan(request)?;
         let key = request.key.trim();
-        let wants_secret = !key.is_empty() || catalog::find(&app.id).is_some_and(|e| e.sign_in != catalog::SignIn::Open);
+        let sign_in = app.listed().map(|e| e.sign_in);
+        if sign_in == Some(catalog::SignIn::Open) && (!key.is_empty() || !app.client_id.is_empty()) {
+            bail!("{} is public. Leave credentials out.", app.name);
+        }
+        if app.id == "helpscout" && (!key.is_empty() || !app.client_id.is_empty()) {
+            bail!("Help Scout uses browser sign-in. Leave the app ID and key out.");
+        }
+        let wants_secret = !key.is_empty() || sign_in.is_some_and(|kind| kind != catalog::SignIn::Open);
         if wants_secret && !self.cfg().vault_available() {
             bail!("Heron keeps sign-ins in the Mac's keychain, and this computer has no such place, so it cannot connect {} here.", app.name);
         }
@@ -525,6 +535,9 @@ impl Hub {
         }
         match answer {
             err if crate::mcp::needs_sign_in(&err) => {
+                if sign_in == Some(catalog::SignIn::Open) {
+                    bail!("{} asked for sign-in unexpectedly. No account was connected.", app.name);
+                }
                 if !key.is_empty() {
                     if !known {
                         let _ = crate::mcp::forget_app(&self.cfg(), &token_name(&app.id));
@@ -536,6 +549,9 @@ impl Hub {
                 }
                 let pending = match client.begin_oauth(redirect, |page| Self::check_sign_in(&app, page, request.sign_in_at.trim())).await {
                     Ok(pending) => pending,
+                    Err(err) if app.id == "helpscout" && crate::mcp::needs_client_id(&err) => {
+                        bail!("Help Scout could not register this connection. Check API access with your administrator, then retry browser sign-in.");
+                    }
                     Err(err) => match err.downcast_ref::<OtherSite>() {
                         Some(OtherSite(site)) => {
                             let message = format!("{} ({}) wants you to sign in at {site}. It will then be able to use your {site} account.", app.name, app.host());
