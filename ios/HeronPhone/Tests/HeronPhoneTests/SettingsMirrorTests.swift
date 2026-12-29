@@ -69,7 +69,7 @@ struct SettingsMirrorTests {
 
     @Test func aSubcentLimitIsNeverPresentedAsZero() {
         typealias Spending = ComputerSettings.Usage.Spending
-        #expect(Spending.currency(0.004) == "under $0.01")
+        #expect(Spending.currency(0.004) == "Less than one US cent")
         #expect(Spending.currency(0.0) == 0.0.formatted(.currency(code: "USD")))
         #expect(Spending.currency(0.01) == 0.01.formatted(.currency(code: "USD")))
     }

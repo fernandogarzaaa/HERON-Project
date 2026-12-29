@@ -443,7 +443,7 @@ public struct ComputerSettings: Decodable, Equatable, Sendable {
             var monthEstimate: String { estimate(month, unpricedCalls) }
 
             static func currency(_ amount: Double) -> String {
-                amount > 0 && amount < 0.01 ? "under $0.01" : amount.formatted(.currency(code: "USD"))
+                amount > 0 && amount < 0.01 ? "Less than one US cent" : amount.formatted(.currency(code: "USD"))
             }
 
             private func estimate(_ amount: Double, _ missing: Int?) -> String {
